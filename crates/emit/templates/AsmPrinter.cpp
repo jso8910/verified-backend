@@ -1,4 +1,5 @@
 #include "ABI.h"
+#include "Idioms.h"
 #include "MCTargetDesc/Forms.h"
 #include "MCTargetDesc/MCTargetDesc.h"
 #include "TargetInfo/TargetInfo.h"
@@ -125,10 +126,21 @@ void @ID@AsmPrinter::emitInstruction(const MachineInstr *MI) {
   do {
     if (I->isBundle() || I->isMetaInstruction())
       continue;
-    MCInst Inst;
-    lowerMachineInstr(*I, Inst);
-    EmitToStreamer(*OutStreamer, Inst);
+    ArrayRef<@ID@::IdiomStep> Idiom = @ID@::idiomOf(I->getOpcode());
+    if (Idiom.empty()) {
+      MCInst Inst;
+      lowerMachineInstr(*I, Inst);
+      EmitToStreamer(*OutStreamer, Inst);
+      continue;
+    }
+    MCOperand Argument;
+    if (I->getNumExplicitOperands() > 0)
+      lowerOperand(I->getOperand(0), Argument);
+    for (const @ID@::IdiomStep &Step : Idiom)
+      EmitToStreamer(*OutStreamer, @ID@::build(Step, Argument));
   } while (++I != E && I->isInsideBundle());
+  for (unsigned Slot = 0; Slot < @ID@::freeDelaySlots(*MI); ++Slot)
+    EmitToStreamer(*OutStreamer, @ID@::nop());
 }
 
 char @ID@AsmPrinter::ID = 0;

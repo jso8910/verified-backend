@@ -5,13 +5,11 @@
 #include "RegisterInfo.h"
 #include "Subtarget.h"
 #include "TargetMachine.h"
-#include "llvm/ADT/Twine.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstr.h"
-#include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/PassRegistry.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/TargetMachine.h"
@@ -37,13 +35,7 @@ public:
   StringRef getPassName() const override { return "@ID@ Delay Slot Filler"; }
 
   bool runOnMachineFunction(MachineFunction &MF) override {
-    for (const MachineBasicBlock &MBB : MF) {
-      for (const MachineInstr &MI : MBB) {
-        if (MI.hasDelaySlot())
-          reportFatalUsageError(
-              "delay-slot filling is not implemented yet (unit 16)");
-      }
-    }
+    // @ID@AsmPrinter puts a no-operation in every free slot.
     return false;
   }
 };
@@ -160,12 +152,4 @@ Register @ID@InstrInfo::isLoadFromStackSlot(const MachineInstr &MI,
 Register @ID@InstrInfo::isStoreToStackSlot(const MachineInstr &MI,
                                            int &FrameIndex) const {
   return Register();
-}
-
-bool @ID@InstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
-  if (!MI.isPseudo() || isGenericOpcode(MI.getOpcode()) || isFrameInstr(MI))
-    return false;
-  reportFatalUsageError(
-      "post-RA pseudo expansion is not implemented yet (unit 16): " +
-      Twine(getName(MI.getOpcode())));
 }

@@ -14,9 +14,16 @@ use ::rules::{
     registers::Registers,
 };
 use isa_spec::isa_specification::ArchitecturalRegister;
-use model::{TargetModel, Write as RegWrite};
+use model::TargetModel;
 
-use crate::{Files, arrays::Arrays, description::Classes, forms, names, template::template};
+use crate::{
+    Files,
+    arrays::Arrays,
+    description::{Classes, let_in},
+    forms, names,
+    sequence::Sequence,
+    template::template,
+};
 
 /// Stands for a register that a rule does not have, as in `Rules.h`.
 const NO_SLOT: u8 = 0xff;
@@ -142,7 +149,7 @@ impl RuleLayout {
             return Err("rule uses too many virtual register slots".into());
         }
 
-        let needs_pseudo = rule_needs_pseudo(model, rule);
+        let needs_pseudo = sequence(model, rule).passes_value;
         let mut slot_to_pseudo_op = vec![];
         let mut pseudo_outs = vec![];
         let mut pattern_reg_classes = vec![];
@@ -345,47 +352,23 @@ fn slot_index(slots: &[String], name: &str) -> usize {
         .expect("rule registers are checked")
 }
 
-/// True if a `select` rule has at least two steps and a later step reads a
-/// fixed register or flag written by an earlier step.
-fn rule_needs_pseudo(model: &TargetModel, rule: &Rule) -> bool {
-    let steps = rule.steps();
-    if steps.len() < 2 {
-        return false;
-    }
-    let mut written: HashSet<ArchitecturalRegister> = HashSet::new();
-    for step in steps {
-        let facts = &model.instructions[step.form];
+/// What the rule's instructions do with the registers that it fixes.
+fn sequence(model: &TargetModel, rule: &Rule) -> Sequence {
+    let mut sequence = Sequence::default();
+    for step in rule.steps() {
+        let (mut reads, mut writes) = (vec![], vec![]);
         for operand in &step.operands {
-            if let Operand::Register {
-                input: Some(Place::Fixed(reg)),
-                ..
-            } = operand
-                && written.contains(reg)
-            {
-                return true;
+            if let Operand::Register { input, output } = operand {
+                for (place, registers) in [(input, &mut reads), (output, &mut writes)] {
+                    if let Some(Place::Fixed(register)) = place {
+                        registers.push(*register);
+                    }
+                }
             }
         }
-        for &(reg, access) in &facts.implicit {
-            if access.needs_old_value() && written.contains(&reg) {
-                return true;
-            }
-        }
-        for operand in &step.operands {
-            if let Operand::Register {
-                output: Some(Place::Fixed(reg)),
-                ..
-            } = operand
-            {
-                written.insert(*reg);
-            }
-        }
-        for &(reg, access) in &facts.implicit {
-            if access.write != RegWrite::Never {
-                written.insert(reg);
-            }
-        }
+        sequence.add(model, step.form, reads, writes);
     }
-    false
+    sequence
 }
 
 fn emit_rule_pseudo(
@@ -441,63 +424,6 @@ fn emit_rule_pseudo(
         ins.push(format!("Label:$l{i}"));
     }
 
-    // Compute Uses and Defs across all steps, omitting hard-wired constants and
-    // registers written by an earlier step before being read.
-    let mut uses_set: HashSet<ArchitecturalRegister> = HashSet::new();
-    let mut defs_set: HashSet<ArchitecturalRegister> = HashSet::new();
-    let mut written: HashSet<ArchitecturalRegister> = HashSet::new();
-    let is_const = |r: ArchitecturalRegister| model.abi.registers.constant(r).is_some();
-
-    for step in rule.steps() {
-        let facts = &model.instructions[step.form];
-        for operand in &step.operands {
-            if let Operand::Register {
-                input: Some(Place::Fixed(reg)),
-                ..
-            } = operand
-                && !is_const(*reg)
-                && !written.contains(reg)
-            {
-                uses_set.insert(*reg);
-            }
-        }
-        for &(reg, access) in &facts.implicit {
-            if access.needs_old_value() && !is_const(reg) && !written.contains(&reg) {
-                uses_set.insert(reg);
-            }
-        }
-        for operand in &step.operands {
-            if let Operand::Register {
-                output: Some(Place::Fixed(reg)),
-                ..
-            } = operand
-                && !is_const(*reg)
-            {
-                defs_set.insert(*reg);
-                written.insert(*reg);
-            }
-        }
-        for &(reg, access) in &facts.implicit {
-            if access.write != RegWrite::Never && !is_const(reg) {
-                defs_set.insert(reg);
-                written.insert(reg);
-            }
-        }
-    }
-
-    // Order Uses and Defs in ABI role order for determinism.
-    let mut uses = vec![];
-    let mut defs = vec![];
-    for role in &model.abi.registers.roles {
-        let r = role.register;
-        if uses_set.contains(&r) {
-            uses.push(names::register(role));
-        }
-        if defs_set.contains(&r) {
-            defs.push(names::register(role));
-        }
-    }
-
     let may_load = rule
         .steps()
         .iter()
@@ -514,32 +440,23 @@ fn emit_rule_pseudo(
     let is_branch = is_terminator;
     let is_barrier = last_transfer.is_some_and(|t| !t.conditional);
 
-    let mut props = vec![];
-    if !uses.is_empty() {
-        props.push(format!("Uses = [{}]", uses.join(", ")));
-    }
-    if !defs.is_empty() {
-        props.push(format!("Defs = [{}]", defs.join(", ")));
-    }
-    for (flag, value) in [
+    let flags = [
         ("mayLoad", may_load),
         ("mayStore", may_store),
         ("isTerminator", is_terminator),
         ("isBranch", is_branch),
         ("isBarrier", is_barrier),
-    ] {
-        if value {
-            props.push(format!("{flag} = true"));
-        }
-    }
+    ];
+    let flags = flags.into_iter().filter(|(_, value)| *value);
+    let properties = let_in(
+        model,
+        &sequence(model, rule),
+        0,
+        flags.map(|(name, _)| name),
+    )?;
 
     let list = |marker: &str, items: &[String]| {
         format!("({marker} {})", items.join(", ")).replace(" )", ")")
-    };
-    let props_prefix = if props.is_empty() {
-        String::new()
-    } else {
-        format!("let {} in\n  ", props.join(", "))
     };
     let ties = if constraints.is_empty() {
         String::new()
@@ -547,7 +464,7 @@ fn emit_rule_pseudo(
         format!(", \"{}\"", constraints.join(", "))
     };
     Ok(format!(
-        "{props_prefix}def {opcode} : VBPseudo<{}, {}, {}{ties}>;\n",
+        "{properties}def {opcode} : VBPseudo<{}, {}, {}{ties}>;\n",
         rule.bytes(model),
         list("outs", &outs),
         list("ins", &ins),

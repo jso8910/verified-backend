@@ -25,17 +25,26 @@ def Label : Operand<OtherVT> {
   let OperandType = "OPERAND_PCREL";
 }
 
-class VBPseudo<int Bytes, dag Outs, dag Ins, string Ties = ""> : Instruction {
+class VBInstruction<int Bytes, dag Outs, dag Ins, string Ties = "">
+    : Instruction {
   let Namespace = "@ID@";
   let Size = Bytes;
   let OutOperandList = Outs;
   let InOperandList = Ins;
   let Constraints = Ties;
-  let isPseudo = true;
-  let isCodeGenOnly = true;
   let hasSideEffects = false;
   let mayLoad = false;
   let mayStore = false;
+  // How many instructions after this one run before it takes effect.
+  bits<2> DelaySlots = 0;
+  let TSFlags{1-0} = DelaySlots;
+  let hasDelaySlot = !ne(!cast<int>(DelaySlots), 0);
+}
+
+class VBPseudo<int Bytes, dag Outs, dag Ins, string Ties = "">
+    : VBInstruction<Bytes, Outs, Ins, Ties> {
+  let isPseudo = true;
+  let isCodeGenOnly = true;
 }
 
 let Defs = [@STACK_POINTER@], Uses = [@STACK_POINTER@], hasSideEffects = true in {
@@ -57,19 +66,9 @@ let mayStore = true in
         : VBPseudo<0, (outs),
                    (ins GPR:$value, i32imm:$index, i32imm:$offset)>;
 
-// Forms.inc has the encoding and the assembly text.
-class VBInstruction<int Bytes, dag Outs, dag Ins, string Ties = "">
-    : Instruction {
-  let Namespace = "@ID@";
-  let Size = Bytes;
-  let OutOperandList = Outs;
-  let InOperandList = Ins;
-  let Constraints = Ties;
-  let hasSideEffects = false;
-  let mayLoad = false;
-  let mayStore = false;
-}
+@IDIOMS@
 
+// Forms.inc has the encoding and the assembly text.
 @INSTRUCTIONS@
 include "Rules.td"
 

@@ -8,9 +8,10 @@ use model::{Destination, InstructionModel, TargetModel};
 use rules::RuleSet;
 
 use crate::{
-    Files, names,
+    Files, idioms, names,
     operands::{Layout, layout},
     rules as emit_rules,
+    sequence::Sequence,
     template::template,
 };
 
@@ -49,6 +50,7 @@ pub fn emit(
         let name = &model.syntax.forms[index].form.name;
         instructions += &instruction.map_err(|error| format!("{name}: {error}"))?;
     }
+    let idioms = idioms::definitions(model, &mut classes)?;
     emit_rules::emit_td(model, rule_set, &mut classes, files)?;
     let flags = members(model, |register| register.width == 1);
     let flags = match &*flags {
@@ -83,6 +85,7 @@ pub fn emit(
             ("CALLEE_SAVED", &callee_saved),
             ("REG_BANK_CLASS", &reg_bank_class),
             ("STACK_POINTER", &stack_pointer),
+            ("IDIOMS", idioms.trim_end()),
             ("INSTRUCTIONS", &instructions),
         ],
     );
@@ -90,7 +93,7 @@ pub fn emit(
 }
 
 /// Registers that satisfy a condition, in the ABI's order.
-fn members(
+pub(crate) fn members(
     model: &TargetModel,
     condition: impl Fn(ArchitecturalRegister) -> bool,
 ) -> Vec<ArchitecturalRegister> {
@@ -184,10 +187,7 @@ fn instruction(model: &TargetModel, index: usize, classes: &mut Classes) -> Resu
         [] => String::new(),
         _ => format!(", \"{}\"", ties.join(", ")),
     };
-    let properties = match &*properties(model, index, facts, &layout)? {
-        [] => String::new(),
-        properties => format!("let {} in\n  ", properties.join(", ")),
-    };
+    let properties = properties(model, index, facts, &layout)?;
     Ok(format!(
         "{properties}def {} : VBInstruction<{}, {}, {}{ties}>;\n",
         names::opcode(form.form),
@@ -203,17 +203,9 @@ fn properties(
     index: usize,
     facts: &InstructionModel,
     layout: &Layout,
-) -> Result<Vec<String>, String> {
-    let (mut uses, mut defs) = (vec![], vec![]);
-    for (register, access) in &facts.implicit {
-        let name = names::register_of(model, *register)?;
-        if access.needs_old_value() {
-            uses.push(name.clone());
-        }
-        if access.write != model::Write::Never {
-            defs.push(name);
-        }
-    }
+) -> Result<String, String> {
+    let mut registers = Sequence::default();
+    registers.add(model, index, [], []);
     let form = &model.syntax.forms[index];
     let has_list = layout
         .operands
@@ -244,15 +236,40 @@ fn properties(
             "isBarrier",
             leaves && transfer.is_some_and(|t| !t.conditional),
         ),
-        ("hasDelaySlot", facts.delay_slots > 0),
     ];
-    let set = flags.into_iter().filter(|(_, value)| *value);
-    let lists = [("Uses", uses), ("Defs", defs)].into_iter();
-    Ok(lists
-        .filter(|(_, registers)| !registers.is_empty())
-        .map(|(name, registers)| format!("{name} = [{}]", registers.join(", ")))
-        .chain(set.map(|(name, _)| format!("{name} = true")))
-        .collect())
+    let flags = flags.into_iter().filter(|(_, value)| *value);
+    let_in(
+        model,
+        &registers,
+        facts.delay_slots,
+        flags.map(|(name, _)| name),
+    )
+}
+
+/// `let ... in` for an instruction that uses these registers besides its
+/// operands and has these delay slots and flags.
+pub(crate) fn let_in<'a>(
+    model: &TargetModel,
+    registers: &Sequence,
+    delay_slots: u8,
+    flags: impl IntoIterator<Item = &'a str>,
+) -> Result<String, String> {
+    let mut properties = vec![];
+    for (name, list) in [("Uses", &registers.uses), ("Defs", &registers.defs)] {
+        let list = list.iter().map(|r| names::register_of(model, *r));
+        let list = list.collect::<Result<Vec<_>, _>>()?;
+        if !list.is_empty() {
+            properties.push(format!("{name} = [{}]", list.join(", ")));
+        }
+    }
+    if delay_slots > 0 {
+        properties.push(format!("DelaySlots = {delay_slots}"));
+    }
+    properties.extend(flags.into_iter().map(|flag| format!("{flag} = true")));
+    Ok(match &*properties {
+        [] => String::new(),
+        _ => format!("let {} in\n  ", properties.join(", ")),
+    })
 }
 
 #[cfg(test)]
@@ -322,12 +339,12 @@ mod tests {
             ),
             (
                 "toyflags",
-                "let Uses = [R_FLAG_Z], isTerminator = true, isBranch = true, \
-                 hasDelaySlot = true in\n  def I_BEQ : ",
+                "let Uses = [R_FLAG_Z], DelaySlots = 1, isTerminator = true, \
+                 isBranch = true in\n  def I_BEQ : ",
             ),
             (
                 "toyflags",
-                "let Defs = [R_R15], isCall = true, hasDelaySlot = true in\n  def I_CALL : ",
+                "let Defs = [R_R15], DelaySlots = 1, isCall = true in\n  def I_CALL : ",
             ),
         ] {
             with_model(name, |model| {

@@ -149,8 +149,11 @@ Chosen by Claude, and open to change.
 - The files for code generation are next to `Target.td`. `ABI.h` has the registers' roles and other facts from the ABI. The C++ files are the same for every ISA.
 - There is no scheduling model yet.
 - A relocation operator is a flag on LLVM's operand. In LLVM's machine code text, `%hi` is `vb-hi`.
-- The size of a branch includes its delay slots, because LLVM places branches before the slots are filled.
-- **Missing:** RV32IM jumps with `jal zero`, which LLVM takes for a call, so it leaves out the label of a block that only this jump reaches. Jumps need an instruction of their own that LLVM knows to be a branch.
+- `CALL`, `CALL_REGISTER`, `RETURN`, `JUMP` and `JUMP_REGISTER` are the same for every ISA. They stay whole until LLVM prints the program. Then each becomes the instructions that the target model found for it, which `Idioms.inc` lists.
+- While printing, every delay slot that is still free gets an instruction that does nothing. Filling slots with something useful is only an optimization.
+- The size of an instruction includes its free delay slots, because LLVM places branches before the slots are filled.
+- A function with variadic arguments stores the free argument registers right below the arguments on the stack, so that `va_arg` can walk through all of them. The generator refuses ABIs where they cannot be in a row: the call pushes the return address in between, or 8-byte alignment can leave a gap.
+- `byval` arguments and `musttail` calls are errors. Other tail calls become normal calls.
 
 ## Stand-in rules †
 

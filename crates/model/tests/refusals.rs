@@ -426,8 +426,8 @@ fn calls_through_the_stack() {
     refuse(&wrong, &["calls a label"]);
     let conditional = with_store(|guard, _| *guard = read_flag(Z));
     refuse(&conditional, &["calls a label"]);
-    // Pops less than the call pushed.
-    refuse(&with_call("call", -8, 0), &["returns to the address"]);
+    // Pushes more than the ABI says.
+    refuse(&with_call("call", -8, 0), &["calls a label"]);
 
     // The call stores below the stack pointer without moving it, and the return
     // is a load with operands for the base and the offset.

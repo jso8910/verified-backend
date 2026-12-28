@@ -1,0 +1,29 @@
+#ifndef LLVM_LIB_TARGET_@ID@_MACHINEFUNCTIONINFO_H
+#define LLVM_LIB_TARGET_@ID@_MACHINEFUNCTIONINFO_H
+
+#include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/Register.h"
+
+namespace llvm {
+
+/// What lowering a function's arguments leaves for later passes.
+struct @ID@MachineFunctionInfo : MachineFunctionInfo {
+  /// The stack object with the first variadic argument, which the others
+  /// follow.
+  int VariadicArguments = 0;
+  /// Where the caller wants the result, if that is an argument.
+  Register ResultAddress;
+
+  @ID@MachineFunctionInfo(const Function &F, const TargetSubtargetInfo *STI) {}
+
+  MachineFunctionInfo *
+  clone(BumpPtrAllocator &Allocator, MachineFunction &DestMF,
+        const DenseMap<MachineBasicBlock *, MachineBasicBlock *> &Src2DstMBB)
+      const override {
+    return DestMF.cloneInfo<@ID@MachineFunctionInfo>(*this);
+  }
+};
+
+} // namespace llvm
+
+#endif

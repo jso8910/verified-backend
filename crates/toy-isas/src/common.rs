@@ -471,6 +471,8 @@ pub fn abi(
 ) -> Abi {
     let word = Layout::natural(4);
     let double = Layout::natural(8);
+    // Only then can a function store variadic arguments aligned and in a row.
+    let has_pairs = arguments.len().is_multiple_of(2);
     let prefix = format!("R_{}", name.to_uppercase());
     let data = [(1, 4), (2, 2), (3, 1)].map(|(number, size)| {
         let name = format!("{prefix}_{}", size * 8);
@@ -497,13 +499,16 @@ pub fn abi(
         call: CallingConvention {
             arguments: arguments.into(),
             results: results.into(),
-            even_register: EvenRegister::Always,
+            even_register: match has_pairs {
+                true => EvenRegister::Always,
+                false => EvenRegister::Never,
+            },
             by_reference_above: Some(8),
             aggregates_by_reference: false,
             spilled_aggregates_by_reference: false,
             split_arguments: true,
             variadic_on_stack: false,
-            max_stack_argument_alignment: 8,
+            max_stack_argument_alignment: if has_pairs { 8 } else { 4 },
             max_direct_scalar: 8,
             max_direct_aggregate: 8,
             returns_result_address: false,

@@ -3,6 +3,7 @@
 
 #include "Subtarget.h"
 #include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
+#include "llvm/Support/Allocator.h"
 #include <memory>
 #include <optional>
 
@@ -32,6 +33,10 @@ public:
   }
 
   TargetPassConfig *createPassConfig(PassManagerBase &PM) override;
+
+  MachineFunctionInfo *
+  createMachineFunctionInfo(BumpPtrAllocator &Allocator, const Function &F,
+                            const TargetSubtargetInfo *STI) const override;
 
   TargetLoweringObjectFile *getObjFileLowering() const override {
     return TLOF.get();

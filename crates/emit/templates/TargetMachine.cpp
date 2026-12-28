@@ -1,5 +1,6 @@
 #include "TargetMachine.h"
 #include "ABI.h"
+#include "MachineFunctionInfo.h"
 #include "Rules.h"
 #include "TargetInfo/TargetInfo.h"
 #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
@@ -79,7 +80,7 @@ public:
   void addPreEmitPass() override { addPass(&BranchRelaxationPassID); }
 
   void addPreEmitPass2() override {
-    if (@ID@::DelaySlots > 0)
+    if (@ID@::HasDelaySlots)
       addPass(create@ID@DelaySlotFillerPass());
   }
 };
@@ -88,6 +89,13 @@ public:
 
 TargetPassConfig *@ID@TargetMachine::createPassConfig(PassManagerBase &PM) {
   return new @ID@PassConfig(*this, PM);
+}
+
+MachineFunctionInfo *@ID@TargetMachine::createMachineFunctionInfo(
+    BumpPtrAllocator &Allocator, const Function &F,
+    const TargetSubtargetInfo *STI) const {
+  return MachineFunctionInfo::create<@ID@MachineFunctionInfo>(Allocator, F,
+                                                               STI);
 }
 
 extern "C" LLVM_EXTERNAL_VISIBILITY void LLVMInitialize@ID@Target() {
