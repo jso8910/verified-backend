@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+emit = { path = "crates/emit" }
 model = { path = "crates/model" }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf"] }
 rand = "0.10.2"

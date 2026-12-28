@@ -29,18 +29,18 @@ LDPC: 2 bytes
 
 LDSP: 2 bytes
   $rd: names 0..7=r0..r7; written
-  $imm: R_TOYSHORT_8 R_TOYSHORT_PC8
+  $imm: no relocations
   implicit sp: read
   loads 32 bits at sp + $imm
 
 STSP: 2 bytes
   $rs: names 0..7=r0..r7; read
-  $imm: R_TOYSHORT_8 R_TOYSHORT_PC8
+  $imm: no relocations
   implicit sp: read
   stores 32 bits at sp + $imm
 
 ADDSP: 2 bytes
-  $imm: R_TOYSHORT_8 R_TOYSHORT_PC8
+  $imm: no relocations
   implicit sp: read and written
 
 MOV: 2 bytes

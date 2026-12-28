@@ -1,7 +1,8 @@
 //! `vb model <isa>` prints what the generators know about a target.
-use std::io::Write;
+//! `vb generate <directory> <isa>...` writes LLVM targets.
+use std::{io::Write, path::Path};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use isa_abi::Abi;
 use isa_spec::machine::Machine;
 use model::TargetModel;
@@ -22,15 +23,29 @@ fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match arguments[..] {
-        ["model", isa] => {
-            let (machine, abi) = target(isa)?;
-            let model = TargetModel::derive(&machine, &abi);
-            let model = model.map_err(|error| anyhow!("{isa}: {error}"))?;
+        ["model", isa] => with_model(isa, |model| {
             write!(std::io::stdout(), "{model}")?;
             Ok(())
+        }),
+        ["generate", directory, ref isas @ ..] if !isas.is_empty() => {
+            for isa in isas {
+                with_model(isa, |model| {
+                    let files = emit::emit(model).map_err(|error| anyhow!("{isa}: {error}"))?;
+                    let directory = Path::new(directory).join(&model.names.id);
+                    emit::write(&directory, &files)
+                        .with_context(|| format!("cannot write {}", directory.display()))
+                })?;
+            }
+            Ok(())
         }
-        _ => bail!("usage: vb model <isa>"),
+        _ => bail!("usage: vb model <isa>\n       vb generate <directory> <isa>..."),
     }
+}
+
+fn with_model(isa: &str, action: impl FnOnce(&TargetModel) -> Result<()>) -> Result<()> {
+    let (machine, abi) = target(isa)?;
+    let model = TargetModel::derive(&machine, &abi);
+    action(&model.map_err(|error| anyhow!("{isa}: {error}"))?)
 }
 
 fn target(name: &str) -> Result<(Machine, Abi)> {

@@ -13,7 +13,7 @@ ADD_RI_LO: 4 bytes
 
 ADD_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
 
 ADDS_RI_LO: 4 bytes
@@ -27,7 +27,7 @@ ADDS_RI_LO: 4 bytes
 
 ADDS_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
   implicit sr_z: written
   implicit sr_n: written
@@ -42,7 +42,7 @@ ADDC_RI_LO: 4 bytes
 
 ADDC_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
   implicit sr_c: read
 
@@ -57,7 +57,7 @@ ADDCS_RI_LO: 4 bytes
 
 ADDCS_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
   implicit sr_z: written
   implicit sr_n: written
@@ -71,7 +71,7 @@ SUB_RI_LO: 4 bytes
 
 SUB_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
 
 SUBS_RI_LO: 4 bytes
@@ -85,7 +85,7 @@ SUBS_RI_LO: 4 bytes
 
 SUBS_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
   implicit sr_z: written
   implicit sr_n: written
@@ -100,7 +100,7 @@ SUBB_RI_LO: 4 bytes
 
 SUBB_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
   implicit sr_c: read
 
@@ -115,7 +115,7 @@ SUBBS_RI_LO: 4 bytes
 
 SUBBS_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
   implicit sr_z: read and written
   implicit sr_n: written
@@ -157,7 +157,7 @@ OR_RI_LO: 4 bytes
 
 OR_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
 
 ORS_RI_LO: 4 bytes
@@ -171,7 +171,7 @@ ORS_RI_LO: 4 bytes
 
 ORS_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
   implicit sr_z: written
   implicit sr_n: written
@@ -185,7 +185,7 @@ XOR_RI_LO: 4 bytes
 
 XOR_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
 
 XORS_RI_LO: 4 bytes
@@ -199,7 +199,7 @@ XORS_RI_LO: 4 bytes
 
 XORS_RI_HI: 4 bytes
   $rs1: names 0..31=r0..r31; read
-  $imm: R_LANAI_HI16 R_LANAI_LO16
+  $imm: R_LANAI_HI16
   $rd: names 0..31=r0..r31; written
   implicit sr_z: written
   implicit sr_n: written
