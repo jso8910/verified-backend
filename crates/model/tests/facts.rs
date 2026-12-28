@@ -1,11 +1,18 @@
 //! Compares every derived fact with concrete runs of each instruction.
 mod common;
 
+use isa_abi::Abi;
+use isa_spec::machine::Machine;
+
 use common::{
-    Checker, form, relocations,
+    Checker, form, inverse, relocations,
     toys::{self, SP, Target, gpr, slots2, stack16},
 };
-use model::{Access, Address, Base, Destination, IdiomOperand, TargetModel, Write};
+use model::{Access, Address, Base, Destination, Idiom, IdiomOperand, TargetModel, Write};
+
+fn derive<'a>(machine: &'a Machine, abi: &'a Abi) -> TargetModel<'a> {
+    TargetModel::derive(machine, abi).unwrap_or_else(|e| panic!("{}: {e}", machine.name))
+}
 
 const RUNS: usize = 1500;
 
@@ -19,7 +26,7 @@ const WRITTEN: Access = Access {
 };
 
 fn check(Target { machine, abi }: &Target, look: impl FnOnce(&TargetModel)) {
-    let model = TargetModel::derive(machine, abi).unwrap_or_else(|e| panic!("{e}"));
+    let model = derive(machine, abi);
     Checker::new(&model).check_all(RUNS);
     look(&model);
 }
@@ -30,11 +37,6 @@ fn accesses(model: &TargetModel, name: &str) -> Vec<Access> {
         .iter()
         .map(|o| o.access)
         .collect()
-}
-
-fn inverse<'m>(model: &'m TargetModel, name: &str) -> Option<&'m str> {
-    let inverse = form(model, name).transfer.as_ref()?.inverse?;
-    Some(&model.syntax.forms[inverse].form.name)
 }
 
 #[test]
@@ -90,36 +92,14 @@ fn or1k() {
 #[test]
 fn return_address_on_the_stack() {
     check(&stack16(), |model| {
-        let two_address = Access {
-            read: true,
-            write: Write::Always,
-        };
-        assert_eq!(accesses(model, "ADD"), [READ, two_address]);
-        assert_eq!(form(model, "ADD").implicit.len(), 2);
-        let keeps = Access {
-            read: false,
-            write: Write::Sometimes,
-        };
-        assert_eq!(accesses(model, "MOVZ"), [READ, keeps]);
         // A base plus a register is not an address that the model describes.
         assert_eq!(form(model, "LOAD").memory[0].address, None);
-        let literal = form(model, "LOAD_LITERAL").memory[0].address.clone();
-        let expected = Address {
-            base: Base::Fixed(gpr(toys::PC)),
-            offset: Some(1),
-            constant: -4,
-        };
-        assert_eq!(literal, Some(expected));
         let push = form(model, "PUSH").memory[0].address.clone().unwrap();
         assert_eq!((push.base, push.constant), (Base::Fixed(gpr(SP)), -4));
-        assert_eq!(inverse(model, "BZ"), Some("BNZ"));
-        assert_eq!(inverse(model, "BC"), None);
-        assert_eq!(inverse(model, "BZC"), None);
         let ret = form(model, "RET").transfer.as_ref().unwrap();
         assert_eq!(ret.target, Destination::Memory(0));
         assert_eq!(form(model, "LOAD_IMMEDIATE").size, 4);
 
-        assert_eq!(relocations(model, "BZ", "target"), ["BRANCH"]);
         assert_eq!(relocations(model, "JUMP", "target"), ["JUMP"]);
         assert_eq!(
             relocations(model, "LOAD_IMMEDIATE", "imm"),
@@ -143,10 +123,6 @@ fn two_delay_slots() {
             let transfer = form(model, name).transfer.as_ref().unwrap();
             assert_eq!(transfer.link, Some(Base::Fixed(gpr(toys::LINK))));
         }
-        assert_eq!(inverse(model, "BLT"), Some("BGE"));
-        assert_eq!(inverse(model, "BGT"), None);
-        // The operand decides when it jumps, so it is its own inverse nowhere.
-        assert_eq!(inverse(model, "BRANCH"), None);
         // It changes rd in every case, and ra too if they differ.
         let update = accesses(model, "LOAD_UPDATE");
         assert_eq!(update[0], WRITTEN);
@@ -167,10 +143,8 @@ fn two_delay_slots() {
             None
         );
         assert!(form(model, "NESTED").implicit.is_empty());
-        for name in ["LOAD_UNSIGNED", "LOAD_ROTATED"] {
-            let address = form(model, name).memory[0].address.clone().unwrap();
-            assert_eq!((address.offset, address.constant), (Some(2), 0));
-        }
+        let unsigned = &form(model, "LOAD_UNSIGNED").memory[0].address;
+        assert_eq!(unsigned.as_ref().unwrap().offset, Some(2));
         let jump = form(model, "JUMP_PLAIN").transfer.clone().unwrap();
         let expected = Destination::Register(Address {
             base: Base::Operand(0),
@@ -183,5 +157,70 @@ fn two_delay_slots() {
         assert_eq!(ret[..], [14, -8].map(IdiomOperand::Value));
         assert_eq!(relocations(model, "CALL", "target"), ["CALL"]);
         assert_eq!(relocations(model, "BLT", "target"), ["BRANCH"]);
+    });
+}
+
+/// Checks the shared toy ISA with this name.
+fn check_shared(name: &str, look: impl FnOnce(&TargetModel)) {
+    let mut toys = toy_isas::all().into_iter();
+    let (machine, abi) = toys.find(|(m, _)| m.name == name).unwrap();
+    check(&Target { machine, abi }, look);
+}
+
+fn idiom_form<'m>(model: &'m TargetModel, idiom: &Idiom) -> &'m str {
+    &model.syntax.forms[idiom.form].form.name
+}
+
+#[test]
+fn toymin() {
+    check_shared("toymin", |model| {
+        assert_eq!(inverse(model, "BLTU"), Some("BGEU"));
+        assert_eq!(idiom_form(model, &model.idioms.nop), "NOP");
+        assert_eq!(model.idioms.ret.operands, [IdiomOperand::Value(15)]);
+    });
+}
+
+#[test]
+fn toyflags() {
+    check_shared("toyflags", |model| {
+        assert_eq!(form(model, "ADD").implicit.len(), 4);
+        assert!(form(model, "MOV").implicit.is_empty());
+        assert_eq!(form(model, "CALL").delay_slots, 1);
+        // The address after the slot.
+        let call = form(model, "CALL").transfer.as_ref().unwrap();
+        assert!(call.link.is_some());
+        for (a, b) in [("BEQ", "BNE"), ("BLT", "BGE"), ("BCS", "BCC")] {
+            assert_eq!(inverse(model, a), Some(b));
+        }
+    });
+}
+
+#[test]
+fn toyshort() {
+    check_shared("toyshort", |model| {
+        let both = Access {
+            read: true,
+            write: Write::Always,
+        };
+        assert_eq!(accesses(model, "ADD"), [both, READ]);
+        // The base is the PC as an instruction reads it, 4 after its address.
+        let pool = form(model, "LDPC").memory[0].address.clone().unwrap();
+        assert_eq!(pool.base, Base::Fixed(model.machine.isa.pc));
+        assert_eq!((pool.offset, pool.constant), (Some(1), -4));
+        assert_eq!(idiom_form(model, &model.idioms.nop), "NOP");
+        assert_eq!(idiom_form(model, &model.idioms.ret), "RET");
+    });
+}
+
+#[test]
+fn toymixed() {
+    check_shared("toymixed", |model| {
+        let write = accesses(model, "CMOVZ")[0].write;
+        assert_eq!(write, Write::Sometimes);
+        let sizes = ["CMV", "ADD", "MOVI32"].map(|name| form(model, name).size);
+        assert_eq!(sizes, [2, 4, 6]);
+        // The shorter instruction wins.
+        assert_eq!(idiom_form(model, &model.idioms.jump_register), "CJR");
+        assert_eq!(idiom_form(model, &model.idioms.ret), "CRET");
     });
 }

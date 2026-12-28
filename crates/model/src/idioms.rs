@@ -1,5 +1,7 @@
 //! Searches for instructions with fixed roles. Each candidate is compared with
 //! the effects that its role requires, for all states.
+use std::cmp::Reverse;
+
 use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::{
     instruction_semantics::{Effect, Expr, add, read_memory},
@@ -7,7 +9,7 @@ use isa_spec::{
 };
 
 use crate::{
-    Address, Base, Destination, Idiom, IdiomOperand, Idioms,
+    Address, Base, Destination, Idiom, IdiomOperand, Idioms, MemoryModel, Write,
     context::{Context, number},
     form::{Form, offset},
     instruction::{Facts, aligned},
@@ -53,6 +55,12 @@ fn register(form: &Form, index: usize) -> Expr {
         .read(selector.expect("a base is a register operand"), 32)
 }
 
+/// Orders forms that do the same: first the shortest, then the one with the
+/// fewest operands.
+fn simplicity(facts: &Facts) -> (u8, usize) {
+    (facts.model.size, facts.model.operands.len())
+}
+
 /// The shortest form without effects, first among the aliases that take no
 /// operands, since those include the one meant as a no-operation.
 pub(crate) fn nop(facts: &[Facts], syntax: &ResolvedSyntax) -> Result<Idiom, String> {
@@ -71,13 +79,16 @@ pub(crate) fn nop(facts: &[Facts], syntax: &ResolvedSyntax) -> Result<Idiom, Str
         let from_aliases = syntax.aliases.iter().filter_map(|alias| {
             let values = alias.alias.operands.iter().map(|operand| match operand {
                 AliasOperand::Value(value) => Some(IdiomOperand::Value(*value)),
-                AliasOperand::Named(_) => None,
+                AliasOperand::Named(_) | AliasOperand::Several(_) => None,
             });
             Some((alias.target, values.collect::<Option<Vec<_>>>()?))
         });
         let from_aliases = from_aliases.filter(|(form, _)| suitable(&facts[*form]));
-        let searched = facts.iter().enumerate().filter(|(_, f)| suitable(f));
-        let searched = searched.flat_map(|(i, f)| {
+        let mut searched: Vec<_> = facts.iter().enumerate().collect();
+        searched.retain(|(_, f)| suitable(f));
+        // An instruction meant for this has no effects with any operands.
+        searched.sort_by_key(|(_, f)| !f.form.effects.is_empty());
+        let searched = searched.into_iter().flat_map(|(i, f)| {
             let operands = candidates(&f.form, None, 0);
             operands.into_iter().map(move |values| (i, values))
         });
@@ -100,16 +111,13 @@ fn choose<'a>(form: &Form<'a>, operands: &[IdiomOperand]) -> Result<Option<Form<
             IdiomOperand::Argument => None,
         })
     });
-    Form::with_operands(
-        form.context,
-        form.syntax,
-        &raw.collect::<Result<Vec<_>, String>>()?,
-    )
+    form.with_operands(&raw.collect::<Result<Vec<_>, String>>()?)
 }
 
 /// Operand values worth trying, in a fixed order.
 fn candidates(form: &Form, argument: Option<usize>, cancel: i64) -> Vec<Vec<IdiomOperand>> {
     let registers = &form.context.abi.registers;
+    let isa = &form.context.machine.isa;
     let link = match registers.return_address {
         ReturnAddress::Register(register) => Some(register),
         ReturnAddress::Stack { .. } => None,
@@ -129,11 +137,17 @@ fn candidates(form: &Form, argument: Option<usize>, cancel: i64) -> Vec<Vec<Idio
                 let value = |register| named.iter().find(|(_, r)| *r == register);
                 let free = free.iter().find_map(|&register| value(register));
                 let zero = registers.zero.and_then(value);
-                let named = zero.into_iter().chain(free).chain(link.and_then(value));
+                let fixed = [link, Some(isa.sp.register), Some(isa.pc)];
+                let fixed = fixed.into_iter().flatten().filter_map(value);
+                let named = zero.into_iter().chain(free).chain(fixed);
                 named.map(|(value, _)| *value).collect()
             }
             OperandKind::Names(names) => names.iter().map(|(value, _)| (*value).into()).collect(),
-            OperandKind::RegisterList => vec![0],
+            OperandKind::RegisterList => {
+                let mut bits = form.registers[index].iter();
+                let pc = bits.find(|(_, register)| *register == isa.pc);
+                pc.map(|(bit, _)| 1 << bit).into_iter().collect()
+            }
             _ => vec![0, cancel, 1, -1],
         };
         let mut seen = vec![];
@@ -223,7 +237,7 @@ impl<'s, 'a> Search<'s, 'a> {
 
     /// The first idiom that goes to its argument and stores the return address
     /// as `entry` asks. Forms with the widest argument are tried first, so
-    /// that a jump has the longest range.
+    /// that a jump has the longest range, and then the simplest.
     fn find(
         &self,
         argument: fn(&Facts) -> Option<Argument>,
@@ -236,7 +250,8 @@ impl<'s, 'a> Search<'s, 'a> {
             .collect();
         forms.sort_by_key(|(_, facts, argument)| {
             let operand = facts.form.operand(argument.index);
-            std::cmp::Reverse(operand.bits.len() + usize::from(operand.operand.low_zeros))
+            let reach = operand.bits.len() + usize::from(operand.operand.low_zeros);
+            (Reverse(reach), simplicity(facts))
         });
         for (form, facts, argument) in forms {
             for operands in candidates(&facts.form, Some(argument.index), argument.cancel) {
@@ -340,34 +355,58 @@ impl<'s, 'a> Search<'s, 'a> {
     }
 
     fn ret(&self, entry: Entry) -> Result<Option<Idiom>, String> {
-        let (target, goal) = match (entry, self.context.abi.registers.return_address) {
-            (
-                Entry::Stack {
-                    offset: slot,
-                    pushed,
-                },
-                _,
-            ) => {
-                let slot = offset(self.stack_pointer(), slot.into());
-                let pushed = pushed.expect("a call was found first");
-                (read_memory(slot, 32), self.move_stack(pushed))
-            }
-            (_, ReturnAddress::Register(link)) => (self.context.read(number(link), 32), vec![]),
-            (_, ReturnAddress::Stack { .. }) => return Ok(None),
-        };
+        let (target, goal, slot): (_, _, i64) =
+            match (entry, self.context.abi.registers.return_address) {
+                (
+                    Entry::Stack {
+                        offset: slot,
+                        pushed,
+                    },
+                    _,
+                ) => {
+                    let address = offset(self.stack_pointer(), slot.into());
+                    let pushed = pushed.expect("a call was found first");
+                    (
+                        read_memory(address, 32),
+                        self.move_stack(pushed),
+                        slot.into(),
+                    )
+                }
+                (_, ReturnAddress::Register(link)) => {
+                    (self.context.read(number(link), 32), vec![], 0)
+                }
+                (_, ReturnAddress::Stack { .. }) => return Ok(None),
+            };
         let goal = [goal, vec![self.go_to(target.clone())]].concat();
-        for (form, facts) in self.facts.iter().enumerate() {
-            let model = &facts.model;
-            let cancel = match (&model.transfer, facts.form.syntax.form.side_effects) {
-                (Some(transfer), false) => match &transfer.target {
-                    Destination::Register(address) => -address.constant,
-                    Destination::Memory(index) => {
-                        let address = &model.memory[*index].address;
-                        address.as_ref().map_or(0, |a| -a.constant)
-                    }
-                    _ => continue,
-                },
-                _ => continue,
+        let machine = self.context.machine;
+        // A load can name the PC as its destination. The model has no delay
+        // slots for that.
+        let can_load_pc = |facts: &Facts| {
+            let mut operands = facts.model.operands.iter();
+            machine.delay_slots == 0
+                && operands.any(|operand| {
+                    let mut registers = operand.registers.iter();
+                    operand.access.write != Write::Never
+                        && registers.any(|(_, r)| *r == machine.isa.pc)
+                })
+        };
+        let forms = self.facts.iter().enumerate();
+        let mut forms: Vec<_> = forms
+            .filter(|(_, f)| !f.form.syntax.form.side_effects)
+            .filter(|(_, f)| f.model.transfer.is_some() || can_load_pc(f))
+            .collect();
+        forms.sort_by_key(|(_, facts)| (facts.model.transfer.is_none(), simplicity(facts)));
+        for (form, facts) in forms {
+            let memory = &facts.model.memory;
+            let to_slot = |access: Option<&MemoryModel>| {
+                let address = access.and_then(|access| access.address.as_ref());
+                slot - address.map_or(0, |a| a.constant)
+            };
+            let cancel = match facts.model.transfer.as_ref().map(|t| &t.target) {
+                Some(Destination::Label(_) | Destination::Other) => continue,
+                Some(Destination::Register(address)) => -address.constant,
+                Some(Destination::Memory(index)) => to_slot(memory.get(*index)),
+                None => to_slot(memory.first()),
             };
             for operands in candidates(&facts.form, None, cancel) {
                 if let Some(chosen) = choose(&facts.form, &operands)?

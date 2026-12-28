@@ -9,7 +9,11 @@ use isa_spec::{
     syntax::OperandKind,
 };
 
-use crate::{Write, instruction::Facts};
+use crate::{
+    Write,
+    form::{Form, Named, Read},
+    instruction::Facts,
+};
 
 const REGISTER_BITS: u8 = 32;
 const MAX_INSTRUCTION_BITS: usize = 64;
@@ -97,6 +101,28 @@ pub(crate) fn check_registers(facts: &[Facts], abi: &Abi) -> Result<(), String> 
     check_banks(&choices)
 }
 
+/// Whether the form fills a register that an operand names from the values of
+/// two others, not counting the stack pointer and the PC.
+fn combines(form: &Form) -> bool {
+    let isa = &form.context.machine.isa;
+    form.register_writes().any(|(_, register, value)| {
+        let mut sources = vec![];
+        form.reads_in(value, &mut vec![], &mut |read, _| {
+            if let Read::Register {
+                selector,
+                width: 32,
+            } = read
+            {
+                sources.extend(form.name(&selector));
+            }
+        });
+        sources.retain(|s| ![isa.sp.register, isa.pc].map(Named::Fixed).contains(s));
+        value.expr_width() == Some(32)
+            && matches!(form.name(register), Ok(Named::Operand(_)))
+            && sources.iter().any(|source| *source != sources[0])
+    })
+}
+
 fn check_accumulator(facts: &[Facts], choices: &[Choice]) -> Result<(), String> {
     // An instruction that updates a register without an operand for it.
     let implicit = facts.iter().find_map(|facts| {
@@ -109,15 +135,7 @@ fn check_accumulator(facts: &[Facts], choices: &[Choice]) -> Result<(), String> 
         });
         updated.map(|(register, _)| (&facts.form, *register))
     });
-    let computes = |facts: &Facts| {
-        let operands = || facts.model.operands.iter().map(|operand| operand.access);
-        let implicit = facts.model.implicit.iter();
-        let implicit = implicit.filter(|(r, access)| r.width == REGISTER_BITS && access.read);
-        let sources = operands().filter(|a| a.read).count() + implicit.count();
-        facts.model.memory.is_empty()
-            && operands().any(|access| access.write != Write::Never)
-            && sources >= 2
-    };
+    let computes = |facts: &Facts| facts.model.memory.is_empty() && combines(&facts.form);
     if let Some((form, register)) = implicit
         && !facts.iter().any(computes)
     {

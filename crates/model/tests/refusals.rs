@@ -5,13 +5,13 @@ use common::{
     Checker,
     toys::{self, *},
 };
-use isa_abi::registers::Preservation;
+use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::{
     instruction_semantics::*,
     isa_specification::{StackDirection, field_in},
     syntax::{Operand, OperandKind},
 };
-use model::TargetModel;
+use model::{IdiomOperand, TargetModel};
 
 /// The plain ISA with more instructions, or with one replaced.
 fn plain_with(changes: Vec<Toy>) -> Target {
@@ -67,6 +67,20 @@ fn add_among(name: &str, opcode: &str, patterns: [&str; 1]) -> Toy {
 #[test]
 fn plain_is_accepted() {
     accept(&plain_with(vec![]));
+}
+
+#[test]
+fn shared_cases() {
+    for case in toy_isas::rejected::all() {
+        let toy_isas::rejected::Rejected {
+            name,
+            machine,
+            abi,
+            reason,
+        } = case;
+        let error = error(&Target { machine, abi });
+        assert!(error.contains(reason), "{name}: no `{reason}` in: {error}");
+    }
 }
 
 #[test]
@@ -138,8 +152,29 @@ fn accumulators() {
         &toys::target("plain", toys, vec![]),
         &["accumulator", "ACCUMULATE", "r0"],
     );
-    // A multiply-accumulate does not make one, nor does a two-address form.
+    // A multiply-accumulate beside `add` does not make one.
     accept(&plain_with(vec![update()]));
+
+    // Nor does an instruction that moves two values, or sets a flag.
+    let exchange = toy(
+        "exchange",
+        "1001 %ra:4 000000000000000000000000",
+        vec![set_fixed(0, field("ra")), set("ra", fixed(0))],
+    );
+    let flag = register_field("flag");
+    let compare = Effect::write_register(flag, equal(field("ra"), field("rb")));
+    let mut compare = toy(
+        "compare",
+        "1010 %flag:5 %ra:4 %rb:4 000000000000000",
+        vec![compare],
+    );
+    compare.0.forms[0].when = field_in("flag", ["1000x"]);
+    for other in [exchange, compare] {
+        let mut toys = plain();
+        toys.retain(|toy| toy.0.name != "add");
+        toys.extend([update(), other]);
+        refuse(&toys::target("plain", toys, vec![]), &["accumulator"]);
+    }
 
     // Four registers are enough for `add` and an address, but not for this.
     let few = |toys| {
@@ -263,6 +298,15 @@ fn operands_that_are_not_one_register() {
     refuse(&target, &["ADD", "12 is not a register"]);
 }
 
+/// As in RISC-V's compressed instructions.
+#[test]
+fn short_register_operands() {
+    let number = concat([constant(1, 1), immediate_field("ra")]);
+    let clear = vec![Effect::write_register(number, c32(0))];
+    let fields = "1000 %ra:3 0000000000000000000000000";
+    accept(&plain_with(vec![toy("clear", fields, clear)]));
+}
+
 #[test]
 fn zero_register() {
     let mut target = plain_with(vec![]);
@@ -381,6 +425,35 @@ fn calls_through_the_stack() {
     refuse(&conditional, &["calls a label"]);
     // Pops less than the call pushed.
     refuse(&with_call("call", -8, 0), &["returns to the address"]);
+
+    // The call stores below the stack pointer without moving it, and the return
+    // is a load with operands for the base and the offset.
+    let with_load = |fields: &str, offset: i64, effect: fn(Expr) -> Effect| {
+        let mut target = with_call("call", 0, -4);
+        target.abi.registers.return_address = ReturnAddress::Stack { offset: -4 };
+        let load = toy(
+            "ret",
+            fields,
+            vec![effect(add(field("ra"), signed("offset", 0)))],
+        );
+        let instructions = &mut target.machine.isa.instructions;
+        instructions.retain(|i| !["ret", "call_register"].contains(&&*i.name));
+        instructions.push(load.0);
+        let forms = &mut target.machine.syntax.forms;
+        forms.retain(|f| !["ret", "call_register"].contains(&&*f.instruction));
+        forms.push(load.1);
+        let model = TargetModel::derive(&target.machine, &target.abi);
+        let model = model.unwrap_or_else(|error| panic!("{error}"));
+        Checker::new(&model).check_all(300);
+        let values = &model.idioms.ret.operands;
+        assert!(values.ends_with(&[SP.into(), offset].map(IdiomOperand::Value)));
+    };
+    with_load("%ra:4 offset:8 1111", -4, |address| {
+        set_fixed(PC, read_memory(address, 32))
+    });
+    with_load("%rd:4 %ra:4 offset:4 1111", -4, |address| {
+        set("rd", read_memory(address, 32))
+    });
 
     // A call through a register must push as much as the other call.
     let target = with_call("call_register", -8, 0);

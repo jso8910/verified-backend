@@ -1,5 +1,5 @@
 //! Matches the bits that relocations patch with those of operands.
-use isa_abi::elf::{ByteOrder, Relocation};
+use isa_abi::elf::{ByteOrder, Formula, Relocation};
 use isa_spec::syntax::{OperandKind, ResolvedForm};
 
 use crate::context::Context;
@@ -28,8 +28,9 @@ pub(crate) fn matching(context: &Context, form: &ResolvedForm, operand: usize) -
                 return false;
             };
             let expected = operand.bits.iter().zip(lowest..);
-            // A label is the whole relocated value, with nothing cut or rounded.
-            let whole = lowest == usize::from(operand.operand.low_zeros)
+            // A label is the whole distance, with nothing cut or rounded.
+            let whole = relocation.formula == Formula::PcRelative
+                && lowest == usize::from(operand.operand.low_zeros)
                 && relocation.patches.iter().all(|p| p.rounding == 0);
             let is_label = matches!(operand.operand.kind, OperandKind::PcRelative { .. });
             patched

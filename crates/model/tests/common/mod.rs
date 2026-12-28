@@ -12,7 +12,10 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
 };
 
-use isa_abi::{elf::ByteOrder, registers::ReturnAddress};
+use isa_abi::{
+    elf::{ByteOrder, Formula},
+    registers::ReturnAddress,
+};
 use isa_spec::{
     effect_analysis::{Accesses, KnownAccesses, analyze},
     evaluator::{Fault, PreparedInstruction, ReadState, WriteSet},
@@ -141,6 +144,8 @@ struct Seen {
     unwritten: BTreeSet<Place>,
     loads_or_stores: BTreeSet<usize>,
     transferred: bool,
+    /// Went where the model says.
+    arrived: bool,
     continued: bool,
 }
 
@@ -434,7 +439,7 @@ impl<'m> Checker<'m> {
         context: &str,
     ) {
         let facts = &self.model.instructions[form];
-        let Some(target) = writes.pc() else {
+        let Some(target) = self.jump(form, state, writes) else {
             seen.continued = true;
             let transfer = facts.transfer.as_ref();
             assert!(
@@ -443,23 +448,29 @@ impl<'m> Checker<'m> {
             );
             return;
         };
-        seen.transferred = true;
+        let own = state.own_address();
         let transfer = facts.transfer.as_ref();
         let transfer = transfer.unwrap_or_else(|| panic!("{context}: transfers"));
-        let own = state.own_address();
+        seen.transferred = true;
         let expected = match &transfer.target {
             Destination::Label(index) => Some(own.wrapping_add(operands[*index] as u32)),
             Destination::Register(address) => Some(self.address(form, operands, address, state)),
             Destination::Memory(index) => {
                 let address = facts.memory[*index].address.as_ref();
-                address.map(|a| state.word(self.address(form, operands, a, state)))
+                let address = address.map(|a| self.address(form, operands, a, state));
+                // Where else it could load from is not known, unless it loads
+                // one word.
+                let loads = state.loads.borrow().clone();
+                let only = loads.first().filter(|_| loads.len() == 4).copied();
+                address.or(only).map(|a| state.word(a))
             }
             Destination::Other => None,
         };
         if let Some(expected) = expected
             && expected.is_multiple_of(self.machine().instruction_alignment)
         {
-            assert_eq!(target as u32, expected, "{context}: target");
+            assert_eq!(target, expected, "{context}: target");
+            seen.arrived = true;
         }
         if let Some(link) = transfer.link {
             let register = match link {
@@ -473,6 +484,16 @@ impl<'m> Checker<'m> {
                 assert_eq!(value.value as u32, own.wrapping_add(self.after(form)));
             }
         }
+    }
+
+    /// Where the instruction goes. `None` if a conditional one goes to the next
+    /// instruction, which some specifications write as a jump.
+    fn jump(&self, form: usize, state: &TestState, writes: &WriteSet) -> Option<u32> {
+        let target = writes.pc()? as u32;
+        let next = state.own_address().wrapping_add(self.after(form));
+        let transfer = self.model.instructions[form].transfer.as_ref();
+        let conditional = transfer.is_some_and(|t| t.conditional);
+        (!conditional || target != next).then_some(target)
     }
 
     /// Distance from an instruction to the one after its delay slots.
@@ -509,6 +530,11 @@ impl<'m> Checker<'m> {
         }
         if let Some(transfer) = &model.transfer {
             assert!(seen.transferred, "{name}: never transfers");
+            // Loaded targets are often unaligned.
+            assert!(
+                seen.arrived || transfer.target == Destination::Other,
+                "{name}: never goes to its target"
+            );
             assert!(
                 !transfer.conditional || seen.continued,
                 "{name}: always transfers"
@@ -520,12 +546,16 @@ impl<'m> Checker<'m> {
     fn check_inverse(&mut self, form: usize, inverse: usize) {
         for _ in 0..200 {
             let operands = self.operands(form);
+            // A branch to the next instruction looks as if it was not taken.
+            if operands.contains(&self.after(form).into()) {
+                continue;
+            }
             let state = TestState::new(self.machine(), &mut self.rng);
             let [ours, theirs] = [form, inverse].map(|form| {
                 let decoded = self.decoded(form, &operands);
                 let prepared = PreparedInstruction::for_machine(&decoded, self.machine());
                 let writes = prepared.unwrap().writes(&state).unwrap();
-                writes.pc()
+                self.jump(form, &state, &writes)
             });
             assert_ne!(ours.is_some(), theirs.is_some(), "{operands:?}");
         }
@@ -582,7 +612,8 @@ impl<'m> Checker<'m> {
                     OperandKind::Immediate { .. } | OperandKind::PcRelative { .. }
                 );
                 let is_label = matches!(operand.operand.kind, OperandKind::PcRelative { .. });
-                let whole = first == usize::from(operand.operand.low_zeros)
+                let whole = relocation.formula == Formula::PcRelative
+                    && first == usize::from(operand.operand.low_zeros)
                     && relocation.patches.iter().all(|p| p.rounding == 0);
                 let bits: Vec<u64> = operand.bits.iter().map(|bit| 1 << bit).collect();
                 let expected = fits && linear && bits == patched && (whole || !is_label);
@@ -744,7 +775,12 @@ impl<'m> Checker<'m> {
 
     /// Every check on every form.
     pub fn check_all(&mut self, runs: usize) {
-        for form in 0..self.model.instructions.len() {
+        self.check_forms(0..self.model.instructions.len(), runs);
+        self.check_idioms();
+    }
+
+    pub fn check_forms(&mut self, forms: impl Iterator<Item = usize>, runs: usize) {
+        for form in forms {
             self.check_form(form, runs);
             self.check_relocations(form);
             let transfer = self.model.instructions[form].transfer.as_ref();
@@ -752,7 +788,6 @@ impl<'m> Checker<'m> {
                 self.check_inverse(form, inverse);
             }
         }
-        self.check_idioms();
     }
 }
 
@@ -761,6 +796,12 @@ pub fn form<'m>(model: &'m TargetModel, name: &str) -> &'m model::InstructionMod
     let mut forms = model.syntax.forms.iter();
     let index = forms.position(|f| f.form.name == name);
     &model.instructions[index.unwrap_or_else(|| panic!("no form {name}"))]
+}
+
+/// The name of a transfer's inverse.
+pub fn inverse<'m>(model: &'m TargetModel, name: &str) -> Option<&'m str> {
+    let inverse = form(model, name).transfer.as_ref()?.inverse?;
+    Some(&model.syntax.forms[inverse].form.name)
 }
 
 /// Names of a form's relocations, for the operand with this name.

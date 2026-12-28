@@ -116,7 +116,11 @@ impl<'a> Facts<'a> {
             let values = [&self.form, &other.form].map(|f| f.allowed[index].clone());
             if values[0] != values[1] {
                 let [ours, theirs] = values;
-                if !self.form.context.implies(&[], &equal(ours, theirs), &[])? {
+                if !self
+                    .form
+                    .context
+                    .implies(&[], &[], &equal(ours, theirs), &[])?
+                {
                     return Ok(false);
                 }
             }
@@ -414,11 +418,11 @@ fn address(
             };
             for constant in constants(form, expr, &sum, premises, is_target, alignment)? {
                 let sum = offset(sum.clone(), constant);
-                let mut premises = premises.to_vec();
-                if is_target {
-                    premises.push(aligned(form.context, sum.clone()));
-                }
-                if form.implies(&premises, &equal(expr.clone(), sum))? {
+                let found = match is_target {
+                    true => goes_to(form, expr, premises, &sum)?,
+                    false => form.implies(premises, &equal(expr.clone(), sum))?,
+                };
+                if found {
                     return Ok(Some(Address {
                         base: base(named),
                         offset: *operand,
@@ -469,6 +473,40 @@ pub(crate) fn aligned(context: &Context, address: Expr) -> Expr {
     }
 }
 
+/// Splits a guarded value or sum at the `Select`s in it.
+fn cases(guard: Expr, value: &Expr) -> Vec<(Expr, Expr)> {
+    match value {
+        Expr::Select {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            let taken = both(guard.clone(), (**condition).clone());
+            let other = both(guard, negate((**condition).clone()));
+            [cases(taken, when_true), cases(other, when_false)].concat()
+        }
+        Expr::Add(a, b) => {
+            let sums = cases(guard, a).into_iter().flat_map(|(guard, a)| {
+                let sums = cases(guard, b).into_iter();
+                sums.map(move |(guard, b)| (guard, add(a.clone(), b)))
+            });
+            sums.collect()
+        }
+        _ => vec![(guard, value.clone())],
+    }
+}
+
+/// The address after the instruction and its delay slots. `None` if it depends
+/// on which instructions are in the slots.
+fn next_address(form: &Form) -> Result<Option<Expr>, String> {
+    let size = form.syntax.pattern.len();
+    let slots = usize::from(form.delay_slots()?);
+    let mut others = form.context.machine.isa.instructions.iter();
+    let known = slots == 0 || others.all(|instruction| instruction.width == size);
+    let distance = (size / 8 * (slots + 1)) as i64;
+    Ok(known.then(|| offset(form.own_address(), distance)))
+}
+
 /// When the instruction transfers control, and how.
 fn transfer(
     form: &Form,
@@ -482,24 +520,48 @@ fn transfer(
         reads: vec![],
         writes: vec![],
     };
+    let own = form.own_address();
+    let next = next_address(form)?;
     let mut taken = bool_const(false);
     let mut target: Option<Expr> = None;
     for (guard, register, value) in form.register_writes() {
-        let guard = std::slice::from_ref(guard);
         // Writes through an operand that names the PC are left to the operand.
-        if accesses.name(register, guard)? != Named::Fixed(pc) || !form.possible(guard)? {
+        if accesses.name(register, std::slice::from_ref(guard))? != Named::Fixed(pc) {
             continue;
         }
-        target = Some(match target {
-            None => value.clone(),
-            Some(other) => select(guard[0].clone(), value.clone(), other),
-        });
-        taken = either(taken, guard[0].clone());
+        // Some specifications write the next address when a branch is not taken.
+        let mut jumps = vec![];
+        let all = cases(guard.clone(), value);
+        let count = all.len();
+        for (guard, value) in all {
+            let continues = match &next {
+                Some(next) => form.implies(
+                    std::slice::from_ref(&guard),
+                    &equal(value.clone(), next.clone()),
+                )?,
+                None => false,
+            };
+            if !continues {
+                jumps.push((guard, value));
+            }
+        }
+        if jumps.len() == count {
+            jumps = vec![(guard.clone(), value.clone())];
+        }
+        for (guard, value) in jumps {
+            if !form.possible(std::slice::from_ref(&guard))? {
+                continue;
+            }
+            target = Some(match target {
+                None => value,
+                Some(other) => select(guard.clone(), value, other),
+            });
+            taken = either(taken, guard);
+        }
     }
     let Some(target) = target else {
         return Ok((taken, None));
     };
-    let own = form.own_address();
     let premises = [taken.clone(), aligned(context, own.clone())];
     let conditional = !form.implies(&[], &taken)?;
     let transfer = Transfer {
@@ -511,6 +573,15 @@ fn transfer(
     Ok((taken, Some(transfer)))
 }
 
+/// Whether a transfer goes to `claimed` if that is an aligned address, which it
+/// must be in some state. Otherwise any claim about it would hold.
+fn goes_to(form: &Form, target: &Expr, premises: &[Expr], claimed: &Expr) -> Result<bool, String> {
+    let aligned = aligned(form.context, claimed.clone());
+    let premises = [premises, &[aligned]].concat();
+    let holds = form.implies(&premises, &equal(target.clone(), claimed.clone()))?;
+    Ok(holds && form.possible(&premises)?)
+}
+
 fn destination(
     form: &Form,
     target: &Expr,
@@ -519,11 +590,7 @@ fn destination(
     memory: &[MemoryModel],
     addresses: &[Expr],
 ) -> Result<Destination, String> {
-    let is_target = |claimed: &Expr| {
-        let aligned = aligned(form.context, claimed.clone());
-        let premises = [premises, &[aligned]].concat();
-        form.implies(&premises, &equal(target.clone(), claimed.clone()))
-    };
+    let is_target = |claimed: &Expr| goes_to(form, target, premises, claimed);
     for index in form.context.operands_in(target) {
         let operand = form.operand(index).operand;
         if !matches!(operand.kind, OperandKind::PcRelative { .. }) {

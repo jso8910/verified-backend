@@ -24,17 +24,17 @@ use isa_spec::{
     semantic_matching::{BitWord, Equivalence, Z3EquivalenceManager},
 };
 
-/// Bounds one solver query. Exceeding it is an error, never an answer. A few
-/// claims about register lists take seconds, and the rest milliseconds.
-const TIMEOUT: Duration = Duration::from_secs(60);
+/// Bounds one solver query. Exceeding it is an error, never an answer.
+/// `Z3EquivalenceManager` stops after five seconds in any case.
+const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Context<'a> {
     pub machine: &'a Machine,
     pub abi: &'a Abi,
     /// The ISA's registers and its PC.
     pub registers: Vec<ArchitecturalRegister>,
-    /// Identifier width of the virtual registers that hold operands. No
-    /// register of the ISA has it.
+    /// Identifier width of the virtual registers that hold operands. Those of
+    /// the ISA's registers are smaller.
     operand_width: u16,
     timeout: Duration,
     proved: RefCell<HashMap<Expr, bool>>,
@@ -194,15 +194,13 @@ impl<'a> Context<'a> {
         if !registers.contains(&isa.pc) {
             registers.push(isa.pc);
         }
-        let used = |width| {
-            let mut widths = registers.iter().map(|r| u16::from(r.identifier_width));
-            widths.any(|w| w == width)
-        };
-        let operand_width = (9..=128).find(|&width| !used(width));
+        let widths = registers.iter().map(|r| u16::from(r.identifier_width));
+        // Holds any operand's index and the number 255.
+        let operand_width = widths.fold(8, u16::max) + 1;
         Self {
             machine,
             abi,
-            operand_width: operand_width.expect("at most 256 registers share 120 widths"),
+            operand_width,
             registers,
             timeout: TIMEOUT,
             proved: RefCell::default(),
@@ -291,11 +289,13 @@ impl<'a> Context<'a> {
         Ok(true)
     }
 
-    /// Whether the premises imply the conclusion for all operand values and
-    /// states. A sample can only refute. A timeout is an error.
+    /// Whether the premises imply the conclusion for all states and all operand
+    /// values in `allowed`, which has a condition for each operand. The samples
+    /// have such values. They can only refute. A timeout is an error.
     pub fn implies(
         &self,
         premises: &[Expr],
+        allowed: &[Expr],
         conclusion: &Expr,
         samples: &[Sample],
     ) -> Result<bool, String> {
@@ -313,23 +313,11 @@ impl<'a> Context<'a> {
                 return Ok(false);
             }
         }
-        // Many claims need only the premises about their own operands. Leaving
-        // the others out makes the same claim recur, so its proof is reused.
-        let relevant = self.operands_in(conclusion);
-        let related: Vec<_> = facts
-            .iter()
-            .filter(|fact| !self.reads_state(fact))
-            .filter(|fact| self.operands_in(fact).is_subset(&relevant))
-            .cloned()
-            .collect();
-        if related.len() < facts.len()
-            && !relevant.is_empty()
-            && !self.reads_state(conclusion)
-            && self.valid(either(negate(all(related)), conclusion.clone()))?
-        {
-            return Ok(true);
-        }
-        self.valid(either(negate(all(facts)), conclusion.clone()))
+        let claim = either(negate(all(facts)), conclusion.clone());
+        let allowed = all(allowed.iter().cloned());
+        // Most claims hold without the limits on operands, which are the slow
+        // part. If that is false or undecided, ask with them.
+        Ok(self.valid(claim.clone()) == Ok(true) || self.valid(either(negate(allowed), claim))?)
     }
 
     /// Asks Z3 whether a one-bit expression is always 1.
@@ -337,35 +325,45 @@ impl<'a> Context<'a> {
         if let Some(&known) = self.proved.borrow().get(&claim) {
             return Ok(known);
         }
-        // Two one-instruction programs that store the claim and 1.
+        // Two programs, which store the claim and 1.
         let result = ArchitecturalRegister {
             identifier: u8::MAX,
             identifier_width: self.operand_width as u8,
             width: 1,
         };
-        let program = |name: &str, value: Expr| {
-            let write = Effect::write_register(number(result), value);
-            Instruction::new(name, 0).effect(write)
+        let mut steps = Steps {
+            first_width: self.operand_width + 1,
+            effects: vec![],
+            known: HashMap::new(),
         };
+        let value = steps.split(claim.clone());
+        let mut effects = steps.effects;
+        effects.push(Effect::write_register(number(result), value));
+        effects.push(Effect::write_register(number(result), bool_const(true)));
+        let instructions = effects.into_iter().enumerate();
         let isa = ISA {
             registers: vec![],
-            instructions: vec![
-                program("claim", claim.clone()),
-                program("true", bool_const(true)),
-            ],
+            instructions: instructions
+                .map(|(i, effect)| Instruction::new(i.to_string(), 0).effect(effect))
+                .collect(),
             ..self.machine.isa
         };
-        let run = |name: &str| {
-            Program::from_instructions(vec![DecodedInstruction {
-                name: name.into(),
-                form: InstructionForm::new(name),
+        let run = |instructions: &[Instruction]| {
+            let decoded = instructions.iter().map(|instruction| DecodedInstruction {
+                name: instruction.name.clone(),
+                form: InstructionForm::new("base"),
                 bits: vec![],
                 fields: vec![],
-            }])
+            });
+            Program::from_instructions(decoded.collect())
         };
+        let (one, claimed) = isa
+            .instructions
+            .split_last()
+            .expect("there are two or more");
         let answer = Z3EquivalenceManager::from_instructions_with_live_out_registers(
-            &run("claim"),
-            &run("true"),
+            &run(claimed),
+            &run(std::slice::from_ref(one)),
             &isa,
             vec![result],
         )
@@ -378,6 +376,48 @@ impl<'a> Context<'a> {
         };
         self.proved.borrow_mut().insert(claim, known);
         Ok(known)
+    }
+}
+
+/// Calculates an expression in steps, each of which fills one more virtual
+/// register. The checker rewrites every expression before it asks Z3, in a time
+/// that is exponential in the depth of its operators.
+struct Steps {
+    /// Identifier widths from here on belong to no other register.
+    first_width: u16,
+    effects: Vec<Effect>,
+    known: HashMap<Expr, Expr>,
+}
+
+impl Steps {
+    fn split(&mut self, expr: Expr) -> Expr {
+        let expr = expr.map_children(|child| self.split(child));
+        let is_step = matches!(
+            expr,
+            Expr::Select { .. }
+                | Expr::And(..)
+                | Expr::Or(..)
+                | Expr::Xor(..)
+                | Expr::Add(..)
+                | Expr::Sub(..)
+                | Expr::Mul(..)
+        );
+        let (true, Some(width)) = (is_step, expr.expr_width()) else {
+            return expr;
+        };
+        if let Some(step) = self.known.get(&expr) {
+            return step.clone();
+        }
+        // The checker has an array for each identifier width, so many widths
+        // keep the arrays small.
+        let index = self.effects.len() as u16;
+        let widths = 128 - self.first_width;
+        let step = constant((index / widths).into(), self.first_width + index % widths);
+        self.effects
+            .push(Effect::write_register(step.clone(), expr.clone()));
+        let step = read_register(step, width);
+        self.known.insert(expr, step.clone());
+        step
     }
 }
 
@@ -400,7 +440,7 @@ mod tests {
         let [a, b] = [0, 1].map(|index| zero_extend(context.operand(index, 32), 64));
         let product = constant(2_147_483_647 * 2_147_483_629, 64);
         let claim = not_expr(equal(mul(a, b), product));
-        let error = context.implies(&[], &claim, &[]).unwrap_err();
+        let error = context.implies(&[], &[], &claim, &[]).unwrap_err();
         assert!(error.contains("in time"), "{error}");
     }
 }

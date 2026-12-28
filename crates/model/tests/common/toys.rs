@@ -226,23 +226,11 @@ pub fn target(name: &str, toys: Vec<Toy>, relocations: Vec<Relocation>) -> Targe
     Target { machine, abi }
 }
 
-/// A 16-bit, two-address, little-endian ISA. Every calculation writes flags,
-/// calls push the return address, and PC reads give the address plus 4. One
-/// instruction has 32 bits. The opcode is in the lowest bits, which are stored
-/// first.
+/// A 16-bit little-endian ISA whose calls push the return address. PC reads give
+/// the address plus 4. One instruction has 32 bits. The opcode is in the lowest
+/// bits, which are stored first.
 pub fn stack16() -> Target {
-    let calculate = |name: &str, opcode: &str, value: Expr, carry: Expr| {
-        toy(
-            name,
-            &format!("{opcode} %rs:4 %rd:4 0000"),
-            vec![
-                set("rd", value.clone()),
-                set_flag(Z, equal(value, c32(0))),
-                set_flag(C, carry),
-            ],
-        )
-    };
-    let (rd, rs) = (|| field("rd"), || field("rs"));
+    let rs = || field("rs");
     let own = || sub(fixed(PC), c32(4));
     let push = |value| {
         vec![
@@ -250,63 +238,19 @@ pub fn stack16() -> Target {
             set_fixed(SP, sub(fixed(SP), c32(4))),
         ]
     };
-    let branch = |name: &str, opcode: &str, taken: Expr| {
-        let target = add(fixed(PC), signed("target", 1));
-        let fields = format!("target:9 {opcode} 0100");
-        toy(name, &fields, vec![set_fixed_if(taken, PC, target)]).with(label("target", 4, 1))
-    };
     let far = |name: &str, opcode: &str, mut effects: Vec<Effect>| {
         effects.push(set_fixed(PC, add(fixed(PC), signed("target", 1))));
         toy(name, &format!("target:11 {opcode} 0101"), effects).with(label("target", 4, 1))
     };
-    let conditional_move = Effect::write_register_if(read_flag(Z), register_field("rd"), rs());
     let mut toys = vec![
         // Not the best no-operation, because it is longer than another.
         toy("idle", "0000000000000000 0000 0001 0000 0111", vec![]),
-        calculate(
-            "add",
-            "0000",
-            add(rd(), rs()),
-            add_carry_out(rd(), rs(), bool_const(false), 32),
-        ),
-        calculate(
-            "adc",
-            "0001",
-            add(add(rd(), rs()), zero_extend(read_flag(C), 32)),
-            add_carry_out(rd(), rs(), read_flag(C), 32),
-        ),
         toy("mov", "0010 %rs:4 %rd:4 0000", vec![set("rd", rs())]),
-        toy("movz", "0011 %rs:4 %rd:4 0000", vec![conditional_move]),
         toy(
             "load",
             "%rd:4 %ra:4 %rb:4 0001",
             vec![set("rd", read_memory(add(field("ra"), field("rb")), 32))],
         ),
-        toy(
-            "store",
-            "%rs:4 %ra:4 offset:4 0010",
-            vec![Effect::write_memory(
-                add(field("ra"), signed("offset", 2)),
-                extract(rs(), 15, 0),
-                16,
-            )],
-        )
-        .with(Operand::immediate("offset", true, ["offset"]).low_zeros(2)),
-        // The address is relative to the PC.
-        toy(
-            "load_literal",
-            "%rd:4 literal:8 0011",
-            vec![set(
-                "rd",
-                read_memory(add(fixed(PC), signed("literal", 2)), 32),
-            )],
-        )
-        .with(label("literal", 4, 2)),
-        branch("bz", "000", read_flag(Z)),
-        branch("bnz", "001", not_expr(read_flag(Z))),
-        branch("bc", "010", read_flag(C)),
-        // Not the inverse of any other.
-        branch("bzc", "011", and_expr(read_flag(Z), read_flag(C))),
         // A shorter range than the next one.
         toy(
             "jump_near",
@@ -343,9 +287,10 @@ pub fn stack16() -> Target {
     let mut rounded = relocation("ROUNDED", 10, Formula::PcRelative, 2, &[(1, 5, 11)]);
     rounded.patches[0].rounding = 2;
     let relocations = vec![
-        relocation("BRANCH", 1, Formula::PcRelative, 2, &[(1, 7, 9)]),
+        relocation("ABSOLUTE", 1, Formula::Absolute, 2, &[(1, 5, 11)]),
         relocation("JUMP", 2, Formula::PcRelative, 2, &[(1, 5, 11)]),
-        // The same bits, but cut at another place.
+        // The same bits, but cut at another place. The one above is not a
+        // distance.
         relocation("JUMP_PAGE", 3, Formula::PcRelative, 2, &[(12, 5, 11)]),
         relocation("IMMEDIATE", 4, Formula::Absolute, 4, &[(0, 16, 16)]),
         // The upper halfword of a little-endian instruction, on its own.
@@ -399,10 +344,6 @@ pub fn slots2() -> Target {
         select(field_is("up", 1, 1), positive, sub(a(), magnitude()))
     };
     let byte = read_memory(add(a(), zero_extend(immediate_field("offset"), 32)), 8);
-    let rotated = rotate_right(
-        zero_extend(immediate_field("value"), 32),
-        mul(zero_extend(immediate_field("rotation"), 32), c32(2)),
-    );
     let limit = || immediate_field("limit");
     let nested = select(
         unsigned_less_than(limit(), constant(4, 12)),
@@ -419,19 +360,6 @@ pub fn slots2() -> Target {
         .with(label("target", 0, 2))
     };
     let less = || signed_less_than(a(), b());
-    let condition = select(
-        field_is("cond", 0, 2),
-        read_flag(Z),
-        select(
-            field_is("cond", 1, 2),
-            not_expr(read_flag(Z)),
-            bool_const(true),
-        ),
-    );
-    let names = ["eq", "ne", "al"].iter().zip(0..);
-    let names = names
-        .map(|(name, value)| (value, name.to_string()))
-        .collect();
     let not_zero = || not_expr(equal(a(), c32(0)));
     let choice = equal(immediate_field("cond"), constant(2, 2));
     let mut by_choice = toy(
@@ -440,23 +368,8 @@ pub fn slots2() -> Target {
         vec![set("rd", select(choice, b(), a()))],
     );
     by_choice.0.forms[0].when = field_in("cond", ["0x", "10"]);
-    let mut by_condition = toy(
-        "branch",
-        "0011 000000000000000 cond:2 target:11",
-        vec![set_fixed_if(
-            condition,
-            PC,
-            add(fixed(PC), signed("target", 2)),
-        )],
-    )
-    .operands(vec![
-        Operand::new("cond", OperandKind::Names(names), ["cond"]),
-        label("target", 0, 2),
-    ]);
-    by_condition.0.forms[0].when = field_in("cond", ["0x", "10"]);
     let toys = vec![
         calculate("add", "0000", add(a(), b())),
-        calculate("sub", "0001", sub(a(), b())),
         calculate("select", "0010", select(read_flag(Z), a(), b())),
         // A value that depends on whether two operands are equal.
         calculate(
@@ -467,11 +380,6 @@ pub fn slots2() -> Target {
                 c32(1),
                 a(),
             ),
-        ),
-        toy(
-            "compare",
-            "0000 0100 %ra:4 %rb:4 0000000000000000",
-            vec![set_flag(Z, equal(a(), b()))],
         ),
         toy(
             "load",
@@ -489,20 +397,6 @@ pub fn slots2() -> Target {
             vec![set("rd", zero_extend(byte, 32))],
         )
         .with(Operand::immediate("offset", false, ["offset"])),
-        toy(
-            "load_rotated",
-            "0001 0111 %rd:4 %ra:4 0000 rotation:4 value:8",
-            vec![set("rd", read_memory(add(a(), rotated), 32))],
-        )
-        .operands(vec![
-            Operand::register("rd"),
-            Operand::register("ra"),
-            Operand::new(
-                "offset",
-                OperandKind::Rotated { step: 2 },
-                ["rotation", "value"],
-            ),
-        ]),
         // No operand value leads to the read of r5.
         toy(
             "nested",
@@ -548,9 +442,6 @@ pub fn slots2() -> Target {
             )],
         ),
         branch("blt", "0000", less()),
-        branch("bge", "0001", not_expr(less())),
-        branch("bgt", "0010", signed_less_than(b(), a())),
-        by_condition,
         // Reads rb for one value of the first operand only.
         by_choice,
         // Unconditional, but by two effects.

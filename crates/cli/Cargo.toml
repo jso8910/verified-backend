@@ -16,7 +16,9 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 isa-abi.workspace = true
+isa-arm.workspace = true
 isa-or1k.workspace = true
 isa-riscv.workspace = true
 isa-spec.workspace = true
 model.workspace = true
+toy-isas.workspace = true

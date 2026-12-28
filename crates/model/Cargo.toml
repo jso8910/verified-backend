@@ -18,3 +18,4 @@ isa-arm.workspace = true
 isa-or1k.workspace = true
 isa-riscv.workspace = true
 rand.workspace = true
+toy-isas.workspace = true

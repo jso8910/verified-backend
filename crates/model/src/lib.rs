@@ -83,7 +83,8 @@ pub struct OperandModel {
     /// write is `Always` if any effect writes the register.
     pub access: Access,
     /// Indexes in `abi.elf.relocations` of those that patch exactly the bits
-    /// of this operand.
+    /// of this operand. In a label they put the whole value. In an immediate it
+    /// can be any part, such as the upper half, which the patches show.
     pub relocations: Vec<usize>,
 }
 
@@ -158,7 +159,8 @@ pub struct Idioms {
     /// if that takes several instructions, as on ARMv4T.
     pub call_register: Option<Idiom>,
     /// Goes to the return address, starting from the state at function entry.
-    /// Where a call pushes the return address, this also pops it.
+    /// Where a call pushes the return address, this also pops it. The form has
+    /// no [`Transfer`] if it is a load that names the PC as its destination.
     pub ret: Idiom,
 }
 

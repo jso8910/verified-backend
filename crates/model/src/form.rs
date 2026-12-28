@@ -1,6 +1,6 @@
 //! One assembly form with its effects resolved: fixed fields are constants, and
 //! operand fields are parts of virtual registers (see [`crate::context`]).
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use isa_spec::{
     bit::{Bit, BitPattern},
@@ -63,50 +63,40 @@ pub(crate) struct Reached {
 impl<'a> Form<'a> {
     pub fn new(context: &'a Context<'a>, syntax: &'a ResolvedForm<'a>) -> Result<Self, String> {
         let any_value = vec![None; syntax.operands.len()];
-        let form = Self::with_operands(context, syntax, &any_value)?;
-        let form = form.ok_or("it has no encoding")?;
+        let resolved = resolve(context, syntax, &any_value)?;
+        let (effects, samples) = resolved.ok_or("it has no encoding")?;
         // The evaluator checks widths and the registers that effects name.
-        for sample in form.samples.iter().take(8) {
+        for sample in samples.iter().take(8) {
             prepared(context, syntax, sample)?;
         }
-        Ok(form)
-    }
-
-    /// The form with some raw operand values chosen. `None` if the ISA does not
-    /// allow them together.
-    pub fn with_operands(
-        context: &'a Context<'a>,
-        syntax: &'a ResolvedForm<'a>,
-        chosen: &[Option<u64>],
-    ) -> Result<Option<Self>, String> {
-        let samples = samples(context, syntax, chosen);
-        if samples.is_empty() {
-            return Ok(None);
-        }
-        let mut resolver = Resolver {
-            context,
-            syntax,
-            chosen,
-            known: vec![],
-            active: vec![],
-        };
-        let mut effects = vec![];
-        for effect in &syntax.instruction.effects {
-            effects.extend(resolver.effect(effect)?);
-        }
+        let allowed = (0..syntax.operands.len()).map(|i| allowed(context, syntax, i));
         let mut form = Self {
             context,
             syntax,
             effects,
-            allowed: (0..syntax.operands.len())
-                .map(|i| allowed(context, syntax, i))
-                .collect(),
+            allowed: allowed.collect(),
             selectors: vec![],
             registers: vec![],
             samples,
         };
         form.name_registers()?;
-        Ok(Some(form))
+        Ok(form)
+    }
+
+    /// The form with some raw operand values chosen. `None` if the ISA does not
+    /// allow them together.
+    pub fn with_operands(&self, chosen: &[Option<u64>]) -> Result<Option<Self>, String> {
+        let resolved = resolve(self.context, self.syntax, chosen)?;
+        Ok(resolved.map(|(effects, samples)| Self {
+            context: self.context,
+            syntax: self.syntax,
+            effects,
+            // What an operand names does not depend on the choice.
+            allowed: self.allowed.clone(),
+            selectors: self.selectors.clone(),
+            registers: self.registers.clone(),
+            samples,
+        }))
     }
 
     pub fn operand(&self, index: usize) -> &ResolvedOperand<'a> {
@@ -125,8 +115,9 @@ impl<'a> Form<'a> {
             used.extend(self.context.operands_in(premise));
         }
         let allowed = used.iter().map(|&i| self.allowed[i].clone());
-        let premises: Vec<_> = allowed.chain(premises.iter().cloned()).collect();
-        self.context.implies(&premises, conclusion, &self.samples)
+        let allowed: Vec<_> = allowed.collect();
+        let context = self.context;
+        context.implies(premises, &allowed, conclusion, &self.samples)
     }
 
     pub fn possible(&self, conditions: &[Expr]) -> Result<bool, String> {
@@ -374,10 +365,7 @@ impl<'a> Form<'a> {
         };
         // The first field of a kind that has two parts.
         let first = || {
-            let mut fields = self.syntax.encoding.fields.iter();
-            let field = fields.find(|f| f.name.as_ref() == operand.fields.first());
-            let first = field.expect("the syntax table was checked").width() as u16;
-            let split = width - first;
+            let split = width - self.operand(index).first_width as u16;
             (
                 extract(raw.clone(), width - 1, split),
                 extract(raw.clone(), split - 1, 0),
@@ -394,14 +382,16 @@ impl<'a> Form<'a> {
                 let magnitude = zero_extend(scaled(magnitude), 32);
                 select(sign, magnitude.clone(), sub(constant(0, 32), magnitude))
             }
-            OperandKind::Rotated { step } => {
+            OperandKind::Rotated { step, .. } => {
                 let (rotation, value) = first();
                 let amount = mul(zero_extend(rotation, 32), constant((*step).into(), 32));
                 rotate_right(zero_extend(value, 32), amount)
             }
-            OperandKind::Register | OperandKind::RegisterList | OperandKind::Names(_) => {
-                return None;
-            }
+            // The value of an explicit rotation is not the rotated number.
+            OperandKind::Register
+            | OperandKind::RegisterList
+            | OperandKind::Names(_)
+            | OperandKind::ExplicitRotation { .. } => return None,
         })
     }
 
@@ -509,60 +499,55 @@ fn writes_memory(effects: &[Effect], address: &Expr, value: &Expr, width: u16) -
     }
 }
 
-/// Raw values that some encoding has, as masks of required bits and their
-/// values. Checking each operand on its own can only allow more.
-fn patterns(syntax: &ResolvedForm, index: usize) -> BTreeSet<(u64, u64)> {
-    let encodings = syntax.encodings.iter();
-    encodings.map(|e| pattern(syntax, e, index)).collect()
+/// The part of an encoding that holds an operand, in the order of its fields.
+fn pattern(syntax: &ResolvedForm, encoding: &BitPattern, index: usize) -> BitPattern {
+    let last = encoding.len() - 1;
+    let bits = syntax.operands[index].bits.iter().rev();
+    BitPattern::new(bits.map(|bit| encoding.bits[last - bit]).collect())
 }
 
-fn pattern(syntax: &ResolvedForm, encoding: &BitPattern, index: usize) -> (u64, u64) {
-    let last = encoding.len() - 1;
-    let bits = syntax.operands[index].bits.iter().enumerate();
-    bits.fold((0, 0), |(mask, value), (i, bit)| {
-        let bit = encoding.bits[last - bit];
+/// Bits that a pattern requires, as a mask, and their values.
+fn required(pattern: &BitPattern) -> (u64, u64) {
+    pattern.bits.iter().fold((0, 0), |(mask, value), bit| {
+        let is_high = *bit == Bit::High;
         (
-            mask | u64::from(bit.is_concrete()) << i,
-            value | u64::from(bit == Bit::High) << i,
+            mask << 1 | u64::from(bit.is_concrete()),
+            value << 1 | u64::from(is_high),
         )
     })
 }
 
+/// Raw values of an operand that some encoding has. Checking each operand on
+/// its own can only allow more.
 fn allowed(context: &Context, syntax: &ResolvedForm, index: usize) -> Expr {
     let width = syntax.operands[index].bits.len();
     let raw = context.operand(index, width);
-    let patterns = patterns(syntax, index);
-    let matches = |mask: u64, value: u64| match mask {
-        0 => bool_const(true),
-        _ => {
+    let encodings = syntax.encodings.iter();
+    let patterns: HashSet<_> = encodings.map(|e| pattern(syntax, e, index)).collect();
+    let refused = patterns
+        .iter()
+        .fold(HashSet::from([BitPattern::variable(width)]), |rest, p| {
+            rest.iter().flat_map(|r| r.cube_subtract(p)).collect()
+        });
+    let matches = |patterns: HashSet<BitPattern>| {
+        // Sorted, so that the solver always gets the same question.
+        let patterns: BTreeSet<_> = patterns.iter().map(required).collect();
+        any(patterns.into_iter().map(|(mask, value)| {
             let constant = |value: u64| constant(value.into(), width as u16);
             let bits = match mask.count_ones() as usize {
+                0 => return bool_const(true),
                 all if all == width => raw.clone(),
                 _ => and_expr(raw.clone(), constant(mask)),
             };
             equal(bits, constant(value))
-        }
+        }))
     };
-    // Bits that every pattern requires, for smaller claims.
-    let first = patterns.first().map_or(0, |(_, value)| *value);
-    let same = |mask, (m, value): &(u64, u64)| mask & m & !(value ^ first);
-    let shared = patterns.iter().fold(u64::MAX, same) & (u64::MAX >> (64 - width));
-    let rest: Vec<_> = patterns
-        .iter()
-        .map(|(mask, value)| (mask & !shared, value & !shared))
-        .collect();
-    // A register list needs one of its bits. The solver is slow with a case
-    // for each.
-    let any_bit = rest
-        .iter()
-        .all(|(mask, value)| mask == value && mask.is_power_of_two());
-    let rest = if any_bit && !rest.is_empty() {
-        let bits = rest.iter().fold(0, |bits, (mask, _)| bits | mask);
-        negate(matches(bits, 0))
+    // The solver is slow with many cases, and often few values are refused.
+    if refused.len() <= patterns.len() {
+        negate(matches(refused))
     } else {
-        any(rest.into_iter().map(|(mask, value)| matches(mask, value)))
-    };
-    both(matches(shared, first & shared), rest)
+        matches(patterns)
+    }
 }
 
 fn never() -> Expr {
@@ -579,7 +564,7 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
     let numbers = Vec::from_iter(numbers);
     let fits = |&encoding: &&BitPattern| {
         chosen.iter().enumerate().all(|(i, raw)| {
-            let (mask, value) = pattern(syntax, encoding, i);
+            let (mask, value) = required(&pattern(syntax, encoding, i));
             raw.is_none_or(|raw| raw & mask == value)
         })
     };
@@ -601,7 +586,7 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
                     3 => numbers[random as usize % numbers.len()],
                     _ => random,
                 };
-                let (mask, value) = pattern(syntax, encoding, i);
+                let (mask, value) = required(&pattern(syntax, encoding, i));
                 let raw = chosen[i].unwrap_or(wanted & !mask | value);
                 let width = syntax.operands[i].bits.len();
                 let word = BitWord::new(raw.into(), width as u16);
@@ -647,6 +632,30 @@ fn prepared(
 ) -> Result<PreparedInstruction, String> {
     PreparedInstruction::for_machine(&decoded(syntax, sample), context.machine)
         .map_err(|error| error.to_string())
+}
+
+/// Effects and samples of a form with some raw operand values chosen.
+fn resolve(
+    context: &Context,
+    syntax: &ResolvedForm,
+    chosen: &[Option<u64>],
+) -> Result<Option<(Vec<Effect>, Vec<Sample>)>, String> {
+    let samples = samples(context, syntax, chosen);
+    if samples.is_empty() {
+        return Ok(None);
+    }
+    let mut resolver = Resolver {
+        context,
+        syntax,
+        chosen,
+        known: vec![],
+        active: vec![],
+    };
+    let mut effects = vec![];
+    for effect in &syntax.instruction.effects {
+        effects.extend(resolver.effect(effect)?);
+    }
+    Ok(Some((effects, samples)))
 }
 
 struct Resolver<'a> {

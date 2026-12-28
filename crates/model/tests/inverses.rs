@@ -2,11 +2,11 @@
 mod common;
 
 use common::{
-    form,
+    Checker, form,
     toys::{self, *},
 };
 use isa_spec::{instruction_semantics::*, isa_specification::field_in};
-use model::TargetModel;
+use model::{Destination, TargetModel};
 
 fn target_address() -> Expr {
     add(fixed(PC), signed("target", 2))
@@ -87,6 +87,33 @@ fn conditions() {
         branch("one", "00", FIELDS, less),
         branch("other", "01", FIELDS, by_sign(sign)),
     ));
+}
+
+/// Some specifications write the PC in either case.
+#[test]
+fn the_next_address_is_not_a_jump() {
+    let always = |value| vec![set_fixed(PC, value)];
+    let next = |bytes| add(fixed(PC), c32(bytes));
+    let otherwise = |bytes| select(equal_registers(), next(bytes), target_address());
+    assert!(is_inverse_of_equal(always(otherwise(4))));
+    let distance = select(equal_registers(), c32(4), signed("target", 2));
+    assert!(is_inverse_of_equal(always(add(fixed(PC), distance))));
+    let checked = |other: Expr| {
+        let mut toys = plain();
+        toys.push(branch("one", "00", FIELDS, when(equal_registers())));
+        toys.push(branch("other", "01", FIELDS, always(other)));
+        let target = toys::target("pair", toys, vec![]);
+        let model = TargetModel::derive(&target.machine, &target.abi).unwrap();
+        Checker::new(&model).check_all(500);
+        form(&model, "OTHER").transfer.clone().unwrap()
+    };
+    assert!(checked(otherwise(4)).conditional);
+    // This one skips an instruction.
+    let skip = checked(otherwise(8));
+    assert_eq!(
+        (skip.target, skip.conditional, skip.inverse),
+        (Destination::Other, false, None)
+    );
 }
 
 #[test]

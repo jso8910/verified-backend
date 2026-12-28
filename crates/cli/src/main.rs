@@ -6,13 +6,16 @@ use isa_abi::Abi;
 use isa_spec::machine::Machine;
 use model::TargetModel;
 
-type Build = fn() -> (Machine, Abi);
-
-/// Every known ISA with its ABI.
-const TARGETS: &[(&str, Build)] = &[
-    ("or1k", || (isa_or1k::machine(), isa_or1k::abi::abi())),
-    ("rv32im", || (isa_riscv::machine(), isa_riscv::abi::ilp32())),
-];
+/// Every known target. The machine's name selects it.
+fn targets() -> Vec<(Machine, Abi)> {
+    let mut targets = vec![
+        (isa_arm::machine(), isa_arm::abi::aapcs32()),
+        (isa_or1k::machine(), isa_or1k::abi::abi()),
+        (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+    ];
+    targets.extend(toy_isas::all());
+    targets
+}
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -30,9 +33,10 @@ fn main() -> Result<()> {
 }
 
 fn target(name: &str) -> Result<(Machine, Abi)> {
-    let Some((_, build)) = TARGETS.iter().find(|(known, _)| *known == name) else {
-        let known: Vec<_> = TARGETS.iter().map(|(known, _)| *known).collect();
-        bail!("unknown ISA {name}, expected one of: {}", known.join(", "));
-    };
-    Ok(build())
+    let mut targets = targets();
+    let names: Vec<_> = targets.iter().map(|(m, _)| m.name.clone()).collect();
+    match names.iter().position(|known| known == name) {
+        Some(index) => Ok(targets.swap_remove(index)),
+        None => bail!("unknown ISA {name}, expected one of: {}", names.join(", ")),
+    }
 }
