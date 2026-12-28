@@ -2,11 +2,11 @@
 mod common;
 
 use isa_abi::Abi;
-use isa_spec::machine::Machine;
+use isa_spec::{instruction_semantics::add, machine::Machine};
 
 use common::{
     Checker, form, inverse, relocations,
-    toys::{self, SP, Target, gpr, slots2, stack16},
+    toys::{self, PC, SP, Target, fixed, gpr, set, set_fixed, signed, slots2, stack16, toy},
 };
 use model::{Access, Address, Base, Destination, Idiom, IdiomOperand, TargetModel, Write};
 
@@ -25,9 +25,13 @@ const WRITTEN: Access = Access {
     write: Write::Always,
 };
 
-fn check(Target { machine, abi }: &Target, look: impl FnOnce(&TargetModel)) {
-    let model = derive(machine, abi);
-    Checker::new(&model).check_all(RUNS);
+fn check(target: &Target, look: impl FnOnce(&TargetModel)) {
+    check_runs(target, RUNS, look);
+}
+
+fn check_runs(target: &Target, runs: usize, look: impl FnOnce(&TargetModel)) {
+    let model = derive(&target.machine, &target.abi);
+    Checker::new(&model).check_all(runs);
     look(&model);
 }
 
@@ -86,6 +90,76 @@ fn or1k() {
         );
         // Split over two fields, and the ABI has no relocation for that.
         assert!(relocations(model, "SW", "offset").is_empty());
+    });
+}
+
+#[test]
+fn a_call_in_steps() {
+    // The PC reads as 4 bytes ahead.
+    let address = |name: &str, opcode: &str| {
+        let fields = format!("imm:16 0000 {opcode} %rd:4 0111");
+        toy(
+            name,
+            &fields,
+            vec![set("rd", add(fixed(PC), signed("imm", 0)))],
+        )
+    };
+    let mut fenced = address("fenced", "0010");
+    fenced.1.side_effects = true;
+    let far = vec![set_fixed(PC, signed("target", 0))];
+    let far = toy("jump_absolute", "target:28 1111", far);
+    let mut target = stack16();
+    let toys = [far, fenced, address("address", "0011")];
+    target.replace(&["call", "call_register"], toys);
+    check(&target, |model| {
+        let far = form(model, "JUMP_ABSOLUTE").transfer.as_ref().unwrap();
+        assert_eq!(far.target, Destination::Absolute(0));
+        // It reaches further, but only if the program is in the right place.
+        assert_eq!(idiom_form(model, &model.idioms.jump), "JUMP");
+        // The first register that a call may change and that has no argument.
+        let scratch = IdiomOperand::Value(4);
+        let expected = |jump| {
+            // To the end of all three, which have 4 + 2 + 2 bytes.
+            let distance = IdiomOperand::Value(8 - 4);
+            [
+                ("ADDRESS", vec![distance, scratch]),
+                ("PUSH", vec![scratch]),
+                (jump, vec![IdiomOperand::Argument]),
+            ]
+        };
+        assert_eq!(steps(model, &model.idioms.call), expected("JUMP"));
+        let call_register = model.idioms.call_register.as_ref().unwrap();
+        assert_eq!(steps(model, call_register), expected("JUMP_REGISTER"));
+    });
+}
+
+#[test]
+fn lanai() {
+    let target = Target {
+        machine: isa_lanai::machine(),
+        abi: isa_lanai::abi::abi(),
+    };
+    // It has many forms, and all passed with `RUNS` too.
+    check_runs(&target, 300, |model| {
+        assert_eq!(inverse(model, "BEQ"), Some("BNE"));
+        let branch = form(model, "BEQ").transfer.as_ref().unwrap();
+        assert_eq!(branch.target, Destination::Absolute(0));
+        // r0 and r1 read as constants, which does not change what a base is.
+        let load = form(model, "LD_RM").memory[0].address.clone().unwrap();
+        assert_eq!((load.base, load.offset), (Base::Operand(1), Some(0)));
+        // The return address is after the delay slot of the jump: 4 * 4 bytes.
+        let value = IdiomOperand::Value;
+        let expected = [
+            ("ADD_RI_LO", vec![value(2), value(16), value(3)]),
+            ("ST_RM_PRE", vec![value(3), value(-4), value(4)]),
+            ("BT", vec![IdiomOperand::Argument]),
+        ];
+        assert_eq!(steps(model, &model.idioms.call), expected);
+        assert_eq!(model.idioms.call_register.as_ref().unwrap().len(), 3);
+        // A load with two delay slots.
+        let ret = &model.idioms.ret;
+        assert_eq!(idiom_form(model, ret), "LD_RM_POST_PC");
+        assert_eq!(model.instructions[ret.form].delay_slots, 2);
     });
 }
 
@@ -165,6 +239,12 @@ fn check_shared(name: &str, look: impl FnOnce(&TargetModel)) {
     let mut toys = toy_isas::all().into_iter();
     let (machine, abi) = toys.find(|(m, _)| m.name == name).unwrap();
     check(&Target { machine, abi }, look);
+}
+
+fn steps<'m>(model: &'m TargetModel, idioms: &[Idiom]) -> Vec<(&'m str, Vec<IdiomOperand>)> {
+    let steps = idioms.iter();
+    let steps = steps.map(|step| (idiom_form(model, step), step.operands.clone()));
+    steps.collect()
 }
 
 fn idiom_form<'m>(model: &'m TargetModel, idiom: &Idiom) -> &'m str {

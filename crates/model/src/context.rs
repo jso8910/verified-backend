@@ -247,22 +247,32 @@ impl<'a> Context<'a> {
         found
     }
 
-    pub fn is_zero_register(&self, selector: &Expr) -> Expr {
-        match self.abi.registers.zero {
-            Some(zero) => same_register(selector, &number(zero)),
-            None => bool_const(false),
-        }
+    /// Whether the ABI gives the register a hard-wired value.
+    pub fn is_constant_register(&self, selector: &Expr) -> Expr {
+        let constants = self.abi.registers.constants.iter();
+        any(constants.map(|(register, _)| same_register(selector, &number(*register))))
     }
 
-    /// The value of a register. The ABI says which one is always zero.
+    /// The value of a register. The ABI says which ones are hard-wired.
     pub fn read(&self, selector: Expr, width: u16) -> Expr {
-        let is_zero = self.is_zero_register(&selector);
-        let read = read_register(selector, width);
-        match constant_value(&is_zero) {
-            Some(BitWord { value: 0, .. }) => read,
-            Some(_) => constant(0, width),
-            None => select(is_zero, constant(0, width), read),
-        }
+        self.read_if(selector, width, |_| true)
+    }
+
+    /// Like [`Self::read`], but leaves out the hard-wired registers for which
+    /// `possible` refuses the condition that the selector names them.
+    pub fn read_if(&self, selector: Expr, width: u16, possible: impl Fn(&Expr) -> bool) -> Expr {
+        let read = read_register(selector.clone(), width);
+        let constants = self.abi.registers.constants.iter().rev();
+        constants.fold(read, |read, (register, value)| {
+            let named = same_register(&selector, &number(*register));
+            let value = || constant(u128::from(*value) & ((1 << width) - 1), width);
+            match constant_value(&named) {
+                Some(BitWord { value: 0, .. }) => read,
+                Some(_) => value(),
+                None if possible(&named) => select(named, value(), read),
+                None => read,
+            }
+        })
     }
 
     pub fn evaluate(&self, expr: &Expr, sample: &Sample) -> Result<BitWord, String> {

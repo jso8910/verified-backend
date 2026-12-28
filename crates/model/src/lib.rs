@@ -44,7 +44,7 @@ pub struct InstructionModel {
     /// In the order of the form's operands.
     pub operands: Vec<OperandModel>,
     /// Registers accessed without an operand that names them, such as flags
-    /// and link registers. Leaves out the PC and a hard-wired zero register.
+    /// and link registers. Leaves out the PC and hard-wired registers.
     pub implicit: Vec<(ArchitecturalRegister, Access)>,
     pub memory: Vec<MemoryModel>,
     /// How the instruction changes the PC. `None` if it always continues with
@@ -79,7 +79,7 @@ pub struct OperandModel {
     /// register list, by bit number. Empty for other operands.
     pub registers: Vec<(i64, ArchitecturalRegister)>,
     /// Access to the named register, or to each one in a register list. It is
-    /// the union over all operand values, except for the zero register. The
+    /// the union over all operand values, except for hard-wired registers. The
     /// write is `Always` if any effect writes the register.
     pub access: Access,
     /// Indexes in `abi.elf.relocations` of those that patch exactly the bits
@@ -93,7 +93,7 @@ pub struct MemoryModel {
     pub write: bool,
     pub bytes: u8,
     /// Whether every execution makes this access. The exception is a load into
-    /// the zero register, which may be left out.
+    /// a hard-wired register, which may be left out.
     pub definite: bool,
     /// `None` if the address is not a base register plus an offset.
     pub address: Option<Address>,
@@ -133,6 +133,8 @@ pub struct Transfer {
 pub enum Destination {
     /// Index of a PC-relative operand.
     Label(usize),
+    /// Index of an immediate operand that is the target's address.
+    Absolute(usize),
     /// A register's value plus an offset, if that is an aligned instruction
     /// address. Other sums may be rounded, as RISC-V's `jalr` does.
     Register(Address),
@@ -153,11 +155,15 @@ pub struct Idioms {
     pub jump: Idiom,
     /// Goes to the address in a register.
     pub jump_register: Idiom,
-    /// Goes to a label and stores the return address where the ABI wants it.
-    pub call: Idiom,
-    /// Goes to the address in a register and stores the return address. `None`
-    /// if that takes several instructions, as on ARMv4T.
-    pub call_register: Option<Idiom>,
+    /// Stores the return address where the ABI wants it and goes to a label.
+    /// Only the last instruction has an argument. Those before it run in
+    /// order, and may change one caller-saved register that passes no argument.
+    pub call: Vec<Idiom>,
+    /// Like `call`, for the address in a register. If it has several
+    /// instructions, the argument must not be the PC, the stack pointer or a
+    /// register that they change, which can be the one for the return address. `None` if none was
+    /// found.
+    pub call_register: Option<Vec<Idiom>>,
     /// Goes to the return address, starting from the state at function entry.
     /// Where a call pushes the return address, this also pops it. The form has
     /// no [`Transfer`] if it is a load that names the PC as its destination.

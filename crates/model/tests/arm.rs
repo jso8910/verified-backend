@@ -31,7 +31,10 @@ fn arm() {
     // It also stores a return address, on the same condition.
     assert_eq!(inverse(&model, "BL_COND"), None);
     // ARMv4T needs two instructions for this.
-    assert_eq!(model.idioms.call_register, None);
+    // `mov lr, pc` and a jump. The PC reads as 8 bytes ahead.
+    let steps = model.idioms.call_register.as_ref().unwrap().iter();
+    let names = steps.map(|step| &*model.syntax.forms[step.form].form.name);
+    assert_eq!(Vec::from_iter(names), ["MOV_R", "MOV_R_PC"]);
     // The simplest of the additions and moves that write the PC.
     let jump = model.idioms.jump_register.form;
     assert_eq!(model.syntax.forms[jump].form.name, "MOV_R_PC");

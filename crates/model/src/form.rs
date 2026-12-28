@@ -7,7 +7,8 @@ use isa_spec::{
     evaluator::{PreparedInstruction, evaluate},
     instruction_semantics::{
         Effect, Expr, OperandRef, RegisterRef, ValueName, add, and_expr, bool_const, concat,
-        constant, equal, extract, mul, rotate_right, select, sign_extend, sub, zero_extend,
+        constant, equal, extract, mul, or_expr, rotate_right, select, sign_extend, sub,
+        zero_extend,
     },
     isa_specification::{ArchitecturalRegister, DecodeMatch, DecodedInstruction},
     machine::word_to_bits,
@@ -374,6 +375,13 @@ impl<'a> Form<'a> {
         Some(match &operand.kind {
             OperandKind::Immediate { signed: false } => zero_extend(scaled(raw), 32),
             OperandKind::Immediate { signed: true } => sign_extend(scaled(raw), 32),
+            OperandKind::OnesElsewhere => {
+                let field = ((1u64 << width) - 1) << operand.low_zeros;
+                or_expr(
+                    zero_extend(scaled(raw), 32),
+                    constant((!(field as u32)).into(), 32),
+                )
+            }
             OperandKind::PcRelative { offset: base } => {
                 offset(sign_extend(scaled(raw), 32), (*base).into())
             }
@@ -559,7 +567,7 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
     let registers = &context.abi.registers;
     let numbers = [registers.stack_pointer, context.machine.isa.pc]
         .into_iter()
-        .chain(registers.zero)
+        .chain(registers.constants.iter().map(|(r, _)| *r))
         .map(|r| u64::from(r.identifier));
     let numbers = Vec::from_iter(numbers);
     let fits = |&encoding: &&BitPattern| {
@@ -748,14 +756,8 @@ impl Resolver<'_> {
             }
             Expr::ReadRegister { register, width } => {
                 let selector = self.resolve(register)?;
-                let is_zero = self.context.is_zero_register(&selector);
-                if self.known.contains(&negate(is_zero)) {
-                    return Ok(Expr::ReadRegister {
-                        register: Box::new(selector),
-                        width: *width,
-                    });
-                }
-                Ok(self.context.read(selector, *width))
+                let possible = |named: &Expr| !self.known.contains(&negate(named.clone()));
+                Ok(self.context.read_if(selector, *width, possible))
             }
             _ => {
                 let mut error = None;

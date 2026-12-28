@@ -120,6 +120,9 @@ impl TargetModel<'_> {
             };
             let target = match &transfer.target {
                 Destination::Label(index) => format!("label ${}", self.operand(form, *index)),
+                Destination::Absolute(index) => {
+                    format!("the address ${}", self.operand(form, *index))
+                }
                 Destination::Register(address) => self.address(form, address),
                 Destination::Memory(index) => format!("the value of memory access {index}"),
                 Destination::Other => "another kind of target".into(),
@@ -140,15 +143,19 @@ impl Display for TargetModel<'_> {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         writeln!(f, "target {}, triple {}", self.names.id, self.names.triple)?;
         let idioms = &self.idioms;
-        for (name, idiom) in [
-            ("nop", Some(&idioms.nop)),
-            ("jump", Some(&idioms.jump)),
-            ("jump to register", Some(&idioms.jump_register)),
-            ("call", Some(&idioms.call)),
-            ("call to register", idioms.call_register.as_ref()),
-            ("return", Some(&idioms.ret)),
+        let one = std::slice::from_ref;
+        for (name, steps) in [
+            ("nop", Some(one(&idioms.nop))),
+            ("jump", Some(one(&idioms.jump))),
+            ("jump to register", Some(one(&idioms.jump_register))),
+            ("call", Some(&idioms.call[..])),
+            ("call to register", idioms.call_register.as_deref()),
+            ("return", Some(one(&idioms.ret))),
         ] {
-            let text = idiom.map_or("none".into(), |idiom| self.idiom(idiom));
+            let text = steps.map_or("none".into(), |steps| {
+                let steps = steps.iter().map(|idiom| self.idiom(idiom));
+                steps.collect::<Vec<_>>().join("; ")
+            });
             writeln!(f, "{name}: {text}")?;
         }
         for (form, model) in self.instructions.iter().enumerate() {

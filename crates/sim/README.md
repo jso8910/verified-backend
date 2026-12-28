@@ -38,7 +38,7 @@ symbols are errors.
 
 ## Initial state
 
-Registers (including `abi.registers.zero` and condition flags) and stack memory
+Registers (including `abi.registers.constants` and condition flags) and stack memory
 start with reproducible pseudo-random bytes so programs cannot silently rely on
 zero-initialization. Only the PC, stack pointer, and (for `call`) arguments and
 return address are set explicitly.

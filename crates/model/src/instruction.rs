@@ -52,11 +52,15 @@ impl<'a> Facts<'a> {
         Ok(Self { form, model, taken })
     }
 
-    /// The address after the instruction and its delay slots, if each slot
-    /// holds an instruction of `slot_size` bytes.
+    /// Bytes of the instruction and its delay slots, if each slot holds an
+    /// instruction of `slot_size` bytes.
+    pub fn size_with_slots(&self, slot_size: u8) -> i64 {
+        i64::from(self.model.size) + i64::from(self.model.delay_slots) * i64::from(slot_size)
+    }
+
+    /// The address after the instruction and its delay slots.
     pub fn return_address(&self, slot_size: u8) -> Expr {
-        let slots = i64::from(self.model.delay_slots) * i64::from(slot_size);
-        offset(self.form.own_address(), i64::from(self.model.size) + slots)
+        offset(self.form.own_address(), self.size_with_slots(slot_size))
     }
 
     /// The register that receives the return address of every transfer.
@@ -69,8 +73,8 @@ impl<'a> Facts<'a> {
             {
                 continue;
             }
-            // Naming the zero register discards the address.
-            let used = negate(form.context.is_zero_register(register));
+            // Naming a hard-wired register discards the address.
+            let used = negate(form.context.is_constant_register(register));
             let link = both(guard.clone(), equal(value.clone(), address.clone()));
             if form.implies(&[self.taken.clone(), used], &link)? {
                 return Ok(Some(base(named)));
@@ -91,7 +95,7 @@ impl<'a> Facts<'a> {
             && transfer.target == other_transfer.target
             && matches!(
                 transfer.target,
-                Destination::Label(_) | Destination::Register(_)
+                Destination::Label(_) | Destination::Absolute(_) | Destination::Register(_)
             )
             && self.model.size == other.model.size
             && self.model.delay_slots == other.model.delay_slots
@@ -206,9 +210,9 @@ impl<'f, 'a> Accesses<'f, 'a> {
             }
         }
         for (guard, register, _) in form.register_writes() {
-            let is_zero = form.context.is_zero_register(register);
-            if form.possible(&[guard.clone(), is_zero])? {
-                return Err("it writes the register that the ABI says is always zero".into());
+            let is_constant = form.context.is_constant_register(register);
+            if form.possible(&[guard.clone(), is_constant])? {
+                return Err("it writes a register that the ABI says is hard-wired".into());
             }
             let path = vec![guard.clone()];
             let named = accesses.name(register, &path)?;
@@ -274,7 +278,10 @@ impl<'f, 'a> Accesses<'f, 'a> {
         let named = Named::Operand(index);
         let selected: Vec<_> = if form.selectors[index].is_some() {
             let selector = form.selector(named);
-            vec![(negate(form.context.is_zero_register(&selector)), selector)]
+            vec![(
+                negate(form.context.is_constant_register(&selector)),
+                selector,
+            )]
         } else {
             let listed = form.registers[index].iter();
             listed
@@ -288,8 +295,8 @@ impl<'f, 'a> Accesses<'f, 'a> {
         let context = self.form.context;
         let mut implicit = vec![];
         for &register in &context.registers {
-            // Reads of the zero register have become constants, and writes of
-            // it are errors.
+            // Reads of hard-wired registers have become constants, and writes of
+            // them are errors.
             if register == context.machine.isa.pc {
                 continue;
             }
@@ -339,7 +346,7 @@ fn memory(form: &Form, reads: &[Reached]) -> Result<(Vec<MemoryModel>, Vec<Expr>
             {
                 let used = match effect {
                     Effect::WriteRegister { register, .. } => {
-                        negate(form.context.is_zero_register(register))
+                        negate(form.context.is_constant_register(register))
                     }
                     Effect::WriteMemory { .. } => kept.clone(),
                 };
@@ -593,10 +600,15 @@ fn destination(
     let is_target = |claimed: &Expr| goes_to(form, target, premises, claimed);
     for index in form.context.operands_in(target) {
         let operand = form.operand(index).operand;
-        if !matches!(operand.kind, OperandKind::PcRelative { .. }) {
-            continue;
+        let value = || form.value(index).expect("it is a number");
+        match operand.kind {
+            OperandKind::Immediate { .. } if is_target(&value())? => {
+                return Ok(Destination::Absolute(index));
+            }
+            OperandKind::PcRelative { .. } => {}
+            _ => continue,
         }
-        let distance = form.value(index).expect("a distance is a number");
+        let distance = value();
         let label = add(own.clone(), distance);
         if is_target(&label)? {
             return Ok(Destination::Label(index));

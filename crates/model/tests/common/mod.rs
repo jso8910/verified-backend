@@ -14,7 +14,7 @@ use std::{
 
 use isa_abi::{
     elf::{ByteOrder, Formula},
-    registers::ReturnAddress,
+    registers::{Preservation, ReturnAddress},
 };
 use isa_spec::{
     effect_analysis::{Accesses, KnownAccesses, analyze},
@@ -173,24 +173,19 @@ impl<'m> Checker<'m> {
         self.model.machine
     }
 
-    fn zero(&self) -> Option<ArchitecturalRegister> {
-        self.model.abi.registers.zero
+    fn is_constant(&self, register: ArchitecturalRegister) -> bool {
+        self.model.abi.registers.constant(register).is_some()
     }
 
     /// Operand values that the form can encode, often extreme or equal.
     fn operands(&mut self, form: usize) -> Vec<i64> {
         let forms = &self.model.syntax.forms;
         let registers = &self.model.abi.registers;
-        let special = [
-            Some(registers.stack_pointer),
-            Some(self.machine().isa.pc),
-            registers.zero,
-            match registers.return_address {
-                ReturnAddress::Register(link) => Some(link),
-                ReturnAddress::Stack { .. } => None,
-            },
-        ];
-        let special: Vec<_> = special.into_iter().flatten().collect();
+        let mut special = vec![registers.stack_pointer, self.machine().isa.pc];
+        special.extend(registers.constants.iter().map(|(register, _)| *register));
+        if let ReturnAddress::Register(link) = registers.return_address {
+            special.push(link);
+        }
         for _ in 0..100_000 {
             let mut previous = 0;
             let raw = forms[form].operands.iter().map(|operand| {
@@ -247,11 +242,8 @@ impl<'m> Checker<'m> {
             Base::Fixed(register) => register,
             Base::Operand(index) => self.named(form, index, operands[index])[0],
         };
-        if Some(register) == self.zero() {
-            0
-        } else {
-            state.get(register)
-        }
+        let constant = self.model.abi.registers.constant(register);
+        constant.unwrap_or_else(|| state.get(register))
     }
 
     fn address(&self, form: usize, operands: &[i64], address: &Address, state: &TestState) -> u32 {
@@ -318,7 +310,7 @@ impl<'m> Checker<'m> {
         let mut places: Vec<(Place, Access, ArchitecturalRegister)> = vec![];
         for (register, access) in &model.implicit {
             assert!(
-                *register != pc && Some(*register) != self.zero(),
+                *register != pc && !self.is_constant(*register),
                 "{context}: {register:?} is listed as implicit"
             );
             places.push((Place::Implicit(register.identifier), *access, *register));
@@ -330,7 +322,7 @@ impl<'m> Checker<'m> {
         }
         let written: HashSet<_> = writes.registers().iter().map(|(r, _)| r.value).collect();
         let is_written = |r: &ArchitecturalRegister| written.contains(&r.identifier.into());
-        let hidden = |r: &ArchitecturalRegister| *r == pc || Some(*r) == self.zero();
+        let hidden = |r: &ArchitecturalRegister| *r == pc || self.is_constant(*r);
 
         for register in known.registers_read.iter().filter(|r| !hidden(r)) {
             assert!(
@@ -351,8 +343,8 @@ impl<'m> Checker<'m> {
             );
         }
         for (place, access, register) in &places {
-            if Some(*register) == self.zero() {
-                assert!(!is_written(register), "{context}: writes zero");
+            if self.is_constant(*register) {
+                assert!(!is_written(register), "{context}: writes a constant");
                 continue;
             }
             if access.write == Write::Always {
@@ -393,13 +385,20 @@ impl<'m> Checker<'m> {
                 !accesses.is_empty() || actual.is_empty(),
                 "{context}: an unlisted memory access"
             );
+            // A load into a hard-wired register does not happen.
+            let discards = !is_write
+                && (0..operands.len()).any(|i| {
+                    let mut named = self.named(form, i, operands[i]).into_iter();
+                    model.operands[i].access.write != Write::Never
+                        && named.any(|register| self.is_constant(register))
+                });
             let mut expected = BTreeSet::new();
             for (index, access) in &accesses {
                 let Some(address) = &access.address else {
                     if !actual.is_empty() {
                         seen.loads_or_stores.insert(*index);
                     }
-                    assert!(actual.len() >= access.bytes.into() || !access.definite);
+                    assert!(actual.len() >= access.bytes.into() || !access.definite || discards);
                     continue;
                 };
                 let start = self.address(form, operands, address, state);
@@ -408,13 +407,8 @@ impl<'m> Checker<'m> {
                 if bytes.is_subset(actual) {
                     seen.loads_or_stores.insert(*index);
                 } else {
-                    // A load into the zero register does not happen.
-                    let discards = (0..operands.len()).any(|i| {
-                        model.operands[i].access.write != Write::Never
-                            && self.named(form, i, operands[i]).first() == self.zero().as_ref()
-                    });
                     assert!(
-                        !access.definite || !is_write && discards,
+                        !access.definite || discards,
                         "{context}: no access at {start:#x}"
                     );
                 }
@@ -454,6 +448,7 @@ impl<'m> Checker<'m> {
         seen.transferred = true;
         let expected = match &transfer.target {
             Destination::Label(index) => Some(own.wrapping_add(operands[*index] as u32)),
+            Destination::Absolute(index) => Some(operands[*index] as u32),
             Destination::Register(address) => Some(self.address(form, operands, address, state)),
             Destination::Memory(index) => {
                 let address = facts.memory[*index].address.as_ref();
@@ -477,7 +472,7 @@ impl<'m> Checker<'m> {
                 Base::Fixed(register) => register,
                 Base::Operand(index) => self.named(form, index, operands[index])[0],
             };
-            if Some(register) != self.zero() {
+            if !self.is_constant(register) {
                 let mut writes = writes.registers().iter();
                 let value = writes.find(|(r, _)| r.value == register.identifier.into());
                 let (_, value) = value.unwrap_or_else(|| panic!("{context}: no link"));
@@ -621,6 +616,7 @@ impl<'m> Checker<'m> {
                 if !listed {
                     continue;
                 }
+                let mut applied = false;
                 for _ in 0..200 {
                     let mut values = self.operands(form);
                     let encoded = resolved.encode(&values).unwrap();
@@ -631,8 +627,6 @@ impl<'m> Checker<'m> {
                     if relocation.apply(value, endianness, &mut place).is_err() {
                         continue;
                     }
-                    // The other operands keep their values.
-                    let decoded = resolved.decode(word(&place)).unwrap();
                     let rounded = value.wrapping_add(relocation.patches[0].rounding);
                     let (width, zeros) = (operand.bits.len() as u32, operand.operand.low_zeros);
                     let part = (rounded >> first) << zeros;
@@ -647,31 +641,29 @@ impl<'m> Checker<'m> {
                         }
                     };
                     values[i] = expected;
+                    // Text with this value belongs to another form.
+                    if resolved.encode(&values).is_err() {
+                        continue;
+                    }
+                    // The other operands keep their values.
+                    let decoded = resolved.decode(word(&place)).unwrap();
                     assert_eq!(decoded, values, "{context} {value:#x}");
+                    applied = true;
                 }
+                assert!(applied, "{context}: never applied");
             }
         }
     }
 
-    /// Runs an idiom in random states. `check` gets the argument's value, the
-    /// state before, the writes and the state after.
+    /// Runs the steps of an idiom in random states. `check` gets the argument
+    /// of the last step, the states before and after, and where the last step
+    /// jumps. Only the last may jump.
     fn run_idiom(
         &mut self,
-        idiom: &Idiom,
-        mut check: impl FnMut(&Self, Option<i64>, &TestState, &WriteSet, &TestState),
+        steps: &[Idiom],
+        mut check: impl FnMut(&Self, Option<i64>, &TestState, &TestState, Option<u128>),
     ) {
         for _ in 0..300 {
-            let random = self.operands(idiom.form);
-            let mut argument = None;
-            let operands = idiom.operands.iter().zip(random);
-            let operands: Vec<_> = operands
-                .map(|(operand, random)| match operand {
-                    IdiomOperand::Value(value) => *value,
-                    IdiomOperand::Argument => *argument.insert(random),
-                })
-                .collect();
-            let decoded = self.decoded(idiom.form, &operands);
-            let prepared = PreparedInstruction::for_machine(&decoded, self.machine()).unwrap();
             let mut state = TestState::new(self.machine(), &mut self.rng);
             // Every register can hold a code address.
             let alignment = self.machine().instruction_alignment;
@@ -680,10 +672,28 @@ impl<'m> Checker<'m> {
             }
             let own = self.rng.random_range(0..1u32 << 20) * alignment;
             state.set_own_address(own);
-            let writes = prepared.writes(&state).unwrap();
             let mut after = state.clone();
-            after.commit(&writes);
-            check(self, argument, &state, &writes, &after);
+            let (mut argument, mut target) = (None, None);
+            for (index, idiom) in steps.iter().enumerate() {
+                let random = self.operands(idiom.form);
+                let operands = idiom.operands.iter().zip(random);
+                let operands: Vec<_> = operands
+                    .map(|(operand, random)| match operand {
+                        IdiomOperand::Value(value) => *value,
+                        IdiomOperand::Argument => *argument.insert(random),
+                    })
+                    .collect();
+                let decoded = self.decoded(idiom.form, &operands);
+                let prepared = PreparedInstruction::for_machine(&decoded, self.machine());
+                let writes = prepared.unwrap().writes(&after).unwrap();
+                target = writes.pc();
+                after.commit(&writes);
+                if index + 1 < steps.len() {
+                    assert_eq!((argument, target), (None, None));
+                    after.set_own_address(after.own_address().wrapping_add(self.after(idiom.form)));
+                }
+            }
+            check(self, argument, &state, &after, target);
         }
     }
 
@@ -698,65 +708,93 @@ impl<'m> Checker<'m> {
             let mut registers = registers.filter(|r| !except.contains(*r));
             registers.any(|r| before.get(*r) != after.get(*r))
         };
-        self.run_idiom(&model.idioms.nop, |_, argument, before, writes, after| {
-            assert_eq!(argument, None);
-            assert!(!changed(before, after, &[]) && writes.memory().is_empty());
-            assert_eq!(writes.pc(), None);
-        });
+        let one = std::slice::from_ref;
+        self.run_idiom(
+            one(&model.idioms.nop),
+            |_, argument, before, after, target| {
+                assert_eq!((argument, target), (None, None));
+                assert!(!changed(before, after, &[]) && after.stored.is_empty());
+            },
+        );
 
         let sp = isa.sp.register;
         let mut pushed = None;
         let idioms = [
-            (Some(&model.idioms.jump), true, false),
-            (Some(&model.idioms.jump_register), false, false),
-            (Some(&model.idioms.call), true, true),
-            (model.idioms.call_register.as_ref(), false, true),
+            (Some(one(&model.idioms.jump)), true, false),
+            (Some(one(&model.idioms.jump_register)), false, false),
+            (Some(&model.idioms.call[..]), true, true),
+            (model.idioms.call_register.as_deref(), false, true),
         ];
-        for (idiom, is_label, is_call) in idioms {
-            let Some(idiom) = idiom else { continue };
-            self.run_idiom(idiom, |this, argument, before, writes, after| {
+        // Steps before the jump change the PC, and may change registers that a
+        // call may change.
+        let is_free = |register: &ArchitecturalRegister| {
+            let role = abi.registers.get(*register);
+            role.is_some_and(|role| role.preservation == Preservation::Caller)
+                && !abi.call.arguments.contains(register)
+        };
+        for (steps, is_label, is_call) in idioms {
+            let Some(steps) = steps else { continue };
+            let last = steps.last().unwrap();
+            let free = isa.registers.iter().copied();
+            let free = free.filter(is_free).chain([isa.pc]);
+            let free: Vec<_> = free.filter(|_| steps.len() > 1).collect();
+            let sizes = steps.iter().map(|idiom| self.after(idiom.form));
+            let size: u32 = sizes.sum();
+            let mut arrived = false;
+            self.run_idiom(steps, |this, argument, before, after, actual| {
                 let argument = argument.expect("an argument");
-                let target = if is_label {
-                    before.own_address().wrapping_add(argument as u32)
+                let index = last.operands.iter();
+                let index = index.clone().position(|o| *o == IdiomOperand::Argument);
+                let index = index.unwrap();
+                let resolved = &model.syntax.forms[last.form].operands[index];
+                let target = if !is_label {
+                    // A push changes the stack pointer.
+                    let changed = |r| free.contains(r) || steps.len() > 1 && *r == sp;
+                    if this.named(last.form, index, argument).iter().any(changed) {
+                        return;
+                    }
+                    let values = vec![argument; last.operands.len()];
+                    this.base(last.form, &values, Base::Operand(index), before)
+                } else if let OperandKind::PcRelative { .. } = resolved.operand.kind {
+                    // The last step has the label.
+                    let jump = size - this.after(last.form);
+                    before
+                        .own_address()
+                        .wrapping_add(jump)
+                        .wrapping_add(argument as u32)
                 } else {
-                    let index = idiom
-                        .operands
-                        .iter()
-                        .position(|o| *o == IdiomOperand::Argument);
-                    this.base(
-                        idiom.form,
-                        &vec![argument; idiom.operands.len()],
-                        Base::Operand(index.unwrap()),
-                        before,
-                    )
+                    argument as u32
                 };
                 if !target.is_multiple_of(alignment) {
                     return;
                 }
-                assert_eq!(writes.pc(), Some(target.into()));
-                let link = before.own_address().wrapping_add(this.after(idiom.form));
+                arrived = true;
+                assert_eq!(actual, Some(target.into()));
+                let link = before.own_address().wrapping_add(size);
+                let changed = |except: &[_]| changed(before, after, &[except, &free].concat());
                 match abi.registers.return_address {
                     ReturnAddress::Register(register) if is_call => {
                         assert_eq!(after.get(register), link);
-                        assert!(!changed(before, after, &[isa.pc, register]));
-                        assert!(writes.memory().is_empty());
+                        assert!(!changed(&[isa.pc, register]));
+                        assert!(after.stored.is_empty());
                     }
                     ReturnAddress::Stack { offset } if is_call => {
                         let slot = after.get(sp).wrapping_add(offset as u32);
                         assert_eq!(after.word(slot), link);
-                        assert_eq!(writes.memory().len(), 4);
+                        assert_eq!(after.stored.len(), 4);
                         let distance = before.get(sp).wrapping_sub(after.get(sp));
                         assert_eq!(*pushed.get_or_insert(distance), distance);
-                        assert!(!changed(before, after, &[isa.pc, sp]));
+                        assert!(!changed(&[isa.pc, sp]));
                     }
                     _ => {
-                        assert!(!changed(before, after, &[isa.pc]));
-                        assert!(writes.memory().is_empty());
+                        assert!(!changed(&[isa.pc]));
+                        assert!(after.stored.is_empty());
                     }
                 }
             });
+            assert!(arrived, "no run went to an aligned target");
         }
-        self.run_idiom(&model.idioms.ret, |_, _, before, writes, after| {
+        self.run_idiom(one(&model.idioms.ret), |_, _, before, after, actual| {
             let target = match abi.registers.return_address {
                 ReturnAddress::Register(register) => before.get(register),
                 ReturnAddress::Stack { offset } => {
@@ -766,10 +804,10 @@ impl<'m> Checker<'m> {
                 }
             };
             if target.is_multiple_of(alignment) {
-                assert_eq!(writes.pc(), Some(target.into()));
+                assert_eq!(actual, Some(target.into()));
             }
             assert!(!changed(before, after, &[isa.pc, sp]));
-            assert!(writes.memory().is_empty());
+            assert!(after.stored.is_empty());
         });
     }
 
