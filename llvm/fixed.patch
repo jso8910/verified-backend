@@ -1,0 +1,997 @@
+diff --git a/clang/lib/Basic/CMakeLists.txt b/clang/lib/Basic/CMakeLists.txt
+index 21851e79b9d1..0adc51c136b1 100644
+--- a/clang/lib/Basic/CMakeLists.txt
++++ b/clang/lib/Basic/CMakeLists.txt
+@@ -117,6 +117,7 @@ add_clang_library(clangBasic
+   Targets/Sparc.cpp
+   Targets/SystemZ.cpp
+   Targets/TCE.cpp
++  Targets/VB.cpp
+   Targets/VE.cpp
+   Targets/WebAssembly.cpp
+   Targets/X86.cpp
+@@ -128,6 +129,7 @@ add_clang_library(clangBasic
+   Warnings.cpp
+   XRayInstr.cpp
+   XRayLists.cpp
++  ${LLVM_VB_CLANG_BASIC_SOURCES}
+   ${version_inc}
+ 
+   DEPENDS
+diff --git a/clang/lib/Basic/Targets.cpp b/clang/lib/Basic/Targets.cpp
+index 8c01cfca8ccb..76ea0adc3b3d 100644
+--- a/clang/lib/Basic/Targets.cpp
++++ b/clang/lib/Basic/Targets.cpp
+@@ -35,6 +35,7 @@
+ #include "Targets/Sparc.h"
+ #include "Targets/SystemZ.h"
+ #include "Targets/TCE.h"
++#include "Targets/VB.h"
+ #include "Targets/VE.h"
+ #include "Targets/WebAssembly.h"
+ #include "Targets/X86.h"
+@@ -114,7 +115,7 @@ std::unique_ptr<TargetInfo> AllocateTarget(const llvm::Triple &Triple,
+ 
+   switch (Triple.getArch()) {
+   default:
+-    return nullptr;
++    return allocateVBTarget(Triple, Opts);
+ 
+   case llvm::Triple::arc:
+     return std::make_unique<ARCTargetInfo>(Triple, Opts);
+diff --git a/clang/lib/Basic/Targets/VB.cpp b/clang/lib/Basic/Targets/VB.cpp
+new file mode 100644
+index 000000000000..f513b30fa608
+--- /dev/null
++++ b/clang/lib/Basic/Targets/VB.cpp
+@@ -0,0 +1,33 @@
++//===- VB.cpp - Generated targets -----------------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "VB.h"
++#include "llvm/TargetParser/VBTargetConstants.h"
++
++using namespace clang;
++
++// Defined by each target's Clang/TargetInfo.cpp.
++namespace clang::targets {
++#define VB_TARGET(Id, ...)                                                     \
++  std::unique_ptr<TargetInfo> create##Id##TargetInfo(const llvm::Triple &,     \
++                                                     const TargetOptions &);
++#include "llvm/Config/VBTargets.def"
++} // namespace clang::targets
++
++std::unique_ptr<TargetInfo>
++targets::allocateVBTarget(const llvm::Triple &Triple,
++                          const TargetOptions &Opts) {
++  switch (Triple.getArch()) {
++#define VB_TARGET(Id, ...)                                                     \
++  case llvm::VB::Id::Arch:                                                     \
++    return create##Id##TargetInfo(Triple, Opts);
++#include "llvm/Config/VBTargets.def"
++  default:
++    return nullptr;
++  }
++}
+diff --git a/clang/lib/Basic/Targets/VB.h b/clang/lib/Basic/Targets/VB.h
+new file mode 100644
+index 000000000000..b0e233b83389
+--- /dev/null
++++ b/clang/lib/Basic/Targets/VB.h
+@@ -0,0 +1,23 @@
++//===- VB.h - Generated targets --------------------------------*- C++ -*--===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_CLANG_LIB_BASIC_TARGETS_VB_H
++#define LLVM_CLANG_LIB_BASIC_TARGETS_VB_H
++
++#include "clang/Basic/TargetInfo.h"
++#include <memory>
++
++namespace clang::targets {
++
++/// Returns null if \p Triple does not name a generated target.
++std::unique_ptr<TargetInfo> allocateVBTarget(const llvm::Triple &Triple,
++                                             const TargetOptions &Opts);
++
++} // namespace clang::targets
++
++#endif // LLVM_CLANG_LIB_BASIC_TARGETS_VB_H
+diff --git a/clang/lib/CodeGen/CMakeLists.txt b/clang/lib/CodeGen/CMakeLists.txt
+index 853f038c4186..ac18628aee93 100644
+--- a/clang/lib/CodeGen/CMakeLists.txt
++++ b/clang/lib/CodeGen/CMakeLists.txt
+@@ -156,12 +156,14 @@ add_clang_library(clangCodeGen
+   Targets/Sparc.cpp
+   Targets/SystemZ.cpp
+   Targets/TCE.cpp
++  Targets/VB.cpp
+   Targets/VE.cpp
+   Targets/WebAssembly.cpp
+   Targets/X86.cpp
+   Targets/XCore.cpp
+   TrapReasonBuilder.cpp
+   VarBypassDetector.cpp
++  ${LLVM_VB_CLANG_CODEGEN_SOURCES}
+ 
+   DISABLE_PCH_REUSE # PCH contains private headers
+   PRECOMPILE_HEADERS
+diff --git a/clang/lib/CodeGen/CodeGenModule.cpp b/clang/lib/CodeGen/CodeGenModule.cpp
+index a910e5e0c0fe..0f5caa8d905f 100644
+--- a/clang/lib/CodeGen/CodeGenModule.cpp
++++ b/clang/lib/CodeGen/CodeGenModule.cpp
+@@ -310,6 +310,8 @@ createTargetCodeGenInfo(CodeGenModule &CGM) {
+     return createSPIRVTargetCodeGenInfo(CGM);
+   case llvm::Triple::dxil:
+     return createDirectXTargetCodeGenInfo(CGM);
++#include "llvm/TargetParser/VBSlots.def"
++    return createVBTargetCodeGenInfo(CGM);
+   case llvm::Triple::ve:
+     return createVETargetCodeGenInfo(CGM);
+   case llvm::Triple::csky: {
+diff --git a/clang/lib/CodeGen/TargetInfo.h b/clang/lib/CodeGen/TargetInfo.h
+index 9405cf0124b2..35415b77924c 100644
+--- a/clang/lib/CodeGen/TargetInfo.h
++++ b/clang/lib/CodeGen/TargetInfo.h
+@@ -583,6 +583,9 @@ createSystemZ_ZOS_TargetCodeGenInfo(CodeGenModule &CGM, bool HasVector,
+ std::unique_ptr<TargetCodeGenInfo>
+ createTCETargetCodeGenInfo(CodeGenModule &CGM);
+ 
++std::unique_ptr<TargetCodeGenInfo>
++createVBTargetCodeGenInfo(CodeGenModule &CGM);
++
+ std::unique_ptr<TargetCodeGenInfo>
+ createVETargetCodeGenInfo(CodeGenModule &CGM);
+ 
+diff --git a/clang/lib/CodeGen/Targets/VB.cpp b/clang/lib/CodeGen/Targets/VB.cpp
+new file mode 100644
+index 000000000000..fd48f4144cd1
+--- /dev/null
++++ b/clang/lib/CodeGen/Targets/VB.cpp
+@@ -0,0 +1,34 @@
++//===- VB.cpp - Generated targets -----------------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "CodeGenModule.h"
++#include "TargetInfo.h"
++#include "llvm/TargetParser/VBTargetConstants.h"
++
++using namespace clang;
++using namespace clang::CodeGen;
++
++// Defined by each target's Clang/ABIInfo.cpp.
++namespace clang::CodeGen {
++#define VB_TARGET(Id, ...)                                                     \
++  std::unique_ptr<TargetCodeGenInfo> create##Id##TargetCodeGenInfo(            \
++      CodeGenModule &);
++#include "llvm/Config/VBTargets.def"
++} // namespace clang::CodeGen
++
++std::unique_ptr<TargetCodeGenInfo>
++CodeGen::createVBTargetCodeGenInfo(CodeGenModule &CGM) {
++  switch (CGM.getTriple().getArch()) {
++#define VB_TARGET(Id, ...)                                                     \
++  case llvm::VB::Id::Arch:                                                     \
++    return create##Id##TargetCodeGenInfo(CGM);
++#include "llvm/Config/VBTargets.def"
++  default:
++    llvm_unreachable("allocateVBTarget accepted an unused placeholder");
++  }
++}
+diff --git a/clang/lib/Driver/ToolChains/BareMetal.cpp b/clang/lib/Driver/ToolChains/BareMetal.cpp
+index ba454acbf755..c3ac33fdb3c3 100644
+--- a/clang/lib/Driver/ToolChains/BareMetal.cpp
++++ b/clang/lib/Driver/ToolChains/BareMetal.cpp
+@@ -281,7 +281,7 @@ void BareMetal::findMultilibs(const Driver &D, const llvm::Triple &Triple,
+ bool BareMetal::handlesTarget(const llvm::Triple &Triple) {
+   return arm::isARMEABIBareMetal(Triple) ||
+          aarch64::isAArch64BareMetal(Triple) || isRISCVBareMetal(Triple) ||
+-         isPPCBareMetal(Triple) || isX86BareMetal(Triple);
++         isPPCBareMetal(Triple) || isX86BareMetal(Triple) || Triple.isVB();
+ }
+ 
+ Tool *BareMetal::buildLinker() const {
+@@ -541,7 +541,7 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
+   if (const char *LDMOption = getLDMOption(TC.getTriple(), Args)) {
+     CmdArgs.push_back("-m");
+     CmdArgs.push_back(LDMOption);
+-  } else {
++  } else if (!Triple.isVB()) { // LLD finds a generated target by its objects.
+     D.Diag(diag::err_target_unknown_triple) << Triple.str();
+     return;
+   }
+diff --git a/clang/lib/Driver/ToolChains/BareMetal.h b/clang/lib/Driver/ToolChains/BareMetal.h
+index 5e6fb3cca5fa..94960e1ac78c 100644
+--- a/clang/lib/Driver/ToolChains/BareMetal.h
++++ b/clang/lib/Driver/ToolChains/BareMetal.h
+@@ -32,6 +32,10 @@ public:
+                      const llvm::opt::ArgList &Args);
+ 
+ protected:
++  // No other linker knows the generated targets.
++  const char *getDefaultLinker() const override {
++    return getTriple().isVB() ? "ld.lld" : Generic_ELF::getDefaultLinker();
++  }
+   Tool *buildLinker() const override;
+   Tool *buildStaticLibTool() const override;
+ 
+diff --git a/clang/lib/Driver/ToolChains/Clang.cpp b/clang/lib/Driver/ToolChains/Clang.cpp
+index db7893c547ee..85c98f1a546c 100644
+--- a/clang/lib/Driver/ToolChains/Clang.cpp
++++ b/clang/lib/Driver/ToolChains/Clang.cpp
+@@ -60,6 +60,7 @@
+ #include "llvm/TargetParser/PPCTargetParser.h"
+ #include "llvm/TargetParser/RISCVISAInfo.h"
+ #include "llvm/TargetParser/RISCVTargetParser.h"
++#include "llvm/TargetParser/VBTargets.h"
+ #include <cctype>
+ #include <iterator>
+ 
+@@ -1213,6 +1214,9 @@ static bool isSignedCharDefault(const llvm::Triple &Triple) {
+   default:
+     return true;
+ 
++#include "llvm/TargetParser/VBSlots.def"
++    return llvm::VB::getTarget(Triple.getArch()).IsCharSigned;
++
+   case llvm::Triple::aarch64:
+   case llvm::Triple::aarch64_32:
+   case llvm::Triple::aarch64_be:
+diff --git a/lld/ELF/Arch/VB.cpp b/lld/ELF/Arch/VB.cpp
+new file mode 100644
+index 000000000000..05611637c31b
+--- /dev/null
++++ b/lld/ELF/Arch/VB.cpp
+@@ -0,0 +1,37 @@
++//===- VB.cpp - Generated targets -----------------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "Target.h"
++#include "llvm/TargetParser/VBTargetConstants.h"
++#include "llvm/TargetParser/VBTargets.h"
++
++using namespace llvm;
++using namespace lld;
++using namespace lld::elf;
++
++// Defined by each target's LLD/Target.cpp.
++namespace lld::elf {
++#define VB_TARGET(Id, ...) void set##Id##TargetInfo(Ctx &);
++#include "llvm/Config/VBTargets.def"
++} // namespace lld::elf
++
++// Reached only for machine numbers that LLD does not support itself, so LLD
++// links the objects of a generated target that asks for, say, EM_RISCV.
++void elf::setVBTargetInfo(Ctx &ctx) {
++  Triple::ArchType arch =
++      ctx.arg.is64 ? Triple::UnknownArch
++                   : VB::getArchForELF(ctx.arg.emachine, ctx.arg.isLE);
++  switch (arch) {
++#define VB_TARGET(Id, ...)                                                     \
++  case VB::Id::Arch:                                                           \
++    return set##Id##TargetInfo(ctx);
++#include "llvm/Config/VBTargets.def"
++  default:
++    Fatal(ctx) << "unsupported e_machine value: " << ctx.arg.emachine;
++  }
++}
+diff --git a/lld/ELF/CMakeLists.txt b/lld/ELF/CMakeLists.txt
+index e22897c2789d..93c5e8dff7e8 100644
+--- a/lld/ELF/CMakeLists.txt
++++ b/lld/ELF/CMakeLists.txt
+@@ -34,6 +34,7 @@ add_lld_library(lldELF
+   Arch/RISCV.cpp
+   Arch/SPARCV9.cpp
+   Arch/SystemZ.cpp
++  Arch/VB.cpp
+   Arch/X86.cpp
+   Arch/X86_64.cpp
+   ARMErrataFix.cpp
+@@ -60,6 +61,7 @@ add_lld_library(lldELF
+   Target.cpp
+   Thunks.cpp
+   Writer.cpp
++  ${LLVM_VB_LLD_SOURCES}
+ 
+   LINK_COMPONENTS
+   ${LLVM_TARGETS_TO_BUILD}
+diff --git a/lld/ELF/Target.cpp b/lld/ELF/Target.cpp
+index 89e4dbeed310..5a2faffa53ea 100644
+--- a/lld/ELF/Target.cpp
++++ b/lld/ELF/Target.cpp
+@@ -84,7 +84,7 @@ void elf::setTarget(Ctx &ctx) {
+   case EM_X86_64:
+     return setX86_64TargetInfo(ctx);
+   default:
+-    Fatal(ctx) << "unsupported e_machine value: " << ctx.arg.emachine;
++    return setVBTargetInfo(ctx);
+   }
+ }
+ 
+diff --git a/lld/ELF/Target.h b/lld/ELF/Target.h
+index 50f0cd8a9216..a670669095d4 100644
+--- a/lld/ELF/Target.h
++++ b/lld/ELF/Target.h
+@@ -218,6 +218,7 @@ void setPPCTargetInfo(Ctx &);
+ void setRISCVTargetInfo(Ctx &);
+ void setSPARCV9TargetInfo(Ctx &);
+ void setSystemZTargetInfo(Ctx &);
++void setVBTargetInfo(Ctx &);
+ void setX86TargetInfo(Ctx &);
+ void setX86_64TargetInfo(Ctx &);
+ 
+diff --git a/llvm/CMakeLists.txt b/llvm/CMakeLists.txt
+index c1e375b88afc..11670038bc43 100644
+--- a/llvm/CMakeLists.txt
++++ b/llvm/CMakeLists.txt
+@@ -755,6 +755,9 @@ if("flang" IN_LIST LLVM_ENABLE_PROJECTS AND
+   list(APPEND LLVM_ENABLE_RUNTIMES "compiler-rt")
+ endif()
+ 
++include(VBTargets)
++list(APPEND LLVM_EXPERIMENTAL_TARGETS_TO_BUILD ${LLVM_VB_TARGETS})
++
+ set(LLVM_TARGETS_TO_BUILD
+    ${LLVM_TARGETS_TO_BUILD}
+    ${LLVM_EXPERIMENTAL_TARGETS_TO_BUILD})
+@@ -1177,6 +1180,9 @@ set(LLVM_ENUM_TARGETMCAS "")
+ set(LLVM_ENUM_EXEGESIS "")
+ foreach(t ${LLVM_TARGETS_TO_BUILD})
+   set( td ${LLVM_MAIN_SRC_DIR}/lib/Target/${t} )
++  if( "${t}" IN_LIST LLVM_VB_TARGETS )
++    set( td ${LLVM_VB_TARGETS_DIR}/${t} )
++  endif()
+ 
+   # Make sure that any experimental targets were passed via
+   # LLVM_EXPERIMENTAL_TARGETS_TO_BUILD, not LLVM_TARGETS_TO_BUILD.
+@@ -1251,6 +1257,10 @@ configure_file(
+   ${LLVM_MAIN_INCLUDE_DIR}/llvm/Config/TargetExegesis.def.in
+   ${LLVM_INCLUDE_DIR}/llvm/Config/TargetExegesis.def
+   )
++configure_file(
++  ${LLVM_MAIN_INCLUDE_DIR}/llvm/Config/VBTargets.def.in
++  ${LLVM_INCLUDE_DIR}/llvm/Config/VBTargets.def
++  )
+ 
+ # They are not referenced. See set_output_directory().
+ set( CMAKE_RUNTIME_OUTPUT_DIRECTORY ${LLVM_TOOLS_BINARY_DIR} )
+diff --git a/llvm/cmake/modules/VBTargets.cmake b/llvm/cmake/modules/VBTargets.cmake
+new file mode 100644
+index 000000000000..706aabaac0f8
+--- /dev/null
++++ b/llvm/cmake/modules/VBTargets.cmake
+@@ -0,0 +1,58 @@
++# Finds the targets generated outside this source tree. Each is a subdirectory of
++# LLVM_VB_TARGETS_DIR. Sets, for the whole build:
++#
++#   LLVM_VB_TARGETS                 the names of the subdirectories
++#   LLVM_ENUM_VB_TARGETS            the body of llvm/Config/VBTargets.def
++#   LLVM_VB_CLANG_BASIC_SOURCES     files to compile into clangBasic,
++#   LLVM_VB_CLANG_CODEGEN_SOURCES     clangCodeGen
++#   LLVM_VB_LLD_SOURCES               and lldELF
++
++set(LLVM_VB_TARGETS_DIR "" CACHE PATH "Directory of generated targets")
++
++set(LLVM_VB_TARGETS "")
++set(LLVM_ENUM_VB_TARGETS "")
++set(LLVM_VB_CLANG_BASIC_SOURCES "")
++set(LLVM_VB_CLANG_CODEGEN_SOURCES "")
++set(LLVM_VB_LLD_SOURCES "")
++
++set(vb_dirs "")
++if(LLVM_VB_TARGETS_DIR)
++  file(GLOB vb_entries CONFIGURE_DEPENDS "${LLVM_VB_TARGETS_DIR}/*")
++  foreach(vb_entry ${vb_entries})
++    if(IS_DIRECTORY "${vb_entry}")
++      list(APPEND vb_dirs "${vb_entry}")
++    endif()
++  endforeach()
++  if(NOT vb_dirs)
++    message(FATAL_ERROR
++      "LLVM_VB_TARGETS_DIR has no generated targets: ${LLVM_VB_TARGETS_DIR}")
++  endif()
++endif()
++
++foreach(vb_dir ${vb_dirs})
++  get_filename_component(vb_id "${vb_dir}" NAME)
++  # The prefix keeps library names apart from those of LLVM's own targets.
++  if(NOT vb_id MATCHES "^VB[A-Za-z0-9]+$")
++    message(FATAL_ERROR "Generated target directory `${vb_id}' must be named "
++      "\"VB\", then letters and digits")
++  endif()
++  foreach(vb_file Target.inc CMakeLists.txt Clang/TargetInfo.cpp
++                  Clang/ABIInfo.cpp LLD/Target.cpp)
++    if(NOT EXISTS "${vb_dir}/${vb_file}")
++      message(FATAL_ERROR "Generated target ${vb_id} has no ${vb_file}")
++    endif()
++  endforeach()
++  set(vb_list "${vb_dir}/Target.inc")
++  file(STRINGS "${vb_list}" vb_lines REGEX "^VB_TARGET\\(")
++  list(LENGTH vb_lines vb_count)
++  if(NOT vb_count EQUAL 1 OR NOT vb_lines MATCHES "^VB_TARGET\\(${vb_id},")
++    message(FATAL_ERROR
++      "${vb_list} must have exactly one line that starts with VB_TARGET(${vb_id},")
++  endif()
++
++  list(APPEND LLVM_VB_TARGETS ${vb_id})
++  string(APPEND LLVM_ENUM_VB_TARGETS "#include \"${vb_list}\"\n")
++  list(APPEND LLVM_VB_CLANG_BASIC_SOURCES "${vb_dir}/Clang/TargetInfo.cpp")
++  list(APPEND LLVM_VB_CLANG_CODEGEN_SOURCES "${vb_dir}/Clang/ABIInfo.cpp")
++  list(APPEND LLVM_VB_LLD_SOURCES "${vb_dir}/LLD/Target.cpp")
++endforeach()
+diff --git a/llvm/include/llvm/Config/VBTargets.def.in b/llvm/include/llvm/Config/VBTargets.def.in
+new file mode 100644
+index 000000000000..6d8004b76055
+--- /dev/null
++++ b/llvm/include/llvm/Config/VBTargets.def.in
+@@ -0,0 +1,29 @@
++//===- VBTargets.def - Generated targets -----------------------*- C++ -*--===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++// Lists the targets generated outside this source tree. CMake writes this file
++// from VBTargets.def.in; each entry includes one target's Target.inc.
++//
++//   One for each target:
++//     VB_TARGET(Id, Name, EMachine, DataLayout, IsCharSigned)
++//   One for each relocation type:
++//     VB_RELOC(Id, Name, Value)
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef VB_TARGET
++#define VB_TARGET(Id, ...)
++#endif
++#ifndef VB_RELOC
++#define VB_RELOC(Id, Name, Value)
++#endif
++
++@LLVM_ENUM_VB_TARGETS@
++
++#undef VB_TARGET
++#undef VB_RELOC
+diff --git a/llvm/include/llvm/IR/RuntimeLibcalls.td b/llvm/include/llvm/IR/RuntimeLibcalls.td
+index d5f38b9674cd..25a04434faa3 100644
+--- a/llvm/include/llvm/IR/RuntimeLibcalls.td
++++ b/llvm/include/llvm/IR/RuntimeLibcalls.td
+@@ -3415,6 +3415,7 @@ def isDefaultLibcallArch : RuntimeLibcallPredicate<[{
+   TT.isMIPS() || TT.isLoongArch() || TT.isVE() || TT.isBPF() ||
+   TT.getArch() == Triple::csky || TT.getArch() == Triple::arc ||
+   TT.getArch() == Triple::m68k ||  TT.getArch() == Triple::xtensa ||
++  TT.isVB() ||
+   (TT.isSystemZ() && !TT.isOSzOS())
+ }]>;
+ 
+diff --git a/llvm/include/llvm/Object/ELFObjectFile.h b/llvm/include/llvm/Object/ELFObjectFile.h
+index 6d72741c3bde..a1ac7f29a833 100644
+--- a/llvm/include/llvm/Object/ELFObjectFile.h
++++ b/llvm/include/llvm/Object/ELFObjectFile.h
+@@ -36,6 +36,7 @@
+ #include "llvm/Support/MemoryBufferRef.h"
+ #include "llvm/TargetParser/SubtargetFeature.h"
+ #include "llvm/TargetParser/Triple.h"
++#include "llvm/TargetParser/VBTargets.h"
+ #include <cassert>
+ #include <cstdint>
+ 
+@@ -1363,6 +1364,11 @@ StringRef ELFObjectFile<ELFT>::getFileFormatName() const {
+ 
+ template <class ELFT> Triple::ArchType ELFObjectFile<ELFT>::getArch() const {
+   bool IsLittleEndian = ELFT::Endianness == llvm::endianness::little;
++  // A generated target may ask for a machine number that LLVM already knows.
++  if constexpr (!ELFT::Is64Bits)
++    if (Triple::ArchType Arch =
++            VB::getArchForELF(EF.getHeader().e_machine, IsLittleEndian))
++      return Arch;
+   switch (EF.getHeader().e_machine) {
+   case ELF::EM_68K:
+     return Triple::m68k;
+diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
+index c5af232523c6..ece2a3f2e54c 100644
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -114,7 +114,10 @@ public:
+     renderscript32, // 32-bit RenderScript
+     renderscript64, // 64-bit RenderScript
+     ve,             // NEC SX-Aurora Vector Engine
+-    LastArchType = ve
++    // Placeholders for targets generated outside this source tree.
++#define VB_SLOT(Arch) Arch,
++#include "llvm/TargetParser/VBSlots.def"
++    LastArchType = vb15
+   };
+   enum SubArchType {
+     NoSubArch,
+@@ -1203,6 +1206,9 @@ public:
+   /// Tests whether the target is x86 (64-bit).
+   bool isX86_64() const { return getArch() == Triple::x86_64; }
+ 
++  /// Tests whether the target is generated outside this source tree.
++  bool isVB() const { return getArch() >= vb0 && getArch() <= vb15; }
++
+   /// Tests whether the target is VE
+   bool isVE() const { return getArch() == Triple::ve; }
+ 
+diff --git a/llvm/include/llvm/TargetParser/VBSlots.def b/llvm/include/llvm/TargetParser/VBSlots.def
+new file mode 100644
+index 000000000000..068d868415f0
+--- /dev/null
++++ b/llvm/include/llvm/TargetParser/VBSlots.def
+@@ -0,0 +1,37 @@
++//===- VBSlots.def - Placeholder architectures -----------------*- C++ -*--===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++// One entry for each Triple::ArchType reserved for a generated target. The
++// number is fixed so that Triple.h does not depend on the generated files.
++//
++// Each entry is a case label unless VB_SLOT is defined.
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef VB_SLOT
++#define VB_SLOT(Arch) case ::llvm::Triple::Arch:
++#endif
++
++VB_SLOT(vb0)
++VB_SLOT(vb1)
++VB_SLOT(vb2)
++VB_SLOT(vb3)
++VB_SLOT(vb4)
++VB_SLOT(vb5)
++VB_SLOT(vb6)
++VB_SLOT(vb7)
++VB_SLOT(vb8)
++VB_SLOT(vb9)
++VB_SLOT(vb10)
++VB_SLOT(vb11)
++VB_SLOT(vb12)
++VB_SLOT(vb13)
++VB_SLOT(vb14)
++VB_SLOT(vb15)
++
++#undef VB_SLOT
+diff --git a/llvm/include/llvm/TargetParser/VBTargetConstants.h b/llvm/include/llvm/TargetParser/VBTargetConstants.h
+new file mode 100644
+index 000000000000..34fc91407a90
+--- /dev/null
++++ b/llvm/include/llvm/TargetParser/VBTargetConstants.h
+@@ -0,0 +1,45 @@
++//===- VBTargetConstants.h - Generated targets -----------------*- C++ -*--===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++// Defines llvm::VB::<Id>::Arch, ::EMachine and the relocation types of each
++// generated target, for use in the generated code itself. Everything else
++// should include VBTargets.h, which does not change with the generated files.
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_TARGETPARSER_VBTARGETCONSTANTS_H
++#define LLVM_TARGETPARSER_VBTARGETCONSTANTS_H
++
++#include "llvm/TargetParser/Triple.h"
++#include <cstdint>
++
++namespace llvm::VB {
++
++enum Slot : unsigned {
++#define VB_TARGET(Id, ...) Id##Slot,
++#include "llvm/Config/VBTargets.def"
++  NumTargets
++};
++
++static_assert(NumTargets <= Triple::vb15 - Triple::vb0 + 1,
++              "too many generated targets in one build");
++
++#define VB_TARGET(Id, Name, EMachineValue, ...)                                \
++  namespace Id {                                                               \
++  constexpr Triple::ArchType Arch = Triple::ArchType(Triple::vb0 + Id##Slot);  \
++  constexpr uint16_t EMachine = EMachineValue;                                 \
++  }
++#define VB_RELOC(Id, Name, Value)                                              \
++  namespace Id {                                                               \
++  enum : uint32_t { Name = Value };                                            \
++  }
++#include "llvm/Config/VBTargets.def"
++
++} // namespace llvm::VB
++
++#endif // LLVM_TARGETPARSER_VBTARGETCONSTANTS_H
+diff --git a/llvm/include/llvm/TargetParser/VBTargets.h b/llvm/include/llvm/TargetParser/VBTargets.h
+new file mode 100644
+index 000000000000..cdb0c39ecfe1
+--- /dev/null
++++ b/llvm/include/llvm/TargetParser/VBTargets.h
+@@ -0,0 +1,56 @@
++//===- VBTargets.h - Generated target lookup -------------------*- C++ -*--===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++// Looks up the targets generated outside this source tree. This header does not
++// depend on them: only VBTargets.cpp is rebuilt when their properties change.
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_TARGETPARSER_VBTARGETS_H
++#define LLVM_TARGETPARSER_VBTARGETS_H
++
++#include "llvm/ADT/StringRef.h"
++#include "llvm/Support/Compiler.h"
++#include "llvm/TargetParser/Triple.h"
++#include <cstdint>
++
++namespace llvm::VB {
++
++/// The properties of a generated target. All have 32-bit pointers and use ELF.
++struct Target {
++  /// The architecture part of the triple. An unused placeholder has its
++  /// enumerator's name.
++  StringRef Name;
++  uint16_t EMachine = 0;
++  /// Empty for an unused placeholder.
++  StringRef DataLayout;
++  /// Whether C's plain char is signed.
++  bool IsCharSigned = true;
++
++  constexpr bool isLittleEndian() const {
++    return !DataLayout.empty() && DataLayout.front() == 'e';
++  }
++};
++
++/// Returns the properties of a placeholder architecture.
++LLVM_ABI const Target &getTarget(Triple::ArchType Arch);
++
++/// Returns the architecture called \p Name, or UnknownArch.
++LLVM_ABI Triple::ArchType parseArch(StringRef Name);
++
++/// Returns the generated target that uses \p EMachine in 32-bit ELF files of
++/// this byte order, or UnknownArch.
++LLVM_ABI Triple::ArchType getArchForELF(uint16_t EMachine, bool IsLittleEndian);
++
++/// Returns the relocation's name, or an empty string if no generated target
++/// defines it.
++LLVM_ABI StringRef getRelocationName(uint32_t EMachine, uint32_t Type);
++
++} // namespace llvm::VB
++
++#endif // LLVM_TARGETPARSER_VBTARGETS_H
+diff --git a/llvm/lib/Object/ELF.cpp b/llvm/lib/Object/ELF.cpp
+index 5dbdecc9915b..cc791cfcddc6 100644
+--- a/llvm/lib/Object/ELF.cpp
++++ b/llvm/lib/Object/ELF.cpp
+@@ -12,6 +12,7 @@
+ #include "llvm/Object/BBAddrMap.h"
+ #include "llvm/Object/Decompressor.h"
+ #include "llvm/Support/Compiler.h"
++#include "llvm/TargetParser/VBTargets.h"
+ 
+ using namespace llvm;
+ using namespace object;
+@@ -24,6 +25,8 @@ using namespace object;
+ 
+ StringRef llvm::object::getELFRelocationTypeName(uint32_t Machine,
+                                                  uint32_t Type) {
++  if (StringRef Name = VB::getRelocationName(Machine, Type); !Name.empty())
++    return Name;
+   switch (Machine) {
+   case ELF::EM_68K:
+     switch (Type) {
+diff --git a/llvm/lib/Object/ELFObjectFile.cpp b/llvm/lib/Object/ELFObjectFile.cpp
+index 2409a1b6fcce..33e54b589c63 100644
+--- a/llvm/lib/Object/ELFObjectFile.cpp
++++ b/llvm/lib/Object/ELFObjectFile.cpp
+@@ -388,6 +388,9 @@ SubtargetFeatures ELFObjectFileBase::getLoongArchFeatures() const {
+ }
+ 
+ Expected<SubtargetFeatures> ELFObjectFileBase::getFeatures() const {
++  // A generated target may share a machine number, but not the feature names.
++  if (makeTriple().isVB())
++    return SubtargetFeatures();
+   switch (getEMachine()) {
+   case ELF::EM_MIPS:
+     return getMIPSFeatures();
+diff --git a/llvm/lib/Target/CMakeLists.txt b/llvm/lib/Target/CMakeLists.txt
+index bcc13f942bf9..2a5771b7f5cc 100644
+--- a/llvm/lib/Target/CMakeLists.txt
++++ b/llvm/lib/Target/CMakeLists.txt
+@@ -33,7 +33,11 @@ endif()
+ 
+ foreach(t ${LLVM_TARGETS_TO_BUILD})
+   message(STATUS "Targeting ${t}")
+-  add_subdirectory(${t})
++  if("${t}" IN_LIST LLVM_VB_TARGETS)
++    add_subdirectory(${LLVM_VB_TARGETS_DIR}/${t} ${t})
++  else()
++    add_subdirectory(${t})
++  endif()
+ endforeach()
+ 
+ # Currently we do not allow libraries from lib to reference targets directly.
+diff --git a/llvm/lib/TargetParser/CMakeLists.txt b/llvm/lib/TargetParser/CMakeLists.txt
+index 89f54ab6ab7a..02d471c493cd 100644
+--- a/llvm/lib/TargetParser/CMakeLists.txt
++++ b/llvm/lib/TargetParser/CMakeLists.txt
+@@ -29,6 +29,7 @@ add_llvm_component_library(LLVMTargetParser
+   TargetParser.cpp
+   Triple.cpp
+   TargetDataLayout.cpp
++  VBTargets.cpp
+   X86TargetParser.cpp
+   XtensaTargetParser.cpp
+ 
+diff --git a/llvm/lib/TargetParser/TargetDataLayout.cpp b/llvm/lib/TargetParser/TargetDataLayout.cpp
+index 18f0c13907e5..f9677b299699 100644
+--- a/llvm/lib/TargetParser/TargetDataLayout.cpp
++++ b/llvm/lib/TargetParser/TargetDataLayout.cpp
+@@ -10,6 +10,7 @@
+ #include "llvm/Support/CommandLine.h"
+ #include "llvm/TargetParser/ARMTargetParser.h"
+ #include "llvm/TargetParser/Triple.h"
++#include "llvm/TargetParser/VBTargets.h"
+ #include <cstring>
+ using namespace llvm;
+ 
+@@ -649,6 +650,8 @@ std::string Triple::computeDataLayout(StringRef ABIName) const {
+     return computeWebAssemblyDataLayout(*this);
+   case Triple::ve:
+     return computeVEDataLayout(*this);
++#include "llvm/TargetParser/VBSlots.def"
++    return VB::getTarget(getArch()).DataLayout.str();
+ 
+   case Triple::amdil:
+   case Triple::amdil64:
+diff --git a/llvm/lib/TargetParser/Triple.cpp b/llvm/lib/TargetParser/Triple.cpp
+index 2e4fe7ce7088..9d47728d639e 100644
+--- a/llvm/lib/TargetParser/Triple.cpp
++++ b/llvm/lib/TargetParser/Triple.cpp
+@@ -19,6 +19,7 @@
+ #include "llvm/TargetParser/ARMTargetParserCommon.h"
+ #include "llvm/TargetParser/Host.h"
+ #include "llvm/TargetParser/TargetParser.h"
++#include "llvm/TargetParser/VBTargets.h"
+ #include <cassert>
+ #include <cstring>
+ using namespace llvm;
+@@ -150,6 +151,8 @@ StringRef Triple::getArchTypeName(ArchType Kind) {
+     return "thumb";
+   case thumbeb:
+     return "thumbeb";
++#include "llvm/TargetParser/VBSlots.def"
++    return VB::getTarget(Kind).Name;
+   case ve:
+     return "ve";
+   case wasm32:
+@@ -569,7 +572,7 @@ Triple::ArchType Triple::getArchTypeForLLVMName(StringRef Name) {
+       .Case("loongarch64", loongarch64)
+       .Case("dxil", dxil)
+       .Case("xtensa", xtensa)
+-      .Default(UnknownArch);
++      .Default(VB::parseArch(Name));
+ }
+ 
+ static Triple::ArchType parseARMArch(StringRef ArchName) {
+@@ -724,7 +727,7 @@ Triple::ArchType Triple::parseArch(StringRef ArchName) {
+                   "dxilv1.9"},
+                  Triple::dxil)
+           .Case("xtensa", Triple::xtensa)
+-          .Default(Triple::UnknownArch);
++          .Default(VB::parseArch(ArchName));
+ 
+   // Some architectures require special parsing logic just to compute the
+   // ArchType result.
+@@ -1048,6 +1051,7 @@ static Triple::ObjectFormatType getDefaultFormat(const Triple &T) {
+   case Triple::tcele:
+   case Triple::tcele64:
+   case Triple::thumbeb:
++#include "llvm/TargetParser/VBSlots.def"
+   case Triple::ve:
+   case Triple::xcore:
+   case Triple::xtensa:
+@@ -1813,6 +1817,7 @@ unsigned Triple::getArchPointerBitWidth(llvm::Triple::ArchType Arch) {
+   case llvm::Triple::tcele:
+   case llvm::Triple::thumb:
+   case llvm::Triple::thumbeb:
++#include "llvm/TargetParser/VBSlots.def"
+   case llvm::Triple::wasm32:
+   case llvm::Triple::x86:
+   case llvm::Triple::xcore:
+@@ -1924,6 +1929,7 @@ Triple Triple::get32BitArchVariant() const {
+   case Triple::tcele:
+   case Triple::thumb:
+   case Triple::thumbeb:
++#include "llvm/TargetParser/VBSlots.def"
+   case Triple::wasm32:
+   case Triple::x86:
+   case Triple::xcore:
+@@ -2010,6 +2016,7 @@ Triple Triple::get64BitArchVariant() const {
+   case Triple::shave:
+   case Triple::sparcel:
+   case Triple::tce:
++#include "llvm/TargetParser/VBSlots.def"
+   case Triple::xcore:
+   case Triple::xtensa:
+     T.setArch(UnknownArch);
+@@ -2149,6 +2156,7 @@ Triple Triple::getBigEndianArchVariant() const {
+   case Triple::x86:
+   case Triple::x86_64:
+   case Triple::xcore:
++#include "llvm/TargetParser/VBSlots.def"
+   case Triple::ve:
+   case Triple::csky:
+   case Triple::xtensa:
+@@ -2207,6 +2215,7 @@ Triple Triple::getLittleEndianArchVariant() const {
+   case Triple::sparcv9:
+   case Triple::systemz:
+   case Triple::m68k:
++#include "llvm/TargetParser/VBSlots.def"
+ 
+   // ARM is intentionally unsupported here, changing the architecture would
+   // drop any arch suffixes.
+@@ -2253,6 +2262,8 @@ Triple Triple::getLittleEndianArchVariant() const {
+ 
+ bool Triple::isLittleEndian() const {
+   switch (getArch()) {
++#include "llvm/TargetParser/VBSlots.def"
++    return VB::getTarget(getArch()).isLittleEndian();
+   case Triple::aarch64:
+   case Triple::aarch64_32:
+   case Triple::amdgpu:
+diff --git a/llvm/lib/TargetParser/VBTargets.cpp b/llvm/lib/TargetParser/VBTargets.cpp
+new file mode 100644
+index 000000000000..abe320a3513b
+--- /dev/null
++++ b/llvm/lib/TargetParser/VBTargets.cpp
+@@ -0,0 +1,93 @@
++//===- VBTargets.cpp - Generated target lookup ----------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "llvm/TargetParser/VBTargets.h"
++#include "llvm/TargetParser/VBTargetConstants.h"
++#include <array>
++#include <cassert>
++#include <string_view>
++
++using namespace llvm;
++
++// The letter after "vb" keeps a target's name apart from the placeholders'.
++[[maybe_unused]] static constexpr bool isValidName(std::string_view Name) {
++  if (Name.size() < 3 || Name.substr(0, 2) != "vb" || Name[2] < 'a')
++    return false;
++  for (char C : Name)
++    if (!(C >= 'a' && C <= 'z') && !(C >= '0' && C <= '9'))
++      return false;
++  return true;
++}
++
++[[maybe_unused]] static constexpr bool
++isValidDataLayout(std::string_view Layout) {
++  std::string_view Order = Layout.substr(0, 2);
++  return (Order == "e-" || Order == "E-") &&
++         Layout.find("-p:32:") != std::string_view::npos;
++}
++
++#define VB_TARGET(Id, Name, EMachine, DataLayout, ...)                         \
++  static_assert(isValidName(Name),                                             \
++                #Id ": the name must be \"vb\", a lower-case letter, then "    \
++                    "lower-case letters and digits");                          \
++  static_assert(EMachine > 0 && EMachine <= 0xffff,                            \
++                #Id ": the ELF machine number must be between 1 and 0xffff");  \
++  static_assert(isValidDataLayout(DataLayout),                                 \
++                #Id ": the data layout must start with its byte order and "    \
++                    "have 32-bit pointers");
++#include "llvm/Config/VBTargets.def"
++
++static constexpr auto Targets = [] {
++  std::array<VB::Target, Triple::vb15 - Triple::vb0 + 1> Result = {};
++#define VB_SLOT(Arch) Result[Triple::Arch - Triple::vb0].Name = #Arch;
++#include "llvm/TargetParser/VBSlots.def"
++#define VB_TARGET(Id, Name, EMachine, DataLayout, IsCharSigned)                \
++  Result[VB::Id##Slot] = {Name, EMachine, DataLayout, IsCharSigned};
++#include "llvm/Config/VBTargets.def"
++  return Result;
++}();
++
++static constexpr bool areTargetsDistinct() {
++  for (unsigned I = 0; I < VB::NumTargets; ++I)
++    for (unsigned J = 0; J < I; ++J)
++      if (Targets[I].EMachine == Targets[J].EMachine ||
++          std::string_view(Targets[I].Name) ==
++              std::string_view(Targets[J].Name))
++        return false;
++  return true;
++}
++static_assert(areTargetsDistinct(),
++              "two generated targets share a name or an ELF machine number");
++
++const VB::Target &VB::getTarget(Triple::ArchType Arch) {
++  assert(Arch >= Triple::vb0 && Arch <= Triple::vb15 && "not a placeholder");
++  return Targets[Arch - Triple::vb0];
++}
++
++Triple::ArchType VB::parseArch(StringRef Name) {
++  for (unsigned I = 0; I < Targets.size(); ++I)
++    if (Targets[I].Name == Name)
++      return Triple::ArchType(Triple::vb0 + I);
++  return Triple::UnknownArch;
++}
++
++Triple::ArchType VB::getArchForELF(uint16_t EMachine, bool IsLittleEndian) {
++  for (unsigned I = 0; I < NumTargets; ++I)
++    if (Targets[I].EMachine == EMachine &&
++        Targets[I].isLittleEndian() == IsLittleEndian)
++      return Triple::ArchType(Triple::vb0 + I);
++  return Triple::UnknownArch;
++}
++
++StringRef VB::getRelocationName(uint32_t EMachine, uint32_t Type) {
++#define VB_RELOC(Id, Name, Value)                                              \
++  if (EMachine == Id::EMachine && Type == Id::Name)                            \
++    return #Name;
++#include "llvm/Config/VBTargets.def"
++  return StringRef();
++}
+diff --git a/llvm/tools/llvm-objdump/llvm-objdump.cpp b/llvm/tools/llvm-objdump/llvm-objdump.cpp
+index 92c1c2da3d02..dd1a749b73f7 100644
+--- a/llvm/tools/llvm-objdump/llvm-objdump.cpp
++++ b/llvm/tools/llvm-objdump/llvm-objdump.cpp
+@@ -625,7 +625,8 @@ static bool isAArch64Elf(const ObjectFile &Obj) {
+ 
+ static bool isArmElf(const ObjectFile &Obj) {
+   const auto *Elf = dyn_cast<ELFObjectFileBase>(&Obj);
+-  return Elf && Elf->getEMachine() == ELF::EM_ARM;
++  // A generated target may use this number without having Thumb.
++  return Elf && Elf->getEMachine() == ELF::EM_ARM && !Obj.makeTriple().isVB();
+ }
+ 
+ static bool isCSKYElf(const ObjectFile &Obj) {
+@@ -640,7 +641,7 @@ static bool isRISCVElf(const ObjectFile &Obj) {
+ 
+ static bool hasMappingSymbols(const ObjectFile &Obj) {
+   return isArmElf(Obj) || isAArch64Elf(Obj) || isCSKYElf(Obj) ||
+-         isRISCVElf(Obj);
++         isRISCVElf(Obj) || Obj.makeTriple().isVB();
+ }
+ 
+ /// Get relocation type name, resolving RISCV vendor-specific relocations
