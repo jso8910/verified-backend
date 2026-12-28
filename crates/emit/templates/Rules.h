@@ -1,0 +1,228 @@
+// The instruction selection rules as data, and the class that applies them.
+//
+// A RuleSelector takes a tree of operations and inserts instructions for it. It
+// serves instruction selection, and also later passes that need a copy, a
+// constant or a stack access. After register allocation it still creates
+// virtual registers for values in between. eliminateFrameIndex may do that,
+// because LLVM then finds free registers for them. Other passes may not.
+//
+// If the instructions of a rule pass a value in a fixed register or in flags,
+// nothing may come between them. They stay one pseudo-instruction until
+// RuleSelector::expand.
+
+#ifndef LLVM_LIB_TARGET_@ID@_RULES_H
+#define LLVM_LIB_TARGET_@ID@_RULES_H
+
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/CodeGen/MachineBasicBlock.h"
+#include "llvm/CodeGen/MachineOperand.h"
+#include "llvm/CodeGen/Register.h"
+#include "llvm/IR/DebugLoc.h"
+#include "llvm/MC/MCRegister.h"
+#include <cstdint>
+#include <deque>
+#include <optional>
+
+namespace llvm {
+class MachineMemOperand;
+class MCInstrDesc;
+} // namespace llvm
+
+namespace llvm::@ID@ {
+
+/// Stands for a register that a rule does not have.
+constexpr uint8_t NoSlot = 0xff;
+
+/// The operations of the rule files, by the same names.
+enum class RuleOp : uint8_t { @OPERATIONS@ };
+
+struct RuleOpInfo {
+  bool Commutes;
+  bool AccessesMemory;
+  /// The comparison with the same result for swapped operands, and the one with
+  /// the opposite result. The operation itself if it is not a comparison.
+  RuleOp Swapped;
+  RuleOp Opposite;
+};
+
+const RuleOpInfo &infoOf(RuleOp Op);
+
+/// A part of a number's calculation, in postfix order.
+struct ExprOp {
+  enum KindTy : uint8_t {
+    Literal,
+    /// The pattern's constant with this index.
+    Constant,
+    Negate,
+    Not,
+    /// From this many bits.
+    SignExtend,
+    ZeroExtend,
+    Add,
+    Sub,
+    Mul,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Both,
+    Either,
+  };
+  KindTy Kind;
+  int64_t Value;
+};
+
+/// A node of a pattern, or of the tree that replaces it. Node 0 is the root.
+struct PatternNode {
+  enum KindTy : uint8_t {
+    Operation,
+    /// Any value. Index is its slot.
+    Register,
+    /// Index is the register.
+    Fixed,
+    Constant,
+    /// The constant Value.
+    Literal,
+    /// A constant calculated by Number. Only in replacements.
+    Computed,
+    Symbol,
+    Label,
+  };
+  KindTy Kind;
+  RuleOp Op;
+  uint8_t FirstChild;
+  uint8_t NumChildren;
+  uint16_t Index;
+  int64_t Value;
+  ArrayRef<ExprOp> Number;
+};
+
+/// An operand of an instruction, in the order of the form's operands.
+struct StepOperand {
+  enum KindTy : uint8_t {
+    Register,
+    Number,
+    /// The name that assembly writes as this number.
+    Named,
+    Symbol,
+    Label,
+    /// The address of a word near the code with this value.
+    PoolNumber,
+    PoolSymbol,
+  };
+  KindTy Kind;
+  /// Whether Input and Output are registers. Otherwise they are slots.
+  bool InputIsFixed;
+  bool OutputIsFixed;
+  /// See FormRelocation.
+  uint8_t Specifier;
+  /// The register read, or the index of a symbol or label.
+  uint16_t Input;
+  uint16_t Output;
+  ArrayRef<ExprOp> Expr;
+};
+
+struct RuleStep {
+  /// Index in forms().
+  uint16_t Form;
+  ArrayRef<StepOperand> Operands;
+};
+
+/// A rule has a slot for each register that it does not fix: first those of the
+/// pattern, then the result, then values passed between instructions.
+struct Rule {
+  const char *Name;
+  /// 0 if the rule needs no pseudo-instruction.
+  uint16_t PseudoOpcode;
+  bool IsRewrite;
+  /// The fixed register for the result, or no register.
+  MCPhysReg Into;
+  uint8_t NumPatternRegisters;
+  uint8_t NumConstants;
+  uint8_t NumSymbols;
+  uint8_t NumLabels;
+  uint8_t ResultSlot;
+  uint8_t NumSlots;
+  /// The pseudo-instruction's operand for each slot.
+  ArrayRef<uint8_t> PseudoOperands;
+  ArrayRef<PatternNode> Pattern;
+  ArrayRef<ExprOp> Condition;
+  ArrayRef<RuleStep> Steps;
+  ArrayRef<PatternNode> Replacement;
+};
+
+/// Something to select instructions for.
+struct SelectNode {
+  enum KindTy : uint8_t { Operation, Value, Constant, Symbol, Label };
+  KindTy Kind;
+  RuleOp Op = RuleOp::Value;
+  SmallVector<const SelectNode *, 3> Children;
+  SmallVector<MachineMemOperand *, 1> Memory;
+  /// The register that has the value already, if there is one.
+  Register Reg;
+  int64_t Number = 0;
+  std::optional<MachineOperand> Target;
+};
+
+class RuleSelector {
+public:
+  using Node = const SelectNode *;
+
+  /// Inserts instructions before Position.
+  RuleSelector(MachineBasicBlock &MBB, MachineBasicBlock::iterator Position,
+               const DebugLoc &DL);
+
+  // The selector owns the nodes.
+  Node value(Register Reg);
+  Node constant(int64_t Number, Register Reg = Register());
+  /// A symbol's address or a block, as an instruction's operand.
+  Node target(const MachineOperand &Operand);
+  /// If Reg has the result already, rules may use it instead of the operands.
+  Node operation(RuleOp Op, ArrayRef<Node> Children,
+                 ArrayRef<MachineMemOperand *> Memory = {},
+                 Register Reg = Register());
+
+  /// Puts the value of N in Result, which a store or branch does not have.
+  /// Returns false if no rule fits.
+  bool select(Node N, Register Result = Register());
+
+  /// Replaces a rule's pseudo-instruction by its instructions. Returns false if
+  /// MI is something else.
+  static bool expand(MachineInstr &MI);
+
+private:
+  struct Match;
+
+  bool match(const Rule &R, unsigned Index, Node N, Match &M);
+  Node replacement(const Rule &R, unsigned Index, const Match &M);
+  bool emit(const Rule &R, const Match &M, Register Result);
+  void emitSteps(const Rule &R, ArrayRef<Register> Slots, const Match &M);
+  void insert(const MCInstrDesc &Desc, SmallVectorImpl<MachineOperand> &Operands,
+              const Match &M);
+  Register registerFor(const Rule &R, unsigned Slot, Node N);
+  Register newRegister();
+  Node add(SelectNode N);
+
+  MachineBasicBlock &MBB;
+  MachineBasicBlock::iterator Position;
+  DebugLoc DL;
+  std::deque<SelectNode> Nodes;
+  /// Whether select is looking for a copy, which must not need another copy.
+  bool IsCopying = false;
+};
+
+/// Prints how the rules treat the constants in a file and exits, if the option
+/// for this test is set.
+void maybeTestRules();
+
+} // namespace llvm::@ID@
+
+#endif

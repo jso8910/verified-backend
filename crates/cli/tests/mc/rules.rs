@@ -1,0 +1,174 @@
+//! Compares how `Rules.cpp` treats constants with `crates/rules`
+//! for every rule of the target on border and random constants.
+use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
+
+use model::TargetModel;
+use rand::{RngExt, SeedableRng, rngs::StdRng};
+use rules::{Node, Operand, Rule, RuleSet, number::Constants, select::operand_value};
+
+use crate::tools::Tools;
+
+const RANDOM_PER_RULE: usize = 200;
+
+pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
+    let unreachable_ll =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codegen/unreachable.ll");
+    let rules_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../rules/{isa}.rules"));
+    let text = fs::read_to_string(&rules_path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", rules_path.display()));
+    let set = RuleSet::parse(model, &text).expect("valid rule file");
+
+    let borders = border_constants();
+    let mut rng = StdRng::seed_from_u64(15);
+    let mut queries = String::new();
+    let mut expected = vec![];
+    let mut applied_count = 0usize;
+
+    for rule in &set.rules {
+        let const_names = pattern_constants(rule);
+        let tuples = constant_tuples(const_names.len(), &borders, &mut rng);
+        for values in tuples {
+            write!(queries, "{}", rule.name).unwrap();
+            for &v in &values {
+                write!(queries, " {v}").unwrap();
+            }
+            queries.push('\n');
+
+            let constants: Constants = const_names
+                .iter()
+                .cloned()
+                .zip(values.iter().copied())
+                .collect();
+            let applies = rule
+                .applies(model, &constants)
+                .unwrap_or_else(|e| panic!("{}: {e}", rule.name));
+            if !applies {
+                expected.push("0".to_string());
+                continue;
+            }
+            applied_count += 1;
+            let mut line = String::from("1");
+            for step in rule.steps() {
+                for (op_idx, operand) in step.operands.iter().enumerate() {
+                    if !matches!(operand, Operand::Number(_) | Operand::Named(_)) {
+                        continue;
+                    }
+                    let val = operand_value(model, step.form, op_idx, operand, &constants)
+                        .unwrap_or_else(|e| panic!("{}: {e}", rule.name))
+                        .unwrap_or_else(|| {
+                            panic!("{}: applied rule missing operand value", rule.name)
+                        });
+                    write!(line, " {val}").unwrap();
+                }
+            }
+            expected.push(line);
+        }
+    }
+
+    let query_file = tools.write("eval-rules.txt", &queries);
+    let flag = format!(
+        "-{}-test-rules={}",
+        model.names.triple,
+        query_file.display()
+    );
+    let run = tools.llc(&[&flag, "-o", "-"], &unreachable_ll);
+    run.succeeded();
+
+    let actual: Vec<&str> = run.output.lines().collect();
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "line count mismatch between Rules.cpp and crates/rules"
+    );
+    let query_lines: Vec<&str> = queries.lines().collect();
+    for (idx, (&got, want)) in actual.iter().zip(&expected).enumerate() {
+        assert_eq!(
+            got,
+            want,
+            "mismatch on query {}: `{}`",
+            idx + 1,
+            query_lines[idx]
+        );
+    }
+    println!(
+        "{} rule evaluations matched crates/rules ({applied_count} applied)",
+        expected.len()
+    );
+}
+
+/// Pattern constant names in `Node::visit` pre-order.
+fn pattern_constants(rule: &Rule) -> Vec<String> {
+    let mut names = vec![];
+    rule.pattern.visit(&mut |node| {
+        if let Node::Constant(name) = node {
+            names.push(name.clone());
+        }
+    });
+    names
+}
+
+/// Sign-extended 32-bit border constants (powers of two, mask edges, signed
+/// limits, alignment edges).
+fn border_constants() -> Vec<i64> {
+    let mut set = BTreeSet::new();
+    let fixed: &[i64] = &[
+        0, 1, -1, 2, -2, 3, -3, 4, -4, 7, -7, 8, -8, 15, 16, -16, 31, 32, 33, -32, 127, 128, -128,
+        -129, 255, 256, -256, 508, 512, -512, -516, 1020, 1024, -1024, 2047, 2048, -2048, -2049,
+        4095, 4096, -4096, 32767, 32768, -32768, -32769, 65535, 65536, -65536,
+    ];
+    set.extend(fixed.iter().copied());
+    for w in [
+        i32::MAX as u32,
+        i32::MIN as u32,
+        0x7fff_f800,
+        0x7fff_f000,
+        0x7fff_0000,
+        0x8000_0800,
+        0xffff_0000,
+    ] {
+        set.insert(i64::from(w as i32));
+    }
+    for bit in 0..32u32 {
+        let p = 1u32 << bit;
+        for w in [p, p.wrapping_sub(1), p.wrapping_neg(), !p, p | 1] {
+            set.insert(i64::from(w as i32));
+        }
+    }
+    set.into_iter().collect()
+}
+
+fn random_const(rng: &mut StdRng) -> i64 {
+    let w: u32 = rng.random();
+    let word = match rng.random_range(0..6) {
+        0 => (w as i32 >> rng.random_range(0..32)) as u32,
+        1 => w >> rng.random_range(0..32),
+        2 => w << rng.random_range(0..32),
+        _ => w,
+    };
+    i64::from(word as i32)
+}
+
+fn constant_tuples(arity: usize, borders: &[i64], rng: &mut StdRng) -> Vec<Vec<i64>> {
+    match arity {
+        0 => vec![vec![]],
+        1 => borders
+            .iter()
+            .copied()
+            .chain((0..RANDOM_PER_RULE).map(|_| random_const(rng)))
+            .map(|v| vec![v])
+            .collect(),
+        n => (0..RANDOM_PER_RULE)
+            .map(|i| {
+                (0..n)
+                    .map(|j| {
+                        if i < 32 {
+                            borders[(i + j * 7) % borders.len()]
+                        } else {
+                            random_const(rng)
+                        }
+                    })
+                    .collect()
+            })
+            .collect(),
+    }
+}

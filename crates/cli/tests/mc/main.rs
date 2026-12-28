@@ -5,6 +5,7 @@ mod clang;
 mod codegen;
 mod forms;
 mod relocations;
+mod rules;
 mod tools;
 
 use anyhow::Result;
@@ -19,6 +20,7 @@ fn machine_code() -> Result<()> {
         let tools = Tools::new(model);
         clang::check(model.abi, &tools);
         codegen::check(model, machine_number, &tools);
+        rules::check(&isa, model, &tools);
         forms::check(model, &tools);
         forms::check_object(model, machine_number, &tools);
         relocations::check(model, machine_number, &tools);

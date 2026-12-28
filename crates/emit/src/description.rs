@@ -5,14 +5,20 @@ use std::{collections::HashSet, fmt::Write};
 use isa_abi::registers::Preservation;
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 use model::{Destination, InstructionModel, TargetModel};
+use rules::RuleSet;
 
 use crate::{
     Files, names,
     operands::{Layout, layout},
+    rules as emit_rules,
     template::template,
 };
 
-pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
+pub fn emit(
+    model: &TargetModel,
+    rule_set: Option<&RuleSet>,
+    files: &mut Files,
+) -> Result<(), String> {
     let constants: HashSet<_> = model
         .abi
         .registers
@@ -43,6 +49,7 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         let name = &model.syntax.forms[index].form.name;
         instructions += &instruction.map_err(|error| format!("{name}: {error}"))?;
     }
+    emit_rules::emit_td(model, rule_set, &mut classes, files)?;
     let flags = members(model, |register| register.width == 1);
     let flags = match &*flags {
         [] => String::new(),
@@ -99,7 +106,7 @@ fn names(model: &TargetModel, registers: &[ArchitecturalRegister]) -> String {
 }
 
 /// Sets of 32-bit registers, each different and in the ABI's order.
-struct Classes {
+pub(crate) struct Classes {
     /// The first has the allocatable registers. The second has all, so that
     /// every register is in a class, and may be missing if it is the same.
     sets: Vec<Vec<ArchitecturalRegister>>,
@@ -115,7 +122,7 @@ impl Classes {
     }
 
     /// The name of the class with exactly these registers.
-    fn name(&mut self, set: Vec<ArchitecturalRegister>) -> String {
+    pub(crate) fn name(&mut self, set: Vec<ArchitecturalRegister>) -> String {
         let known = self.sets.iter().position(|known| *known == set);
         match known.unwrap_or(self.sets.len()) {
             0 => "GPR".into(),
@@ -263,7 +270,7 @@ mod tests {
 
     fn described(model: &TargetModel) -> Result<String, String> {
         let mut files = Files::new();
-        emit(model, &mut files)?;
+        emit(model, None, &mut files)?;
         Ok(files.remove("Target.td").unwrap())
     }
 
@@ -353,7 +360,10 @@ mod tests {
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let text = described(&model).unwrap();
         assert!(text.contains("let hasSideEffects = true in\n  def I_XOR : "));
-        assert_eq!(text.matches("hasSideEffects = true").count(), 1);
+        assert_eq!(
+            text.matches("hasSideEffects = true in\n  def I_").count(),
+            1
+        );
     }
 
     #[test]
@@ -407,7 +417,7 @@ mod tests {
                 "def CSR : CalleeSavedRegs<(add R_R7, R_R8, R_R9, R_R10, R_R11, R_R12, R_R13)>;";
             assert!(text.contains(csr), "{text}");
             assert!(text.contains("def GPRRegBank : RegisterBank<\"GPR\", [Registers1]>;"));
-            assert!(text.contains("let Defs = [R_R14], Uses = [R_R14] in {"));
+            assert!(text.contains("let Defs = [R_R14], Uses = [R_R14], hasSideEffects"));
             assert!(!text.contains("isConstant = true"));
         });
         with_model("toymixed", |model| {

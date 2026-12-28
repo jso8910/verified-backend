@@ -12,6 +12,7 @@
 - The C++ templates in [crates/emit](../crates/emit) were written for this project by Claude. The assembly parser started as a longer version by Gemini. They use LLVM's interfaces, and follow the structure of LLVM's Lanai target and of LLD's MSP430 code. The way that the linker finds the high part for a low part follows the RISC-V psABI and LLD's RISC-V code.
 - The Clang templates in [crates/emit/templates/Clang](../crates/emit/templates/Clang) follow Clang's Lanai, RISC-V and ARM targets. Gemini wrote them through the agy command-line tool, and Claude shortened and tested them.
 - The GlobalISel target scaffolding templates and generator in [crates/emit](../crates/emit) follow LLVM's RISCV, Lanai and M68k targets, and were written by Gemini through the agy command-line tool.
+- The rule tables were written for this project by Gemini, through the agy command-line tool, and Claude, who rewrote the C++ that applies them.
 - [crates/sim](../crates/sim) was written for this project by Gemini, through the agy command-line tool, and Claude, who simplified it and rewrote the tests. It reads programs with [`object`](https://github.com/gimli-rs/object), Apache-2.0 OR MIT.
 - The programs in [tests/c](../tests/c) were written for this project by Gemini, through the agy command-line tool, and Claude, who fixed and checked them. `sha256.c` follows FIPS 180-4.
 

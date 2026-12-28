@@ -20,6 +20,7 @@ add_llvm_target(@ID@CodeGen
   LegalizerInfo.cpp
   RegisterBankInfo.cpp
   RegisterInfo.cpp
+  Rules.cpp
   Subtarget.cpp
   TargetMachine.cpp
 
