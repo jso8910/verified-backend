@@ -1,11 +1,13 @@
 //! `vb model <isa>` prints what the generators know about a target.
+//! `vb check-rules <isa> <file>` tests hand-written rules on random inputs.
 //! `vb generate <directory> <isa>...` writes LLVM targets.
-use std::{io::Write, path::Path};
+use std::{fs, io::Write, path::Path};
 
 use anyhow::{Context, Result, anyhow, bail};
 use isa_abi::Abi;
 use isa_spec::machine::Machine;
 use model::TargetModel;
+use rules::RuleSet;
 
 /// Every known target. The machine's name selects it.
 fn targets() -> Vec<(Machine, Abi)> {
@@ -27,6 +29,10 @@ fn main() -> Result<()> {
             write!(std::io::stdout(), "{model}")?;
             Ok(())
         }),
+        ["check-rules", isa, file] => with_model(isa, |model| {
+            let text = fs::read_to_string(file).with_context(|| format!("cannot read {file}"))?;
+            check_rules(model, &text).map_err(|error| anyhow!("{file}: {error}"))
+        }),
         ["generate", directory, ref isas @ ..] if !isas.is_empty() => {
             for isa in isas {
                 with_model(isa, |model| {
@@ -38,8 +44,32 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        _ => bail!("usage: vb model <isa>\n       vb generate <directory> <isa>..."),
+        _ => bail!(
+            "usage: vb model <isa>\n       \
+             vb check-rules <isa> <file>\n       \
+             vb generate <directory> <isa>..."
+        ),
     }
+}
+
+/// Tests every rule on random inputs, and lists what the rules do not cover.
+fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
+    let set = RuleSet::parse(model, text)?;
+    let mut problems = vec![];
+    for rule in &set.rules {
+        let result = rules::test::test(model, rule, 1000);
+        problems.extend(result.err().map(|error| format!("{}: {error}", rule.name)));
+    }
+    let missing = set.missing(model)?;
+    problems.extend(missing.iter().map(|need| format!("no rule covers {need}")));
+    match problems.is_empty() {
+        true => println!(
+            "{} rules passed random tests. None is proved.",
+            set.rules.len()
+        ),
+        false => return Err(problems.join("\n")),
+    }
+    Ok(())
 }
 
 fn with_model(isa: &str, action: impl FnOnce(&TargetModel) -> Result<()>) -> Result<()> {

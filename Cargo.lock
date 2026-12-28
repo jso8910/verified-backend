@@ -89,6 +89,7 @@ dependencies = [
  "isa-riscv",
  "isa-spec",
  "model",
+ "rules",
  "toy-isas",
 ]
 
@@ -436,6 +437,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "rules"
+version = "0.1.0"
+dependencies = [
+ "isa-abi",
+ "isa-arm",
+ "isa-riscv",
+ "isa-spec",
+ "model",
+ "rand",
+ "toy-isas",
 ]
 
 [[package]]

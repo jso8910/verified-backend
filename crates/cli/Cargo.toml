@@ -23,4 +23,5 @@ isa-or1k.workspace = true
 isa-riscv.workspace = true
 isa-spec.workspace = true
 model.workspace = true
+rules.workspace = true
 toy-isas.workspace = true

@@ -1,0 +1,364 @@
+//! Refuses rules that cannot become code, whatever they calculate.
+use std::collections::{BTreeSet, HashSet};
+
+use isa_abi::registers::Preservation;
+use isa_spec::isa_specification::ArchitecturalRegister;
+use model::{Base, Destination, TargetModel, Write};
+
+use crate::{
+    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, number::Number,
+    operation::Operation,
+};
+
+pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
+    let Node::Operation(operation, _) = rule.pattern else {
+        return Err("a pattern must be an operation".into());
+    };
+    let bound = Names::of(&rule.pattern)?;
+    if bound.registers.contains(RESULT) {
+        return Err(format!("`${RESULT}` is the result, not an operand"));
+    }
+    check_nesting(&rule.pattern, true)?;
+    if let Some(condition) = &rule.condition {
+        bound.check_number(condition)?;
+    }
+    match &rule.action {
+        Action::Rewrite(node) => {
+            if rule.into.is_some() {
+                return Err("a rewrite cannot choose a register".into());
+            }
+            check_nesting(node, true)?;
+            bound.check_rewrite(node)?;
+            let kept = matches!(node, Node::Operation(o, _) if !o.has_value());
+            if kept == operation.has_value() {
+                return Err("only one side has a value".into());
+            }
+            Ok(())
+        }
+        Action::Select(steps) => check_steps(model, rule, operation, &bound, steps),
+    }
+}
+
+/// Stores and branches have no value, so no operation can use one. The
+/// condition of a branch or `select` is a comparison.
+fn check_nesting(node: &Node, is_root: bool) -> Result<(), String> {
+    let Node::Operation(operation, operands) = node else {
+        return Ok(());
+    };
+    if !is_root && !operation.has_value() {
+        return Err(format!("`{}` has no value", operation.name()));
+    }
+    if matches!(operation, Operation::Branch | Operation::Select)
+        && !matches!(&operands[0], Node::Operation(Operation::Compare(_), _))
+    {
+        let name = operation.name();
+        return Err(format!("the condition of `{name}` must be a comparison"));
+    }
+    if *operation == Operation::Branch && !matches!(operands[1], Node::Label(_)) {
+        return Err("a branch needs a label such as `@l`".into());
+    }
+    operands.iter().try_for_each(|o| check_nesting(o, false))
+}
+
+/// Names that a pattern binds.
+#[derive(Default)]
+struct Names {
+    registers: BTreeSet<String>,
+    constants: BTreeSet<String>,
+    symbols: BTreeSet<String>,
+    labels: BTreeSet<String>,
+}
+
+impl Names {
+    fn of(pattern: &Node) -> Result<Self, String> {
+        let mut names = Self::default();
+        let mut repeated = None;
+        pattern.visit(&mut |node| {
+            let (set, name) = match node {
+                // The same register twice means equal operands.
+                Node::Register(name) => {
+                    names.registers.insert(name.clone());
+                    return;
+                }
+                Node::Constant(name) => (&mut names.constants, name),
+                Node::Symbol(name) => (&mut names.symbols, name),
+                Node::Label(name) => (&mut names.labels, name),
+                Node::Operation(..) | Node::Fixed(_) | Node::Number(_) => return,
+            };
+            if !set.insert(name.clone()) {
+                repeated = Some(name.clone());
+            }
+        });
+        match repeated {
+            Some(name) => Err(format!("the pattern has `{name}` twice")),
+            None => Ok(names),
+        }
+    }
+
+    fn check_number(&self, number: &Number) -> Result<(), String> {
+        match number {
+            Number::Literal(_) => Ok(()),
+            Number::Constant(name) => bound(&self.constants, "constant", name),
+            Number::Negate(n) | Number::Not(n) | Number::Extend { number: n, .. } => {
+                self.check_number(n)
+            }
+            Number::Binary(_, a, b) => self.check_number(a).and_then(|()| self.check_number(b)),
+        }
+    }
+
+    fn check_rewrite(&self, node: &Node) -> Result<(), String> {
+        match node {
+            Node::Operation(_, operands) => operands.iter().try_for_each(|o| self.check_rewrite(o)),
+            Node::Register(name) => bound(&self.registers, "register", name),
+            Node::Constant(name) => bound(&self.constants, "constant", name),
+            Node::Symbol(name) => bound(&self.symbols, "symbol", name),
+            Node::Label(name) => bound(&self.labels, "label", name),
+            Node::Number(number) => self.check_number(number),
+            Node::Fixed(_) => Ok(()),
+        }
+    }
+}
+
+fn bound(names: &BTreeSet<String>, kind: &str, name: &str) -> Result<(), String> {
+    match names.contains(name) {
+        true => Ok(()),
+        false => Err(format!("the pattern has no {kind} `{name}`")),
+    }
+}
+
+fn check_steps(
+    model: &TargetModel,
+    rule: &Rule,
+    operation: Operation,
+    bound: &Names,
+    steps: &[Step],
+) -> Result<(), String> {
+    let sp = model.abi.registers.stack_pointer;
+    let mut values = bound.registers.clone();
+    // Fixed registers that hold a value of the rule.
+    let mut fixed: HashSet<ArchitecturalRegister> = HashSet::from([sp]);
+    let readable = |fixed: &HashSet<_>, register: ArchitecturalRegister| {
+        fixed.contains(&register) || model.abi.registers.constant(register).is_some()
+    };
+    rule.pattern.visit(&mut |node| {
+        if let Node::Fixed(register) = node {
+            fixed.insert(*register);
+        }
+    });
+    let name = |register: ArchitecturalRegister| {
+        let role = model.abi.registers.get(register);
+        role.map_or("the PC".into(), |role| format!("`{}`", role.name))
+    };
+    let mut has_result = false;
+    for (index, step) in steps.iter().enumerate() {
+        let form = &model.syntax.forms[step.form];
+        let facts = &model.instructions[step.form];
+        let error = |message: String| Err(format!("`{}`: {message}", form.form.name));
+        if form.form.side_effects {
+            return error("it has effects that the ISA does not describe".into());
+        }
+        check_transfer(model, operation, bound, step, index + 1 == steps.len()).or_else(error)?;
+
+        for (operand, facts) in step.operands.iter().zip(&facts.operands) {
+            let Operand::Register { input, output } = operand else {
+                continue;
+            };
+            // A register that may keep its old value needs one.
+            let reads = facts.access.read || facts.access.write == Write::Sometimes;
+            let writes = facts.access.write != Write::Never;
+            if input.is_some() != reads || output.is_some() != writes {
+                let wanted = match (reads, writes) {
+                    (true, true) => "reads and writes a register, as in `$a -> $b`",
+                    (true, false) => "only reads a register",
+                    (false, true) => "only writes a register",
+                    (false, false) => "does not use a register",
+                };
+                return error(format!("it {wanted}"));
+            }
+            match input {
+                Some(Place::Virtual(value)) if !values.contains(value) => {
+                    return error(format!("`${value}` has no value yet"));
+                }
+                Some(Place::Fixed(register)) if !readable(&fixed, *register) => {
+                    return error(format!("{} has no known value", name(*register)));
+                }
+                _ => {}
+            }
+        }
+        for (register, access) in &facts.implicit {
+            if access.read && !readable(&fixed, *register) {
+                return error(format!(
+                    "it reads {}, which has no known value",
+                    name(*register)
+                ));
+            }
+        }
+        for (index, operand) in step.operands.iter().enumerate() {
+            check_address(model, step.form, index, operand).or_else(error)?;
+            match operand {
+                Operand::Number(number) | Operand::Pool(PoolValue::Number(number)) => {
+                    bound.check_number(number).or_else(error)?;
+                }
+                Operand::Pool(PoolValue::Symbol(symbol)) => {
+                    self::bound(&bound.symbols, "symbol", symbol).or_else(error)?;
+                }
+                Operand::Symbol { symbol, .. } if !bound.labels.contains(symbol) => {
+                    self::bound(&bound.symbols, "symbol", symbol).or_else(error)?;
+                }
+                Operand::Symbol { .. } | Operand::Register { .. } => {}
+            }
+        }
+
+        // Writes take effect after all reads.
+        for operand in &step.operands {
+            match operand {
+                Operand::Register {
+                    output: Some(Place::Virtual(value)),
+                    ..
+                } => {
+                    if !values.insert(value.clone()) {
+                        return error(format!("`${value}` has a value already"));
+                    }
+                    has_result |= rule.into.is_none() && value == RESULT;
+                }
+                Operand::Register {
+                    output: Some(Place::Fixed(register)),
+                    ..
+                } => {
+                    let constant = model.abi.registers.constant(*register).is_some();
+                    if Some(*register) != rule.into && !constant {
+                        return error(format!("it writes {}", name(*register)));
+                    }
+                    has_result |= !constant;
+                }
+                _ => {}
+            }
+        }
+        for (register, access) in &facts.implicit {
+            if access.write == Write::Never {
+                continue;
+            }
+            let role = model.abi.registers.get(*register);
+            let is_free = role.is_some_and(|role| {
+                role.preservation == Preservation::Caller || register.width == 1
+            });
+            if Some(*register) == rule.into {
+                has_result = true;
+            } else if !is_free {
+                return error(format!("it changes {}", name(*register)));
+            }
+            fixed.insert(*register);
+        }
+    }
+    if has_result != operation.has_value() {
+        return Err(match has_result {
+            true => format!("`{}` has no value to store", operation.name()),
+            false => "no instruction writes the result".into(),
+        });
+    }
+    Ok(())
+}
+
+/// Symbols need a relocation, and pools a PC-relative load.
+fn check_address(
+    model: &TargetModel,
+    form: usize,
+    index: usize,
+    operand: &Operand,
+) -> Result<(), String> {
+    let name = || &model.syntax.forms[form].operands[index].operand.name;
+    match operand {
+        Operand::Symbol { operator, .. } => {
+            let relocations = model.instructions[form].operands[index].relocations.iter();
+            let mut relocations = relocations.map(|&r| &model.abi.elf.relocations[r]);
+            match relocations.any(|r| r.operator == *operator) {
+                true => Ok(()),
+                false => Err(format!(
+                    "operand `{}` has no relocation {}",
+                    name(),
+                    match operator {
+                        Some(operator) => format!("for \"{operator}\""),
+                        None => "for a plain symbol".into(),
+                    }
+                )),
+            }
+        }
+        Operand::Pool(_) if pool_address(model, form, index).is_none() => Err(format!(
+            "operand `{}` is not the distance from the PC to a word that it loads",
+            name()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// For an operand that is the distance from the PC to a word that the
+/// instruction loads, what the instruction adds to that.
+pub fn pool_address(model: &TargetModel, form: usize, operand: usize) -> Option<i64> {
+    let [memory] = &model.instructions[form].memory[..] else {
+        return None;
+    };
+    let address = memory.address.as_ref()?;
+    let is_pool = !memory.write
+        && memory.bytes == 4
+        && address.base == Base::Fixed(model.machine.isa.pc)
+        && address.offset == Some(operand);
+    is_pool.then_some(address.constant)
+}
+
+/// Only the last instruction of a branch may change the PC.
+fn check_transfer(
+    model: &TargetModel,
+    operation: Operation,
+    bound: &Names,
+    step: &Step,
+    is_last: bool,
+) -> Result<(), String> {
+    let facts = &model.instructions[step.form];
+    let operands = step.operands.iter().zip(&facts.operands);
+    for (operand, facts) in operands {
+        if let Operand::Register {
+            output: Some(Place::Fixed(register)),
+            ..
+        } = operand
+            && *register == model.machine.isa.pc
+            && !facts.registers.is_empty()
+        {
+            return Err("it writes the PC".into());
+        }
+    }
+    let is_branch = operation == Operation::Branch && is_last;
+    let Some(transfer) = &facts.transfer else {
+        return match is_branch {
+            true => Err("a branch must end with a jump to its label".into()),
+            false => Ok(()),
+        };
+    };
+    if !is_branch {
+        return Err("it changes the PC".into());
+    }
+    let (Destination::Label(target) | Destination::Absolute(target)) = transfer.target else {
+        return Err("it does not go to a label".into());
+    };
+    match &step.operands[target] {
+        Operand::Symbol {
+            operator: None,
+            symbol,
+        } if bound.labels.contains(symbol) => {}
+        _ => return Err("it must go to the label of the pattern".into()),
+    }
+    let kinds = &model.syntax.forms[step.form].operands;
+    let others = step
+        .operands
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != target);
+    for (index, operand) in others {
+        if let Operand::Symbol { symbol, .. } = operand
+            && bound.labels.contains(symbol)
+        {
+            let name = &kinds[index].operand.name;
+            return Err(format!("operand `{name}` cannot be a label"));
+        }
+    }
+    Ok(())
+}
