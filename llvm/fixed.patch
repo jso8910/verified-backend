@@ -41,7 +41,7 @@ index 8c01cfca8ccb..76ea0adc3b3d 100644
      return std::make_unique<ARCTargetInfo>(Triple, Opts);
 diff --git a/clang/lib/Basic/Targets/VB.cpp b/clang/lib/Basic/Targets/VB.cpp
 new file mode 100644
-index 000000000000..e56998f68521
+index 000000000000..f513b30fa608
 --- /dev/null
 +++ b/clang/lib/Basic/Targets/VB.cpp
 @@ -0,0 +1,33 @@
@@ -60,7 +60,7 @@ index 000000000000..e56998f68521
 +
 +// Defined by each target's Clang/TargetInfo.cpp.
 +namespace clang::targets {
-+#define VB_TARGET(Id, Name, EMachine, DataLayout)                              \
++#define VB_TARGET(Id, ...)                                                     \
 +  std::unique_ptr<TargetInfo> create##Id##TargetInfo(const llvm::Triple &,     \
 +                                                     const TargetOptions &);
 +#include "llvm/Config/VBTargets.def"
@@ -70,7 +70,7 @@ index 000000000000..e56998f68521
 +targets::allocateVBTarget(const llvm::Triple &Triple,
 +                          const TargetOptions &Opts) {
 +  switch (Triple.getArch()) {
-+#define VB_TARGET(Id, Name, EMachine, DataLayout)                              \
++#define VB_TARGET(Id, ...)                                                     \
 +  case llvm::VB::Id::Arch:                                                     \
 +    return create##Id##TargetInfo(Triple, Opts);
 +#include "llvm/Config/VBTargets.def"
@@ -155,7 +155,7 @@ index 9405cf0124b2..35415b77924c 100644
  
 diff --git a/clang/lib/CodeGen/Targets/VB.cpp b/clang/lib/CodeGen/Targets/VB.cpp
 new file mode 100644
-index 000000000000..7a74770ecf68
+index 000000000000..fd48f4144cd1
 --- /dev/null
 +++ b/clang/lib/CodeGen/Targets/VB.cpp
 @@ -0,0 +1,34 @@
@@ -176,7 +176,7 @@ index 000000000000..7a74770ecf68
 +
 +// Defined by each target's Clang/ABIInfo.cpp.
 +namespace clang::CodeGen {
-+#define VB_TARGET(Id, Name, EMachine, DataLayout)                              \
++#define VB_TARGET(Id, ...)                                                     \
 +  std::unique_ptr<TargetCodeGenInfo> create##Id##TargetCodeGenInfo(            \
 +      CodeGenModule &);
 +#include "llvm/Config/VBTargets.def"
@@ -185,7 +185,7 @@ index 000000000000..7a74770ecf68
 +std::unique_ptr<TargetCodeGenInfo>
 +CodeGen::createVBTargetCodeGenInfo(CodeGenModule &CGM) {
 +  switch (CGM.getTriple().getArch()) {
-+#define VB_TARGET(Id, Name, EMachine, DataLayout)                              \
++#define VB_TARGET(Id, ...)                                                     \
 +  case llvm::VB::Id::Arch:                                                     \
 +    return create##Id##TargetCodeGenInfo(CGM);
 +#include "llvm/Config/VBTargets.def"
@@ -194,7 +194,7 @@ index 000000000000..7a74770ecf68
 +  }
 +}
 diff --git a/clang/lib/Driver/ToolChains/BareMetal.cpp b/clang/lib/Driver/ToolChains/BareMetal.cpp
-index ba454acbf755..fd2ede79828e 100644
+index ba454acbf755..c3ac33fdb3c3 100644
 --- a/clang/lib/Driver/ToolChains/BareMetal.cpp
 +++ b/clang/lib/Driver/ToolChains/BareMetal.cpp
 @@ -281,7 +281,7 @@ void BareMetal::findMultilibs(const Driver &D, const llvm::Triple &Triple,
@@ -206,12 +206,58 @@ index ba454acbf755..fd2ede79828e 100644
  }
  
  Tool *BareMetal::buildLinker() const {
+@@ -541,7 +541,7 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
+   if (const char *LDMOption = getLDMOption(TC.getTriple(), Args)) {
+     CmdArgs.push_back("-m");
+     CmdArgs.push_back(LDMOption);
+-  } else {
++  } else if (!Triple.isVB()) { // LLD finds a generated target by its objects.
+     D.Diag(diag::err_target_unknown_triple) << Triple.str();
+     return;
+   }
+diff --git a/clang/lib/Driver/ToolChains/BareMetal.h b/clang/lib/Driver/ToolChains/BareMetal.h
+index 5e6fb3cca5fa..94960e1ac78c 100644
+--- a/clang/lib/Driver/ToolChains/BareMetal.h
++++ b/clang/lib/Driver/ToolChains/BareMetal.h
+@@ -32,6 +32,10 @@ public:
+                      const llvm::opt::ArgList &Args);
+ 
+ protected:
++  // No other linker knows the generated targets.
++  const char *getDefaultLinker() const override {
++    return getTriple().isVB() ? "ld.lld" : Generic_ELF::getDefaultLinker();
++  }
+   Tool *buildLinker() const override;
+   Tool *buildStaticLibTool() const override;
+ 
+diff --git a/clang/lib/Driver/ToolChains/Clang.cpp b/clang/lib/Driver/ToolChains/Clang.cpp
+index db7893c547ee..85c98f1a546c 100644
+--- a/clang/lib/Driver/ToolChains/Clang.cpp
++++ b/clang/lib/Driver/ToolChains/Clang.cpp
+@@ -60,6 +60,7 @@
+ #include "llvm/TargetParser/PPCTargetParser.h"
+ #include "llvm/TargetParser/RISCVISAInfo.h"
+ #include "llvm/TargetParser/RISCVTargetParser.h"
++#include "llvm/TargetParser/VBTargets.h"
+ #include <cctype>
+ #include <iterator>
+ 
+@@ -1213,6 +1214,9 @@ static bool isSignedCharDefault(const llvm::Triple &Triple) {
+   default:
+     return true;
+ 
++#include "llvm/TargetParser/VBSlots.def"
++    return llvm::VB::getTarget(Triple.getArch()).IsCharSigned;
++
+   case llvm::Triple::aarch64:
+   case llvm::Triple::aarch64_32:
+   case llvm::Triple::aarch64_be:
 diff --git a/lld/ELF/Arch/VB.cpp b/lld/ELF/Arch/VB.cpp
 new file mode 100644
-index 000000000000..6140579d89f2
+index 000000000000..05611637c31b
 --- /dev/null
 +++ b/lld/ELF/Arch/VB.cpp
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,37 @@
 +//===- VB.cpp - Generated targets -----------------------------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -230,8 +276,7 @@ index 000000000000..6140579d89f2
 +
 +// Defined by each target's LLD/Target.cpp.
 +namespace lld::elf {
-+#define VB_TARGET(Id, Name, EMachine, DataLayout)                              \
-+  void set##Id##TargetInfo(Ctx &);
++#define VB_TARGET(Id, ...) void set##Id##TargetInfo(Ctx &);
 +#include "llvm/Config/VBTargets.def"
 +} // namespace lld::elf
 +
@@ -242,7 +287,7 @@ index 000000000000..6140579d89f2
 +      ctx.arg.is64 ? Triple::UnknownArch
 +                   : VB::getArchForELF(ctx.arg.emachine, ctx.arg.isLE);
 +  switch (arch) {
-+#define VB_TARGET(Id, Name, EMachine, DataLayout)                              \
++#define VB_TARGET(Id, ...)                                                     \
 +  case VB::Id::Arch:                                                           \
 +    return set##Id##TargetInfo(ctx);
 +#include "llvm/Config/VBTargets.def"
@@ -396,10 +441,10 @@ index 000000000000..706aabaac0f8
 +endforeach()
 diff --git a/llvm/include/llvm/Config/VBTargets.def.in b/llvm/include/llvm/Config/VBTargets.def.in
 new file mode 100644
-index 000000000000..57d06841603a
+index 000000000000..6d8004b76055
 --- /dev/null
 +++ b/llvm/include/llvm/Config/VBTargets.def.in
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,29 @@
 +//===- VBTargets.def - Generated targets -----------------------*- C++ -*--===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -411,13 +456,15 @@ index 000000000000..57d06841603a
 +// Lists the targets generated outside this source tree. CMake writes this file
 +// from VBTargets.def.in; each entry includes one target's Target.inc.
 +//
-+//   VB_TARGET(Id, Name, EMachine, DataLayout)  one for each target
-+//   VB_RELOC(Id, Name, Value)                  one for each relocation type
++//   One for each target:
++//     VB_TARGET(Id, Name, EMachine, DataLayout, IsCharSigned)
++//   One for each relocation type:
++//     VB_RELOC(Id, Name, Value)
 +//
 +//===----------------------------------------------------------------------===//
 +
 +#ifndef VB_TARGET
-+#define VB_TARGET(Id, Name, EMachine, DataLayout)
++#define VB_TARGET(Id, ...)
 +#endif
 +#ifndef VB_RELOC
 +#define VB_RELOC(Id, Name, Value)
@@ -534,7 +581,7 @@ index 000000000000..068d868415f0
 +#undef VB_SLOT
 diff --git a/llvm/include/llvm/TargetParser/VBTargetConstants.h b/llvm/include/llvm/TargetParser/VBTargetConstants.h
 new file mode 100644
-index 000000000000..f48204174b6b
+index 000000000000..34fc91407a90
 --- /dev/null
 +++ b/llvm/include/llvm/TargetParser/VBTargetConstants.h
 @@ -0,0 +1,45 @@
@@ -561,7 +608,7 @@ index 000000000000..f48204174b6b
 +namespace llvm::VB {
 +
 +enum Slot : unsigned {
-+#define VB_TARGET(Id, Name, EMachine, DataLayout) Id##Slot,
++#define VB_TARGET(Id, ...) Id##Slot,
 +#include "llvm/Config/VBTargets.def"
 +  NumTargets
 +};
@@ -569,7 +616,7 @@ index 000000000000..f48204174b6b
 +static_assert(NumTargets <= Triple::vb15 - Triple::vb0 + 1,
 +              "too many generated targets in one build");
 +
-+#define VB_TARGET(Id, Name, EMachineValue, DataLayout)                         \
++#define VB_TARGET(Id, Name, EMachineValue, ...)                                \
 +  namespace Id {                                                               \
 +  constexpr Triple::ArchType Arch = Triple::ArchType(Triple::vb0 + Id##Slot);  \
 +  constexpr uint16_t EMachine = EMachineValue;                                 \
@@ -585,10 +632,10 @@ index 000000000000..f48204174b6b
 +#endif // LLVM_TARGETPARSER_VBTARGETCONSTANTS_H
 diff --git a/llvm/include/llvm/TargetParser/VBTargets.h b/llvm/include/llvm/TargetParser/VBTargets.h
 new file mode 100644
-index 000000000000..ee207e5b7fe9
+index 000000000000..cdb0c39ecfe1
 --- /dev/null
 +++ b/llvm/include/llvm/TargetParser/VBTargets.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,56 @@
 +//===- VBTargets.h - Generated target lookup -------------------*- C++ -*--===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -620,6 +667,8 @@ index 000000000000..ee207e5b7fe9
 +  uint16_t EMachine = 0;
 +  /// Empty for an unused placeholder.
 +  StringRef DataLayout;
++  /// Whether C's plain char is signed.
++  bool IsCharSigned = true;
 +
 +  constexpr bool isLittleEndian() const {
 +    return !DataLayout.empty() && DataLayout.front() == 'e';
@@ -664,6 +713,20 @@ index 5dbdecc9915b..cc791cfcddc6 100644
    switch (Machine) {
    case ELF::EM_68K:
      switch (Type) {
+diff --git a/llvm/lib/Object/ELFObjectFile.cpp b/llvm/lib/Object/ELFObjectFile.cpp
+index 2409a1b6fcce..33e54b589c63 100644
+--- a/llvm/lib/Object/ELFObjectFile.cpp
++++ b/llvm/lib/Object/ELFObjectFile.cpp
+@@ -388,6 +388,9 @@ SubtargetFeatures ELFObjectFileBase::getLoongArchFeatures() const {
+ }
+ 
+ Expected<SubtargetFeatures> ELFObjectFileBase::getFeatures() const {
++  // A generated target may share a machine number, but not the feature names.
++  if (makeTriple().isVB())
++    return SubtargetFeatures();
+   switch (getEMachine()) {
+   case ELF::EM_MIPS:
+     return getMIPSFeatures();
 diff --git a/llvm/lib/Target/CMakeLists.txt b/llvm/lib/Target/CMakeLists.txt
 index bcc13f942bf9..2a5771b7f5cc 100644
 --- a/llvm/lib/Target/CMakeLists.txt
@@ -715,7 +778,7 @@ index 18f0c13907e5..f9677b299699 100644
    case Triple::amdil:
    case Triple::amdil64:
 diff --git a/llvm/lib/TargetParser/Triple.cpp b/llvm/lib/TargetParser/Triple.cpp
-index 2e4fe7ce7088..d667b43d3bc4 100644
+index 2e4fe7ce7088..9d47728d639e 100644
 --- a/llvm/lib/TargetParser/Triple.cpp
 +++ b/llvm/lib/TargetParser/Triple.cpp
 @@ -19,6 +19,7 @@
@@ -735,16 +798,25 @@ index 2e4fe7ce7088..d667b43d3bc4 100644
    case ve:
      return "ve";
    case wasm32:
-@@ -729,6 +732,8 @@ Triple::ArchType Triple::parseArch(StringRef ArchName) {
+@@ -569,7 +572,7 @@ Triple::ArchType Triple::getArchTypeForLLVMName(StringRef Name) {
+       .Case("loongarch64", loongarch64)
+       .Case("dxil", dxil)
+       .Case("xtensa", xtensa)
+-      .Default(UnknownArch);
++      .Default(VB::parseArch(Name));
+ }
+ 
+ static Triple::ArchType parseARMArch(StringRef ArchName) {
+@@ -724,7 +727,7 @@ Triple::ArchType Triple::parseArch(StringRef ArchName) {
+                   "dxilv1.9"},
+                  Triple::dxil)
+           .Case("xtensa", Triple::xtensa)
+-          .Default(Triple::UnknownArch);
++          .Default(VB::parseArch(ArchName));
+ 
    // Some architectures require special parsing logic just to compute the
    // ArchType result.
-   if (AT == Triple::UnknownArch) {
-+    if (ArchName.starts_with("vb"))
-+      return VB::parseArch(ArchName);
-     if (ArchName.starts_with("arm") || ArchName.starts_with("thumb") ||
-         ArchName.starts_with("aarch64"))
-       return parseARMArch(ArchName);
-@@ -1048,6 +1053,7 @@ static Triple::ObjectFormatType getDefaultFormat(const Triple &T) {
+@@ -1048,6 +1051,7 @@ static Triple::ObjectFormatType getDefaultFormat(const Triple &T) {
    case Triple::tcele:
    case Triple::tcele64:
    case Triple::thumbeb:
@@ -752,7 +824,7 @@ index 2e4fe7ce7088..d667b43d3bc4 100644
    case Triple::ve:
    case Triple::xcore:
    case Triple::xtensa:
-@@ -1813,6 +1819,7 @@ unsigned Triple::getArchPointerBitWidth(llvm::Triple::ArchType Arch) {
+@@ -1813,6 +1817,7 @@ unsigned Triple::getArchPointerBitWidth(llvm::Triple::ArchType Arch) {
    case llvm::Triple::tcele:
    case llvm::Triple::thumb:
    case llvm::Triple::thumbeb:
@@ -760,7 +832,7 @@ index 2e4fe7ce7088..d667b43d3bc4 100644
    case llvm::Triple::wasm32:
    case llvm::Triple::x86:
    case llvm::Triple::xcore:
-@@ -1924,6 +1931,7 @@ Triple Triple::get32BitArchVariant() const {
+@@ -1924,6 +1929,7 @@ Triple Triple::get32BitArchVariant() const {
    case Triple::tcele:
    case Triple::thumb:
    case Triple::thumbeb:
@@ -768,7 +840,7 @@ index 2e4fe7ce7088..d667b43d3bc4 100644
    case Triple::wasm32:
    case Triple::x86:
    case Triple::xcore:
-@@ -2010,6 +2018,7 @@ Triple Triple::get64BitArchVariant() const {
+@@ -2010,6 +2016,7 @@ Triple Triple::get64BitArchVariant() const {
    case Triple::shave:
    case Triple::sparcel:
    case Triple::tce:
@@ -776,7 +848,7 @@ index 2e4fe7ce7088..d667b43d3bc4 100644
    case Triple::xcore:
    case Triple::xtensa:
      T.setArch(UnknownArch);
-@@ -2149,6 +2158,7 @@ Triple Triple::getBigEndianArchVariant() const {
+@@ -2149,6 +2156,7 @@ Triple Triple::getBigEndianArchVariant() const {
    case Triple::x86:
    case Triple::x86_64:
    case Triple::xcore:
@@ -784,7 +856,7 @@ index 2e4fe7ce7088..d667b43d3bc4 100644
    case Triple::ve:
    case Triple::csky:
    case Triple::xtensa:
-@@ -2207,6 +2217,7 @@ Triple Triple::getLittleEndianArchVariant() const {
+@@ -2207,6 +2215,7 @@ Triple Triple::getLittleEndianArchVariant() const {
    case Triple::sparcv9:
    case Triple::systemz:
    case Triple::m68k:
@@ -792,7 +864,7 @@ index 2e4fe7ce7088..d667b43d3bc4 100644
  
    // ARM is intentionally unsupported here, changing the architecture would
    // drop any arch suffixes.
-@@ -2253,6 +2264,8 @@ Triple Triple::getLittleEndianArchVariant() const {
+@@ -2253,6 +2262,8 @@ Triple Triple::getLittleEndianArchVariant() const {
  
  bool Triple::isLittleEndian() const {
    switch (getArch()) {
@@ -803,7 +875,7 @@ index 2e4fe7ce7088..d667b43d3bc4 100644
    case Triple::amdgpu:
 diff --git a/llvm/lib/TargetParser/VBTargets.cpp b/llvm/lib/TargetParser/VBTargets.cpp
 new file mode 100644
-index 000000000000..ed8a50ba22bc
+index 000000000000..abe320a3513b
 --- /dev/null
 +++ b/llvm/lib/TargetParser/VBTargets.cpp
 @@ -0,0 +1,93 @@
@@ -840,7 +912,7 @@ index 000000000000..ed8a50ba22bc
 +         Layout.find("-p:32:") != std::string_view::npos;
 +}
 +
-+#define VB_TARGET(Id, Name, EMachine, DataLayout)                              \
++#define VB_TARGET(Id, Name, EMachine, DataLayout, ...)                         \
 +  static_assert(isValidName(Name),                                             \
 +                #Id ": the name must be \"vb\", a lower-case letter, then "    \
 +                    "lower-case letters and digits");                          \
@@ -855,8 +927,8 @@ index 000000000000..ed8a50ba22bc
 +  std::array<VB::Target, Triple::vb15 - Triple::vb0 + 1> Result = {};
 +#define VB_SLOT(Arch) Result[Triple::Arch - Triple::vb0].Name = #Arch;
 +#include "llvm/TargetParser/VBSlots.def"
-+#define VB_TARGET(Id, Name, EMachine, DataLayout)                              \
-+  Result[VB::Id##Slot] = {Name, EMachine, DataLayout};
++#define VB_TARGET(Id, Name, EMachine, DataLayout, IsCharSigned)                \
++  Result[VB::Id##Slot] = {Name, EMachine, DataLayout, IsCharSigned};
 +#include "llvm/Config/VBTargets.def"
 +  return Result;
 +}();
@@ -900,3 +972,26 @@ index 000000000000..ed8a50ba22bc
 +#include "llvm/Config/VBTargets.def"
 +  return StringRef();
 +}
+diff --git a/llvm/tools/llvm-objdump/llvm-objdump.cpp b/llvm/tools/llvm-objdump/llvm-objdump.cpp
+index 92c1c2da3d02..dd1a749b73f7 100644
+--- a/llvm/tools/llvm-objdump/llvm-objdump.cpp
++++ b/llvm/tools/llvm-objdump/llvm-objdump.cpp
+@@ -625,7 +625,8 @@ static bool isAArch64Elf(const ObjectFile &Obj) {
+ 
+ static bool isArmElf(const ObjectFile &Obj) {
+   const auto *Elf = dyn_cast<ELFObjectFileBase>(&Obj);
+-  return Elf && Elf->getEMachine() == ELF::EM_ARM;
++  // A generated target may use this number without having Thumb.
++  return Elf && Elf->getEMachine() == ELF::EM_ARM && !Obj.makeTriple().isVB();
+ }
+ 
+ static bool isCSKYElf(const ObjectFile &Obj) {
+@@ -640,7 +641,7 @@ static bool isRISCVElf(const ObjectFile &Obj) {
+ 
+ static bool hasMappingSymbols(const ObjectFile &Obj) {
+   return isArmElf(Obj) || isAArch64Elf(Obj) || isCSKYElf(Obj) ||
+-         isRISCVElf(Obj);
++         isRISCVElf(Obj) || Obj.makeTriple().isVB();
+ }
+ 
+ /// Get relocation type name, resolving RISCV vendor-specific relocations

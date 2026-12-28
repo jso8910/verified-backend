@@ -27,7 +27,7 @@ trap 'rm -rf "$scratch"' EXIT
 cp "$(git -C "$VB_ROOT" rev-parse --path-format=absolute --git-path index)" \
     "$scratch/index"
 scratch_git() { GIT_INDEX_FILE="$scratch/index" git -C "$VB_ROOT" "$@"; }
-scratch_git read-tree -m HEAD
+scratch_git read-tree --reset HEAD
 
 # Lists files that differ from the scratch index.
 changes() {
@@ -68,6 +68,7 @@ $different
 
 Either keep the changes with scripts/patch-llvm.sh --save, or discard them:
 
+  git -C $VB_ROOT reset -q
   git -C $VB_ROOT checkout HEAD -- $parts
   git -C $VB_ROOT clean -df -- $parts
 END

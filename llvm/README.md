@@ -25,7 +25,7 @@ All five are required. [test/dummy](test/dummy) is a complete, small example, wi
 **`Target.inc`** has one `VB_TARGET` line, and a `VB_RELOC` line for each relocation type:
 
 ```c
-VB_TARGET(VBToyMin, "vbtoymin", 0x7660, "e-m:e-p:32:32-i64:64-n32-S64")
+VB_TARGET(VBToyMin, "vbtoymin", 0x7660, "e-m:e-p:32:32-i64:64-n32-S64", true)
 VB_RELOC(VBToyMin, R_TOYMIN_NONE, 0)
 VB_RELOC(VBToyMin, R_TOYMIN_32, 1)
 ```
@@ -35,6 +35,7 @@ VB_RELOC(VBToyMin, R_TOYMIN_32, 1)
 | Name | The triple's architecture, as in `--target=vbtoymin-unknown-elf`. "vb", a lower-case letter, then lower-case letters and digits. |
 | Machine number | 1 to 0xffff. See below. |
 | Data layout | Starts with `e-` or `E-`, which also decides the byte order. Has 32-bit pointers, written out as `-p:32:`. |
+| Signed `char` | `true` or `false`, from the ABI: whether plain `char` is signed in C. |
 
 Names and machine numbers must differ between targets. CMake or the compiler rejects a file that breaks these rules. Generated C++ takes the values from `llvm/TargetParser/VBTargetConstants.h` and does not repeat them: `llvm::VB::VBToyMin::Arch`, `::EMachine` and `::R_TOYMIN_32`.
 
@@ -57,7 +58,7 @@ Names and machine numbers must differ between targets. CMake or the compiler rej
 
 The `clang::TargetInfo` constructor should call `resetDataLayout()`, which reads the layout from `Target.inc`.
 
-Write a file only when its contents change. Ninja goes by file times.
+Write a file only when its contents change, because Ninja goes by file times. Delete files that are no longer generated, because CMake looks for the optional ones.
 
 ## Machine numbers
 
@@ -65,7 +66,7 @@ Use 0x7660 to 0x766f by default, one for each target. No machine in the ELF regi
 
 Use the real number, such as 92 for OpenRISC, only when other tools must read the files. The objects must then follow the real ABI, including `e_flags`: the generated object writer sets them in objects, and `calcEFlags` in `LLD/Target.cpp` sets them in linked files. A real number that LLVM also knows has these effects, only in builds with that target:
 
-- **LLVM tools** treat 32-bit files with that number and byte order as the generated target's. Relocation types missing from `Target.inc` keep LLVM's names.
+- **LLVM tools** treat 32-bit files with that number and byte order as the generated target's, and ignore attributes in them that name features of LLVM's own target. Relocation types missing from `Target.inc` keep LLVM's names.
 - **LLD** uses its own code where it has any, for example for RISC-V (243) and ARM (40). `LLD/Target.cpp` is then unused. Many parts of LLD test for these numbers, and mixing them with generated code would be fragile. LLD has no code for OpenRISC (92) or Lanai (244), so it uses the generated file.
 
 ## What the patch fixes for every target

@@ -42,17 +42,23 @@ expect_error() {
 }
 # contains TEXT: the last command also printed TEXT.
 contains() {
-    tr '\n' ' ' <"$scratch/output" | tr -s ' ' | grep -qF -e "$1" ||
+    tr '\n\t' '  ' <"$scratch/output" | tr -s ' ' | grep -qF -e "$1" ||
         fail "no \"$1\" in the output"
     echo "ok: $1"
 }
 
-# dummy DIR ID NAME EMACHINE ENDIAN: adds a target to DIR.
+# dummy DIR ID NAME EMACHINE ENDIAN [CHARSIGNED]: adds a target to DIR.
 dummy() {
+    charsigned=${6-true}
+    # Remove what an earlier version of the template left behind.
+    mkdir -p "$1/$2"
+    (cd "$1/$2" && find . -type f) | while read -r file; do
+        [ -f "$tests/dummy/$file" ] || rm "$1/$2/$file"
+    done
     (cd "$tests/dummy" && find . -type f) | while read -r file; do
         mkdir -p "$(dirname "$1/$2/$file")"
-        sed "s/@ID@/$2/g; s/@NAME@/$3/g; s/@EMACHINE@/$4/g; s/@ENDIAN@/$5/g" \
-            "$tests/dummy/$file" >"$scratch/file"
+        sed "s/@ID@/$2/g; s/@NAME@/$3/g; s/@EMACHINE@/$4/g; s/@ENDIAN@/$5/g
+            s/@CHARSIGNED@/$charsigned/g" "$tests/dummy/$file" >"$scratch/file"
         # An unchanged file keeps its time, so nothing that uses it is rebuilt.
         cmp -s "$scratch/file" "$1/$2/$file" ||
             cp "$scratch/file" "$1/$2/$file"
@@ -68,14 +74,14 @@ object() {
 link() { "$bin/ld.lld" -Ttext=0x12345678 "$scratch/$1.o" -o "$scratch/$1"; }
 
 echo "== patch-llvm.sh refuses a source it does not recognize"
-# A repository that borrows LLVM's objects and has only the patched files.
+# A repository that borrows LLVM's objects and has only the patched files and cmake.
 source=$scratch/source
 git init -q "$source"
 git -C "$VB_ROOT" rev-parse --path-format=absolute --git-path objects \
     >"$source/.git/objects/info/alternates"
 (
     export VB_ROOT="$source"
-    git -C "$source" sparse-checkout set --no-cone \
+    git -C "$source" sparse-checkout set --no-cone /cmake/ \
         $(sed -n 's|^diff --git a/.* b/|/|p' "$here/../llvm/fixed.patch")
 )
 expect_error "is not at LLVM revision" env VB_ROOT="$source" \
@@ -92,6 +98,14 @@ expect_error "These files differ from the patched source: lld/ELF/Target.cpp" \
 git -C "$source" checkout -q -- lld
 touch "$source/llvm/extra.cpp"
 expect_error "llvm/extra.cpp" patch_source
+# Staged files, as "git apply --3way" leaves them, and the advice that the error
+# gives for discarding changes.
+git -C "$source" add --sparse lld llvm
+echo "// change" >>"$source/lld/ELF/Arch/VB.cpp"
+expect_error "lld/ELF/Arch/VB.cpp" patch_source
+sed -n 's/^  git /git /p' "$scratch/output" >"$scratch/discard"
+succeeds sh -e "$scratch/discard"
+succeeds patch_source
 
 echo "== a build without generated targets"
 # shellcheck disable=SC2086 # one argument for each tool
@@ -152,7 +166,7 @@ echo "== a build with generated targets"
 # LLVM and LLD support themselves (EM_ARM).
 dummy "$targets" VBDummy vbdummy 0x7660 e
 dummy "$targets" VBDummyBE vbdummybe 92 E
-dummy "$targets" VBDummyArm vbdummyarm 40 e
+dummy "$targets" VBDummyArm vbdummyarm 40 e false
 build_targets() {
     # shellcheck disable=SC2086
     "$here/build-llvm.sh" --targets "$targets" "$name" $tools
@@ -162,21 +176,26 @@ build_targets
 # Compiles only with the target's own macro and types.
 cat >"$scratch/program.c" <<'END'
 _Static_assert(TARGET_MACRO && sizeof(void *) == 4, "");
+_Static_assert(((char)-1 < 0) == CHAR_SIGNED, "");
 int f(int a) { return a; }
 END
 compile() {
     arch=$1
     shift
     "$bin/clang" "--target=$arch-unknown-elf" "-DTARGET_MACRO=__${arch}__" \
-        "$@" "$scratch/program.c" -o -
+        "-DCHAR_SIGNED=$char_signed" "$@" "$scratch/program.c" -o -
 }
-# check_target ID NAME BYTE-ORDER: LLVM and Clang use the generated code.
+# check_target ID NAME BYTE-ORDER CHAR-SIGNED: LLVM and Clang use the
+# generated code.
 check_target() {
+    char_signed=$4
     expect "$2 - Test target" "$bin/llvm-mc" --version
     expect "$2 - Test target" "$bin/llc" --version
     expect "target datalayout = \"$3-m:e-p:32:32-i64:64-n32-S64\"" \
         compile "$2" -S -emit-llvm
     contains "define dso_local i32 @f(i32 inreg"
+    # The host's triple must not remain when only the architecture is given.
+    expect "word $2 " "$bin/llvm-mc" "-arch=$2" --disassemble "$scratch/word"
     for output in -S -c; do
         expect "target $1 register r0" compile "$2" "$output"
     done
@@ -186,17 +205,19 @@ check_target() {
     # LLVM lists this one only for 64-bit CPUs.
     if grep -q __multi3 "$scratch/output"; then fail "64-bit library call"; fi
 }
-check_target VBDummy vbdummy e
-check_target VBDummyBE vbdummybe E
-check_target VBDummyArm vbdummyarm e
-grep -q "LLVM_ASM_PARSER(VBDummyBE)" \
-    "$build/include/llvm/Config/AsmParsers.def" ||
-    fail "the assembly parser was not found"
-
+echo "0 0 0 0" >"$scratch/word"
+check_target VBDummy vbdummy e 1
+check_target VBDummyBE vbdummybe E 1
+check_target VBDummyArm vbdummyarm e 0
+# disassemble EMACHINE NAME
+disassemble() {
+    expect "architecture: $2 " "$bin/llvm-objdump" -f -d "$scratch/$1.o"
+    contains "0: 00 00 00 00 word $2 "
+}
 # check_link DATA EMACHINE NAME RELOC RELOC-NAME E_FLAGS WORD
 check_link() {
     object "$1" "$2" "$4"
-    expect "architecture: $3" "$bin/llvm-objdump" -f "$scratch/$2.o"
+    disassemble "$2" "$3"
     expect " $5 " "$bin/llvm-readelf" -r "$scratch/$2.o"
     succeeds link "$2"
     expect "Flags: $6" "$bin/llvm-readelf" -h "$scratch/$2"
@@ -207,9 +228,15 @@ check_link ELFDATA2MSB 92 vbdummybe 1 R_VBDummyBE_32 0x5a 12345678
 # LLD links this one itself: 2 is R_ARM_ABS32, and the dummy would reject it.
 # LLD's ARM code reads addends from the section, so use SHT_REL.
 object ELFDATA2LSB 40 2 -DSHTYPE=SHT_REL -DRELTYPE=.rel.text
-expect "architecture: vbdummyarm" "$bin/llvm-objdump" -f "$scratch/40.o"
+disassemble 40 vbdummyarm
 succeeds link 40
 expect " 78563412 " "$bin/llvm-readelf" -x .text "$scratch/40"
+
+# Clang's driver runs ld.lld.
+object ELFDATA2LSB 0x7660 1
+succeeds "$bin/clang" --target=vbdummy-unknown-elf -nostdlib \
+    "$scratch/0x7660.o" -o "$scratch/driver"
+expect "Flags: 0x5a" "$bin/llvm-readelf" -h "$scratch/driver"
 
 object ELFDATA2LSB 0x7660 2
 expect_error "unknown relocation (2) against symbol _start" link 0x7660

@@ -3,7 +3,7 @@
 - Jason Rosenzweig proposed the project: an LLM-guided compiler backend whose rules are each formally verified, built through a restricted tool. He made the decisions in [decisions.md](decisions.md).
 - Claude planned the generator and coordinates its implementation. Claude and Gemini, through the agy command-line tool, implement separate units. Each pull request names its author.
 - Claude wrote the initial documentation and the list of LLVM backend parts that the decisions answer.
-- [LLVM](https://llvm.org), Apache-2.0 with LLVM exceptions. The backend structure that this project targets. [llvm/fixed.patch](../llvm/fixed.patch) modifies LLVM, Clang and LLD 23.1.7 and has the same license. The test target in [llvm/test/dummy](../llvm/test/dummy) follows the structure of LLVM's Lanai target and LLD's MSP430 code. Claude wrote both.
+- [LLVM](https://llvm.org), Apache-2.0 with LLVM exceptions. The backend structure that this project targets. [llvm/fixed.patch](../llvm/fixed.patch) modifies LLVM, Clang and LLD 23.1.7 and has the same license. The test target in [llvm/test/dummy](../llvm/test/dummy) follows the structure of LLVM's Lanai target and LLD's MSP430 code. Claude wrote both. The machine numbers already in use were checked against `include/elf/common.h` in GNU binutils.
 
 Background only, nothing copied:
 
