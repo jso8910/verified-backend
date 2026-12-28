@@ -1,7 +1,10 @@
 //! Tests stack frames, spills, copies and delay slots: random functions in
 //! LLVM's machine code text run in the simulator, which also checks the
 //! callee-saved registers, the stack pointer and the caller's stack.
-use std::{collections::HashMap, fmt::Write};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
 
 use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::machine::Endianness;
@@ -63,6 +66,27 @@ enum Op {
 }
 
 impl Op {
+    /// The registers that it reads by name.
+    fn reads(&self) -> &[String] {
+        match self {
+            Op::Store { register, .. } => std::slice::from_ref(register),
+            Op::Copy { from, .. } => std::slice::from_ref(from),
+            Op::Call { stack, .. } => stack,
+            _ => &[],
+        }
+    }
+
+    /// The register that it only writes.
+    fn result(&self) -> Option<&String> {
+        match self {
+            Op::Load { register, .. }
+            | Op::LoadIndirect { register, .. }
+            | Op::LoadArgument { register, .. }
+            | Op::Copy { to: register, .. } => Some(register),
+            _ => None,
+        }
+    }
+
     /// Gives every virtual register a new number where it is written, because
     /// LLVM wants independent values in different ones.
     fn rename(&mut self, numbers: &mut HashMap<String, String>, next: usize) {
@@ -507,6 +531,19 @@ impl<'a> Tester<'a> {
         for (index, op) in ops.iter_mut().enumerate() {
             op.rename(&mut numbers, index);
         }
+        // LLVM's register allocators expect that nothing computes a virtual
+        // register that is never read.
+        let mut read = HashSet::new();
+        let mut kept = vec![];
+        for op in ops.into_iter().rev() {
+            let is_unused = |r: &String| r.starts_with('%') && !read.contains(r);
+            if !op.result().is_some_and(is_unused) {
+                read.extend(op.reads().iter().cloned());
+                kept.push(op);
+            }
+        }
+        kept.reverse();
+        let ops = kept;
         Function {
             shape,
             near_size,

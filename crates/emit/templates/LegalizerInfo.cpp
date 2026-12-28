@@ -80,8 +80,11 @@ LLT typeOfParts(LLT Ty) {
   getActionDefinitionsBuilder({G_ZEXT, G_SEXT, G_ANYEXT})
       .legalIf([](const LegalityQuery &) { return false; })
       .maxScalar(0, s32);
+  // Some stay where only unused copies need the result. Nothing selects them.
   getActionDefinitionsBuilder(G_TRUNC)
-      .legalIf([](const LegalityQuery &) { return false; })
+      .legalIf([](const LegalityQuery &Query) {
+        return Query.Types[1] == s32;
+      })
       .maxScalar(1, s32);
   for (unsigned Op : {G_MERGE_VALUES, G_UNMERGE_VALUES}) {
     unsigned Big = Op == G_MERGE_VALUES ? 0 : 1;

@@ -73,7 +73,7 @@ fn link(
     arguments.push("--end-lib");
     tools.run("ld.lld", &arguments, &[]).succeeded();
     let elf = fs::read(elf).unwrap();
-    Program::load(&model.machine, &tools.abi, &elf).unwrap()
+    Program::load(model.machine, &tools.abi, &elf).unwrap()
 }
 
 /// Calls a function and returns the contents of the result registers.
