@@ -7,7 +7,7 @@ use isa_abi::{
 };
 use isa_spec::{
     instruction_semantics::{
-        Effect, Expr, OperandRef, Register, RegisterRef, add, constant, fixed_register,
+        Effect, Expr, OperandRef, Register, RegisterRef, add, constant, extract, fixed_register,
         read_fixed_register,
     },
     isa_specification::{Instruction, InstructionField, StackDirection, and, field_in},
@@ -165,13 +165,12 @@ fn accumulator(machine: &mut Machine, _: &mut Abi) {
 /// Every register number counts from a window pointer, which calls move by four
 /// registers.
 fn register_windows(machine: &mut Machine, abi: &mut Abi) {
-    let mut pointer = gpr(Register(17), 5);
-    pointer.width = 4;
-    let read = || read_fixed_register(Register(17), 5, 4);
+    let pointer = gpr(Register(17), 5);
+    let read = || read_fixed_register(Register(17), 5, 32);
     for instruction in &mut machine.isa.instructions {
-        change_register_fields(instruction, &|_, number| add(number, read()));
+        change_register_fields(instruction, &|_, number| add(number, extract(read(), 3, 0)));
         if instruction.name.starts_with("call") {
-            let next = add(read(), constant(4, 4));
+            let next = add(read(), constant(4, 32));
             let slide = Effect::write_register(fixed_register(Register(17), 5), next);
             instruction.effects.push(slide);
         }

@@ -1,0 +1,261 @@
+target VBRv32im, triple vbrv32im
+nop: ADDI rd=0 rs1=0 imm=0
+jump: JAL rd=0 target=<argument>
+jump to register: JALR rd=0 offset=0 rs1=<argument>
+call: JAL rd=1 target=<argument>
+call to register: JALR rd=1 offset=0 rs1=<argument>
+return: JALR rd=0 offset=0 rs1=1
+
+ADD: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+SUB: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+SLL: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+SLT: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+SLTU: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+XOR: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+SRL: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+SRA: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+OR: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+AND: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+MUL: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+MULH: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+MULHSU: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+MULHU: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+DIV: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+DIVU: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+REM: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+REMU: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+
+ADDI: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $imm: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+
+SLTI: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $imm: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+
+SLTIU: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $imm: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+
+XORI: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $imm: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+
+ORI: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $imm: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+
+ANDI: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $imm: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+
+SLLI: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $imm: no relocations
+
+SRLI: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $imm: no relocations
+
+SRAI: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $rs1: names 0..31=zero..t6; read
+  $imm: no relocations
+
+LB: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $offset: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+  $rs1: names 0..31=zero..t6; read
+  loads 8 bits at $rs1 + $offset
+
+LH: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $offset: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+  $rs1: names 0..31=zero..t6; read
+  loads 16 bits at $rs1 + $offset
+
+LW: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $offset: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+  $rs1: names 0..31=zero..t6; read
+  loads 32 bits at $rs1 + $offset
+
+LBU: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $offset: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+  $rs1: names 0..31=zero..t6; read
+  loads 8 bits at $rs1 + $offset
+
+LHU: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $offset: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+  $rs1: names 0..31=zero..t6; read
+  loads 16 bits at $rs1 + $offset
+
+JALR: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $offset: R_RISCV_PCREL_LO12_I R_RISCV_LO12_I
+  $rs1: names 0..31=zero..t6; read
+  goes to $rs1 + $offset
+  return address in $rd
+
+SB: 4 bytes
+  $rs2: names 0..31=zero..t6; read
+  $offset: R_RISCV_PCREL_LO12_S R_RISCV_LO12_S
+  $rs1: names 0..31=zero..t6; read
+  stores 8 bits at $rs1 + $offset
+
+SH: 4 bytes
+  $rs2: names 0..31=zero..t6; read
+  $offset: R_RISCV_PCREL_LO12_S R_RISCV_LO12_S
+  $rs1: names 0..31=zero..t6; read
+  stores 16 bits at $rs1 + $offset
+
+SW: 4 bytes
+  $rs2: names 0..31=zero..t6; read
+  $offset: R_RISCV_PCREL_LO12_S R_RISCV_LO12_S
+  $rs1: names 0..31=zero..t6; read
+  stores 32 bits at $rs1 + $offset
+
+BEQ: 4 bytes
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+  $target: R_RISCV_BRANCH
+  may go to label $target
+  inverse BNE
+
+BNE: 4 bytes
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+  $target: R_RISCV_BRANCH
+  may go to label $target
+  inverse BEQ
+
+BLT: 4 bytes
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+  $target: R_RISCV_BRANCH
+  may go to label $target
+  inverse BGE
+
+BGE: 4 bytes
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+  $target: R_RISCV_BRANCH
+  may go to label $target
+  inverse BLT
+
+BLTU: 4 bytes
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+  $target: R_RISCV_BRANCH
+  may go to label $target
+  inverse BGEU
+
+BGEU: 4 bytes
+  $rs1: names 0..31=zero..t6; read
+  $rs2: names 0..31=zero..t6; read
+  $target: R_RISCV_BRANCH
+  may go to label $target
+  inverse BLTU
+
+LUI: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $imm: R_RISCV_PCREL_HI20 R_RISCV_HI20
+
+AUIPC: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $imm: R_RISCV_PCREL_HI20 R_RISCV_HI20
+
+JAL: 4 bytes
+  $rd: names 0..31=zero..t6; written
+  $target: R_RISCV_JAL
+  goes to label $target
+  return address in $rd
+
+FENCE: 4 bytes
+  has effects that the ISA does not describe
+  $pred: no relocations
+  $succ: no relocations
+
+FENCE_TSO: 4 bytes
+  has effects that the ISA does not describe

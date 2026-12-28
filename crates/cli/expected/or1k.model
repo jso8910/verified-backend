@@ -1,0 +1,373 @@
+target VBOr1k, triple vbor1k
+nop: NOP imm=0
+jump: J target=<argument>
+jump to register: JR rb=<argument>
+call: JAL target=<argument>
+call to register: JALR rb=<argument>
+return: JR rb=9
+
+ADD: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_cy: written
+  implicit sr_ov: written
+
+ADDC: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_cy: read and written
+  implicit sr_ov: written
+
+SUB: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_cy: written
+  implicit sr_ov: written
+
+AND: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+
+OR: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+
+XOR: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+
+CMOV: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_f: read
+
+MUL: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_ov: written
+
+MULU: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_cy: written
+
+DIV: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_ov: written
+
+DIVU: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_cy: written
+
+SLL: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+
+SRL: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+
+SRA: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+
+ROR: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+
+ADDI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_cy: written
+  implicit sr_ov: written
+
+ADDIC: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_cy: read and written
+  implicit sr_ov: written
+
+XORI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+
+MULI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_ov: written
+
+ANDI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+
+ORI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+
+SLLI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $shamt: no relocations
+
+SRLI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $shamt: no relocations
+
+SRAI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $shamt: no relocations
+
+RORI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+  $shamt: no relocations
+
+EXTHS: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+
+EXTBS: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+
+EXTHZ: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+
+EXTBZ: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+
+EXTWS: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+
+EXTWZ: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+
+FF1: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+
+FL1: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $ra: names 0..31=r0..r31; read
+
+SFEQ: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_f: written
+
+SFNE: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_f: written
+
+SFGTU: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_f: written
+
+SFGEU: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_f: written
+
+SFLTU: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_f: written
+
+SFLEU: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_f: written
+
+SFGTS: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_f: written
+
+SFGES: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_f: written
+
+SFLTS: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_f: written
+
+SFLES: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  implicit sr_f: written
+
+SFEQI: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_f: written
+
+SFNEI: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_f: written
+
+SFGTUI: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_f: written
+
+SFGEUI: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_f: written
+
+SFLTUI: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_f: written
+
+SFLEUI: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_f: written
+
+SFGTSI: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_f: written
+
+SFGESI: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_f: written
+
+SFLTSI: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_f: written
+
+SFLESI: 4 bytes
+  $ra: names 0..31=r0..r31; read
+  $imm: R_OR32_CONST R_OR32_CONSTH
+  implicit sr_f: written
+
+LWZ: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $offset: R_OR32_CONST R_OR32_CONSTH
+  $ra: names 0..31=r0..r31; read
+  loads 32 bits at $ra + $offset
+
+LWS: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $offset: R_OR32_CONST R_OR32_CONSTH
+  $ra: names 0..31=r0..r31; read
+  loads 32 bits at $ra + $offset
+
+LBZ: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $offset: R_OR32_CONST R_OR32_CONSTH
+  $ra: names 0..31=r0..r31; read
+  loads 8 bits at $ra + $offset
+
+LBS: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $offset: R_OR32_CONST R_OR32_CONSTH
+  $ra: names 0..31=r0..r31; read
+  loads 8 bits at $ra + $offset
+
+LHZ: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $offset: R_OR32_CONST R_OR32_CONSTH
+  $ra: names 0..31=r0..r31; read
+  loads 16 bits at $ra + $offset
+
+LHS: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $offset: R_OR32_CONST R_OR32_CONSTH
+  $ra: names 0..31=r0..r31; read
+  loads 16 bits at $ra + $offset
+
+SW: 4 bytes
+  $offset: no relocations
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  stores 32 bits at $ra + $offset
+
+SB: 4 bytes
+  $offset: no relocations
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  stores 8 bits at $ra + $offset
+
+SH: 4 bytes
+  $offset: no relocations
+  $ra: names 0..31=r0..r31; read
+  $rb: names 0..31=r0..r31; read
+  stores 16 bits at $ra + $offset
+
+J: 4 bytes, delay slots: 1
+  $target: R_OR32_JUMPTARG
+  goes to label $target
+
+JAL: 4 bytes, delay slots: 1
+  $target: R_OR32_JUMPTARG
+  implicit r9: written
+  goes to label $target
+  return address in r9
+
+BF: 4 bytes, delay slots: 1
+  $target: R_OR32_JUMPTARG
+  implicit sr_f: read
+  may go to label $target
+  inverse BNF
+
+BNF: 4 bytes, delay slots: 1
+  $target: R_OR32_JUMPTARG
+  implicit sr_f: read
+  may go to label $target
+  inverse BF
+
+JR: 4 bytes, delay slots: 1
+  $rb: names 0..31=r0..r31; read
+  goes to $rb
+
+JALR: 4 bytes, delay slots: 1
+  $rb: names 0..31=r0..r31; read
+  implicit r9: written
+  goes to $rb
+  return address in r9
+
+MOVHI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $imm: R_OR32_CONST R_OR32_CONSTH
+
+NOP: 4 bytes
+  $imm: R_OR32_CONST R_OR32_CONSTH

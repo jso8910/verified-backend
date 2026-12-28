@@ -77,6 +77,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "isa-abi",
+ "isa-arm",
+ "isa-or1k",
+ "isa-riscv",
+ "isa-spec",
+ "model",
+ "toy-isas",
+]
+
+[[package]]
 name = "compact_str"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -180,6 +194,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "isa-arm"
+version = "0.1.0"
+source = "git+https://github.com/jso8910/isa-spec?rev=2b00780a3326e5b4b56fc2327dad40f9eccacf52#2b00780a3326e5b4b56fc2327dad40f9eccacf52"
+dependencies = [
+ "isa-abi",
+ "isa-spec",
+]
+
+[[package]]
+name = "isa-or1k"
+version = "0.1.0"
+source = "git+https://github.com/jso8910/isa-spec?rev=2b00780a3326e5b4b56fc2327dad40f9eccacf52#2b00780a3326e5b4b56fc2327dad40f9eccacf52"
+dependencies = [
+ "isa-abi",
+ "isa-spec",
+]
+
+[[package]]
 name = "isa-riscv"
 version = "0.1.0"
 source = "git+https://github.com/jso8910/isa-spec?rev=2b00780a3326e5b4b56fc2327dad40f9eccacf52#2b00780a3326e5b4b56fc2327dad40f9eccacf52"
@@ -242,7 +274,12 @@ name = "model"
 version = "0.1.0"
 dependencies = [
  "isa-abi",
+ "isa-arm",
+ "isa-or1k",
+ "isa-riscv",
  "isa-spec",
+ "rand",
+ "toy-isas",
 ]
 
 [[package]]

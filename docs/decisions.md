@@ -103,6 +103,16 @@ Chosen by Claude while writing the patch, and open to change:
 
 The generator is tested on toy ISAs, RV32IM, ARM32, OpenRISC 1000 and Lanai.
 
+## Target model †
+
+`crates/model` derives every fact that the generators need about an instruction from its effects. Chosen by Claude while writing it, and open to change:
+
+- [Unsupported ISAs](unsupported.md) defines what counts as a second register bank, as too few registers and as register windows.
+- A call through a register is optional, because ARMv4T has no single instruction for it.
+- Where several instructions fit a role such as jump or return, the generators use the one that reaches furthest, then the shortest, then the one with the fewest operands.
+- A branch may write the address after it when it is not taken. That counts as not jumping.
+- A solver query that takes longer than 5 seconds is an error. The model never depends on the speed of the computer.
+
 ## Stand-in rules †
 
 Compiling a program needs the parts that the LLM will supply. Until the prover exists, small hand-written rule files take their place in tests. They are marked unproved, and the tool refuses them unless it is given `--allow-unproved`.

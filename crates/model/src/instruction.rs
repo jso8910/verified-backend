@@ -1,0 +1,628 @@
+//! Facts about one instruction form: accesses, memory and control transfer.
+use isa_spec::{
+    instruction_semantics::{
+        Effect, Expr, add, bool_const, constant, equal, extract, not_expr, read_memory, select, sub,
+    },
+    isa_specification::ArchitecturalRegister,
+    syntax::OperandKind,
+};
+
+use crate::{
+    Access, Address, Base, Destination, InstructionModel, MemoryModel, OperandModel, Transfer,
+    Write,
+    context::{Context, all, any, both, constant_value, either, negate, number},
+    form::{Form, Named, Reached, Read, offset},
+    relocation,
+};
+
+/// Facts that later steps need beside the model.
+pub(crate) struct Facts<'a> {
+    pub form: Form<'a>,
+    pub model: InstructionModel,
+    /// When the instruction transfers control.
+    pub taken: Expr,
+}
+
+impl<'a> Facts<'a> {
+    /// Everything but [`Transfer::link`] and [`Transfer::inverse`].
+    pub fn new(form: Form<'a>) -> Result<Self, String> {
+        let context = form.context;
+        check_windows(&form)?;
+        let reads = form.reads();
+        let accesses = Accesses::new(&form, &reads)?;
+        let (memory, addresses) = memory(&form, &reads)?;
+        let (taken, transfer) = transfer(&form, &memory, &addresses)?;
+        let operands = (0..form.syntax.operands.len())
+            .map(|i| {
+                Ok(OperandModel {
+                    registers: form.registers[i].clone(),
+                    access: accesses.operand(i)?,
+                    relocations: relocation::matching(context, form.syntax, i),
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        let model = InstructionModel {
+            size: (form.syntax.pattern.len() / 8) as u8,
+            operands,
+            implicit: accesses.implicit()?,
+            memory,
+            transfer,
+            delay_slots: form.delay_slots()?,
+        };
+        Ok(Self { form, model, taken })
+    }
+
+    /// The address after the instruction and its delay slots, if each slot
+    /// holds an instruction of `slot_size` bytes.
+    pub fn return_address(&self, slot_size: u8) -> Expr {
+        let slots = i64::from(self.model.delay_slots) * i64::from(slot_size);
+        offset(self.form.own_address(), i64::from(self.model.size) + slots)
+    }
+
+    /// The register that receives the return address of every transfer.
+    pub fn find_link(&self, slot_size: u8) -> Result<Option<Base>, String> {
+        let form = &self.form;
+        let address = self.return_address(slot_size);
+        for (guard, register, value) in form.register_writes() {
+            let named = form.name(register)?;
+            if named == Named::Fixed(form.context.machine.isa.pc) || value.expr_width() != Some(32)
+            {
+                continue;
+            }
+            // Naming the zero register discards the address.
+            let used = negate(form.context.is_zero_register(register));
+            let link = both(guard.clone(), equal(value.clone(), address.clone()));
+            if form.implies(&[self.taken.clone(), used], &link)? {
+                return Ok(Some(base(named)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether `other` transfers in exactly the cases where this form does not,
+    /// and is otherwise the same for equal operands.
+    pub fn is_inverse(&self, other: &Self) -> Result<bool, String> {
+        let (Some(transfer), Some(other_transfer)) = (&self.model.transfer, &other.model.transfer)
+        else {
+            return Ok(false);
+        };
+        let same_shape = transfer.conditional
+            && other_transfer.conditional
+            && transfer.target == other_transfer.target
+            && matches!(
+                transfer.target,
+                Destination::Label(_) | Destination::Register(_)
+            )
+            && self.model.size == other.model.size
+            && self.model.delay_slots == other.model.delay_slots
+            && self.form.syntax.form.side_effects == other.form.syntax.form.side_effects
+            && self.form.syntax.operands.len() == other.form.syntax.operands.len();
+        if !same_shape {
+            return Ok(false);
+        }
+        for index in 0..self.form.syntax.operands.len() {
+            let layout = |form: &Form| {
+                let operand = form.operand(index);
+                (operand.bits.len(), operand.operand.low_zeros)
+            };
+            let kinds = [&self.form, &other.form].map(|f| &f.operand(index).operand.kind);
+            // Two fields of a rotated number can split the same bits differently.
+            if layout(&self.form) != layout(&other.form)
+                || kinds[0] != kinds[1]
+                || matches!(kinds[0], OperandKind::Rotated { .. })
+            {
+                return Ok(false);
+            }
+            let values = [&self.form, &other.form].map(|f| f.allowed[index].clone());
+            if values[0] != values[1] {
+                let [ours, theirs] = values;
+                if !self
+                    .form
+                    .context
+                    .implies(&[], &[], &equal(ours, theirs), &[])?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        let opposite = equal(self.taken.clone(), not_expr(other.taken.clone()));
+        if !self.form.implies(&[], &opposite)? {
+            return Ok(false);
+        }
+        let pc = number(self.form.context.machine.isa.pc);
+        let others = |form: &Form| -> Vec<Effect> {
+            let effects = form.effects.iter();
+            let kept = effects.filter(|e| e.is_memory() || *e.destination() != pc);
+            kept.cloned().collect()
+        };
+        self.form
+            .equivalent(&others(&self.form), &[], &others(&other.form))
+    }
+}
+
+fn base(named: Named) -> Base {
+    match named {
+        Named::Fixed(register) => Base::Fixed(register),
+        Named::Operand(index) => Base::Operand(index),
+    }
+}
+
+/// Refuses instructions that rename registers, as a call does with register
+/// windows: they copy several registers that no operand names, to others. A
+/// swap keeps every value under one of the same names, so it is allowed. So is
+/// saving registers in ones that the ABI does not use, as traps can do.
+fn check_windows(form: &Form) -> Result<(), String> {
+    let context = form.context;
+    let in_abi = |selector: &Expr| {
+        let register = constant_value(selector).and_then(|number| context.register(number));
+        register
+            .is_some_and(|r| r != context.machine.isa.pc && context.abi.registers.get(r).is_some())
+    };
+    let (mut from, mut to) = (vec![], vec![]);
+    for (_, register, value) in form.register_writes() {
+        // Flags have one bit.
+        if let Expr::ReadRegister {
+            register: source,
+            width: 32,
+        } = value
+            && source.as_ref() != register
+            && in_abi(source)
+            && in_abi(register)
+        {
+            from.push(source.as_ref());
+            to.push(register);
+        }
+    }
+    let renames = to.len() > 1 && from.iter().any(|source| !to.contains(source));
+    if renames {
+        return Err(format!(
+            "it copies {} registers to others at once, as register windows do, but every name \
+             must stand for one fixed register",
+            to.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Register accesses, by the operand or fixed register that they name.
+struct Accesses<'f, 'a> {
+    form: &'f Form<'a>,
+    /// Conditions for each read and write.
+    reads: Vec<(Named, Vec<Expr>)>,
+    writes: Vec<(Named, Vec<Expr>)>,
+}
+
+impl<'f, 'a> Accesses<'f, 'a> {
+    fn new(form: &'f Form<'a>, reached: &[Reached]) -> Result<Self, String> {
+        let mut accesses = Self {
+            form,
+            reads: vec![],
+            writes: vec![],
+        };
+        for Reached { read, path, .. } in reached {
+            if let Read::Register { selector, .. } = read {
+                let named = accesses.name(selector, path)?;
+                accesses.reads.push((named, path.clone()));
+            }
+        }
+        for (guard, register, _) in form.register_writes() {
+            let is_zero = form.context.is_zero_register(register);
+            if form.possible(&[guard.clone(), is_zero])? {
+                return Err("it writes the register that the ABI says is always zero".into());
+            }
+            let path = vec![guard.clone()];
+            let named = accesses.name(register, &path)?;
+            accesses.writes.push((named, path));
+        }
+        Ok(accesses)
+    }
+
+    /// Like [`Form::name`], but a fixed register that is accessed only when a
+    /// register list contains it belongs to the list.
+    fn name(&self, selector: &Expr, path: &[Expr]) -> Result<Named, String> {
+        let named = self.form.name(selector)?;
+        if let Named::Fixed(register) = named {
+            for (index, operand) in self.form.syntax.operands.iter().enumerate() {
+                if operand.operand.kind != OperandKind::RegisterList {
+                    continue;
+                }
+                let mut listed = self.form.registers[index].iter();
+                if let Some((bit, _)) = listed.find(|(_, r)| *r == register)
+                    && self.form.implies(path, &self.form.listed(index, *bit))?
+                {
+                    return Ok(Named::Operand(index));
+                }
+            }
+        }
+        Ok(named)
+    }
+
+    fn any_possible(&self, accesses: &[(Named, Vec<Expr>)], named: Named) -> Result<bool, String> {
+        for (_, path) in accesses.iter().filter(|(other, _)| *other == named) {
+            if self.form.possible(path)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// `selected` gives the registers that count, each with the condition under
+    /// which it does.
+    fn access(&self, named: Named, selected: &[(Expr, Expr)]) -> Result<Access, String> {
+        let mut write = Write::Never;
+        if self.any_possible(&self.writes, named)? {
+            write = Write::Always;
+            for (condition, register) in selected {
+                let written = self.form.writes(register);
+                if !self
+                    .form
+                    .implies(std::slice::from_ref(condition), &written)?
+                {
+                    write = Write::Sometimes;
+                    break;
+                }
+            }
+        }
+        Ok(Access {
+            read: self.any_possible(&self.reads, named)?,
+            write,
+        })
+    }
+
+    fn operand(&self, index: usize) -> Result<Access, String> {
+        let form = self.form;
+        let named = Named::Operand(index);
+        let selected: Vec<_> = if form.selectors[index].is_some() {
+            let selector = form.selector(named);
+            vec![(negate(form.context.is_zero_register(&selector)), selector)]
+        } else {
+            let listed = form.registers[index].iter();
+            listed
+                .map(|&(bit, register)| (form.listed(index, bit), number(register)))
+                .collect()
+        };
+        self.access(named, &selected)
+    }
+
+    fn implicit(&self) -> Result<Vec<(ArchitecturalRegister, Access)>, String> {
+        let context = self.form.context;
+        let mut implicit = vec![];
+        for &register in &context.registers {
+            // Reads of the zero register have become constants, and writes of
+            // it are errors.
+            if register == context.machine.isa.pc {
+                continue;
+            }
+            let always = (bool_const(true), number(register));
+            let access = self.access(Named::Fixed(register), &[always])?;
+            if access != Access::default() {
+                implicit.push((register, access));
+            }
+        }
+        Ok(implicit)
+    }
+}
+
+/// Memory accesses, with the address of each as an expression.
+fn memory(form: &Form, reads: &[Reached]) -> Result<(Vec<MemoryModel>, Vec<Expr>), String> {
+    struct Found {
+        write: bool,
+        address: Expr,
+        width: u16,
+        /// Conditions under which some effect makes the access.
+        paths: Vec<Expr>,
+        /// Whether the loaded value is kept.
+        used: Vec<Expr>,
+    }
+    let mut found: Vec<Found> = vec![];
+    let mut record = |write, address: &Expr, width, path: Expr, used: Expr| {
+        let same = |f: &&mut Found| (f.write, &f.address, f.width) == (write, address, width);
+        match found.iter_mut().find(same) {
+            Some(known) => {
+                known.paths.push(path);
+                known.used.push(used);
+            }
+            None => found.push(Found {
+                write,
+                address: address.clone(),
+                width,
+                paths: vec![path],
+                used: vec![used],
+            }),
+        }
+    };
+    let kept = bool_const(true);
+    for (index, effect) in form.effects.iter().enumerate() {
+        for reached in reads.iter().filter(|r| r.effect == index) {
+            if let Read::Memory { address, width } = &reached.read
+                && form.possible(&reached.path)?
+            {
+                let used = match effect {
+                    Effect::WriteRegister { register, .. } => {
+                        negate(form.context.is_zero_register(register))
+                    }
+                    Effect::WriteMemory { .. } => kept.clone(),
+                };
+                record(false, address, *width, all(reached.path.clone()), used);
+            }
+        }
+        if let Effect::WriteMemory {
+            guard,
+            address,
+            width,
+            ..
+        } = effect
+            && form.possible(std::slice::from_ref(guard))?
+        {
+            record(true, address, *width, guard.clone(), kept.clone());
+        }
+    }
+    let mut models = vec![];
+    let mut addresses = vec![];
+    for access in found {
+        let path = any(access.paths);
+        models.push(MemoryModel {
+            write: access.write,
+            bytes: (access.width / 8) as u8,
+            definite: form.implies(&access.used, &path)?,
+            address: address(form, &access.address, &[path], false)?,
+        });
+        addresses.push(access.address);
+    }
+    Ok((models, addresses))
+}
+
+/// Finds a base register, operand and constant whose sum is `expr` whenever
+/// the premises hold. `is_target` requires this only of sums that are aligned
+/// instruction addresses, because a jump may clear low bits.
+fn address(
+    form: &Form,
+    expr: &Expr,
+    premises: &[Expr],
+    is_target: bool,
+) -> Result<Option<Address>, String> {
+    if expr.expr_width() != Some(32) {
+        return Ok(None);
+    }
+    let mut bases = vec![];
+    let mut error = None;
+    form.reads_in(expr, &mut vec![], &mut |read, _| {
+        // A shift through the carry flag also reads a narrower register.
+        if let Read::Register {
+            selector,
+            width: 32,
+        } = read
+        {
+            match form.name(&selector) {
+                Ok(named) if !bases.contains(&named) => bases.push(named),
+                Ok(_) => {}
+                Err(e) => error = Some(e),
+            }
+        }
+    });
+    if let Some(error) = error {
+        return Err(error);
+    }
+    let numeric = form.context.operands_in(expr).into_iter();
+    let numeric = numeric.filter_map(|i| Some((Some(i), form.value(i)?)));
+    let offsets: Vec<_> = std::iter::once((None, constant(0, 32)))
+        .chain(numeric)
+        .collect();
+    let alignment = i64::from(form.context.machine.instruction_alignment);
+    for named in bases {
+        let value = form.context.read(form.selector(named), 32);
+        for (operand, distance) in &offsets {
+            let sum = match operand {
+                Some(_) => add(value.clone(), distance.clone()),
+                None => value.clone(),
+            };
+            for constant in constants(form, expr, &sum, premises, is_target, alignment)? {
+                let sum = offset(sum.clone(), constant);
+                let found = match is_target {
+                    true => goes_to(form, expr, premises, &sum)?,
+                    false => form.implies(premises, &equal(expr.clone(), sum))?,
+                };
+                if found {
+                    return Ok(Some(Address {
+                        base: base(named),
+                        offset: *operand,
+                        constant,
+                    }));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Differences between `expr` and `sum` in a few states, most likely first. A
+/// jump that clears low bits also shows differences that are not aligned.
+fn constants(
+    form: &Form,
+    expr: &Expr,
+    sum: &Expr,
+    premises: &[Expr],
+    is_target: bool,
+    alignment: i64,
+) -> Result<Vec<i64>, String> {
+    let difference = sub(expr.clone(), sum.clone());
+    let mut constants = vec![];
+    for sample in &form.samples {
+        if form.context.all_hold(premises, sample)? {
+            let value = form.context.evaluate(&difference, sample)?.value as u32;
+            constants.push(i64::from(value as i32));
+        }
+        // Without low bits to clear, every state gives the same constant.
+        if constants.len() == if is_target { 8 } else { 1 } {
+            break;
+        }
+    }
+    if constants.is_empty() {
+        constants.push(0);
+    }
+    constants.sort_by_key(|c| (c % alignment != 0, c.abs(), *c));
+    constants.dedup();
+    Ok(constants)
+}
+
+/// Whether an instruction can be at this address.
+pub(crate) fn aligned(context: &Context, address: Expr) -> Expr {
+    match context.machine.instruction_alignment.trailing_zeros() as u16 {
+        0 => bool_const(true),
+        bits => equal(extract(address, bits - 1, 0), constant(0, bits)),
+    }
+}
+
+/// Splits a guarded value or sum at the `Select`s in it.
+fn cases(guard: Expr, value: &Expr) -> Vec<(Expr, Expr)> {
+    match value {
+        Expr::Select {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            let taken = both(guard.clone(), (**condition).clone());
+            let other = both(guard, negate((**condition).clone()));
+            [cases(taken, when_true), cases(other, when_false)].concat()
+        }
+        Expr::Add(a, b) => {
+            let sums = cases(guard, a).into_iter().flat_map(|(guard, a)| {
+                let sums = cases(guard, b).into_iter();
+                sums.map(move |(guard, b)| (guard, add(a.clone(), b)))
+            });
+            sums.collect()
+        }
+        _ => vec![(guard, value.clone())],
+    }
+}
+
+/// The address after the instruction and its delay slots. `None` if it depends
+/// on which instructions are in the slots.
+fn next_address(form: &Form) -> Result<Option<Expr>, String> {
+    let size = form.syntax.pattern.len();
+    let slots = usize::from(form.delay_slots()?);
+    let mut others = form.context.machine.isa.instructions.iter();
+    let known = slots == 0 || others.all(|instruction| instruction.width == size);
+    let distance = (size / 8 * (slots + 1)) as i64;
+    Ok(known.then(|| offset(form.own_address(), distance)))
+}
+
+/// When the instruction transfers control, and how.
+fn transfer(
+    form: &Form,
+    memory: &[MemoryModel],
+    addresses: &[Expr],
+) -> Result<(Expr, Option<Transfer>), String> {
+    let context = form.context;
+    let pc = context.machine.isa.pc;
+    let accesses = Accesses {
+        form,
+        reads: vec![],
+        writes: vec![],
+    };
+    let own = form.own_address();
+    let next = next_address(form)?;
+    let mut taken = bool_const(false);
+    let mut target: Option<Expr> = None;
+    for (guard, register, value) in form.register_writes() {
+        // Writes through an operand that names the PC are left to the operand.
+        if accesses.name(register, std::slice::from_ref(guard))? != Named::Fixed(pc) {
+            continue;
+        }
+        // Some specifications write the next address when a branch is not taken.
+        let mut jumps = vec![];
+        let all = cases(guard.clone(), value);
+        let count = all.len();
+        for (guard, value) in all {
+            let continues = match &next {
+                Some(next) => form.implies(
+                    std::slice::from_ref(&guard),
+                    &equal(value.clone(), next.clone()),
+                )?,
+                None => false,
+            };
+            if !continues {
+                jumps.push((guard, value));
+            }
+        }
+        if jumps.len() == count {
+            jumps = vec![(guard.clone(), value.clone())];
+        }
+        for (guard, value) in jumps {
+            if !form.possible(std::slice::from_ref(&guard))? {
+                continue;
+            }
+            target = Some(match target {
+                None => value,
+                Some(other) => select(guard.clone(), value, other),
+            });
+            taken = either(taken, guard);
+        }
+    }
+    let Some(target) = target else {
+        return Ok((taken, None));
+    };
+    let premises = [taken.clone(), aligned(context, own.clone())];
+    let conditional = !form.implies(&[], &taken)?;
+    let transfer = Transfer {
+        target: destination(form, &target, &premises, &own, memory, addresses)?,
+        conditional,
+        link: None,
+        inverse: None,
+    };
+    Ok((taken, Some(transfer)))
+}
+
+/// Whether a transfer goes to `claimed` if that is an aligned address, which it
+/// must be in some state. Otherwise any claim about it would hold.
+fn goes_to(form: &Form, target: &Expr, premises: &[Expr], claimed: &Expr) -> Result<bool, String> {
+    let aligned = aligned(form.context, claimed.clone());
+    let premises = [premises, &[aligned]].concat();
+    let holds = form.implies(&premises, &equal(target.clone(), claimed.clone()))?;
+    Ok(holds && form.possible(&premises)?)
+}
+
+fn destination(
+    form: &Form,
+    target: &Expr,
+    premises: &[Expr],
+    own: &Expr,
+    memory: &[MemoryModel],
+    addresses: &[Expr],
+) -> Result<Destination, String> {
+    let is_target = |claimed: &Expr| goes_to(form, target, premises, claimed);
+    for index in form.context.operands_in(target) {
+        let operand = form.operand(index).operand;
+        if !matches!(operand.kind, OperandKind::PcRelative { .. }) {
+            continue;
+        }
+        let distance = form.value(index).expect("a distance is a number");
+        let label = add(own.clone(), distance);
+        if is_target(&label)? {
+            return Ok(Destination::Label(index));
+        }
+        // A constant error can only be a mistake in the syntax table.
+        for error in constants(form, target, &label, premises, false, 1)? {
+            let actual = offset(label.clone(), error);
+            if form.implies(premises, &equal(target.clone(), actual))? {
+                return Err(format!(
+                    "operand `{}` is {error} less than the distance to the target",
+                    operand.name
+                ));
+            }
+        }
+    }
+    if let Some(address) = address(form, target, premises, true)? {
+        return Ok(Destination::Register(address));
+    }
+    for (index, (access, address)) in memory.iter().zip(addresses).enumerate() {
+        if access.write || access.bytes != 4 {
+            continue;
+        }
+        let loaded = read_memory(address.clone(), 32);
+        if is_target(&loaded)? {
+            return Ok(Destination::Memory(index));
+        }
+    }
+    Ok(Destination::Other)
+}

@@ -1,0 +1,816 @@
+//! Compares a model with runs of single instructions, and builds test ISAs.
+//!
+//! Nothing here uses the code that derives a model. Encodings come from the
+//! syntax table, and what they do comes from the evaluator and the analysis of
+//! one concrete instruction.
+#![allow(dead_code)] // Each test file uses a part of this.
+
+pub mod toys;
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashSet},
+};
+
+use isa_abi::{
+    elf::{ByteOrder, Formula},
+    registers::ReturnAddress,
+};
+use isa_spec::{
+    effect_analysis::{Accesses, KnownAccesses, analyze},
+    evaluator::{Fault, PreparedInstruction, ReadState, WriteSet},
+    isa_specification::{ArchitecturalRegister, DecodeMatch, DecodedInstruction},
+    machine::{Machine, word_to_bits},
+    semantic_matching::BitWord,
+    syntax::OperandKind,
+};
+use model::{Access, Address, Base, Destination, Idiom, IdiomOperand, TargetModel, Write};
+use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+/// Random register and memory contents, which records every load.
+#[derive(Clone)]
+pub struct TestState<'a> {
+    machine: &'a Machine,
+    registers: BTreeMap<u8, u32>,
+    memory: u64,
+    /// Bytes that differ from the random contents.
+    stored: BTreeMap<u32, u8>,
+    loads: RefCell<BTreeSet<u32>>,
+}
+
+impl<'a> TestState<'a> {
+    fn new(machine: &'a Machine, rng: &mut StdRng) -> Self {
+        let isa = &machine.isa;
+        let shared = rng.random();
+        let mut registers = BTreeMap::new();
+        for register in isa.registers.iter().chain([&isa.pc]) {
+            let value = match rng.random_range(0..5) {
+                0 => [0, 1, 4, 0x7fff_ffff, 0x8000_0000, u32::MAX][rng.random_range(0..6)],
+                1 | 2 => shared,
+                _ => rng.random(),
+            };
+            registers.insert(register.identifier, value);
+        }
+        let mut state = Self {
+            machine,
+            registers,
+            memory: rng.random(),
+            stored: BTreeMap::new(),
+            loads: RefCell::default(),
+        };
+        let own = rng.random::<u32>() / machine.instruction_alignment;
+        state.set_own_address(own.wrapping_mul(machine.instruction_alignment));
+        state
+    }
+
+    fn set_own_address(&mut self, address: u32) {
+        let value = address.wrapping_add(self.machine.pc_read_offset);
+        self.registers.insert(self.machine.isa.pc.identifier, value);
+    }
+
+    fn own_address(&self) -> u32 {
+        self.get(self.machine.isa.pc)
+            .wrapping_sub(self.machine.pc_read_offset)
+    }
+
+    pub fn get(&self, register: ArchitecturalRegister) -> u32 {
+        self.registers[&register.identifier]
+    }
+
+    fn word(&self, address: u32) -> u32 {
+        let bytes = (0..4).map(|i| self.byte(address.wrapping_add(i)));
+        let bytes: Vec<u8> = bytes.collect();
+        let bytes = bytes.try_into().unwrap();
+        match self.machine.data_endianness {
+            isa_spec::machine::Endianness::Little => u32::from_le_bytes(bytes),
+            isa_spec::machine::Endianness::Big => u32::from_be_bytes(bytes),
+        }
+    }
+
+    fn byte(&self, address: u32) -> u8 {
+        let random = || {
+            let mut rng = StdRng::seed_from_u64(self.memory ^ u64::from(address));
+            // Often zero, so that a loaded target is often aligned.
+            if rng.random() { 0 } else { rng.random() }
+        };
+        self.stored.get(&address).copied().unwrap_or_else(random)
+    }
+
+    fn commit(&mut self, writes: &WriteSet) {
+        for (selector, value) in writes.registers() {
+            self.registers
+                .insert(selector.value as u8, value.value as u32);
+        }
+        for (address, byte) in writes.memory() {
+            self.stored.insert(*address as u32, *byte);
+        }
+    }
+}
+
+impl ReadState for TestState<'_> {
+    fn read_register(&self, selector: BitWord) -> Result<BitWord, Fault> {
+        let width = self.register_width(selector)?;
+        let value = self.registers[&(selector.value as u8)];
+        Ok(BitWord::new(value.into(), width))
+    }
+
+    fn register_width(&self, selector: BitWord) -> Result<u16, Fault> {
+        let isa = &self.machine.isa;
+        let mut registers = isa.registers.iter().chain([&isa.pc]);
+        let found = registers.find(|r| {
+            u128::from(r.identifier) == selector.value
+                && u16::from(r.identifier_width) == selector.width
+        });
+        Ok(found.ok_or(Fault::Unmapped)?.width.into())
+    }
+
+    fn read_byte(&self, address: u128) -> Result<u8, Fault> {
+        self.loads.borrow_mut().insert(address as u32);
+        Ok(self.byte(address as u32))
+    }
+
+    fn check_store(&self, _address: u128) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+/// What the runs of one form have shown to be possible.
+#[derive(Default)]
+struct Seen {
+    /// Places that once named a register that no other place named.
+    alone: BTreeSet<Place>,
+    read: BTreeSet<Place>,
+    written: BTreeSet<Place>,
+    unwritten: BTreeSet<Place>,
+    loads_or_stores: BTreeSet<usize>,
+    transferred: bool,
+    /// Went where the model says.
+    arrived: bool,
+    continued: bool,
+}
+
+/// An operand, or a register that no operand names.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Place {
+    Operand(usize),
+    Implicit(u8),
+}
+
+pub struct Checker<'m> {
+    pub model: &'m TargetModel<'m>,
+    rng: StdRng,
+}
+
+impl<'m> Checker<'m> {
+    pub fn new(model: &'m TargetModel<'m>) -> Self {
+        Self {
+            model,
+            rng: StdRng::seed_from_u64(1),
+        }
+    }
+
+    fn machine(&self) -> &'m Machine {
+        self.model.machine
+    }
+
+    fn zero(&self) -> Option<ArchitecturalRegister> {
+        self.model.abi.registers.zero
+    }
+
+    /// Operand values that the form can encode, often extreme or equal.
+    fn operands(&mut self, form: usize) -> Vec<i64> {
+        let forms = &self.model.syntax.forms;
+        let registers = &self.model.abi.registers;
+        let special = [
+            Some(registers.stack_pointer),
+            Some(self.machine().isa.pc),
+            registers.zero,
+            match registers.return_address {
+                ReturnAddress::Register(link) => Some(link),
+                ReturnAddress::Stack { .. } => None,
+            },
+        ];
+        let special: Vec<_> = special.into_iter().flatten().collect();
+        for _ in 0..100_000 {
+            let mut previous = 0;
+            let raw = forms[form].operands.iter().map(|operand| {
+                let mask = (1u64 << operand.bits.len()) - 1;
+                previous = mask
+                    & match self.rng.random_range(0..8) {
+                        0 => 0,
+                        1 => u64::MAX,
+                        2 => previous,
+                        3 => special[self.rng.random_range(0..special.len())]
+                            .identifier
+                            .into(),
+                        _ => self.rng.random(),
+                    };
+                operand.decode(previous).ok()
+            });
+            if let Some(values) = raw.collect::<Option<Vec<_>>>()
+                && forms[form].encode(&values).is_ok()
+            {
+                return values;
+            }
+        }
+        panic!("{}: no encodable operands", forms[form].form.name);
+    }
+
+    fn decoded(&self, form: usize, operands: &[i64]) -> DecodedInstruction {
+        let form = &self.model.syntax.forms[form];
+        let bits = form.encode(operands).unwrap();
+        let found = DecodeMatch {
+            instruction: form.instruction,
+            form: form.encoding,
+        };
+        found.decode(&word_to_bits(bits.into(), form.pattern.len()))
+    }
+
+    /// The registers that an operand names with this value.
+    fn named(&self, form: usize, operand: usize, value: i64) -> Vec<ArchitecturalRegister> {
+        let resolved = &self.model.syntax.forms[form].operands[operand];
+        let registers = self.model.instructions[form].operands[operand]
+            .registers
+            .iter();
+        let is_list = resolved.operand.kind == OperandKind::RegisterList;
+        registers
+            .filter(|(number, _)| match is_list {
+                true => value >> number & 1 == 1,
+                false => value == *number,
+            })
+            .map(|(_, register)| *register)
+            .collect()
+    }
+
+    fn base(&self, form: usize, operands: &[i64], base: Base, state: &TestState) -> u32 {
+        let register = match base {
+            Base::Fixed(register) => register,
+            Base::Operand(index) => self.named(form, index, operands[index])[0],
+        };
+        if Some(register) == self.zero() {
+            0
+        } else {
+            state.get(register)
+        }
+    }
+
+    fn address(&self, form: usize, operands: &[i64], address: &Address, state: &TestState) -> u32 {
+        let offset = address.offset.map_or(0, |index| operands[index] as u32);
+        self.base(form, operands, address.base, state)
+            .wrapping_add(offset)
+            .wrapping_add(address.constant as u32)
+    }
+
+    /// Checks every fact about a form on `runs` random encodings and states.
+    pub fn check_form(&mut self, form: usize, runs: usize) {
+        let model = self.model;
+        let facts = &model.instructions[form];
+        let name = &model.syntax.forms[form].form.name;
+        let isa = &self.machine().isa;
+        assert_eq!(
+            usize::from(facts.size) * 8,
+            model.syntax.forms[form].pattern.len()
+        );
+        let mut seen = Seen::default();
+        for _ in 0..runs {
+            let operands = self.operands(form);
+            let context = format!("{name} {operands:?}");
+            let decoded = self.decoded(form, &operands);
+            let Accesses::Known(known) = analyze(isa, &decoded) else {
+                panic!("{context}: unknown accesses");
+            };
+            let prepared = PreparedInstruction::for_machine(&decoded, self.machine()).unwrap();
+            let state = TestState::new(self.machine(), &mut self.rng);
+            let names_pc = (0..operands.len())
+                .filter(|&i| facts.operands[i].access.write != Write::Never)
+                .any(|i| self.named(form, i, operands[i]).contains(&isa.pc));
+            if !names_pc {
+                assert_eq!(
+                    facts.delay_slots,
+                    prepared.delay_slots(),
+                    "{context}: slots"
+                );
+            }
+            // Only alignment can fail, and the model does not cover it.
+            let Ok(writes) = prepared.writes(&state) else {
+                continue;
+            };
+            self.check_registers(form, &operands, &known, &writes, &mut seen, &context);
+            self.check_memory(form, &operands, &state, &writes, &mut seen, &context);
+            if !names_pc {
+                self.check_transfer(form, &operands, &state, &writes, &mut seen, &context);
+            }
+        }
+        self.check_witnesses(form, &seen, name);
+    }
+
+    fn check_registers(
+        &self,
+        form: usize,
+        operands: &[i64],
+        known: &KnownAccesses,
+        writes: &WriteSet,
+        seen: &mut Seen,
+        context: &str,
+    ) {
+        let model = &self.model.instructions[form];
+        let pc = self.machine().isa.pc;
+        let mut places: Vec<(Place, Access, ArchitecturalRegister)> = vec![];
+        for (register, access) in &model.implicit {
+            assert!(
+                *register != pc && Some(*register) != self.zero(),
+                "{context}: {register:?} is listed as implicit"
+            );
+            places.push((Place::Implicit(register.identifier), *access, *register));
+        }
+        for (index, facts) in model.operands.iter().enumerate() {
+            for register in self.named(form, index, operands[index]) {
+                places.push((Place::Operand(index), facts.access, register));
+            }
+        }
+        let written: HashSet<_> = writes.registers().iter().map(|(r, _)| r.value).collect();
+        let is_written = |r: &ArchitecturalRegister| written.contains(&r.identifier.into());
+        let hidden = |r: &ArchitecturalRegister| *r == pc || Some(*r) == self.zero();
+
+        for register in known.registers_read.iter().filter(|r| !hidden(r)) {
+            assert!(
+                places.iter().any(|(_, a, r)| a.read && r == register),
+                "{context}: an unlisted read of {register:?}"
+            );
+        }
+        for register in known
+            .registers_possibly_written
+            .iter()
+            .filter(|r| !hidden(r))
+        {
+            assert!(
+                places
+                    .iter()
+                    .any(|(_, a, r)| a.write != Write::Never && r == register),
+                "{context}: an unlisted write of {register:?}"
+            );
+        }
+        for (place, access, register) in &places {
+            if Some(*register) == self.zero() {
+                assert!(!is_written(register), "{context}: writes zero");
+                continue;
+            }
+            if access.write == Write::Always {
+                assert!(is_written(register), "{context}: {place:?} keeps its value");
+            }
+            // Another operand could be the cause if it names the same register.
+            let alone = places.iter().filter(|(_, _, r)| r == register).count() == 1;
+            if alone {
+                seen.alone.insert(*place);
+                if known.registers_read.contains(register) {
+                    seen.read.insert(*place);
+                }
+                if is_written(register) {
+                    seen.written.insert(*place);
+                } else {
+                    seen.unwritten.insert(*place);
+                }
+            }
+        }
+    }
+
+    fn check_memory(
+        &self,
+        form: usize,
+        operands: &[i64],
+        state: &TestState,
+        writes: &WriteSet,
+        seen: &mut Seen,
+        context: &str,
+    ) {
+        let model = &self.model.instructions[form];
+        let loaded = state.loads.borrow().clone();
+        let stored: BTreeSet<u32> = writes.memory().iter().map(|(a, _)| *a as u32).collect();
+        for (is_write, actual) in [(false, &loaded), (true, &stored)] {
+            let accesses = model.memory.iter().enumerate();
+            let accesses: Vec<_> = accesses.filter(|(_, m)| m.write == is_write).collect();
+            assert!(
+                !accesses.is_empty() || actual.is_empty(),
+                "{context}: an unlisted memory access"
+            );
+            let mut expected = BTreeSet::new();
+            for (index, access) in &accesses {
+                let Some(address) = &access.address else {
+                    if !actual.is_empty() {
+                        seen.loads_or_stores.insert(*index);
+                    }
+                    assert!(actual.len() >= access.bytes.into() || !access.definite);
+                    continue;
+                };
+                let start = self.address(form, operands, address, state);
+                let bytes = (0..access.bytes).map(|i| start.wrapping_add(i.into()));
+                let bytes: BTreeSet<_> = bytes.collect();
+                if bytes.is_subset(actual) {
+                    seen.loads_or_stores.insert(*index);
+                } else {
+                    // A load into the zero register does not happen.
+                    let discards = (0..operands.len()).any(|i| {
+                        model.operands[i].access.write != Write::Never
+                            && self.named(form, i, operands[i]).first() == self.zero().as_ref()
+                    });
+                    assert!(
+                        !access.definite || !is_write && discards,
+                        "{context}: no access at {start:#x}"
+                    );
+                }
+                expected.extend(bytes);
+            }
+            if accesses.iter().all(|(_, access)| access.address.is_some()) {
+                assert!(
+                    actual.is_subset(&expected),
+                    "{context}: accesses {actual:x?}"
+                );
+            }
+        }
+    }
+
+    fn check_transfer(
+        &self,
+        form: usize,
+        operands: &[i64],
+        state: &TestState,
+        writes: &WriteSet,
+        seen: &mut Seen,
+        context: &str,
+    ) {
+        let facts = &self.model.instructions[form];
+        let Some(target) = self.jump(form, state, writes) else {
+            seen.continued = true;
+            let transfer = facts.transfer.as_ref();
+            assert!(
+                transfer.is_none_or(|t| t.conditional),
+                "{context}: continues"
+            );
+            return;
+        };
+        let own = state.own_address();
+        let transfer = facts.transfer.as_ref();
+        let transfer = transfer.unwrap_or_else(|| panic!("{context}: transfers"));
+        seen.transferred = true;
+        let expected = match &transfer.target {
+            Destination::Label(index) => Some(own.wrapping_add(operands[*index] as u32)),
+            Destination::Register(address) => Some(self.address(form, operands, address, state)),
+            Destination::Memory(index) => {
+                let address = facts.memory[*index].address.as_ref();
+                let address = address.map(|a| self.address(form, operands, a, state));
+                // Where else it could load from is not known, unless it loads
+                // one word.
+                let loads = state.loads.borrow().clone();
+                let only = loads.first().filter(|_| loads.len() == 4).copied();
+                address.or(only).map(|a| state.word(a))
+            }
+            Destination::Other => None,
+        };
+        if let Some(expected) = expected
+            && expected.is_multiple_of(self.machine().instruction_alignment)
+        {
+            assert_eq!(target, expected, "{context}: target");
+            seen.arrived = true;
+        }
+        if let Some(link) = transfer.link {
+            let register = match link {
+                Base::Fixed(register) => register,
+                Base::Operand(index) => self.named(form, index, operands[index])[0],
+            };
+            if Some(register) != self.zero() {
+                let mut writes = writes.registers().iter();
+                let value = writes.find(|(r, _)| r.value == register.identifier.into());
+                let (_, value) = value.unwrap_or_else(|| panic!("{context}: no link"));
+                assert_eq!(value.value as u32, own.wrapping_add(self.after(form)));
+            }
+        }
+    }
+
+    /// Where the instruction goes. `None` if a conditional one goes to the next
+    /// instruction, which some specifications write as a jump.
+    fn jump(&self, form: usize, state: &TestState, writes: &WriteSet) -> Option<u32> {
+        let target = writes.pc()? as u32;
+        let next = state.own_address().wrapping_add(self.after(form));
+        let transfer = self.model.instructions[form].transfer.as_ref();
+        let conditional = transfer.is_some_and(|t| t.conditional);
+        (!conditional || target != next).then_some(target)
+    }
+
+    /// Distance from an instruction to the one after its delay slots.
+    fn after(&self, form: usize) -> u32 {
+        let facts = &self.model.instructions[form];
+        let slot = self.model.instructions[self.model.idioms.nop.form].size;
+        u32::from(facts.size) + u32::from(facts.delay_slots) * u32::from(slot)
+    }
+
+    /// Everything that the model says can happen must have happened.
+    fn check_witnesses(&self, form: usize, seen: &Seen, name: &str) {
+        let model = &self.model.instructions[form];
+        let operands = model.operands.iter().enumerate();
+        let operands = operands.map(|(i, facts)| (Place::Operand(i), facts.access));
+        let implicit = model.implicit.iter();
+        let implicit = implicit.map(|(r, access)| (Place::Implicit(r.identifier), *access));
+        // Some operands can only name the same register as another.
+        let places = operands.chain(implicit);
+        for (place, access) in places.filter(|(place, _)| seen.alone.contains(place)) {
+            let expect = |ok: bool, what: &str| assert!(ok, "{name}: {place:?} is never {what}");
+            expect(!access.read || seen.read.contains(&place), "read");
+            if access.write != Write::Never {
+                expect(seen.written.contains(&place), "written");
+            }
+            if access.write == Write::Sometimes {
+                expect(seen.unwritten.contains(&place), "kept");
+            }
+        }
+        for index in 0..model.memory.len() {
+            assert!(
+                seen.loads_or_stores.contains(&index),
+                "{name}: memory access {index} never happens"
+            );
+        }
+        if let Some(transfer) = &model.transfer {
+            assert!(seen.transferred, "{name}: never transfers");
+            // Loaded targets are often unaligned.
+            assert!(
+                seen.arrived || transfer.target == Destination::Other,
+                "{name}: never goes to its target"
+            );
+            assert!(
+                !transfer.conditional || seen.continued,
+                "{name}: always transfers"
+            );
+        }
+    }
+
+    /// The two forms must never both transfer, or both continue.
+    fn check_inverse(&mut self, form: usize, inverse: usize) {
+        for _ in 0..200 {
+            let operands = self.operands(form);
+            // A branch to the next instruction looks as if it was not taken.
+            if operands.contains(&self.after(form).into()) {
+                continue;
+            }
+            let state = TestState::new(self.machine(), &mut self.rng);
+            let [ours, theirs] = [form, inverse].map(|form| {
+                let decoded = self.decoded(form, &operands);
+                let prepared = PreparedInstruction::for_machine(&decoded, self.machine());
+                let writes = prepared.unwrap().writes(&state).unwrap();
+                self.jump(form, &state, &writes)
+            });
+            assert_ne!(ours.is_some(), theirs.is_some(), "{operands:?}");
+        }
+    }
+
+    /// Checks relocations by applying them. `Relocation::apply` shows which
+    /// bits a relocation patches, whatever its fields say.
+    fn check_relocations(&mut self, form: usize) {
+        let machine = self.machine();
+        let resolved = &self.model.syntax.forms[form];
+        let order = machine.instruction_endianness;
+        let bytes = |bits: u64| {
+            order
+                .bytes_from_bits(&word_to_bits(bits.into(), resolved.pattern.len()))
+                .unwrap()
+        };
+        let word = |bytes: &[u8]| {
+            let bits = order.bits_from_bytes(bytes);
+            isa_spec::bit::BitPattern::new(bits).to_int() as u64
+        };
+        for (index, relocation) in self.model.abi.elf.relocations.iter().enumerate() {
+            let endianness = match relocation.byte_order {
+                ByteOrder::Data => machine.data_endianness,
+                ByteOrder::Instruction => order,
+            };
+            // Where each bit of the value goes, in the order of the value's bits.
+            let size = resolved.pattern.len() / 8;
+            let fits = relocation.size() <= size;
+            let mut bare = relocation.clone();
+            bare.range = isa_abi::elf::Range::Wrapping;
+            bare.alignment = 1;
+            for patch in &mut bare.patches {
+                patch.rounding = 0;
+            }
+            let place_of = |bit: u32| {
+                let mut place = vec![0; size.max(relocation.size())];
+                bare.apply(1 << bit, endianness, &mut place).unwrap();
+                word(&place[..size])
+            };
+            let places: Vec<u64> = (0..64).map(place_of).collect();
+            let first = places.iter().take_while(|p| **p == 0).count();
+            let last = 64 - places.iter().rev().take_while(|p| **p == 0).count();
+            let patched = places.get(first..last).unwrap_or_default();
+            for (i, operand) in resolved.operands.iter().enumerate() {
+                let context = format!(
+                    "{} {} {}",
+                    resolved.form.name, operand.operand.name, relocation.name
+                );
+                let listed = self.model.instructions[form].operands[i]
+                    .relocations
+                    .contains(&index);
+                let linear = matches!(
+                    operand.operand.kind,
+                    OperandKind::Immediate { .. } | OperandKind::PcRelative { .. }
+                );
+                let is_label = matches!(operand.operand.kind, OperandKind::PcRelative { .. });
+                let whole = relocation.formula == Formula::PcRelative
+                    && first == usize::from(operand.operand.low_zeros)
+                    && relocation.patches.iter().all(|p| p.rounding == 0);
+                let bits: Vec<u64> = operand.bits.iter().map(|bit| 1 << bit).collect();
+                let expected = fits && linear && bits == patched && (whole || !is_label);
+                assert_eq!(listed, expected, "{context}");
+                if !listed {
+                    continue;
+                }
+                for _ in 0..200 {
+                    let mut values = self.operands(form);
+                    let encoded = resolved.encode(&values).unwrap();
+                    let wide: i64 = self.rng.random::<i32>().into();
+                    let value = (wide >> self.rng.random_range(0..31))
+                        & !(i64::from(relocation.alignment) - 1);
+                    let mut place = bytes(encoded);
+                    if relocation.apply(value, endianness, &mut place).is_err() {
+                        continue;
+                    }
+                    // The other operands keep their values.
+                    let decoded = resolved.decode(word(&place)).unwrap();
+                    let rounded = value.wrapping_add(relocation.patches[0].rounding);
+                    let (width, zeros) = (operand.bits.len() as u32, operand.operand.low_zeros);
+                    let part = (rounded >> first) << zeros;
+                    let expected = match operand.operand.kind {
+                        OperandKind::Immediate { signed: false } => {
+                            part & ((1 << (width + u32::from(zeros))) - 1)
+                        }
+                        OperandKind::PcRelative { offset } => value + i64::from(offset),
+                        _ => {
+                            let unused = 64 - width - u32::from(zeros);
+                            part << unused >> unused
+                        }
+                    };
+                    values[i] = expected;
+                    assert_eq!(decoded, values, "{context} {value:#x}");
+                }
+            }
+        }
+    }
+
+    /// Runs an idiom in random states. `check` gets the argument's value, the
+    /// state before, the writes and the state after.
+    fn run_idiom(
+        &mut self,
+        idiom: &Idiom,
+        mut check: impl FnMut(&Self, Option<i64>, &TestState, &WriteSet, &TestState),
+    ) {
+        for _ in 0..300 {
+            let random = self.operands(idiom.form);
+            let mut argument = None;
+            let operands = idiom.operands.iter().zip(random);
+            let operands: Vec<_> = operands
+                .map(|(operand, random)| match operand {
+                    IdiomOperand::Value(value) => *value,
+                    IdiomOperand::Argument => *argument.insert(random),
+                })
+                .collect();
+            let decoded = self.decoded(idiom.form, &operands);
+            let prepared = PreparedInstruction::for_machine(&decoded, self.machine()).unwrap();
+            let mut state = TestState::new(self.machine(), &mut self.rng);
+            // Every register can hold a code address.
+            let alignment = self.machine().instruction_alignment;
+            for (_, value) in state.registers.iter_mut() {
+                *value &= !(alignment.max(4) - 1);
+            }
+            let own = self.rng.random_range(0..1u32 << 20) * alignment;
+            state.set_own_address(own);
+            let writes = prepared.writes(&state).unwrap();
+            let mut after = state.clone();
+            after.commit(&writes);
+            check(self, argument, &state, &writes, &after);
+        }
+    }
+
+    /// Checks every idiom by running it.
+    pub fn check_idioms(&mut self) {
+        let model = self.model;
+        let abi = model.abi;
+        let isa = &self.machine().isa;
+        let alignment = self.machine().instruction_alignment;
+        let changed = move |before: &TestState, after: &TestState, except: &[_]| {
+            let registers = isa.registers.iter().chain([&isa.pc]);
+            let mut registers = registers.filter(|r| !except.contains(*r));
+            registers.any(|r| before.get(*r) != after.get(*r))
+        };
+        self.run_idiom(&model.idioms.nop, |_, argument, before, writes, after| {
+            assert_eq!(argument, None);
+            assert!(!changed(before, after, &[]) && writes.memory().is_empty());
+            assert_eq!(writes.pc(), None);
+        });
+
+        let sp = isa.sp.register;
+        let mut pushed = None;
+        let idioms = [
+            (Some(&model.idioms.jump), true, false),
+            (Some(&model.idioms.jump_register), false, false),
+            (Some(&model.idioms.call), true, true),
+            (model.idioms.call_register.as_ref(), false, true),
+        ];
+        for (idiom, is_label, is_call) in idioms {
+            let Some(idiom) = idiom else { continue };
+            self.run_idiom(idiom, |this, argument, before, writes, after| {
+                let argument = argument.expect("an argument");
+                let target = if is_label {
+                    before.own_address().wrapping_add(argument as u32)
+                } else {
+                    let index = idiom
+                        .operands
+                        .iter()
+                        .position(|o| *o == IdiomOperand::Argument);
+                    this.base(
+                        idiom.form,
+                        &vec![argument; idiom.operands.len()],
+                        Base::Operand(index.unwrap()),
+                        before,
+                    )
+                };
+                if !target.is_multiple_of(alignment) {
+                    return;
+                }
+                assert_eq!(writes.pc(), Some(target.into()));
+                let link = before.own_address().wrapping_add(this.after(idiom.form));
+                match abi.registers.return_address {
+                    ReturnAddress::Register(register) if is_call => {
+                        assert_eq!(after.get(register), link);
+                        assert!(!changed(before, after, &[isa.pc, register]));
+                        assert!(writes.memory().is_empty());
+                    }
+                    ReturnAddress::Stack { offset } if is_call => {
+                        let slot = after.get(sp).wrapping_add(offset as u32);
+                        assert_eq!(after.word(slot), link);
+                        assert_eq!(writes.memory().len(), 4);
+                        let distance = before.get(sp).wrapping_sub(after.get(sp));
+                        assert_eq!(*pushed.get_or_insert(distance), distance);
+                        assert!(!changed(before, after, &[isa.pc, sp]));
+                    }
+                    _ => {
+                        assert!(!changed(before, after, &[isa.pc]));
+                        assert!(writes.memory().is_empty());
+                    }
+                }
+            });
+        }
+        self.run_idiom(&model.idioms.ret, |_, _, before, writes, after| {
+            let target = match abi.registers.return_address {
+                ReturnAddress::Register(register) => before.get(register),
+                ReturnAddress::Stack { offset } => {
+                    let popped = after.get(sp).wrapping_sub(before.get(sp));
+                    assert_eq!(pushed, Some(popped));
+                    before.word(before.get(sp).wrapping_add(offset as u32))
+                }
+            };
+            if target.is_multiple_of(alignment) {
+                assert_eq!(writes.pc(), Some(target.into()));
+            }
+            assert!(!changed(before, after, &[isa.pc, sp]));
+            assert!(writes.memory().is_empty());
+        });
+    }
+
+    /// Every check on every form.
+    pub fn check_all(&mut self, runs: usize) {
+        self.check_forms(0..self.model.instructions.len(), runs);
+        self.check_idioms();
+    }
+
+    pub fn check_forms(&mut self, forms: impl Iterator<Item = usize>, runs: usize) {
+        for form in forms {
+            self.check_form(form, runs);
+            self.check_relocations(form);
+            let transfer = self.model.instructions[form].transfer.as_ref();
+            if let Some(inverse) = transfer.and_then(|t| t.inverse) {
+                self.check_inverse(form, inverse);
+            }
+        }
+    }
+}
+
+/// The facts about a form, by name.
+pub fn form<'m>(model: &'m TargetModel, name: &str) -> &'m model::InstructionModel {
+    let mut forms = model.syntax.forms.iter();
+    let index = forms.position(|f| f.form.name == name);
+    &model.instructions[index.unwrap_or_else(|| panic!("no form {name}"))]
+}
+
+/// The name of a transfer's inverse.
+pub fn inverse<'m>(model: &'m TargetModel, name: &str) -> Option<&'m str> {
+    let inverse = form(model, name).transfer.as_ref()?.inverse?;
+    Some(&model.syntax.forms[inverse].form.name)
+}
+
+/// Names of a form's relocations, for the operand with this name.
+pub fn relocations<'m>(model: &'m TargetModel, name: &str, operand: &str) -> Vec<&'m str> {
+    let index = model.syntax.forms.iter().position(|f| f.form.name == name);
+    let index = index.expect("a known form");
+    let mut operands = model.syntax.forms[index].operands.iter();
+    let operand = operands.position(|o| o.operand.name == operand).unwrap();
+    let relocations = &model.instructions[index].operands[operand].relocations;
+    let all = &model.abi.elf.relocations;
+    relocations.iter().map(|&r| all[r].name.as_str()).collect()
+}

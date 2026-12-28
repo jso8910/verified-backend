@@ -1,0 +1,853 @@
+//! One assembly form with its effects resolved: fixed fields are constants, and
+//! operand fields are parts of virtual registers (see [`crate::context`]).
+use std::collections::{BTreeSet, HashSet};
+
+use isa_spec::{
+    bit::{Bit, BitPattern},
+    evaluator::{PreparedInstruction, evaluate},
+    instruction_semantics::{
+        Effect, Expr, OperandRef, RegisterRef, ValueName, add, and_expr, bool_const, concat,
+        constant, equal, extract, mul, rotate_right, select, sign_extend, sub, zero_extend,
+    },
+    isa_specification::{ArchitecturalRegister, DecodeMatch, DecodedInstruction},
+    machine::word_to_bits,
+    semantic_matching::{BitWord, MachineState},
+    syntax::{OperandKind, ResolvedForm, ResolvedOperand},
+};
+
+use crate::context::{
+    Context, Sample, all, any, both, constant_value, either, mix, negate, number, same_register,
+};
+
+/// Enough to refute most false claims without the solver.
+const SAMPLES: u64 = 64;
+
+pub(crate) struct Form<'a> {
+    pub context: &'a Context<'a>,
+    pub syntax: &'a ResolvedForm<'a>,
+    /// Without those whose guard is always false.
+    pub effects: Vec<Effect>,
+    /// Raw operand values that the ISA allows, by operand.
+    pub allowed: Vec<Expr>,
+    /// For a register operand, the number of the register that it names.
+    pub selectors: Vec<Option<Expr>>,
+    /// For a register operand or list, as in [`crate::OperandModel`].
+    pub registers: Vec<Vec<(i64, ArchitecturalRegister)>>,
+    pub samples: Vec<Sample>,
+}
+
+/// A register that an effect accesses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Named {
+    Fixed(ArchitecturalRegister),
+    Operand(usize),
+}
+
+/// Something that an effect reads.
+#[derive(Clone, Debug)]
+pub(crate) enum Read {
+    Register { selector: Expr, width: u16 },
+    Memory { address: Expr, width: u16 },
+}
+
+/// A read, and when it happens.
+#[derive(Clone, Debug)]
+pub(crate) struct Reached {
+    pub read: Read,
+    /// It happens if all of these hold.
+    pub path: Vec<Expr>,
+    /// The effect that contains it.
+    pub effect: usize,
+}
+
+impl<'a> Form<'a> {
+    pub fn new(context: &'a Context<'a>, syntax: &'a ResolvedForm<'a>) -> Result<Self, String> {
+        let any_value = vec![None; syntax.operands.len()];
+        let resolved = resolve(context, syntax, &any_value)?;
+        let (effects, samples) = resolved.ok_or("it has no encoding")?;
+        // The evaluator checks widths and the registers that effects name.
+        for sample in samples.iter().take(8) {
+            prepared(context, syntax, sample)?;
+        }
+        let allowed = (0..syntax.operands.len()).map(|i| allowed(context, syntax, i));
+        let mut form = Self {
+            context,
+            syntax,
+            effects,
+            allowed: allowed.collect(),
+            selectors: vec![],
+            registers: vec![],
+            samples,
+        };
+        form.name_registers()?;
+        Ok(form)
+    }
+
+    /// The form with some raw operand values chosen. `None` if the ISA does not
+    /// allow them together.
+    pub fn with_operands(&self, chosen: &[Option<u64>]) -> Result<Option<Self>, String> {
+        let resolved = resolve(self.context, self.syntax, chosen)?;
+        Ok(resolved.map(|(effects, samples)| Self {
+            context: self.context,
+            syntax: self.syntax,
+            effects,
+            // What an operand names does not depend on the choice.
+            allowed: self.allowed.clone(),
+            selectors: self.selectors.clone(),
+            registers: self.registers.clone(),
+            samples,
+        }))
+    }
+
+    pub fn operand(&self, index: usize) -> &ResolvedOperand<'a> {
+        &self.syntax.operands[index]
+    }
+
+    fn raw(&self, index: usize) -> Expr {
+        self.context.operand(index, self.operand(index).bits.len())
+    }
+
+    /// Whether the premises imply the conclusion for every allowed operand
+    /// value and every state.
+    pub fn implies(&self, premises: &[Expr], conclusion: &Expr) -> Result<bool, String> {
+        let mut used = self.context.operands_in(conclusion);
+        for premise in premises {
+            used.extend(self.context.operands_in(premise));
+        }
+        let allowed = used.iter().map(|&i| self.allowed[i].clone());
+        let allowed: Vec<_> = allowed.collect();
+        let context = self.context;
+        context.implies(premises, &allowed, conclusion, &self.samples)
+    }
+
+    pub fn possible(&self, conditions: &[Expr]) -> Result<bool, String> {
+        Ok(!self.implies(conditions, &never())?)
+    }
+
+    pub fn reads(&self) -> Vec<Reached> {
+        let mut reads = vec![];
+        for (index, effect) in self.effects.iter().enumerate() {
+            let (guard, parts) = match effect {
+                Effect::WriteRegister {
+                    guard,
+                    register,
+                    value,
+                } => (guard, [register, value]),
+                Effect::WriteMemory {
+                    guard,
+                    address,
+                    value,
+                    ..
+                } => (guard, [address, value]),
+            };
+            let mut add = |read, path: &[Expr]| {
+                reads.push(Reached {
+                    read,
+                    path: path.to_vec(),
+                    effect: index,
+                });
+            };
+            self.reads_in(guard, &mut vec![], &mut add);
+            for part in parts {
+                self.reads_in(part, &mut vec![guard.clone()], &mut add);
+            }
+        }
+        reads
+    }
+
+    /// Calls `found` with each register and memory read in `expr`, and with the
+    /// conditions for reaching it.
+    pub fn reads_in(
+        &self,
+        expr: &Expr,
+        path: &mut Vec<Expr>,
+        found: &mut impl FnMut(Read, &[Expr]),
+    ) {
+        match expr {
+            Expr::Select {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                self.reads_in(condition, path, found);
+                let condition = (**condition).clone();
+                for (condition, arm) in [
+                    (condition.clone(), when_true),
+                    (negate(condition), when_false),
+                ] {
+                    path.push(condition);
+                    self.reads_in(arm, path, found);
+                    path.pop();
+                }
+                return;
+            }
+            // An operand is part of the instruction, not of the state.
+            Expr::ReadRegister { .. } if !self.context.reads_state(expr) => {}
+            Expr::ReadRegister { register, width } => found(
+                Read::Register {
+                    selector: (**register).clone(),
+                    width: *width,
+                },
+                path,
+            ),
+            Expr::ReadMemory { address, width } => found(
+                Read::Memory {
+                    address: (**address).clone(),
+                    width: *width,
+                },
+                path,
+            ),
+            _ => {}
+        }
+        expr.visit_children(|child| self.reads_in(child, path, found));
+    }
+
+    /// Register writes as guard, register number and value.
+    pub fn register_writes(&self) -> impl Iterator<Item = (&Expr, &Expr, &Expr)> {
+        self.effects.iter().filter_map(|effect| match effect {
+            Effect::WriteRegister {
+                guard,
+                register,
+                value,
+            } => Some((guard, register, value)),
+            Effect::WriteMemory { .. } => None,
+        })
+    }
+
+    /// Finds what every register operand names, from its use as a register
+    /// number. An operand that is never used as one names itself.
+    fn name_registers(&mut self) -> Result<(), String> {
+        let mut numbers: Vec<Expr> = self.register_writes().map(|(_, r, _)| r.clone()).collect();
+        for Reached { read, .. } in self.reads() {
+            if let Read::Register { selector, .. } = read {
+                numbers.push(selector);
+            }
+        }
+        let count = self.syntax.operands.len();
+        let mut selectors: Vec<Option<Expr>> = vec![None; count];
+        for number in numbers {
+            if self.context.reads_state(&number) {
+                return Err(
+                    "it selects a register by a number that depends on the state, as \
+                     register windows do, but every name must stand for one fixed register"
+                        .into(),
+                );
+            }
+            let operands = Vec::from_iter(self.context.operands_in(&number));
+            let index = match operands[..] {
+                [] => continue,
+                [index] => index,
+                _ => return Err("it combines several operands into one register number".into()),
+            };
+            let operand = self.operand(index);
+            let name = &operand.operand.name;
+            if operand.operand.kind != OperandKind::Register {
+                return Err(format!(
+                    "operand `{name}` selects a register but is not a register operand"
+                ));
+            }
+            match &selectors[index] {
+                Some(known) if !self.implies(&[], &same_register(known, &number))? => {
+                    return Err(format!("operand `{name}` stands for several registers"));
+                }
+                _ => selectors[index] = Some(number),
+            }
+        }
+        for (index, selector) in selectors.iter_mut().enumerate() {
+            if self.operand(index).operand.kind == OperandKind::Register {
+                selector.get_or_insert_with(|| self.raw(index));
+            }
+        }
+        self.registers = (0..count)
+            .map(|index| self.named_by(index, selectors[index].as_ref()))
+            .collect::<Result<_, _>>()?;
+        self.selectors = selectors;
+        Ok(())
+    }
+
+    fn named_by(
+        &self,
+        index: usize,
+        selector: Option<&Expr>,
+    ) -> Result<Vec<(i64, ArchitecturalRegister)>, String> {
+        let operand = self.operand(index);
+        let (name, width) = (&operand.operand.name, operand.bits.len());
+        let mut sample = self.samples[0].clone();
+        let mut allowed = |raw: u64| {
+            sample.operands[index] = BitWord::new(raw.into(), width as u16);
+            let holds = self.context.all_hold(&self.allowed[index..=index], &sample);
+            Ok::<_, String>(holds?.then(|| sample.clone()))
+        };
+        let unnamed = |value| format!("operand `{name}`: {value} is not a register of the ISA");
+        let mut registers = vec![];
+        if let Some(selector) = selector {
+            if width > 8 {
+                return Err(format!("operand `{name}` has more than 256 registers"));
+            }
+            for raw in 0..1 << width {
+                let Some(sample) = allowed(raw)? else {
+                    continue;
+                };
+                let number = self.context.evaluate(selector, &sample)?;
+                let register = self.context.register(number).ok_or_else(|| unnamed(raw))?;
+                registers.push((raw as i64, register));
+            }
+        } else if operand.operand.kind == OperandKind::RegisterList {
+            let number_width = self.context.machine.isa.sp.register.identifier_width;
+            for bit in 0..width {
+                if !self.possible(&[self.listed(index, bit as i64)])? {
+                    continue;
+                }
+                let number = BitWord::new(bit as u128, number_width.into());
+                let register = self.context.register(number);
+                registers.push((bit as i64, register.ok_or_else(|| unnamed(bit as u64))?));
+            }
+        }
+        Ok(registers)
+    }
+
+    /// Whether a register list contains the register with this bit number.
+    pub fn listed(&self, index: usize, bit: i64) -> Expr {
+        extract(self.raw(index), bit as u16, bit as u16)
+    }
+
+    pub fn name(&self, selector: &Expr) -> Result<Named, String> {
+        match constant_value(selector) {
+            Some(number) => self
+                .context
+                .register(number)
+                .map(Named::Fixed)
+                .ok_or_else(|| format!("register number {} is not in the ISA", number.value)),
+            // `name_registers` has checked that there is exactly one operand.
+            None => Ok(Named::Operand(
+                *self
+                    .context
+                    .operands_in(selector)
+                    .first()
+                    .expect("a register number is a constant or uses an operand"),
+            )),
+        }
+    }
+
+    /// The number of a register that [`Self::name`] returned.
+    pub fn selector(&self, named: Named) -> Expr {
+        match named {
+            Named::Fixed(register) => number(register),
+            Named::Operand(index) => self.selectors[index]
+                .clone()
+                .expect("only register operands are named"),
+        }
+    }
+
+    /// Whether `register` is written, by any effect.
+    pub fn writes(&self, selector: &Expr) -> Expr {
+        any(self
+            .register_writes()
+            .map(|(guard, written, _)| both(guard.clone(), same_register(written, selector))))
+    }
+
+    /// The address of the instruction itself.
+    pub fn own_address(&self) -> Expr {
+        let machine = self.context.machine;
+        let pc = self.context.read(number(machine.isa.pc), 32);
+        offset(pc, -i64::from(machine.pc_read_offset))
+    }
+
+    /// What a numeric operand stands for, as a 32-bit number. `None` for
+    /// registers, lists and names.
+    pub fn value(&self, index: usize) -> Option<Expr> {
+        let raw = self.raw(index);
+        let ResolvedOperand { operand, bits, .. } = self.operand(index);
+        let width = bits.len() as u16;
+        let scaled = |value: Expr| match operand.low_zeros {
+            0 => value,
+            zeros => concat([value, constant(0, zeros.into())]),
+        };
+        // The first field of a kind that has two parts.
+        let first = || {
+            let split = width - self.operand(index).first_width as u16;
+            (
+                extract(raw.clone(), width - 1, split),
+                extract(raw.clone(), split - 1, 0),
+            )
+        };
+        Some(match &operand.kind {
+            OperandKind::Immediate { signed: false } => zero_extend(scaled(raw), 32),
+            OperandKind::Immediate { signed: true } => sign_extend(scaled(raw), 32),
+            OperandKind::PcRelative { offset: base } => {
+                offset(sign_extend(scaled(raw), 32), (*base).into())
+            }
+            OperandKind::SignMagnitude => {
+                let (sign, magnitude) = first();
+                let magnitude = zero_extend(scaled(magnitude), 32);
+                select(sign, magnitude.clone(), sub(constant(0, 32), magnitude))
+            }
+            OperandKind::Rotated { step, .. } => {
+                let (rotation, value) = first();
+                let amount = mul(zero_extend(rotation, 32), constant((*step).into(), 32));
+                rotate_right(zero_extend(value, 32), amount)
+            }
+            // The value of an explicit rotation is not the rotated number.
+            OperandKind::Register
+            | OperandKind::RegisterList
+            | OperandKind::Names(_)
+            | OperandKind::ExplicitRotation { .. } => return None,
+        })
+    }
+
+    /// Delay slots that the evaluator gives this form, when no operand names
+    /// the PC as a destination.
+    pub fn delay_slots(&self) -> Result<u8, String> {
+        let pc = self.context.machine.isa.pc;
+        let names_pc = |sample: &&Sample| {
+            (0..sample.operands.len()).any(|i| {
+                self.registers[i].contains(&(sample.operands[i].value as i64, pc))
+                    && self.operand(i).operand.kind == OperandKind::Register
+            })
+        };
+        let sample = self.samples.iter().find(|s| !names_pc(s));
+        let sample = sample.unwrap_or(&self.samples[0]);
+        prepared(self.context, self.syntax, sample).map(|p| p.delay_slots())
+    }
+
+    /// Whether two lists of effects leave the same state, given the premises.
+    /// If either list has several memory writes, the answer is no.
+    pub fn equivalent(
+        &self,
+        ours: &[Effect],
+        premises: &[Expr],
+        theirs: &[Effect],
+    ) -> Result<bool, String> {
+        for (from, to) in [(ours, theirs), (theirs, ours)] {
+            for effect in from {
+                let (guard, claim) = match effect {
+                    Effect::WriteRegister {
+                        guard,
+                        register,
+                        value,
+                    } => {
+                        let width = value.expr_width().ok_or("a value has no width")?;
+                        let after = written_value(to, register, width);
+                        (guard, equal(value.clone(), after))
+                    }
+                    Effect::WriteMemory {
+                        guard,
+                        address,
+                        value,
+                        width,
+                    } => (guard, writes_memory(to, address, value, *width)),
+                };
+                let premises = [premises, std::slice::from_ref(guard)].concat();
+                if !self.implies(&premises, &claim)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// `value + distance` in 32 bits.
+pub(crate) fn offset(value: Expr, distance: i64) -> Expr {
+    match distance {
+        0 => value,
+        _ => add(value, constant(distance as u32 as u128, 32)),
+    }
+}
+
+/// Value of a register after `effects`. If they do not write it, that is the
+/// old value.
+fn written_value(effects: &[Effect], register: &Expr, width: u16) -> Expr {
+    let old = Expr::ReadRegister {
+        register: Box::new(register.clone()),
+        width,
+    };
+    effects.iter().fold(old, |old, effect| match effect {
+        Effect::WriteRegister {
+            guard,
+            register: written,
+            value,
+        } if value.expr_width() == Some(width) => {
+            let here = both(guard.clone(), same_register(written, register));
+            match constant_value(&here) {
+                Some(BitWord { value: 0, .. }) => old,
+                _ => select(here, value.clone(), old),
+            }
+        }
+        _ => old,
+    })
+}
+
+/// Whether the only memory write in `effects` is this one.
+fn writes_memory(effects: &[Effect], address: &Expr, value: &Expr, width: u16) -> Expr {
+    let mut writes = effects.iter().filter(|effect| effect.is_memory());
+    match (writes.next(), writes.next()) {
+        (
+            Some(Effect::WriteMemory {
+                guard,
+                address: other_address,
+                value: other_value,
+                width: other_width,
+            }),
+            None,
+        ) if *other_width == width => all([
+            guard.clone(),
+            equal(address.clone(), other_address.clone()),
+            equal(value.clone(), other_value.clone()),
+        ]),
+        _ => never(),
+    }
+}
+
+/// The part of an encoding that holds an operand, in the order of its fields.
+fn pattern(syntax: &ResolvedForm, encoding: &BitPattern, index: usize) -> BitPattern {
+    let last = encoding.len() - 1;
+    let bits = syntax.operands[index].bits.iter().rev();
+    BitPattern::new(bits.map(|bit| encoding.bits[last - bit]).collect())
+}
+
+/// Bits that a pattern requires, as a mask, and their values.
+fn required(pattern: &BitPattern) -> (u64, u64) {
+    pattern.bits.iter().fold((0, 0), |(mask, value), bit| {
+        let is_high = *bit == Bit::High;
+        (
+            mask << 1 | u64::from(bit.is_concrete()),
+            value << 1 | u64::from(is_high),
+        )
+    })
+}
+
+/// Raw values of an operand that some encoding has. Checking each operand on
+/// its own can only allow more.
+fn allowed(context: &Context, syntax: &ResolvedForm, index: usize) -> Expr {
+    let width = syntax.operands[index].bits.len();
+    let raw = context.operand(index, width);
+    let encodings = syntax.encodings.iter();
+    let patterns: HashSet<_> = encodings.map(|e| pattern(syntax, e, index)).collect();
+    let refused = patterns
+        .iter()
+        .fold(HashSet::from([BitPattern::variable(width)]), |rest, p| {
+            rest.iter().flat_map(|r| r.cube_subtract(p)).collect()
+        });
+    let matches = |patterns: HashSet<BitPattern>| {
+        // Sorted, so that the solver always gets the same question.
+        let patterns: BTreeSet<_> = patterns.iter().map(required).collect();
+        any(patterns.into_iter().map(|(mask, value)| {
+            let constant = |value: u64| constant(value.into(), width as u16);
+            let bits = match mask.count_ones() as usize {
+                0 => return bool_const(true),
+                all if all == width => raw.clone(),
+                _ => and_expr(raw.clone(), constant(mask)),
+            };
+            equal(bits, constant(value))
+        }))
+    };
+    // The solver is slow with many cases, and often few values are refused.
+    if refused.len() <= patterns.len() {
+        negate(matches(refused))
+    } else {
+        matches(patterns)
+    }
+}
+
+fn never() -> Expr {
+    bool_const(false)
+}
+
+/// Encodings of the form with varied operands, always the same ones.
+fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> Vec<Sample> {
+    let registers = &context.abi.registers;
+    let numbers = [registers.stack_pointer, context.machine.isa.pc]
+        .into_iter()
+        .chain(registers.zero)
+        .map(|r| u64::from(r.identifier));
+    let numbers = Vec::from_iter(numbers);
+    let fits = |&encoding: &&BitPattern| {
+        chosen.iter().enumerate().all(|(i, raw)| {
+            let (mask, value) = required(&pattern(syntax, encoding, i));
+            raw.is_none_or(|raw| raw & mask == value)
+        })
+    };
+    let encodings: Vec<_> = syntax.encodings.iter().filter(fits).collect();
+    if encodings.is_empty() {
+        return vec![];
+    }
+    (0..SAMPLES)
+        .map(|seed| {
+            let choice = mix(seed, 0);
+            let encoding = encodings[choice as usize % encodings.len()];
+            let mut previous = 0;
+            let operands = (0..syntax.operands.len()).map(|i| {
+                let random = mix(choice, i as u64);
+                let wanted = match random >> 61 {
+                    0 => 0,
+                    1 => u64::MAX,
+                    2 => previous,
+                    3 => numbers[random as usize % numbers.len()],
+                    _ => random,
+                };
+                let (mask, value) = required(&pattern(syntax, encoding, i));
+                let raw = chosen[i].unwrap_or(wanted & !mask | value);
+                let width = syntax.operands[i].bits.len();
+                let word = BitWord::new(raw.into(), width as u16);
+                previous = word.value as u64;
+                word
+            });
+            Sample {
+                seed,
+                operands: operands.collect(),
+            }
+        })
+        .collect()
+}
+
+/// The instruction that a sample's operands encode.
+fn decoded(syntax: &ResolvedForm, sample: &Sample) -> DecodedInstruction {
+    let fixed = BitPattern::new(
+        syntax
+            .pattern
+            .bits
+            .iter()
+            .map(|&bit| match bit {
+                Bit::High => Bit::High,
+                _ => Bit::Low,
+            })
+            .collect(),
+    );
+    let operands = syntax.operands.iter().zip(&sample.operands);
+    let word = operands.fold(fixed.to_int() as u64, |word, (operand, raw)| {
+        word | operand.insert(raw.value as u64)
+    });
+    DecodeMatch {
+        instruction: syntax.instruction,
+        form: syntax.encoding,
+    }
+    .decode(&word_to_bits(word.into(), syntax.pattern.len()))
+}
+
+fn prepared(
+    context: &Context,
+    syntax: &ResolvedForm,
+    sample: &Sample,
+) -> Result<PreparedInstruction, String> {
+    PreparedInstruction::for_machine(&decoded(syntax, sample), context.machine)
+        .map_err(|error| error.to_string())
+}
+
+type Resolved = (Vec<Effect>, Vec<Sample>);
+
+/// Effects and samples of a form with some raw operand values chosen.
+fn resolve(
+    context: &Context,
+    syntax: &ResolvedForm,
+    chosen: &[Option<u64>],
+) -> Result<Option<Resolved>, String> {
+    let samples = samples(context, syntax, chosen);
+    if samples.is_empty() {
+        return Ok(None);
+    }
+    let mut resolver = Resolver {
+        context,
+        syntax,
+        chosen,
+        known: vec![],
+        active: vec![],
+    };
+    let mut effects = vec![];
+    for effect in &syntax.instruction.effects {
+        effects.extend(resolver.effect(effect)?);
+    }
+    Ok(Some((effects, samples)))
+}
+
+struct Resolver<'a> {
+    context: &'a Context<'a>,
+    syntax: &'a ResolvedForm<'a>,
+    chosen: &'a [Option<u64>],
+    /// Conditions of the enclosing `Select` arms.
+    known: Vec<Expr>,
+    /// Derived values being resolved, to find one that uses itself.
+    active: Vec<ValueName>,
+}
+
+impl Resolver<'_> {
+    fn effect(&mut self, effect: &Effect) -> Result<Option<Effect>, String> {
+        let (Effect::WriteRegister { guard, .. } | Effect::WriteMemory { guard, .. }) = effect;
+        let guard = self.resolve(guard)?;
+        if constant_value(&guard) == Some(BitWord::bool(false)) {
+            return Ok(None);
+        }
+        Ok(Some(match effect {
+            Effect::WriteRegister {
+                register, value, ..
+            } => Effect::WriteRegister {
+                guard,
+                register: self.resolve(register)?,
+                value: self.resolve(value)?,
+            },
+            Effect::WriteMemory {
+                address,
+                value,
+                width,
+                ..
+            } => Effect::WriteMemory {
+                guard,
+                address: self.resolve(address)?,
+                value: self.resolve(value)?,
+                width: *width,
+            },
+        }))
+    }
+
+    /// Replaces fields and derived values, and folds what becomes constant.
+    fn resolve(&mut self, expr: &Expr) -> Result<Expr, String> {
+        match expr {
+            Expr::Operand(
+                OperandRef::ImmediateField(name)
+                | OperandRef::RegisterField(RegisterRef::FromField(name)),
+            ) => self.field(name),
+            Expr::Operand(OperandRef::RegisterField(RegisterRef::Fixed {
+                register,
+                identifier_width,
+            })) => Ok(constant(register.0.into(), *identifier_width)),
+            Expr::DerivedValue(name) => {
+                if self.active.contains(name) {
+                    return Err(format!("derived value {} refers to itself", name.0));
+                }
+                let mut values = self.syntax.encoding.derived_values.iter();
+                let derived = values
+                    .find(|v| v.name == *name)
+                    .ok_or_else(|| format!("no derived value {}", name.0))?;
+                self.active.push(name.clone());
+                let value = self.resolve(&derived.value);
+                self.active.pop();
+                value
+            }
+            Expr::Select {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                let condition = self.resolve(condition)?;
+                let opposite = negate(condition.clone());
+                let taken = match constant_value(&condition) {
+                    Some(value) => Some(value.value == 1),
+                    None if self.known.contains(&condition) => Some(true),
+                    None if self.known.contains(&opposite) => Some(false),
+                    None => None,
+                };
+                match taken {
+                    Some(true) => self.resolve(when_true),
+                    Some(false) => self.resolve(when_false),
+                    None => {
+                        let when_true = self.resolve_under(condition.clone(), when_true)?;
+                        let when_false = self.resolve_under(opposite, when_false)?;
+                        Ok(select(condition, when_true, when_false))
+                    }
+                }
+            }
+            Expr::ReadRegister { register, width } => {
+                let selector = self.resolve(register)?;
+                let is_zero = self.context.is_zero_register(&selector);
+                if self.known.contains(&negate(is_zero)) {
+                    return Ok(Expr::ReadRegister {
+                        register: Box::new(selector),
+                        width: *width,
+                    });
+                }
+                Ok(self.context.read(selector, *width))
+            }
+            _ => {
+                let mut error = None;
+                let resolved = expr.clone().map_children(|child| {
+                    self.resolve(&child).unwrap_or_else(|e| {
+                        error.get_or_insert(e);
+                        child
+                    })
+                });
+                match error {
+                    Some(error) => Err(error),
+                    None => fold(resolved),
+                }
+            }
+        }
+    }
+
+    fn resolve_under(&mut self, condition: Expr, arm: &Expr) -> Result<Expr, String> {
+        self.known.push(condition);
+        let arm = self.resolve(arm);
+        self.known.pop();
+        arm
+    }
+
+    fn field(&self, name: &str) -> Result<Expr, String> {
+        let mut start = 0;
+        let mut found = None;
+        for field in &self.syntax.encoding.fields {
+            if field.name.as_deref() == Some(name) {
+                found = Some(start..start + field.width());
+                break;
+            }
+            start += field.width();
+        }
+        let range = found.ok_or_else(|| format!("no field {name}"))?;
+        let width = range.len() as u16;
+        for (index, operand) in self.syntax.operands.iter().enumerate() {
+            let fields = &operand.operand.fields;
+            if !fields.iter().any(|f| f == name) {
+                continue;
+            }
+            // The lowest bit of the field, as a bit of the instruction.
+            let lowest = self.syntax.pattern.len() - range.end;
+            let position = operand.bits.iter().position(|&bit| bit == lowest);
+            let low = position.expect("an operand has all bits of its fields") as u16;
+            let whole = operand.bits.len();
+            return Ok(match self.chosen[index] {
+                Some(raw) => constant(u128::from(raw >> low) & ((1 << width) - 1), width),
+                None if usize::from(width) == whole => self.context.operand(index, whole),
+                None => extract(self.context.operand(index, whole), low + width - 1, low),
+            });
+        }
+        let bits = &self.syntax.pattern.bits[range];
+        if !bits.iter().all(Bit::is_concrete) {
+            return Err(format!("field {name} is neither fixed nor in an operand"));
+        }
+        Ok(constant(BitPattern::new(bits.to_vec()).to_int(), width))
+    }
+}
+
+/// Evaluates an operator with constant operands, drops neutral conditions, and
+/// drops comparisons of one bit with a constant. Equal conditions then look
+/// the same, and most claims need no solver.
+fn fold(expr: Expr) -> Result<Expr, String> {
+    let mut constant_children = true;
+    expr.visit_children(|child| constant_children &= matches!(child, Expr::Const { .. }));
+    if constant_children && !matches!(expr, Expr::ReadMemory { .. }) {
+        let value = evaluate(&expr, &MachineState::default()).map_err(|e| e.to_string())?;
+        return Ok(constant(value.value, value.width));
+    }
+    Ok(match expr {
+        Expr::And(a, b) if a.expr_width() == Some(1) => both(*a, *b),
+        Expr::Or(a, b) if a.expr_width() == Some(1) => either(*a, *b),
+        Expr::Not(a) if a.expr_width() == Some(1) => negate(*a),
+        Expr::Equal(a, b) if a.expr_width() == Some(1) => {
+            match (constant_value(&a), constant_value(&b)) {
+                (Some(value), _) => is_bit(*b, value),
+                (_, Some(value)) => is_bit(*a, value),
+                _ => equal(*a, *b),
+            }
+        }
+        Expr::Add(a, b) => match constant_value(&b) {
+            Some(BitWord { value: 0, .. }) => *a,
+            _ => Expr::Add(a, b),
+        },
+        expr => expr,
+    })
+}
+
+fn is_bit(expr: Expr, value: BitWord) -> Expr {
+    match value.value {
+        0 => negate(expr),
+        _ => expr,
+    }
+}

@@ -1,0 +1,307 @@
+target VBToyflags, triple vbtoyflags
+nop: NOP
+jump: J target=<argument>
+jump to register: JR ra=<argument>
+call: CALL target=<argument>
+call to register: CALLR ra=<argument>
+return: JR ra=15
+
+NOP: 4 bytes
+
+MOV: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+
+LUI: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+
+ADD: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $rb: names 0..15=r0..r15; read
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+SUB: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $rb: names 0..15=r0..r15; read
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+AND: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $rb: names 0..15=r0..r15; read
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+OR: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $rb: names 0..15=r0..r15; read
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+XOR: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $rb: names 0..15=r0..r15; read
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+SLL: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $rb: names 0..15=r0..r15; read
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+SRL: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $rb: names 0..15=r0..r15; read
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+SRA: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $rb: names 0..15=r0..r15; read
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+ADDI: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+SUBI: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+ANDI: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+ORI: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+XORI: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+SLLI: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $shamt: no relocations
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+SRLI: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $shamt: no relocations
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+SRAI: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $ra: names 0..15=r0..r15; read
+  $shamt: no relocations
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+LB: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  $ra: names 0..15=r0..r15; read
+  loads 8 bits at $ra + $imm
+
+LBU: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  $ra: names 0..15=r0..r15; read
+  loads 8 bits at $ra + $imm
+
+LH: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  $ra: names 0..15=r0..r15; read
+  loads 16 bits at $ra + $imm
+
+LHU: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  $ra: names 0..15=r0..r15; read
+  loads 16 bits at $ra + $imm
+
+LW: 4 bytes
+  $rd: names 0..15=r0..r15; written
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  $ra: names 0..15=r0..r15; read
+  loads 32 bits at $ra + $imm
+
+SB: 4 bytes
+  $rs: names 0..15=r0..r15; read
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  $ra: names 0..15=r0..r15; read
+  stores 8 bits at $ra + $imm
+
+SH: 4 bytes
+  $rs: names 0..15=r0..r15; read
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  $ra: names 0..15=r0..r15; read
+  stores 16 bits at $ra + $imm
+
+SW: 4 bytes
+  $rs: names 0..15=r0..r15; read
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  $ra: names 0..15=r0..r15; read
+  stores 32 bits at $ra + $imm
+
+J: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  goes to label $target
+
+CALL: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  implicit r15: written
+  goes to label $target
+  return address in r15
+
+JR: 4 bytes, delay slots: 1
+  $ra: names 0..15=r0..r15; read
+  goes to $ra
+
+CALLR: 4 bytes, delay slots: 1
+  $ra: names 0..15=r0..r15; read
+  implicit r15: written
+  goes to $ra
+  return address in r15
+
+CMP: 4 bytes
+  $ra: names 0..15=r0..r15; read
+  $rb: names 0..15=r0..r15; read
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+CMPI: 4 bytes
+  $ra: names 0..15=r0..r15; read
+  $imm: R_TOYFLAGS_HI16 R_TOYFLAGS_LO16
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+BEQ: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  implicit flag_z: read
+  may go to label $target
+  inverse BNE
+
+BNE: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  implicit flag_z: read
+  may go to label $target
+  inverse BEQ
+
+BLT: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  implicit flag_n: read
+  implicit flag_v: read
+  may go to label $target
+  inverse BGE
+
+BGE: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  implicit flag_n: read
+  implicit flag_v: read
+  may go to label $target
+  inverse BLT
+
+BCS: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  implicit flag_c: read
+  may go to label $target
+  inverse BCC
+
+BCC: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  implicit flag_c: read
+  may go to label $target
+  inverse BCS
+
+BMI: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  implicit flag_n: read
+  may go to label $target
+  inverse BPL
+
+BPL: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  implicit flag_n: read
+  may go to label $target
+  inverse BMI
+
+BVS: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  implicit flag_v: read
+  may go to label $target
+  inverse BVC
+
+BVC: 4 bytes, delay slots: 1
+  $target: R_TOYFLAGS_BR24
+  implicit flag_v: read
+  may go to label $target
+  inverse BVS
