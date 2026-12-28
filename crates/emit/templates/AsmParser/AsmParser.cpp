@@ -283,7 +283,7 @@ MCOperand @ID@AsmParser::matchOperand(const FormOperand &Operand, Cursor &At) {
     int64_t Number;
     if (!Expression->evaluateAsAbsolute(Number)) {
       const auto *Specified = dyn_cast<MCSpecifierExpr>(Expression);
-      if (Operand.relocationFor(Specified ? Specified->getSpecifier() : 0))
+      if (Operand.acceptsSymbol(Specified ? Specified->getSpecifier() : 0))
         return MCOperand::createExpr(Expression);
       fail(First, "symbol or operator not allowed here");
       return MCOperand();
@@ -292,7 +292,7 @@ MCOperand @ID@AsmParser::matchOperand(const FormOperand &Operand, Cursor &At) {
     // then not mean what it means if the symbol is set later.
     auto IsName = [](const AsmToken &T) { return T.is(AsmToken::Identifier); };
     auto Read = ArrayRef(Tokens).slice(First, At.Token - First);
-    if (Operand.relocationFor(0) && any_of(Read, IsName)) {
+    if (Operand.acceptsSymbol(0) && any_of(Read, IsName)) {
       fail(First, "a symbol that is an address must be set after its use");
       return MCOperand();
     }

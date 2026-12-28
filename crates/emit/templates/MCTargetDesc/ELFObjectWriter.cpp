@@ -19,6 +19,8 @@ const RelocationInfo *llvm::@ID@::relocationFor(const MCFixup &Fixup,
       IsPCRel ? RelocationInfo::PCRelative : RelocationInfo::Absolute;
   if (Kind >= FirstTargetFixupKind) {
     const RelocationInfo *Info = relocationInfo(Kind - FirstTargetFixupKind);
+    if (!Info)
+      return nullptr;
     // An absolute field cannot hold a difference such as `a - b`.
     bool Matches =
         Info->Formula == Formula ||

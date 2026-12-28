@@ -70,6 +70,10 @@ public:
   std::string_view getClobbers() const override { return ""; }
 
   bool hasBitIntType() const override { return true; }
+
+  // Otherwise variables of 8 bytes would need more alignment than the stack of
+  // some ABIs has.
+  bool allowsLargerPreferedTypeAlignment() const override { return false; }
 };
 
 } // namespace

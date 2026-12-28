@@ -2,6 +2,7 @@
 //! and assembly parser read. `templates/MCTargetDesc/Forms.h` describes it.
 use std::fmt::Write;
 
+use ::rules::pool_address;
 use isa_spec::{
     bit::{Bit, BitPattern},
     syntax::{AliasOperand, NEGATIVE_ZERO, OperandKind, ResolvedOperand, Token},
@@ -33,7 +34,10 @@ fn table(model: &TargetModel) -> Result<String, String> {
         let facts = &model.instructions[index].operands;
         let mut operands = vec![];
         for (i, (operand, facts)) in form.operands.iter().zip(facts).enumerate() {
-            let operand = self::operand(&mut arrays, model, operand, facts, layout.positions(i));
+            let word_base = pool_address(model, index, i)
+                .map(|constant| constant + i64::from(model.machine.pc_read_offset));
+            let positions = layout.positions(i);
+            let operand = self::operand(&mut arrays, model, operand, facts, positions, word_base);
             operands.push(operand.map_err(|e| format!("{}: {e}", form.form.name))?);
         }
         let operands = arrays.add("FormOperand", operands);
@@ -147,6 +151,7 @@ fn operand(
     operand: &ResolvedOperand,
     facts: &OperandModel,
     (result, input): (Option<usize>, Option<usize>),
+    word_base: Option<i64>,
 ) -> Result<String, String> {
     // The kind, whether numbers are signed, and `FormOperand::Parameter`.
     let (kind, signed, parameter) = match operand.operand.kind {
@@ -184,10 +189,11 @@ fn operand(
         format!("{{{}, {specifier}}}", relocation.number)
     });
     let relocations = arrays.add("FormRelocation", relocations);
+    let word_base = word_base.map_or("std::nullopt".into(), |base| base.to_string());
     let position = |position: Option<usize>| position.map_or("-1".into(), |p| p.to_string());
     Ok(format!(
         "{{{}, FormOperand::{kind}, {signed}, {}, {}, {parameter}, {}, {}, \
-         {bits}, {registers}, {texts}, {relocations}}}",
+         {bits}, {registers}, {texts}, {word_base}, {relocations}}}",
         names::string(&operand.operand.name),
         operand.operand.low_zeros,
         operand.first_width,

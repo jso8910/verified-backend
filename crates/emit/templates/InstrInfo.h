@@ -10,6 +10,20 @@
 
 namespace llvm {
 
+namespace @ID@ {
+/// The most bytes that a jump to any place takes, through a register.
+constexpr unsigned LongJumpSize = 64;
+
+/// The allocatable registers whose value nothing from I on needs, after register
+/// allocation. In FrameLowering.cpp.
+SmallVector<Register, 32> freeRegisters(MachineBasicBlock &MBB,
+                                        MachineBasicBlock::iterator I);
+
+/// Ends a block, which jumps somewhere, with the words that its instructions
+/// load. In WordPlacement.cpp.
+void appendWords(MachineBasicBlock &MBB);
+} // namespace @ID@
+
 class @ID@Subtarget;
 
 class @ID@InstrInfo : public @ID@GenInstrInfo {
@@ -29,7 +43,7 @@ public:
   ArrayRef<std::pair<unsigned, const char *>>
   getSerializableDirectMachineOperandTargetFlags() const override;
 
-  // Implemented in FrameLowering.cpp (unit 16).
+  // Implemented in FrameLowering.cpp.
   void copyPhysReg(MachineBasicBlock &MBB, MachineBasicBlock::iterator MBBI,
                    const DebugLoc &DL, Register DstReg, Register SrcReg,
                    bool KillSrc, bool RenamableDest = false,
@@ -50,7 +64,7 @@ public:
   Register isStoreToStackSlot(const MachineInstr &MI,
                               int &FrameIndex) const override;
 
-  // Implemented in Branches.cpp (unit 17).
+  // Implemented in Branches.cpp.
   bool analyzeBranch(MachineBasicBlock &MBB, MachineBasicBlock *&TBB,
                      MachineBasicBlock *&FBB,
                      SmallVectorImpl<MachineOperand> &Cond,

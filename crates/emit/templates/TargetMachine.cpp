@@ -77,9 +77,13 @@ public:
     return false;
   }
 
-  void addPreEmitPass() override { addPass(&BranchRelaxationPassID); }
+  void addPreEmitPass() override {
+    addPass(create@ID@WordPlacementPass());
+    addPass(&BranchRelaxationPassID);
+  }
 
   void addPreEmitPass2() override {
+    addPass(create@ID@ExpandBranchesPass());
     if (@ID@::HasDelaySlots)
       addPass(create@ID@DelaySlotFillerPass());
   }
@@ -103,5 +107,7 @@ extern "C" LLVM_EXTERNAL_VISIBILITY void LLVMInitialize@ID@Target() {
   PassRegistry &PR = *PassRegistry::getPassRegistry();
   initializeGlobalISel(PR);
   initialize@ID@AsmPrinterPass(PR);
+  initialize@ID@WordPlacementPass(PR);
+  initialize@ID@ExpandBranchesPass(PR);
   initialize@ID@DelaySlotFillerPass(PR);
 }

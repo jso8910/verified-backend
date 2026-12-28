@@ -62,7 +62,7 @@ fn rejects_wrong_arguments() {
 /// Every target has a complete set of rules that pass random tests.
 #[test]
 fn stand_in_rules_are_complete() {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules");
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/unproved-rules");
     let expected = Path::new(env!("CARGO_MANIFEST_DIR")).join("expected");
     let isas = fs::read_dir(expected).unwrap();
     std::thread::scope(|scope| {

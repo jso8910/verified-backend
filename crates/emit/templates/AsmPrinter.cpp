@@ -38,6 +38,7 @@ public:
   void emitInstruction(const MachineInstr *MI) override;
 
 private:
+  void emitWord(const MachineInstr &MI);
   void lowerMachineInstr(const MachineInstr &MI, MCInst &OutMI) const;
   bool lowerOperand(const MachineOperand &MO, MCOperand &MCOp) const;
   MCOperand lowerSymbolOperand(const MachineOperand &MO,
@@ -120,7 +121,26 @@ void @ID@AsmPrinter::lowerMachineInstr(const MachineInstr &MI,
   }
 }
 
+void @ID@AsmPrinter::emitWord(const MachineInstr &MI) {
+  OutStreamer->emitValueToAlignment(Align(4));
+  OutStreamer->emitLabel(MI.getOperand(0).getMCSymbol());
+  MCOperand Value;
+  lowerOperand(MI.getOperand(1), Value);
+  if (Value.isImm())
+    OutStreamer->emitIntValue(uint32_t(Value.getImm()), 4);
+  else
+    OutStreamer->emitValue(Value.getExpr(), 4);
+}
+
 void @ID@AsmPrinter::emitInstruction(const MachineInstr *MI) {
+  if (MI->getOpcode() == @ID@::WORD)
+    return emitWord(*MI);
+  const TargetInstrInfo &TII = *MF->getSubtarget().getInstrInfo();
+  unsigned Size = 0;
+  auto Emit = [&](const MCInst &Inst) {
+    EmitToStreamer(*OutStreamer, Inst);
+    Size += TII.get(Inst.getOpcode()).getSize();
+  };
   MachineBasicBlock::const_instr_iterator I = MI->getIterator();
   MachineBasicBlock::const_instr_iterator E = MI->getParent()->instr_end();
   do {
@@ -130,17 +150,19 @@ void @ID@AsmPrinter::emitInstruction(const MachineInstr *MI) {
     if (Idiom.empty()) {
       MCInst Inst;
       lowerMachineInstr(*I, Inst);
-      EmitToStreamer(*OutStreamer, Inst);
+      Emit(Inst);
       continue;
     }
     MCOperand Argument;
     if (I->getNumExplicitOperands() > 0)
       lowerOperand(I->getOperand(0), Argument);
     for (const @ID@::IdiomStep &Step : Idiom)
-      EmitToStreamer(*OutStreamer, @ID@::build(Step, Argument));
+      Emit(@ID@::build(Step, Argument));
   } while (++I != E && I->isInsideBundle());
   for (unsigned Slot = 0; Slot < @ID@::freeDelaySlots(*MI); ++Slot)
-    EmitToStreamer(*OutStreamer, @ID@::nop());
+    Emit(@ID@::nop());
+  // The distances of branches and words depend on this.
+  assert(Size == TII.getInstSizeInBytes(*MI) && "LLVM knows another size");
 }
 
 char @ID@AsmPrinter::ID = 0;

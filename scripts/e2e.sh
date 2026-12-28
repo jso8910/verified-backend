@@ -51,10 +51,11 @@ mc)
     }
     targets=target/llvm-targets
     # shellcheck disable=SC2086 # one argument for each ISA
-    "$vb" generate "$targets" --rules rules --allow-unproved $known
+    "$vb" generate "$targets" --rules tests/unproved-rules --allow-unproved $known
     build=${VB_BUILD:-$(basename "$PWD")}
     scripts/build-llvm.sh --targets "$targets" "$build" \
         llvm-mc lld yaml2obj llvm-objdump clang llc
+    scripts/fetch-embench.sh
     # LLVM's verifier reports errors by aborting, which some tests expect.
     ulimit -c 0
     VB_ISA=$isa \

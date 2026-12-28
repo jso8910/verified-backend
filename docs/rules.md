@@ -1,6 +1,6 @@
 # Rule files
 
-A rule says how a target carries out an operation. The LLM will submit rules in this form, and each one must be proved before it is used. The files in [rules](../rules) are hand-written stand-ins and are **not proved**.
+A rule says how a target carries out an operation. The LLM will submit rules in this form, and each one must be proved before it is used. The files in [tests/unproved-rules](../tests/unproved-rules) are hand-written stand-ins for tests and are **not proved**.
 
 `vb check-rules ISA FILE` runs every rule on random inputs through the ISA specification, and lists operations that no rule covers. That finds mistakes. It proves nothing.
 

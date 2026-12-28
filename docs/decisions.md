@@ -151,13 +151,31 @@ Chosen by Claude, and open to change.
 - A relocation operator is a flag on LLVM's operand. In LLVM's machine code text, `%hi` is `vb-hi`.
 - `CALL`, `CALL_REGISTER`, `RETURN`, `JUMP` and `JUMP_REGISTER` are the same for every ISA. They stay whole until LLVM prints the program. Then each becomes the instructions that the target model found for it, which `Idioms.inc` lists.
 - While printing, every delay slot that is still free gets an instruction that does nothing. Filling slots with something useful is only an optimization.
-- The size of an instruction includes its free delay slots, because LLVM places branches before the slots are filled.
+- The size of an instruction includes its free delay slots, because LLVM places branches before the slots are filled. The assembly printer asserts that it writes exactly that many bytes.
 - A function with variadic arguments stores the free argument registers right below the arguments on the stack, so that `va_arg` can walk through all of them. The generator refuses ABIs where they cannot be in a row: the call pushes the return address in between, or 8-byte alignment can leave a gap.
 - `byval` arguments and `musttail` calls are errors. Other tail calls become normal calls.
+- Frames, spills and copies use the rules, like all other code. A copy between two registers must not need a third one. If no rule fits, that is an error.
+- The frame pointer is equal to the stack pointer after the prologue, not before it. Offsets from both are then the same and positive, which short instructions need. A function has a frame pointer if it has variable-size objects or if LLVM's options ask for it. Only the former use it to address the frame.
+- The return address register is saved like a callee-saved register, but only if the function changes it.
+- The prologue moves SP once if every saved register is then in reach. Otherwise it moves SP twice, and saves the registers in between. For large constants it uses registers that are free there. Without one, it takes several small steps.
+- In the rest of the function, LLVM's register scavenger finds registers for large offsets. It gets three stack slots of its own if any access might need a register.
+- A stack object that needs more alignment than the stack has is an error.
+- Delay slots get the instructions from right before the branch, if they are independent of it. An instruction from the target of the branch or after it is never used. Instructions that read the PC, transfer control or are not the size of a no-operation stay out.
+
+## Branches and words near the code †
+
+Chosen by Claude, and open to change.
+
+- A conditional branch is one pseudo-instruction until all passes that move or change branches have run, even if a single instruction does it. Its opposite is the rule with the opposite comparison and otherwise the same pattern, so no rule has to say which branches are opposites.
+- LLVM's branch relaxation makes branches longer. How far one reaches comes from its encoding.
+- A jump to a place out of reach goes through a register. If none is free, it saves one in a stack slot, which large functions reserve.
+- A load of a constant or address from near the code has the value itself as its operand. One late pass places all these words. It assumes that every branch grows as much as it can, so that later changes never move a word out of reach.
+- A call uses the ISA's own call instruction if that reaches at least 512 KiB, and otherwise a register. `-mcmodel=large` makes all calls use a register. LLD reports a call that does not reach.
+- If the ABI has no relocation for such a load, as for ARM's `ldr r0, [pc, #4]`, the word must be in the same section, and the assembler fills in the distance.
 
 ## Stand-in rules †
 
-Compiling a program needs the parts that the LLM will supply. Until the prover exists, small hand-written rule files take their place in tests. They are marked unproved, and the tool refuses them unless it is given `--allow-unproved`.
+Compiling a program needs the parts that the LLM will supply. Until the prover exists, small hand-written rule files take their place in tests. They are in [tests/unproved-rules](../tests/unproved-rules), apart from anything that real code may use. The tool refuses them unless it is given `--allow-unproved`, and says in the code that it writes from them that they are unproved.
 
 ## Rule files †
 
@@ -175,6 +193,11 @@ Chosen by Claude, and open to change.
 - The tool tries both orders of operands that commute, and swapped comparisons. An address without an offset matches a rule for one with an offset of 0. A constant that fits no rule is computed into a register first.
 - If the instructions of a rule pass a value in a fixed register or in flags, they are one pseudo-instruction until registers are allocated. Nothing can then come between them.
 - An access to the stack frame also stays a pseudo-instruction until its offset is known, because the offset decides which rule applies.
+- Every value is legalized to 32 bits first. An operation that no rule covers becomes others in LLVM's code, or a call to compiler-rt. The tool splits loads and stores itself, because LLVM's version refuses or miscompiles big-endian ones.
+- A comparison or `select` without a rule becomes the opposite comparison or a branch.
+- A load is never part of a larger pattern, so ISAs with arithmetic on memory get slower code than they could.
+- Nothing combines operations yet, because the LLM will supply rules for that. Until then the code is correct but slow. For example, an array index is multiplied by the size of an element even if that is 2, and a sign-extending load becomes a load and two shifts.
+- Not supported, with an error: traps, fences and other rare intrinsics, and calculations with 128-bit floating point.
 - The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
 - `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.
 

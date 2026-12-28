@@ -1,4 +1,4 @@
-; Stand-in rules for OpenRISC. Hand-written and unproved. See docs/rules.md.
+; UNPROVED, for tests only. Do not compile real programs with these rules.
 
 ; Constants and addresses. No register always reads zero: `r0` is only zero by convention.
 

@@ -17,6 +17,8 @@ use crate::{
 };
 
 const CALLS: usize = 500;
+/// The second is for ISAs whose own call instruction does not reach far.
+const CALL: [&str; 2] = ["CALL", "CALL_REGISTER"];
 /// The stack pointer in every function, once it has its frame.
 const STACK: u32 = 0x8000_0000;
 /// Where callees store their arguments and callers their results.
@@ -59,7 +61,7 @@ fn width(ty: &str) -> u32 {
     }
 }
 
-fn low_bits(value: u64, width: u32) -> u64 {
+pub fn low_bits(value: u64, width: u32) -> u64 {
     value & (u64::MAX >> (64 - width))
 }
 
@@ -84,6 +86,7 @@ impl<'a> Interpreter<'a> {
         let text = &text[..text.find("\n...").unwrap()];
         let (header, body) = text.split_once("body:").unwrap();
         let mut fixed_stack = HashMap::new();
+        let before_call = STACK + model.abi.registers.return_address.pushed_bytes();
         let objects = header
             .split_once("fixedStack:")
             .map_or("", |(_, text)| text);
@@ -93,7 +96,7 @@ impl<'a> Interpreter<'a> {
                 text.split([',', ' ']).next()
             };
             let offset = field(" offset: ").map_or(0, |offset| offset.parse().unwrap());
-            let address = STACK.wrapping_add_signed(offset);
+            let address = before_call.wrapping_add_signed(offset);
             fixed_stack.insert(field(" id: ").unwrap(), address);
         }
         let lines: Vec<_> = body.lines().map(str::trim).collect();
@@ -176,6 +179,8 @@ impl<'a> Interpreter<'a> {
                 self.memory.extend((address..).step_by(4).zip(words));
                 return;
             }
+            // The address of the function to call.
+            _ if operands.iter().any(|operand| operand.starts_with('@')) => JUNK,
             _ => panic!("unexpected instruction: {line}"),
         };
         for part in results {
@@ -195,7 +200,7 @@ impl<'a> Interpreter<'a> {
 }
 
 /// The words of a value in the order that they have in memory.
-fn words(value: u64, width: u32, order: Endianness) -> Vec<u32> {
+pub fn words(value: u64, width: u32, order: Endianness) -> Vec<u32> {
     match (width, order) {
         (..=32, _) => vec![value as u32],
         (_, Endianness::Little) => vec![value as u32, (value >> 32) as u32],
@@ -376,7 +381,7 @@ fn check_caller(
     if !start.starts_with(&format!("ADJCALLSTACKDOWN {stack_size}, 0,")) {
         return Err(format!("needs {stack_size} bytes: {start}"));
     }
-    let call = code.run_to(&["CALL"]);
+    let call = code.run_to(&CALL);
     let mut uses = vec![];
     for (place, word) in places.iter().flatten().zip(words.iter().flatten()) {
         let found = match *place {
@@ -513,7 +518,7 @@ fn check_results(model: &TargetModel, abi: &Abi, tools: &Tools, initial: &[(Stri
         }
         if in_registers {
             let mut call = code(&format!("call{index}"));
-            call.run_to(&["CALL"]);
+            call.run_to(&CALL);
             let results = registers.iter().map(|r| call.register(r).unwrap());
             let results: Vec<_> = results
                 .map(|word| Some(stored_bits(TYPES[index], word)))

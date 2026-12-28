@@ -19,7 +19,7 @@ struct @ID@RegisterInfo : public @ID@GenRegisterInfo {
 
   BitVector getReservedRegs(const MachineFunction &MF) const override;
 
-  // Implemented in FrameLowering.cpp (unit 16).
+  // Implemented in FrameLowering.cpp.
   bool eliminateFrameIndex(MachineBasicBlock::iterator II, int SPAdj,
                            unsigned FIOperandNum,
                            RegScavenger *RS = nullptr) const override;

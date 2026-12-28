@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 
-const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../rules");
+const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
 
 /// Runs `vb generate` for toymin, and gives the target's directory or the error.
 fn generate(name: &str, options: &[&str]) -> Result<PathBuf, String> {
@@ -48,6 +48,8 @@ fn generates_with_and_without_rules() {
     let with = generate("with-rules", &["--rules", RULES, "--allow-unproved"]).unwrap();
     let without = generate("without-rules", &[]).unwrap();
     let table = |target: PathBuf| fs::read_to_string(target.join("Rules.inc")).unwrap();
-    assert!(table(with).contains(r#"{"add_constant", "#));
+    let with = table(with);
+    assert!(with.contains(r#"{"add_constant", "#));
+    assert!(with.starts_with("// UNPROVED"), "{}", &with[..80]);
     assert!(table(without).contains("ArrayRef<Rule> Rules = {};"));
 }

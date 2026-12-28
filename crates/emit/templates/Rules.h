@@ -2,9 +2,10 @@
 //
 // A RuleSelector takes a tree of operations and inserts instructions for it. It
 // serves instruction selection, and also later passes that need a copy, a
-// constant or a stack access. After register allocation it still creates
-// virtual registers for values in between. eliminateFrameIndex may do that,
-// because LLVM then finds free registers for them. Other passes may not.
+// constant or a stack access. For values in between it creates virtual
+// registers. After register allocation only eliminateFrameIndex may do that,
+// because LLVM then finds free registers for them. Other passes must call
+// useOnly.
 //
 // If the instructions of a rule pass a value in a fixed register or in flags,
 // nothing may come between them. They stay one pseudo-instruction until
@@ -47,6 +48,8 @@ struct RuleOpInfo {
 };
 
 const RuleOpInfo &infoOf(RuleOp Op);
+
+inline bool isComparison(RuleOp Op) { return infoOf(Op).Opposite != Op; }
 
 /// A part of a number's calculation, in postfix order.
 struct ExprOp {
@@ -176,23 +179,52 @@ class RuleSelector {
 public:
   using Node = const SelectNode *;
 
-  /// Inserts instructions before Position.
+  /// Inserts instructions with these flags before Position.
   RuleSelector(MachineBasicBlock &MBB, MachineBasicBlock::iterator Position,
-               const DebugLoc &DL);
+               const DebugLoc &DL, uint32_t Flags = 0);
+
+  /// Puts values in between in these physical registers, each used once,
+  /// instead of virtual ones. If there are none, only rules that need no
+  /// register apply.
+  void useOnly(ArrayRef<Register> Registers) {
+    MakesRegisters = false;
+    Free.assign(Registers.begin(), Registers.end());
+  }
 
   // The selector owns the nodes.
   Node value(Register Reg);
   Node constant(int64_t Number, Register Reg = Register());
-  /// A symbol's address or a block, as an instruction's operand.
-  Node target(const MachineOperand &Operand);
+  /// A symbol's address or a block, as an instruction's operand. IsAddress says
+  /// that a block stands for its address, and not for where to branch.
+  Node target(const MachineOperand &Operand, bool IsAddress = false);
   /// If Reg has the result already, rules may use it instead of the operands.
   Node operation(RuleOp Op, ArrayRef<Node> Children,
                  ArrayRef<MachineMemOperand *> Memory = {},
                  Register Reg = Register());
 
   /// Puts the value of N in Result, which a store or branch does not have.
-  /// Returns false if no rule fits.
+  /// Before register allocation, comparisons and selects only need rules for
+  /// branches. Returns false if no rule fits or no register is left. Some instructions,
+  /// which only write registers in between, may be there anyway.
   bool select(Node N, Register Result = Register());
+
+  /// Whether a rule fits that needs no other register. Inserts nothing.
+  bool fits(Node N, Register Result = Register());
+
+  /// Ends the block with a branch to True if the comparison Condition is true,
+  /// and to False otherwise.
+  bool branch(Node Condition, MachineBasicBlock &True,
+              MachineBasicBlock &False);
+
+  /// Whether a rule fits Op with any registers as operands.
+  static bool covers(RuleOp Op);
+
+  /// The branch with the opposite condition that can have these operands, or 0.
+  static unsigned oppositeBranch(unsigned Opcode,
+                                 ArrayRef<MachineOperand> Operands);
+
+  /// Whether a branch can go this far from its start.
+  static bool reaches(unsigned Opcode, int64_t Distance);
 
   /// Replaces a rule's pseudo-instruction by its instructions. Returns false if
   /// MI is something else.
@@ -201,6 +233,9 @@ public:
 private:
   struct Match;
 
+  bool applyRules(Node N, Register Result);
+  bool selectByBranch(Node N, Register Result);
+  Node opposite(Node Comparison);
   bool match(const Rule &R, unsigned Index, Node N, Match &M);
   Node replacement(const Rule &R, unsigned Index, const Match &M);
   bool emit(const Rule &R, const Match &M, Register Result);
@@ -208,15 +243,21 @@ private:
   void insert(const MCInstrDesc &Desc, SmallVectorImpl<MachineOperand> &Operands,
               const Match &M);
   Register registerFor(const Rule &R, unsigned Slot, Node N);
-  Register newRegister();
+  /// Fits a slot of a rule, if there is one. Returns no register if none is
+  /// left.
+  Register newRegister(const Rule *R = nullptr, unsigned Slot = 0);
   Node add(SelectNode N);
 
   MachineBasicBlock &MBB;
   MachineBasicBlock::iterator Position;
   DebugLoc DL;
+  uint32_t Flags;
   std::deque<SelectNode> Nodes;
   /// Whether select is looking for a copy, which must not need another copy.
   bool IsCopying = false;
+  bool IsTrial = false;
+  bool MakesRegisters = true;
+  SmallVector<Register, 16> Free;
 };
 
 /// Prints how the rules treat the constants in a file and exits, if the option

@@ -62,7 +62,7 @@ pub fn assert_error(run: &Run, expected: &str) {
 }
 
 /// Renders one `MachineInstr` in MIR syntax from `model`'s operand layout.
-fn format_mir(model: &TargetModel, form_idx: usize, operands: &[String]) -> String {
+pub fn format_mir(model: &TargetModel, form_idx: usize, operands: &[String]) -> String {
     let layout = layout(model, form_idx);
     let opcode = names::opcode(model.syntax.forms[form_idx].form);
     let mut rendered: Vec<String> = layout
@@ -325,9 +325,13 @@ fn check_registers(model: &TargetModel, tools: &Tools) {
     let undefined = undefined_registers(tools, "none", &live_ins, "KILL csr", &all);
     assert_eq!(undefined, clobbered);
 
-    // Only a register that the callee preserves has to be saved.
+    // Only a register that the callee preserves has to be saved, besides the
+    // return address.
     for (preservation, saved) in [(Preservation::Caller, false), (Preservation::Callee, true)] {
-        let role = usable().find(|r| r.register.width == 32 && r.preservation == preservation);
+        let role = usable()
+            .filter(|role| model.is_allocatable(role.register))
+            .filter(|role| registers.return_address != ReturnAddress::Register(role.register))
+            .find(|role| role.preservation == preservation);
         let register = mir_reg(role.expect("the ABI has such a register"));
         let mir = format!(
             "---\nname: clobber\ntracksRegLiveness: true\nbody: |\n  bb.0:\n    \
@@ -336,11 +340,8 @@ fn check_registers(model: &TargetModel, tools: &Tools) {
         let path = tools.write("clobber.mir", &mir);
         let arguments = ["-run-pass=prolog-epilog", "-frame-pointer=none", "-o", "-"];
         let run = tools.llc(&arguments, &path);
-        if saved {
-            assert_error(&run, "unit 16");
-        } else {
-            run.succeeded();
-        }
+        run.succeeded();
+        assert_eq!(run.output.contains("callee-saved-register: '$"), saved);
     }
 }
 
@@ -519,16 +520,9 @@ fn check_idioms(model: &TargetModel, tools: &Tools) {
         .expect("has another instruction");
     let filler_text = format_mir(model, filler, &operands);
 
-    let ret = match model.abi.registers.return_address {
-        ReturnAddress::Register(_) => "RETURN".into(),
-        ReturnAddress::Stack { .. } => {
-            let sp = mir_reg_of(model, model.abi.registers.stack_pointer);
-            format!("RETURN implicit-def {sp}, implicit {sp}")
-        }
-    };
     let mut code = vec![
         ("CALL &sym".to_string(), &idioms.call[..], 0),
-        (ret, slice::from_ref(&idioms.ret), 0),
+        (return_mir(model), slice::from_ref(&idioms.ret), 0),
         (format!("JUMP %bb.{LAST}"), slice::from_ref(&idioms.jump), 0),
         (
             format!("JUMP_REGISTER {register}"),
@@ -546,9 +540,16 @@ fn check_idioms(model: &TargetModel, tools: &Tools) {
     // Each in a block of its own, where a jump must be last.
     let mut body = String::new();
     for (block, (text, ..)) in code.iter().enumerate() {
-        let successors = match text.starts_with("RETURN") {
-            true => String::new(),
-            false => format!("successors: %bb.{LAST}\n    "),
+        let successors = if text.starts_with("RETURN") {
+            String::new()
+        } else {
+            let next = if block + 1 < code.len() {
+                block + 1
+            } else {
+                LAST
+            };
+            let next = if text.starts_with("JUMP") { LAST } else { next };
+            format!("successors: %bb.{next}\n    ")
         };
         write!(
             body,
@@ -609,6 +610,17 @@ fn check_idioms(model: &TargetModel, tools: &Tools) {
             found.form == form && same,
             "{mir}\n{found:?}, not form {form}"
         );
+    }
+}
+
+/// A return in LLVM's machine code text.
+pub fn return_mir(model: &TargetModel) -> String {
+    match model.abi.registers.return_address {
+        ReturnAddress::Register(_) => "RETURN".into(),
+        ReturnAddress::Stack { .. } => {
+            let sp = mir_reg_of(model, model.abi.registers.stack_pointer);
+            format!("RETURN implicit-def {sp}, implicit {sp}")
+        }
     }
 }
 

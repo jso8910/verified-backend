@@ -2,7 +2,7 @@
 //! them. Encodings and assembly text are in the table of `forms.rs` instead.
 use std::{collections::HashSet, fmt::Write};
 
-use isa_abi::registers::Preservation;
+use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 use model::{Destination, InstructionModel, TargetModel};
 use rules::RuleSet;
@@ -69,10 +69,15 @@ pub fn emit(
             .get(register)
             .is_some_and(|role| role.preservation == Preservation::Callee)
     });
-    let callee_saved = match &*callee_saved {
+    // The return address comes last, because saving it can need a register.
+    let mut saved = callee_saved.clone();
+    if let ReturnAddress::Register(register) = model.abi.registers.return_address {
+        saved.push(register);
+    }
+    let [callee_saved, saved] = [callee_saved, saved].map(|registers| match &*registers {
         [] => "(add)".into(),
-        _ => format!("(add {})", names(model, &callee_saved)),
-    };
+        _ => format!("(add {})", names(model, &registers)),
+    });
     let stack_pointer = names::register_of(model, model.abi.registers.stack_pointer)?;
     template!("Target.td").fill(
         files,
@@ -83,6 +88,7 @@ pub fn emit(
             ("CLASSES", &classes.definitions(model)),
             ("FLAGS", &flags),
             ("CALLEE_SAVED", &callee_saved),
+            ("SAVED", &saved),
             ("REG_BANK_CLASS", &reg_bank_class),
             ("STACK_POINTER", &stack_pointer),
             ("IDIOMS", idioms.trim_end()),
@@ -236,6 +242,7 @@ fn properties(
             "isBarrier",
             leaves && transfer.is_some_and(|t| !t.conditional),
         ),
+        ("ReadsPC", facts.reads_pc && transfer.is_none()),
     ];
     let flags = flags.into_iter().filter(|(_, value)| *value);
     let_in(

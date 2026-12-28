@@ -85,6 +85,20 @@ static VB_NOINLINE uint32_t va_sum_ints(uint32_t count, ...) {
     return h;
 }
 
+/* The named arguments use up the argument registers of every ABI. */
+static VB_NOINLINE uint32_t va_after_many(
+    uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f,
+    uint32_t g, uint32_t i, uint32_t j, uint32_t k, ...) {
+    va_list ap;
+    va_start(ap, k);
+    uint32_t h = a ^ b ^ c ^ d ^ e ^ f ^ g ^ i ^ j ^ k;
+    vb_hash_u32(&h, (uint32_t)va_arg(ap, int));
+    vb_hash_u64(&h, va_arg(ap, unsigned long long));
+    vb_hash_u32(&h, (uint32_t)va_arg(ap, int));
+    va_end(ap);
+    return h;
+}
+
 int main(void) {
     vs3_t s3 = {{0x11u, 0x22u, 0x33u}};
     vs8_t s8 = {vb_u32(0xaaaa1111u), vb_u32(0xbbbb2222u)};
@@ -125,6 +139,9 @@ int main(void) {
     vb_hash_u32(&h, va_sum_ints(vb_u32(1u), 42));
     vb_hash_u32(&h, va_sum_ints(vb_u32(5u), -1, 2, -3, 4, -5));
     vb_hash_u32(&h, va_sum_ints(vb_u32(10u), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
+    vb_hash_u32(&h, va_after_many(
+        vb_u32(1u), 2u, 4u, 8u, 16u, 32u, 64u, 128u, 256u, 512u,
+        -6, 0x123456789abcdef0ull, 77));
 
     vb_hex32_nl(h);
     return 0;

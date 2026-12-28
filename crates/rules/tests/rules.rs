@@ -43,7 +43,7 @@ fn fails(toy: Toy, text: &str, reason: &str) {
 
 #[test]
 fn toymin_is_complete() {
-    let text = include_str!("../../../rules/toymin.rules");
+    let text = include_str!("../../../tests/unproved-rules/toymin.rules");
     passes(toymin(), text);
     let (machine, abi) = toymin();
     let model = TargetModel::derive(&machine, &abi).unwrap();

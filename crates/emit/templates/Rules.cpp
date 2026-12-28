@@ -5,10 +5,10 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/CodeGen/GlobalISel/Utils.h"
-#include "llvm/CodeGen/MachineConstantPool.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/RegisterBankInfo.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/Constants.h"
@@ -17,6 +17,7 @@
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <cstdlib>
 #include <string>
@@ -197,8 +198,8 @@ struct RuleSelector::Match {
 
 RuleSelector::RuleSelector(MachineBasicBlock &MBB,
                            MachineBasicBlock::iterator Position,
-                           const DebugLoc &DL)
-    : MBB(MBB), Position(Position), DL(DL) {}
+                           const DebugLoc &DL, uint32_t Flags)
+    : MBB(MBB), Position(Position), DL(DL), Flags(Flags) {}
 
 RuleSelector::Node RuleSelector::add(SelectNode N) {
   Nodes.push_back(std::move(N));
@@ -219,8 +220,10 @@ RuleSelector::Node RuleSelector::constant(int64_t Number, Register Reg) {
   return add(std::move(N));
 }
 
-RuleSelector::Node RuleSelector::target(const MachineOperand &Operand) {
-  SelectNode N{Operand.isMBB() ? SelectNode::Label : SelectNode::Symbol};
+RuleSelector::Node RuleSelector::target(const MachineOperand &Operand,
+                                        bool IsAddress) {
+  SelectNode N{Operand.isMBB() && !IsAddress ? SelectNode::Label
+                                             : SelectNode::Symbol};
   N.Target = Operand;
   return add(std::move(N));
 }
@@ -267,7 +270,7 @@ bool RuleSelector::match(const Rule &R, unsigned Index, Node N, Match &M) {
     return true;
   }
   case PatternNode::Register: {
-    if (isTarget(*N))
+    if (isTarget(*N) && !N->Reg)
       return false;
     if (N->Op == RuleOp::Add && N->Kind == SelectNode::Operation && !N->Reg &&
         isConstant(*N->Children[1], 0))
@@ -327,12 +330,111 @@ RuleSelector::Node RuleSelector::replacement(const Rule &R, unsigned Index,
   llvm_unreachable("covered switch");
 }
 
+bool RuleSelector::covers(RuleOp Op) {
+  return any_of(RulesByOperation[unsigned(Op)], [](uint16_t Index) {
+    const Rule &R = Rules[Index];
+    return !R.Into && R.Condition.empty() &&
+           all_of(drop_begin(R.Pattern), [](const PatternNode &P) {
+             return P.Kind == PatternNode::Register;
+           }) &&
+           R.NumPatternRegisters + 1u == R.Pattern.size();
+  });
+}
+
+RuleSelector::Node RuleSelector::opposite(Node Comparison) {
+  return operation(infoOf(Comparison->Op).Opposite, Comparison->Children);
+}
+
+bool RuleSelector::branch(Node Condition, MachineBasicBlock &True,
+                          MachineBasicBlock &False) {
+  auto Branch = [&](Node Condition, MachineBasicBlock &Target) {
+    Node Label = target(MachineOperand::CreateMBB(&Target));
+    return applyRules(operation(RuleOp::Branch, {Condition, Label}),
+                      Register());
+  };
+  MachineBasicBlock *Rest = &False;
+  if (!Branch(Condition, True)) {
+    if (!Branch(opposite(Condition), False))
+      return false;
+    Rest = &True;
+  }
+  if (!MBB.isLayoutSuccessor(Rest))
+    BuildMI(MBB, Position, DL,
+            MBB.getParent()->getSubtarget().getInstrInfo()->get(JUMP))
+        .addMBB(Rest);
+  return true;
+}
+
+/// Leaves a select to @ID@TargetLowering, which can create blocks.
+bool RuleSelector::selectByBranch(Node N, Register Result) {
+  Node Condition = N->Children[0];
+  SmallVector<MachineOperand, 5> Operands = {
+      MachineOperand::CreateImm(unsigned(Condition->Op))};
+  for (Node Value : {N->Children[1], N->Children[2], Condition->Children[0],
+                     Condition->Children[1]}) {
+    if (Operands.size() > 2 && Value->Kind == SelectNode::Constant) {
+      Operands.push_back(MachineOperand::CreateImm(Value->Number));
+      continue;
+    }
+    Register Reg = Value->Reg;
+    if (!Reg && !select(Value, Reg = newRegister()))
+      return false;
+    Operands.push_back(MachineOperand::CreateReg(Reg, /*isDef=*/false));
+  }
+  const TargetSubtargetInfo &STI = MBB.getParent()->getSubtarget();
+  BuildMI(MBB, Position, DL, STI.getInstrInfo()->get(P_SELECT), Result)
+      .add(Operands);
+  MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
+  for (const MachineOperand &Operand : Operands)
+    if (Operand.isReg())
+      RegisterBankInfo::constrainGenericRegister(Operand.getReg(), GPRRegClass,
+                                                 MRI);
+  return RegisterBankInfo::constrainGenericRegister(Result, GPRRegClass, MRI);
+}
+
 bool RuleSelector::select(Node N, Register Result) {
   if (N->Kind == SelectNode::Value)
     N = operation(RuleOp::Copy, N);
   else if (N->Kind != SelectNode::Operation)
     N = operation(RuleOp::Value, N);
+  if (applyRules(N, Result))
+    return true;
 
+  if (IsCopying)
+    return false;
+  if (N->Op == RuleOp::Copy) {
+    // An instruction that copies may not be able to name a register such as the
+    // stack pointer, where one that adds can.
+    IsCopying = true;
+    bool Done =
+        applyRules(operation(RuleOp::Add, {N->Children[0], constant(0)}),
+                   Result);
+    IsCopying = false;
+    if (Done)
+      return true;
+  }
+  if (isComparison(N->Op)) {
+    Register Opposite = newRegister();
+    if (applyRules(opposite(N), Opposite))
+      return select(operation(RuleOp::Xor, {value(Opposite), constant(1)}),
+                    Result);
+    return select(operation(RuleOp::Select, {N, constant(1), constant(0)}),
+                  Result);
+  }
+  if (N->Op == RuleOp::Select)
+    return applyRules(operation(RuleOp::Select,
+                                {opposite(N->Children[0]), N->Children[2],
+                                 N->Children[1]}),
+                      Result) ||
+           selectByBranch(N, Result);
+  // Perhaps only a copy can write the result's register.
+  if (!Result.isPhysical())
+    return false;
+  Register Value = newRegister();
+  return Value && select(N, Value) && select(value(Value), Result);
+}
+
+bool RuleSelector::applyRules(Node N, Register Result) {
   for (uint16_t Index : RulesByOperation[unsigned(N->Op)]) {
     const Rule &R = Rules[Index];
     if (R.Into ? Result != Register(R.Into)
@@ -356,30 +458,45 @@ bool RuleSelector::select(Node N, Register Result) {
         Register Reg = Value.value()->Reg;
         return !Reg || !allows(R, Value.index(), Reg);
       };
-      if (IsCopying && any_of(enumerate(M.Values), NeedsCopy))
+      bool HasNoRegister = !MakesRegisters && Free.empty();
+      if ((IsCopying || HasNoRegister) &&
+          any_of(enumerate(M.Values), NeedsCopy))
         continue;
-      return emit(R, M, Result);
+      unsigned NumOwnSlots =
+          R.NumSlots - R.NumPatternRegisters - (R.ResultSlot != NoSlot);
+      if (HasNoRegister && NumOwnSlots > 0)
+        continue;
+      return IsTrial || emit(R, M, Result);
     } while (Swaps);
   }
-
-  // An instruction that copies may not be able to name a register such as the
-  // stack pointer, where one that adds can.
-  if (N->Op != RuleOp::Copy || IsCopying)
-    return false;
-  IsCopying = true;
-  bool Done = select(operation(RuleOp::Add, {N->Children[0], constant(0)}),
-                     Result);
-  IsCopying = false;
-  return Done;
+  return false;
 }
 
-Register RuleSelector::newRegister() {
-  MachineFunction &MF = *MBB.getParent();
-  if (MF.getProperties().hasNoVRegs())
-    reportFatalUsageError("a rule needs another register after register "
-                          "allocation, in function " +
-                          MF.getName());
-  return MF.getRegInfo().createVirtualRegister(&GPRRegClass);
+bool RuleSelector::fits(Node N, Register Result) {
+  SaveAndRestore Trial(IsTrial, true), NoVirtual(MakesRegisters, false);
+  SmallVector<Register, 16> Kept;
+  std::swap(Free, Kept);
+  bool Fits = select(N, Result);
+  std::swap(Free, Kept);
+  return Fits;
+}
+
+Register RuleSelector::newRegister(const Rule *R, unsigned Slot) {
+  if (MakesRegisters) {
+    MachineFunction &MF = *MBB.getParent();
+    if (MF.getProperties().hasNoVRegs())
+      reportFatalUsageError("a rule needs another register after register "
+                            "allocation, in function " +
+                            MF.getName());
+    return MF.getRegInfo().createVirtualRegister(&GPRRegClass);
+  }
+  auto *Found = find_if(
+      Free, [&](Register Reg) { return !R || allows(*R, Slot, Reg); });
+  if (Found == Free.end())
+    return Register();
+  Register Reg = *Found;
+  Free.erase(Found);
+  return Reg;
 }
 
 /// A register with the value of N that the rule can use in this slot, or none if
@@ -387,8 +504,8 @@ Register RuleSelector::newRegister() {
 Register RuleSelector::registerFor(const Rule &R, unsigned Slot, Node N) {
   if (N->Reg && allows(R, Slot, N->Reg))
     return N->Reg;
-  Register Reg = newRegister();
-  return select(N->Reg ? value(N->Reg) : N, Reg) ? Reg : Register();
+  Register Reg = newRegister(&R, Slot);
+  return Reg && select(N->Reg ? value(N->Reg) : N, Reg) ? Reg : Register();
 }
 
 bool RuleSelector::emit(const Rule &R, const Match &M, Register Result) {
@@ -398,8 +515,12 @@ bool RuleSelector::emit(const Rule &R, const Match &M, Register Result) {
     if (!Slots.back())
       return false;
   }
-  while (Slots.size() < R.NumSlots)
-    Slots.push_back(Slots.size() == R.ResultSlot ? Result : newRegister());
+  while (Slots.size() < R.NumSlots) {
+    unsigned Slot = Slots.size();
+    Slots.push_back(Slot == R.ResultSlot ? Result : newRegister(&R, Slot));
+    if (!Slots.back())
+      return false;
+  }
   if (!R.PseudoOpcode) {
     emitSteps(R, Slots, M);
     return true;
@@ -426,13 +547,6 @@ bool RuleSelector::emit(const Rule &R, const Match &M, Register Result) {
 void RuleSelector::emitSteps(const Rule &R, ArrayRef<Register> Slots,
                              const Match &M) {
   MachineFunction &MF = *MBB.getParent();
-  LLVMContext &Context = MF.getFunction().getContext();
-  auto Pool = [&](const Constant *Value) {
-    unsigned Index = MF.getConstantPool()->getConstantPoolIndex(Value, Align(4));
-    return MachineOperand::CreateCPI(Index, 0);
-  };
-  Type *Word = Type::getInt32Ty(Context);
-
   for (const RuleStep &Step : R.Steps) {
     const Form &F = forms()[Step.Form];
     const MCInstrDesc &Desc =
@@ -466,25 +580,13 @@ void RuleSelector::emitSteps(const Rule &R, ArrayRef<Register> Slots,
       case StepOperand::Label:
         Result = *M.Labels[S.Input]->Target;
         break;
+      // @ID@WordPlacement replaces the value of a word by its place.
       case StepOperand::PoolNumber:
-        Result = Pool(ConstantInt::get(
-            Word, uint32_t(evaluate(S.Expr, M.Constants).value())));
+        Result.setImm(int32_t(evaluate(S.Expr, M.Constants).value()));
         break;
-      case StepOperand::PoolSymbol: {
-        const MachineOperand &Symbol = *M.Symbols[S.Input]->Target;
-        if (!Symbol.isGlobal() && !Symbol.isBlockAddress())
-          reportFatalUsageError("cannot put this symbol's address near the "
-                                "code, in function " +
-                                MF.getName());
-        Constant *Address =
-            Symbol.isGlobal()
-                ? cast<Constant>(const_cast<GlobalValue *>(Symbol.getGlobal()))
-                : const_cast<BlockAddress *>(Symbol.getBlockAddress());
-        Result = Pool(ConstantExpr::getGetElementPtr(
-            Type::getInt8Ty(Context), Address,
-            ConstantInt::getSigned(Word, Symbol.getOffset())));
+      case StepOperand::PoolSymbol:
+        Result = *M.Symbols[S.Input]->Target;
         break;
-      }
       }
     }
     insert(Desc, Operands, M);
@@ -515,6 +617,7 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
   }
 
   MachineInstrBuilder MI = BuildMI(MBB, Position, DL, Desc);
+  MI.setMIFlags(Flags);
   for (const MachineOperand &Operand : Operands)
     MI.add(Operand);
   if (Desc.mayLoad() || Desc.mayStore())
@@ -525,11 +628,71 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
                                      *STI.getRegBankInfo());
 }
 
-bool RuleSelector::expand(MachineInstr &MI) {
+/// The rule with this pseudo-instruction, or null.
+static const Rule *ruleOf(unsigned Opcode) {
   const Rule *R = find_if(Rules, [&](const Rule &R) {
-    return R.PseudoOpcode && R.PseudoOpcode == MI.getOpcode();
+    return R.PseudoOpcode && R.PseudoOpcode == Opcode;
   });
-  if (R == std::end(Rules))
+  return R == std::end(Rules) ? nullptr : R;
+}
+
+unsigned RuleSelector::oppositeBranch(unsigned Opcode,
+                                      ArrayRef<MachineOperand> Operands) {
+  const Rule &R = *ruleOf(Opcode);
+  // The root is the branch, and its first operand is the comparison.
+  auto IsOpposite = [&](const Rule &Other) {
+    return equal(R.Pattern, Other.Pattern,
+                 [&](const PatternNode &A, const PatternNode &B) {
+                   bool IsComparison =
+                       A.Kind == PatternNode::Operation && isComparison(A.Op);
+                   return A.Kind == B.Kind && A.FirstChild == B.FirstChild &&
+                          A.NumChildren == B.NumChildren &&
+                          A.Index == B.Index && A.Value == B.Value &&
+                          B.Op == (IsComparison ? infoOf(A.Op).Opposite : A.Op);
+                 });
+  };
+  const TargetInstrInfo &TII =
+      *Operands[0].getParent()->getMF()->getSubtarget().getInstrInfo();
+  unsigned FirstConstant =
+      TII.get(Opcode).getNumDefs() + R.NumPatternRegisters;
+  SmallVector<int64_t, 2> Constants;
+  for (const MachineOperand &Operand :
+       Operands.slice(FirstConstant, R.NumConstants))
+    Constants.push_back(Operand.getImm());
+
+  for (uint16_t Index : RulesByOperation[unsigned(RuleOp::Branch)]) {
+    const Rule &Other = Rules[Index];
+    if (Other.IsRewrite || !IsOpposite(Other) || !applies(Other, Constants))
+      continue;
+    const MCInstrDesc &Desc = TII.get(Other.PseudoOpcode);
+    // Both use their operands in the same way.
+    bool Fits = Other.PseudoOperands == R.PseudoOperands &&
+                Desc.getNumDefs() == TII.get(Opcode).getNumDefs();
+    for (unsigned I = 0; Fits && I < FirstConstant; ++I)
+      Fits = Desc.getOperandConstraint(I, MCOI::TIED_TO) ==
+             TII.get(Opcode).getOperandConstraint(I, MCOI::TIED_TO);
+    for (auto [Slot, Operand] : enumerate(Other.PseudoOperands))
+      Fits = Fits && allows(Other, Slot, Operands[Operand].getReg());
+    if (Fits)
+      return Other.PseudoOpcode;
+  }
+  return 0;
+}
+
+bool RuleSelector::reaches(unsigned Opcode, int64_t Distance) {
+  for (const RuleStep &Step : ruleOf(Opcode)->Steps) {
+    const Form &F = forms()[Step.Form];
+    for (auto [Operand, S] : zip_equal(F.Operands, Step.Operands))
+      if (S.Kind == StepOperand::Label)
+        return Operand.reaches(Distance);
+    Distance -= F.Size;
+  }
+  llvm_unreachable("a branch has a label");
+}
+
+bool RuleSelector::expand(MachineInstr &MI) {
+  const Rule *R = ruleOf(MI.getOpcode());
+  if (!R)
     return false;
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
   SmallVector<Register, 8> Slots;

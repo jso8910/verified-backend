@@ -1,9 +1,10 @@
 # C test programs
 
-Each program prints results about one topic. A test compiles it for a generated target and for the host, and compares what they print, so there are no files with expected output. Nothing runs them on a target yet.
+Each program prints results about one topic. A test compiles it for a generated target and for the host, and compares what they print, so there are no files with expected output.
 
 - `runtime.h`, `runtime.c`: start-up, printing, the functions that the compiler calls, and helpers. With `-DVB_HOST`, printing uses the host's `putchar`.
-- `link.ld`: the linker script for the simulator, `crates/sim`.
+- `link.ld`: the linker script for the simulator, `crates/sim`, and for QEMU.
+- `qemu/`: system calls for each ISA that QEMU has. QEMU knows the ISAs from its own source, so it can find mistakes in our specifications, which the simulator shares.
 - `builtins.txt`: the files of LLVM's compiler-rt that a target without floating point needs. compiler-rt has no 32-bit multiplication in C, so `runtime.c` has one.
 
 `scripts/check-c-tests.sh` compiles the programs for the host with Clang and its sanitizers, and checks that the output stays the same.

@@ -1,4 +1,4 @@
-; Stand-in rules for toyshort. Hand-written and unproved. See docs/rules.md.
+; UNPROVED, for tests only. Do not compile real programs with these rules.
 
 ; Constants and addresses
 
@@ -17,6 +17,22 @@ select symbol
 select copy
   (copy $a)
   MOV rd=$dst rs=$a
+
+select copy_from_sp
+  (copy sp)
+  MOVSP rd=$dst
+
+select copy_to_sp
+  (copy $a) -> sp
+  SETSP rs=$a
+
+select copy_from_lr
+  (copy lr)
+  MOVLR rd=$dst
+
+select copy_to_lr
+  (copy $a) -> lr
+  SETLR rs=$a
 
 ; Stack
 

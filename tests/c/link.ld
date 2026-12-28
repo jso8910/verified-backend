@@ -12,13 +12,14 @@ SECTIONS
         *(.init .fini)
     }
 
-    /* Separate pages keep read-only and writable segments disjoint. */
-    . = ALIGN(0x1000);
+    /* Separate pages keep read-only and writable segments disjoint. OpenRISC has
+       the largest ones, of 8 KiB. */
+    . = ALIGN(0x2000);
     .rodata : {
         *(.rodata .rodata.* .srodata .srodata.*)
     }
 
-    . = ALIGN(0x1000);
+    . = ALIGN(0x2000);
     .data : {
         *(.data .data.* .sdata .sdata.*)
     }
@@ -31,7 +32,7 @@ SECTIONS
 
     /* crates/sim allocates the 1 MiB stack ending at vb_stack_top itself,
        so advance the location counter without emitting an overlapping segment. */
-    . = ALIGN(0x1000);
+    . = ALIGN(0x2000);
     . = . + 0x100000;
     vb_stack_top = .;
 

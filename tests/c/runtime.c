@@ -7,16 +7,36 @@
 #endif
 
 #ifndef VB_HOST
+#ifdef VB_SYSCALL_EXIT
+/* For QEMU, which stands in for Linux. In qemu/. */
+uint32_t vb_syscall(uint32_t number, uint32_t a, uint32_t b, uint32_t c);
+
+static void vb_put_byte(uint8_t byte) {
+    vb_syscall(VB_SYSCALL_WRITE, 1, (uint32_t)&byte, 1);
+}
+
+static void vb_finish(uint32_t status) {
+    vb_syscall(VB_SYSCALL_EXIT, status, 0, 0);
+}
+#else
 extern volatile uint8_t vb_output;
 extern volatile uint32_t vb_exit;
 
+static void vb_put_byte(uint8_t byte) {
+    vb_output = byte;
+}
+
+static void vb_finish(uint32_t status) {
+    vb_exit = status;
+}
+#endif
+
 int main(void);
 
-/* Entry point: crates/sim initializes the stack pointer before jumping here. */
+/* Entry point: crates/sim or QEMU sets the stack pointer before. */
 __attribute__((section(".text._start"), noreturn))
 void _start(void) {
-    int rc = main();
-    vb_exit = (uint32_t)rc;
+    vb_finish((uint32_t)main());
     for (;;) {
     }
 }
@@ -86,7 +106,7 @@ void vb_putc(char c) {
 #ifdef VB_HOST
     putchar((unsigned char)c);
 #else
-    vb_output = (uint8_t)c;
+    vb_put_byte((uint8_t)c);
 #endif
 }
 

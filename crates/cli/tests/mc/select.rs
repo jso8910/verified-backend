@@ -1,0 +1,540 @@
+//! Compiles random functions, runs them in the simulator, and compares the
+//! results with the same calculations in Rust.
+use std::{fmt::Write, path::PathBuf};
+
+use isa_spec::machine::Endianness;
+use model::TargetModel;
+use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+
+use crate::{
+    calls::{low_bits, words},
+    run,
+    tools::Tools,
+};
+
+/// How many different arguments each function gets.
+const INPUTS: usize = 6;
+/// The size of the variable that the functions use.
+const MEMORY: usize = 64;
+const WIDTHS: [u32; 4] = [8, 16, 32, 64];
+
+const BINARY: [&str; 13] = [
+    "add", "sub", "and", "or", "xor", "shl", "lshr", "ashr", "mul", "udiv", "sdiv", "urem", "srem",
+];
+const COMPARISONS: [&str; 10] = [
+    "eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge",
+];
+const INTRINSICS: [&str; 16] = [
+    "bswap",
+    "bitreverse",
+    "ctpop",
+    "ctlz",
+    "cttz",
+    "abs",
+    "umin",
+    "umax",
+    "smin",
+    "smax",
+    "uadd.sat",
+    "usub.sat",
+    "sadd.sat",
+    "ssub.sat",
+    "fshl",
+    "fshr",
+];
+
+fn signed(value: u64, width: u32) -> i64 {
+    (value << (64 - width)) as i64 >> (64 - width)
+}
+
+/// The result of an operation of LLVM, if it is defined.
+fn evaluate(operation: &str, width: u32, a: u64, b: u64) -> u64 {
+    let (sa, sb) = (signed(a, width), signed(b, width));
+    let (min, max) = (-1i128 << (width - 1), (1i128 << (width - 1)) - 1);
+    let clamp = |value: i128| value.clamp(min, max) as u64;
+    let shift = b as u32 % width;
+    let rotated = |left: u32| match left % width {
+        0 => a,
+        left => a << left | a >> (width - left),
+    };
+    let result = match operation {
+        "add" => a.wrapping_add(b),
+        "sub" => a.wrapping_sub(b),
+        "mul" => a.wrapping_mul(b),
+        "and" => a & b,
+        "or" => a | b,
+        "xor" => a ^ b,
+        "shl" => a << b,
+        "lshr" => a >> b,
+        "ashr" => (sa >> b) as u64,
+        "udiv" => a / b,
+        "urem" => a % b,
+        "sdiv" => (sa / sb) as u64,
+        "srem" => (sa % sb) as u64,
+        "eq" => (a == b).into(),
+        "ne" => (a != b).into(),
+        "ult" => (a < b).into(),
+        "ule" => (a <= b).into(),
+        "ugt" => (a > b).into(),
+        "uge" => (a >= b).into(),
+        "slt" => (sa < sb).into(),
+        "sle" => (sa <= sb).into(),
+        "sgt" => (sa > sb).into(),
+        "sge" => (sa >= sb).into(),
+        "bswap" => a.swap_bytes() >> (64 - width),
+        "bitreverse" => a.reverse_bits() >> (64 - width),
+        "ctpop" => a.count_ones().into(),
+        "ctlz" => (a.leading_zeros() - (64 - width)).into(),
+        "cttz" => a.trailing_zeros().min(width).into(),
+        "abs" => sa.unsigned_abs(),
+        "umin" => a.min(b),
+        "umax" => a.max(b),
+        "smin" => sa.min(sb) as u64,
+        "smax" => sa.max(sb) as u64,
+        "uadd.sat" => (u128::from(a) + u128::from(b)).min((1 << width) - 1) as u64,
+        "usub.sat" => a.saturating_sub(b),
+        "sadd.sat" => clamp(i128::from(sa) + i128::from(sb)),
+        "ssub.sat" => clamp(i128::from(sa) - i128::from(sb)),
+        // Both halves are the same, so these rotate.
+        "fshl" => rotated(shift),
+        "fshr" => rotated(width - shift),
+        _ => unreachable!("{operation}"),
+    };
+    low_bits(result, width)
+}
+
+/// Often a number at the edge of what an instruction can hold.
+fn random_number(rng: &mut StdRng, width: u32) -> u64 {
+    let power = 1u64 << rng.random_range(0..width);
+    let number = match rng.random_range(0..6) {
+        0 => power,
+        1 => power - 1,
+        2 => power.wrapping_neg(),
+        3 => !power,
+        4 => rng.random_range(0..32),
+        _ => rng.random(),
+    };
+    low_bits(number, width)
+}
+
+/// A value in a function, with what it is for each input.
+#[derive(Clone)]
+struct Value {
+    text: String,
+    width: u32,
+    is: [u64; INPUTS],
+}
+
+struct Function<'a> {
+    rng: &'a mut StdRng,
+    order: Endianness,
+    text: String,
+    values: Vec<Value>,
+    memory: [Vec<u8>; INPUTS],
+    /// For names.
+    count: usize,
+    /// The block that the next instruction is in.
+    block: String,
+}
+
+impl Function<'_> {
+    fn name(&mut self) -> String {
+        self.count += 1;
+        format!("%v{}", self.count)
+    }
+
+    fn line(&mut self, line: &str) {
+        writeln!(self.text, "  {line}").unwrap();
+    }
+
+    fn define(&mut self, width: u32, text: &str, is: impl FnMut(usize) -> u64) -> Value {
+        let name = self.name();
+        self.line(&format!("{name} = {text}"));
+        let value = Value {
+            text: name,
+            width,
+            is: std::array::from_fn(is),
+        };
+        self.values.push(value.clone());
+        value
+    }
+
+    fn constant(&mut self, width: u32) -> Value {
+        let number = random_number(self.rng, width);
+        Value {
+            text: signed(number, width).to_string(),
+            width,
+            is: [number; INPUTS],
+        }
+    }
+
+    /// An earlier value, converted to this width if there is none that has it.
+    fn value(&mut self, width: u32) -> Value {
+        let mut same = self.values.iter().filter(|value| value.width == width);
+        let latest = same.next_back().cloned();
+        let same: Vec<_> = self.values.iter().filter(|v| v.width == width).collect();
+        match latest {
+            Some(latest) if self.rng.random() => latest,
+            Some(_) => (*same.choose(self.rng).unwrap()).clone(),
+            None => {
+                let from = self.values.choose(self.rng).unwrap().clone();
+                self.convert(&from, width)
+            }
+        }
+    }
+
+    fn convert(&mut self, from: &Value, width: u32) -> Value {
+        let is_signed = self.rng.random();
+        let operation = match (width < from.width, is_signed) {
+            (true, _) => "trunc",
+            (false, true) => "sext",
+            (false, false) => "zext",
+        };
+        let text = format!("{operation} i{} {} to i{width}", from.width, from.text);
+        self.define(width, &text, |input| {
+            let value = from.is[input];
+            low_bits(
+                match operation {
+                    "sext" => signed(value, from.width) as u64,
+                    _ => value,
+                },
+                width,
+            )
+        })
+    }
+
+    fn operand(&mut self, width: u32) -> Value {
+        match self.rng.random_ratio(2, 5) {
+            true => self.constant(width),
+            false => self.value(width),
+        }
+    }
+
+    fn binary(&mut self, operation: &str, width: u32) -> Value {
+        let a = match self.rng.random_ratio(1, 10) {
+            true => self.constant(width),
+            false => self.value(width),
+        };
+        let mut b = self.operand(width);
+        // Avoids undefined results.
+        let limits = match operation {
+            "shl" | "lshr" | "ashr" => Some((width as u64 - 1, 0)),
+            "udiv" | "sdiv" | "urem" | "srem" => Some((low_bits(u64::MAX, width) >> 1, 1)),
+            _ => None,
+        };
+        if let Some((mask, bits)) = limits {
+            let limit = |value: u64| value & mask | bits;
+            b = match b.text.starts_with('%') {
+                false => Value {
+                    text: limit(b.is[0]).to_string(),
+                    is: b.is.map(limit),
+                    width,
+                },
+                true => {
+                    let text = format!("and i{width} {}, {mask}", b.text);
+                    let masked = self.define(width, &text, |input| b.is[input] & mask);
+                    let text = format!("or i{width} {}, {bits}", masked.text);
+                    self.define(width, &text, |input| masked.is[input] | bits)
+                }
+            };
+        }
+        let text = format!("{operation} i{width} {}, {}", a.text, b.text);
+        self.define(width, &text, |input| {
+            evaluate(operation, width, a.is[input], b.is[input])
+        })
+    }
+
+    fn compare(&mut self, operation: &str, width: u32) -> Value {
+        let (a, b) = (self.value(width), self.operand(width));
+        let text = format!("icmp {operation} i{width} {}, {}", a.text, b.text);
+        self.define(1, &text, |input| {
+            evaluate(operation, width, a.is[input], b.is[input])
+        })
+    }
+
+    fn intrinsic(&mut self, name: &str, width: u32) -> Value {
+        let (a, b) = (self.value(width), self.operand(width));
+        let (a_text, b_text) = (&a.text, &b.text);
+        let arguments = match name {
+            "bswap" | "bitreverse" | "ctpop" => format!("i{width} {a_text}"),
+            "ctlz" | "cttz" | "abs" => format!("i{width} {a_text}, i1 false"),
+            "fshl" | "fshr" => format!("i{width} {a_text}, i{width} {a_text}, i{width} {b_text}"),
+            _ => format!("i{width} {a_text}, i{width} {b_text}"),
+        };
+        let text = format!("call i{width} @llvm.{name}.i{width}({arguments})");
+        self.define(width, &text, |input| {
+            evaluate(name, width, a.is[input], b.is[input])
+        })
+    }
+
+    fn select(&mut self, width: u32) -> Value {
+        let (a, b) = (self.operand(width), self.operand(width));
+        let operation = *COMPARISONS.choose(self.rng).unwrap();
+        let condition = match self.rng.random_ratio(1, 5) {
+            true => self.value(1),
+            false => self.compare(operation, 32),
+        };
+        let text = format!(
+            "select i1 {}, i{width} {}, i{width} {}",
+            condition.text, a.text, b.text
+        );
+        self.define(width, &text, |input| match condition.is[input] {
+            1 => a.is[input],
+            _ => b.is[input],
+        })
+    }
+
+    /// A pointer into the variable, and where it points for each input.
+    fn address(&mut self, bytes: usize) -> (String, [usize; INPUTS]) {
+        let last = MEMORY - bytes;
+        if self.rng.random() {
+            let offset = self.rng.random_range(0..=last);
+            let text = format!("getelementptr (i8, ptr @memory, i32 {offset})");
+            return (text, [offset; INPUTS]);
+        }
+        let mut index = self.value(32);
+        let mask = (last + 1).next_power_of_two() / 2 - 1;
+        let text = format!("and i32 {}, {mask}", index.text);
+        index = self.define(32, &text, |input| index.is[input] & mask as u64);
+        let name = self.name();
+        self.line(&format!(
+            "{name} = getelementptr i8, ptr @memory, i32 {}",
+            index.text
+        ));
+        (name, index.is.map(|index| index as usize))
+    }
+
+    /// What the functions may say about the alignment of these addresses.
+    fn alignment(&mut self, addresses: &[usize]) -> u32 {
+        let known = addresses.iter().map(|a| a.trailing_zeros()).min().unwrap();
+        1 << self.rng.random_range(0..=known.min(3))
+    }
+
+    fn load(&mut self, width: u32) -> Value {
+        let bytes = width as usize / 8;
+        let (pointer, addresses) = self.address(bytes);
+        let alignment = self.alignment(&addresses);
+        let is_volatile = ["", "volatile "].choose(self.rng).unwrap();
+        let text = format!("load {is_volatile}i{width}, ptr {pointer}, align {alignment}");
+        let (memory, order) = (self.memory.clone(), self.order);
+        self.define(width, &text, |input| {
+            let start = addresses[input];
+            let bytes = memory[input][start..start + bytes].iter();
+            let join = |value, byte: &u8| value << 8 | u64::from(*byte);
+            match order {
+                Endianness::Big => bytes.fold(0, join),
+                Endianness::Little => bytes.rev().fold(0, join),
+            }
+        })
+    }
+
+    fn store(&mut self, width: u32) {
+        let bytes = width as usize / 8;
+        let value = self.operand(width);
+        let (pointer, addresses) = self.address(bytes);
+        let alignment = self.alignment(&addresses);
+        let is_volatile = ["", "volatile "].choose(self.rng).unwrap();
+        self.line(&format!(
+            "store {is_volatile}i{width} {}, ptr {pointer}, align {alignment}",
+            value.text
+        ));
+        for ((memory, address), value) in self.memory.iter_mut().zip(addresses).zip(value.is) {
+            let mut stored = value.to_le_bytes()[..bytes].to_vec();
+            if self.order == Endianness::Big {
+                stored.reverse();
+            }
+            memory[address..address + bytes].copy_from_slice(&stored);
+        }
+    }
+
+    fn start_block(&mut self, name: String) {
+        writeln!(self.text, "{name}:").unwrap();
+        self.block = name;
+    }
+
+    /// Runs one of two blocks, each with an operation.
+    fn branch(&mut self, comparison: &str, width: u32) -> Value {
+        let condition = self.compare(comparison, width);
+        self.count += 1;
+        let label = |part| format!("{part}{}", self.count);
+        let (then, otherwise, end) = (label("then"), label("else"), label("end"));
+        self.line(&format!(
+            "br i1 {}, label %{then}, label %{otherwise}",
+            condition.text
+        ));
+        let visible = self.values.len();
+        let mut results = vec![];
+        for block in [then, otherwise] {
+            self.start_block(block);
+            let operation = *["add", "xor"].choose(self.rng).unwrap();
+            let value = self.binary(operation, 32);
+            self.line(&format!("br label %{end}"));
+            self.values.truncate(visible);
+            results.push((value, self.block.clone()));
+        }
+        self.start_block(end);
+        let [(a, from_a), (b, from_b)] = &results[..] else {
+            unreachable!("two blocks")
+        };
+        let text = format!(
+            "phi i32 [ {}, %{from_a} ], [ {}, %{from_b} ]",
+            a.text, b.text
+        );
+        self.define(32, &text, |input| match condition.is[input] {
+            1 => a.is[input],
+            _ => b.is[input],
+        })
+    }
+
+    /// Chooses a number by another one, with enough cases for a table.
+    fn switch(&mut self) -> Value {
+        let on = self.value(32);
+        let first = random_number(self.rng, 32);
+        let text = format!("and i32 {}, 15", on.text);
+        let on = self.define(32, &text, |input| on.is[input] & 15);
+        let text = format!("add i32 {}, {first}", on.text);
+        let on = self.define(32, &text, |input| low_bits(on.is[input] + first, 32));
+        self.count += 1;
+        let (id, from) = (self.count, self.block.clone());
+        let default: u32 = self.rng.random();
+        let results: Vec<u32> = (0..12).map(|_| self.rng.random()).collect();
+        let mut cases = String::new();
+        let mut blocks = String::new();
+        let mut values = format!("[ {default}, %{from} ]");
+        for (case, result) in results.iter().enumerate() {
+            let number = first.wrapping_add(case as u64) as u32;
+            write!(cases, " i32 {number}, label %case{id}.{case}").unwrap();
+            write!(blocks, "case{id}.{case}:\n  br label %end{id}\n").unwrap();
+            write!(values, ", [ {result}, %case{id}.{case} ]").unwrap();
+        }
+        self.line(&format!(
+            "switch i32 {}, label %end{id} [{cases} ]",
+            on.text
+        ));
+        self.text += &blocks;
+        self.start_block(format!("end{id}"));
+        self.define(32, &format!("phi i32 {values}"), |input| {
+            let case = low_bits(on.is[input].wrapping_sub(first), 32) as usize;
+            (*results.get(case).unwrap_or(&default)).into()
+        })
+    }
+
+    /// Adds the operation with this number, of a kind that changes with it.
+    fn step(&mut self, number: usize) -> Value {
+        let width = WIDTHS[number % 4];
+        let number = number / 4;
+        let next = number / 8;
+        match number % 8 {
+            0 | 1 => self.binary(BINARY[(2 * next + number % 8) % BINARY.len()], width),
+            2 => {
+                let bit = self.compare(COMPARISONS[next % 10], width);
+                self.convert(&bit, 32)
+            }
+            3 => self.branch(COMPARISONS[next % 10], width),
+            4 => self.select(width),
+            5 => {
+                let mut name = INTRINSICS[next % 16];
+                if name == "bswap" && width == 8 {
+                    name = "ctpop";
+                }
+                self.intrinsic(name, width)
+            }
+            6 => {
+                self.store([8, 16, 32, 64, 24, 48][next % 6]);
+                self.load(width)
+            }
+            _ if next % 3 == 0 => self.switch(),
+            _ => self.load([24, 48][next % 2]),
+        }
+    }
+}
+
+/// A function with `steps` operations: its name and text, and results for each
+/// input.
+fn function(
+    function: &mut Function,
+    name: &str,
+    number: usize,
+    steps: usize,
+) -> (String, Vec<Vec<u32>>) {
+    let mut result = function.step(number);
+    for _ in 1..steps {
+        let next = function.rng.random_range(0..1000);
+        result = function.step(next);
+    }
+    let width = if result.width > 32 { 64 } else { 32 };
+    if result.width != width {
+        result = function.convert(&result, width);
+    }
+    function.line(&format!("ret i{width} {}", result.text));
+    let text = format!(
+        "define i{width} @{name}(i32 %a, i32 %b, i32 %c) {{\n{}}}\n",
+        function.text
+    );
+    let results = result.is.map(|value| words(value, width, function.order));
+    (text, results.to_vec())
+}
+
+fn check_functions(
+    model: &TargetModel,
+    tools: &Tools,
+    library: &[PathBuf],
+    (steps, count): (usize, usize),
+    arguments: &[&str],
+) {
+    let mut rng = StdRng::seed_from_u64(steps as u64);
+    let order = model.machine.data_endianness;
+    let mut memory = vec![0; MEMORY];
+    rng.fill(&mut memory[..]);
+    let bytes: Vec<_> = memory.iter().map(|byte| format!("i8 {byte}")).collect();
+    let mut ir = format!(
+        "@memory = global [{MEMORY} x i8] [{}], align 8\n",
+        bytes.join(", ")
+    );
+    let mut tests = vec![];
+    for number in 0..count {
+        let inputs: [[u32; 3]; INPUTS] =
+            std::array::from_fn(|_| std::array::from_fn(|_| random_number(&mut rng, 32) as u32));
+        let values = ["%a", "%b", "%c"]
+            .iter()
+            .enumerate()
+            .map(|(index, name)| Value {
+                text: name.to_string(),
+                width: 32,
+                is: inputs.map(|input| input[index].into()),
+            });
+        let mut state = Function {
+            order,
+            text: "entry:\n".into(),
+            values: values.collect(),
+            memory: std::array::from_fn(|_| memory.clone()),
+            count: 0,
+            block: "entry".into(),
+            rng: &mut rng,
+        };
+        let name = format!("f{number}");
+        let (text, results) = function(&mut state, &name, number, steps);
+        ir += &text;
+        tests.push((name, text, inputs, results));
+    }
+    let name = format!("select-{steps}{}.ll", arguments[0]);
+    let program = run::compile(model, tools, &name, &ir, arguments, library);
+    let mut caller = program.caller();
+    for (name, text, inputs, results) in &tests {
+        for (input, expected) in inputs.iter().zip(results) {
+            let found = run::call(&program, &mut caller, name, input);
+            assert_eq!(found[..expected.len()], expected[..], "{input:x?}\n{text}");
+        }
+    }
+    println!("{count} functions with {steps} operations give the right results {arguments:?}");
+}
+
+pub fn check(model: &TargetModel, tools: &Tools) {
+    let library = run::library(tools, "select-", &[]);
+    for level in ["-O2", "-O0"] {
+        for size in [(1, 1000), (30, 100)] {
+            let arguments = [level, "-verify-machineinstrs"];
+            check_functions(model, tools, &library, size, &arguments);
+        }
+    }
+}

@@ -15,7 +15,7 @@ namespace {
 class @ID@CodeEmitter : public MCCodeEmitter {
   MCContext &Ctx;
 
-  std::optional<MCFixup> fixupFor(const FormOperand &Operand,
+  std::optional<MCFixup> fixupFor(const Form &F, const FormOperand &Operand,
                                   const MCExpr *Expr) const;
 
 public:
@@ -29,7 +29,8 @@ public:
 
 /// Asks for the relocation that fills the operand's fields with an expression,
 /// if there is one.
-std::optional<MCFixup> @ID@CodeEmitter::fixupFor(const FormOperand &Operand,
+std::optional<MCFixup> @ID@CodeEmitter::fixupFor(const Form &F,
+                                                 const FormOperand &Operand,
                                                  const MCExpr *Expr) const {
   unsigned Specifier = 0;
   if (const auto *WithOperator = dyn_cast<MCSpecifierExpr>(Expr)) {
@@ -40,8 +41,12 @@ std::optional<MCFixup> @ID@CodeEmitter::fixupFor(const FormOperand &Operand,
       Expr = MCUnaryExpr::createPlus(Expr, Ctx, WithOperator->getLoc());
   }
   const FormRelocation *Found = Operand.relocationFor(Specifier);
-  if (!Found)
-    return std::nullopt;
+  if (!Found) {
+    if (Specifier != 0 || !Operand.WordBase)
+      return std::nullopt;
+    return MCFixup::create(0, Expr, FirstWordFixupKind + (&F - forms().data()),
+                           /*PCRel=*/true);
+  }
   // The fields hold the distance without the part that is always added.
   if (Operand.Kind == FormOperand::PCRelative && Operand.Parameter != 0)
     Expr = MCBinaryExpr::create(MCBinaryExpr::Sub, Expr,
@@ -66,7 +71,7 @@ void @ID@CodeEmitter::encodeInstruction(const MCInst &MI,
     uint64_t Fields = Operand.insert(~uint64_t(0));
     const MCOperand &MO = MI.getOperand(Operand.position());
     if (MO.isExpr()) {
-      if (std::optional<MCFixup> Fixup = fixupFor(Operand, MO.getExpr()))
+      if (std::optional<MCFixup> Fixup = fixupFor(*F, Operand, MO.getExpr()))
         Fixups.push_back(*Fixup);
       else
         Ctx.reportError(MI.getLoc(), Twine("no relocation for operand `") +

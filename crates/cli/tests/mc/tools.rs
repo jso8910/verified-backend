@@ -5,6 +5,7 @@ use std::{
     process::Command,
 };
 
+use isa_abi::Abi;
 use isa_spec::{
     bit::BitPattern,
     machine::word_to_bits,
@@ -19,6 +20,8 @@ pub struct Tools {
     /// For temporary files.
     directory: PathBuf,
     triple: String,
+    /// The ABI with the machine number of the generated target.
+    pub abi: Abi,
 }
 
 /// What a tool did.
@@ -51,7 +54,9 @@ impl Run {
 }
 
 impl Tools {
-    pub fn new(model: &TargetModel) -> Self {
+    pub fn new(model: &TargetModel, machine_number: u16) -> Self {
+        let mut abi = model.abi.clone();
+        abi.elf.machine = machine_number;
         let path = |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("no {name}")));
         let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&model.names.id);
         fs::create_dir_all(&directory).unwrap();
@@ -59,6 +64,7 @@ impl Tools {
             bin: path("VB_BIN"),
             directory,
             triple: format!("{}-unknown-elf", model.names.triple),
+            abi,
         }
     }
 

@@ -1,10 +1,350 @@
-// Stub for unit 15 (rules and legalizer).
-
 #include "LegalizerInfo.h"
+#include "ABI.h"
+#include "MachineFunctionInfo.h"
+#include "Rules.h"
 #include "Subtarget.h"
+#include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
+#include "llvm/CodeGen/GlobalISel/LegalizerHelper.h"
+#include "llvm/CodeGen/GlobalISel/MachineIRBuilder.h"
+#include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/IR/Intrinsics.h"
+#include "llvm/CodeGen/MachineJumpTableInfo.h"
+#include "llvm/CodeGen/MachineMemOperand.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
+#include "llvm/IR/DataLayout.h"
+#include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace llvm;
+using namespace llvm::@ID@;
+
+namespace {
+
+const LLT s1 = LLT::scalar(1);
+const LLT s8 = LLT::scalar(8);
+const LLT s16 = LLT::scalar(16);
+const LLT s32 = LLT::scalar(32);
+const LLT s64 = LLT::scalar(64);
+const LLT p0 = LLT::pointer(0, 32);
+
+/// Whether an access must become two, because of its size or alignment. Larger
+/// ones are split into words first.
+bool needsSplit(const LegalityQuery &Query) {
+  uint64_t Bits = Query.MMODescrs[0].MemoryTy.getSizeInBits();
+  return Bits % 8 == 0 &&
+         (!isPowerOf2_64(Bits) ||
+          (Bits <= 32 && StrictAlignment &&
+           Query.MMODescrs[0].AlignInBits < Bits));
+}
+
+/// How an access is split. The first part is at the lower address.
+struct Parts {
+  MachineMemOperand *First;
+  MachineMemOperand *Second;
+  Register SecondAddress;
+  /// How far left the bits of each part are in the value.
+  unsigned FirstShift = 0;
+  unsigned SecondShift = 0;
+
+  Parts(GLoadStore &MI, MachineIRBuilder &Builder) {
+    MachineFunction &MF = Builder.getMF();
+    MachineMemOperand &MMO = MI.getMMO();
+    uint64_t Size = MMO.getSize().getValue();
+    uint64_t FirstSize = isPowerOf2_64(Size) ? Size / 2 : bit_floor(Size);
+    First = MF.getMachineMemOperand(&MMO, 0, FirstSize);
+    Second = MF.getMachineMemOperand(&MMO, FirstSize, Size - FirstSize);
+    auto Distance = Builder.buildConstant(s32, FirstSize);
+    SecondAddress =
+        Builder.buildObjectPtrOffset(p0, MI.getPointerReg(), Distance)
+            .getReg(0);
+    if (Builder.getDataLayout().isBigEndian())
+      FirstShift = 8 * (Size - FirstSize);
+    else
+      SecondShift = 8 * FirstSize;
+  }
+};
+
+/// The integer type that can hold a value of type Ty and its parts.
+LLT typeOfParts(LLT Ty) {
+  return LLT::scalar(std::max<uint64_t>(32, PowerOf2Ceil(Ty.getSizeInBits())));
+}
+
+} // namespace
 
 @ID@LegalizerInfo::@ID@LegalizerInfo(const @ID@Subtarget &ST) {
+  auto Has = [](std::initializer_list<RuleOp> Ops) {
+    return all_of(Ops, RuleSelector::covers);
+  };
+
+  // Values of other sizes. All uses of these disappear with their operands.
+  getActionDefinitionsBuilder({G_ZEXT, G_SEXT, G_ANYEXT})
+      .legalIf([](const LegalityQuery &) { return false; })
+      .maxScalar(0, s32);
+  // Some stay where only unused copies need the result. Nothing selects them.
+  getActionDefinitionsBuilder(G_TRUNC)
+      .legalIf([](const LegalityQuery &Query) {
+        return Query.Types[1] == s32;
+      })
+      .maxScalar(1, s32);
+  for (unsigned Op : {G_MERGE_VALUES, G_UNMERGE_VALUES}) {
+    unsigned Big = Op == G_MERGE_VALUES ? 0 : 1;
+    getActionDefinitionsBuilder(Op)
+        .widenScalarToNextPow2(1 - Big, 32)
+        .widenScalarToNextPow2(Big, 32)
+        .clampScalar(1 - Big, s32, s32)
+        .clampScalar(Big, s32, s32);
+  }
+  getActionDefinitionsBuilder(G_SEXT_INREG)
+      .legalFor({s32})
+      .clampScalar(0, s32, s32)
+      .lower();
+  getActionDefinitionsBuilder({G_CONSTANT, G_IMPLICIT_DEF, G_FREEZE,
+                               G_CONSTANT_FOLD_BARRIER, G_PHI})
+      .legalFor({s32, p0})
+      .widenScalarToNextPow2(0)
+      .clampScalar(0, s32, s32);
+
+  getActionDefinitionsBuilder({G_ADD, G_SUB, G_AND, G_OR, G_XOR})
+      .legalFor({s32})
+      .widenScalarToNextPow2(0)
+      .clampScalar(0, s32, s32);
+  getActionDefinitionsBuilder({G_SHL, G_LSHR, G_ASHR})
+      .legalFor({{s32, s32}})
+      .widenScalarToNextPow2(0)
+      .clampScalar(1, s32, s32)
+      .clampScalar(0, s32, s32);
+  getActionDefinitionsBuilder(G_ICMP)
+      .legalFor({{s32, s32}, {s32, p0}})
+      .widenScalarToNextPow2(1)
+      .clampScalar(1, s32, s32)
+      .clampScalar(0, s32, s32);
+  getActionDefinitionsBuilder(G_SELECT)
+      .legalFor({{s32, s32}, {p0, s32}})
+      .widenScalarToNextPow2(0)
+      .clampScalar(0, s32, s32)
+      .clampScalar(1, s32, s32);
+
+  // Splitting a 64-bit product needs the upper half of a 32-bit one.
+  bool HasMul = Has({RuleOp::Mul}), HasMulhu = Has({RuleOp::Mulhu});
+  getActionDefinitionsBuilder(G_MUL)
+      .legalFor(HasMul, {s32})
+      .libcallFor({s32})
+      .libcallFor(!HasMul || !HasMulhu, {s64})
+      .widenScalarToNextPow2(0)
+      .clampScalar(0, s32, HasMul && HasMulhu ? s32 : s64);
+  getActionDefinitionsBuilder(G_UMULH).legalFor(HasMulhu, {s32}).lowerFor(
+      {s32});
+  getActionDefinitionsBuilder(G_SMULH)
+      .legalFor(Has({RuleOp::Mulhs}), {s32})
+      .lowerFor({s32});
+  getActionDefinitionsBuilder({G_UMULO, G_SMULO}).minScalar(0, s32).lower();
+  for (auto [Opcode, Op] :
+       {std::pair(G_UDIV, RuleOp::Divu), std::pair(G_SDIV, RuleOp::Divs)})
+    getActionDefinitionsBuilder(Opcode)
+        .legalFor(Has({Op}), {s32})
+        .libcallFor({s32, s64})
+        .widenScalarToNextPow2(0)
+        .clampScalar(0, s32, s64);
+  for (auto [Opcode, Op, Div] :
+       {std::tuple(G_UREM, RuleOp::Remu, RuleOp::Divu),
+        std::tuple(G_SREM, RuleOp::Rems, RuleOp::Divs)}) {
+    // Otherwise what remains is a - a / b * b.
+    bool HasDivision = Has({Div, RuleOp::Mul});
+    getActionDefinitionsBuilder(Opcode)
+        .legalFor(Has({Op}), {s32})
+        .lowerIf([=](const LegalityQuery &Query) {
+          return HasDivision && Query.Types[0] == s32;
+        })
+        .libcallFor({s32, s64})
+        .widenScalarToNextPow2(0)
+        .clampScalar(0, s32, s64);
+  }
+
+  // LLVM writes these with the operations above.
+  getActionDefinitionsBuilder({G_UADDE, G_UADDO, G_USUBE, G_USUBO, G_UADDSAT,
+                               G_SADDSAT, G_USUBSAT, G_SSUBSAT, G_SSHLSAT,
+                               G_USHLSAT, G_FSHL, G_FSHR, G_ROTL, G_ROTR,
+                               G_UDIVREM, G_SDIVREM, G_ABS, G_ABDS, G_ABDU,
+                               G_SMIN, G_SMAX, G_UMIN, G_UMAX, G_SCMP, G_UCMP})
+      .lower();
+  getActionDefinitionsBuilder({G_SADDE, G_SADDO, G_SSUBE, G_SSUBO})
+      .minScalar(0, s32)
+      .lower();
+  getActionDefinitionsBuilder({G_BSWAP, G_BITREVERSE})
+      .maxScalar(0, s32)
+      .lower();
+  getActionDefinitionsBuilder(
+      {G_CTLZ, G_CTTZ, G_CTLZ_ZERO_POISON, G_CTTZ_ZERO_POISON})
+      .clampScalar(0, s32, s32)
+      .scalarSameSizeAs(1, 0)
+      .lower();
+  getActionDefinitionsBuilder(G_CTPOP)
+      .clampScalar(0, s32, s32)
+      .scalarSameSizeAs(1, 0)
+      .lower();
+
+  getActionDefinitionsBuilder({G_LOAD, G_STORE})
+      .customIf(needsSplit)
+      .legalForTypesWithMemDesc({{s32, p0, s8, 8},
+                                 {s32, p0, s16, 8},
+                                 {s32, p0, s32, 8},
+                                 {p0, p0, s32, 8}})
+      .lowerIfMemSizeNotByteSizePow2()
+      .widenScalarToNextPow2(0)
+      .clampScalar(0, s32, s32);
+  getActionDefinitionsBuilder({G_SEXTLOAD, G_ZEXTLOAD})
+      .customIf(needsSplit)
+      .legalForTypesWithMemDesc({{s32, p0, s8, 8}, {s32, p0, s16, 8}})
+      .widenScalarToNextPow2(0)
+      .clampScalar(0, s32, s32)
+      .lower();
+  getActionDefinitionsBuilder({G_PTR_ADD, G_PTRMASK}).legalFor({{p0, s32}});
+  getActionDefinitionsBuilder(G_PTRTOINT)
+      .legalFor({{s32, p0}})
+      .clampScalar(0, s32, s32);
+  getActionDefinitionsBuilder(G_INTTOPTR)
+      .legalFor({{p0, s32}})
+      .clampScalar(1, s32, s32);
+  getActionDefinitionsBuilder({G_GLOBAL_VALUE, G_BLOCK_ADDR, G_JUMP_TABLE,
+                               G_CONSTANT_POOL, G_FRAME_INDEX, G_BRINDIRECT})
+      .legalFor({p0});
+  getActionDefinitionsBuilder({G_MEMCPY, G_MEMMOVE, G_MEMSET}).libcall();
+  getActionDefinitionsBuilder({G_MEMCPY_INLINE, G_MEMSET_INLINE}).lower();
+  getActionDefinitionsBuilder({G_DYN_STACKALLOC, G_STACKSAVE, G_STACKRESTORE})
+      .lower();
+  getActionDefinitionsBuilder(G_VASTART).customFor({p0});
+
+  getActionDefinitionsBuilder(G_BR).alwaysLegal();
+  getActionDefinitionsBuilder(G_BRCOND).legalFor({s32}).minScalar(0, s32);
+  getActionDefinitionsBuilder(G_BRJT).customFor({{p0, s32}});
+
+  // Library calls with 128-bit numbers are not supported, because LLVM does not
+  // pass them by pointer.
+  getActionDefinitionsBuilder(
+      {G_FADD,       G_FSUB,          G_FMUL,          G_FDIV,
+       G_FREM,       G_FMA,           G_FSQRT,         G_FMAXNUM,
+       G_FMINNUM,    G_FMAXIMUMNUM,   G_FMINIMUMNUM,   G_FCEIL,
+       G_FFLOOR,     G_FRINT,         G_FNEARBYINT,    G_INTRINSIC_TRUNC,
+       G_FPOW,       G_INTRINSIC_ROUND, G_INTRINSIC_ROUNDEVEN})
+      .libcallFor({s32, s64});
+  getActionDefinitionsBuilder({G_FNEG, G_FABS, G_FCONSTANT})
+      .lowerFor({s32, s64});
+  getActionDefinitionsBuilder({G_FCOPYSIGN, G_IS_FPCLASS, G_FMAD}).lower();
+  getActionDefinitionsBuilder(G_FPTRUNC).libcallFor({{s32, s64}});
+  getActionDefinitionsBuilder(G_FPEXT).libcallFor({{s64, s32}});
+  getActionDefinitionsBuilder(G_FCMP)
+      .clampScalar(0, s32, s32)
+      .libcallFor({{s32, s32}, {s32, s64}});
+  getActionDefinitionsBuilder({G_FPTOSI, G_FPTOUI})
+      .widenScalarToNextPow2(0)
+      .minScalar(0, s32)
+      .libcallFor({{s32, s32}, {s64, s32}, {s32, s64}, {s64, s64}});
+  getActionDefinitionsBuilder({G_SITOFP, G_UITOFP})
+      .widenScalarToNextPow2(1)
+      .minScalar(1, s32)
+      .libcallFor({{s32, s32}, {s64, s32}, {s32, s64}, {s64, s64}});
+
   verify(*ST.getInstrInfo());
+}
+
+bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
+                                       MachineInstr &MI,
+                                       LostDebugLocObserver &) const {
+  MachineIRBuilder &Builder = Helper.MIRBuilder;
+  if (auto *Load = dyn_cast<GAnyLoad>(&MI))
+    splitLoad(*Load, Builder);
+  else if (auto *Store = dyn_cast<GStore>(&MI))
+    splitStore(*Store, Builder);
+  else if (MI.getOpcode() == G_BRJT)
+    legalizeJumpTable(MI, Builder);
+  else if (MI.getOpcode() == G_VASTART)
+    legalizeVAStart(MI, Builder);
+  else
+    return false;
+  MI.eraseFromParent();
+  return true;
+}
+
+void @ID@LegalizerInfo::splitLoad(GAnyLoad &MI,
+                                  MachineIRBuilder &Builder) const {
+  Register Result = MI.getDstReg();
+  LLT Ty = Builder.getMRI()->getType(Result);
+  LLT Whole = typeOfParts(Ty);
+  Parts P(MI, Builder);
+  // Only the upper part decides about the bits above both.
+  auto LoadPart = [&](Register Address, MachineMemOperand &MMO,
+                      unsigned Shift) {
+    unsigned Opcode = Shift == 0 ? unsigned(G_ZEXTLOAD) : MI.getOpcode();
+    auto Part = Builder.buildLoadInstr(Opcode, Whole, Address, MMO);
+    if (Shift == 0)
+      return Part.getReg(0);
+    return Builder.buildShl(Whole, Part, Builder.buildConstant(s32, Shift))
+        .getReg(0);
+  };
+  Register First = LoadPart(MI.getPointerReg(), *P.First, P.FirstShift);
+  Register Second = LoadPart(P.SecondAddress, *P.Second, P.SecondShift);
+  auto Value = Builder.buildOr(Whole, First, Second);
+  if (Ty.isPointer())
+    Builder.buildIntToPtr(Result, Value);
+  else
+    Builder.buildAnyExtOrTrunc(Result, Value);
+}
+
+void @ID@LegalizerInfo::splitStore(GStore &MI,
+                                   MachineIRBuilder &Builder) const {
+  Register Value = MI.getValueReg();
+  LLT Ty = Builder.getMRI()->getType(Value);
+  LLT Whole = typeOfParts(Ty);
+  if (Ty.isPointer())
+    Value = Builder.buildPtrToInt(s32, Value).getReg(0);
+  else
+    Value = Builder.buildAnyExtOrTrunc(Whole, Value).getReg(0);
+  Parts P(MI, Builder);
+  auto StorePart = [&](Register Address, MachineMemOperand &MMO,
+                       unsigned Shift) {
+    Register Part = Value;
+    if (Shift != 0)
+      Part = Builder.buildLShr(Whole, Value, Builder.buildConstant(s32, Shift))
+                 .getReg(0);
+    Builder.buildStore(Part, Address, MMO);
+  };
+  StorePart(MI.getPointerReg(), *P.First, P.FirstShift);
+  StorePart(P.SecondAddress, *P.Second, P.SecondShift);
+}
+
+void @ID@LegalizerInfo::legalizeJumpTable(MachineInstr &MI,
+                                          MachineIRBuilder &Builder) const {
+  MachineFunction &MF = Builder.getMF();
+  const MachineJumpTableInfo &Tables = *MF.getJumpTableInfo();
+  if (Tables.getEntryKind() != MachineJumpTableInfo::EK_BlockAddress)
+    reportFatalUsageError("position-independent code is not supported");
+  // Each entry is the address of a block.
+  auto Distance = Builder.buildShl(s32, MI.getOperand(2),
+                                   Builder.buildConstant(s32, 2));
+  auto Address = Builder.buildPtrAdd(p0, MI.getOperand(0), Distance);
+  auto Target = Builder.buildLoad(p0, Address,
+                                  MachinePointerInfo::getJumpTable(MF),
+                                  Align(4), MachineMemOperand::MOInvariant);
+  Builder.buildBrIndirect(Target.getReg(0));
+}
+
+void @ID@LegalizerInfo::legalizeVAStart(MachineInstr &MI,
+                                        MachineIRBuilder &Builder) const {
+  // A va_list points to the next argument.
+  auto *Info = Builder.getMF().getInfo<@ID@MachineFunctionInfo>();
+  auto Address = Builder.buildFrameIndex(p0, Info->VariadicArguments);
+  Builder.buildStore(Address, MI.getOperand(0), **MI.memoperands_begin());
+}
+
+bool @ID@LegalizerInfo::legalizeIntrinsic(LegalizerHelper &Helper,
+                                          MachineInstr &MI) const {
+  // The selector reports intrinsics that it does not support.
+  if (cast<GIntrinsic>(MI).getIntrinsicID() != Intrinsic::vacopy)
+    return true;
+  MachineIRBuilder &Builder = Helper.MIRBuilder;
+  Register To = MI.getOperand(1).getReg(), From = MI.getOperand(2).getReg();
+  auto List = Builder.buildLoad(p0, From, MachinePointerInfo(), Align(4));
+  Builder.buildStore(List, To, MachinePointerInfo(), Align(4));
+  MI.eraseFromParent();
+  return true;
 }
