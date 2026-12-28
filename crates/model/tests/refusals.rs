@@ -311,11 +311,11 @@ fn short_register_operands() {
 }
 
 #[test]
-fn zero_register() {
+fn hard_wired_register() {
     let mut target = plain_with(vec![]);
-    target.abi.registers.zero = Some(gpr(5));
+    target.abi.registers.constants = vec![(gpr(5), 0)];
     target.abi.registers.roles[5].preservation = Preservation::Reserved;
-    refuse(&target, &["ADD", "always zero"]);
+    refuse(&target, &["ADD", "hard-wired"]);
 }
 
 #[test]
@@ -434,12 +434,7 @@ fn calls_through_the_stack() {
     let with_load = |load: Toy, expected: &[i64]| {
         let mut target = with_call("call", 0, -4);
         target.abi.registers.return_address = ReturnAddress::Stack { offset: -4 };
-        let instructions = &mut target.machine.isa.instructions;
-        instructions.retain(|i| !["ret", "call_register"].contains(&&*i.name));
-        instructions.push(load.0);
-        let forms = &mut target.machine.syntax.forms;
-        forms.retain(|f| !["ret", "call_register"].contains(&&*f.instruction));
-        forms.push(load.1);
+        target.replace(&["ret", "call_register"], [load]);
         let model = TargetModel::derive(&target.machine, &target.abi);
         let model = model.unwrap_or_else(|error| panic!("{error}"));
         Checker::new(&model).check_all(300);

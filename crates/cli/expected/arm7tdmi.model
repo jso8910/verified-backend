@@ -3,7 +3,7 @@ nop: MOV_R rd=0 rm=0
 jump: B target=<argument>
 jump to register: MOV_R_PC rm=<argument>
 call: BL target=<argument>
-call to register: none
+call to register: MOV_R rd=14 rm=15; MOV_R_PC rm=<argument>
 return: MOV_R_PC rm=14
 
 SUB_I: 4 bytes
