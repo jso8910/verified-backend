@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "14d1116a1821df9501c1cd4f36e98e3a7fafeefe" }
+isa-arm = { git = "https://github.com/jso8910/isa-spec", rev = "14d1116a1821df9501c1cd4f36e98e3a7fafeefe" }
+isa-riscv = { git = "https://github.com/jso8910/isa-spec", rev = "14d1116a1821df9501c1cd4f36e98e3a7fafeefe" }
+isa-spec = { git = "https://github.com/jso8910/isa-spec", rev = "14d1116a1821df9501c1cd4f36e98e3a7fafeefe" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# Z3 checks and program simulation are too slow without optimization.
+[profile.dev]
+opt-level = 1

@@ -1,6 +1,7 @@
 # Sources and attribution
 
 - Jason Rosenzweig proposed the project: an LLM-guided compiler backend whose rules are each formally verified, built through a restricted tool. He made the decisions in [decisions.md](decisions.md).
+- Claude planned the generator and coordinates its implementation. Claude and Gemini, through the agy command-line tool, implement separate units. Each pull request names its author.
 - Claude wrote the initial documentation and the list of LLVM backend parts that the decisions answer.
 
 Background only, nothing copied:

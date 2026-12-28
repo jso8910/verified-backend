@@ -39,7 +39,7 @@ Decided by Jason Rosenzweig on 27 December 2026. Decisions marked † were made 
 | Call lowering | Deterministic |
 | Legalization | LLVM's code splits types and calls library functions. The LLM supplies proved rules for operations. † See below. |
 | Combining | LLM |
-| Register bank selection | Deterministic. The documentation must state what is supported so far. |
+| Register bank selection | Deterministic. One bank so far, see [unsupported ISAs](unsupported.md). |
 | Instruction selection | LLM, with proofs † |
 | Constant loading | LLM |
 | Register allocation | LLVM's allocator |
@@ -87,6 +87,25 @@ The default timeout must be generous enough that ordinary rules do not hit it. C
 
 If all fail, reject the rule and record it as unproved, which is different from wrong. Never accept a rule on partial testing. Avoid relying on long overnight runs.
 
+## LLVM †
+
+- Pinned to release 23.1.7, revision `6532c21545b74e8dbc62183785d397da73e2442e`.
+- One fixed patch, `llvm/fixed.patch`, adds placeholder targets that read generated files from a separate directory. The LLVM source is the same for every ISA.
+
+## Supported ISAs †
+
+32-bit registers, one register bank and a stack that grows downwards. Anything else must fail with an error that names the problem. [Unsupported ISAs](unsupported.md) explains each case.
+
+The generator is tested on toy ISAs, RV32IM, ARM32, OpenRISC 1000 and Lanai.
+
+## Stand-in rules †
+
+Compiling a program needs the parts that the LLM will supply. Until the prover exists, small hand-written rule files take their place in tests. They are marked unproved, and the tool refuses them unless it is given `--allow-unproved`.
+
+## Development †
+
+Claude and agy workers implement separate units, at most three at once. Each unit is reviewed and tested in its own pull request.
+
 ## Open
 
-1. Which LLVM revision to pin, and how generated files enter its source tree.
+None.

@@ -6,6 +6,7 @@
 - Keep the checker, generators and templates independent of any one ISA. Take register names, widths and conventions from the ISA specification and ABI.
 - Say exactly what is proved, what is only tested and what is trusted. Never describe the whole backend as verified. Keep failed proofs and unsupported cases visible.
 - Test the checker with rules that are deliberately wrong, not only with correct ones.
+- Keep the codebase clean. Do not copy code, or write a second function that does nearly what an existing one does. Search for an existing helper first, then extend it, or move the shared part to one place. This applies to generated C++ templates, test helpers and scripts too. Near-duplicates are almost always fixable, so treat them as a defect in review.
 - Write the tool in Rust. Pin `isa-spec` and LLVM to exact revisions.
 - Comment non-obvious logic, invariants and correctness assumptions. Keep documentation clear, concise and current, in the same change as the behavior.
 - Keep [docs/attribution.md](docs/attribution.md) current for every new source, idea, dependency or borrowed code. Never invent missing credits.
