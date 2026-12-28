@@ -1,0 +1,4 @@
+ADDEQ r0, r1, r2 => addeq r0, r1, r2
+add r0,r1,r2,lsl#3 => add r0, r1, r2, lsl #3
+ldm r0!, {r1-r3,r5} => ldm r0!, {r1, r2, r3, r5}
+add r0, r1, #(1 << 8) => add r0, r1, #256

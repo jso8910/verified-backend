@@ -1,0 +1,24 @@
+foobar a0, a1, a2 => unknown instruction
+ad d a0, a1, a2 => unknown instruction
+adda0, a1, a2 => unknown instruction
+add a0, a1 => too few operands
+add a0, a1, a2, a3 => unexpected token
+add a0 a1, a2 => unexpected token
+lw a0, 4(sp => too few operands
+add a0, a1, x99 => expected a register
+add a0, a1, 5 => expected a register
+add A0, a1, a2 => expected a register
+addi a0, a1, 2048 => number out of range or misaligned
+addi a0, a1, -2049 => number out of range or misaligned
+slli a0, a1, 32 => number out of range or misaligned
+beq a0, a1, 3 => number out of range or misaligned
+addi a0, a1, %bogus(sym) => expected an expression
+addi a0, a1, %lo(sym => expected an expression
+addi a0, a1, %hi(sym) => symbol or operator not allowed here
+addi a0, a1, sym => symbol or operator not allowed here
+addi a0, a1, 1/0 => symbol or operator not allowed here
+addi a0, a1, 1b => expected an expression
+fence xyz, rw => unexpected token
+fence wi, rw => unexpected token
+x = 8; beq a0, a1, x => a symbol that is an address must be set after its use
+lui a0, %HI(sym) => expected an expression

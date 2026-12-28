@@ -112,6 +112,9 @@ One table in each target says how relocations change bits. The assembler and LLD
 - When alignment leaves a gap that no whole number of instructions can fill, the assembler fills the rest with zeros if it follows data, and reports an error if an instruction could start there.
 - `Target.td` marks an instruction as a return only if it can do nothing else. Others, such as `jalr`, are calls or indirect branches. Pseudo-instructions can describe them more exactly later.
 - An assembly operand that names a one-bit register is refused.
+- The assembler tries every form and takes the shortest instruction that fits the numbers, or for a symbol the one that reaches furthest. It never replaces an instruction later, when the distance is known.
+- An operand must fit as it is written. `0xffffffff` is not accepted for -1.
+- A symbol that was set to a number before its use, as in `x = 8`, is that number. Where an address is expected, that is an error, because LLVM would read the number as a distance or a field.
 
 ## Supported ISAs †
 

@@ -1,6 +1,6 @@
 //! Assembles instructions and data, with numbers and with symbols that the
 //! assembler or the linker resolves.
-use std::{fmt::Write, path::Path};
+use std::{fmt::Write, fs, path::Path};
 
 use isa_abi::elf::{AddendStorage, Bits, ByteOrder, Formula, Patch, Relocation};
 use isa_spec::syntax::{AsmInstruction, OperandKind, Token};
@@ -14,11 +14,55 @@ use crate::{
     tools::{ElfFile, Run, Tools, decode, print, stored},
 };
 
-pub fn check(model: &TargetModel, tools: &Tools) {
+pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
+    check_cases(isa, tools);
     check_numbers(model, tools);
     check_symbols(model, tools);
     check_padding(model, tools);
     check_directives(model, tools);
+}
+
+/// The statements in `tests/asm`, whose README describes the files.
+fn check_cases(isa: &str, tools: &Tools) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/asm");
+    let cases = |kind: &str| -> Vec<(String, String)> {
+        let path = directory.join(format!("{isa}.{kind}"));
+        let text = if path.exists() {
+            fs::read_to_string(path).unwrap()
+        } else {
+            String::new()
+        };
+        let cases = text
+            .lines()
+            .map(|line| line.split_once(" => ").expect("has =>"));
+        cases
+            .map(|(left, right)| (left.into(), right.into()))
+            .collect()
+    };
+    let assemble_all = |name: &str, statements: Vec<String>| {
+        let run = assemble(tools, name, &(statements.join("\n") + "\n"));
+        (
+            run,
+            tools.path(&format!("{name}.s")),
+            tools.path(&format!("{name}.o")),
+        )
+    };
+
+    let (left, right): (Vec<_>, Vec<_>) = cases("same").into_iter().unzip();
+    let count = left.len();
+    let (run, _, left) = assemble_all("same-left", left);
+    run.succeeded();
+    let (run, _, right) = assemble_all("same-right", right);
+    run.succeeded();
+    assert_same(&left, &ElfFile::read(&right).text);
+
+    let (statements, messages): (Vec<_>, Vec<_>) = cases("refused").into_iter().unzip();
+    let (run, source, _) = assemble_all("refused-cases", statements);
+    let messages = messages.iter().map(|message| format!("error: {message}"));
+    let messages: Vec<_> = messages.collect();
+    let expected: Vec<_> = (1..).zip(messages.iter().map(String::as_str)).collect();
+    assert_eq!(run.complaints(&source), expected);
+    println!("{count} equal statements, {} refused", expected.len());
 }
 
 /// Every instruction that the printer can write assembles to the same bytes.
@@ -246,7 +290,7 @@ impl Source {
             Definition::Elsewhere => {
                 writeln!(self.others, ".globl {symbol}\n{symbol} = {address}").unwrap();
             }
-            Definition::Absolute => writeln!(self.text, "{symbol} = {address}").unwrap(),
+            Definition::Absolute => {}
             Definition::Label | Definition::Difference => {
                 writeln!(self.text, "{symbol} = . + {distance}").unwrap();
             }
@@ -257,6 +301,10 @@ impl Source {
             ""
         };
         self.push_line(used, &format!("{symbol}+{addend}{place}"));
+        if definition == Definition::Absolute {
+            // Before its use, this would be a number and not an address.
+            writeln!(self.text, "{symbol} = {address}").unwrap();
+        }
     }
 
     fn push_line(&mut self, used: &Use, symbol: &str) {

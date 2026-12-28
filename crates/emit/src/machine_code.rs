@@ -10,6 +10,8 @@ pub fn emit(model: &TargetModel, machine_number: u16, files: &mut Files) -> Resu
     let id = ("ID", &*model.names.id);
     let name = ("NAME", &*model.names.triple);
     for template in [
+        template!("AsmParser/AsmParser.cpp"),
+        template!("AsmParser/CMakeLists.txt"),
         template!("Disassembler/CMakeLists.txt"),
         template!("Disassembler/Disassembler.cpp"),
         template!("LLD/Target.cpp"),

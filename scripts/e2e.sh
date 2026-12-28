@@ -56,7 +56,7 @@ mc)
     # The tests do not use the last two. They compile the remaining files.
     scripts/build-llvm.sh --targets "$targets" "$build" \
         llvm-mc lld yaml2obj llvm-objdump llc clangCodeGen
-    VB_ISA=$isa VB_TARGETS=$PWD/$targets \
+    VB_ISA=$isa \
         VB_BIN=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}/build/$build/bin \
         cargo test --quiet --package cli --test mc -- --ignored --nocapture
     echo "$isa mc: ok"

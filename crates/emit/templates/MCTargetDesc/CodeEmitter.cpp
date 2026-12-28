@@ -35,6 +35,9 @@ std::optional<MCFixup> @ID@CodeEmitter::fixupFor(const FormOperand &Operand,
   if (const auto *WithOperator = dyn_cast<MCSpecifierExpr>(Expr)) {
     Specifier = WithOperator->getSpecifier();
     Expr = WithOperator->getSubExpr();
+    // A number has no source location, which error messages need.
+    if (isa<MCConstantExpr>(Expr))
+      Expr = MCUnaryExpr::createPlus(Expr, Ctx, WithOperator->getLoc());
   }
   const FormRelocation *Found = Operand.relocationFor(Specifier);
   if (!Found)
