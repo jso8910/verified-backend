@@ -530,7 +530,7 @@ fn check_functions(
 }
 
 pub fn check(model: &TargetModel, tools: &Tools) {
-    let library = run::library(tools, "select-");
+    let library = run::library(tools, "select-", &[]);
     for level in ["-O2", "-O0"] {
         for size in [(1, 1000), (30, 100)] {
             let arguments = [level, "-verify-machineinstrs"];

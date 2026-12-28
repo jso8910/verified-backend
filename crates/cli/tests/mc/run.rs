@@ -1,6 +1,7 @@
 //! Runs compiled functions and C programs in the simulator.
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -51,29 +52,35 @@ pub fn compile(
     );
     // The tests call single functions, so there is no program to start.
     let options = ["--entry=0", "--defsym=main=0"];
-    link(model, tools, name, &[object], libraries, &options)
+    load(
+        model,
+        tools,
+        &link(tools, name, &object, libraries, &options),
+    )
 }
 
-/// Takes from `libraries` only the files that the program needs.
+/// Links a program with those of the `libraries` that it needs, and returns its
+/// path.
 fn link(
-    model: &TargetModel,
     tools: &Tools,
     name: &str,
-    objects: &[PathBuf],
+    object: &Path,
     libraries: &[PathBuf],
     options: &[&str],
-) -> Program {
+) -> PathBuf {
     let script = format!("{PROGRAMS}/link.ld");
-    let elf = tools.path(&format!("{name}.elf"));
-    let mut arguments = vec!["-T", &script, "-o", elf.to_str().unwrap()];
+    let program = tools.path(&format!("{name}.elf"));
+    let mut arguments = vec!["-T", &script, "-o", program.to_str().unwrap()];
     arguments.extend(options);
-    arguments.extend(objects.iter().map(|path| path.to_str().unwrap()));
-    arguments.push("--start-lib");
+    arguments.extend([object.to_str().unwrap(), "--start-lib"]);
     arguments.extend(libraries.iter().map(|path| path.to_str().unwrap()));
     arguments.push("--end-lib");
     tools.run("ld.lld", &arguments, &[]).succeeded();
-    let elf = fs::read(elf).unwrap();
-    Program::load(model.machine, &tools.abi, &elf).unwrap()
+    program
+}
+
+fn load(model: &TargetModel, tools: &Tools, program: &Path) -> Program {
+    Program::load(model.machine, &tools.abi, &fs::read(program).unwrap()).unwrap()
 }
 
 /// Calls a function and returns the contents of the result registers.
@@ -120,17 +127,16 @@ fn compile_c(
     tools: &Tools,
     prefix: &str,
     files: &[PathBuf],
-    level: &str,
+    options: &[&str],
 ) -> Vec<Result<PathBuf, String>> {
     in_parallel(files, |file| {
         let name = file.file_stem().unwrap().to_str().unwrap();
-        let object = tools.path(&format!("{prefix}{name}{level}.o"));
+        let object = tools.path(&format!("{prefix}{name}.o"));
         let arguments = [
             "-std=gnu17",
             "-ffreestanding",
             "-ffunction-sections",
             "-c",
-            level,
             "-o",
             object.to_str().unwrap(),
         ];
@@ -139,17 +145,18 @@ fn compile_c(
             "long_branch" => &["-Xclang", "-mcmodel=large"],
             _ => &[],
         };
-        let run = tools.clang(&[&arguments, model].concat(), file);
+        let run = tools.clang(&[&arguments, options, model].concat(), file);
         match run.success {
             true => Ok(object),
-            false => Err(format!("{name} {level}: {}", run.errors)),
+            false => Err(format!("{name} {options:?}: {}", run.errors)),
         }
     })
 }
 
 /// The functions that compiled code can call: those in `runtime.c`, and LLVM's
-/// compiler-rt. `prefix` keeps the files of parallel tests apart.
-pub fn library(tools: &Tools, prefix: &str) -> Vec<PathBuf> {
+/// compiler-rt. `prefix` keeps the files of parallel tests apart, and `options`
+/// are for Clang.
+pub fn library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
     let root = std::env::var_os("VB_ROOT").map(PathBuf::from);
     let root = root.unwrap_or_else(|| {
         let home = std::env::home_dir().expect("there is a home directory");
@@ -159,56 +166,151 @@ pub fn library(tools: &Tools, prefix: &str) -> Vec<PathBuf> {
     let list = fs::read_to_string(format!("{PROGRAMS}/builtins.txt")).unwrap();
     let mut files: Vec<_> = list.lines().map(|name| builtins.join(name)).collect();
     files.push(format!("{PROGRAMS}/runtime.c").into());
-    let objects = compile_c(tools, prefix, &files, "-O2");
+    let objects = compile_c(tools, prefix, &files, &[&["-O2"], options].concat());
     objects
         .into_iter()
         .map(|object| object.unwrap_or_else(|error| panic!("{error}")))
         .collect()
 }
 
+/// Runs programs of the target.
+enum Machine<'a> {
+    Simulator(&'a TargetModel<'a>),
+    /// QEMU knows the ISA from its own source, not from ours.
+    Qemu(Qemu),
+}
+
+struct Qemu {
+    command: &'static str,
+    /// The ELF number of the ISA. That of the generated target is another one.
+    machine_number: u16,
+    /// Linux's numbers for writing and exiting.
+    write: u8,
+    exit: u8,
+}
+
+fn qemu(isa: &str) -> Option<Qemu> {
+    let (command, machine_number, write, exit) = match isa {
+        "rv32im" => ("qemu-riscv32", 243, 64, 93),
+        "or1k" => ("qemu-or1k", 92, 64, 93),
+        "arm7tdmi" => ("qemu-arm", 40, 4, 1),
+        _ => return None,
+    };
+    Some(Qemu {
+        command,
+        machine_number,
+        write,
+        exit,
+    })
+}
+
+impl Machine<'_> {
+    fn library(&self, isa: &str, tools: &Tools) -> Vec<PathBuf> {
+        let Self::Qemu(qemu) = self else {
+            return library(tools, "programs-", &[]);
+        };
+        let options = [("WRITE", qemu.write), ("EXIT", qemu.exit)]
+            .map(|(name, number)| format!("-DVB_SYSCALL_{name}={number}"));
+        let mut library = library(tools, "qemu-", &[&options[0], &options[1]]);
+        let object = tools.path("qemu-syscall.o");
+        let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
+        let source = format!("{PROGRAMS}/qemu/{isa}.s");
+        tools.llvm_mc(&output, Path::new(&source)).succeeded();
+        library.push(object);
+        library
+    }
+
+    /// The exit status, and what the program prints.
+    fn run(&self, tools: &Tools, program: &Path) -> Result<(u32, Vec<u8>), String> {
+        match self {
+            Self::Simulator(model) => {
+                let exit = load(model, tools, program).run(50_000_000);
+                let exit = exit.map_err(|failure| failure.to_string())?;
+                Ok((exit.status, exit.output))
+            }
+            Self::Qemu(qemu) => {
+                let mut elf = fs::read(program).unwrap();
+                let number = match elf[5] {
+                    1 => qemu.machine_number.to_le_bytes(),
+                    _ => qemu.machine_number.to_be_bytes(),
+                };
+                elf[18..20].copy_from_slice(&number);
+                fs::write(program, elf).unwrap();
+                let mut permissions = fs::metadata(program).unwrap().permissions();
+                permissions.set_mode(0o755);
+                fs::set_permissions(program, permissions).unwrap();
+                let mut command = Command::new("timeout");
+                let run = command.args(["60", qemu.command]).arg(program).output();
+                let run = run.map_err(|error| error.to_string())?;
+                match run.status.code() {
+                    Some(status) => Ok((status as u32, run.stdout)),
+                    None => Err(String::from_utf8_lossy(&run.stderr).into()),
+                }
+            }
+        }
+    }
+}
+
 /// Compiles the programs in `tests/c` for the target and for this machine, and
-/// compares what they print.
-pub fn check_programs(model: &TargetModel, tools: &Tools) {
-    let library = library(tools, "programs-");
+/// compares what they print. Runs them in the simulator, and also in QEMU if it
+/// has the ISA.
+pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) {
     let mut files: Vec<_> = fs::read_dir(PROGRAMS)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|e| e == "c") && !path.ends_with("runtime.c"))
         .collect();
     files.sort();
+    let name = |file: &Path| file.file_stem().unwrap().to_str().unwrap().to_owned();
     let expected = in_parallel(&files, |file| {
-        let name = file.file_stem().unwrap().to_str().unwrap();
-        let program = tools.path(&format!("host-{name}"));
+        let program = tools.path(&format!("host-{}", name(file)));
         let mut clang = Command::new("clang");
         clang.args(["-std=gnu17", "-DVB_HOST", "-O1", "-o"]);
         clang.arg(&program).arg(file);
         clang.arg(format!("{PROGRAMS}/runtime.c"));
-        assert!(clang.status().unwrap().success(), "{name}");
+        assert!(clang.status().unwrap().success(), "{file:?}");
         Command::new(program).output().unwrap().stdout
     });
-    let mut problems = vec![];
+    let mut tests = vec![];
     for level in ["-O0", "-O1", "-O2", "-Os"] {
-        let objects = compile_c(tools, "", &files, level);
-        let tests: Vec<_> = files.iter().zip(objects).zip(&expected).collect();
-        let found = in_parallel(&tests, |((file, object), expected)| {
-            let object = object.clone()?;
-            let name = format!("{}{level}", file.file_stem().unwrap().to_str().unwrap());
-            let program = link(model, tools, &name, &[object], &library, &[]);
-            match program.run(50_000_000) {
-                Err(failure) => Err(format!("{name}: {failure}")),
-                Ok(exit) if exit.status != 0 => Err(format!("{name}: exit {}", exit.status)),
-                Ok(exit) if exit.output != **expected => {
-                    let texts = [&exit.output, *expected].map(|o| String::from_utf8_lossy(o));
-                    let lines = texts[0].lines().zip(texts[1].lines());
-                    let different = lines.clone().find(|(found, expected)| found != expected);
-                    Err(format!("{name}: wrong output: {different:?}"))
-                }
-                Ok(_) => Ok(()),
+        let objects = compile_c(tools, &format!("program{level}-"), &files, &[level]);
+        for ((file, object), expected) in files.iter().zip(objects).zip(&expected) {
+            tests.push((name(file) + level, object, expected));
+        }
+    }
+    let machines = [
+        Some(Machine::Simulator(model)),
+        qemu(isa).map(Machine::Qemu),
+    ];
+    let mut problems = vec![];
+    for machine in machines.into_iter().flatten() {
+        let library = machine.library(isa, tools);
+        let place = match &machine {
+            Machine::Simulator(_) => "the simulator",
+            Machine::Qemu(qemu) => qemu.command,
+        };
+        let found = in_parallel(&tests, |(name, object, expected)| {
+            let program = link(tools, name, object.as_ref()?, &library, &[]);
+            let (status, output) = machine.run(tools, &program)?;
+            if status != 0 {
+                return Err(format!("exit status {status}"));
+            }
+            let texts = [&output, *expected].map(|output| String::from_utf8_lossy(output));
+            let mut lines = texts[0].lines().zip(texts[1].lines());
+            match output == **expected {
+                true => Ok(()),
+                false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
             }
         });
-        problems.extend(found.into_iter().filter_map(Result::err));
+        let results = tests.iter().zip(&found);
+        let failures = results.filter_map(|((name, ..), result)| {
+            let error = result.as_ref().err()?;
+            Some(format!("{name} in {place}: {error}"))
+        });
+        let before = problems.len();
+        problems.extend(failures);
+        let good = tests.len() - (problems.len() - before);
+        println!("{good} of {} C programs run in {place}", tests.len());
     }
-    let count = 4 * files.len();
-    println!("{} of {count} C programs run", count - problems.len());
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
