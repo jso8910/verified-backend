@@ -16,6 +16,7 @@ public:
   void printInst(const MCInst *MI, uint64_t Address, StringRef Annot,
                  const MCSubtargetInfo &STI, raw_ostream &OS) override;
   void printRegName(raw_ostream &OS, MCRegister Reg) override;
+  bool applyTargetSpecificCLOption(StringRef Option) override;
 
 private:
   void printOperand(const @ID@::FormOperand &Operand, const MCOperand &Value,

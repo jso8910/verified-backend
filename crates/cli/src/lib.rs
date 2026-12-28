@@ -1,0 +1,40 @@
+//! The targets that the `vb` command knows.
+use anyhow::{Result, anyhow, bail, ensure};
+use isa_abi::Abi;
+use isa_spec::machine::Machine;
+use model::TargetModel;
+
+/// ELF machine number of the first target. `llvm/README.md` reserves 16.
+const FIRST_MACHINE_NUMBER: u16 = 0x7660;
+const MACHINE_NUMBERS: usize = 16;
+
+/// Every known target. The machine's name selects it, and its position gives
+/// its ELF machine number.
+pub fn targets() -> Vec<(Machine, Abi)> {
+    let mut targets = vec![
+        (isa_arm::machine(), isa_arm::abi::aapcs32()),
+        (isa_lanai::machine(), isa_lanai::abi::abi()),
+        (isa_or1k::machine(), isa_or1k::abi::abi()),
+        (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+    ];
+    targets.extend(toy_isas::all());
+    targets
+}
+
+/// Calls `action` with the target's model and its ELF machine number.
+pub fn with_model<T>(isa: &str, action: impl FnOnce(&TargetModel, u16) -> Result<T>) -> Result<T> {
+    let mut targets = targets();
+    let mut names = targets.iter().map(|(machine, _)| machine.name.as_str());
+    let Some(index) = names.position(|known| known == isa) else {
+        let names: Vec<_> = targets.iter().map(|(m, _)| m.name.as_str()).collect();
+        bail!("unknown ISA {isa}, expected one of: {}", names.join(", "));
+    };
+    ensure!(
+        index < MACHINE_NUMBERS,
+        "no machine number is left for {isa}"
+    );
+    let (machine, abi) = targets.swap_remove(index);
+    let number = FIRST_MACHINE_NUMBER + u16::try_from(index)?;
+    let model = TargetModel::derive(&machine, &abi);
+    action(&model.map_err(|error| anyhow!("{isa}: {error}"))?, number)
+}

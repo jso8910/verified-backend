@@ -76,6 +76,13 @@ void @ID@InstPrinter::printRegName(raw_ostream &OS, MCRegister Reg) {
   markup(OS, Markup::Register) << RegisterPrefix << Found->Name;
 }
 
+bool @ID@InstPrinter::applyTargetSpecificCLOption(StringRef Option) {
+  if (Option != "no-aliases")
+    return false;
+  PrintAliases = false;
+  return true;
+}
+
 void @ID@InstPrinter::printNumber(int64_t Number, raw_ostream &OS) {
   WithMarkup M = markup(OS, Markup::Immediate);
   OS << ImmediatePrefix;
@@ -121,7 +128,8 @@ void @ID@InstPrinter::printOperand(const FormOperand &Operand,
   }
   case FormOperand::PCRelative:
     if (PrintBranchImmAsAddress)
-      markup(OS, Markup::Target) << formatHex(uint64_t(uint32_t(Address + Number)));
+      markup(OS, Markup::Target)
+          << formatHex(uint64_t(uint32_t(Address + Number)));
     else
       printNumber(Number, OS);
     return;

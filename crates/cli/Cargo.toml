@@ -25,3 +25,8 @@ isa-spec.workspace = true
 model.workspace = true
 rules.workspace = true
 toy-isas.workspace = true
+
+[dev-dependencies]
+isa-testing.workspace = true
+object.workspace = true
+rand.workspace = true

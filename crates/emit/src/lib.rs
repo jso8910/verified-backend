@@ -2,9 +2,13 @@
 //!
 //! Most of a target is fixed C++ in `templates`, which reads generated tables.
 //! So the C++ can be reviewed once, and what changes with the ISA is data.
+mod arrays;
+mod description;
 mod forms;
+mod machine_code;
 pub mod names;
 pub mod operands;
+mod relocations;
 mod template;
 
 use std::{
@@ -15,13 +19,34 @@ use std::{
 
 use model::TargetModel;
 
+use crate::template::template;
+
 /// File contents by path, relative to the target's directory.
 pub type Files = BTreeMap<String, String>;
 
-/// Every file of the target.
-pub fn emit(model: &TargetModel) -> Result<Files, String> {
+/// Every file of the target. `machine_number` goes into its ELF files.
+/// `llvm/README.md` explains which numbers are possible.
+pub fn emit(model: &TargetModel, machine_number: u16) -> Result<Files, String> {
     names::check(model)?;
-    forms::emit(model)
+    let mut files = Files::new();
+    forms::emit(model, &mut files)?;
+    relocations::emit(model, &mut files)?;
+    description::emit(model, &mut files)?;
+    machine_code::emit(model, machine_number, &mut files)?;
+    let directories = files
+        .keys()
+        .filter_map(|p| p.strip_suffix("/CMakeLists.txt"));
+    let directories: Vec<_> = directories
+        .map(|directory| format!("add_subdirectory({directory})"))
+        .collect();
+    template!("CMakeLists.txt").fill(
+        &mut files,
+        &[
+            ("ID", &model.names.id),
+            ("SUBDIRECTORIES", &directories.join("\n")),
+        ],
+    );
+    Ok(files)
 }
 
 /// Makes `directory` contain exactly `files`. Unchanged files keep their time,

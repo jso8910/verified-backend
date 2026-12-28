@@ -7,12 +7,19 @@ pub struct Template {
     pub text: &'static str,
 }
 
-/// `template!("MCTargetDesc/Forms.h")`
+/// `template!("MCTargetDesc/Forms.h")`, or `template!(dummy "TargetMachine.cpp")` for
+/// a file that is the same as in the test target of `llvm/fixed.patch`.
 macro_rules! template {
     ($path:literal) => {
+        template!("../templates/", $path)
+    };
+    (dummy $path:literal) => {
+        template!("../../../llvm/test/dummy/", $path)
+    };
+    ($directory:literal, $path:literal) => {
         $crate::template::Template {
             path: $path,
-            text: include_str!(concat!("../templates/", $path)),
+            text: include_str!(concat!($directory, $path)),
         }
     };
 }

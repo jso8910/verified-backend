@@ -3,15 +3,21 @@
 #
 #   scripts/e2e.sh ISA model            compare the printed model with the expected one
 #   scripts/e2e.sh ISA model --update   replace the expected model, after reading the diff
+#   scripts/e2e.sh ISA mc               generate LLVM targets, build them and test their machine code
+#
+# mc builds the targets of all known ISAs at once, so testing the next ISA
+# builds nothing. llvm/README.md and build-llvm.sh explain the build.
+#
+# VB_BUILD  the name of the LLVM build, by default that of this directory
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-    sed -n '4,5s/^# *//p' "$0" >&2
+    sed -n '4,6s/^# *//p' "$0" >&2
     exit 2
 }
 
-[[ $# -eq 2 || ($# -eq 3 && $3 == --update) ]] || usage
+[[ $# -eq 2 || ($# -eq 3 && $2 == model && $3 == --update) ]] || usage
 isa=$1 stage=$2 update=${3-}
 
 case $stage in
@@ -35,8 +41,28 @@ model)
         echo "$isa model: ok"
     fi
     ;;
+mc)
+    cargo build --quiet --package cli
+    vb=${CARGO_TARGET_DIR:-target}/debug/vb
+    known=$("$vb" list)
+    grep -qxF -- "$isa" <<<"$known" || {
+        echo "unknown ISA $isa, expected one of:" $known >&2
+        exit 1
+    }
+    targets=target/llvm-targets
+    # shellcheck disable=SC2086 # one argument for each ISA
+    "$vb" generate "$targets" $known
+    build=${VB_BUILD:-$(basename "$PWD")}
+    # The tests do not use the last two. They compile the remaining files.
+    scripts/build-llvm.sh --targets "$targets" "$build" \
+        llvm-mc lld yaml2obj llvm-objdump llc clangCodeGen
+    VB_ISA=$isa VB_TARGETS=$PWD/$targets \
+        VB_BIN=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}/build/$build/bin \
+        cargo test --quiet --package cli --test mc -- --ignored --nocapture
+    echo "$isa mc: ok"
+    ;;
 *)
-    echo "unknown stage $stage, expected: model" >&2
+    echo "unknown stage $stage, expected: model or mc" >&2
     exit 2
     ;;
 esac

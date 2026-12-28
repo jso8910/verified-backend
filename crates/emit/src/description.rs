@@ -1,0 +1,370 @@
+//! `Target.td`: the registers and instructions as LLVM's code generator sees
+//! them. Encodings and assembly text are in the table of `forms.rs` instead.
+use std::{collections::HashSet, fmt::Write};
+
+use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
+use model::{Destination, InstructionModel, TargetModel};
+
+use crate::{
+    Files, names,
+    operands::{Layout, layout},
+    template::template,
+};
+
+pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
+    let mut registers = String::new();
+    for role in &model.abi.registers.roles {
+        let (name, number) = (names::register(role), role.register.identifier);
+        let text = names::string(&role.name);
+        writeln!(registers, "def {name} : VBRegister<{number}, {text}>;")
+            .expect("writing to a string");
+    }
+    let mut classes = Classes::new(model);
+    let mut instructions = String::new();
+    for index in 0..model.instructions.len() {
+        let instruction = instruction(model, index, &mut classes);
+        let name = &model.syntax.forms[index].form.name;
+        instructions += &instruction.map_err(|error| format!("{name}: {error}"))?;
+    }
+    let flags = members(model, |register| register.width == 1);
+    let flags = match &*flags {
+        [] => String::new(),
+        _ => format!(
+            "\nlet CopyCost = -1, isAllocatable = false, Size = 32 in\n  \
+             def Flags : RegisterClass<\"{}\", [i1], 32, (add\n  {})>;\n",
+            model.names.id,
+            names(model, &flags),
+        ),
+    };
+    template!("Target.td").fill(
+        files,
+        &[
+            ("ID", &model.names.id),
+            ("REGISTERS", &registers),
+            ("ALLOCATABLE", &names(model, &classes.sets[0])),
+            ("CLASSES", &classes.definitions(model)),
+            ("FLAGS", &flags),
+            ("INSTRUCTIONS", &instructions),
+        ],
+    );
+    Ok(())
+}
+
+/// Registers that satisfy a condition, in the ABI's order.
+fn members(
+    model: &TargetModel,
+    condition: impl Fn(ArchitecturalRegister) -> bool,
+) -> Vec<ArchitecturalRegister> {
+    let registers = model.abi.registers.roles.iter().map(|role| role.register);
+    registers.filter(|r| condition(*r)).collect()
+}
+
+/// The registers' names, separated by commas.
+fn names(model: &TargetModel, registers: &[ArchitecturalRegister]) -> String {
+    let roles = registers.iter().map(|r| model.abi.registers.get(*r));
+    let names = roles.map(|role| names::register(role.expect("only the ABI's registers")));
+    names.collect::<Vec<_>>().join(", ")
+}
+
+/// Sets of 32-bit registers, each different and in the ABI's order.
+struct Classes {
+    /// The first has the allocatable registers. The second has all, so that
+    /// every register is in a class, and may be missing if it is the same.
+    sets: Vec<Vec<ArchitecturalRegister>>,
+}
+
+impl Classes {
+    fn new(model: &TargetModel) -> Self {
+        let mut classes = Self {
+            sets: vec![members(model, |register| model.is_allocatable(register))],
+        };
+        classes.name(members(model, |register| register.width == 32));
+        classes
+    }
+
+    /// The name of the class with exactly these registers.
+    fn name(&mut self, set: Vec<ArchitecturalRegister>) -> String {
+        let known = self.sets.iter().position(|known| *known == set);
+        match known.unwrap_or(self.sets.len()) {
+            0 => "GPR".into(),
+            index => {
+                self.sets.extend(known.is_none().then_some(set));
+                format!("Registers{index}")
+            }
+        }
+    }
+
+    fn definitions(&self, model: &TargetModel) -> String {
+        let sets = self.sets.iter().enumerate().skip(1);
+        sets.map(|(index, set)| {
+            format!(
+                "def Registers{index} : RegisterClass<\"{}\", [i32], 32, (add\n  {})>;\n",
+                model.names.id,
+                names(model, set)
+            )
+        })
+        .collect()
+    }
+}
+
+fn instruction(model: &TargetModel, index: usize, classes: &mut Classes) -> Result<String, String> {
+    let form = &model.syntax.forms[index];
+    let facts = &model.instructions[index];
+    let layout = layout(model, index);
+    let mut operands = vec![];
+    let mut ties = vec![];
+    for operand in &layout.operands {
+        let name = &form.operands[operand.operand].operand.name;
+        let class = match form.operands[operand.operand].operand.kind {
+            OperandKind::Register => {
+                let registers = facts.operands[operand.operand].registers.iter();
+                let registers: HashSet<_> = registers.map(|(_, register)| *register).collect();
+                if registers.iter().any(|register| register.width != 32) {
+                    return Err(format!(
+                        "operand {name} names a flag, which is not supported"
+                    ));
+                }
+                classes.name(members(model, |register| registers.contains(&register)))
+            }
+            OperandKind::PcRelative { .. } => "Label".into(),
+            _ => "i32imm".into(),
+        };
+        match operand.tied_to {
+            Some(_) => {
+                ties.push(format!("$old_{name} = ${name}"));
+                operands.push(format!("{class}:$old_{name}"));
+            }
+            None => operands.push(format!("{class}:${name}")),
+        }
+    }
+    let list = |marker: &str, operands: &[String]| {
+        format!("({marker} {})", operands.join(", ")).replace(" )", ")")
+    };
+    let (results, inputs) = operands.split_at(layout.results);
+    let ties = match &*ties {
+        [] => String::new(),
+        _ => format!(", \"{}\"", ties.join(", ")),
+    };
+    let properties = match &*properties(model, index, facts, &layout)? {
+        [] => String::new(),
+        properties => format!("let {} in\n  ", properties.join(", ")),
+    };
+    Ok(format!(
+        "{properties}def {} : VBInstruction<{}, {}, {}{ties}>;\n",
+        names::opcode(form.form),
+        facts.size,
+        list("outs", results),
+        list("ins", inputs),
+    ))
+}
+
+/// Assignments that describe what the instruction does besides its results.
+fn properties(
+    model: &TargetModel,
+    index: usize,
+    facts: &InstructionModel,
+    layout: &Layout,
+) -> Result<Vec<String>, String> {
+    let (mut uses, mut defs) = (vec![], vec![]);
+    for (register, access) in &facts.implicit {
+        let name = names::register_of(model, *register)?;
+        // A register that may keep its old value depends on it.
+        if access.read || access.write == model::Write::Sometimes {
+            uses.push(name.clone());
+        }
+        if access.write != model::Write::Never {
+            defs.push(name);
+        }
+    }
+    let form = &model.syntax.forms[index];
+    let has_list = layout
+        .operands
+        .iter()
+        .any(|operand| form.operands[operand.operand].operand.kind == OperandKind::RegisterList);
+    let transfer = facts.transfer.as_ref();
+    let is_call = transfer.is_some_and(|t| t.link.is_some());
+    // An instruction that can do nothing except return.
+    let ret = &model.idioms.ret;
+    let is_return = ret.form == index && ret.operands.is_empty();
+    let leaves = transfer.is_some() && !is_call;
+    let is_direct =
+        |target: &Destination| matches!(target, Destination::Label(_) | Destination::Absolute(_));
+    let flags = [
+        // LLVM cannot see the registers of a list.
+        ("hasSideEffects", form.form.side_effects || has_list),
+        ("mayLoad", facts.memory.iter().any(|m| !m.write)),
+        ("mayStore", facts.memory.iter().any(|m| m.write)),
+        ("isCall", is_call),
+        ("isReturn", is_return),
+        ("isTerminator", leaves),
+        ("isBranch", leaves && !is_return),
+        (
+            "isIndirectBranch",
+            leaves && !is_return && transfer.is_some_and(|t| !is_direct(&t.target)),
+        ),
+        (
+            "isBarrier",
+            leaves && transfer.is_some_and(|t| !t.conditional),
+        ),
+        ("hasDelaySlot", facts.delay_slots > 0),
+    ];
+    let set = flags.into_iter().filter(|(_, value)| *value);
+    let lists = [("Uses", uses), ("Defs", defs)].into_iter();
+    Ok(lists
+        .filter(|(_, registers)| !registers.is_empty())
+        .map(|(name, registers)| format!("{name} = [{}]", registers.join(", ")))
+        .chain(set.map(|(name, _)| format!("{name} = true")))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use isa_spec::syntax::Operand;
+
+    use super::*;
+
+    /// Calls `check` with the model of a toy ISA.
+    fn with_model(name: &str, check: impl FnOnce(TargetModel)) {
+        let mut toys = toy_isas::all().into_iter();
+        let (machine, abi) = toys.find(|(machine, _)| machine.name == name).unwrap();
+        check(TargetModel::derive(&machine, &abi).unwrap());
+    }
+
+    fn described(model: &TargetModel) -> Result<String, String> {
+        let mut files = Files::new();
+        emit(model, &mut files)?;
+        Ok(files.remove("Target.td").unwrap())
+    }
+
+    #[test]
+    fn instructions_are_described() {
+        for (name, expected) in [
+            (
+                "toyshort",
+                "def R_SP : VBRegister<8, \"sp\">;\ndef R_LR : VBRegister<9, \"lr\">;\n",
+            ),
+            // Results, inputs that are results too, and flags.
+            (
+                "toyshort",
+                "def I_ADDI : VBInstruction<2, (outs Registers2:$rd), \
+                 (ins Registers2:$old_rd, i32imm:$imm), \"$old_rd = $rd\">;\n",
+            ),
+            (
+                "toyshort",
+                "let Defs = [R_FLAG_Z, R_FLAG_N, R_FLAG_C, R_FLAG_V] in\n  def I_CMPI : ",
+            ),
+            (
+                "toyshort",
+                "let Uses = [R_SP], Defs = [R_SP] in\n  def I_ADDSP : ",
+            ),
+            // Memory.
+            (
+                "toyshort",
+                "let Uses = [R_SP], mayLoad = true in\n  def I_LDSP : ",
+            ),
+            (
+                "toyshort",
+                "let Uses = [R_SP], mayStore = true in\n  def I_STSP : ",
+            ),
+            // Jumps, with and without a condition, delay slot or return address.
+            (
+                "toyshort",
+                "let isTerminator = true, isBranch = true, isBarrier = true in\n  \
+                 def I_J : VBInstruction<2, (outs), (ins Label:$target)>;\n",
+            ),
+            (
+                "toyshort",
+                "let isTerminator = true, isBranch = true, isIndirectBranch = true, \
+                 isBarrier = true in\n  def I_JR : ",
+            ),
+            (
+                "toyshort",
+                "let Uses = [R_LR], isReturn = true, isTerminator = true, \
+                 isBarrier = true in\n  def I_RET : ",
+            ),
+            (
+                "toyflags",
+                "let Uses = [R_FLAG_Z], isTerminator = true, isBranch = true, \
+                 hasDelaySlot = true in\n  def I_BEQ : ",
+            ),
+            (
+                "toyflags",
+                "let Defs = [R_R15], isCall = true, hasDelaySlot = true in\n  def I_CALL : ",
+            ),
+        ] {
+            with_model(name, |model| {
+                let text = described(&model).unwrap();
+                assert!(text.contains(expected), "{name}: no {expected}");
+            });
+        }
+    }
+
+    #[test]
+    fn equal_register_sets_share_a_class() {
+        with_model("toyshort", |model| {
+            let mut classes = Classes::new(&model);
+            let allocatable = members(&model, |r| model.is_allocatable(r));
+            assert!(allocatable.len() < members(&model, |r| r.width == 32).len());
+            assert_eq!(classes.name(allocatable.clone()), "GPR");
+            assert_eq!(classes.name(allocatable[1..].to_vec()), "Registers2");
+            assert_eq!(classes.name(allocatable[1..].to_vec()), "Registers2");
+            assert_eq!(classes.name(allocatable[2..].to_vec()), "Registers3");
+            assert_eq!(classes.definitions(&model).matches("def ").count(), 3);
+        });
+    }
+
+    #[test]
+    fn side_effects_are_kept() {
+        let (mut machine, abi) = toy_isas::all().swap_remove(0);
+        let forms = &mut machine.syntax.forms;
+        let form = forms.iter_mut().find(|form| form.name == "XOR").unwrap();
+        form.side_effects = true;
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = described(&model).unwrap();
+        assert!(text.contains("let hasSideEffects = true in\n  def I_XOR : "));
+        assert_eq!(text.matches("hasSideEffects = true").count(), 1);
+    }
+
+    #[test]
+    fn hidden_effects_are_kept() {
+        with_model("toymin", |mut model| {
+            let forms = &model.syntax.forms;
+            let xor = forms
+                .iter()
+                .position(|form| form.form.name == "XOR")
+                .unwrap();
+            let addi = forms
+                .iter()
+                .position(|form| form.form.name == "ADDI")
+                .unwrap();
+            // As in a conditional move to a fixed register.
+            let access = model::Access {
+                read: false,
+                write: model::Write::Sometimes,
+            };
+            let register = model.abi.registers.roles[1].register;
+            model.instructions[xor].implicit = vec![(register, access)];
+            // LLVM cannot see which registers a list has.
+            let operands = &mut model.syntax.forms[addi].operands;
+            let list = operands.last_mut().unwrap();
+            list.operand = Box::leak(Box::new(Operand {
+                kind: OperandKind::RegisterList,
+                ..list.operand.clone()
+            }));
+            let text = described(&model).unwrap();
+            assert!(text.contains("let Uses = [R_R1], Defs = [R_R1] in\n  def I_XOR : "));
+            assert!(text.contains("let hasSideEffects = true in\n  def I_ADDI : "));
+        });
+    }
+
+    #[test]
+    fn operands_that_name_flags_are_refused() {
+        with_model("toyflags", |mut model| {
+            let mut operands = model.instructions.iter_mut().flat_map(|i| &mut i.operands);
+            let operand = operands.find(|o| !o.registers.is_empty()).unwrap();
+            operand.registers[0].1.width = 1;
+            let error = described(&model).unwrap_err();
+            assert!(error.contains("names a flag"), "{error}");
+        });
+    }
+}
