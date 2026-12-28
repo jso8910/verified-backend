@@ -90,7 +90,12 @@ If all fail, reject the rule and record it as unproved, which is different from 
 ## LLVM †
 
 - Pinned to release 23.1.7, revision `6532c21545b74e8dbc62183785d397da73e2442e`.
-- One fixed patch, `llvm/fixed.patch`, adds placeholder targets that read generated files from a separate directory. The LLVM source is the same for every ISA.
+- One fixed patch, `llvm/fixed.patch`, adds placeholder targets that read generated files from a separate directory. The LLVM source is the same for every ISA. See [its README](../llvm/README.md).
+
+Chosen by Claude while writing the patch, and open to change:
+
+- A generated target's triple starts with `vb`, as in `vblanai`. Its objects have a private ELF machine number unless the real one is requested.
+- With a real number that LLD supports itself, such as those of RISC-V and ARM, LLD's own code does the linking.
 
 ## Supported ISAs †
 

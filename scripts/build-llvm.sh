@@ -1,7 +1,10 @@
 #!/bin/sh
-# Builds LLVM, Clang and LLD.
+# Builds LLVM, Clang and LLD, with llvm/fixed.patch applied.
 #
-# Usage: scripts/build-llvm.sh NAME [NINJA TARGET...]
+# Usage: scripts/build-llvm.sh [--targets DIR] NAME [NINJA TARGET...]
+#
+# DIR holds the generated targets that llvm/README.md describes. Without it, the
+# build has none.
 #
 # Output goes to $VB_ROOT/build/NAME. Use one name per git worktree, so that
 # concurrent work never shares a build. All builds share one LLVM source and
@@ -12,36 +15,50 @@
 set -eu
 : "${VB_ROOT:=$HOME/Research/compiler/llvm-verified-backend}"
 : "${VB_JOBS:=6}"
-name=${1:?usage: build-llvm.sh NAME [TARGET...]}
-shift
-revision=6532c21545b74e8dbc62183785d397da73e2442e
-build=$VB_ROOT/build/$name
-
-if [ "$(git -C "$VB_ROOT" rev-parse HEAD)" != "$revision" ]; then
-    echo "$VB_ROOT is not at LLVM revision $revision" >&2
-    exit 1
+export VB_ROOT
+usage="usage: build-llvm.sh [--targets DIR] NAME [NINJA TARGET...]"
+targets=
+if [ "${1-}" = --targets ]; then
+    targets=$(realpath "${2:?$usage}")
+    shift 2
 fi
+name=${1:?$usage}
+shift
+build=$VB_ROOT/build/$name
 
 # Equal relative paths let every build directory share cached objects. The
 # cache is separate so that it cannot evict the user's own.
 export CCACHE_DIR="$VB_ROOT/build/ccache" CCACHE_MAXSIZE=15G
 export CCACHE_BASEDIR="$VB_ROOT" CCACHE_NOHASHDIR=1
 
+# Runs CMake, unless the last run had the same arguments.
+configure() {
+    if [ -f "$build/build.ninja" ] &&
+        [ "$(cat "$build/vb-arguments" 2>/dev/null)" = "$*" ]; then
+        return
+    fi
+    rm -f "$build/vb-arguments"
+    nice -n 19 cmake "$@"
+    echo "$*" >"$build/vb-arguments"
+}
+
 mkdir -p "$build"
 exec 9>"$VB_ROOT/build/lock"
 flock 9
-if [ ! -f "$build/build.ninja" ]; then
-    # Shared libraries keep links small enough for a machine in use.
-    nice -n 19 cmake -G Ninja -S "$VB_ROOT/llvm" -B "$build" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-        -DLLVM_ENABLE_ASSERTIONS=ON -DLLVM_ENABLE_PROJECTS="clang;lld" \
-        -DLLVM_TARGETS_TO_BUILD="" \
-        -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-        -DBUILD_SHARED_LIBS=ON -DLLVM_USE_LINKER=lld \
-        -DLLVM_PARALLEL_LINK_JOBS=1 \
-        -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
-        -DLLVM_INCLUDE_BENCHMARKS=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF \
-        -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF
-fi
+"$(dirname "$0")/patch-llvm.sh"
+# Shared libraries keep links small enough for a machine in use, and a changed
+# library does not relink its users. Precompiled headers differ between build
+# directories, so the compiler cache could not share the objects that use them.
+configure -G Ninja -S "$VB_ROOT/llvm" -B "$build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+    -DLLVM_ENABLE_ASSERTIONS=ON "-DLLVM_ENABLE_PROJECTS=clang;lld" \
+    -DLLVM_TARGETS_TO_BUILD= "-DLLVM_VB_TARGETS_DIR=$targets" \
+    -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+    -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
+    -DBUILD_SHARED_LIBS=ON -DCMAKE_LINK_DEPENDS_NO_SHARED=ON \
+    -DLLVM_USE_LINKER=lld -DLLVM_PARALLEL_LINK_JOBS=1 \
+    -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
+    -DLLVM_INCLUDE_BENCHMARKS=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF \
+    -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF
 nice -n 19 ninja -C "$build" -j "$VB_JOBS" "$@"

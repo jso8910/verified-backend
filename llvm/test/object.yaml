@@ -1,0 +1,23 @@
+# One word that holds the address of _start. The macros select the target.
+--- !ELF
+FileHeader:
+  Class:   ELFCLASS32
+  Data:    [[DATA]]
+  Type:    ET_REL
+  Machine: [[EMACHINE]]
+Sections:
+  - Name:    .text
+    Type:    SHT_PROGBITS
+    Flags:   [ SHF_ALLOC, SHF_EXECINSTR ]
+    Content: "00000000"
+  - Name:    [[RELTYPE=.rela.text]]
+    Type:    [[SHTYPE=SHT_RELA]]
+    Info:    .text
+    Relocations:
+      - Offset: 0
+        Symbol: _start
+        Type:   [[RELOC]]
+Symbols:
+  - Name:    _start
+    Section: .text
+    Binding: STB_GLOBAL
