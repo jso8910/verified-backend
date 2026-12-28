@@ -144,6 +144,10 @@ fn lanai() {
         assert_eq!(inverse(model, "BEQ"), Some("BNE"));
         let branch = form(model, "BEQ").transfer.as_ref().unwrap();
         assert_eq!(branch.target, Destination::Absolute(0));
+        // `lo` has no meaning for a number that ends in 16 zeros.
+        let [low, high] = ["ADD_RI_LO", "ADD_RI_HI"].map(|name| relocations(model, name, "imm"));
+        assert_eq!(low, ["R_LANAI_HI16", "R_LANAI_LO16"]);
+        assert_eq!(high, ["R_LANAI_HI16"]);
         // r0 and r1 read as constants, which does not change what a base is.
         let load = form(model, "LD_RM").memory[0].address.clone().unwrap();
         assert_eq!((load.base, load.offset), (Base::Operand(1), Some(0)));

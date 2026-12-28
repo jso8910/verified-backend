@@ -1,4 +1,8 @@
-use std::process::{Command, Output};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
 
 fn vb(arguments: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
@@ -14,10 +18,37 @@ fn prints_the_same_model_every_time() {
 }
 
 #[test]
+fn generates_only_what_changed() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("generated");
+    let _ = fs::remove_dir_all(&directory);
+    let generate = || {
+        let output = vb(&["generate", directory.to_str().unwrap(), "or1k", "toymin"]);
+        assert!(output.status.success(), "{output:?}");
+    };
+    generate();
+    let [table, changed] = ["Forms.inc", "Forms.h"].map(|name| {
+        let path = directory.join("VBOr1k/MCTargetDesc").join(name);
+        (fs::read(&path).unwrap(), path)
+    });
+    assert!(directory.join("VBToymin/MCTargetDesc/Forms.inc").exists());
+    let time = |path| fs::metadata(path).unwrap().modified().unwrap();
+    let before = time(&table.1);
+    fs::write(&changed.1, "changed").unwrap();
+    let stale = directory.join("VBOr1k/Old/stale.cpp");
+    fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    fs::write(&stale, "").unwrap();
+    generate();
+    assert_eq!(time(&table.1), before);
+    assert_eq!(fs::read(&changed.1).unwrap(), changed.0);
+    assert!(!stale.exists());
+}
+
+#[test]
 fn rejects_wrong_arguments() {
     for (arguments, message) in [
         (&["model", "z80"][..], "unknown ISA z80"),
         (&["model"], "usage"),
+        (&["generate", "directory"], "usage"),
         (&["build", "or1k"], "usage"),
         (&[], "usage"),
     ] {

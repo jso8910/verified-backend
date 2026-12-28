@@ -84,7 +84,8 @@ pub struct OperandModel {
     pub access: Access,
     /// Indexes in `abi.elf.relocations` of those that patch exactly the bits
     /// of this operand. In a label they put the whole value. In an immediate it
-    /// can be any part, such as the upper half, which the patches show.
+    /// can be any part, such as the upper half, which the patches show, but not
+    /// bits below its [low zeros](isa_spec::syntax::Operand::low_zeros).
     pub relocations: Vec<usize>,
 }
 

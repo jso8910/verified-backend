@@ -14,8 +14,11 @@ Work in progress: the deterministic parts are being built first. Start with [the
 ```sh
 cargo run -p cli -- model rv32im     # print what the generators know about a target
 scripts/e2e.sh rv32im model          # compare that with the expected model
+cargo run -p cli -- generate DIR rv32im or1k    # write LLVM targets to DIR
 ```
 
 The known ISAs are listed in `crates/cli/src/main.rs`. After an intended change of a model, read the difference and run the second command again with `--update`.
+
+So far, `generate` writes only the table of assembly forms, its encoder and decoder, and the assembly printer. The parts of a target are listed in [llvm/README.md](llvm/README.md).
 
 The model comes from the ISA specification and the ABI, which are trusted. Claims about all operand values are checked with Z3, and tests compare the model with runs of single instructions. The code that derives the model is tested, not proved.

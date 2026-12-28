@@ -611,7 +611,12 @@ impl<'m> Checker<'m> {
                     && first == usize::from(operand.operand.low_zeros)
                     && relocation.patches.iter().all(|p| p.rounding == 0);
                 let bits: Vec<u64> = operand.bits.iter().map(|bit| 1 << bit).collect();
-                let expected = fits && linear && bits == patched && (whole || !is_label);
+                let whole = if is_label {
+                    whole
+                } else {
+                    first >= operand.operand.low_zeros.into()
+                };
+                let expected = fits && linear && bits == patched && whole;
                 assert_eq!(listed, expected, "{context}");
                 if !listed {
                     continue;

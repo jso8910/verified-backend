@@ -28,6 +28,10 @@ pub(crate) fn matching(context: &Context, form: &ResolvedForm, operand: usize) -
                 return false;
             };
             let expected = operand.bits.iter().zip(lowest..);
+            // The low bits of an address are no part of a number without them.
+            if lowest < usize::from(operand.operand.low_zeros) {
+                return false;
+            }
             // A label is the whole distance, with nothing cut or rounded.
             let whole = relocation.formula == Formula::PcRelative
                 && lowest == usize::from(operand.operand.low_zeros)
