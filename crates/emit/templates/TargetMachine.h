@@ -13,6 +13,10 @@ class FunctionPass;
 class PassRegistry;
 
 void initialize@ID@AsmPrinterPass(PassRegistry &);
+void initialize@ID@WordPlacementPass(PassRegistry &);
+FunctionPass *create@ID@WordPlacementPass();
+void initialize@ID@ExpandBranchesPass(PassRegistry &);
+FunctionPass *create@ID@ExpandBranchesPass();
 void initialize@ID@DelaySlotFillerPass(PassRegistry &);
 FunctionPass *create@ID@DelaySlotFillerPass();
 

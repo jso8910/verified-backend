@@ -38,6 +38,7 @@ public:
   void emitInstruction(const MachineInstr *MI) override;
 
 private:
+  void emitWord(const MachineInstr &MI);
   void lowerMachineInstr(const MachineInstr &MI, MCInst &OutMI) const;
   bool lowerOperand(const MachineOperand &MO, MCOperand &MCOp) const;
   MCOperand lowerSymbolOperand(const MachineOperand &MO,
@@ -120,12 +121,27 @@ void @ID@AsmPrinter::lowerMachineInstr(const MachineInstr &MI,
   }
 }
 
+void @ID@AsmPrinter::emitWord(const MachineInstr &MI) {
+  OutStreamer->emitValueToAlignment(Align(4));
+  OutStreamer->emitLabel(MI.getOperand(0).getMCSymbol());
+  MCOperand Value;
+  lowerOperand(MI.getOperand(1), Value);
+  if (Value.isImm())
+    OutStreamer->emitIntValue(uint32_t(Value.getImm()), 4);
+  else
+    OutStreamer->emitValue(Value.getExpr(), 4);
+}
+
 void @ID@AsmPrinter::emitInstruction(const MachineInstr *MI) {
   MachineBasicBlock::const_instr_iterator I = MI->getIterator();
   MachineBasicBlock::const_instr_iterator E = MI->getParent()->instr_end();
   do {
     if (I->isBundle() || I->isMetaInstruction())
       continue;
+    if (I->getOpcode() == @ID@::WORD) {
+      emitWord(*I);
+      continue;
+    }
     ArrayRef<@ID@::IdiomStep> Idiom = @ID@::idiomOf(I->getOpcode());
     if (Idiom.empty()) {
       MCInst Inst;

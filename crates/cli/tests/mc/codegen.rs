@@ -540,9 +540,16 @@ fn check_idioms(model: &TargetModel, tools: &Tools) {
     // Each in a block of its own, where a jump must be last.
     let mut body = String::new();
     for (block, (text, ..)) in code.iter().enumerate() {
-        let successors = match text.starts_with("RETURN") {
-            true => String::new(),
-            false => format!("successors: %bb.{LAST}\n    "),
+        let successors = if text.starts_with("RETURN") {
+            String::new()
+        } else {
+            let next = if block + 1 < code.len() {
+                block + 1
+            } else {
+                LAST
+            };
+            let next = if text.starts_with("JUMP") { LAST } else { next };
+            format!("successors: %bb.{next}\n    ")
         };
         write!(
             body,

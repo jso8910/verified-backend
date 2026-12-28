@@ -77,6 +77,10 @@ let usesCustomInserter = true in
                           (ins i32imm:$comparison, GPR:$x, GPR:$y,
                                variable_ops)>;
 
+// A word of data between the instructions, with its label.
+let isTerminator = true, isBarrier = true, isNotDuplicable = true in
+  def WORD : VBPseudo<4, (outs), (ins i32imm:$label, i32imm:$value)>;
+
 @IDIOMS@
 
 // Forms.inc has the encoding and the assembly text.

@@ -32,6 +32,13 @@ const Form *llvm::@ID@::formOf(unsigned Opcode) {
   return Opcode < ByOpcode.size() ? ByOpcode[Opcode] : nullptr;
 }
 
+const FormOperand *llvm::@ID@::wordOperand(const Form &F) {
+  auto *Found = find_if(F.Operands, [](const FormOperand &Operand) {
+    return Operand.WordBase.has_value();
+  });
+  return Found == F.Operands.end() ? nullptr : Found;
+}
+
 bool Form::allows(uint64_t Instruction, uint64_t Unknown) const {
   return any_of(Encodings, [&](const FormPattern &Pattern) {
     return ((Instruction ^ Pattern.Value) & Pattern.Mask & ~Unknown) == 0;

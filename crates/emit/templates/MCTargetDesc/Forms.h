@@ -90,6 +90,9 @@ struct FormOperand {
   /// The registers that a Register or RegisterList operand can name.
   ArrayRef<FormRegister> Registers;
   ArrayRef<FormName> Texts;
+  /// For the distance to a word that the instruction loads: what to add to the
+  /// value for the distance from the instruction. Otherwise nothing.
+  std::optional<int32_t> WordBase;
   /// In the ABI's order. If several have the same specifier, use the first.
   ArrayRef<FormRelocation> Relocations;
 
@@ -104,6 +107,16 @@ struct FormOperand {
   std::optional<uint64_t> encode(int64_t Value) const;
   /// The value of the fields' bits, or nothing if they are invalid.
   std::optional<int64_t> decode(uint64_t Raw) const;
+
+  /// Whether an instruction can refer to something this far from its start.
+  bool reaches(int64_t Distance) const {
+    return Kind != PCRelative || encode(Distance).has_value();
+  }
+
+  /// The bits for a distance from the instruction to the word that it loads.
+  std::optional<uint64_t> encodeWord(int64_t Distance) const {
+    return encode(Distance - *WordBase);
+  }
 
   /// Puts the fields' bits at their places in an instruction.
   uint64_t insert(uint64_t Raw) const;
@@ -151,6 +164,9 @@ struct Form {
   /// Whether the ISA allows the instruction for some value of the Unknown bits.
   bool allows(uint64_t Instruction, uint64_t Unknown = 0) const;
 };
+
+/// The operand that is the distance to a word, or null. A form has at most one.
+const FormOperand *wordOperand(const Form &F);
 
 struct AliasOperand {
   enum KindTy : uint8_t {

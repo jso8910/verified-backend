@@ -5,7 +5,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/CodeGen/GlobalISel/Utils.h"
-#include "llvm/CodeGen/MachineConstantPool.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
@@ -546,13 +545,6 @@ bool RuleSelector::emit(const Rule &R, const Match &M, Register Result) {
 void RuleSelector::emitSteps(const Rule &R, ArrayRef<Register> Slots,
                              const Match &M) {
   MachineFunction &MF = *MBB.getParent();
-  LLVMContext &Context = MF.getFunction().getContext();
-  auto Pool = [&](const Constant *Value) {
-    unsigned Index = MF.getConstantPool()->getConstantPoolIndex(Value, Align(4));
-    return MachineOperand::CreateCPI(Index, 0);
-  };
-  Type *Word = Type::getInt32Ty(Context);
-
   for (const RuleStep &Step : R.Steps) {
     const Form &F = forms()[Step.Form];
     const MCInstrDesc &Desc =
@@ -586,25 +578,13 @@ void RuleSelector::emitSteps(const Rule &R, ArrayRef<Register> Slots,
       case StepOperand::Label:
         Result = *M.Labels[S.Input]->Target;
         break;
+      // @ID@WordPlacement replaces the value of a word by its place.
       case StepOperand::PoolNumber:
-        Result = Pool(ConstantInt::get(
-            Word, uint32_t(evaluate(S.Expr, M.Constants).value())));
+        Result.setImm(int32_t(evaluate(S.Expr, M.Constants).value()));
         break;
-      case StepOperand::PoolSymbol: {
-        const MachineOperand &Symbol = *M.Symbols[S.Input]->Target;
-        if (!Symbol.isGlobal() && !Symbol.isBlockAddress())
-          reportFatalUsageError("cannot put this symbol's address near the "
-                                "code, in function " +
-                                MF.getName());
-        Constant *Address =
-            Symbol.isGlobal()
-                ? cast<Constant>(const_cast<GlobalValue *>(Symbol.getGlobal()))
-                : const_cast<BlockAddress *>(Symbol.getBlockAddress());
-        Result = Pool(ConstantExpr::getGetElementPtr(
-            Type::getInt8Ty(Context), Address,
-            ConstantInt::getSigned(Word, Symbol.getOffset())));
+      case StepOperand::PoolSymbol:
+        Result = *M.Symbols[S.Input]->Target;
         break;
-      }
       }
     }
     insert(Desc, Operands, M);
@@ -646,11 +626,71 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
                                      *STI.getRegBankInfo());
 }
 
-bool RuleSelector::expand(MachineInstr &MI) {
+/// The rule with this pseudo-instruction, or null.
+static const Rule *ruleOf(unsigned Opcode) {
   const Rule *R = find_if(Rules, [&](const Rule &R) {
-    return R.PseudoOpcode && R.PseudoOpcode == MI.getOpcode();
+    return R.PseudoOpcode && R.PseudoOpcode == Opcode;
   });
-  if (R == std::end(Rules))
+  return R == std::end(Rules) ? nullptr : R;
+}
+
+unsigned RuleSelector::oppositeBranch(unsigned Opcode,
+                                      ArrayRef<MachineOperand> Operands) {
+  const Rule &R = *ruleOf(Opcode);
+  // The root is the branch, and its first operand is the comparison.
+  auto IsOpposite = [&](const Rule &Other) {
+    return equal(R.Pattern, Other.Pattern,
+                 [&](const PatternNode &A, const PatternNode &B) {
+                   bool IsComparison =
+                       A.Kind == PatternNode::Operation && isComparison(A.Op);
+                   return A.Kind == B.Kind && A.FirstChild == B.FirstChild &&
+                          A.NumChildren == B.NumChildren &&
+                          A.Index == B.Index && A.Value == B.Value &&
+                          B.Op == (IsComparison ? infoOf(A.Op).Opposite : A.Op);
+                 });
+  };
+  const TargetInstrInfo &TII =
+      *Operands[0].getParent()->getMF()->getSubtarget().getInstrInfo();
+  unsigned FirstConstant =
+      TII.get(Opcode).getNumDefs() + R.NumPatternRegisters;
+  SmallVector<int64_t, 2> Constants;
+  for (const MachineOperand &Operand :
+       Operands.slice(FirstConstant, R.NumConstants))
+    Constants.push_back(Operand.getImm());
+
+  for (uint16_t Index : RulesByOperation[unsigned(RuleOp::Branch)]) {
+    const Rule &Other = Rules[Index];
+    if (Other.IsRewrite || !IsOpposite(Other) || !applies(Other, Constants))
+      continue;
+    const MCInstrDesc &Desc = TII.get(Other.PseudoOpcode);
+    // Both use their operands in the same way.
+    bool Fits = Other.PseudoOperands == R.PseudoOperands &&
+                Desc.getNumDefs() == TII.get(Opcode).getNumDefs();
+    for (unsigned I = 0; Fits && I < FirstConstant; ++I)
+      Fits = Desc.getOperandConstraint(I, MCOI::TIED_TO) ==
+             TII.get(Opcode).getOperandConstraint(I, MCOI::TIED_TO);
+    for (auto [Slot, Operand] : enumerate(Other.PseudoOperands))
+      Fits = Fits && allows(Other, Slot, Operands[Operand].getReg());
+    if (Fits)
+      return Other.PseudoOpcode;
+  }
+  return 0;
+}
+
+bool RuleSelector::reaches(unsigned Opcode, int64_t Distance) {
+  for (const RuleStep &Step : ruleOf(Opcode)->Steps) {
+    const Form &F = forms()[Step.Form];
+    for (auto [Operand, S] : zip_equal(F.Operands, Step.Operands))
+      if (S.Kind == StepOperand::Label)
+        return Operand.reaches(Distance);
+    Distance -= F.Size;
+  }
+  llvm_unreachable("a branch has a label");
+}
+
+bool RuleSelector::expand(MachineInstr &MI) {
+  const Rule *R = ruleOf(MI.getOpcode());
+  if (!R)
     return false;
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
   SmallVector<Register, 8> Slots;

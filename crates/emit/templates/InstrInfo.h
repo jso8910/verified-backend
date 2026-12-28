@@ -10,6 +10,11 @@
 
 namespace llvm {
 
+namespace @ID@ {
+/// The most bytes that a jump to any place takes, through a register.
+constexpr unsigned LongJumpSize = 64;
+} // namespace @ID@
+
 class @ID@Subtarget;
 
 class @ID@InstrInfo : public @ID@GenInstrInfo {
@@ -50,7 +55,7 @@ public:
   Register isStoreToStackSlot(const MachineInstr &MI,
                               int &FrameIndex) const override;
 
-  // Implemented in Branches.cpp (unit 17).
+  // Implemented in Branches.cpp.
   bool analyzeBranch(MachineBasicBlock &MBB, MachineBasicBlock *&TBB,
                      MachineBasicBlock *&FBB,
                      SmallVectorImpl<MachineOperand> &Cond,

@@ -1,6 +1,6 @@
 //! Code generation scaffolding: `TargetMachine`, `Subtarget`, register and
-//! instruction info, call lowering, `AsmPrinter`, `ABI.h`, frames, and stubs for units
-//! 15 and 17.
+//! instruction info, call lowering, `AsmPrinter`, `ABI.h`, frames, branches and
+//! words near the code.
 use std::collections::HashSet;
 
 use isa_abi::{call::EvenRegister, registers::Preservation};
@@ -12,7 +12,6 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
     let id = ("ID", &*model.names.id);
     let name = ("NAME", &*model.names.triple);
     for template in [
-        template!("Branches.cpp"),
         template!("CallLowering.cpp"),
         template!("CallLowering.h"),
         template!("FrameLowering.cpp"),
@@ -39,7 +38,9 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
     }
     for template in [
         template!("AsmPrinter.cpp"),
+        template!("Branches.cpp"),
         template!("DelaySlotFiller.cpp"),
+        template!("WordPlacement.cpp"),
     ] {
         template.fill(files, &[id, name]);
     }

@@ -22,6 +22,11 @@ unsigned @ID@InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     const char *AsmStr = MI.getOperand(0).getSymbolName();
     return getInlineAsmLength(AsmStr, MF->getTarget().getMCAsmInfo());
   }
+  if (MI.getOpcode() == @ID@::WORD) {
+    // Several in a row are aligned if the first one is.
+    bool IsFirst = MI.getPrevNode() && MI.getPrevNode()->getOpcode() != @ID@::WORD;
+    return 4 + (IsFirst ? 4 - std::min(4u, @ID@::InstructionAlignment) : 0);
+  }
   // Counts what @ID@AsmPrinter::emitInstruction writes.
   unsigned Size = @ID@::freeDelaySlots(MI) *
                   get(@ID@::nop().getOpcode()).getSize();
@@ -35,7 +40,8 @@ unsigned @ID@InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
 MCInst @ID@InstrInfo::getNop() const { return @ID@::nop(); }
 
 bool @ID@InstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
-  return @ID@::RuleSelector::expand(MI);
+  // Branches.cpp expands these, after the last pass that changes them.
+  return !MI.isConditionalBranch() && @ID@::RuleSelector::expand(MI);
 }
 
 std::pair<unsigned, unsigned>

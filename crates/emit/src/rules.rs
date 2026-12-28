@@ -81,7 +81,8 @@ struct RuleLayout {
     result_slot: Option<usize>,
     /// Virtual slot names in order: pattern regs, optional `$dst`, temporaries.
     slots: Vec<String>,
-    /// True if steps pass a value in a fixed register or flags between steps.
+    /// True if steps pass a value in a fixed register or flags between steps, or
+    /// if the rule is a branch. Later passes reverse and move whole branches.
     needs_pseudo: bool,
     /// For pseudo rules: maps each slot in `slots` to its operand index on the
     /// pseudo-instruction (outs first, then ins).
@@ -149,7 +150,7 @@ impl RuleLayout {
             return Err("rule uses too many virtual register slots".into());
         }
 
-        let needs_pseudo = sequence(model, rule).passes_value;
+        let needs_pseudo = root_op == Operation::Branch || sequence(model, rule).passes_value;
         let mut slot_to_pseudo_op = vec![];
         let mut pseudo_outs = vec![];
         let mut pattern_reg_classes = vec![];

@@ -14,25 +14,51 @@ mod tools;
 
 use anyhow::Result;
 use cli::with_model;
+use model::TargetModel;
 use tools::Tools;
 
-#[test]
-#[ignore = "needs LLVM's tools, run scripts/e2e.sh ISA mc"]
-fn machine_code() -> Result<()> {
+/// What a check looks at.
+struct Target<'a> {
+    isa: &'a str,
+    model: &'a TargetModel<'a>,
+    machine_number: u16,
+    tools: &'a Tools,
+}
+
+fn with_target(check: impl FnOnce(&Target)) -> Result<()> {
     let isa = std::env::var("VB_ISA").expect("VB_ISA names the ISA");
     with_model(&isa, |model, machine_number| {
-        let tools = Tools::new(model, machine_number);
-        clang::check(model.abi, &tools);
-        calls::check(model, &tools);
-        codegen::check(model, machine_number, &tools);
-        rules::check(&isa, model, &tools);
-        run::check(model, &tools);
-        frames::check(model, &tools);
-        select::check(model, &tools);
-        forms::check(model, &tools);
-        forms::check_object(model, machine_number, &tools);
-        relocations::check(model, machine_number, &tools);
-        assembler::check(&isa, model, &tools);
+        check(&Target {
+            isa: &isa,
+            model,
+            machine_number,
+            tools: &Tools::new(model, machine_number),
+        });
         Ok(())
     })
+}
+
+/// Makes each check a test of its own, so that they run in parallel.
+macro_rules! checks {
+    ($($name:ident: $check:expr;)*) => {$(
+        #[test]
+        #[ignore = "needs LLVM's tools, run scripts/e2e.sh ISA mc"]
+        fn $name() -> Result<()> {
+            with_target($check)
+        }
+    )*};
+}
+
+checks! {
+    clang_calls: |t| clang::check(t.model.abi, t.tools);
+    lowered_calls: |t| calls::check(t.model, t.tools);
+    codegen_scaffolding: |t| codegen::check(t.model, t.machine_number, t.tools);
+    rule_constants: |t| rules::check(t.isa, t.model, t.tools);
+    programs: |t| run::check(t.model, t.tools);
+    stack_frames: |t| frames::check(t.model, t.tools);
+    selection: |t| select::check(t.model, t.tools);
+    round_trips: |t| forms::check(t.model, t.tools);
+    objects: |t| forms::check_object(t.model, t.machine_number, t.tools);
+    fixups: |t| relocations::check(t.model, t.machine_number, t.tools);
+    other_assembler: |t| assembler::check(t.isa, t.model, t.tools);
 }

@@ -218,6 +218,13 @@ public:
   /// Whether a rule fits Op with any registers as operands.
   static bool covers(RuleOp Op);
 
+  /// The branch with the opposite condition that can have these operands, or 0.
+  static unsigned oppositeBranch(unsigned Opcode,
+                                 ArrayRef<MachineOperand> Operands);
+
+  /// Whether a branch can go this far from its start.
+  static bool reaches(unsigned Opcode, int64_t Distance);
+
   /// Replaces a rule's pseudo-instruction by its instructions. Returns false if
   /// MI is something else.
   static bool expand(MachineInstr &MI);

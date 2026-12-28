@@ -1,0 +1,259 @@
+// Places words such as large constants and addresses near the instructions that
+// load them.
+//
+// Until this pass, the operand of such an instruction is the word's value. The
+// pass goes through a function once and puts words where they are still within
+// reach: where possible after a jump or return, and otherwise with a jump around
+// them. BranchRelaxation runs later and can only add code, so distances here
+// count every branch with the most that it can grow to.
+
+#include "InstrInfo.h"
+#include "MCTargetDesc/Forms.h"
+#include "TargetMachine.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/CodeGen/MachineBasicBlock.h"
+#include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/MachineFunctionPass.h"
+#include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/MC/MCContext.h"
+#include "llvm/PassRegistry.h"
+#include <algorithm>
+
+using namespace llvm;
+using namespace llvm::@ID@;
+
+namespace {
+
+constexpr int64_t WordSize = 4;
+/// Words need not be farther away than this.
+constexpr int64_t MaxReach = 1 << 16;
+/// Later passes can move a load by a few instructions, into a delay slot.
+constexpr int64_t Margin = 4 * MaxInstructionSize;
+
+struct Word {
+  MachineOperand Value;
+  MCSymbol *Label;
+  /// The last position where it can be, and then where it is.
+  int64_t Position;
+};
+
+/// How far after and before an instruction its word can be.
+struct Reach {
+  int64_t Forward;
+  int64_t Backward;
+};
+
+/// The operand for the distance to a word, or null.
+MachineOperand *wordOperandOf(MachineInstr &MI) {
+  const Form *F = formOf(MI.getOpcode());
+  const FormOperand *Operand = F ? wordOperand(*F) : nullptr;
+  return Operand ? &MI.getOperand(Operand->position()) : nullptr;
+}
+
+Reach reachOf(const MachineInstr &MI) {
+  const FormOperand &Operand = *wordOperand(*formOf(MI.getOpcode()));
+  // The first word that the instruction does not reach, in one direction.
+  auto Limit = [&](int64_t Step) {
+    // Small distances can be on the wrong side of the PC.
+    int64_t Distance = 4 * Step;
+    while (std::abs(Distance) < MaxReach &&
+           Operand.encodeWord(Distance))
+      Distance += Step;
+    return std::abs(Distance) - Margin;
+  };
+  int64_t Step = InstructionAlignment;
+  return {std::max<int64_t>(Limit(Step), 0),
+          std::max<int64_t>(Limit(-Step), 0)};
+}
+
+class @ID@WordPlacement : public MachineFunctionPass {
+public:
+  static char ID;
+
+  @ID@WordPlacement() : MachineFunctionPass(ID) {}
+
+  StringRef getPassName() const override { return "@ID@ Word Placement"; }
+
+  bool runOnMachineFunction(MachineFunction &MF) override;
+
+private:
+  int64_t sizeOf(const MachineInstr &MI) const;
+  void measure(MachineFunction &MF);
+  void use(MachineInstr &MI);
+  bool canWait(int64_t Bytes) const;
+  void place(MachineBasicBlock &After);
+  MachineBasicBlock &interrupt(MachineBasicBlock &MBB,
+                               MachineBasicBlock::iterator Next);
+
+  const TargetInstrInfo *TII;
+  /// The most that BranchRelaxation can add to a branch.
+  int64_t Growth;
+  int64_t JumpSize;
+  /// For each block, the bytes from its start to the next place that code does
+  /// not run into, with the words that they need.
+  DenseMap<const MachineBasicBlock *, int64_t> ToGap;
+  int64_t Position;
+  SmallVector<Word, 16> Waiting;
+  SmallVector<Word, 32> Placed;
+};
+
+} // namespace
+
+int64_t @ID@WordPlacement::sizeOf(const MachineInstr &MI) const {
+  return TII->getInstSizeInBytes(MI) + (MI.isBranch() ? Growth : 0);
+}
+
+void @ID@WordPlacement::measure(MachineFunction &MF) {
+  MachineBasicBlock &Any = MF.front();
+  MachineInstr *Jump =
+      BuildMI(&Any, DebugLoc(), TII->get(JUMP)).addMBB(&Any);
+  JumpSize = TII->getInstSizeInBytes(*Jump);
+  Jump->eraseFromParent();
+  // It can add two jumps, and make all three go through a register.
+  Growth = 2 * JumpSize;
+  auto Measure = [&] {
+    ToGap.clear();
+    int64_t Size = 0, All = 0;
+    for (MachineBasicBlock &MBB : reverse(MF)) {
+      if (!MBB.canFallThrough())
+        Size = 0;
+      int64_t Before = Size;
+      Size += MBB.getAlignment().value() - 1;
+      for (MachineInstr &MI : MBB)
+        Size += sizeOf(MI) + (wordOperandOf(MI) ? WordSize : 0);
+      ToGap[&MBB] = Size;
+      All += Size - Before;
+    }
+    return All;
+  };
+  if (!TII->isBranchOffsetInRange(JUMP, alignTo(2 * Measure(), 16)))
+    Growth += 3 * LongJumpSize;
+  Measure();
+}
+
+/// Whether all waiting words can still be placed after so much more code.
+bool @ID@WordPlacement::canWait(int64_t Bytes) const {
+  int64_t Start = Position + Bytes + JumpSize + WordSize;
+  return all_of(Waiting, [&](const Word &W) {
+    return Start + int64_t(Waiting.size()) * WordSize <= W.Position;
+  });
+}
+
+/// Makes a load refer to its word, which is placed already or has to wait.
+void @ID@WordPlacement::use(MachineInstr &MI) {
+  MachineOperand *Operand = wordOperandOf(MI);
+  if (!Operand || Operand->isMCSymbol())
+    return;
+  Reach Reach = reachOf(MI);
+  auto IsSame = [&](const Word &W) {
+    return W.Value.isIdenticalTo(*Operand);
+  };
+  auto Near = find_if(Placed, [&](const Word &W) {
+    return Position - W.Position <= Reach.Backward && IsSame(W);
+  });
+  MCSymbol *Label;
+  if (Near != Placed.end()) {
+    Label = Near->Label;
+  } else {
+    int64_t Last = Position + Reach.Forward;
+    auto Same = find_if(Waiting, IsSame);
+    if (Same == Waiting.end()) {
+      Label = MI.getMF()->getContext().createTempSymbol("word");
+      Waiting.push_back({*Operand, Label, Last});
+    } else {
+      Label = Same->Label;
+      Same->Position = std::min(Same->Position, Last);
+    }
+  }
+  Operand->ChangeToMCSymbol(Label);
+}
+
+/// Puts all waiting words in a new block.
+void @ID@WordPlacement::place(MachineBasicBlock &After) {
+  MachineFunction &MF = *After.getParent();
+  MachineBasicBlock *Block = MF.CreateMachineBasicBlock();
+  MF.insert(std::next(After.getIterator()), Block);
+  Block->setAlignment(Align(WordSize));
+  Position += WordSize - 1;
+  for (Word &W : Waiting) {
+    BuildMI(Block, DebugLoc(), TII->get(WORD)).addSym(W.Label).add(W.Value);
+    W.Position = Position;
+    Position += WordSize;
+  }
+  Placed.append(Waiting);
+  Waiting.clear();
+}
+
+/// Places the waiting words before Next, with a jump around them. Returns the
+/// block that Next is in then.
+MachineBasicBlock &
+@ID@WordPlacement::interrupt(MachineBasicBlock &MBB,
+                             MachineBasicBlock::iterator Next) {
+  MachineBasicBlock *Before = &MBB, *Rest = &MBB;
+  if (Next == MBB.begin()) {
+    Before = &*std::prev(MBB.getIterator());
+  } else {
+    Rest = MBB.splitAt(*std::prev(Next));
+    ToGap[Rest] = 0;
+  }
+  if (Before->canFallThrough())
+    TII->insertUnconditionalBranch(*Before, Rest, DebugLoc());
+  Position += JumpSize;
+  place(*Before);
+  return *Rest;
+}
+
+bool @ID@WordPlacement::runOnMachineFunction(MachineFunction &MF) {
+  auto Loads = [](MachineBasicBlock &MBB) {
+    return any_of(MBB, [](MachineInstr &MI) { return wordOperandOf(MI); });
+  };
+  if (none_of(MF, Loads))
+    return false;
+  TII = MF.getSubtarget().getInstrInfo();
+  MF.ensureAlignment(Align(WordSize));
+  measure(MF);
+  Position = 0;
+  Waiting.clear();
+  Placed.clear();
+
+  for (auto Block = MF.begin(); Block != MF.end(); ++Block) {
+    MachineBasicBlock *MBB = &*Block;
+    Position += MBB->getAlignment().value() - 1;
+    for (auto I = MBB->begin(); I != MBB->end();) {
+      // Nothing can come between the branches at the end of a block.
+      auto Last = I->isTerminator() ? std::prev(MBB->end()) : I;
+      int64_t Size = 0;
+      for (const MachineInstr &MI : make_range(I, std::next(Last)))
+        Size += sizeOf(MI);
+      // This instruction may need a word too.
+      if (!Waiting.empty() && !canWait(Size + WordSize)) {
+        MBB = &interrupt(*MBB, I);
+        Block = MBB->getIterator();
+      }
+      for (MachineInstr &MI : make_range(I, std::next(Last))) {
+        use(MI);
+        Position += sizeOf(MI);
+      }
+      I = std::next(Last);
+    }
+    auto Following = std::next(Block);
+    if (Waiting.empty())
+      continue;
+    bool IsLast = Following == MF.end();
+    if (IsLast || (!MBB->canFallThrough() && !canWait(ToGap[&*Following]))) {
+      place(*MBB);
+      ++Block;
+    }
+  }
+  return true;
+}
+
+char @ID@WordPlacement::ID = 0;
+
+INITIALIZE_PASS(@ID@WordPlacement, "@NAME@-word-placement",
+                "@ID@ Word Placement", false, false)
+
+FunctionPass *llvm::create@ID@WordPlacementPass() {
+  return new @ID@WordPlacement();
+}

@@ -26,6 +26,7 @@ add_llvm_target(@ID@CodeGen
   Subtarget.cpp
   TargetLowering.cpp
   TargetMachine.cpp
+  WordPlacement.cpp
 
   LINK_COMPONENTS
   @ID@Desc

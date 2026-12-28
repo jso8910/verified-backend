@@ -2,6 +2,7 @@
 #define LLVM_LIB_TARGET_@ID@_MCTARGETDESC_MCTARGETDESC_H
 
 #include "llvm/ADT/bit.h"
+#include "llvm/MC/MCFixup.h"
 #include <cstdint>
 #include <memory>
 
@@ -9,7 +10,6 @@ namespace llvm {
 class MCAsmBackend;
 class MCCodeEmitter;
 class MCContext;
-class MCFixup;
 class MCInstrInfo;
 class MCObjectTargetWriter;
 class MCRegisterInfo;
@@ -26,6 +26,11 @@ constexpr endianness InstructionOrder = endianness::@INSTRUCTION_ORDER@;
 constexpr unsigned InstructionAlignment = @INSTRUCTION_ALIGNMENT@;
 /// Size of the longest instruction in bytes.
 constexpr unsigned MaxInstructionSize = @MAX_INSTRUCTION_SIZE@;
+
+/// Fixups from here on, one for each form, fill in the distance to a word that
+/// the instruction loads. They are for ABIs that have no relocation for that, so
+/// the word must be in the same section.
+constexpr unsigned FirstWordFixupKind = FirstTargetFixupKind + 256;
 
 /// The relocation for a fixup, or null. IsPCRel says whether the value is
 /// relative to the fixup's place.

@@ -1,3 +1,4 @@
+#include "Forms.h"
 #include "MCTargetDesc.h"
 #include "Relocations.h"
 #include "llvm/MC/MCAsmBackend.h"
@@ -19,6 +20,7 @@ class @ID@AsmBackend : public MCAsmBackend {
   void store(const MCFragment &F, const MCFixup &Fixup,
              const RelocationInfo &Info, uint8_t *Data, int64_t Value,
              bool IsAddend);
+  void storeWordDistance(const MCFixup &Fixup, uint8_t *Data, int64_t Distance);
 
 public:
   @ID@AsmBackend() : MCAsmBackend(DataOrder) {}
@@ -50,6 +52,8 @@ std::optional<MCFixupKind> @ID@AsmBackend::getFixupKind(StringRef Name) const {
 MCFixupKindInfo @ID@AsmBackend::getFixupKindInfo(MCFixupKind Kind) const {
   if (Kind < FirstTargetFixupKind)
     return MCAsmBackend::getFixupKindInfo(Kind);
+  if (Kind >= FirstWordFixupKind)
+    return {"distance to a word", 0, 0, 0};
   // LLVM uses the position and size only to mark the bits in comments, and
   // assumes that they are contiguous. Without a size it marks none.
   return {relocationInfo(Kind - FirstTargetFixupKind)->Name, 0, 0, 0};
@@ -102,6 +106,23 @@ void @ID@AsmBackend::store(const MCFragment &F, const MCFixup &Fixup,
   }
 }
 
+void @ID@AsmBackend::storeWordDistance(const MCFixup &Fixup, uint8_t *Data,
+                                       int64_t Distance) {
+  const Form &F = forms()[Fixup.getKind() - FirstWordFixupKind];
+  const FormOperand &Operand = *wordOperand(F);
+  std::optional<uint64_t> Raw = Operand.encodeWord(Distance);
+  if (!Raw) {
+    getContext().reportError(Fixup.getLoc(), Twine(F.Name) +
+                                                 " cannot reach a word at " +
+                                                 Twine(Distance) + " bytes");
+    return;
+  }
+  uint64_t Instruction = readBytes(Data, F.Size, InstructionOrder);
+  Instruction &= ~Operand.insert(~uint64_t(0));
+  writeBytes(Data, F.Size, InstructionOrder,
+             Instruction | Operand.insert(*Raw));
+}
+
 void @ID@AsmBackend::applyFixup(const MCFragment &F, const MCFixup &Fixup,
                                 const MCValue &Target, uint8_t *Data,
                                 uint64_t Value, bool IsResolved) {
@@ -126,6 +147,10 @@ void @ID@AsmBackend::applyFixup(const MCFragment &F, const MCFixup &Fixup,
     // relocation record holds the addend.
     if (Info && !HasAddends)
       store(F, Fixup, *Info, Data, Value, /*IsAddend=*/true);
+    return;
+  }
+  if (Fixup.getKind() >= FirstWordFixupKind) {
+    storeWordDistance(Fixup, Data, Value);
     return;
   }
   if (Fixup.getKind() >= FirstTargetFixupKind) {
