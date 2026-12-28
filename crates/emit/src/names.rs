@@ -60,6 +60,11 @@ pub fn opcode(form: &AsmForm) -> String {
     format!("I_{}", identifier(&form.name))
 }
 
+/// Opcode of a rule pseudo-instruction in `Rules.td`, such as `P_BRANCH_EQ`.
+pub fn pseudo(name: &str) -> String {
+    format!("P_{}", identifier(name))
+}
+
 fn identifier(name: &str) -> String {
     let valid = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
     name.to_uppercase().chars().map(valid).collect()

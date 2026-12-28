@@ -150,6 +150,7 @@ dependencies = [
  "isa-abi",
  "isa-spec",
  "model",
+ "rules",
  "toy-isas",
 ]
 

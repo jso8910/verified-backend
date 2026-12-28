@@ -181,7 +181,7 @@ mod tests {
     fn emits_scaffolding_for_all_toy_isas() {
         for (machine, abi) in toy_isas::all() {
             let model = TargetModel::derive(&machine, &abi).unwrap();
-            let files = crate::emit(&model, abi.elf.machine).unwrap();
+            let files = crate::emit(&model, abi.elf.machine, None).unwrap();
             assert!(files.contains_key("ABI.h"));
             assert!(files.contains_key("TargetMachine.cpp"));
             assert!(files.contains_key("AsmPrinter.cpp"));

@@ -28,6 +28,14 @@ select add_constant
   (add $a #c)
   ADDI rd=$dst rs1=$a imm=c
 
+; Adds like the rule above. Its condition is here to test how the C++ code
+; calculates with negative numbers. The limits are next to powers of two, which
+; the test always tries.
+select add_some_constants
+  (add $a #c)
+  if (c < -100 && c >> 4 != -16) || (c > 63 && c - 128 <= -1) || c >= 2047
+  ADDI rd=$dst rs1=$a imm=c
+
 select add_constant_32
   (add $a #c)
   ADDI32 rd=$dst rs1=$a imm=c

@@ -1,5 +1,6 @@
 #include "TargetMachine.h"
 #include "ABI.h"
+#include "Rules.h"
 #include "TargetInfo/TargetInfo.h"
 #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
 #include "llvm/CodeGen/GlobalISel/IRTranslator.h"
@@ -34,6 +35,7 @@ using namespace llvm;
   setFastISel(false);
   setO0WantsFastISel(false);
   setGlobalISelAbort(GlobalISelAbortMode::Enable);
+  @ID@::maybeTestRules();
 }
 
 @ID@TargetMachine::~@ID@TargetMachine() = default;

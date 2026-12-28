@@ -25,20 +25,37 @@ def Label : Operand<OtherVT> {
   let OperandType = "OPERAND_PCREL";
 }
 
-class VBPseudo<dag Outs, dag Ins> : Instruction {
+class VBPseudo<int Bytes, dag Outs, dag Ins, string Ties = ""> : Instruction {
   let Namespace = "@ID@";
-  let Size = 0;
+  let Size = Bytes;
   let OutOperandList = Outs;
   let InOperandList = Ins;
+  let Constraints = Ties;
   let isPseudo = true;
   let isCodeGenOnly = true;
-  let hasSideEffects = 1;
+  let hasSideEffects = false;
+  let mayLoad = false;
+  let mayStore = false;
 }
 
-let Defs = [@STACK_POINTER@], Uses = [@STACK_POINTER@] in {
-  def ADJCALLSTACKDOWN : VBPseudo<(outs), (ins i32imm:$amt1, i32imm:$amt2)>;
-  def ADJCALLSTACKUP : VBPseudo<(outs), (ins i32imm:$amt1, i32imm:$amt2)>;
+let Defs = [@STACK_POINTER@], Uses = [@STACK_POINTER@], hasSideEffects = true in {
+  def ADJCALLSTACKDOWN : VBPseudo<0, (outs), (ins i32imm:$amt1, i32imm:$amt2)>;
+  def ADJCALLSTACKUP : VBPseudo<0, (outs), (ins i32imm:$amt1, i32imm:$amt2)>;
 }
+
+// An address in the stack frame, and accesses to one. The best instructions
+// depend on the final offset, so eliminateFrameIndex chooses them.
+def P_FRAME_ADDR
+    : VBPseudo<0, (outs GPR:$result), (ins i32imm:$index, i32imm:$offset)>;
+let mayLoad = true in
+  foreach Access = ["8U", "8S", "16U", "16S", "32"] in
+    def P_FRAME_LOAD#Access
+        : VBPseudo<0, (outs GPR:$result), (ins i32imm:$index, i32imm:$offset)>;
+let mayStore = true in
+  foreach Access = ["8", "16", "32"] in
+    def P_FRAME_STORE#Access
+        : VBPseudo<0, (outs),
+                   (ins GPR:$value, i32imm:$index, i32imm:$offset)>;
 
 // Forms.inc has the encoding and the assembly text.
 class VBInstruction<int Bytes, dag Outs, dag Ins, string Ties = "">
@@ -54,6 +71,8 @@ class VBInstruction<int Bytes, dag Outs, dag Ins, string Ties = "">
 }
 
 @INSTRUCTIONS@
+include "Rules.td"
+
 def @ID@InstrInfo : InstrInfo;
 
 def : ProcessorModel<"generic", NoSchedModel, []>;

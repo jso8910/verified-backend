@@ -1,0 +1,581 @@
+#include "Rules.h"
+#include "ABI.h"
+#include "MCTargetDesc/Forms.h"
+#include "RegisterInfo.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Twine.h"
+#include "llvm/CodeGen/GlobalISel/Utils.h"
+#include "llvm/CodeGen/MachineConstantPool.h"
+#include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/TargetInstrInfo.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/Function.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/raw_ostream.h"
+#include <cstdlib>
+#include <string>
+
+using namespace llvm;
+using namespace llvm::@ID@;
+
+namespace {
+#include "Rules.inc"
+
+cl::opt<std::string> TestFile("@NAME@-test-rules", cl::Hidden,
+                              cl::desc("File with constants for each rule"));
+
+/// The number that Program calculates, or nothing for an invalid shift.
+std::optional<int64_t> evaluate(ArrayRef<ExprOp> Program,
+                                ArrayRef<int64_t> Constants) {
+  // Unsigned, because overflow wraps.
+  SmallVector<uint64_t, 8> Stack;
+  for (const ExprOp &Op : Program) {
+    if (Op.Kind == ExprOp::Literal || Op.Kind == ExprOp::Constant) {
+      Stack.push_back(Op.Kind == ExprOp::Literal ? Op.Value
+                                                 : Constants[Op.Value]);
+      continue;
+    }
+    uint64_t B = Stack.pop_back_val();
+    if (Op.Kind <= ExprOp::ZeroExtend) {
+      Stack.push_back(Op.Kind == ExprOp::Negate       ? -B
+                      : Op.Kind == ExprOp::Not        ? ~B
+                      : Op.Kind == ExprOp::SignExtend ? SignExtend64(B, Op.Value)
+                                                      : B & maskTrailingOnes<uint64_t>(Op.Value));
+      continue;
+    }
+    uint64_t A = Stack.pop_back_val();
+    int64_t SignedA = A, SignedB = B;
+    if ((Op.Kind == ExprOp::Shl || Op.Kind == ExprOp::Shr) && B >= 64)
+      return std::nullopt;
+    Stack.push_back([&]() -> uint64_t {
+      switch (Op.Kind) {
+      case ExprOp::Add:
+        return A + B;
+      case ExprOp::Sub:
+        return A - B;
+      case ExprOp::Mul:
+        return A * B;
+      case ExprOp::And:
+        return A & B;
+      case ExprOp::Or:
+        return A | B;
+      case ExprOp::Xor:
+        return A ^ B;
+      case ExprOp::Shl:
+        return A << B;
+      case ExprOp::Shr:
+        return SignedA >> B;
+      case ExprOp::Eq:
+        return A == B;
+      case ExprOp::Ne:
+        return A != B;
+      case ExprOp::Lt:
+        return SignedA < SignedB;
+      case ExprOp::Le:
+        return SignedA <= SignedB;
+      case ExprOp::Gt:
+        return SignedA > SignedB;
+      case ExprOp::Ge:
+        return SignedA >= SignedB;
+      case ExprOp::Both:
+        return A && B;
+      case ExprOp::Either:
+        return A || B;
+      default:
+        llvm_unreachable("handled above");
+      }
+    }());
+  }
+  assert(Stack.size() == 1 && "malformed expression");
+  return Stack.back();
+}
+
+bool isNumber(const StepOperand &Operand) {
+  return Operand.Kind == StepOperand::Number ||
+         Operand.Kind == StepOperand::Named;
+}
+
+/// The value of a Number or Named operand, or nothing if it does not fit.
+std::optional<int64_t> valueOf(const FormOperand &Operand,
+                               const StepOperand &Step,
+                               ArrayRef<int64_t> Constants) {
+  std::optional<int64_t> Number = evaluate(Step.Expr, Constants);
+  if (!Number)
+    return std::nullopt;
+  if (Step.Kind == StepOperand::Named && Operand.Kind == FormOperand::Names) {
+    std::string Text = ImmediatePrefix + std::to_string(*Number);
+    const FormName *Name = find_if(
+        Operand.Texts, [&](const FormName &Name) { return Text == Name.Text; });
+    if (Name == Operand.Texts.end())
+      return std::nullopt;
+    return Name->Value;
+  }
+  // Numbers count modulo 2^32, but an operand may accept only one spelling.
+  for (int64_t Value : {*Number, int64_t(uint32_t(*Number)),
+                        int64_t(int32_t(*Number))})
+    if (Operand.encode(Value))
+      return Value;
+  return std::nullopt;
+}
+
+/// Whether the condition holds, all numbers fit, and the ISA allows the
+/// instructions with them.
+bool applies(const Rule &R, ArrayRef<int64_t> Constants) {
+  if (!R.Condition.empty() && !evaluate(R.Condition, Constants).value_or(0))
+    return false;
+  return all_of(R.Steps, [&](const RuleStep &Step) {
+    const Form &F = forms()[Step.Form];
+    uint64_t Known = 0, Bits = F.Bits;
+    for (auto [Operand, StepOperand] : zip_equal(F.Operands, Step.Operands)) {
+      if (!isNumber(StepOperand))
+        continue;
+      std::optional<int64_t> Value = valueOf(Operand, StepOperand, Constants);
+      if (!Value)
+        return false;
+      Known |= Operand.insert(UINT64_MAX);
+      Bits |= Operand.insert(*Operand.encode(*Value));
+    }
+    uint64_t Fields = 0;
+    for (const FormOperand &Operand : F.Operands)
+      Fields |= Operand.insert(UINT64_MAX);
+    return F.allows(Bits, Fields & ~Known);
+  });
+}
+
+/// Whether every instruction that uses the slot can name Reg.
+bool allows(const Rule &R, unsigned Slot, Register Reg) {
+  if (Reg.isVirtual())
+    return true;
+  return all_of(R.Steps, [&](const RuleStep &Step) {
+    return all_of(
+        zip_equal(forms()[Step.Form].Operands, Step.Operands), [&](auto Pair) {
+          auto &[Operand, S] = Pair;
+          bool Uses = S.Kind == StepOperand::Register &&
+                      ((!S.InputIsFixed && S.Input == Slot) ||
+                       (!S.OutputIsFixed && S.Output == Slot));
+          return !Uses || any_of(Operand.Registers, [&](FormRegister Allowed) {
+                   return Allowed.Register == Reg.id();
+                 });
+        });
+  });
+}
+
+bool isTarget(const SelectNode &N) {
+  return N.Kind == SelectNode::Symbol || N.Kind == SelectNode::Label;
+}
+
+bool isConstant(const SelectNode &N, int64_t Number) {
+  return N.Kind == SelectNode::Constant && int32_t(N.Number) == int32_t(Number);
+}
+
+} // namespace
+
+const RuleOpInfo &llvm::@ID@::infoOf(RuleOp Op) {
+  return OperationInfo[unsigned(Op)];
+}
+
+/// What the parts of a pattern stand for.
+struct RuleSelector::Match {
+  /// A bit for each pattern node whose operands are tried in the other order.
+  unsigned Swaps = 0;
+  SmallVector<Node, 4> Values;
+  SmallVector<int64_t, 2> Constants;
+  SmallVector<Node, 1> Symbols;
+  SmallVector<Node, 1> Labels;
+  SmallVector<MachineMemOperand *, 1> Memory;
+
+  explicit Match(const Rule &R)
+      : Values(R.NumPatternRegisters), Constants(R.NumConstants),
+        Symbols(R.NumSymbols), Labels(R.NumLabels) {}
+};
+
+RuleSelector::RuleSelector(MachineBasicBlock &MBB,
+                           MachineBasicBlock::iterator Position,
+                           const DebugLoc &DL)
+    : MBB(MBB), Position(Position), DL(DL) {}
+
+RuleSelector::Node RuleSelector::add(SelectNode N) {
+  Nodes.push_back(std::move(N));
+  return &Nodes.back();
+}
+
+RuleSelector::Node RuleSelector::value(Register Reg) {
+  SelectNode N{SelectNode::Value};
+  N.Reg = Reg;
+  return add(std::move(N));
+}
+
+RuleSelector::Node RuleSelector::constant(int64_t Number, Register Reg) {
+  SelectNode N{SelectNode::Constant};
+  // Rules calculate with sign-extended constants.
+  N.Number = int32_t(Number);
+  N.Reg = Reg;
+  return add(std::move(N));
+}
+
+RuleSelector::Node RuleSelector::target(const MachineOperand &Operand) {
+  SelectNode N{Operand.isMBB() ? SelectNode::Label : SelectNode::Symbol};
+  N.Target = Operand;
+  return add(std::move(N));
+}
+
+RuleSelector::Node RuleSelector::operation(RuleOp Op, ArrayRef<Node> Children,
+                                           ArrayRef<MachineMemOperand *> Memory,
+                                           Register Reg) {
+  SelectNode N{SelectNode::Operation};
+  N.Op = Op;
+  N.Children.assign(Children.begin(), Children.end());
+  N.Memory.assign(Memory.begin(), Memory.end());
+  N.Reg = Reg;
+  return add(std::move(N));
+}
+
+bool RuleSelector::match(const Rule &R, unsigned Index, Node N, Match &M) {
+  const PatternNode &P = R.Pattern[Index];
+  switch (P.Kind) {
+  case PatternNode::Operation: {
+    bool Swap = M.Swaps >> Index & 1;
+    SmallVector<Node, 3> Children;
+    if (N->Kind == SelectNode::Operation && N->Op == P.Op) {
+      Children = N->Children;
+    } else if (Swap) {
+      // Tried without swapping.
+      return false;
+    } else if (N->Kind == SelectNode::Operation &&
+               infoOf(N->Op).Swapped == P.Op) {
+      Children = N->Children;
+      Swap = true;
+    } else if (P.Op == RuleOp::Add && !isTarget(*N) &&
+               R.Pattern[P.FirstChild + 1].Kind == PatternNode::Constant) {
+      // Any address can have an offset of 0.
+      Children = {N, constant(0)};
+    } else {
+      return false;
+    }
+    if (Swap)
+      std::swap(Children[0], Children[1]);
+    append_range(M.Memory, N->Memory);
+    for (auto [I, Child] : enumerate(Children))
+      if (!match(R, P.FirstChild + I, Child, M))
+        return false;
+    return true;
+  }
+  case PatternNode::Register: {
+    if (isTarget(*N))
+      return false;
+    if (N->Op == RuleOp::Add && N->Kind == SelectNode::Operation && !N->Reg &&
+        isConstant(*N->Children[1], 0))
+      N = N->Children[0];
+    Node &Value = M.Values[P.Index];
+    if (!Value)
+      Value = N;
+    return Value == N || (N->Reg && Value->Reg == N->Reg) ||
+           (N->Kind == SelectNode::Constant && isConstant(*Value, N->Number));
+  }
+  case PatternNode::Fixed:
+    return N->Reg == Register(P.Index);
+  case PatternNode::Constant:
+    M.Constants[P.Index] = N->Number;
+    return N->Kind == SelectNode::Constant;
+  case PatternNode::Literal:
+    return isConstant(*N, P.Value);
+  case PatternNode::Symbol:
+    M.Symbols[P.Index] = N;
+    return N->Kind == SelectNode::Symbol;
+  case PatternNode::Label:
+    M.Labels[P.Index] = N;
+    return N->Kind == SelectNode::Label;
+  case PatternNode::Computed:
+    break;
+  }
+  llvm_unreachable("not in a pattern");
+}
+
+RuleSelector::Node RuleSelector::replacement(const Rule &R, unsigned Index,
+                                             const Match &M) {
+  const PatternNode &P = R.Replacement[Index];
+  switch (P.Kind) {
+  case PatternNode::Operation: {
+    SmallVector<Node, 3> Children;
+    for (unsigned I = 0; I < P.NumChildren; ++I)
+      Children.push_back(replacement(R, P.FirstChild + I, M));
+    if (infoOf(P.Op).AccessesMemory)
+      return operation(P.Op, Children, M.Memory);
+    return operation(P.Op, Children);
+  }
+  case PatternNode::Register:
+    return M.Values[P.Index];
+  case PatternNode::Fixed:
+    return value(Register(P.Index));
+  case PatternNode::Constant:
+    return constant(M.Constants[P.Index]);
+  case PatternNode::Literal:
+    return constant(P.Value);
+  case PatternNode::Computed:
+    return constant(evaluate(P.Number, M.Constants).value());
+  case PatternNode::Symbol:
+    return M.Symbols[P.Index];
+  case PatternNode::Label:
+    return M.Labels[P.Index];
+  }
+  llvm_unreachable("covered switch");
+}
+
+bool RuleSelector::select(Node N, Register Result) {
+  if (N->Kind == SelectNode::Value)
+    N = operation(RuleOp::Copy, N);
+  else if (N->Kind != SelectNode::Operation)
+    N = operation(RuleOp::Value, N);
+
+  for (uint16_t Index : RulesByOperation[unsigned(N->Op)]) {
+    const Rule &R = Rules[Index];
+    if (R.Into ? Result != Register(R.Into)
+               : R.ResultSlot != NoSlot && !allows(R, R.ResultSlot, Result))
+      continue;
+    unsigned Commuting = 0;
+    for (auto [I, P] : enumerate(R.Pattern))
+      if (P.Kind == PatternNode::Operation && infoOf(P.Op).Commutes)
+        Commuting |= 1u << I;
+    // Goes through all subsets of the operations that commute.
+    unsigned Swaps = 0;
+    do {
+      Match M(R);
+      M.Swaps = Swaps;
+      Swaps = (Swaps - Commuting) & Commuting;
+      if (!match(R, 0, N, M) || !applies(R, M.Constants))
+        continue;
+      if (R.IsRewrite)
+        return select(replacement(R, 0, M), Result);
+      auto NeedsCopy = [&](auto Value) {
+        Register Reg = Value.value()->Reg;
+        return !Reg || !allows(R, Value.index(), Reg);
+      };
+      if (IsCopying && any_of(enumerate(M.Values), NeedsCopy))
+        continue;
+      return emit(R, M, Result);
+    } while (Swaps);
+  }
+
+  // An instruction that copies may not be able to name a register such as the
+  // stack pointer, where one that adds can.
+  if (N->Op != RuleOp::Copy || IsCopying)
+    return false;
+  IsCopying = true;
+  bool Done = select(operation(RuleOp::Add, {N->Children[0], constant(0)}),
+                     Result);
+  IsCopying = false;
+  return Done;
+}
+
+Register RuleSelector::newRegister() {
+  MachineFunction &MF = *MBB.getParent();
+  if (MF.getProperties().hasNoVRegs())
+    reportFatalUsageError("a rule needs another register after register "
+                          "allocation, in function " +
+                          MF.getName());
+  return MF.getRegInfo().createVirtualRegister(&GPRRegClass);
+}
+
+/// A register with the value of N that the rule can use in this slot, or none if
+/// no rule fits.
+Register RuleSelector::registerFor(const Rule &R, unsigned Slot, Node N) {
+  if (N->Reg && allows(R, Slot, N->Reg))
+    return N->Reg;
+  Register Reg = newRegister();
+  return select(N->Reg ? value(N->Reg) : N, Reg) ? Reg : Register();
+}
+
+bool RuleSelector::emit(const Rule &R, const Match &M, Register Result) {
+  SmallVector<Register, 8> Slots;
+  for (auto [Slot, Value] : enumerate(M.Values)) {
+    Slots.push_back(registerFor(R, Slot, Value));
+    if (!Slots.back())
+      return false;
+  }
+  while (Slots.size() < R.NumSlots)
+    Slots.push_back(Slots.size() == R.ResultSlot ? Result : newRegister());
+  if (!R.PseudoOpcode) {
+    emitSteps(R, Slots, M);
+    return true;
+  }
+
+  const MCInstrDesc &Desc =
+      MBB.getParent()->getSubtarget().getInstrInfo()->get(R.PseudoOpcode);
+  SmallVector<MachineOperand, 8> Operands(Desc.getNumOperands(),
+                                          MachineOperand::CreateImm(0));
+  // Several slots can share an operand. The result comes before the values in
+  // between, so it is written last.
+  for (auto [Operand, Reg] : reverse(zip_equal(R.PseudoOperands, Slots)))
+    Operands[Operand] =
+        MachineOperand::CreateReg(Reg, Operand < Desc.getNumDefs());
+  auto *Next = Operands.begin() + Desc.getNumDefs() + R.NumPatternRegisters;
+  for (int64_t Constant : M.Constants)
+    *Next++ = MachineOperand::CreateImm(Constant);
+  for (Node Symbol : concat<const Node>(M.Symbols, M.Labels))
+    *Next++ = *Symbol->Target;
+  insert(Desc, Operands, M);
+  return true;
+}
+
+void RuleSelector::emitSteps(const Rule &R, ArrayRef<Register> Slots,
+                             const Match &M) {
+  MachineFunction &MF = *MBB.getParent();
+  LLVMContext &Context = MF.getFunction().getContext();
+  auto Pool = [&](const Constant *Value) {
+    unsigned Index = MF.getConstantPool()->getConstantPoolIndex(Value, Align(4));
+    return MachineOperand::CreateCPI(Index, 0);
+  };
+  Type *Word = Type::getInt32Ty(Context);
+
+  for (const RuleStep &Step : R.Steps) {
+    const Form &F = forms()[Step.Form];
+    const MCInstrDesc &Desc =
+        MF.getSubtarget().getInstrInfo()->get(F.Opcode);
+    SmallVector<MachineOperand, 8> Operands(Desc.getNumOperands(),
+                                            MachineOperand::CreateImm(0));
+    for (auto [Operand, S] : zip_equal(F.Operands, Step.Operands)) {
+      if (S.Kind == StepOperand::Register) {
+        if (Operand.Result >= 0)
+          Operands[Operand.Result] = MachineOperand::CreateReg(
+              S.OutputIsFixed ? Register(S.Output) : Slots[S.Output],
+              /*isDef=*/true);
+        if (Operand.Input >= 0)
+          Operands[Operand.Input] = MachineOperand::CreateReg(
+              S.InputIsFixed ? Register(S.Input) : Slots[S.Input],
+              /*isDef=*/false);
+        continue;
+      }
+      MachineOperand &Result = Operands[Operand.Input];
+      switch (S.Kind) {
+      case StepOperand::Register:
+        llvm_unreachable("handled above");
+      case StepOperand::Number:
+      case StepOperand::Named:
+        Result.setImm(valueOf(Operand, S, M.Constants).value());
+        break;
+      case StepOperand::Symbol:
+        Result = *M.Symbols[S.Input]->Target;
+        Result.setTargetFlags(S.Specifier);
+        break;
+      case StepOperand::Label:
+        Result = *M.Labels[S.Input]->Target;
+        break;
+      case StepOperand::PoolNumber:
+        Result = Pool(ConstantInt::get(
+            Word, uint32_t(evaluate(S.Expr, M.Constants).value())));
+        break;
+      case StepOperand::PoolSymbol: {
+        const MachineOperand &Symbol = *M.Symbols[S.Input]->Target;
+        if (!Symbol.isGlobal() && !Symbol.isBlockAddress())
+          reportFatalUsageError("cannot put this symbol's address near the "
+                                "code, in function " +
+                                MF.getName());
+        Constant *Address =
+            Symbol.isGlobal()
+                ? cast<Constant>(const_cast<GlobalValue *>(Symbol.getGlobal()))
+                : const_cast<BlockAddress *>(Symbol.getBlockAddress());
+        Result = Pool(ConstantExpr::getGetElementPtr(
+            Type::getInt8Ty(Context), Address,
+            ConstantInt::getSigned(Word, Symbol.getOffset())));
+        break;
+      }
+      }
+    }
+    insert(Desc, Operands, M);
+  }
+}
+
+void RuleSelector::insert(const MCInstrDesc &Desc,
+                          SmallVectorImpl<MachineOperand> &Operands,
+                          const Match &M) {
+  MachineFunction &MF = *MBB.getParent();
+  const TargetSubtargetInfo &STI = MF.getSubtarget();
+  // LLVM makes tied operands the same register before register allocation.
+  for (unsigned I = Desc.getNumDefs();
+       I < Operands.size() && !MF.getRegInfo().isSSA(); ++I) {
+    int Tied = Desc.getOperandConstraint(I, MCOI::TIED_TO);
+    if (Tied < 0 || Operands[Tied].getReg() == Operands[I].getReg())
+      continue;
+    Register Result = Operands[Tied].getReg();
+    Register Input = Operands[I].getReg();
+    Operands[I].setReg(Result);
+    auto Reads = [&](const MachineOperand &Operand) {
+      return Operand.isReg() && Operand.isUse() && Operand.getReg() == Result;
+    };
+    if (count_if(Operands, Reads) > 1 || !select(value(Input), Result))
+      reportFatalUsageError("cannot copy a register that an instruction "
+                            "changes, in function " +
+                            MF.getName());
+  }
+
+  MachineInstrBuilder MI = BuildMI(MBB, Position, DL, Desc);
+  for (const MachineOperand &Operand : Operands)
+    MI.add(Operand);
+  if (Desc.mayLoad() || Desc.mayStore())
+    MI.setMemRefs(M.Memory);
+  if (!MF.getProperties().hasNoVRegs())
+    constrainSelectedInstRegOperands(*MI, *STI.getInstrInfo(),
+                                     *STI.getRegisterInfo(),
+                                     *STI.getRegBankInfo());
+}
+
+bool RuleSelector::expand(MachineInstr &MI) {
+  const Rule *R = find_if(Rules, [&](const Rule &R) {
+    return R.PseudoOpcode && R.PseudoOpcode == MI.getOpcode();
+  });
+  if (R == std::end(Rules))
+    return false;
+  RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
+  SmallVector<Register, 8> Slots;
+  for (uint8_t Operand : R->PseudoOperands)
+    Slots.push_back(MI.getOperand(Operand).getReg());
+  Match M(*R);
+  unsigned Next = MI.getNumExplicitDefs() + R->NumPatternRegisters;
+  for (int64_t &Constant : M.Constants)
+    Constant = MI.getOperand(Next++).getImm();
+  for (Node &Target : concat<Node>(M.Symbols, M.Labels))
+    Target = Selector.target(MI.getOperand(Next++));
+  M.Memory.assign(MI.memoperands_begin(), MI.memoperands_end());
+  Selector.emitSteps(*R, Slots, M);
+  MI.eraseFromParent();
+  return true;
+}
+
+void llvm::@ID@::maybeTestRules() {
+  if (TestFile.empty())
+    return;
+  auto File = MemoryBuffer::getFile(TestFile);
+  if (!File)
+    reportFatalUsageError("cannot read " + Twine(TestFile));
+  // Each line has a rule's name and a value for each of its constants.
+  SmallVector<StringRef> Lines;
+  (*File)->getBuffer().split(Lines, '\n', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+  for (StringRef Line : Lines) {
+    SmallVector<StringRef, 4> Words;
+    Line.split(Words, ' ');
+    const Rule *R =
+        find_if(Rules, [&](const Rule &R) { return R.Name == Words[0]; });
+    SmallVector<int64_t, 2> Constants(Words.size() - 1);
+    for (auto [Constant, Word] : zip_equal(Constants, drop_begin(Words)))
+      if (Word.getAsInteger(10, Constant))
+        reportFatalUsageError("not a number: " + Word);
+    if (R == std::end(Rules) || R->NumConstants != Constants.size())
+      reportFatalUsageError("no such rule: " + Line);
+    bool Applies = applies(*R, Constants);
+    outs() << Applies;
+    for (const RuleStep &Step : R->Steps)
+      for (auto [Operand, S] :
+           zip_equal(forms()[Step.Form].Operands, Step.Operands))
+        if (Applies && isNumber(S))
+          outs() << ' ' << *valueOf(Operand, S, Constants);
+    outs() << '\n';
+  }
+  outs().flush();
+  std::exit(0);
+}

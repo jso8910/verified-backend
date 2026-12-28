@@ -164,6 +164,17 @@ Compiling a program needs the parts that the LLM will supply. Until the prover e
 - The tool derives immediate ranges and clobbered registers instead of asking for them.
 - Testing a rule on random inputs is a filter for mistakes. It never replaces the proof.
 
+## Applying rules †
+
+Chosen by Claude, and open to change.
+
+- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`, then fewer bytes, then the order of the file.
+- The tool tries both orders of operands that commute, and swapped comparisons. An address without an offset matches a rule for one with an offset of 0. A constant that fits no rule is computed into a register first.
+- If the instructions of a rule pass a value in a fixed register or in flags, they are one pseudo-instruction until registers are allocated. Nothing can then come between them.
+- An access to the stack frame also stays a pseudo-instruction until its offset is known, because the offset decides which rule applies.
+- The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
+- `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.
+
 ## Development †
 
 Claude and agy workers implement separate units, at most three at once. Each unit is reviewed and tested in its own pull request.

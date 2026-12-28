@@ -11,6 +11,7 @@ mod machine_code;
 pub mod names;
 pub mod operands;
 mod relocations;
+mod rules;
 mod template;
 
 use std::{
@@ -19,6 +20,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use ::rules::RuleSet;
 use model::TargetModel;
 
 use crate::template::template;
@@ -28,12 +30,20 @@ pub type Files = BTreeMap<String, String>;
 
 /// Every file of the target. `machine_number` goes into its ELF files.
 /// `llvm/README.md` explains which numbers are possible.
-pub fn emit(model: &TargetModel, machine_number: u16) -> Result<Files, String> {
+///
+/// When `rule_set` is `None`, the target has empty rule tables and no
+/// instruction selector.
+pub fn emit(
+    model: &TargetModel,
+    machine_number: u16,
+    rule_set: Option<&RuleSet>,
+) -> Result<Files, String> {
     names::check(model)?;
     let mut files = Files::new();
     forms::emit(model, &mut files)?;
     relocations::emit(model, &mut files)?;
-    description::emit(model, &mut files)?;
+    description::emit(model, rule_set, &mut files)?;
+    rules::emit(model, rule_set, &mut files)?;
     clang::emit(model, &mut files)?;
     codegen::emit(model, &mut files)?;
     machine_code::emit(model, machine_number, &mut files)?;
