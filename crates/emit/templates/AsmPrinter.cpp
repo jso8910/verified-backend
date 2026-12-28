@@ -1,0 +1,141 @@
+#include "ABI.h"
+#include "MCTargetDesc/Forms.h"
+#include "MCTargetDesc/MCTargetDesc.h"
+#include "TargetInfo/TargetInfo.h"
+#include "TargetMachine.h"
+#include "llvm/ADT/Twine.h"
+#include "llvm/CodeGen/AsmPrinter.h"
+#include "llvm/CodeGen/MachineBasicBlock.h"
+#include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/CodeGen/MachineOperand.h"
+#include "llvm/CodeGen/TargetInstrInfo.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/MC/MCContext.h"
+#include "llvm/MC/MCExpr.h"
+#include "llvm/MC/MCInst.h"
+#include "llvm/MC/MCStreamer.h"
+#include "llvm/MC/MCSymbol.h"
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/PassRegistry.h"
+#include "llvm/Support/Compiler.h"
+#include "llvm/Support/ErrorHandling.h"
+
+using namespace llvm;
+
+namespace {
+
+class @ID@AsmPrinter : public AsmPrinter {
+public:
+  static char ID;
+
+  @ID@AsmPrinter(TargetMachine &TM, std::unique_ptr<MCStreamer> Streamer)
+      : AsmPrinter(TM, std::move(Streamer), ID) {}
+
+  StringRef getPassName() const override { return "@ID@ Assembly Printer"; }
+
+  void emitInstruction(const MachineInstr *MI) override;
+
+private:
+  void lowerMachineInstr(const MachineInstr &MI, MCInst &OutMI) const;
+  bool lowerOperand(const MachineOperand &MO, MCOperand &MCOp) const;
+  MCOperand lowerSymbolOperand(const MachineOperand &MO,
+                               const MCSymbol *Sym) const;
+};
+
+} // namespace
+
+MCOperand @ID@AsmPrinter::lowerSymbolOperand(const MachineOperand &MO,
+                                             const MCSymbol *Sym) const {
+  const MCExpr *Expr = MCSymbolRefExpr::create(Sym, OutContext);
+  if (!MO.isJTI() && !MO.isMBB() && MO.getOffset() != 0) {
+    Expr = MCBinaryExpr::createAdd(
+        Expr, MCConstantExpr::create(MO.getOffset(), OutContext), OutContext);
+  }
+  unsigned Specifier = MO.getTargetFlags();
+  if (Specifier != 0) {
+    if (Specifier > @ID@::operators().size())
+      reportFatalUsageError("unknown relocation operator target flag");
+    Expr = MCSpecifierExpr::create(Expr, Specifier, OutContext);
+  }
+  return MCOperand::createExpr(Expr);
+}
+
+bool @ID@AsmPrinter::lowerOperand(const MachineOperand &MO,
+                                  MCOperand &MCOp) const {
+  switch (MO.getType()) {
+  case MachineOperand::MO_Register:
+    if (MO.isImplicit())
+      return false;
+    MCOp = MCOperand::createReg(MO.getReg());
+    return true;
+  case MachineOperand::MO_Immediate:
+    MCOp = MCOperand::createImm(MO.getImm());
+    return true;
+  case MachineOperand::MO_MachineBasicBlock:
+    MCOp = lowerSymbolOperand(MO, MO.getMBB()->getSymbol());
+    return true;
+  case MachineOperand::MO_GlobalAddress:
+    MCOp = lowerSymbolOperand(MO, getSymbol(MO.getGlobal()));
+    return true;
+  case MachineOperand::MO_ExternalSymbol:
+    MCOp = lowerSymbolOperand(MO, GetExternalSymbolSymbol(MO.getSymbolName()));
+    return true;
+  case MachineOperand::MO_BlockAddress:
+    MCOp = lowerSymbolOperand(MO, GetBlockAddressSymbol(MO.getBlockAddress()));
+    return true;
+  case MachineOperand::MO_JumpTableIndex:
+    MCOp = lowerSymbolOperand(MO, GetJTISymbol(MO.getIndex()));
+    return true;
+  case MachineOperand::MO_ConstantPoolIndex:
+    MCOp = lowerSymbolOperand(MO, GetCPISymbol(MO.getIndex()));
+    return true;
+  case MachineOperand::MO_MCSymbol:
+    MCOp = lowerSymbolOperand(MO, MO.getMCSymbol());
+    return true;
+  case MachineOperand::MO_RegisterMask:
+  case MachineOperand::MO_Metadata:
+  case MachineOperand::MO_CFIIndex:
+  case MachineOperand::MO_DbgInstrRef:
+    return false;
+  default:
+    reportFatalUsageError("unsupported MachineOperand kind in @ID@AsmPrinter");
+  }
+}
+
+void @ID@AsmPrinter::lowerMachineInstr(const MachineInstr &MI,
+                                       MCInst &OutMI) const {
+  if (!@ID@::formOf(MI.getOpcode())) {
+    reportFatalUsageError(
+        "pseudo-instruction reached @ID@AsmPrinter: " +
+        Twine(MF->getSubtarget().getInstrInfo()->getName(MI.getOpcode())));
+  }
+  // Target.td orders each form's explicit operands identically to Forms.h.
+  OutMI.setOpcode(MI.getOpcode());
+  for (const MachineOperand &MO : MI.operands()) {
+    MCOperand MCOp;
+    if (lowerOperand(MO, MCOp))
+      OutMI.addOperand(MCOp);
+  }
+}
+
+void @ID@AsmPrinter::emitInstruction(const MachineInstr *MI) {
+  MachineBasicBlock::const_instr_iterator I = MI->getIterator();
+  MachineBasicBlock::const_instr_iterator E = MI->getParent()->instr_end();
+  do {
+    if (I->isBundle() || I->isMetaInstruction())
+      continue;
+    MCInst Inst;
+    lowerMachineInstr(*I, Inst);
+    EmitToStreamer(*OutStreamer, Inst);
+  } while (++I != E && I->isInsideBundle());
+}
+
+char @ID@AsmPrinter::ID = 0;
+
+INITIALIZE_PASS(@ID@AsmPrinter, "@NAME@-asm-printer", "@ID@ Assembly Printer",
+                false, false)
+
+extern "C" LLVM_EXTERNAL_VISIBILITY void LLVMInitialize@ID@AsmPrinter() {
+  RegisterAsmPrinter<@ID@AsmPrinter> X(get@ID@Target());
+}

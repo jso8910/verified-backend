@@ -2,6 +2,7 @@
 //! built from it. `scripts/e2e.sh ISA mc` builds them and runs this.
 mod assembler;
 mod clang;
+mod codegen;
 mod forms;
 mod relocations;
 mod tools;
@@ -17,6 +18,7 @@ fn machine_code() -> Result<()> {
     with_model(&isa, |model, machine_number| {
         let tools = Tools::new(model);
         clang::check(model.abi, &tools);
+        codegen::check(model, machine_number, &tools);
         forms::check(model, &tools);
         forms::check_object(model, machine_number, &tools);
         relocations::check(model, machine_number, &tools);

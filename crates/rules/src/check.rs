@@ -164,7 +164,7 @@ fn check_steps(
                 continue;
             };
             // A register that may keep its old value needs one.
-            let reads = facts.access.read || facts.access.write == Write::Sometimes;
+            let reads = facts.access.needs_old_value();
             let writes = facts.access.write != Write::Never;
             if input.is_some() != reads || output.is_some() != writes {
                 let wanted = match (reads, writes) {

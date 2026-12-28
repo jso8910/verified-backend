@@ -63,6 +63,14 @@ pub struct Access {
     pub write: Write,
 }
 
+impl Access {
+    /// Whether the result depends on the register's old value. A register that
+    /// may keep its old value depends on it.
+    pub fn needs_old_value(self) -> bool {
+        self.read || self.write == Write::Sometimes
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Write {
     #[default]

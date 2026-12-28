@@ -108,7 +108,7 @@ fn table(model: &TargetModel) -> Result<String, String> {
 }
 
 /// Relocation operators of the ABI, each once.
-fn operators<'a>(model: &TargetModel<'a>) -> Vec<&'a str> {
+pub(crate) fn operators<'a>(model: &TargetModel<'a>) -> Vec<&'a str> {
     let relocations = model.abi.elf.relocations.iter();
     let mut operators = vec![];
     for operator in relocations.filter_map(|r| r.operator.as_deref()) {

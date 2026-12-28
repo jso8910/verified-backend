@@ -1,6 +1,6 @@
 //! The other files of the machine-code layer, and stand-ins for the parts that
 //! are not generated yet. They differ between targets only in a few values.
-use isa_abi::{Abi, registers::ReturnAddress};
+use isa_abi::Abi;
 use isa_spec::machine::{Endianness, word_to_bits};
 use model::{IdiomOperand, TargetModel};
 
@@ -26,7 +26,6 @@ pub fn emit(model: &TargetModel, machine_number: u16, files: &mut Files) -> Resu
         template!("MCTargetDesc/InstPrinter.h"),
         template!(dummy "TargetInfo/CMakeLists.txt"),
         template!(dummy "TargetInfo/TargetInfo.h"),
-        template!(dummy "TargetMachine.cpp"),
     ] {
         template.fill(files, &[id]);
     }
@@ -58,18 +57,14 @@ pub fn emit(model: &TargetModel, machine_number: u16, files: &mut Files) -> Resu
     );
     template!("MCTargetDesc/AsmBackend.cpp").fill(files, &[id, ("NOP", &nop(model)?)]);
 
-    let none = || format!("{}::NoRegister", model.names.id);
-    let return_address = match model.abi.registers.return_address {
-        ReturnAddress::Register(register) => names::register_of(model, register)?,
-        ReturnAddress::Stack { .. } => none(),
-    };
-    let pc = model.abi.registers.get(machine.isa.pc);
+    let return_address = names::return_address(model)?;
+    let pc = names::program_counter(model);
     template!("MCTargetDesc/MCTargetDesc.cpp").fill(
         files,
         &[
             id,
             ("RETURN_ADDRESS", &return_address),
-            ("PROGRAM_COUNTER", &pc.map_or_else(none, names::register)),
+            ("PROGRAM_COUNTER", &pc),
         ],
     );
 

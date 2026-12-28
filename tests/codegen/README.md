@@ -1,0 +1,7 @@
+# Code generation tests
+
+`scripts/e2e.sh ISA mc` runs `llc` on these files, and on machine code that
+[codegen.rs](../../crates/cli/tests/mc/codegen.rs) writes for each target.
+
+- `unreachable.ll`: an empty function, from LLVM IR to assembly and an object file.
+- `regbankselect.mir`: register banks of generic instructions.

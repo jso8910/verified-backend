@@ -1,0 +1,97 @@
+#include "TargetMachine.h"
+#include "ABI.h"
+#include "TargetInfo/TargetInfo.h"
+#include "llvm/CodeGen/GlobalISel/CSEInfo.h"
+#include "llvm/CodeGen/GlobalISel/IRTranslator.h"
+#include "llvm/CodeGen/GlobalISel/InstructionSelect.h"
+#include "llvm/CodeGen/GlobalISel/Legalizer.h"
+#include "llvm/CodeGen/GlobalISel/RegBankSelect.h"
+#include "llvm/CodeGen/Passes.h"
+#include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
+#include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/InitializePasses.h"
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/PassRegistry.h"
+#include "llvm/Support/Compiler.h"
+#include "llvm/Target/TargetOptions.h"
+
+using namespace llvm;
+
+@ID@TargetMachine::@ID@TargetMachine(const Target &T, const Triple &TT,
+                                     StringRef CPU, StringRef FS,
+                                     const TargetOptions &Options,
+                                     std::optional<Reloc::Model> RM,
+                                     std::optional<CodeModel::Model> CM,
+                                     CodeGenOptLevel OL, bool JIT)
+    : CodeGenTargetMachineImpl(
+          T, TT.computeDataLayout(), TT, CPU, FS, Options,
+          RM.value_or(Reloc::Static),
+          getEffectiveCodeModel(CM, CodeModel::Small), OL),
+      TLOF(std::make_unique<TargetLoweringObjectFileELF>()),
+      Subtarget(TT, CPU, FS, *this) {
+  initAsmInfo();
+  setGlobalISel(true);
+  setFastISel(false);
+  setO0WantsFastISel(false);
+  setGlobalISelAbort(GlobalISelAbortMode::Enable);
+}
+
+@ID@TargetMachine::~@ID@TargetMachine() = default;
+
+namespace {
+
+class @ID@PassConfig : public TargetPassConfig {
+public:
+  @ID@PassConfig(@ID@TargetMachine &TM, PassManagerBase &PM)
+      : TargetPassConfig(TM, PM) {}
+
+  void addIRPasses() override {
+    addPass(createAtomicExpandLegacyPass());
+    TargetPassConfig::addIRPasses();
+  }
+
+  std::unique_ptr<CSEConfigBase> getCSEConfig() const override {
+    return getStandardCSEConfigForOpt(TM->getOptLevel());
+  }
+
+  bool addIRTranslator() override {
+    addPass(new IRTranslator(getOptLevel()));
+    return false;
+  }
+
+  bool addLegalizeMachineIR() override {
+    addPass(new Legalizer());
+    return false;
+  }
+
+  bool addRegBankSelect() override {
+    addPass(new RegBankSelect());
+    return false;
+  }
+
+  bool addGlobalInstructionSelect() override {
+    addPass(new InstructionSelect(getOptLevel()));
+    return false;
+  }
+
+  void addPreEmitPass() override { addPass(&BranchRelaxationPassID); }
+
+  void addPreEmitPass2() override {
+    if (@ID@::DelaySlots > 0)
+      addPass(create@ID@DelaySlotFillerPass());
+  }
+};
+
+} // namespace
+
+TargetPassConfig *@ID@TargetMachine::createPassConfig(PassManagerBase &PM) {
+  return new @ID@PassConfig(*this, PM);
+}
+
+extern "C" LLVM_EXTERNAL_VISIBILITY void LLVMInitialize@ID@Target() {
+  RegisterTargetMachine<@ID@TargetMachine> X(get@ID@Target());
+  PassRegistry &PR = *PassRegistry::getPassRegistry();
+  initializeGlobalISel(PR);
+  initialize@ID@AsmPrinterPass(PR);
+  initialize@ID@DelaySlotFillerPass(PR);
+}

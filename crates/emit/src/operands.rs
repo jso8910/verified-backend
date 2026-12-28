@@ -58,7 +58,7 @@ pub fn layout(model: &TargetModel, form: usize) -> Layout {
             });
         }
         // A register that may keep its old value depends on it.
-        if !is_result || facts.access.read || facts.access.write == Write::Sometimes {
+        if !is_result || facts.access.needs_old_value() {
             inputs.push(LlvmOperand { operand, tied_to });
         }
     }
