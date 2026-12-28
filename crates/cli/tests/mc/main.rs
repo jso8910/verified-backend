@@ -9,6 +9,7 @@ mod frames;
 mod relocations;
 mod rules;
 mod run;
+mod select;
 mod tools;
 
 use anyhow::Result;
@@ -27,6 +28,7 @@ fn machine_code() -> Result<()> {
         rules::check(&isa, model, &tools);
         run::check(model, &tools);
         frames::check(model, &tools);
+        select::check(model, &tools);
         forms::check(model, &tools);
         forms::check_object(model, machine_number, &tools);
         relocations::check(model, machine_number, &tools);

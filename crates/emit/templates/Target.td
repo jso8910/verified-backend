@@ -70,6 +70,13 @@ let mayStore = true in
         : VBPseudo<0, (outs),
                    (ins GPR:$value, i32imm:$index, i32imm:$offset)>;
 
+// (select (comparison a b) x y) where no rule fits: the comparison's number, x,
+// y, a and b. The last two can be constants.
+let usesCustomInserter = true in
+  def P_SELECT : VBPseudo<0, (outs GPR:$result),
+                          (ins i32imm:$comparison, GPR:$x, GPR:$y,
+                               variable_ops)>;
+
 @IDIOMS@
 
 // Forms.inc has the encoding and the assembly text.

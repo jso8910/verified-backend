@@ -30,6 +30,7 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         template!("RegisterInfo.h"),
         template!("Subtarget.cpp"),
         template!("Subtarget.h"),
+        template!("TargetLowering.cpp"),
         template!("TargetLowering.h"),
         template!("TargetMachine.cpp"),
         template!("TargetMachine.h"),
@@ -132,6 +133,10 @@ fn emit_abi(model: &TargetModel, files: &mut Files) -> Result<(), String> {
             (
                 "HAS_DELAY_SLOTS",
                 &(model.machine.delay_slots > 0).to_string(),
+            ),
+            (
+                "STRICT_ALIGNMENT",
+                &model.machine.strict_alignment.to_string(),
             ),
             ("ARRAYS", arrays.definitions.trim_end()),
             ("RESERVED_REGS", &reserved_regs),

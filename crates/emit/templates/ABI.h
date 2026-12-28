@@ -23,6 +23,8 @@ constexpr MCPhysReg ProgramCounter = @PROGRAM_COUNTER@;
 constexpr unsigned StackAlignment = @STACK_ALIGNMENT@;
 constexpr unsigned MaxStackArgAlignment = @MAX_STACK_ARG_ALIGNMENT@;
 constexpr bool HasDelaySlots = @HAS_DELAY_SLOTS@;
+/// Whether every access must be aligned to its size.
+constexpr bool StrictAlignment = @STRICT_ALIGNMENT@;
 
 /// When a doubleword-aligned argument must start in an even argument register.
 enum class EvenRegisterKind : uint8_t { Always, VariadicOnly, Never };

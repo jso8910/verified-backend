@@ -49,6 +49,8 @@ struct RuleOpInfo {
 
 const RuleOpInfo &infoOf(RuleOp Op);
 
+inline bool isComparison(RuleOp Op) { return infoOf(Op).Opposite != Op; }
+
 /// A part of a number's calculation, in postfix order.
 struct ExprOp {
   enum KindTy : uint8_t {
@@ -200,12 +202,21 @@ public:
                  Register Reg = Register());
 
   /// Puts the value of N in Result, which a store or branch does not have.
-  /// Returns false if no rule fits or no register is left. Some instructions,
+  /// Before register allocation, comparisons and selects only need rules for
+  /// branches. Returns false if no rule fits or no register is left. Some instructions,
   /// which only write registers in between, may be there anyway.
   bool select(Node N, Register Result = Register());
 
   /// Whether a rule fits that needs no other register. Inserts nothing.
   bool fits(Node N, Register Result = Register());
+
+  /// Ends the block with a branch to True if the comparison Condition is true,
+  /// and to False otherwise.
+  bool branch(Node Condition, MachineBasicBlock &True,
+              MachineBasicBlock &False);
+
+  /// Whether a rule fits Op with any registers as operands.
+  static bool covers(RuleOp Op);
 
   /// Replaces a rule's pseudo-instruction by its instructions. Returns false if
   /// MI is something else.
@@ -214,6 +225,9 @@ public:
 private:
   struct Match;
 
+  bool applyRules(Node N, Register Result);
+  bool selectByBranch(Node N, Register Result);
+  Node opposite(Node Comparison);
   bool match(const Rule &R, unsigned Index, Node N, Match &M);
   Node replacement(const Rule &R, unsigned Index, const Match &M);
   bool emit(const Rule &R, const Match &M, Register Result);

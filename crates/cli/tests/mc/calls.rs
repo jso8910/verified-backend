@@ -59,7 +59,7 @@ fn width(ty: &str) -> u32 {
     }
 }
 
-fn low_bits(value: u64, width: u32) -> u64 {
+pub fn low_bits(value: u64, width: u32) -> u64 {
     value & (u64::MAX >> (64 - width))
 }
 
@@ -196,7 +196,7 @@ impl<'a> Interpreter<'a> {
 }
 
 /// The words of a value in the order that they have in memory.
-fn words(value: u64, width: u32, order: Endianness) -> Vec<u32> {
+pub fn words(value: u64, width: u32, order: Endianness) -> Vec<u32> {
     match (width, order) {
         (..=32, _) => vec![value as u32],
         (_, Endianness::Little) => vec![value as u32, (value >> 32) as u32],

@@ -6,14 +6,9 @@
 namespace llvm {
 
 class @ID@RegisterBankInfo;
-class @ID@Subtarget;
-class @ID@TargetMachine;
 
-// Owned by unit 15.
 InstructionSelector *
-create@ID@InstructionSelector(const @ID@TargetMachine &TM,
-                              const @ID@Subtarget &STI,
-                              const @ID@RegisterBankInfo &RBI);
+create@ID@InstructionSelector(const @ID@RegisterBankInfo &RBI);
 
 } // namespace llvm
 

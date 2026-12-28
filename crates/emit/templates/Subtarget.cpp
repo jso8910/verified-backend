@@ -20,7 +20,7 @@ using namespace llvm;
       Legalizer(std::make_unique<@ID@LegalizerInfo>(*this)),
       RegBankInfo(
           std::make_unique<@ID@RegisterBankInfo>(InstrInfo.getRegisterInfo())),
-      InstSelector(create@ID@InstructionSelector(TM, *this, *RegBankInfo)) {
+      InstSelector(create@ID@InstructionSelector(*RegBankInfo)) {
   StringRef EffectiveCPU = CPU.empty() ? StringRef("generic") : CPU;
   ParseSubtargetFeatures(EffectiveCPU, EffectiveCPU, FS);
 }

@@ -9,6 +9,7 @@
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/RegisterBankInfo.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/Constants.h"
@@ -268,7 +269,7 @@ bool RuleSelector::match(const Rule &R, unsigned Index, Node N, Match &M) {
     return true;
   }
   case PatternNode::Register: {
-    if (isTarget(*N))
+    if (isTarget(*N) && !N->Reg)
       return false;
     if (N->Op == RuleOp::Add && N->Kind == SelectNode::Operation && !N->Reg &&
         isConstant(*N->Children[1], 0))
@@ -328,12 +329,111 @@ RuleSelector::Node RuleSelector::replacement(const Rule &R, unsigned Index,
   llvm_unreachable("covered switch");
 }
 
+bool RuleSelector::covers(RuleOp Op) {
+  return any_of(RulesByOperation[unsigned(Op)], [](uint16_t Index) {
+    const Rule &R = Rules[Index];
+    return !R.Into && R.Condition.empty() &&
+           all_of(drop_begin(R.Pattern), [](const PatternNode &P) {
+             return P.Kind == PatternNode::Register;
+           }) &&
+           R.NumPatternRegisters + 1u == R.Pattern.size();
+  });
+}
+
+RuleSelector::Node RuleSelector::opposite(Node Comparison) {
+  return operation(infoOf(Comparison->Op).Opposite, Comparison->Children);
+}
+
+bool RuleSelector::branch(Node Condition, MachineBasicBlock &True,
+                          MachineBasicBlock &False) {
+  auto Branch = [&](Node Condition, MachineBasicBlock &Target) {
+    Node Label = target(MachineOperand::CreateMBB(&Target));
+    return applyRules(operation(RuleOp::Branch, {Condition, Label}),
+                      Register());
+  };
+  MachineBasicBlock *Rest = &False;
+  if (!Branch(Condition, True)) {
+    if (!Branch(opposite(Condition), False))
+      return false;
+    Rest = &True;
+  }
+  if (!MBB.isLayoutSuccessor(Rest))
+    BuildMI(MBB, Position, DL,
+            MBB.getParent()->getSubtarget().getInstrInfo()->get(JUMP))
+        .addMBB(Rest);
+  return true;
+}
+
+/// Leaves a select to @ID@TargetLowering, which can create blocks.
+bool RuleSelector::selectByBranch(Node N, Register Result) {
+  Node Condition = N->Children[0];
+  SmallVector<MachineOperand, 5> Operands = {
+      MachineOperand::CreateImm(unsigned(Condition->Op))};
+  for (Node Value : {N->Children[1], N->Children[2], Condition->Children[0],
+                     Condition->Children[1]}) {
+    if (Operands.size() > 2 && Value->Kind == SelectNode::Constant) {
+      Operands.push_back(MachineOperand::CreateImm(Value->Number));
+      continue;
+    }
+    Register Reg = Value->Reg;
+    if (!Reg && !select(Value, Reg = newRegister()))
+      return false;
+    Operands.push_back(MachineOperand::CreateReg(Reg, /*isDef=*/false));
+  }
+  const TargetSubtargetInfo &STI = MBB.getParent()->getSubtarget();
+  BuildMI(MBB, Position, DL, STI.getInstrInfo()->get(P_SELECT), Result)
+      .add(Operands);
+  MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
+  for (const MachineOperand &Operand : Operands)
+    if (Operand.isReg())
+      RegisterBankInfo::constrainGenericRegister(Operand.getReg(), GPRRegClass,
+                                                 MRI);
+  return RegisterBankInfo::constrainGenericRegister(Result, GPRRegClass, MRI);
+}
+
 bool RuleSelector::select(Node N, Register Result) {
   if (N->Kind == SelectNode::Value)
     N = operation(RuleOp::Copy, N);
   else if (N->Kind != SelectNode::Operation)
     N = operation(RuleOp::Value, N);
+  if (applyRules(N, Result))
+    return true;
 
+  if (IsCopying)
+    return false;
+  if (N->Op == RuleOp::Copy) {
+    // An instruction that copies may not be able to name a register such as the
+    // stack pointer, where one that adds can.
+    IsCopying = true;
+    bool Done =
+        applyRules(operation(RuleOp::Add, {N->Children[0], constant(0)}),
+                   Result);
+    IsCopying = false;
+    if (Done)
+      return true;
+  }
+  if (isComparison(N->Op)) {
+    Register Opposite = newRegister();
+    if (applyRules(opposite(N), Opposite))
+      return select(operation(RuleOp::Xor, {value(Opposite), constant(1)}),
+                    Result);
+    return select(operation(RuleOp::Select, {N, constant(1), constant(0)}),
+                  Result);
+  }
+  if (N->Op == RuleOp::Select)
+    return applyRules(operation(RuleOp::Select,
+                                {opposite(N->Children[0]), N->Children[2],
+                                 N->Children[1]}),
+                      Result) ||
+           selectByBranch(N, Result);
+  // Perhaps only a copy can write the result's register.
+  if (!Result.isPhysical())
+    return false;
+  Register Value = newRegister();
+  return Value && select(N, Value) && select(value(Value), Result);
+}
+
+bool RuleSelector::applyRules(Node N, Register Result) {
   for (uint16_t Index : RulesByOperation[unsigned(N->Op)]) {
     const Rule &R = Rules[Index];
     if (R.Into ? Result != Register(R.Into)
@@ -368,24 +468,7 @@ bool RuleSelector::select(Node N, Register Result) {
       return IsTrial || emit(R, M, Result);
     } while (Swaps);
   }
-
-  if (IsCopying)
-    return false;
-  // An instruction that copies may not be able to name a register such as the
-  // stack pointer, where one that adds can.
-  if (N->Op == RuleOp::Copy) {
-    IsCopying = true;
-    bool Done = select(operation(RuleOp::Add, {N->Children[0], constant(0)}),
-                       Result);
-    IsCopying = false;
-    if (Done)
-      return true;
-  }
-  // Perhaps only a copy can write the result's register.
-  if (!Result.isPhysical())
-    return false;
-  Register Value = newRegister();
-  return Value && select(N, Value) && select(value(Value), Result);
+  return false;
 }
 
 bool RuleSelector::fits(Node N, Register Result) {

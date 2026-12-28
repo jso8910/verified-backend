@@ -23,8 +23,8 @@ public:
     setMinStackArgumentAlignment(Align(4));
     setBooleanContents(ZeroOrOneBooleanContent);
 
-    // Conservative defaults for IR-level passes; unit 15's LegalizerInfo
-    // selects native instructions where the ISA provides them.
+    // Only passes before instruction selection read these. @ID@LegalizerInfo
+    // decides what becomes of the operations.
     setOperationAction({ISD::SDIV, ISD::UDIV, ISD::SREM, ISD::UREM, ISD::MUL},
                        MVT::i32, LibCall);
     setOperationAction({ISD::SDIVREM, ISD::UDIVREM, ISD::MULHS, ISD::MULHU,
@@ -35,6 +35,11 @@ public:
   }
 
   bool useSoftFloat() const override { return true; }
+
+  /// Replaces P_SELECT, which needs new blocks, so the selector cannot do it.
+  MachineBasicBlock *
+  EmitInstrWithCustomInserter(MachineInstr &MI,
+                              MachineBasicBlock *MBB) const override;
 };
 
 } // namespace llvm

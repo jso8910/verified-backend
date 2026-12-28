@@ -24,6 +24,7 @@ add_llvm_target(@ID@CodeGen
   RegisterInfo.cpp
   Rules.cpp
   Subtarget.cpp
+  TargetLowering.cpp
   TargetMachine.cpp
 
   LINK_COMPONENTS
