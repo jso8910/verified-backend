@@ -59,4 +59,4 @@ The generator refuses an ISA in either of these cases:
 | Nothing may write a register that the ABI calls always zero | Such a write would be lost, and the specification must say so |
 | One instruction each must do nothing, jump to a label, jump to a register, call a label and return, without other effects | The generators use them, and no rule supplies them. A call through a register is optional. |
 
-Two more things are accepted but not used. If an instruction with delay slots writes the address after them when it does not jump, and instructions differ in size, the generators cannot tell that this is a conditional branch. An address other than a base register plus an offset is accepted, but the generators cannot use it for stack slots.
+Two more cases are accepted, with limits. If an instruction with delay slots writes the address after them when it does not jump, and instructions differ in size, the generators cannot tell that this is a conditional branch. An address other than a base register plus an offset is accepted, but the generators cannot use it for stack slots.

@@ -219,8 +219,13 @@ fn toymixed() {
         assert_eq!(write, Write::Sometimes);
         let sizes = ["CMV", "ADD", "MOVI32"].map(|name| form(model, name).size);
         assert_eq!(sizes, [2, 4, 6]);
-        // The shorter instruction wins.
-        assert_eq!(idiom_form(model, &model.idioms.jump_register), "CJR");
-        assert_eq!(idiom_form(model, &model.idioms.ret), "CRET");
     });
+    // The shorter instruction wins, whatever their order.
+    let (mut machine, abi) = (toy_isas::toymixed::machine(), toy_isas::toymixed::abi());
+    for _ in 0..2 {
+        machine.syntax.forms.reverse();
+        let model = derive(&machine, &abi);
+        assert_eq!(idiom_form(&model, &model.idioms.jump_register), "CJR");
+        assert_eq!(idiom_form(&model, &model.idioms.ret), "CRET");
+    }
 }

@@ -32,6 +32,9 @@ fn arm() {
     assert_eq!(inverse(&model, "BL_COND"), None);
     // ARMv4T needs two instructions for this.
     assert_eq!(model.idioms.call_register, None);
+    // The simplest of the additions and moves that write the PC.
+    let jump = model.idioms.jump_register.form;
+    assert_eq!(model.syntax.forms[jump].form.name, "MOV_R_PC");
     let implicit = |name| form(&model, name).implicit.len();
     assert_eq!((implicit("B"), implicit("BEQ")), (0, 1));
 

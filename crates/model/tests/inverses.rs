@@ -197,6 +197,10 @@ fn everything_else_must_match() {
 fn delay_slots_must_match() {
     let one = branch("one", "00", FIELDS, when(equal_registers()));
     let other = branch("other", "01", FIELDS, when(not_expr(equal_registers())));
+    // Writes the address after its two slots if it does not jump.
+    let next = add(fixed(PC), c32(12));
+    let next = select(equal_registers(), next, target_address());
+    let either_way = branch("either_way", "10", FIELDS, vec![set_fixed(PC, next)]);
     let mut toys = plain();
     // The call stores the address after its two slots.
     toys.retain(|toy| toy.0.name != "call");
@@ -205,9 +209,21 @@ fn delay_slots_must_match() {
         set_fixed(PC, add(fixed(PC), signed("target", 2))),
     ];
     toys.push(toy("call", "0011 target:28", effects).with(label("target", 0, 2)));
-    toys.extend([one, other]);
+    toys.extend([either_way, one, other]);
     let mut target = toys::target("pair", toys, vec![]);
     target.machine.delay_slots = 2;
+    let conditional = |target: &Target| {
+        let model = TargetModel::derive(&target.machine, &target.abi).unwrap();
+        let transfer = form(&model, "EITHER_WAY").transfer.clone().unwrap();
+        transfer.conditional
+    };
+    assert!(conditional(&target));
+    // If sizes differ, that address may be inside the last slot.
+    let mut mixed = toys::target("mixed", vec![toy("long", &"1".repeat(64), vec![])], vec![]);
+    let (isa, syntax) = (&mut target.machine.isa, &mut target.machine.syntax);
+    isa.instructions.append(&mut mixed.machine.isa.instructions);
+    syntax.forms.append(&mut mixed.machine.syntax.forms);
+    assert!(!conditional(&target));
     for (slots, expected) in [(2, true), (1, false)] {
         target.machine.delay_slot_exceptions = vec![("other".into(), slots)];
         if slots == 2 {

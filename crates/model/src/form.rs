@@ -634,12 +634,14 @@ fn prepared(
         .map_err(|error| error.to_string())
 }
 
+type Resolved = (Vec<Effect>, Vec<Sample>);
+
 /// Effects and samples of a form with some raw operand values chosen.
 fn resolve(
     context: &Context,
     syntax: &ResolvedForm,
     chosen: &[Option<u64>],
-) -> Result<Option<(Vec<Effect>, Vec<Sample>)>, String> {
+) -> Result<Option<Resolved>, String> {
     let samples = samples(context, syntax, chosen);
     if samples.is_empty() {
         return Ok(None);

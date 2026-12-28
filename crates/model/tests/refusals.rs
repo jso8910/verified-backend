@@ -169,7 +169,10 @@ fn accumulators() {
         vec![compare],
     );
     compare.0.forms[0].when = field_in("flag", ["1000x"]);
-    for other in [exchange, compare] {
+    // The stack pointer is not a value to combine with.
+    let sum = vec![set("rd", add(fixed(SP), field("ra")))];
+    let frame = toy("frame", "1011 %rd:4 %ra:4 00000000000000000000", sum);
+    for other in [exchange, compare, frame] {
         let mut toys = plain();
         toys.retain(|toy| toy.0.name != "add");
         toys.extend([update(), other]);
@@ -428,14 +431,9 @@ fn calls_through_the_stack() {
 
     // The call stores below the stack pointer without moving it, and the return
     // is a load with operands for the base and the offset.
-    let with_load = |fields: &str, offset: i64, effect: fn(Expr) -> Effect| {
+    let with_load = |load: Toy, expected: &[i64]| {
         let mut target = with_call("call", 0, -4);
         target.abi.registers.return_address = ReturnAddress::Stack { offset: -4 };
-        let load = toy(
-            "ret",
-            fields,
-            vec![effect(add(field("ra"), signed("offset", 0)))],
-        );
         let instructions = &mut target.machine.isa.instructions;
         instructions.retain(|i| !["ret", "call_register"].contains(&&*i.name));
         instructions.push(load.0);
@@ -445,15 +443,27 @@ fn calls_through_the_stack() {
         let model = TargetModel::derive(&target.machine, &target.abi);
         let model = model.unwrap_or_else(|error| panic!("{error}"));
         Checker::new(&model).check_all(300);
-        let values = &model.idioms.ret.operands;
-        assert!(values.ends_with(&[SP.into(), offset].map(IdiomOperand::Value)));
+        let expected = expected.iter().map(|value| IdiomOperand::Value(*value));
+        assert_eq!(model.idioms.ret.operands, Vec::from_iter(expected));
     };
-    with_load("%ra:4 offset:8 1111", -4, |address| {
-        set_fixed(PC, read_memory(address, 32))
+    let near = || read_memory(add(field("ra"), signed("offset", 0)), 32);
+    let (pc, sp) = (i64::from(PC), i64::from(SP));
+    let effects = vec![set_fixed(PC, near())];
+    with_load(toy("return", "%ra:4 offset:8 1111", effects), &[sp, -4]);
+    // Any register can be loaded, so also the PC.
+    let effects = vec![set("rd", near())];
+    let fields = "%rd:4 %ra:4 offset:4 1111";
+    with_load(toy("return", fields, effects), &[pc, sp, -4]);
+    let top = || read_memory(sub(fixed(SP), c32(4)), 32);
+    let effects = (0..16).map(|r| {
+        let listed = extract(immediate_field("list"), r.into(), r.into());
+        set_fixed_if(listed, r, top())
     });
-    with_load("%rd:4 %ra:4 offset:4 1111", -4, |address| {
-        set("rd", read_memory(address, 32))
-    });
+    let list = toy("return", "list:16 000000000000 1111", effects.collect());
+    let mut list = list.with(Operand::new("list", OperandKind::RegisterList, ["list"]));
+    // All but the stack pointer.
+    list.0.forms[0].when = field_in("list", ["xx0xxxxxxxxxxxxx"]);
+    with_load(list, &[1 << pc]);
 
     // A call through a register must push as much as the other call.
     let target = with_call("call_register", -8, 0);
