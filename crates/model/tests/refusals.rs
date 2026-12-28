@@ -1,0 +1,389 @@
+//! ISAs that must be refused, each with an error that names the problem.
+mod common;
+
+use common::{
+    Checker,
+    toys::{self, *},
+};
+use isa_abi::registers::Preservation;
+use isa_spec::{
+    instruction_semantics::*,
+    isa_specification::{StackDirection, field_in},
+    syntax::{Operand, OperandKind},
+};
+use model::TargetModel;
+
+/// The plain ISA with more instructions, or with one replaced.
+fn plain_with(changes: Vec<Toy>) -> Target {
+    let mut toys = plain();
+    for change in changes {
+        toys.retain(|toy| toy.0.name != change.0.name);
+        toys.push(change);
+    }
+    toys::target("plain", toys, vec![])
+}
+
+fn without(name: &str) -> Target {
+    let mut toys = plain();
+    toys.retain(|toy| toy.0.name != name);
+    toys::target("plain", toys, vec![])
+}
+
+fn error(target: &Target) -> String {
+    match TargetModel::derive(&target.machine, &target.abi) {
+        Ok(model) => panic!("accepted:\n{model}"),
+        Err(error) => error,
+    }
+}
+
+#[track_caller]
+fn refuse(target: &Target, expected: &[&str]) {
+    let error = error(target);
+    for part in expected {
+        assert!(error.contains(part), "no `{part}` in: {error}");
+    }
+}
+
+#[track_caller]
+fn accept(target: &Target) {
+    let model = TargetModel::derive(&target.machine, &target.abi);
+    let model = model.unwrap_or_else(|error| panic!("{error}"));
+    Checker::new(&model).check_all(300);
+}
+
+/// Calculates with registers that match the patterns only.
+fn add_among(name: &str, opcode: &str, patterns: [&str; 1]) -> Toy {
+    let mut toy = toy(
+        name,
+        &format!("1000 %rd:4 %ra:4 %rb:4 {opcode} 000000000000"),
+        vec![set("rd", add(field("ra"), field("rb")))],
+    );
+    let names = ["rd", "ra", "rb"];
+    toy.0.forms[0].when =
+        isa_spec::isa_specification::and(names.map(|name| field_in(name, patterns)));
+    toy
+}
+
+#[test]
+fn plain_is_accepted() {
+    accept(&plain_with(vec![]));
+}
+
+#[test]
+fn names() {
+    for name in ["toy-min", "Toy", "1toy", "", "toy_min", "töy"] {
+        let mut target = plain_with(vec![]);
+        target.machine.name = name.into();
+        refuse(&target, &["name"]);
+    }
+    let mut target = plain_with(vec![]);
+    target.machine.name = "a1b2".into();
+    let model = TargetModel::derive(&target.machine, &target.abi).unwrap();
+    assert_eq!(
+        (&*model.names.id, &*model.names.triple),
+        ("VBA1b2", "vba1b2")
+    );
+}
+
+#[test]
+fn register_banks() {
+    let mut toys = plain();
+    toys.retain(|toy| toy.0.name != "add");
+    toys.push(add_among("add_data", "0000", ["0xxx"]));
+    toys.push(add_among("add_address", "0001", ["1xxx"]));
+    let banks = toys::target("plain", toys, vec![]);
+    refuse(&banks, &["two register banks", "ADD_DATA", "ADD_ADDRESS"]);
+
+    // Instructions that reach only some of the registers are not a bank. Nor
+    // is one that names only reserved registers.
+    accept(&plain_with(vec![
+        add_among("add_low", "0000", ["0xxx"]),
+        add_among("add_special", "0001", ["11x1"]),
+    ]));
+    // Nor are flags, even if an operand chooses one.
+    let set_flag = Effect::write_register(register_field("flag"), equal(field("ra"), c32(0)));
+    let mut flags = toy(
+        "compare",
+        "1001 %flag:5 %ra:4 0000000000000000000",
+        vec![set_flag],
+    );
+    flags.0.forms[0].when = field_in("flag", ["1000x"]);
+    accept(&plain_with(vec![flags]));
+}
+
+#[test]
+fn stack_direction() {
+    let mut target = plain_with(vec![]);
+    target.machine.isa.sp.direction = StackDirection::Upwards;
+    refuse(&target, &["stack grows upwards"]);
+}
+
+#[test]
+fn overlapping_encodings() {
+    let target = plain_with(vec![toy("other", "0001 imm:28", vec![])]);
+    refuse(&target, &["overlap", "nothing", "other", "both match"]);
+}
+
+#[test]
+fn accumulators() {
+    let accumulate = |name: &str, opcode: &str, value: Expr| {
+        let fields = format!("{opcode} %ra:4 000000000000000000000000");
+        toy(name, &fields, vec![set_fixed(0, value)])
+    };
+    let update = || accumulate("accumulate", "1000", add(fixed(0), field("ra")));
+    let mut toys = plain();
+    toys.retain(|toy| toy.0.name != "add");
+    toys.push(update());
+    refuse(
+        &toys::target("plain", toys, vec![]),
+        &["accumulator", "ACCUMULATE", "r0"],
+    );
+    // A multiply-accumulate does not make one, nor does a two-address form.
+    accept(&plain_with(vec![update()]));
+
+    // Four registers are enough for `add` and an address, but not for this.
+    let few = |toys| {
+        let mut target = plain_with(toys);
+        for role in &mut target.abi.registers.roles {
+            if ![0, 1, 11, LINK].contains(&role.register.identifier) {
+                role.preservation = Preservation::Reserved;
+            }
+        }
+        target.abi.call.arguments.truncate(2);
+        target
+    };
+    accept(&few(vec![]));
+    let sum = add(add(field("ra"), field("rb")), field("rc"));
+    let sum = toy(
+        "sum",
+        "1000 %rd:4 %ra:4 %rb:4 %rc:4 000000000000",
+        vec![set("rd", sum)],
+    );
+    refuse(
+        &few(vec![sum]),
+        &["accumulator", "4 allocatable registers", "SUM needs 4"],
+    );
+}
+
+#[test]
+fn register_windows() {
+    let slide = |pairs: &[(u8, u8)]| {
+        let copies = pairs.iter().map(|&(to, from)| set_fixed(to, fixed(from)));
+        toy(
+            "save",
+            "1000 0000000000000000000000000000",
+            copies.collect(),
+        )
+    };
+    refuse(
+        &plain_with(vec![slide(&[(4, 0), (5, 1)])]),
+        &["register windows", "SAVE"],
+    );
+    accept(&plain_with(vec![slide(&[(4, 0)])]));
+    accept(&plain_with(vec![slide(&[(4, 0), (0, 4)])]));
+
+    // The number of the register depends on a window pointer.
+    let number = extract(add(fixed(5), zero_extend(immediate_field("ra"), 32)), 3, 0);
+    let fields = "1000 %ra:4 000000000000000000000000";
+    let window = toy(
+        "window",
+        fields,
+        vec![Effect::write_register(number, c32(0))],
+    );
+    refuse(&plain_with(vec![window]), &["register windows", "WINDOW"]);
+}
+
+#[test]
+fn widths() {
+    let mut target = plain_with(vec![]);
+    for register in &mut target.machine.isa.registers {
+        register.width = if register.width == 32 { 64 } else { 1 };
+    }
+    refuse(&target, &["32-bit registers", "64 bits"]);
+    // One 16-bit register among others is enough.
+    let mut target = plain_with(vec![]);
+    target.machine.isa.registers[4].width = 16;
+    target.abi.registers.roles[4].register.width = 16;
+    refuse(&target, &["32-bit registers", "r4", "16 bits"]);
+
+    let mut target = plain_with(vec![toy("odd", "11111111 1111", vec![])]);
+    refuse(&target, &["odd", "12 bits", "whole number of bytes"]);
+    target.machine.isa.instructions.pop();
+    let long = format!("1111 {}", "0".repeat(68));
+    let target = plain_with(vec![toy("long", &long, vec![])]);
+    refuse(&target, &["long", "72 bits", "at most 64 bits"]);
+}
+
+#[test]
+fn delay_slots() {
+    let mut target = plain_with(vec![]);
+    target.machine.delay_slots = 3;
+    refuse(&target, &["3 delay slots"]);
+}
+
+#[test]
+fn operands_that_are_not_one_register() {
+    // Names a register and the one after it.
+    let next = add(immediate_field("ra"), constant(1, 4));
+    let pair = |effects| toy("pair", "1000 %ra:4 %rb:4 00000000000000000000", effects);
+    let load = || read_memory(fixed(0), 32);
+    let both = vec![
+        set("ra", load()),
+        Effect::write_register(next, read_memory(fixed(1), 32)),
+    ];
+    refuse(
+        &plain_with(vec![pair(both)]),
+        &["PAIR", "`ra`", "several registers"],
+    );
+
+    let mixed = or_expr(immediate_field("ra"), immediate_field("rb"));
+    let mixed = vec![Effect::write_register(mixed, load())];
+    refuse(
+        &plain_with(vec![pair(mixed)]),
+        &["PAIR", "several operands"],
+    );
+
+    let number = toy(
+        "number",
+        "1000 imm:4 000000000000000000000000",
+        vec![set("imm", load())],
+    );
+    refuse(
+        &plain_with(vec![number]),
+        &["NUMBER", "`imm`", "not a register operand"],
+    );
+
+    let mut target = plain_with(vec![]);
+    target.machine.isa.registers.retain(|r| r.identifier != 12);
+    target
+        .abi
+        .registers
+        .roles
+        .retain(|r| r.register.identifier != 12);
+    refuse(&target, &["ADD", "12 is not a register"]);
+}
+
+#[test]
+fn zero_register() {
+    let mut target = plain_with(vec![]);
+    target.abi.registers.zero = Some(gpr(5));
+    target.abi.registers.roles[5].preservation = Preservation::Reserved;
+    refuse(&target, &["ADD", "always zero"]);
+}
+
+#[test]
+fn mistakes_in_the_syntax_table() {
+    // Says that the distance starts at the next instruction.
+    let jump = |offset, zeros| {
+        toy(
+            "jump",
+            "0010 target:28",
+            vec![set_fixed(PC, add(fixed(PC), signed("target", 2)))],
+        )
+        .with(label("target", offset, zeros))
+    };
+    refuse(
+        &plain_with(vec![jump(4, 2)]),
+        &["JUMP", "`target`", "-4 less than the distance"],
+    );
+    // With the wrong scale, it is not a label, so nothing jumps to one.
+    refuse(&plain_with(vec![jump(0, 1)]), &["jumps to a label"]);
+    let unsigned = jump(0, 2).with(
+        Operand::new(
+            "target",
+            OperandKind::Immediate { signed: false },
+            ["target"],
+        )
+        .low_zeros(2),
+    );
+    refuse(&plain_with(vec![unsigned]), &["jumps to a label"]);
+}
+
+#[test]
+fn missing_idioms() {
+    // Without the no-operation, only the addition is idle, and it is not idle
+    // for any operands.
+    refuse(&without("nothing"), &["does nothing"]);
+    refuse(&without("call"), &["calls a label"]);
+    refuse(
+        &without("jump_register"),
+        &["jumps to the address in a register"],
+    );
+    // A call without the ABI's link register.
+    let call = |link: u8, distance: i32| {
+        toy(
+            "call",
+            "0011 target:28",
+            vec![
+                set_fixed(link, add(fixed(PC), c32(distance))),
+                set_fixed(PC, add(fixed(PC), signed("target", 2))),
+            ],
+        )
+        .with(label("target", 0, 2))
+    };
+    accept(&plain_with(vec![call(LINK, 4)]));
+    refuse(&plain_with(vec![call(12, 4)]), &["calls a label"]);
+    refuse(&plain_with(vec![call(LINK, 8)]), &["calls a label"]);
+    // Hidden effects make a form unusable.
+    let mut hidden = plain_with(vec![]);
+    for form in &mut hidden.machine.syntax.forms {
+        form.side_effects = form.name == "NOTHING";
+    }
+    refuse(&hidden, &["does nothing"]);
+}
+
+#[test]
+fn calls_through_the_stack() {
+    // The return address is stored `slot` bytes above a stack pointer that
+    // moved by `moved`.
+    let with_call = |name: &str, moved: i32, slot: i32| {
+        let mut target = stack16();
+        let instructions = target.machine.isa.instructions.iter_mut();
+        for instruction in instructions.filter(|i| i.name == name) {
+            for effect in &mut instruction.effects {
+                match effect {
+                    Effect::WriteMemory { address, .. } => {
+                        *address = add(fixed(SP), c32(moved + slot));
+                    }
+                    Effect::WriteRegister {
+                        register, value, ..
+                    } if *register == fixed_register(Register(SP), 4) => {
+                        *value = add(fixed(SP), c32(moved));
+                    }
+                    Effect::WriteRegister { .. } => {}
+                }
+            }
+        }
+        target
+    };
+    accept(&with_call("call", -4, 0));
+    // Overwrites the caller's frame.
+    refuse(&with_call("call", 0, 0), &["calls a label"]);
+    refuse(&with_call("call", 4, 0), &["calls a label"]);
+    // Not where the ABI says.
+    refuse(&with_call("call", -4, 4), &["calls a label"]);
+    // The value is wrong, or is not always stored.
+    let with_store = |change: fn(&mut Expr, &mut Expr)| {
+        let mut target = stack16();
+        let mut instructions = target.machine.isa.instructions.iter_mut();
+        let call = instructions.find(|i| i.name == "call").unwrap();
+        for effect in &mut call.effects {
+            if let Effect::WriteMemory { guard, value, .. } = effect {
+                change(guard, value);
+            }
+        }
+        target
+    };
+    accept(&with_store(|_, _| {}));
+    let wrong = with_store(|_, value| *value = fixed(PC));
+    refuse(&wrong, &["calls a label"]);
+    let conditional = with_store(|guard, _| *guard = read_flag(Z));
+    refuse(&conditional, &["calls a label"]);
+    // Pops less than the call pushed.
+    refuse(&with_call("call", -8, 0), &["returns to the address"]);
+
+    // A call through a register must push as much as the other call.
+    let target = with_call("call_register", -8, 0);
+    let model = TargetModel::derive(&target.machine, &target.abi).unwrap();
+    assert_eq!(model.idioms.call_register, None);
+}

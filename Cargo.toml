@@ -16,6 +16,7 @@ isa-arm = { git = "https://github.com/jso8910/isa-spec", rev = "7758957331d980ee
 isa-or1k = { git = "https://github.com/jso8910/isa-spec", rev = "7758957331d980ee2e499aa35500578e9d3b3a16" }
 isa-riscv = { git = "https://github.com/jso8910/isa-spec", rev = "7758957331d980ee2e499aa35500578e9d3b3a16" }
 isa-spec = { git = "https://github.com/jso8910/isa-spec", rev = "7758957331d980ee2e499aa35500578e9d3b3a16" }
+rand = "0.10.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
