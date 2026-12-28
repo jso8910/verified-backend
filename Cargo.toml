@@ -10,14 +10,15 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+emit = { path = "crates/emit" }
 model = { path = "crates/model" }
 rand = "0.10.2"
 toy-isas = { path = "crates/toy-isas" }
-isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "7758957331d980ee2e499aa35500578e9d3b3a16" }
-isa-arm = { git = "https://github.com/jso8910/isa-spec", rev = "7758957331d980ee2e499aa35500578e9d3b3a16" }
-isa-or1k = { git = "https://github.com/jso8910/isa-spec", rev = "7758957331d980ee2e499aa35500578e9d3b3a16" }
-isa-riscv = { git = "https://github.com/jso8910/isa-spec", rev = "7758957331d980ee2e499aa35500578e9d3b3a16" }
-isa-spec = { git = "https://github.com/jso8910/isa-spec", rev = "7758957331d980ee2e499aa35500578e9d3b3a16" }
+isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "2b00780a3326e5b4b56fc2327dad40f9eccacf52" }
+isa-arm = { git = "https://github.com/jso8910/isa-spec", rev = "2b00780a3326e5b4b56fc2327dad40f9eccacf52" }
+isa-or1k = { git = "https://github.com/jso8910/isa-spec", rev = "2b00780a3326e5b4b56fc2327dad40f9eccacf52" }
+isa-riscv = { git = "https://github.com/jso8910/isa-spec", rev = "2b00780a3326e5b4b56fc2327dad40f9eccacf52" }
+isa-spec = { git = "https://github.com/jso8910/isa-spec", rev = "2b00780a3326e5b4b56fc2327dad40f9eccacf52" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
