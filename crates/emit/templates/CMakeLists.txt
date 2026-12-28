@@ -14,6 +14,7 @@ add_llvm_target(@ID@CodeGen
   AsmPrinter.cpp
   Branches.cpp
   CallLowering.cpp
+  DelaySlotFiller.cpp
   FrameLowering.cpp
   Idioms.cpp
   InstrInfo.cpp

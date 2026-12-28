@@ -18,7 +18,7 @@ using namespace llvm;
 
 const MCPhysReg *
 @ID@RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
-  return CSR_SaveList;
+  return Saved_SaveList;
 }
 
 const uint32_t *

@@ -17,6 +17,7 @@
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <cstdlib>
 #include <string>
@@ -197,8 +198,8 @@ struct RuleSelector::Match {
 
 RuleSelector::RuleSelector(MachineBasicBlock &MBB,
                            MachineBasicBlock::iterator Position,
-                           const DebugLoc &DL)
-    : MBB(MBB), Position(Position), DL(DL) {}
+                           const DebugLoc &DL, uint32_t Flags)
+    : MBB(MBB), Position(Position), DL(DL), Flags(Flags) {}
 
 RuleSelector::Node RuleSelector::add(SelectNode N) {
   Nodes.push_back(std::move(N));
@@ -356,30 +357,62 @@ bool RuleSelector::select(Node N, Register Result) {
         Register Reg = Value.value()->Reg;
         return !Reg || !allows(R, Value.index(), Reg);
       };
-      if (IsCopying && any_of(enumerate(M.Values), NeedsCopy))
+      bool HasNoRegister = !MakesRegisters && Free.empty();
+      if ((IsCopying || HasNoRegister) &&
+          any_of(enumerate(M.Values), NeedsCopy))
         continue;
-      return emit(R, M, Result);
+      unsigned NumOwnSlots =
+          R.NumSlots - R.NumPatternRegisters - (R.ResultSlot != NoSlot);
+      if (HasNoRegister && NumOwnSlots > 0)
+        continue;
+      return IsTrial || emit(R, M, Result);
     } while (Swaps);
   }
 
+  if (IsCopying)
+    return false;
   // An instruction that copies may not be able to name a register such as the
   // stack pointer, where one that adds can.
-  if (N->Op != RuleOp::Copy || IsCopying)
+  if (N->Op == RuleOp::Copy) {
+    IsCopying = true;
+    bool Done = select(operation(RuleOp::Add, {N->Children[0], constant(0)}),
+                       Result);
+    IsCopying = false;
+    if (Done)
+      return true;
+  }
+  // Perhaps only a copy can write the result's register.
+  if (!Result.isPhysical())
     return false;
-  IsCopying = true;
-  bool Done = select(operation(RuleOp::Add, {N->Children[0], constant(0)}),
-                     Result);
-  IsCopying = false;
-  return Done;
+  Register Value = newRegister();
+  return Value && select(N, Value) && select(value(Value), Result);
 }
 
-Register RuleSelector::newRegister() {
-  MachineFunction &MF = *MBB.getParent();
-  if (MF.getProperties().hasNoVRegs())
-    reportFatalUsageError("a rule needs another register after register "
-                          "allocation, in function " +
-                          MF.getName());
-  return MF.getRegInfo().createVirtualRegister(&GPRRegClass);
+bool RuleSelector::fits(Node N, Register Result) {
+  SaveAndRestore Trial(IsTrial, true), NoVirtual(MakesRegisters, false);
+  SmallVector<Register, 16> Kept;
+  std::swap(Free, Kept);
+  bool Fits = select(N, Result);
+  std::swap(Free, Kept);
+  return Fits;
+}
+
+Register RuleSelector::newRegister(const Rule *R, unsigned Slot) {
+  if (MakesRegisters) {
+    MachineFunction &MF = *MBB.getParent();
+    if (MF.getProperties().hasNoVRegs())
+      reportFatalUsageError("a rule needs another register after register "
+                            "allocation, in function " +
+                            MF.getName());
+    return MF.getRegInfo().createVirtualRegister(&GPRRegClass);
+  }
+  auto *Found = find_if(
+      Free, [&](Register Reg) { return !R || allows(*R, Slot, Reg); });
+  if (Found == Free.end())
+    return Register();
+  Register Reg = *Found;
+  Free.erase(Found);
+  return Reg;
 }
 
 /// A register with the value of N that the rule can use in this slot, or none if
@@ -387,8 +420,8 @@ Register RuleSelector::newRegister() {
 Register RuleSelector::registerFor(const Rule &R, unsigned Slot, Node N) {
   if (N->Reg && allows(R, Slot, N->Reg))
     return N->Reg;
-  Register Reg = newRegister();
-  return select(N->Reg ? value(N->Reg) : N, Reg) ? Reg : Register();
+  Register Reg = newRegister(&R, Slot);
+  return Reg && select(N->Reg ? value(N->Reg) : N, Reg) ? Reg : Register();
 }
 
 bool RuleSelector::emit(const Rule &R, const Match &M, Register Result) {
@@ -398,8 +431,12 @@ bool RuleSelector::emit(const Rule &R, const Match &M, Register Result) {
     if (!Slots.back())
       return false;
   }
-  while (Slots.size() < R.NumSlots)
-    Slots.push_back(Slots.size() == R.ResultSlot ? Result : newRegister());
+  while (Slots.size() < R.NumSlots) {
+    unsigned Slot = Slots.size();
+    Slots.push_back(Slot == R.ResultSlot ? Result : newRegister(&R, Slot));
+    if (!Slots.back())
+      return false;
+  }
   if (!R.PseudoOpcode) {
     emitSteps(R, Slots, M);
     return true;
@@ -515,6 +552,7 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
   }
 
   MachineInstrBuilder MI = BuildMI(MBB, Position, DL, Desc);
+  MI.setMIFlags(Flags);
   for (const MachineOperand &Operand : Operands)
     MI.add(Operand);
   if (Desc.mayLoad() || Desc.mayStore())

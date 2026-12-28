@@ -154,6 +154,13 @@ Chosen by Claude, and open to change.
 - The size of an instruction includes its free delay slots, because LLVM places branches before the slots are filled.
 - A function with variadic arguments stores the free argument registers right below the arguments on the stack, so that `va_arg` can walk through all of them. The generator refuses ABIs where they cannot be in a row: the call pushes the return address in between, or 8-byte alignment can leave a gap.
 - `byval` arguments and `musttail` calls are errors. Other tail calls become normal calls.
+- Frames, spills and copies use the rules, like all other code. A copy between two registers must not need a third one. If no rule fits, that is an error.
+- The frame pointer is equal to the stack pointer after the prologue, not before it. Offsets from both are then the same and positive, which short instructions need. A function has a frame pointer if it has variable-size objects or if LLVM's options ask for it. Only the former use it to address the frame.
+- The return address register is saved like a callee-saved register, but only if the function changes it.
+- The prologue moves SP once if every saved register is then in reach. Otherwise it moves SP twice, and saves the registers in between. For large constants it uses registers that are free there. Without one, it takes several small steps.
+- In the rest of the function, LLVM's register scavenger finds registers for large offsets. It gets three stack slots of its own if any access might need a register.
+- A stack object that needs more alignment than the stack has is an error.
+- Delay slots get the instructions from right before the branch, if they are independent of it. An instruction from the target of the branch or after it is never used. Instructions that read the PC, transfer control or are not the size of a no-operation stay out.
 
 ## Stand-in rules †
 

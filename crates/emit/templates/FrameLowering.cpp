@@ -1,55 +1,227 @@
-// Stubs for unit 16 (frames, spills, copies, pseudo expansion, delay slots).
+// Stack frames, spills and copies. All instructions come from the rules.
 
 #include "FrameLowering.h"
 #include "InstrInfo.h"
 #include "RegisterInfo.h"
+#include "Rules.h"
 #include "Subtarget.h"
-#include "TargetMachine.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/CodeGen/LiveRegUnits.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
-#include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstr.h"
-#include "llvm/PassRegistry.h"
+#include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/RegisterScavenging.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
+#include <utility>
 
 using namespace llvm;
+using namespace llvm::@ID@;
 
 namespace {
 
-bool hasEmptyFrame(const MachineFunction &MF, bool HasFP) {
-  const MachineFrameInfo &MFI = MF.getFrameInfo();
-  return MFI.getStackSize() == 0 && !MFI.adjustsStack() &&
-         !MFI.hasVarSizedObjects() && MFI.getCalleeSavedInfo().empty() &&
-         !HasFP;
+[[noreturn]] void fail(const Twine &Problem, const MachineFunction &MF) {
+  reportFatalUsageError(Problem + ", in function " + MF.getName());
 }
 
-class @ID@DelaySlotFiller : public MachineFunctionPass {
-public:
-  static char ID;
+/// The allocatable registers whose value nothing from I on needs.
+SmallVector<Register, 32> freeRegisters(MachineBasicBlock &MBB,
+                                        MachineBasicBlock::iterator I) {
+  const MachineFunction &MF = *MBB.getParent();
+  LiveRegUnits Live(*MF.getSubtarget().getRegisterInfo());
+  Live.addLiveOuts(MBB);
+  for (const MachineInstr &MI : reverse(make_range(I, MBB.end())))
+    Live.stepBackward(MI);
+  SmallVector<Register, 32> Free;
+  for (MCPhysReg Reg : GPRRegClass)
+    if (!MF.getRegInfo().isReserved(Reg) && Live.available(Reg))
+      Free.push_back(Reg);
+  return Free;
+}
 
-  @ID@DelaySlotFiller() : MachineFunctionPass(ID) {}
+RuleSelector::Node addConstant(RuleSelector &Selector, Register Reg,
+                               int64_t Number) {
+  return Selector.operation(RuleOp::Add,
+                            {Selector.value(Reg), Selector.constant(Number)});
+}
 
-  StringRef getPassName() const override { return "@ID@ Delay Slot Filler"; }
+/// Adds Amount to SP before I. Uses only free registers, because the
+/// scavenger's slots are not at their places while SP changes.
+void adjustStack(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
+                 const DebugLoc &DL, int64_t Amount, uint32_t Flags) {
+  auto Adjust = [&](int64_t Step, ArrayRef<Register> Free) {
+    RuleSelector Selector(MBB, I, DL, Flags);
+    Selector.useOnly(Free);
+    return Selector.select(addConstant(Selector, StackPointer, Step),
+                           StackPointer);
+  };
+  if (Amount == 0 || Adjust(Amount, {}))
+    return;
+  bool IsFirst = I == MBB.begin();
+  MachineBasicBlock::iterator Before = IsFirst ? I : std::prev(I);
+  if (Adjust(Amount, freeRegisters(MBB, I)))
+    return;
+  // There are too few. Remove what is there already, and take small steps.
+  MBB.erase(IsFirst ? MBB.begin() : std::next(Before), I);
+  int64_t Sign = Amount < 0 ? -1 : 1;
+  int64_t Rest = Sign * Amount;
+  for (int64_t Step = PowerOf2Ceil(Rest); Step >= StackAlignment; Step /= 2)
+    while (Rest >= Step && Adjust(Sign * Step, {}))
+      Rest -= Step;
+  if (Rest != 0)
+    fail("no rule can move the stack pointer without another register",
+         *MBB.getParent());
+}
 
-  bool runOnMachineFunction(MachineFunction &MF) override {
-    // @ID@AsmPrinter puts a no-operation in every free slot.
-    return false;
-  }
+void copyRegister(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
+                  const DebugLoc &DL, Register From, Register To,
+                  uint32_t Flags = 0) {
+  RuleSelector Selector(MBB, I, DL, Flags);
+  Selector.useOnly({});
+  if (Selector.select(Selector.value(From), To))
+    return;
+  const MachineFunction &MF = *MBB.getParent();
+  const TargetRegisterInfo &TRI = *MF.getSubtarget().getRegisterInfo();
+  fail(Twine("no rule can copy ") + TRI.getName(From) + " to " +
+           TRI.getName(To) + " without another register",
+       MF);
+}
+
+/// A pseudo-instruction that uses the stack frame.
+struct FrameAccess {
+  RuleOp Op;
+  /// 1 for an address.
+  unsigned Bytes;
 };
 
-} // namespace
-
-char @ID@DelaySlotFiller::ID = 0;
-
-INITIALIZE_PASS(@ID@DelaySlotFiller, "@NAME@-delay-slot-filler",
-                "@ID@ Delay Slot Filler", false, false)
-
-FunctionPass *llvm::create@ID@DelaySlotFillerPass() {
-  return new @ID@DelaySlotFiller();
+std::optional<FrameAccess> frameAccessOf(unsigned Opcode) {
+  switch (Opcode) {
+  case P_FRAME_ADDR:
+    return {{RuleOp::Add, 1}};
+  case P_FRAME_LOAD8U:
+    return {{RuleOp::Load8u, 1}};
+  case P_FRAME_LOAD8S:
+    return {{RuleOp::Load8s, 1}};
+  case P_FRAME_LOAD16U:
+    return {{RuleOp::Load16u, 2}};
+  case P_FRAME_LOAD16S:
+    return {{RuleOp::Load16s, 2}};
+  case P_FRAME_LOAD32:
+    return {{RuleOp::Load32, 4}};
+  case P_FRAME_STORE8:
+    return {{RuleOp::Store8, 1}};
+  case P_FRAME_STORE16:
+    return {{RuleOp::Store16, 2}};
+  case P_FRAME_STORE32:
+    return {{RuleOp::Store32, 4}};
+  default:
+    return std::nullopt;
+  }
 }
+
+/// The access at an offset from a register, and where its result goes.
+std::pair<RuleSelector::Node, Register>
+frameAccess(RuleSelector &Selector, RuleOp Op, Register Reg, Register Base,
+            int64_t Offset, ArrayRef<MachineMemOperand *> Memory = {}) {
+  RuleSelector::Node Address = addConstant(Selector, Base, Offset);
+  if (Op == RuleOp::Add)
+    return {Address, Reg};
+  if (is_contained({RuleOp::Store8, RuleOp::Store16, RuleOp::Store32}, Op))
+    return {Selector.operation(Op, {Address, Selector.value(Reg)}, Memory),
+            Register()};
+  return {Selector.operation(Op, {Address}, Memory), Reg};
+}
+
+bool fits(RuleSelector &Selector, RuleOp Op, Register Reg, Register Base,
+          int64_t Offset) {
+  auto [Access, Result] = frameAccess(Selector, Op, Reg, Base, Offset);
+  return Selector.fits(Access, Result);
+}
+
+/// How far the prologue moves SP before it saves registers, and the epilogue
+/// after it restores them. That is the whole frame if no rule then needs another
+/// register. Otherwise it is just enough for the saved registers.
+int64_t outerSize(MachineFunction &MF) {
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  int64_t Size = MFI.getStackSize();
+  RuleSelector Selector(MF.front(), MF.front().end(), DebugLoc());
+  auto CanAdjust = [&](int64_t Amount) {
+    return Selector.fits(addConstant(Selector, StackPointer, Amount),
+                         StackPointer);
+  };
+  // Stands for any register that instructions can name.
+  Register Any = Register::index2VirtReg(0);
+  bool Fits = CanAdjust(-Size) && CanAdjust(Size);
+  int64_t Needed = 0;
+  for (const CalleeSavedInfo &Info : MFI.getCalleeSavedInfo()) {
+    int64_t Offset = MFI.getObjectOffset(Info.getFrameIdx()) + PushedBytes;
+    Needed = std::max(Needed, -Offset);
+    for (RuleOp Op : {RuleOp::Load32, RuleOp::Store32})
+      Fits &= fits(Selector, Op, Any, StackPointer, Size + Offset);
+  }
+  return Fits || Needed == 0 ? Size : alignTo(Needed, StackAlignment);
+}
+
+/// Whether an access to the frame can need a register besides its own.
+bool mayNeedScavenger(const MachineFunction &MF, MachineBasicBlock &MBB) {
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  Register Base = MFI.hasVarSizedObjects() ? FramePointer : StackPointer;
+  // The scavenger's own slots and their alignment come on top.
+  int64_t Size = MFI.estimateStackSize(MF) + 64;
+  int64_t End = Size;
+  for (int Index = MFI.getObjectIndexBegin(); Index < 0; ++Index)
+    End = std::max(End, Size + PushedBytes + MFI.getObjectOffset(Index) +
+                            MFI.getObjectSize(Index));
+  RuleSelector Selector(MBB, MBB.end(), DebugLoc());
+  DenseSet<std::pair<unsigned, Register>> Seen;
+  for (const MachineBasicBlock &Block : MF) {
+    for (const MachineInstr &MI : Block) {
+      std::optional<FrameAccess> Access = frameAccessOf(MI.getOpcode());
+      // Saving registers needs no slots.
+      if (!Access || MFI.isCalleeSavedObjectIndex(MI.getOperand(1).getIndex()))
+        continue;
+      // A few more bytes do not matter to a large frame.
+      if (End > 1024)
+        return true;
+      Register Reg = MI.getOperand(0).getReg();
+      if (!Seen.insert({MI.getOpcode(), Reg}).second)
+        continue;
+      for (int64_t Offset = 0; Offset < End; Offset += Access->Bytes)
+        if (!fits(Selector, Access->Op, Reg, Base, Offset))
+          return true;
+    }
+  }
+  return false;
+}
+
+Register accessedSlot(const MachineInstr &MI, unsigned Opcode,
+                      int &FrameIndex) {
+  if (MI.getOpcode() != Opcode || !MI.getOperand(1).isFI() ||
+      MI.getOperand(2).getImm() != 0)
+    return Register();
+  FrameIndex = MI.getOperand(1).getIndex();
+  return MI.getOperand(0).getReg();
+}
+
+/// Completes a load or store of a whole stack slot.
+void addSlot(const MachineInstrBuilder &MI, int FrameIndex,
+             MachineMemOperand::Flags Access, MachineInstr::MIFlag Flags) {
+  MachineFunction &MF = *MI->getMF();
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  MI.addFrameIndex(FrameIndex)
+      .addImm(0)
+      .addMemOperand(MF.getMachineMemOperand(
+          MachinePointerInfo::getFixedStack(MF, FrameIndex), Access,
+          MFI.getObjectSize(FrameIndex), MFI.getObjectAlign(FrameIndex)))
+      .setMIFlags(Flags);
+}
+
+} // namespace
 
 bool @ID@FrameLowering::hasFPImpl(const MachineFunction &MF) const {
   return MF.getFrameInfo().hasVarSizedObjects() ||
@@ -57,63 +229,128 @@ bool @ID@FrameLowering::hasFPImpl(const MachineFunction &MF) const {
 }
 
 bool @ID@FrameLowering::hasReservedCallFrame(const MachineFunction &MF) const {
-  return !hasFP(MF);
-}
-
-void @ID@FrameLowering::emitPrologue(MachineFunction &MF,
-                                     MachineBasicBlock &MBB) const {
-  if (hasEmptyFrame(MF, hasFP(MF)))
-    return;
-  reportFatalUsageError("frame prologue is not implemented yet (unit 16)");
-}
-
-void @ID@FrameLowering::emitEpilogue(MachineFunction &MF,
-                                     MachineBasicBlock &MBB) const {
-  if (hasEmptyFrame(MF, hasFP(MF)))
-    return;
-  reportFatalUsageError("frame epilogue is not implemented yet (unit 16)");
+  return !MF.getFrameInfo().hasVarSizedObjects();
 }
 
 void @ID@FrameLowering::determineCalleeSaves(MachineFunction &MF,
                                              BitVector &SavedRegs,
                                              RegScavenger *RS) const {
   TargetFrameLowering::determineCalleeSaves(MF, SavedRegs, RS);
+  if (hasFP(MF))
+    SavedRegs.set(FramePointer);
 }
 
-bool @ID@FrameLowering::spillCalleeSavedRegisters(
-    MachineBasicBlock &MBB, MachineBasicBlock::iterator MI,
-    ArrayRef<CalleeSavedInfo> CSI, const TargetRegisterInfo *TRI) const {
-  return false;
-}
+void @ID@FrameLowering::processFunctionBeforeFrameFinalized(
+    MachineFunction &MF, RegScavenger *RS) const {
+  MachineFrameInfo &MFI = MF.getFrameInfo();
+  // The code that lowers a variable-size object aligns its address itself.
+  for (int Index = 0; Index < MFI.getObjectIndexEnd(); ++Index)
+    if (!MFI.isDeadObjectIndex(Index) &&
+        !MFI.isVariableSizedObjectIndex(Index) &&
+        MFI.getObjectAlign(Index) > getStackAlign())
+      fail("a stack object needs more alignment than the stack has", MF);
 
-bool @ID@FrameLowering::restoreCalleeSavedRegisters(
-    MachineBasicBlock &MBB, MachineBasicBlock::iterator MI,
-    MutableArrayRef<CalleeSavedInfo> CSI, const TargetRegisterInfo *TRI) const {
-  return false;
-}
+  // With all registers in use, an address takes at most three: the base, the
+  // offset and their sum.
+  if (mayNeedScavenger(MF, MF.front()))
+    for (int I = 0; I < 3; ++I)
+      RS->addScavengingFrameIndex(MFI.CreateSpillStackObject(4, Align(4)));
 
-MachineBasicBlock::iterator @ID@FrameLowering::eliminateCallFramePseudoInstr(
-    MachineFunction &MF, MachineBasicBlock &MBB,
-    MachineBasicBlock::iterator MI) const {
-  reportFatalUsageError(
-      "call frame pseudo elimination is not implemented yet (unit 16)");
+  // From here on, eliminateFrameIndex may make virtual registers. LLVM's
+  // scavenger replaces them at the end of this pass and sets this again.
+  MF.getProperties().resetNoVRegs();
 }
 
 StackOffset
 @ID@FrameLowering::getFrameIndexReference(const MachineFunction &MF, int FI,
                                           Register &FrameReg) const {
-  reportFatalUsageError(
-      "frame index references are not implemented yet (unit 16)");
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  FrameReg = MFI.hasVarSizedObjects() ? FramePointer : StackPointer;
+  return StackOffset::getFixed(MFI.getObjectOffset(FI) + MFI.getStackSize() +
+                               PushedBytes);
 }
 
-void @ID@FrameLowering::processFunctionBeforeFrameFinalized(
-    MachineFunction &MF, RegScavenger *RS) const {}
+void @ID@FrameLowering::emitPrologue(MachineFunction &MF,
+                                     MachineBasicBlock &MBB) const {
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  int64_t Outer = outerSize(MF);
+  MachineBasicBlock::iterator I = MBB.begin();
+  DebugLoc DL;
+  adjustStack(MBB, I, DL, -Outer, MachineInstr::FrameSetup);
+  // LLVM has inserted one instruction for each saved register.
+  std::advance(I, MFI.getCalleeSavedInfo().size());
+  adjustStack(MBB, I, DL, Outer - int64_t(MFI.getStackSize()),
+              MachineInstr::FrameSetup);
+  if (hasFP(MF))
+    copyRegister(MBB, I, DL, StackPointer, FramePointer,
+                 MachineInstr::FrameSetup);
+}
+
+void @ID@FrameLowering::emitEpilogue(MachineFunction &MF,
+                                     MachineBasicBlock &MBB) const {
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  const std::vector<CalleeSavedInfo> &Saved = MFI.getCalleeSavedInfo();
+  int64_t Outer = outerSize(MF);
+  MachineBasicBlock::iterator Return = MBB.getFirstTerminator();
+  MachineBasicBlock::iterator Restore = std::prev(Return, Saved.size());
+  DebugLoc DL = Return->getDebugLoc();
+  // RETURN does not say that it reads the return address.
+  for (const CalleeSavedInfo &Info : Saved)
+    if (Info.getReg() == ReturnAddressReg)
+      Return->addOperand(MF, MachineOperand::CreateReg(ReturnAddressReg,
+                                                       /*isDef=*/false,
+                                                       /*isImp=*/true));
+  if (MFI.hasVarSizedObjects())
+    copyRegister(MBB, Restore, DL, FramePointer, StackPointer,
+                 MachineInstr::FrameDestroy);
+  adjustStack(MBB, Restore, DL, int64_t(MFI.getStackSize()) - Outer,
+              MachineInstr::FrameDestroy);
+  adjustStack(MBB, Return, DL, Outer, MachineInstr::FrameDestroy);
+}
+
+MachineBasicBlock::iterator @ID@FrameLowering::eliminateCallFramePseudoInstr(
+    MachineFunction &MF, MachineBasicBlock &MBB,
+    MachineBasicBlock::iterator MI) const {
+  if (!hasReservedCallFrame(MF)) {
+    const TargetInstrInfo &TII = *STI.getInstrInfo();
+    int64_t Amount = alignTo(TII.getFrameSize(*MI), getStackAlign());
+    adjustStack(MBB, MI, MI->getDebugLoc(),
+                TII.isFrameSetup(*MI) ? -Amount : Amount, /*Flags=*/0);
+  }
+  return MBB.erase(MI);
+}
 
 bool @ID@RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
                                            int SPAdj, unsigned FIOperandNum,
                                            RegScavenger *RS) const {
-  reportFatalUsageError(
-      "frame index elimination is not implemented yet (unit 16)");
+  MachineInstr &MI = *II;
+  MachineBasicBlock &MBB = *MI.getParent();
+  MachineFunction &MF = *MBB.getParent();
+  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  std::optional<FrameAccess> Access = frameAccessOf(MI.getOpcode());
+  if (!Access)
+    fail("an instruction cannot use a stack object", MF);
+
+  int Index = MI.getOperand(FIOperandNum).getIndex();
+  Register Base;
+  int64_t Offset =
+      getFrameLowering(MF)->getFrameIndexReference(MF, Index, Base).getFixed();
+  RuleSelector Selector(MBB, II, MI.getDebugLoc(), MI.getFlags());
+  if (MFI.isCalleeSavedObjectIndex(Index)) {
+    // Only the prologue and epilogue access these, while SP is not yet, or no
+    // longer, where it is in between.
+    Base = StackPointer;
+    Offset += outerSize(MF) - int64_t(MFI.getStackSize());
+    Selector.useOnly(freeRegisters(MBB, II));
+  }
+  Offset += MI.getOperand(FIOperandNum + 1).getImm();
+  auto [Node, Result] =
+      frameAccess(Selector, Access->Op, MI.getOperand(0).getReg(), Base, Offset,
+                  MI.memoperands());
+  if (!Selector.select(Node, Result))
+    fail("no rule can access a stack object with the free registers", MF);
+  MI.eraseFromParent();
+  return true;
 }
 
 void @ID@InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
@@ -121,8 +358,7 @@ void @ID@InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                                 const DebugLoc &DL, Register DstReg,
                                 Register SrcReg, bool KillSrc,
                                 bool RenamableDest, bool RenamableSrc) const {
-  reportFatalUsageError("physical register copy is not implemented yet "
-                        "(unit 16)");
+  copyRegister(MBB, MBBI, DL, SrcReg, DstReg);
 }
 
 void @ID@InstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
@@ -132,7 +368,9 @@ void @ID@InstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
                                         const TargetRegisterClass *RC,
                                         Register VReg,
                                         MachineInstr::MIFlag Flags) const {
-  reportFatalUsageError("register spilling is not implemented yet (unit 16)");
+  addSlot(BuildMI(MBB, MBBI, DebugLoc(), get(P_FRAME_STORE32))
+              .addReg(SrcReg, getKillRegState(IsKill)),
+          FrameIndex, MachineMemOperand::MOStore, Flags);
 }
 
 void @ID@InstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
@@ -141,15 +379,16 @@ void @ID@InstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
                                          const TargetRegisterClass *RC,
                                          Register VReg, unsigned SubReg,
                                          MachineInstr::MIFlag Flags) const {
-  reportFatalUsageError("register reloading is not implemented yet (unit 16)");
+  addSlot(BuildMI(MBB, MBBI, DebugLoc(), get(P_FRAME_LOAD32), DstReg),
+          FrameIndex, MachineMemOperand::MOLoad, Flags);
 }
 
 Register @ID@InstrInfo::isLoadFromStackSlot(const MachineInstr &MI,
                                             int &FrameIndex) const {
-  return Register();
+  return accessedSlot(MI, P_FRAME_LOAD32, FrameIndex);
 }
 
 Register @ID@InstrInfo::isStoreToStackSlot(const MachineInstr &MI,
                                            int &FrameIndex) const {
-  return Register();
+  return accessedSlot(MI, P_FRAME_STORE32, FrameIndex);
 }

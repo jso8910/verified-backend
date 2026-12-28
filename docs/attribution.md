@@ -14,6 +14,7 @@
 - The GlobalISel target scaffolding templates and generator in [crates/emit](../crates/emit) follow LLVM's RISCV, Lanai and M68k targets, and were written by Gemini through the agy command-line tool.
 - The rule tables were written for this project by Gemini, through the agy command-line tool, and Claude, who rewrote the C++ that applies them.
 - Call lowering in [crates/emit](../crates/emit) follows LLVM's `RISCVCallLowering`, `ARMCallLowering` and `M68kCallLowering`. Gemini wrote a first version through the agy command-line tool, and Claude rewrote most of it and its tests.
+- Stack frames, spills, copies and the delay slot filler were written for this project by Claude. They use the interfaces and default code of LLVM's `TargetFrameLowering` and register scavenger.
 - [crates/sim](../crates/sim) was written for this project by Gemini, through the agy command-line tool, and Claude, who simplified it and rewrote the tests. It reads programs with [`object`](https://github.com/gimli-rs/object), Apache-2.0 OR MIT.
 - The programs in [tests/c](../tests/c) were written for this project by Gemini, through the agy command-line tool, and Claude, who fixed and checked them. `sha256.c` follows FIPS 180-4.
 

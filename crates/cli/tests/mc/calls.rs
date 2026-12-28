@@ -84,6 +84,7 @@ impl<'a> Interpreter<'a> {
         let text = &text[..text.find("\n...").unwrap()];
         let (header, body) = text.split_once("body:").unwrap();
         let mut fixed_stack = HashMap::new();
+        let before_call = STACK + model.abi.registers.return_address.pushed_bytes();
         let objects = header
             .split_once("fixedStack:")
             .map_or("", |(_, text)| text);
@@ -93,7 +94,7 @@ impl<'a> Interpreter<'a> {
                 text.split([',', ' ']).next()
             };
             let offset = field(" offset: ").map_or(0, |offset| offset.parse().unwrap());
-            let address = STACK.wrapping_add_signed(offset);
+            let address = before_call.wrapping_add_signed(offset);
             fixed_stack.insert(field(" id: ").unwrap(), address);
         }
         let lines: Vec<_> = body.lines().map(str::trim).collect();

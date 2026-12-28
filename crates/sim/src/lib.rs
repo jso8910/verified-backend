@@ -155,7 +155,9 @@ impl Program {
         }
         state.set(self.machine.isa.pc, address);
         let reserved = CALLER_BYTES.next_multiple_of(self.abi.stack_alignment);
-        let entry_sp = self.stack_top - reserved;
+        // The stack pointer is aligned before the call pushes anything.
+        let return_sp = self.stack_top - reserved;
+        let entry_sp = return_sp - registers.return_address.pushed_bytes();
         state.set(registers.stack_pointer, entry_sp);
         let return_address = self.unused_address();
         match registers.return_address {
@@ -171,7 +173,6 @@ impl Program {
                 }
             }
         };
-        let return_sp = entry_sp + registers.return_address.pushed_bytes();
 
         let mut kept: Vec<_> = registers
             .with(Preservation::Callee)

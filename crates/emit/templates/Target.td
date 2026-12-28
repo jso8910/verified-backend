@@ -14,6 +14,8 @@ def GPR : RegisterClass<"@ID@", [i32], 32, (add
 // allocator leaves out reserved registers.
 @CLASSES@@FLAGS@
 def CSR : CalleeSavedRegs<@CALLEE_SAVED@>;
+// The registers that a function saves if it changes them.
+def Saved : CalleeSavedRegs<@SAVED@>;
 def CSR_NoRegs : CalleeSavedRegs<(add)>;
 
 def GPRRegBank : RegisterBank<"GPR", [@REG_BANK_CLASS@]>;
@@ -38,6 +40,8 @@ class VBInstruction<int Bytes, dag Outs, dag Ins, string Ties = "">
   // How many instructions after this one run before it takes effect.
   bits<2> DelaySlots = 0;
   let TSFlags{1-0} = DelaySlots;
+  bit ReadsPC = false;
+  let TSFlags{2} = ReadsPC;
   let hasDelaySlot = !ne(!cast<int>(DelaySlots), 0);
 }
 

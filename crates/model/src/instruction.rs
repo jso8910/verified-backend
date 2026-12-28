@@ -45,6 +45,8 @@ impl<'a> Facts<'a> {
             size: (form.syntax.pattern.len() / 8) as u8,
             operands,
             implicit: accesses.implicit()?,
+            reads_pc: accesses
+                .any_possible(&accesses.reads, Named::Fixed(context.machine.isa.pc))?,
             memory,
             transfer,
             delay_slots: form.delay_slots()?,

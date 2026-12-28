@@ -62,7 +62,7 @@ pub fn assert_error(run: &Run, expected: &str) {
 }
 
 /// Renders one `MachineInstr` in MIR syntax from `model`'s operand layout.
-fn format_mir(model: &TargetModel, form_idx: usize, operands: &[String]) -> String {
+pub fn format_mir(model: &TargetModel, form_idx: usize, operands: &[String]) -> String {
     let layout = layout(model, form_idx);
     let opcode = names::opcode(model.syntax.forms[form_idx].form);
     let mut rendered: Vec<String> = layout
@@ -325,9 +325,13 @@ fn check_registers(model: &TargetModel, tools: &Tools) {
     let undefined = undefined_registers(tools, "none", &live_ins, "KILL csr", &all);
     assert_eq!(undefined, clobbered);
 
-    // Only a register that the callee preserves has to be saved.
+    // Only a register that the callee preserves has to be saved, besides the
+    // return address.
     for (preservation, saved) in [(Preservation::Caller, false), (Preservation::Callee, true)] {
-        let role = usable().find(|r| r.register.width == 32 && r.preservation == preservation);
+        let role = usable()
+            .filter(|role| model.is_allocatable(role.register))
+            .filter(|role| registers.return_address != ReturnAddress::Register(role.register))
+            .find(|role| role.preservation == preservation);
         let register = mir_reg(role.expect("the ABI has such a register"));
         let mir = format!(
             "---\nname: clobber\ntracksRegLiveness: true\nbody: |\n  bb.0:\n    \
@@ -336,11 +340,8 @@ fn check_registers(model: &TargetModel, tools: &Tools) {
         let path = tools.write("clobber.mir", &mir);
         let arguments = ["-run-pass=prolog-epilog", "-frame-pointer=none", "-o", "-"];
         let run = tools.llc(&arguments, &path);
-        if saved {
-            assert_error(&run, "unit 16");
-        } else {
-            run.succeeded();
-        }
+        run.succeeded();
+        assert_eq!(run.output.contains("callee-saved-register: '$"), saved);
     }
 }
 

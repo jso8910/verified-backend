@@ -1,12 +1,9 @@
 //! Code generation scaffolding: `TargetMachine`, `Subtarget`, register and
-//! instruction info, call lowering, `AsmPrinter`, `ABI.h`, and stubs for units
-//! 15-17.
+//! instruction info, call lowering, `AsmPrinter`, `ABI.h`, frames, and stubs for units
+//! 15 and 17.
 use std::collections::HashSet;
 
-use isa_abi::{
-    call::EvenRegister,
-    registers::{Preservation, ReturnAddress},
-};
+use isa_abi::{call::EvenRegister, registers::Preservation};
 use model::TargetModel;
 
 use crate::{Files, arrays::Arrays, forms, names, template::template};
@@ -18,6 +15,7 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         template!("Branches.cpp"),
         template!("CallLowering.cpp"),
         template!("CallLowering.h"),
+        template!("FrameLowering.cpp"),
         template!("FrameLowering.h"),
         template!("InstrInfo.cpp"),
         template!("InstrInfo.h"),
@@ -38,7 +36,10 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
     ] {
         template.fill(files, &[id]);
     }
-    for template in [template!("AsmPrinter.cpp"), template!("FrameLowering.cpp")] {
+    for template in [
+        template!("AsmPrinter.cpp"),
+        template!("DelaySlotFiller.cpp"),
+    ] {
         template.fill(files, &[id, name]);
     }
     emit_abi(model, files)
@@ -61,10 +62,6 @@ fn emit_abi(model: &TargetModel, files: &mut Files) -> Result<(), String> {
     let stack_pointer = names::register_of(model, regs.stack_pointer)?;
     let frame_pointer = names::register_of(model, regs.frame_pointer)?;
     let return_address = names::return_address(model)?;
-    let return_address_offset = match regs.return_address {
-        ReturnAddress::Register(_) => "0".into(),
-        ReturnAddress::Stack { offset } => offset.to_string(),
-    };
     let program_counter = names::program_counter(model);
 
     let mut arrays = Arrays::default();
@@ -82,20 +79,6 @@ fn emit_abi(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         .filter(|role| role.preservation == Preservation::Reserved)
         .map(names::register);
     let reserved_regs = qualify(arrays.add("MCPhysReg", reserved));
-
-    let mut constants = vec![];
-    for &(register, value) in &regs.constants {
-        let name = names::register_of(model, register)?;
-        constants.push(format!("{{{name}, {value}u}}"));
-    }
-    let constant_regs = qualify(arrays.add("ConstantRegister", constants));
-
-    let flags = regs
-        .roles
-        .iter()
-        .filter(|role| role.register.width == 1)
-        .map(names::register);
-    let flag_regs = qualify(arrays.add("MCPhysReg", flags));
 
     let mut arg_regs = vec![];
     for &register in &call.arguments {
@@ -129,7 +112,6 @@ fn emit_abi(model: &TargetModel, files: &mut Files) -> Result<(), String> {
             ("STACK_POINTER", &stack_pointer),
             ("FRAME_POINTER", &frame_pointer),
             ("RETURN_ADDRESS", &return_address),
-            ("RETURN_ADDRESS_OFFSET", &return_address_offset),
             ("PROGRAM_COUNTER", &program_counter),
             ("STACK_ALIGNMENT", &model.abi.stack_alignment.to_string()),
             (
@@ -153,8 +135,6 @@ fn emit_abi(model: &TargetModel, files: &mut Files) -> Result<(), String> {
             ),
             ("ARRAYS", arrays.definitions.trim_end()),
             ("RESERVED_REGS", &reserved_regs),
-            ("CONSTANT_REGS", &constant_regs),
-            ("FLAG_REGS", &flag_regs),
             ("ARG_REGS", &arg_regs),
             ("RET_REGS", &ret_regs),
             ("TARGET_FLAG_NAMES", &target_flag_names),
@@ -191,10 +171,6 @@ mod tests {
         let header = &files["ABI.h"];
         assert!(
             header.contains("constexpr bool HasDelaySlots = true;"),
-            "{header}"
-        );
-        assert!(
-            header.contains("R_FLAG_Z, R_FLAG_N, R_FLAG_C, R_FLAG_V"),
             "{header}"
         );
         assert!(

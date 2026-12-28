@@ -1,0 +1,983 @@
+//! Tests stack frames, spills, copies and delay slots: random functions in
+//! LLVM's machine code text run in the simulator, which also checks the
+//! callee-saved registers, the stack pointer and the caller's stack.
+use std::{collections::HashMap, fmt::Write};
+
+use isa_abi::registers::{Preservation, ReturnAddress};
+use isa_spec::machine::Endianness;
+use model::{Base, IdiomOperand, TargetModel};
+use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+use sim::Program;
+
+use crate::{
+    codegen::{assert_error, format_mir, mir_reg_of, return_mir},
+    run::{call, compile, compile_if_supported},
+    tools::Tools,
+};
+
+/// Stack objects: one of the tested size, and one for the registers' contents,
+/// which is closer to the stack pointer.
+const MAIN: usize = 0;
+const NEAR: usize = 1;
+/// Bytes that a test uses at the lower end of a variable-size object.
+const DYNAMIC_BYTES: i32 = 32;
+
+#[derive(Clone, Debug)]
+enum Op {
+    Store {
+        bytes: u32,
+        register: String,
+        place: Place,
+    },
+    Load {
+        bytes: u32,
+        signed: bool,
+        register: String,
+        place: Place,
+    },
+    /// Loads a word through its address in the same register.
+    LoadIndirect {
+        register: String,
+        place: Place,
+    },
+    /// Loads a word that the caller put on the stack.
+    LoadArgument {
+        register: String,
+        index: usize,
+    },
+    Copy {
+        from: String,
+        to: String,
+    },
+    /// Moves the stack pointer this far below the main object.
+    Allocate {
+        register: String,
+        distance: i32,
+    },
+    /// Goes to the next instruction.
+    Jump,
+    Call {
+        callee: usize,
+        stack: Vec<String>,
+    },
+}
+
+impl Op {
+    /// Gives every virtual register a new number where it is written, because
+    /// LLVM wants independent values in different ones.
+    fn rename(&mut self, numbers: &mut HashMap<String, String>, next: usize) {
+        let read = |register: &mut String| {
+            if let Some(number) = numbers.get(register) {
+                register.clone_from(number);
+            }
+        };
+        match self {
+            Op::Store { register, .. } => read(register),
+            Op::Copy { from, .. } => read(from),
+            Op::Call { stack, .. } => stack.iter_mut().for_each(read),
+            _ => {}
+        }
+        if let Op::Load { register, .. }
+        | Op::LoadIndirect { register, .. }
+        | Op::LoadArgument { register, .. }
+        | Op::Copy { to: register, .. } = self
+            && register.starts_with('%')
+        {
+            let number = format!("%{next}");
+            numbers.insert(register.clone(), number.clone());
+            *register = number;
+        }
+    }
+}
+
+/// An object and an offset.
+type Place = (usize, i32);
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Shape {
+    /// Of the main object.
+    size: u32,
+    /// Random operations.
+    count: usize,
+    stack_arguments: usize,
+    callee: Option<usize>,
+    has_frame_pointer: bool,
+    is_dynamic: bool,
+    has_jumps: bool,
+    /// Uses this many virtual registers instead of all physical ones.
+    virtuals: usize,
+}
+
+struct Function {
+    shape: Shape,
+    near_size: u32,
+    ops: Vec<Op>,
+}
+
+/// What a function knows of its registers and memory.
+struct State {
+    order: Endianness,
+    registers: HashMap<String, u32>,
+    memory: HashMap<Place, u8>,
+}
+
+impl State {
+    fn store(&mut self, (object, offset): Place, value: u32, bytes: u32) {
+        for index in 0..bytes {
+            let shift = match self.order {
+                Endianness::Little => 8 * index,
+                Endianness::Big => 8 * (bytes - 1 - index),
+            };
+            let byte = (value >> shift) as u8;
+            self.memory.insert((object, offset + index as i32), byte);
+        }
+    }
+
+    fn load(&self, (object, offset): Place, bytes: u32, signed: bool) -> Option<u32> {
+        let mut value = 0;
+        for index in 0..bytes {
+            let index = match self.order {
+                Endianness::Little => bytes - 1 - index,
+                Endianness::Big => index,
+            };
+            value = value << 8 | u32::from(*self.memory.get(&(object, offset + index as i32))?);
+        }
+        let unused = 32 - 8 * bytes;
+        Some(match signed {
+            true => ((value << unused) as i32 >> unused) as u32,
+            false => value,
+        })
+    }
+}
+
+struct Tester<'a> {
+    model: &'a TargetModel<'a>,
+    sp: String,
+    fp: String,
+    return_address: Option<String>,
+    allocatable: Vec<String>,
+    caller_saved: Vec<String>,
+    arguments: Vec<String>,
+    results: Vec<String>,
+}
+
+impl<'a> Tester<'a> {
+    fn new(model: &'a TargetModel<'a>) -> Self {
+        let registers = &model.abi.registers;
+        let name = |register| mir_reg_of(model, register);
+        let roles = registers.roles.iter();
+        let allocatable = roles.filter(|role| model.is_allocatable(role.register));
+        let caller_saved = allocatable
+            .clone()
+            .filter(|role| role.preservation == Preservation::Caller);
+        Self {
+            model,
+            sp: name(registers.stack_pointer),
+            fp: name(registers.frame_pointer),
+            return_address: match registers.return_address {
+                ReturnAddress::Register(register) => Some(name(register)),
+                ReturnAddress::Stack { .. } => None,
+            },
+            caller_saved: caller_saved.map(|role| name(role.register)).collect(),
+            allocatable: allocatable.map(|role| name(role.register)).collect(),
+            arguments: model.abi.call.arguments.iter().map(|r| name(*r)).collect(),
+            results: model.abi.call.results.iter().map(|r| name(*r)).collect(),
+        }
+    }
+
+    /// A load or store of a word at `base + offset`, if one instruction can use
+    /// these registers.
+    fn access(&self, write: bool, value: &str, base: &str, offset: i64) -> Option<String> {
+        let model = self.model;
+        model
+            .instructions
+            .iter()
+            .enumerate()
+            .find_map(|(form, facts)| {
+                let [memory] = &facts.memory[..] else {
+                    return None;
+                };
+                let address = memory.address.as_ref()?;
+                let syntax = &model.syntax.forms[form];
+                if (memory.write, memory.bytes, address.constant) != (write, 4, 0)
+                    || facts.transfer.is_some()
+                    || facts
+                        .implicit
+                        .iter()
+                        .any(|(_, a)| a.write != model::Write::Never)
+                {
+                    return None;
+                }
+                let mut operands = vec![];
+                let mut is_base_named = false;
+                for (index, operand) in facts.operands.iter().enumerate() {
+                    let mut names = operand.registers.iter().map(|(_, r)| mir_reg_of(model, *r));
+                    if address.offset == Some(index) {
+                        syntax.operands[index].encode(offset).ok()?;
+                        operands.push(offset.to_string());
+                    } else if address.base == Base::Operand(index) {
+                        is_base_named = operand.access.write == model::Write::Never
+                            && names.any(|name| name == base);
+                        operands.push(base.into());
+                    } else {
+                        names.find(|name| name == value)?;
+                        operands.push(value.into());
+                    }
+                }
+                if let Base::Fixed(register) = address.base {
+                    is_base_named = mir_reg_of(model, register) == base;
+                }
+                let is_plain =
+                    operands.iter().filter(|o| *o == value).count() == 1 || value == base;
+                (is_base_named && address.offset.is_some() && is_plain)
+                    .then(|| format_mir(model, form, &operands))
+            })
+    }
+
+    fn can_be_address(&self, register: &str) -> bool {
+        self.access(false, register, register, 0).is_some()
+    }
+
+    fn can_be_stack_argument(&self, register: &str) -> bool {
+        self.access(true, register, &self.sp, 0).is_some()
+    }
+
+    /// Fails if the operation uses something unknown.
+    fn step(&self, state: &mut State, op: &Op, stack: &[u32], functions: &[Function]) {
+        match op {
+            Op::Store {
+                bytes,
+                register,
+                place,
+            } => state.store(*place, state.registers[register], *bytes),
+            Op::Load {
+                bytes,
+                signed,
+                register,
+                place,
+            } => {
+                let value = state.load(*place, *bytes, *signed).expect("known bytes");
+                state.registers.insert(register.clone(), value);
+            }
+            Op::LoadIndirect { register, place } => {
+                let value = state.load(*place, 4, false).expect("known bytes");
+                state.registers.insert(register.clone(), value);
+            }
+            Op::LoadArgument { register, index } => {
+                state.registers.insert(register.clone(), stack[*index]);
+            }
+            Op::Copy { from, to } => {
+                state.registers.insert(to.clone(), state.registers[from]);
+            }
+            Op::Allocate { register, .. } => {
+                state.registers.remove(register);
+            }
+            Op::Jump => {}
+            Op::Call { callee, stack } => {
+                let arguments = self.arguments.iter().map(|r| state.registers[r]);
+                let arguments: Vec<_> = arguments.collect();
+                let stack: Vec<_> = stack.iter().map(|r| state.registers[r]).collect();
+                let results = self.evaluate(functions, *callee, &arguments, &stack);
+                for register in &self.caller_saved {
+                    state.registers.remove(register);
+                }
+                let results = self.results.iter().cloned().zip(results);
+                state.registers.extend(results);
+            }
+        }
+    }
+
+    fn start(&self, arguments: &[u32]) -> State {
+        State {
+            order: self.model.machine.data_endianness,
+            registers: self
+                .arguments
+                .iter()
+                .cloned()
+                .zip(arguments.iter().copied())
+                .collect(),
+            memory: HashMap::new(),
+        }
+    }
+
+    /// The function's results.
+    fn evaluate(
+        &self,
+        functions: &[Function],
+        index: usize,
+        arguments: &[u32],
+        stack: &[u32],
+    ) -> Vec<u32> {
+        let mut state = self.start(arguments);
+        for op in &functions[index].ops {
+            self.step(&mut state, op, stack, functions);
+        }
+        let results = self.results.iter().map(|r| state.registers[r]);
+        results.collect()
+    }
+
+    fn generate(&self, rng: &mut StdRng, shape: Shape, functions: &[Function]) -> Function {
+        let has_fp = shape.has_frame_pointer || shape.is_dynamic;
+        let registers: Vec<String> = match shape.virtuals {
+            0 => {
+                let usable = self.allocatable.iter();
+                let usable = usable.filter(|r| !has_fp || **r != self.fp);
+                usable.cloned().collect()
+            }
+            count => (0..count).map(|index| format!("%{index}")).collect(),
+        };
+        // First the arguments, then a copy of every register.
+        let saved = self.arguments.len() + shape.stack_arguments;
+        let near = |index: usize| (NEAR, 4 * index as i32);
+        let near_size = 4 * (saved + registers.len()) as u32;
+
+        let mut ops: Vec<Op> = vec![];
+        // The values do not matter here, only which are known.
+        let mut state = self.start(&vec![0; self.arguments.len()]);
+        let mut add = |state: &mut State, op: Op| {
+            let stack = vec![0; shape.stack_arguments];
+            self.step(state, &op, &stack, functions);
+            ops.push(op);
+        };
+        let word = |register: &String, place| Op::Store {
+            bytes: 4,
+            register: register.clone(),
+            place,
+        };
+        for (index, register) in self.arguments.iter().enumerate() {
+            add(&mut state, word(register, near(index)));
+        }
+        for index in 0..shape.stack_arguments {
+            let register = self.arguments[0].clone();
+            add(
+                &mut state,
+                Op::LoadArgument {
+                    register: register.clone(),
+                    index,
+                },
+            );
+            let place = near(self.arguments.len() + index);
+            add(&mut state, word(&register, place));
+        }
+
+        let mut distance = 0;
+        if shape.is_dynamic {
+            // More than the whole frame, so that the stack pointer goes down.
+            let used = shape.size + near_size + 4 * registers.len() as u32 + 32;
+            let alignment = self.model.abi.stack_alignment.max(DYNAMIC_BYTES as u32);
+            distance = used.next_multiple_of(alignment) as i32;
+            let register = self.arguments[0].clone();
+            add(&mut state, Op::Allocate { register, distance });
+        }
+
+        // Gives every register a value that depends on an argument.
+        let fill = |rng: &mut StdRng, state: &mut State, add: &mut dyn FnMut(&mut State, Op)| {
+            for register in &registers {
+                if !state.registers.contains_key(register) {
+                    let bytes = *[1, 2, 4, 4].choose(rng).unwrap();
+                    let (object, offset) = near(rng.random_range(0..saved));
+                    let offset = offset + (rng.random_range(0..4) & !(bytes as i32 - 1));
+                    let op = Op::Load {
+                        bytes,
+                        signed: bytes < 4 && rng.random(),
+                        register: register.clone(),
+                        place: (object, offset),
+                    };
+                    add(state, op);
+                }
+            }
+        };
+        fill(rng, &mut state, &mut add);
+
+        // Where the accesses can go, and what they have stored.
+        let place = |rng: &mut StdRng, bytes: u32| {
+            let last = shape.size - bytes;
+            let offset = match rng.random_range(0..4) {
+                0 if shape.is_dynamic => {
+                    let offset = rng.random_range(0..DYNAMIC_BYTES) & !(bytes as i32 - 1);
+                    return (MAIN, offset - distance);
+                }
+                // Around the limits of immediates.
+                0 | 1 => {
+                    let power = 1u32 << rng.random_range(0..=last.max(1).ilog2());
+                    power
+                        .saturating_add_signed(rng.random_range(-8..=8))
+                        .min(last)
+                }
+                2 => rng.random_range(0..=last),
+                _ => last,
+            };
+            (MAIN, (offset & !(bytes - 1)) as i32)
+        };
+        let mut stored: Vec<(Place, u32)> = vec![];
+        for index in 0..shape.count {
+            let register = registers.choose(rng).unwrap().clone();
+            let bytes = *[1, 2, 4, 4].choose(rng).unwrap();
+            if shape.has_jumps && index % 4 == 3 {
+                add(&mut state, Op::Jump);
+            }
+            if index == shape.count / 2
+                && let Some(callee) = shape.callee
+            {
+                if shape.virtuals > 0 {
+                    for argument in &self.arguments {
+                        let from = registers.choose(rng).unwrap().clone();
+                        let to = argument.clone();
+                        add(&mut state, Op::Copy { from, to });
+                    }
+                }
+                // Next to the call, where a delay slot could be wrong for it.
+                if let Some(link) = self.return_address.as_ref().filter(|_| shape.virtuals == 0) {
+                    let (from, to) = (self.arguments[0].clone(), link.clone());
+                    add(
+                        &mut state,
+                        match rng.random() {
+                            true => Op::Copy { from, to },
+                            false => word(link, (MAIN, 0)),
+                        },
+                    );
+                    stored.push(((MAIN, 0), 4));
+                    stored.retain(|(place, _)| state.load(*place, 4, false).is_some());
+                }
+                let can_pass = registers
+                    .iter()
+                    .chain(&self.arguments)
+                    .filter(|r| self.can_be_stack_argument(r) && state.registers.contains_key(*r));
+                let can_pass: Vec<_> = can_pass.cloned().collect();
+                let count = functions[callee].shape.stack_arguments;
+                let stack = (0..count).map(|_| can_pass.choose(rng).unwrap().clone());
+                let stack = stack.collect();
+                add(&mut state, Op::Call { callee, stack });
+                fill(rng, &mut state, &mut add);
+                continue;
+            }
+            let op = match (rng.random_range(0..6), stored.choose(rng)) {
+                (0, _) => {
+                    let from = registers.choose(rng).unwrap().clone();
+                    if from == register {
+                        continue;
+                    }
+                    Op::Copy { from, to: register }
+                }
+                (1 | 2, Some(&(place, 4))) if self.can_be_address(&register) => {
+                    Op::LoadIndirect { register, place }
+                }
+                (1..=3, Some(&((object, offset), stored))) => {
+                    let bytes = bytes.min(stored);
+                    let part = rng.random_range(0..stored / bytes) * bytes;
+                    Op::Load {
+                        bytes,
+                        signed: bytes < 4 && rng.random(),
+                        register,
+                        place: (object, offset + part as i32),
+                    }
+                }
+                _ => {
+                    let place = place(rng, bytes);
+                    stored.push((place, bytes));
+                    Op::Store {
+                        bytes,
+                        register,
+                        place,
+                    }
+                }
+            };
+            add(&mut state, op);
+        }
+
+        // All registers are in use up to here.
+        for (index, register) in registers.iter().enumerate() {
+            add(&mut state, word(register, near(saved + index)));
+        }
+        // Results from what was stored last, and from any register.
+        for (index, register) in self.results.iter().enumerate() {
+            let (place, bytes) = match stored.choose(rng) {
+                Some(stored) if index == 0 => *stored,
+                _ => (near(saved + rng.random_range(0..registers.len())), 4),
+            };
+            let op = Op::Load {
+                bytes,
+                signed: false,
+                register: register.clone(),
+                place,
+            };
+            add(&mut state, op);
+        }
+        let mut numbers = HashMap::new();
+        for (index, op) in ops.iter_mut().enumerate() {
+            op.rename(&mut numbers, index);
+        }
+        Function {
+            shape,
+            near_size,
+            ops,
+        }
+    }
+
+    fn frame_setup(&self, name: &str, bytes: usize) -> String {
+        let sp = &self.sp;
+        format!("    {name} {bytes}, 0, implicit-def {sp}, implicit {sp}\n")
+    }
+
+    /// `callee` is an operand, and `opcode` CALL or CALL_REGISTER.
+    fn call(&self, opcode: &str, callee: &str) -> String {
+        let link = match &self.return_address {
+            Some(register) => format!("implicit-def {register}"),
+            None => format!("implicit-def {0}, implicit {0}", self.sp),
+        };
+        let uses = self.arguments.iter().map(|r| format!(", implicit {r}"));
+        let defs = self.results.iter().map(|r| format!(", implicit-def {r}"));
+        let registers = uses.chain(defs).collect::<String>();
+        format!("    {opcode} {callee}, csr, {link}{registers}\n")
+    }
+
+    fn return_results(&self) -> String {
+        let text = return_mir(self.model);
+        let separator = if text.contains(' ') { "," } else { "" };
+        let results: Vec<_> = self
+            .results
+            .iter()
+            .map(|r| format!("implicit {r}"))
+            .collect();
+        format!("    {text}{separator} {}\n", results.join(", "))
+    }
+
+    /// A function in LLVM's machine code text. `objects` are sizes and
+    /// alignments.
+    fn text(
+        &self,
+        name: &str,
+        objects: &[(u32, u32)],
+        stack_arguments: usize,
+        is_dynamic: bool,
+        has_calls: bool,
+        body: &str,
+    ) -> String {
+        let mut text = format!(
+            "---\nname: {name}\ntracksRegLiveness: true\nisSSA: false\n\
+             frameInfo:\n  adjustsStack: {has_calls}\n  hasCalls: {has_calls}\n"
+        );
+        if stack_arguments > 0 {
+            text += "fixedStack:\n";
+        }
+        for index in 0..stack_arguments {
+            let offset = 4 * index;
+            writeln!(
+                text,
+                "  - {{ id: {index}, offset: {offset}, size: 4, alignment: 4 }}"
+            )
+            .unwrap();
+        }
+        if !objects.is_empty() || is_dynamic {
+            text += "stack:\n";
+        }
+        for (index, (size, alignment)) in objects.iter().enumerate() {
+            writeln!(
+                text,
+                "  - {{ id: {index}, size: {size}, alignment: {alignment} }}"
+            )
+            .unwrap();
+        }
+        if is_dynamic {
+            let index = objects.len();
+            writeln!(
+                text,
+                "  - {{ id: {index}, type: variable-sized, alignment: 1 }}"
+            )
+            .unwrap();
+        }
+        let live = self.arguments.join(", ");
+        format!("{text}body: |\n  bb.0:\n    liveins: {live}\n{body}...\n")
+    }
+
+    fn function_text(&self, name: &str, functions: &[Function], index: usize) -> String {
+        let function = &functions[index];
+        let shape = function.shape;
+        let result = |register: &str| match register.starts_with('%') {
+            true => format!("{register}:gpr"),
+            false => register.to_string(),
+        };
+        let place = |(object, offset): Place| format!("%stack.{object}, {offset}");
+        let mut body = String::new();
+        let mut state = self.start(&vec![0; self.arguments.len()]);
+        let mut block = 0;
+        for op in &function.ops {
+            let line = match op {
+                Op::Store {
+                    bytes,
+                    register,
+                    place: to,
+                } => format!("P_FRAME_STORE{} {register}, {}", 8 * bytes, place(*to)),
+                Op::Load {
+                    bytes,
+                    signed,
+                    register,
+                    place: from,
+                } => {
+                    let extension = match (bytes, signed) {
+                        (4, _) => "",
+                        (_, true) => "S",
+                        (_, false) => "U",
+                    };
+                    let (register, from) = (result(register), place(*from));
+                    format!("{register} = P_FRAME_LOAD{}{extension} {from}", 8 * bytes)
+                }
+                Op::LoadIndirect {
+                    register,
+                    place: from,
+                } => {
+                    let load = self.access(false, register, register, 0).unwrap();
+                    format!("{register} = P_FRAME_ADDR {}\n    {load}", place(*from))
+                }
+                Op::LoadArgument { register, index } => {
+                    format!("{register} = P_FRAME_LOAD32 %fixed-stack.{index}, 0")
+                }
+                Op::Copy { from, to } => format!("{} = COPY {from}", result(to)),
+                Op::Allocate { register, distance } => format!(
+                    "{register} = P_FRAME_ADDR %stack.{MAIN}, {}\n    {} = COPY {register}",
+                    -distance, self.sp
+                ),
+                Op::Jump => {
+                    block += 1;
+                    let mut live: Vec<_> = state.registers.keys().cloned().collect();
+                    live.sort_unstable();
+                    format!(
+                        "JUMP %bb.{block}\n\n  bb.{block}:\n    liveins: {}",
+                        live.join(", ")
+                    )
+                }
+                Op::Call { callee, stack } => {
+                    let bytes = 4 * stack.len();
+                    let mut text = self.frame_setup("ADJCALLSTACKDOWN", bytes);
+                    for (index, register) in stack.iter().enumerate() {
+                        let store = self.access(true, register, &self.sp, 4 * index as i64);
+                        writeln!(text, "    {}", store.unwrap()).unwrap();
+                    }
+                    text += &self.call("CALL", &format!("&f{callee}"));
+                    text += &self.frame_setup("ADJCALLSTACKUP", bytes);
+                    text.trim().to_string()
+                }
+            };
+            if matches!(op, Op::Jump) {
+                let successor = format!("    successors: %bb.{block}\n");
+                // At the start of the block that ends here.
+                let start = body
+                    .rfind("liveins:")
+                    .map_or(0, |i| i + body[i..].find('\n').expect("a whole line") + 1);
+                body.insert_str(start, &successor);
+            }
+            writeln!(body, "    {line}").unwrap();
+            let stack = vec![0; shape.stack_arguments];
+            self.step(&mut state, op, &stack, functions);
+        }
+        body += &self.return_results();
+        let alignment = self.model.abi.stack_alignment;
+        let objects = [(shape.size, alignment), (function.near_size, 4)];
+        self.text(
+            name,
+            &objects,
+            shape.stack_arguments,
+            shape.is_dynamic,
+            shape.callee.is_some(),
+            &body,
+        )
+    }
+
+    /// Calls every function without stack arguments, and gives the number of
+    /// instructions that ran.
+    fn compare(&self, rng: &mut StdRng, program: &Program, functions: &[Function]) -> u64 {
+        let mut steps = 0;
+        for (index, function) in functions.iter().enumerate() {
+            if function.shape.stack_arguments > 0 {
+                continue;
+            }
+            let arguments: Vec<u32> = self.arguments.iter().map(|_| rng.random()).collect();
+            let name = format!("f{index}");
+            let address = program.symbol(&name).expect("is in the program");
+            let run = program.call(address, &arguments, 1_000_000);
+            let run = run.unwrap_or_else(|failure| {
+                panic!(
+                    "{name}: {failure}\n{}",
+                    self.function_text(&name, functions, index)
+                )
+            });
+            let expected = self.evaluate(functions, index, &arguments, &[]);
+            assert_eq!(
+                run.results,
+                expected,
+                "{arguments:x?}\n{}",
+                self.function_text(&name, functions, index)
+            );
+            steps += run.steps;
+        }
+        steps
+    }
+}
+
+/// Without LLVM's passes that remove copies.
+const FROM_FRAMES: [&str; 3] = [
+    "-start-before=prolog-epilog",
+    "-disable-copyprop",
+    "-verify-machineinstrs",
+];
+
+/// Copies between all pairs of registers, and from the stack pointer.
+fn check_copies(tester: &Tester, tools: &Tools) {
+    let argument = &tester.arguments[0];
+    let result = &tester.results[0];
+    let ret = return_mir(tester.model);
+    let separator = if ret.contains(' ') { "," } else { "" };
+    let ret = format!("    {ret}{separator} implicit {result}\n");
+    let copy = |from: &str, to: &str| match from == to {
+        true => String::new(),
+        false => format!("    {to} = COPY {from}\n"),
+    };
+    let mut source = String::new();
+    let mut names = vec![];
+    for from in &tester.allocatable {
+        for to in &tester.allocatable {
+            let copies = [copy(argument, from), copy(from, to), copy(to, result)];
+            let body = copies.concat() + ret.as_str();
+            let name = format!("copy{}", names.len());
+            source += &tester.text(&name, &[], 0, false, false, &body);
+            names.push(name);
+        }
+    }
+    let pairs = names.len();
+    for to in &tester.allocatable {
+        let load = tester.access(false, result, to, 0);
+        let (true, Some(load)) = (to != argument, load) else {
+            continue;
+        };
+        let store = tester.access(true, argument, &tester.sp, 0).unwrap();
+        let body = [
+            tester.frame_setup("ADJCALLSTACKDOWN", 16),
+            format!("    {store}\n    {to} = COPY {}\n    {load}\n", tester.sp),
+            tester.frame_setup("ADJCALLSTACKUP", 16),
+            ret.clone(),
+        ]
+        .concat();
+        let name = format!("copy{}", names.len());
+        source += &tester.text(&name, &[], 0, false, true, &body);
+        names.push(name);
+    }
+    let program = compile(tester.model, tools, "copies.mir", &source, &FROM_FRAMES);
+    for name in &names {
+        let results = call(&program, name, &[0x1234_5678]);
+        assert_eq!(results[0], 0x1234_5678, "{name}");
+    }
+    println!("{pairs} copies, {} from SP", names.len() - pairs);
+}
+
+/// Compiles random functions from the pass that `arguments` name, and runs them.
+/// False if the code needs a constant pool that is not supported.
+fn check_functions(
+    tester: &Tester,
+    tools: &Tools,
+    rng: &mut StdRng,
+    name: &str,
+    shapes: &[Shape],
+    arguments: &[&str],
+) -> bool {
+    let mut functions = vec![];
+    for shape in shapes {
+        functions.push(tester.generate(rng, *shape, &functions));
+    }
+    let texts = (0..functions.len())
+        .map(|index| tester.function_text(&format!("f{index}"), &functions, index));
+    let source: String = texts.collect();
+    let program = compile_if_supported(tester.model, tools, name, &source, arguments);
+    if let Some(program) = &program {
+        tester.compare(rng, program, &functions);
+    }
+    program.is_some()
+}
+
+/// Functions that call each other, where every third has stack arguments.
+fn call_shapes(count: usize, base: Shape) -> Vec<Shape> {
+    let shapes = (0..count).map(|index| Shape {
+        size: base.size + 8 * (index as u32 % 5),
+        stack_arguments: if index % 3 == 1 { 1 + index % 4 } else { 0 },
+        callee: (index > 0).then(|| index - 1 - index / 2 % index.min(3)),
+        ..base
+    });
+    shapes.collect()
+}
+
+fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
+    let small = Shape {
+        size: 16,
+        count: 24,
+        ..Shape::default()
+    };
+    let shapes: Vec<_> = (0..60)
+        .map(|index| Shape {
+            size: 4 * (1 + index % 20),
+            ..small
+        })
+        .collect();
+    let mut run = |name, shapes: &[Shape], arguments: &[&str]| {
+        check_functions(tester, tools, rng, name, shapes, arguments)
+    };
+    assert!(run("small.mir", &shapes, &FROM_FRAMES));
+
+    // Sizes around the limits of immediates. Each is a program of its own,
+    // because constants must be close to the code.
+    let limits = [7, 8, 9, 10, 11, 12, 13, 15, 16].map(|bits| 1u32 << bits);
+    let mut sizes = vec![100_000];
+    for limit in limits {
+        sizes.extend([limit - 120, limit - 8, limit, limit + 24]);
+    }
+    let mut unsupported = 0;
+    for size in &sizes {
+        let shape = Shape {
+            size: *size,
+            count: 5,
+            ..small
+        };
+        for has_frame_pointer in [false, true] {
+            let shape = Shape {
+                has_frame_pointer,
+                ..shape
+            };
+            let pointer = if has_frame_pointer { "all" } else { "none" };
+            let pointer = format!("-frame-pointer={pointer}");
+            let arguments = [&FROM_FRAMES[..], &[&pointer]].concat();
+            let is_supported = run("large.mir", &[shape], &arguments);
+            unsupported += usize::from(!is_supported);
+        }
+    }
+
+    for (has_frame_pointer, is_dynamic) in [(false, false), (true, false), (false, true)] {
+        let base = Shape {
+            has_frame_pointer,
+            is_dynamic,
+            count: 16,
+            ..small
+        };
+        let pointer = if has_frame_pointer { "all" } else { "none" };
+        let pointer = format!("-frame-pointer={pointer}");
+        let arguments = [&FROM_FRAMES[..], &[&pointer]].concat();
+        let shapes = call_shapes(30, base);
+        assert!(run("calls.mir", &shapes, &arguments));
+    }
+
+    // The register allocator spills.
+    let base = Shape {
+        virtuals: tester.allocatable.len() + 4,
+        ..small
+    };
+    let shapes = call_shapes(20, base);
+    let verify = "-verify-machineinstrs";
+    let greedy = ["-start-before=greedy", verify];
+    assert!(run("greedy.mir", &shapes, &greedy));
+    let fast = ["-O0", "-start-before=regallocfast", verify];
+    assert!(run("fast.mir", &shapes, &fast));
+    let large = 2 * sizes.len();
+    assert!(unsupported < large);
+    println!("{large} large frames, {unsupported} of them need an unsupported constant pool");
+}
+
+fn check_alignment(tester: &Tester, tools: &Tools) {
+    let alignment = 2 * tester.model.abi.stack_alignment;
+    let ret = format!("    {}\n", return_mir(tester.model));
+    let source = tester.text("aligned", &[(4, alignment)], 0, false, false, &ret);
+    let path = tools.write("aligned.mir", &source);
+    let run = tools.llc(&["-start-before=prolog-epilog", "-o", "-"], &path);
+    assert_error(&run, "needs more alignment than the stack has, in function");
+    assert!(run.errors.contains("aligned"), "{}", run.errors);
+}
+
+/// The same functions with and without instructions in delay slots.
+fn check_delay_slots(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
+    let model = tester.model;
+    if model.machine.delay_slots == 0 {
+        return;
+    }
+    let base = Shape {
+        size: 16,
+        count: 16,
+        has_jumps: true,
+        ..Shape::default()
+    };
+    let mut functions = vec![];
+    for shape in call_shapes(60, base) {
+        functions.push(tester.generate(rng, shape, &functions));
+    }
+    let texts = (0..functions.len())
+        .map(|index| tester.function_text(&format!("f{index}"), &functions, index));
+    let source: String = texts.collect();
+    let path = tools.write("slots.mir", &source);
+    let filler = format!("{}-delay-slot-filler", model.names.triple);
+    let run = tools.llc(
+        &[
+            "-start-before=prolog-epilog",
+            "-stop-before=branch-relaxation",
+            "-o",
+            "-",
+        ],
+        &path,
+    );
+    run.succeeded();
+    let [filled, unfilled] = [filler, format!("{}-asm-printer", model.names.triple)].map(|pass| {
+        let start = format!("-start-before={pass}");
+        let program = compile(model, tools, "slots.s.mir", &run.output, &[&start]);
+        let mut rng = StdRng::seed_from_u64(1);
+        tester.compare(&mut rng, &program, &functions)
+    });
+    assert!(filled < unfilled, "no delay slot was filled");
+    println!("delay slots: {filled} instead of {unfilled} instructions ran");
+}
+
+/// A call to an address that is loaded right before.
+fn check_call_register(tester: &Tester, tools: &Tools) {
+    let model = tester.model;
+    let Some(steps) = &model.idioms.call_register else {
+        return;
+    };
+    // The last step can name the register, and no step changes it.
+    let last = steps.last().expect("has instructions");
+    let operand = last
+        .operands
+        .iter()
+        .position(|o| *o == IdiomOperand::Argument);
+    let named = &model.instructions[last.form].operands[operand.unwrap()].registers;
+    let mut named = named.iter().map(|(_, r)| mir_reg_of(model, *r));
+    let [first, second] = &tester.arguments[..2] else {
+        unreachable!()
+    };
+    assert!(named.any(|name| name == *second));
+    let body = format!(
+        "    P_FRAME_STORE32 {first}, %stack.0, 0\n    P_FRAME_STORE32 {second}, %stack.1, 0\n\
+         {}    {first} = P_FRAME_LOAD32 %stack.1, 0\n    {second} = P_FRAME_LOAD32 %stack.0, 0\n\
+         {}{}{}",
+        tester.frame_setup("ADJCALLSTACKDOWN", 0),
+        tester.call("CALL_REGISTER", second),
+        tester.frame_setup("ADJCALLSTACKUP", 0),
+        tester.return_results(),
+    );
+    let mut source = tester.text("caller", &[(4, 4), (4, 4)], 0, false, true, &body);
+    let result = &tester.results[0];
+    let mut callee = String::new();
+    if result != first {
+        writeln!(callee, "    {result} = COPY {first}").unwrap();
+    }
+    for other in &tester.results[1..] {
+        writeln!(callee, "    {other} = COPY {result}").unwrap();
+    }
+    callee += &tester.return_results();
+    source += &tester.text("callee", &[], 0, false, false, &callee);
+    let program = compile(model, tools, "register.mir", &source, &FROM_FRAMES);
+    let address = program.symbol("callee").expect("is in the program");
+    assert_eq!(call(&program, "caller", &[address, 77])[0], 77);
+}
+
+pub fn check(model: &TargetModel, tools: &Tools) {
+    let tester = Tester::new(model);
+    let mut rng = StdRng::seed_from_u64(16);
+    check_copies(&tester, tools);
+    check_random(&tester, tools, &mut rng);
+    check_alignment(&tester, tools);
+    check_call_register(&tester, tools);
+    check_delay_slots(&tester, tools, &mut rng);
+}

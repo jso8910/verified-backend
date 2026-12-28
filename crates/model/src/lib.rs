@@ -46,6 +46,9 @@ pub struct InstructionModel {
     /// Registers accessed without an operand that names them, such as flags
     /// and link registers. Leaves out the PC and hard-wired registers.
     pub implicit: Vec<(ArchitecturalRegister, Access)>,
+    /// Whether an effect reads the PC, unless an operand names it. What the
+    /// instruction does then depends on its address.
+    pub reads_pc: bool,
     pub memory: Vec<MemoryModel>,
     /// How the instruction changes the PC. `None` if it always continues with
     /// the next instruction. Leaves out writes through an operand that names

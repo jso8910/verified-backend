@@ -5,6 +5,7 @@ mod calls;
 mod clang;
 mod codegen;
 mod forms;
+mod frames;
 mod relocations;
 mod rules;
 mod run;
@@ -25,6 +26,7 @@ fn machine_code() -> Result<()> {
         codegen::check(model, machine_number, &tools);
         rules::check(&isa, model, &tools);
         run::check(model, &tools);
+        frames::check(model, &tools);
         forms::check(model, &tools);
         forms::check_object(model, machine_number, &tools);
         relocations::check(model, machine_number, &tools);

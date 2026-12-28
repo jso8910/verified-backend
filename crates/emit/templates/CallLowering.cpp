@@ -145,7 +145,7 @@ struct IncomingHandler : CallLowering::IncomingValueHandler {
                            MachinePointerInfo &Info,
                            ISD::ArgFlagsTy Flags) override {
     MachineFunction &MF = MIRBuilder.getMF();
-    int Index = MF.getFrameInfo().CreateFixedObject(Size, PushedBytes + Offset,
+    int Index = MF.getFrameInfo().CreateFixedObject(Size, Offset,
                                                     /*IsImmutable=*/true);
     Info = MachinePointerInfo::getFixedStack(MF, Index);
     return MIRBuilder.buildFrameIndex(Pointer, Index).getReg(0);
@@ -185,8 +185,7 @@ void saveVariadicRegisters(MachineIRBuilder &Builder, CCState &State) {
                                  /*isAliased=*/true);
   };
   int64_t Offset = -4 * int64_t(Free.size());
-  int First = CreateObject(Free.empty() ? PushedBytes + State.getStackSize()
-                                        : Offset);
+  int First = CreateObject(Free.empty() ? State.getStackSize() : Offset);
   MF.getInfo<@ID@MachineFunctionInfo>()->VariadicArguments = First;
   for (MCPhysReg Reg : Free) {
     int Index = Reg == Free.front() ? First : CreateObject(Offset);

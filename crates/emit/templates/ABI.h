@@ -15,8 +15,6 @@ constexpr MCPhysReg StackPointer = @STACK_POINTER@;
 constexpr MCPhysReg FramePointer = @FRAME_POINTER@;
 /// NoRegister when the return address lives on the stack.
 constexpr MCPhysReg ReturnAddressReg = @RETURN_ADDRESS@;
-/// Offset from incoming SP when ReturnAddressReg is NoRegister.
-constexpr int32_t ReturnAddressStackOffset = @RETURN_ADDRESS_OFFSET@;
 /// Bytes that a call pushes, which come before the arguments on the stack.
 constexpr int64_t PushedBytes = @PUSHED_BYTES@;
 /// NoRegister when the PC has no register role in the ABI.
@@ -34,22 +32,12 @@ constexpr bool SplitArguments = @SPLIT_ARGUMENTS@;
 constexpr bool VariadicOnStack = @VARIADIC_ON_STACK@;
 constexpr bool ReturnsResultAddress = @RETURNS_RESULT_ADDRESS@;
 
-/// A hard-wired constant register and its value.
-struct ConstantRegister {
-  MCPhysReg Register;
-  uint32_t Value;
-};
-
 namespace detail {
 @ARRAYS@
 } // namespace detail
 
 /// Registers reserved by the ABI (not allocatable), constant ones included.
 constexpr ArrayRef<MCPhysReg> ReservedRegs = @RESERVED_REGS@;
-/// Hard-wired constant registers.
-constexpr ArrayRef<ConstantRegister> ConstantRegs = @CONSTANT_REGS@;
-/// One-bit flag registers, clobbered by calls.
-constexpr ArrayRef<MCPhysReg> FlagRegs = @FLAG_REGS@;
 /// Argument and return-value registers, in ABI order.
 constexpr ArrayRef<MCPhysReg> ArgRegs = @ARG_REGS@;
 constexpr ArrayRef<MCPhysReg> RetRegs = @RET_REGS@;
