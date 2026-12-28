@@ -1,0 +1,359 @@
+//! Runs a linked ELF program on the ISA specification.
+//!
+//! A program needs three symbols, which the linker script normally defines:
+//!
+//! - `vb_output`: a 1-byte store here appends to the output.
+//! - `vb_exit`: a 4-byte store here ends the program with that status.
+//! - `vb_stack_top`: the first stack pointer. 1 MiB below it is the stack.
+//!
+//! The simulator uses the same specification as the generator, so it finds
+//! mistakes of the generator but not of the specification.
+mod load;
+mod state;
+
+use std::{collections::HashMap, fmt};
+
+use isa_abi::{
+    Abi,
+    registers::{Preservation, ReturnAddress},
+};
+use isa_spec::{
+    evaluator::{EvalError, Fault, Runner, State as _, StepError},
+    machine::{Machine, word_to_bits},
+    syntax::OperandNames,
+};
+
+use load::Region;
+use state::{State, number};
+
+/// A program in memory. Each run starts from the same state.
+pub struct Program {
+    machine: Machine,
+    abi: Abi,
+    entry: u32,
+    /// The stack is the last one.
+    regions: Vec<Region>,
+    symbols: HashMap<String, u32>,
+    /// Symbols that are places in the program, sorted.
+    places: Vec<(u32, String)>,
+    devices: Vec<(u32, Device)>,
+    stack_top: u32,
+}
+
+/// Memory-mapped, and accepts only stores of its own size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Device {
+    Output,
+    Exit,
+}
+
+impl Device {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Output => "vb_output",
+            Self::Exit => "vb_exit",
+        }
+    }
+
+    pub fn bytes(self) -> u8 {
+        match self {
+            Self::Output => 1,
+            Self::Exit => 4,
+        }
+    }
+}
+
+/// A program that stored a status to `vb_exit`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exit {
+    pub status: u32,
+    pub output: Vec<u8>,
+    pub steps: u64,
+}
+
+/// A function that returned and kept what the ABI says it must.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    /// Contents of every result register, used or not.
+    pub results: Vec<u32>,
+    pub output: Vec<u8>,
+    pub steps: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub reason: Reason,
+    pub pc: u32,
+    /// The last symbol at or before the PC, and the distance from it.
+    pub location: Option<(String, u32)>,
+    /// Assembly at the PC, if it is an instruction.
+    pub instruction: Option<String>,
+    pub output: Vec<u8>,
+    pub steps: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Memory {
+        address: u32,
+        fault: Fault,
+    },
+    /// A load from a device, or a store of another size.
+    Device(Device),
+    /// The specification cannot run the instruction.
+    Step(String),
+    StepLimit,
+    /// A called function ended the program.
+    Exited(u32),
+    /// A called function returned with another value in this register.
+    Register(String),
+    /// A called function changed its caller's stack at this address.
+    Stack(u32),
+}
+
+/// Stack that belongs to the caller of [`Program::call`].
+const CALLER_BYTES: u32 = 256;
+
+impl Program {
+    pub fn load(machine: &Machine, abi: &Abi, file: &[u8]) -> Result<Self, String> {
+        load::load(machine, abi, file)
+    }
+
+    pub fn symbol(&self, name: &str) -> Option<u32> {
+        self.symbols.get(name).copied()
+    }
+
+    /// Runs from the entry point until the program exits.
+    pub fn run(&self, max_steps: u64) -> Result<Exit, Failure> {
+        let mut state = State::new(self);
+        state.set(self.machine.isa.pc, self.entry);
+        state.set(self.abi.registers.stack_pointer, self.stack_top);
+        let (status, steps) = self.steps(&mut state, None, max_steps)?;
+        Ok(Exit {
+            status: status.expect("only an exit stops the program"),
+            output: state.output,
+            steps,
+        })
+    }
+
+    /// Calls the function at `address` with arguments in registers. Also checks
+    /// callee-saved registers, the stack pointer and the caller's stack.
+    ///
+    /// The program's startup code does not run, so the function must not need
+    /// it. OpenRISC's, for example, sets `r0` to zero.
+    ///
+    /// Panics if there are more arguments than argument registers.
+    pub fn call(&self, address: u32, arguments: &[u32], max_steps: u64) -> Result<Call, Failure> {
+        let registers = &self.abi.registers;
+        let mut state = State::new(self);
+        assert!(arguments.len() <= self.abi.call.arguments.len());
+        for (&register, &value) in self.abi.call.arguments.iter().zip(arguments) {
+            state.set(register, value);
+        }
+        state.set(self.machine.isa.pc, address);
+        let reserved = CALLER_BYTES.next_multiple_of(self.abi.stack_alignment);
+        let entry_sp = self.stack_top - reserved;
+        state.set(registers.stack_pointer, entry_sp);
+        let return_address = self.unused_address();
+        let return_sp = match registers.return_address {
+            ReturnAddress::Register(register) => {
+                state.set(register, return_address);
+                entry_sp
+            }
+            ReturnAddress::Stack { offset } => {
+                let slot = entry_sp.wrapping_add_signed(offset);
+                let bits = word_to_bits(return_address.into(), 32);
+                let bytes = self.machine.data_endianness.bytes_from_bits(&bits);
+                for (address, byte) in (slot..).zip(bytes.expect("four bytes")) {
+                    state.write_byte(address.into(), byte);
+                }
+                // The return pops an address that the call pushed.
+                entry_sp.max(slot + 4)
+            }
+        };
+
+        let mut kept: Vec<_> = registers
+            .with(Preservation::Callee)
+            .filter(|role| role.register != registers.stack_pointer)
+            .map(|role| (role.register, state.get(role.register)))
+            .collect();
+        kept.push((registers.stack_pointer, return_sp));
+        let stack = state.bytes_at(return_sp).to_vec();
+
+        let (status, steps) = self.steps(&mut state, Some(return_address), max_steps)?;
+        let fail = |reason| Err(self.failure(reason, &state, steps));
+        if let Some(status) = status {
+            return fail(Reason::Exited(status));
+        }
+        for (register, value) in kept {
+            if state.get(register) != value {
+                let role = registers.get(register).expect("the ABI is valid");
+                return fail(Reason::Register(role.name.clone()));
+            }
+        }
+        let mut bytes = (return_sp..).zip(stack.iter().zip(state.bytes_at(return_sp)));
+        if let Some((address, _)) = bytes.find(|(_, (before, after))| before != after) {
+            return fail(Reason::Stack(address));
+        }
+        let results = self.abi.call.results.iter();
+        Ok(Call {
+            results: results.map(|&register| state.get(register)).collect(),
+            output: state.output,
+            steps,
+        })
+    }
+
+    /// Runs until the program exits, which returns the status, or reaches the
+    /// instruction at `stop`.
+    fn steps(
+        &self,
+        state: &mut State,
+        stop: Option<u32>,
+        max_steps: u64,
+    ) -> Result<(Option<u32>, u64), Failure> {
+        let mut runner = Runner::new(&self.machine).expect("the machine is valid");
+        for steps in 0..=max_steps {
+            if let Some(status) = state.exit_status() {
+                return Ok((Some(status), steps));
+            }
+            if stop == Some(state.get(self.machine.isa.pc)) {
+                return Ok((None, steps));
+            }
+            if steps < max_steps
+                && let Err(error) = runner.step(state)
+            {
+                return Err(self.failure(self.reason(error), state, steps));
+            }
+        }
+        Err(self.failure(Reason::StepLimit, state, max_steps))
+    }
+
+    fn reason(&self, error: StepError) -> Reason {
+        match error {
+            StepError::Eval(EvalError::Memory { address, fault }) => {
+                let address = address as u32;
+                match self.device_at(address) {
+                    Some((_, device)) => Reason::Device(device),
+                    None => Reason::Memory { address, fault },
+                }
+            }
+            error => Reason::Step(error.to_string()),
+        }
+    }
+
+    /// The device that contains `address`, and where it starts.
+    fn device_at(&self, address: u32) -> Option<(u32, Device)> {
+        let contains = |&(start, device): &(u32, Device)| {
+            address
+                .checked_sub(start)
+                .is_some_and(|offset| offset < device.bytes().into())
+        };
+        self.devices.iter().copied().find(contains)
+    }
+
+    /// An aligned address with nothing at it, for a function to return to.
+    fn unused_address(&self) -> u32 {
+        let alignment = self.machine.instruction_alignment.max(16);
+        let used = |address: u32| {
+            let address = u64::from(address);
+            self.regions.iter().any(|r| r.range().contains(&address))
+        };
+        let mut candidates = (0..u32::MAX / alignment).rev().map(|n| n * alignment);
+        let unused = candidates.find(|&a| !used(a) && self.device_at(a).is_none());
+        unused.expect("a program does not fill memory")
+    }
+
+    fn failure(&self, reason: Reason, state: &State, steps: u64) -> Failure {
+        let pc = state.get(self.machine.isa.pc);
+        Failure {
+            reason,
+            pc,
+            location: self.location(pc),
+            instruction: self.instruction(pc, state),
+            output: state.output.clone(),
+            steps,
+        }
+    }
+
+    fn location(&self, address: u32) -> Option<(String, u32)> {
+        let next = self.places.partition_point(|(start, _)| *start <= address);
+        let (start, name) = self.places.get(next.checked_sub(1)?)?;
+        Some((name.clone(), address - start))
+    }
+
+    fn instruction(&self, address: u32, state: &State) -> Option<String> {
+        let bytes = state.bytes_at(address);
+        let decoder = self.machine.decoder().ok()?;
+        let bytes = &bytes[..bytes.len().min(decoder.max_bytes())];
+        let bits = decoder.decode(bytes).ok()?.bits;
+        let syntax = self.machine.syntax.resolve(&self.machine.isa).ok()?;
+        let instruction = syntax.decode(number(&bits), bits.len()).ok()?;
+        let register = |number: u32| {
+            let mut roles = self.abi.registers.roles.iter();
+            let role = roles.find(|role| u32::from(role.register.identifier) == number)?;
+            Some(role.name.clone())
+        };
+        let target = |distance: i64| {
+            let target = address.wrapping_add(distance as u32);
+            match self.location(target) {
+                Some(place) => format!("{target:#x} <{}>", Place(&place)),
+                None => format!("{target:#x}"),
+            }
+        };
+        let names = OperandNames {
+            register: &register,
+            target: &target,
+        };
+        syntax.format(&instruction, &names).ok()
+    }
+}
+
+/// Written `name` or `name+0x10`.
+struct Place<'a>(&'a (String, u32));
+
+impl fmt::Display for Place<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.0 {
+            (name, 0) => f.write_str(name),
+            (name, offset) => write!(f, "{name}+{offset:#x}"),
+        }
+    }
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Memory { address, fault } => write!(f, "memory at {address:#x}: {fault}"),
+            Self::Device(device) => {
+                let (name, bytes) = (device.symbol(), device.bytes());
+                write!(f, "`{name}` accepts only stores of {bytes} bytes")
+            }
+            Self::Step(message) => f.write_str(message),
+            Self::StepLimit => f.write_str("the program did not finish"),
+            Self::Exited(status) => write!(f, "the function exited with status {status}"),
+            Self::Register(name) => write!(f, "the function did not restore {name}"),
+            Self::Stack(address) => {
+                write!(f, "the function changed its caller's stack at {address:#x}")
+            }
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}\n  at {:#x}", self.reason, self.pc)?;
+        if let Some(place) = &self.location {
+            write!(f, " <{}>", Place(place))?;
+        }
+        if let Some(instruction) = &self.instruction {
+            write!(f, ": {instruction}")?;
+        }
+        write!(f, "\n  after {} steps", self.steps)?;
+        if !self.output.is_empty() {
+            write!(f, "\n  output: {:?}", String::from_utf8_lossy(&self.output))?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Failure {}
