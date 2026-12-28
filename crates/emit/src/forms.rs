@@ -13,7 +13,13 @@ use crate::{Files, names, operands::layout, template::template};
 pub fn emit(model: &TargetModel) -> Result<Files, String> {
     let mut files = Files::new();
     let id = &*model.names.id;
-    template!("MCTargetDesc/Forms.h").fill(&mut files, &[("ID", id)]);
+    for template in [
+        template!("MCTargetDesc/Forms.h"),
+        template!("MCTargetDesc/InstPrinter.h"),
+        template!("MCTargetDesc/InstPrinter.cpp"),
+    ] {
+        template.fill(&mut files, &[("ID", id)]);
+    }
     let syntax = model.syntax.syntax;
     template!("MCTargetDesc/Forms.cpp").fill(
         &mut files,
@@ -119,14 +125,36 @@ fn table(model: &TargetModel) -> Result<String, String> {
         )
         .expect("writing to a string");
     }
+    let operators = operators(model).into_iter().map(names::string);
+    let operators = arrays.add("const char *", operators);
+    let roles = model.abi.registers.roles.iter();
+    let names = roles.flat_map(|role| {
+        let all = [&role.name].into_iter().chain(&role.aliases);
+        all.map(|name| format!("{{{}, {}}}", names::string(name), names::register(role)))
+    });
+    let names = arrays.add("RegisterName", names);
     let aliases = match &*aliases {
         "" => "constexpr ArrayRef<FormAlias> AliasTable;\n".into(),
         _ => format!("constexpr FormAlias AliasTable[] = {{\n{aliases}}};\n"),
     };
     Ok(format!(
-        "{}\nconstexpr Form FormTable[] = {{\n{forms}}};\n\n{aliases}",
+        "{}\nconstexpr Form FormTable[] = {{\n{forms}}};\n\n{aliases}\n\
+         constexpr ArrayRef<RegisterName> NameTable = {names};\n\
+         constexpr ArrayRef<const char *> OperatorTable = {operators};\n",
         arrays.definitions
     ))
+}
+
+/// Relocation operators of the ABI, each once.
+fn operators<'a>(model: &TargetModel<'a>) -> Vec<&'a str> {
+    let relocations = model.abi.elf.relocations.iter();
+    let mut operators = vec![];
+    for operator in relocations.filter_map(|r| r.operator.as_deref()) {
+        if !operators.contains(&operator) {
+            operators.push(operator);
+        }
+    }
+    operators
 }
 
 /// The bits of `pattern` that `is_set` selects, as an instruction word.
@@ -194,7 +222,16 @@ fn operand(
     let texts = texts.iter();
     let texts = texts.map(|(value, text)| format!("{{{value}, {}}}", names::string(text)));
     let texts = arrays.add("FormName", texts);
-    let relocations = arrays.add("uint8_t", facts.relocations.iter().map(ToString::to_string));
+    let operators = operators(model);
+    let relocations = facts.relocations.iter().map(|&index| {
+        let relocation = &model.abi.elf.relocations[index];
+        let specifier = relocation.operator.as_deref().map_or(0, |operator| {
+            let index = operators.iter().position(|o| *o == operator);
+            1 + index.expect("operators has all of them")
+        });
+        format!("{{{}, {specifier}}}", relocation.number)
+    });
+    let relocations = arrays.add("FormRelocation", relocations);
     let position = |position: Option<usize>| position.map_or("-1".into(), |p| p.to_string());
     Ok(format!(
         "{{{}, FormOperand::{kind}, {signed}, {}, {}, {parameter}, {}, {}, \

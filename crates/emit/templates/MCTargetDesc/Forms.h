@@ -16,6 +16,10 @@
 #include <cstdint>
 #include <optional>
 
+namespace llvm {
+class MCOperand;
+}
+
 namespace llvm::@ID@ {
 
 /// Stands for `-0`, a SignMagnitude operand that subtracts zero.
@@ -26,9 +30,24 @@ struct FormRegister {
   MCPhysReg Register;
 };
 
+/// A name that assembly accepts for a register, without the prefix.
+struct RegisterName {
+  const char *Name;
+  MCPhysReg Register;
+};
+
 struct FormName {
   uint32_t Value;
   const char *Text;
+};
+
+/// A relocation that fills exactly the fields of an operand.
+struct FormRelocation {
+  /// The ELF number.
+  uint16_t Type;
+  /// 0 for a plain symbol. Otherwise assembly must ask for the relocation with
+  /// operators()[Specifier - 1]. An MCSpecifierExpr has the same number.
+  uint8_t Specifier;
 };
 
 struct FormOperand {
@@ -68,12 +87,14 @@ struct FormOperand {
   /// The registers that a Register or RegisterList operand can name.
   ArrayRef<FormRegister> Registers;
   ArrayRef<FormName> Texts;
-  /// Indexes of the relocations that fill exactly this operand, in the ABI's
-  /// list.
-  ArrayRef<uint8_t> Relocations;
+  /// In the ABI's order. If several have the same specifier, use the first.
+  ArrayRef<FormRelocation> Relocations;
 
   /// The position that has the operand's value.
   unsigned position() const { return Input >= 0 ? Input : Result; }
+
+  /// The value of an MCInst's operand, or nothing for an expression.
+  std::optional<int64_t> valueOf(const MCOperand &Operand) const;
 
   /// The fields' bits for a value, or nothing if they cannot hold it. For a
   /// register, the value is its number from Registers.
@@ -86,10 +107,11 @@ struct FormOperand {
   /// Takes the fields' bits out of an instruction.
   uint64_t extract(uint64_t Instruction) const;
 
-  /// The number of a register, or nothing if this operand cannot name it.
-  std::optional<uint32_t> numberOf(MCRegister Reg) const;
   /// The register with a number, or no register.
   MCRegister registerFor(uint64_t Number) const;
+
+  /// The relocation for a symbol with this specifier, or null.
+  const FormRelocation *relocationFor(unsigned Specifier) const;
 
   /// The first field, and the rest.
   std::pair<uint64_t, uint64_t> split(uint64_t Raw) const;
@@ -153,6 +175,10 @@ struct FormAlias {
 
 ArrayRef<Form> forms();
 ArrayRef<FormAlias> aliases();
+/// The first name of a register is the one to print.
+ArrayRef<RegisterName> registerNames();
+/// Names such as `%hi` in `%hi(symbol)`, which ask for a relocation.
+ArrayRef<const char *> operators();
 /// The form with this opcode, or null for LLVM's own and pseudo-instructions.
 const Form *formOf(unsigned Opcode);
 

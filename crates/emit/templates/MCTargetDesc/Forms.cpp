@@ -1,6 +1,7 @@
 #include "Forms.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/bit.h"
+#include "llvm/MC/MCInst.h"
 #include "llvm/Support/MathExtras.h"
 #include <vector>
 
@@ -22,6 +23,8 @@ const char *const llvm::@ID@::ImmediatePrefix = @IMMEDIATE_PREFIX@;
 
 ArrayRef<Form> llvm::@ID@::forms() { return FormTable; }
 ArrayRef<FormAlias> llvm::@ID@::aliases() { return AliasTable; }
+ArrayRef<RegisterName> llvm::@ID@::registerNames() { return NameTable; }
+ArrayRef<const char *> llvm::@ID@::operators() { return OperatorTable; }
 
 const Form *llvm::@ID@::formOf(unsigned Opcode) {
   static const std::vector<const Form *> ByOpcode = [] {
@@ -53,9 +56,14 @@ uint64_t FormOperand::extract(uint64_t Instruction) const {
   return Raw;
 }
 
-std::optional<uint32_t> FormOperand::numberOf(MCRegister Reg) const {
+std::optional<int64_t>
+FormOperand::valueOf(const MCOperand &Operand) const {
+  if (Operand.isImm())
+    return Operand.getImm();
+  if (!Operand.isReg())
+    return std::nullopt;
   const auto *Found = find_if(Registers, [&](FormRegister R) {
-    return MCRegister(R.Register) == Reg;
+    return MCRegister(R.Register) == Operand.getReg();
   });
   if (Found == Registers.end())
     return std::nullopt;
@@ -66,6 +74,13 @@ MCRegister FormOperand::registerFor(uint64_t Number) const {
   const auto *Found =
       find_if(Registers, [&](FormRegister R) { return R.Value == Number; });
   return Found == Registers.end() ? MCRegister() : MCRegister(Found->Register);
+}
+
+const FormRelocation *FormOperand::relocationFor(unsigned Specifier) const {
+  const auto *Found = find_if(Relocations, [&](const FormRelocation &R) {
+    return R.Specifier == Specifier;
+  });
+  return Found == Relocations.end() ? nullptr : Found;
 }
 
 std::pair<uint64_t, uint64_t> FormOperand::split(uint64_t Raw) const {
