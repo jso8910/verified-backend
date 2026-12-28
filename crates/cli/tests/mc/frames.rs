@@ -463,6 +463,12 @@ impl<'a> Tester<'a> {
                     stored.push(((MAIN, 0), 4));
                     stored.retain(|(place, _)| state.load(*place, 4, false).is_some());
                 }
+                // The arguments must go below this, which the result shows.
+                if shape.is_dynamic {
+                    let place = (MAIN, -distance);
+                    add(&mut state, word(&self.arguments[0], place));
+                    stored = vec![(place, 4)];
+                }
                 let can_pass = registers
                     .iter()
                     .chain(&self.arguments)
@@ -759,6 +765,17 @@ const FROM_FRAMES: [&str; 3] = [
     "-verify-machineinstrs",
 ];
 
+/// Whether a function has a frame pointer, and a variable-size object.
+const POINTERS: [(bool, bool); 3] = [(false, false), (true, false), (false, true)];
+
+fn pointer_arguments(has_frame_pointer: bool) -> Vec<&'static str> {
+    let pointer = match has_frame_pointer {
+        true => "-frame-pointer=all",
+        false => "-frame-pointer=none",
+    };
+    [&FROM_FRAMES[..], &[pointer]].concat()
+}
+
 /// Copies between all pairs of registers, and from the stack pointer.
 fn check_copies(tester: &Tester, tools: &Tools) {
     let argument = &tester.arguments[0];
@@ -874,28 +891,25 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
             count: 5,
             ..small
         };
-        for has_frame_pointer in [false, true] {
+        for (has_frame_pointer, is_dynamic) in POINTERS {
             let shape = Shape {
                 has_frame_pointer,
+                is_dynamic,
                 ..shape
             };
-            let pointer = if has_frame_pointer { "all" } else { "none" };
-            let pointer = format!("-frame-pointer={pointer}");
-            let arguments = [&FROM_FRAMES[..], &[&pointer]].concat();
+            let arguments = pointer_arguments(has_frame_pointer);
             run("large.mir", &[shape], &arguments);
         }
     }
 
-    for (has_frame_pointer, is_dynamic) in [(false, false), (true, false), (false, true)] {
+    for (has_frame_pointer, is_dynamic) in POINTERS {
         let base = Shape {
             has_frame_pointer,
             is_dynamic,
             count: 16,
             ..small
         };
-        let pointer = if has_frame_pointer { "all" } else { "none" };
-        let pointer = format!("-frame-pointer={pointer}");
-        let arguments = [&FROM_FRAMES[..], &[&pointer]].concat();
+        let arguments = pointer_arguments(has_frame_pointer);
         let shapes = call_shapes(30, base);
         run("calls.mir", &shapes, &arguments);
     }
@@ -921,6 +935,60 @@ fn check_alignment(tester: &Tester, tools: &Tools) {
     let run = tools.llc(&["-start-before=prolog-epilog", "-o", "-"], &path);
     assert_error(&run, "needs more alignment than the stack has, in function");
     assert!(run.errors.contains("aligned"), "{}", run.errors);
+}
+
+/// Calls a function that returns the address of an aligned object.
+fn check_calls(tester: &Tester, tools: &Tools) {
+    let alignment = tester.model.abi.stack_alignment;
+    let results = tester.results.iter();
+    let addresses = results.map(|r| format!("    {r} = P_FRAME_ADDR %stack.0, 0\n"));
+    let body = addresses.collect::<String>() + tester.return_results().as_str();
+    let mut source = tester.text("callee", &[(4, alignment)], 0, false, false, &body);
+    let body = [
+        // Not a multiple of the alignment.
+        tester.frame_setup("ADJCALLSTACKDOWN", 4),
+        tester.call("CALL", "&callee"),
+        tester.frame_setup("ADJCALLSTACKUP", 4),
+        tester.return_results(),
+    ]
+    .concat();
+    source += &tester.text("fixed", &[(4, 4)], 0, false, true, &body);
+    let (register, sp) = (&tester.arguments[0], &tester.sp);
+    let allocate =
+        format!("    {register} = P_FRAME_ADDR %stack.0, -256\n    {sp} = COPY {register}\n");
+    source += &tester.text(
+        "dynamic",
+        &[(4, alignment)],
+        0,
+        true,
+        true,
+        &(allocate + body.as_str()),
+    );
+    let program = compile(
+        tester.model,
+        tools,
+        "aligned.mir",
+        &source,
+        &FROM_FRAMES,
+        &[],
+    );
+    for name in ["fixed", "dynamic"] {
+        let address = call(&program, &mut program.caller(), name, &[])[0];
+        assert!(address.is_multiple_of(alignment), "{name}: {address:#x}");
+    }
+
+    // LLVM could otherwise remove what restores the return address.
+    if let Some(register) = &tester.return_address {
+        let path = tools.write("return.mir", &source);
+        let run = tools.llc(&["-run-pass=prolog-epilog", "-o", "-"], &path);
+        run.succeeded();
+        let returns = run.output.lines().filter(|l| l.contains("RETURN"));
+        let read = format!("implicit {register}");
+        let reads: Vec<_> = returns
+            .map(|line| line.split(',').any(|operand| operand.ends_with(&read)))
+            .collect();
+        assert_eq!(reads, [false, true, true], "{}", run.output);
+    }
 }
 
 /// The same functions with and without instructions in delay slots.
@@ -1016,6 +1084,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
     check_copies(&tester, tools);
     check_random(&tester, tools, &mut rng);
     check_alignment(&tester, tools);
+    check_calls(&tester, tools);
     check_call_register(&tester, tools);
     check_delay_slots(&tester, tools, &mut rng);
 }
