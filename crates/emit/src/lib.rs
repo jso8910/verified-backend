@@ -3,6 +3,7 @@
 //! Most of a target is fixed C++ in `templates`, which reads generated tables.
 //! So the C++ can be reviewed once, and what changes with the ISA is data.
 mod arrays;
+mod clang;
 mod description;
 mod forms;
 mod machine_code;
@@ -32,6 +33,7 @@ pub fn emit(model: &TargetModel, machine_number: u16) -> Result<Files, String> {
     forms::emit(model, &mut files)?;
     relocations::emit(model, &mut files)?;
     description::emit(model, &mut files)?;
+    clang::emit(model, &mut files)?;
     machine_code::emit(model, machine_number, &mut files)?;
     let directories = files
         .keys()

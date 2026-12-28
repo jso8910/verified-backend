@@ -53,9 +53,9 @@ mc)
     # shellcheck disable=SC2086 # one argument for each ISA
     "$vb" generate "$targets" $known
     build=${VB_BUILD:-$(basename "$PWD")}
-    # The tests do not use the last two. They compile the remaining files.
+    # The tests do not use llc. It compiles the remaining files.
     scripts/build-llvm.sh --targets "$targets" "$build" \
-        llvm-mc lld yaml2obj llvm-objdump llc clangCodeGen
+        llvm-mc lld yaml2obj llvm-objdump clang llc
     VB_ISA=$isa \
         VB_BIN=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}/build/$build/bin \
         cargo test --quiet --package cli --test mc -- --ignored --nocapture

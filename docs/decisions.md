@@ -116,6 +116,15 @@ One table in each target says how relocations change bits. The assembler and LLD
 - An operand must fit as it is written. `0xffffffff` is not accepted for -1.
 - A symbol that was set to a number before its use, as in `x = 8`, is that number. Where an address is expected, that is an error, because LLVM would read the number as a distance or a field.
 
+## C calls †
+
+Clang decides what goes by pointer. The backend then places the words of what is left, in the order of the arguments. Chosen by Claude, and open to change:
+
+- Clang passes a structure directly as an array of `i32`, or of `i64` if it is aligned to 8 bytes, so that the backend knows that its words belong together.
+- If an ABI passes structures by pointer once the registers run out, Clang fills the free registers with an unused argument, and the pointer goes on the stack.
+- Inline assembly has no constraints of its own for a target, and atomic operations are never inline.
+- Not followed: alignment that a `typedef` adds to a scalar does not change where it is passed. `_BitInt` between 33 and 63 bits is not extended.
+
 ## Supported ISAs †
 
 32-bit registers, one register bank and a stack that grows downwards. Anything else must fail with an error that names the problem. [Unsupported ISAs](unsupported.md) explains each case.

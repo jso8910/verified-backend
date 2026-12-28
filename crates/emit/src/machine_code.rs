@@ -24,19 +24,13 @@ pub fn emit(model: &TargetModel, machine_number: u16, files: &mut Files) -> Resu
         template!("MCTargetDesc/Forms.h"),
         template!("MCTargetDesc/InstPrinter.cpp"),
         template!("MCTargetDesc/InstPrinter.h"),
-        template!(dummy "Clang/ABIInfo.cpp"),
         template!(dummy "TargetInfo/CMakeLists.txt"),
         template!(dummy "TargetInfo/TargetInfo.h"),
         template!(dummy "TargetMachine.cpp"),
     ] {
         template.fill(files, &[id]);
     }
-    for template in [
-        template!(dummy "Clang/TargetInfo.cpp"),
-        template!(dummy "TargetInfo/TargetInfo.cpp"),
-    ] {
-        template.fill(files, &[id, name]);
-    }
+    template!(dummy "TargetInfo/TargetInfo.cpp").fill(files, &[id, name]);
 
     let machine = model.machine;
     let sizes = model

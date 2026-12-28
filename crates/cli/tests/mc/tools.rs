@@ -94,6 +94,12 @@ impl Tools {
         self.run("llvm-mc", &arguments, &[file])
     }
 
+    pub fn clang(&self, arguments: &[&str], file: &Path) -> Run {
+        let triple = format!("--target={}", self.triple);
+        let arguments = [&[triple.as_str()], arguments].concat();
+        self.run("clang", &arguments, &[file])
+    }
+
     /// Links object files with `.text` at `address`.
     pub fn link(&self, address: u32, arguments: &[&str], files: &[&Path], output: &Path) -> Run {
         let text = format!("-Ttext={address:#x}");
