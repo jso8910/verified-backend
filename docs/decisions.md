@@ -34,6 +34,7 @@ Decided by Jason Rosenzweig on 27 December 2026. Decisions marked † were made 
 
 | Part | Decision |
 |---|---|
+| Framework | GlobalISel † |
 | IR translation | LLVM's own code. No target-specific part except call lowering. |
 | Call lowering | Deterministic |
 | Legalization | LLVM's code splits types and calls library functions. The LLM supplies proved rules for operations. † See below. |
@@ -73,6 +74,8 @@ The tool, not the LLM, finds what needs legalizing. It lists every required oper
 
 32-bit integer code. No floating-point instructions, vectors, exceptions or position-independent code. Relocatable object files are required and are a separate matter from position-independent code.
 
+C features included †: variadic functions, structure copies, `switch` tables, `volatile`, 64-bit integers split into 32-bit halves, and floating point through compiler-rt calls. Inline assembly and debug information come later.
+
 ## Proof timeouts †
 
 The default timeout must be generous enough that ordinary rules do not hit it. Choose it from measured proof times. When a proof does time out, try in order:
@@ -86,6 +89,4 @@ If all fail, reject the rule and record it as unproved, which is different from 
 
 ## Open
 
-1. LLVM's instruction selection framework. Proposed: GlobalISel.
-2. Which C features version 1 supports. Proposed: variadic functions, structure copies, `switch` tables, `volatile`, and floating point through library calls. Inline assembly and debug information later.
-3. Which LLVM revision to pin, and how generated files enter its source tree.
+1. Which LLVM revision to pin, and how generated files enter its source tree.
