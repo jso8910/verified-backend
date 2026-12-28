@@ -216,6 +216,12 @@ impl<'a> TargetModel<'a> {
             idioms,
         })
     }
+
+    /// Whether the register allocator may use a register: it has 32 bits and
+    /// the ABI does not reserve it.
+    pub fn is_allocatable(&self, register: ArchitecturalRegister) -> bool {
+        limits::is_allocatable(self.abi, register)
+    }
 }
 
 fn derive_instructions(

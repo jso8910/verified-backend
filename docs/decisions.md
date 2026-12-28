@@ -97,6 +97,22 @@ Chosen by Claude while writing the patch, and open to change:
 - A generated target's triple starts with `vb`, as in `vblanai`. Its objects have a private ELF machine number unless the real one is requested.
 - With a real number that LLD supports itself, such as those of RISC-V and ARM, LLD's own code does the linking.
 
+## Machine code †
+
+One table in each target says how relocations change bits. The assembler and LLD both use it, so they cannot disagree. Chosen by Claude while writing the machine-code layer, and open to change:
+
+- The ELF machine number is 0x7660 plus the ISA's position in the list of `vb list`.
+- Encodings do not go through TableGen. `Target.td` describes only what the code generator needs, and the encoder and disassembler read the table of assembly forms.
+- Addresses are 32-bit and wrap around. A relocated value is accepted if its signed or its unsigned 32-bit reading is in range. A value that is out of range or misaligned is an error in the assembler and in LLD.
+- A low part such as `%pcrel_lo(label)` always goes to the linker, and so does every high part in an ABI that has such low parts. LLD accepts a low part only if its label is on an instruction with one high part in the same section.
+- Relocations name the symbol itself, never its section.
+- LLD refuses objects whose `e_flags` differ from the ABI's.
+- The address of an undefined weak symbol is 0. A branch that cannot reach it goes to itself, because correct code never takes it.
+- Directives for call frame information, such as `.cfi_startproc`, are errors in object files, because the ABI does not define DWARF register numbers yet.
+- When alignment leaves a gap that no whole number of instructions can fill, the assembler fills the rest with zeros if it follows data, and reports an error if an instruction could start there.
+- `Target.td` marks an instruction as a return only if it can do nothing else. Others, such as `jalr`, are calls or indirect branches. Pseudo-instructions can describe them more exactly later.
+- An assembly operand that names a one-bit register is refused.
+
 ## Supported ISAs †
 
 32-bit registers, one register bank and a stack that grows downwards. Anything else must fail with an error that names the problem. [Unsupported ISAs](unsupported.md) explains each case.

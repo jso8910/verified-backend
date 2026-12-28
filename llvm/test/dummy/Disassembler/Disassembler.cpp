@@ -2,9 +2,9 @@
 // the architecture. Also defines the few other machine-code classes that
 // llvm-objdump and llvm-mc need.
 
-#include "llvm/MC/MCDisassembler/MCDisassembler.h"
-#include "TargetInfo.h"
+#include "../TargetInfo/TargetInfo.h"
 #include "llvm/MC/MCAsmInfoELF.h"
+#include "llvm/MC/MCDisassembler/MCDisassembler.h"
 #include "llvm/MC/MCInst.h"
 #include "llvm/MC/MCInstPrinter.h"
 #include "llvm/MC/MCInstrInfo.h"
@@ -39,8 +39,8 @@ public:
   std::pair<const char *, uint64_t> getMnemonic(const MCInst &) const override {
     return {"word", 0};
   }
-  void printInst(const MCInst *, uint64_t, StringRef, const MCSubtargetInfo &STI,
-                 raw_ostream &OS) override {
+  void printInst(const MCInst *, uint64_t, StringRef,
+                 const MCSubtargetInfo &STI, raw_ostream &OS) override {
     OS << "\tword " << STI.getTargetTriple().getArchName();
   }
 };
@@ -64,20 +64,22 @@ static MCSubtargetInfo *createSubtargetInfo(const Triple &TT, StringRef CPU,
 }
 
 extern "C" LLVM_EXTERNAL_VISIBILITY void LLVMInitialize@ID@Disassembler() {
-  Target &T = getThe@ID@Target();
+  Target &T = get@ID@Target();
   RegisterMCAsmInfo<DummyAsmInfo> AsmInfo(T);
   RegisterMCInstrInfo<MCInstrInfo> InstrInfo(T);
   TargetRegistry::RegisterMCRegInfo(T, createRegisterInfo);
   TargetRegistry::RegisterMCSubtargetInfo(T, createSubtargetInfo);
   TargetRegistry::RegisterMCInstPrinter(
-      T, [](const Triple &, unsigned, const MCAsmInfo &AsmInfo,
-            const MCInstrInfo &InstrInfo,
-            const MCRegisterInfo &RegisterInfo) -> MCInstPrinter * {
+      T,
+      [](const Triple &, unsigned, const MCAsmInfo &AsmInfo,
+         const MCInstrInfo &InstrInfo,
+         const MCRegisterInfo &RegisterInfo) -> MCInstPrinter * {
         return new DummyInstPrinter(AsmInfo, InstrInfo, RegisterInfo);
       });
   TargetRegistry::RegisterMCDisassembler(
-      T, [](const Target &, const MCSubtargetInfo &Subtarget,
-            MCContext &Context) -> MCDisassembler * {
+      T,
+      [](const Target &, const MCSubtargetInfo &Subtarget,
+         MCContext &Context) -> MCDisassembler * {
         return new DummyDisassembler(Subtarget, Context);
       });
 }

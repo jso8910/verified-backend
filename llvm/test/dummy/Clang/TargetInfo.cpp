@@ -10,7 +10,8 @@ public:
     resetDataLayout();
   }
 
-  void getTargetDefines(const LangOptions &, MacroBuilder &Builder) const override {
+  void getTargetDefines(const LangOptions &,
+                        MacroBuilder &Builder) const override {
     Builder.defineMacro("__@NAME@__");
   }
   llvm::SmallVector<Builtin::InfosShard> getTargetBuiltins() const override {

@@ -8,59 +8,21 @@ use isa_spec::{
 };
 use model::{OperandModel, TargetModel};
 
-use crate::{Files, names, operands::layout, template::template};
+use crate::{Files, arrays::Arrays, names, operands::layout, template::template};
 
-pub fn emit(model: &TargetModel) -> Result<Files, String> {
-    let mut files = Files::new();
-    let id = &*model.names.id;
-    for template in [
-        template!("MCTargetDesc/Forms.h"),
-        template!("MCTargetDesc/InstPrinter.h"),
-        template!("MCTargetDesc/InstPrinter.cpp"),
-    ] {
-        template.fill(&mut files, &[("ID", id)]);
-    }
+pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
     let syntax = model.syntax.syntax;
     template!("MCTargetDesc/Forms.cpp").fill(
-        &mut files,
+        files,
         &[
-            ("ID", id),
+            ("ID", &model.names.id),
             ("COMMENT", &names::string(&syntax.comment)),
             ("REGISTER_PREFIX", &names::string(&syntax.register_prefix)),
             ("IMMEDIATE_PREFIX", &names::string(&syntax.immediate_prefix)),
         ],
     );
     files.insert("MCTargetDesc/Forms.inc".into(), table(model)?);
-    Ok(files)
-}
-
-/// C++ arrays that the table points to. Equal ones are written once.
-#[derive(Default)]
-struct Arrays {
-    definitions: String,
-    names: std::collections::HashMap<String, String>,
-}
-
-impl Arrays {
-    /// An expression for the array of `elements`.
-    fn add(&mut self, element_type: &str, elements: impl IntoIterator<Item = String>) -> String {
-        let elements: Vec<_> = elements.into_iter().collect();
-        if elements.is_empty() {
-            return "{}".into();
-        }
-        let contents = format!("{element_type} {{{}}}", elements.join(", "));
-        let next = format!("Array{}", self.names.len());
-        let name = self.names.entry(contents).or_insert_with(|| {
-            let elements = elements.join(", ");
-            writeln!(
-                self.definitions,
-                "constexpr {element_type} {next}[] = {{{elements}}};"
-            )
-            .expect("writing to a string");
-            next
-        });
-        name.clone()
-    }
+    Ok(())
 }
 
 fn table(model: &TargetModel) -> Result<String, String> {

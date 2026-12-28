@@ -1,14 +1,10 @@
 #include "Forms.h"
+#include "MCTargetDesc.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/bit.h"
 #include "llvm/MC/MCInst.h"
 #include "llvm/Support/MathExtras.h"
 #include <vector>
-
-#define GET_REGINFO_ENUM
-#include "@ID@GenRegisterInfo.inc"
-#define GET_INSTRINFO_ENUM
-#include "@ID@GenInstrInfo.inc"
 
 using namespace llvm;
 using namespace llvm::@ID@;
@@ -36,9 +32,9 @@ const Form *llvm::@ID@::formOf(unsigned Opcode) {
   return Opcode < ByOpcode.size() ? ByOpcode[Opcode] : nullptr;
 }
 
-bool Form::allows(uint64_t Instruction) const {
+bool Form::allows(uint64_t Instruction, uint64_t Unknown) const {
   return any_of(Encodings, [&](const FormPattern &Pattern) {
-    return (Instruction & Pattern.Mask) == Pattern.Value;
+    return ((Instruction ^ Pattern.Value) & Pattern.Mask & ~Unknown) == 0;
   });
 }
 
@@ -56,8 +52,7 @@ uint64_t FormOperand::extract(uint64_t Instruction) const {
   return Raw;
 }
 
-std::optional<int64_t>
-FormOperand::valueOf(const MCOperand &Operand) const {
+std::optional<int64_t> FormOperand::valueOf(const MCOperand &Operand) const {
   if (Operand.isImm())
     return Operand.getImm();
   if (!Operand.isReg())

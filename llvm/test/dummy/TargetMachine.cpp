@@ -2,7 +2,7 @@
 // facts about the target that scripts/check-llvm-patch.sh compares.
 
 #include "llvm/Target/TargetMachine.h"
-#include "TargetInfo.h"
+#include "TargetInfo/TargetInfo.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/RuntimeLibcalls.h"
@@ -24,7 +24,7 @@ public:
 
   bool runOnModule(Module &M) override {
     OS << "target @ID@\n";
-    OS << "register r" << @ID@::R0 - 1 << "\n";
+    OS << "registers " << @ID@::NUM_TARGET_REGS - 1 << "\n";
     RTLIB::RuntimeLibcallsInfo Libcalls(M.getTargetTriple());
     for (RTLIB::LibcallImpl Impl : RTLIB::libcall_impls())
       if (Libcalls.isAvailable(Impl))
@@ -52,5 +52,5 @@ public:
 } // namespace
 
 extern "C" LLVM_EXTERNAL_VISIBILITY void LLVMInitialize@ID@Target() {
-  RegisterTargetMachine<DummyTargetMachine> X(getThe@ID@Target());
+  RegisterTargetMachine<DummyTargetMachine> X(get@ID@Target());
 }

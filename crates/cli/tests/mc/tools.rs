@@ -1,0 +1,167 @@
+//! Runs LLVM's tools and reads what they write.
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use isa_spec::{
+    bit::BitPattern,
+    machine::word_to_bits,
+    syntax::{AsmInstruction, OperandNames, Token},
+};
+use model::TargetModel;
+use object::{Object, ObjectSection, read::elf::ElfFile32};
+
+pub struct Tools {
+    /// Where the tools are.
+    bin: PathBuf,
+    /// For temporary files.
+    directory: PathBuf,
+    triple: String,
+    pub has_parser: bool,
+}
+
+/// What a tool did.
+pub struct Run {
+    pub success: bool,
+    pub output: String,
+    pub errors: String,
+}
+
+impl Run {
+    /// Panics if the tool failed or complained.
+    pub fn succeeded(&self) {
+        let clean = self.success && self.errors.is_empty();
+        assert!(clean, "{}", self.errors);
+    }
+
+    /// Line numbers of the errors or warnings about the input `file`, with
+    /// their messages.
+    pub fn complaints(&self, file: &Path) -> Vec<(usize, &str)> {
+        let prefix = format!("{}:", file.display());
+        let lines = self.errors.lines();
+        lines
+            .filter_map(|line| {
+                let mut parts = line.strip_prefix(&prefix)?.splitn(3, ':');
+                let number = parts.next()?.parse().ok()?;
+                Some((number, parts.nth(1)?.trim()))
+            })
+            .collect()
+    }
+}
+
+impl Tools {
+    pub fn new(model: &TargetModel) -> Self {
+        let path = |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("no {name}")));
+        let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&model.names.id);
+        fs::create_dir_all(&directory).unwrap();
+        Self {
+            bin: path("VB_BIN"),
+            directory,
+            triple: format!("{}-unknown-elf", model.names.triple),
+            has_parser: path("VB_TARGETS")
+                .join(&model.names.id)
+                .join("AsmParser/CMakeLists.txt")
+                .exists(),
+        }
+    }
+
+    /// The path of a temporary file.
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.directory.join(name)
+    }
+
+    pub fn write(&self, name: &str, contents: &str) -> PathBuf {
+        let path = self.path(name);
+        fs::write(&path, contents).unwrap();
+        path
+    }
+
+    pub fn run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Run {
+        let mut command = Command::new(self.bin.join(tool));
+        let output = command.args(arguments).args(files).output();
+        let output = output.unwrap_or_else(|error| panic!("{tool}: {error}"));
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        let run = Run {
+            success: output.status.success(),
+            output: text(output.stdout),
+            errors: text(output.stderr),
+        };
+        // LLVM can print an error and crash later.
+        assert!(output.status.code().is_some(), "{tool}: {}", run.errors);
+        run
+    }
+
+    pub fn llvm_mc(&self, arguments: &[&str], file: &Path) -> Run {
+        let triple = format!("--triple={}", self.triple);
+        let arguments = [&[triple.as_str()], arguments].concat();
+        self.run("llvm-mc", &arguments, &[file])
+    }
+
+    /// Links object files with `.text` at `address`.
+    pub fn link(&self, address: u32, arguments: &[&str], files: &[&Path], output: &Path) -> Run {
+        let text = format!("-Ttext={address:#x}");
+        let output = output.to_str().unwrap();
+        let fixed = [&text, "--entry=0", "--error-limit=0", "-o", output];
+        self.run("ld.lld", &[&fixed, arguments].concat(), files)
+    }
+}
+
+pub struct ElfFile {
+    pub text: Vec<u8>,
+    pub flags: u32,
+    /// How many relocations `.text` has.
+    pub relocations: usize,
+}
+
+impl ElfFile {
+    pub fn read(path: &Path) -> Self {
+        let data = fs::read(path).unwrap();
+        let elf = ElfFile32::<object::Endianness>::parse(&*data).unwrap();
+        let text = elf.section_by_name(".text").expect("has .text");
+        Self {
+            text: text.data().unwrap().to_vec(),
+            flags: elf.elf_header().e_flags.get(elf.endian()).0,
+            relocations: text.relocations().count(),
+        }
+    }
+}
+
+/// The instruction at the start of `bytes` and its size, according to the ISA's
+/// syntax table.
+pub fn decode(model: &TargetModel, bytes: &[u8]) -> Option<(AsmInstruction, usize)> {
+    let mut sizes: Vec<usize> = model.instructions.iter().map(|i| i.size.into()).collect();
+    sizes.sort_unstable();
+    sizes.dedup();
+    sizes.into_iter().find_map(|size| {
+        let bits = model
+            .machine
+            .instruction_endianness
+            .bits_from_bytes(bytes.get(..size)?);
+        let word = BitPattern::new(bits).to_int() as u64;
+        let instruction = model.syntax.decode(word, 8 * size).ok()?;
+        Some((instruction, size))
+    })
+}
+
+/// The bytes of instruction `word` of a form.
+pub fn stored(model: &TargetModel, form: usize, word: u64) -> Vec<u8> {
+    let bits = word_to_bits(word.into(), 8 * usize::from(model.instructions[form].size));
+    let order = model.machine.instruction_endianness;
+    order.bytes_from_bits(&bits).unwrap()
+}
+
+/// Prints an instruction as assembly. `text` belongs to its form or an alias.
+pub fn print(model: &TargetModel, text: &[Token], instruction: &AsmInstruction) -> String {
+    let prefix = &model.syntax.syntax.immediate_prefix;
+    let names = OperandNames {
+        register: &|number| {
+            let mut roles = model.abi.registers.roles.iter();
+            let role = roles.find(|role| u32::from(role.register.identifier) == number);
+            role.map(|role| role.name.clone())
+        },
+        target: &|distance| format!("{prefix}{distance}"),
+    };
+    model.syntax.format_as(text, instruction, &names).unwrap()
+}

@@ -75,13 +75,16 @@ struct Choice<'f> {
     registers: HashSet<ArchitecturalRegister>,
 }
 
+/// Whether the register allocator may use a register.
+pub(crate) fn is_allocatable(abi: &Abi, register: ArchitecturalRegister) -> bool {
+    let role = abi.registers.get(register);
+    register.width == REGISTER_BITS
+        && role.is_some_and(|r| r.preservation != Preservation::Reserved)
+}
+
 /// Checks on how the instructions use the registers.
 pub(crate) fn check_registers(facts: &[Facts], abi: &Abi) -> Result<(), String> {
-    let allocatable = |register: &ArchitecturalRegister| {
-        let role = abi.registers.get(*register);
-        register.width == REGISTER_BITS
-            && role.is_some_and(|r| r.preservation != Preservation::Reserved)
-    };
+    let allocatable = |register: &ArchitecturalRegister| is_allocatable(abi, *register);
     let mut choices = vec![];
     for Facts { form, .. } in facts {
         for (index, registers) in form.registers.iter().enumerate() {

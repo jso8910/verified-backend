@@ -189,15 +189,15 @@ compile() {
 # generated code.
 check_target() {
     char_signed=$4
-    expect "$2 - Test target" "$bin/llvm-mc" --version
-    expect "$2 - Test target" "$bin/llc" --version
+    expect "$2 - Generated target" "$bin/llvm-mc" --version
+    expect "$2 - Generated target" "$bin/llc" --version
     expect "target datalayout = \"$3-m:e-p:32:32-i64:64-n32-S64\"" \
         compile "$2" -S -emit-llvm
     contains "define dso_local i32 @f(i32 inreg"
     # The host's triple must not remain when only the architecture is given.
     expect "word $2 " "$bin/llvm-mc" "-arch=$2" --disassemble "$scratch/word"
     for output in -S -c; do
-        expect "target $1 register r0" compile "$2" "$output"
+        expect "target $1 registers 1" compile "$2" "$output"
     done
     for call in __divsi3 __muldi3 __adddf3 __fixsfsi memcpy memmove memset; do
         contains "libcall $call "

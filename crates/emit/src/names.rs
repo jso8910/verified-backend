@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use isa_abi::registers::RegisterRole;
-use isa_spec::{isa_specification::ArchitecturalRegister, syntax::AsmForm};
+use isa_spec::{isa_specification::ArchitecturalRegister, machine::Endianness, syntax::AsmForm};
 use model::TargetModel;
 
 /// Enumerator of a register, such as `R_SP`.
@@ -31,6 +31,14 @@ pub fn opcode(form: &AsmForm) -> String {
 fn identifier(name: &str) -> String {
     let valid = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
     name.to_uppercase().chars().map(valid).collect()
+}
+
+/// Enumerator of `llvm::endianness`.
+pub fn byte_order(order: Endianness) -> &'static str {
+    match order {
+        Endianness::Little => "little",
+        Endianness::Big => "big",
+    }
 }
 
 /// `text` as a C++ string literal.

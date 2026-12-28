@@ -148,7 +148,8 @@ struct Form {
   /// and no instruction of another form does.
   ArrayRef<FormPattern> Encodings;
 
-  bool allows(uint64_t Instruction) const;
+  /// Whether the ISA allows the instruction for some value of the Unknown bits.
+  bool allows(uint64_t Instruction, uint64_t Unknown = 0) const;
 };
 
 struct AliasOperand {

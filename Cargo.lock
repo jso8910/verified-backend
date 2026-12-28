@@ -88,7 +88,10 @@ dependencies = [
  "isa-or1k",
  "isa-riscv",
  "isa-spec",
+ "isa-testing",
  "model",
+ "object",
+ "rand",
  "rules",
  "toy-isas",
 ]
@@ -243,6 +246,15 @@ dependencies = [
  "rhai",
  "thiserror",
  "z3",
+]
+
+[[package]]
+name = "isa-testing"
+version = "0.1.0"
+source = "git+https://github.com/jso8910/isa-spec?rev=eba922e6185c9f7b61aff5524ec4f07aa33f1d4a#eba922e6185c9f7b61aff5524ec4f07aa33f1d4a"
+dependencies = [
+ "isa-spec",
+ "rand",
 ]
 
 [[package]]

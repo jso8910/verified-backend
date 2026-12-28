@@ -1,7 +1,6 @@
 //! Chooses registers for a rule's values as LLVM's register allocator may.
 use std::collections::BTreeMap;
 
-use isa_abi::registers::Preservation;
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::{TargetModel, Write};
 use rand::{RngExt, rngs::StdRng, seq::IndexedRandom};
@@ -46,9 +45,8 @@ impl Registers {
         let all: Vec<_> = abi
             .roles
             .iter()
-            .filter(|role| role.preservation != Preservation::Reserved)
             .map(|role| role.register)
-            .filter(|register| register.width == 32 && !taken.contains(register))
+            .filter(|register| model.is_allocatable(*register) && !taken.contains(register))
             .collect();
 
         let mut registers = Self { values: vec![] };
