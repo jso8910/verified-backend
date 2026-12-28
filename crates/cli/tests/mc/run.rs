@@ -29,7 +29,7 @@ pub fn compile(
     let arguments = ["--entry=0", "-T", script, "-o", output];
     tools.run("ld.lld", &arguments, &[&object]).succeeded();
     let elf = std::fs::read(elf).unwrap();
-    Program::load(&model.machine, model.abi, &elf).unwrap()
+    Program::load(&model.machine, &tools.abi, &elf).unwrap()
 }
 
 /// Calls a function and returns the contents of the result registers.

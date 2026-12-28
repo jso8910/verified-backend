@@ -19,7 +19,7 @@ use tools::Tools;
 fn machine_code() -> Result<()> {
     let isa = std::env::var("VB_ISA").expect("VB_ISA names the ISA");
     with_model(&isa, |model, machine_number| {
-        let tools = Tools::new(model);
+        let tools = Tools::new(model, machine_number);
         clang::check(model.abi, &tools);
         calls::check(model, &tools);
         codegen::check(model, machine_number, &tools);
