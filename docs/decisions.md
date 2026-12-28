@@ -108,7 +108,8 @@ The generator is tested on toy ISAs, RV32IM, ARM32, OpenRISC 1000 and Lanai.
 `crates/model` derives every fact that the generators need about an instruction from its effects. Chosen by Claude while writing it, and open to change:
 
 - [Unsupported ISAs](unsupported.md) defines what counts as a second register bank, as too few registers and as register windows.
-- A call through a register is optional, because ARMv4T has no single instruction for it.
+- A call can take several instructions, each proved on its own: one that saves the return address in a register, one that pushes it if the ABI wants it on the stack, and a jump. ARMv4T needs this for a call through a register, and Lanai for every call.
+- PC-relative jumps are preferred to jumps to an absolute address, whose reach depends on where the program is loaded.
 - Where several instructions fit a role such as jump or return, the generators use the one that reaches furthest, then the shortest, then the one with the fewest operands.
 - A branch may write the address after it when it is not taken. That counts as not jumping.
 - A solver query that takes longer than 5 seconds is an error. The model never depends on the speed of the computer.

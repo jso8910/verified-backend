@@ -454,7 +454,7 @@ pub fn registers(
         stack_pointer: sp,
         return_address: ReturnAddress::Register(lr),
         frame_pointer: fp,
-        zero,
+        constants: zero.into_iter().map(|register| (register, 0)).collect(),
     }
 }
 
@@ -500,6 +500,7 @@ pub fn abi(
             even_register: EvenRegister::Always,
             by_reference_above: Some(8),
             aggregates_by_reference: false,
+            spilled_aggregates_by_reference: false,
             split_arguments: true,
             variadic_on_stack: false,
             max_stack_argument_alignment: 8,

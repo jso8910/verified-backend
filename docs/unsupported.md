@@ -56,7 +56,8 @@ The generator refuses an ISA in either of these cases:
 | Memory must be one address space | The specification has a single memory |
 | A PC-relative load or store must not round the address of the instruction | No relocation in `isa-abi` rounds. The 16-bit ARM instruction set, Thumb, rounds down to a multiple of four when it loads a constant near the code. |
 | A register operand must stand for one register, given by that operand alone | The model has one register for each operand, so register pairs do not fit |
-| Nothing may write a register that the ABI calls always zero | Such a write would be lost, and the specification must say so |
-| One instruction each must do nothing, jump to a label, jump to a register, call a label and return, without other effects | The generators use them, and no rule supplies them. A call through a register is optional. |
+| Nothing may write a register that the ABI calls hard-wired | Such a write would be lost, and the specification must say so |
+| One instruction each must do nothing, jump to a label, jump to a register and return, without other effects | The generators use them, and no rule supplies them |
+| A call must be one instruction, or up to three: save the return address in a register, push it if the ABI wants it on the stack, and jump | The generators do not search for other sequences. A call through a register is optional. |
 
 Two more cases are accepted, with limits. If an instruction with delay slots writes the address after them when it does not jump, and instructions differ in size, the generators cannot tell that this is a conditional branch. An address other than a base register plus an offset is accepted, but the generators cannot use it for stack slots.

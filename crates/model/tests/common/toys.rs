@@ -193,7 +193,7 @@ pub fn target(name: &str, toys: Vec<Toy>, relocations: Vec<Relocation>) -> Targe
         stack_pointer: gpr(SP),
         return_address: ReturnAddress::Register(gpr(LINK)),
         frame_pointer: gpr(11),
-        zero: None,
+        constants: vec![],
     };
     abi.call.arguments = (0..4).map(gpr).collect();
     abi.call.results = (0..2).map(gpr).collect();
@@ -224,6 +224,20 @@ pub fn target(name: &str, toys: Vec<Toy>, relocations: Vec<Relocation>) -> Targe
         },
     };
     Target { machine, abi }
+}
+
+impl Target {
+    /// Replaces the instructions with these names.
+    pub fn replace(&mut self, names: &[&str], toys: impl IntoIterator<Item = Toy>) {
+        let instructions = &mut self.machine.isa.instructions;
+        let forms = &mut self.machine.syntax.forms;
+        instructions.retain(|i| !names.contains(&&*i.name));
+        forms.retain(|f| !names.contains(&&*f.instruction));
+        for Toy(instruction, form) in toys {
+            instructions.push(instruction);
+            forms.push(form);
+        }
+    }
 }
 
 /// A 16-bit little-endian ISA whose calls push the return address. PC reads give

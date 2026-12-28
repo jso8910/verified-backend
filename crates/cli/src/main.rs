@@ -10,6 +10,7 @@ use model::TargetModel;
 fn targets() -> Vec<(Machine, Abi)> {
     let mut targets = vec![
         (isa_arm::machine(), isa_arm::abi::aapcs32()),
+        (isa_lanai::machine(), isa_lanai::abi::abi()),
         (isa_or1k::machine(), isa_or1k::abi::abi()),
         (isa_riscv::machine(), isa_riscv::abi::ilp32()),
     ];
