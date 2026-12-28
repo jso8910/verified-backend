@@ -1,0 +1,10 @@
+# Sources and attribution
+
+- Jason Rosenzweig proposed the project: an LLM-guided compiler backend whose rules are each formally verified, built through a restricted tool. He made the decisions in [decisions.md](decisions.md).
+- Claude wrote the initial documentation and the list of LLVM backend parts that the decisions answer.
+
+Background only, nothing copied:
+
+- Florian Drescher and Alexis Engelke, [Synthesizing Instruction Selection Back-Ends from ISA Specifications Made Practical](https://db.in.tum.de/~drescher/paper-isel-syn.pdf). Synthesized, solver-checked GlobalISel rules for AArch64 and RISC-V.
+- Michael McLoughlin et al., [Scaling Instruction-Selection Verification against Authoritative ISA Semantics](https://doi.org/10.1145/3764383), OOPSLA 2025. Verification of Cranelift's instruction selection rules.
+- [LLVM](https://llvm.org), Apache-2.0 with LLVM exceptions. The backend structure that this project targets.
