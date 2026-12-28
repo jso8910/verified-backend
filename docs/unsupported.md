@@ -42,5 +42,5 @@ So the same physical register has different names before and after a call. An ar
 |---|---|
 | Registers and pointers must be 32 bits | Version 1 is 32-bit integer code |
 | Instructions must be a whole number of bytes, at most 64 bits | LLVM's fixed-width encoding tables work in bytes, and larger encodings use a different interface |
-| At most one delay slot | A delay slot is an instruction after a branch that runs even if the branch is taken. No supported ISA has two. |
+| At most two delay slots | A delay slot is an instruction after a branch that runs even if the branch is taken. Lanai has two after a load into the program counter, and no tested ISA has more. |
 | Memory must be one address space | The specification has a single memory |
