@@ -558,6 +558,10 @@ fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, S
         rows.push(row.map_err(|error| format!("rule `{}`: {error}", rule.name))?);
     }
     let rows = arrays.add("Rule", rows);
+    let warning = match rule_set {
+        Some(_) => "// UNPROVED: nothing has proved these rules. Use them only in tests.\n\n",
+        None => "",
+    };
 
     // A rule for a comparison also serves the one with swapped operands.
     let swapped = |operation| match operation {
@@ -585,7 +589,7 @@ fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, S
         by_operation.push(arrays.add("uint16_t", indexes.map(|index| index.to_string())));
     }
     Ok(format!(
-        "{}\n\
+        "{warning}{}\n\
          constexpr RuleOpInfo OperationInfo[] = {{\n    {}}};\n\n\
          // The best rule is first.\n\
          constexpr ArrayRef<Rule> Rules = {rows};\n\
@@ -854,7 +858,7 @@ mod tests {
 
     #[test]
     fn keeps_a_comparison_and_its_branch_together() {
-        let rules = include_str!("../../../rules/toyflags.rules");
+        let rules = include_str!("../../../tests/unproved-rules/toyflags.rules");
         let expected = "let Defs = [R_FLAG_Z, R_FLAG_N, R_FLAG_C, R_FLAG_V], \
              isTerminator = true, isBranch = true in\n  \
              def P_BRANCH_EQ : VBPseudo<8, (outs), (ins GPR:$r0, GPR:$r1, Label:$l0)>;";
@@ -862,8 +866,12 @@ mod tests {
         assert!(text.contains(expected), "{text}");
         // These instructions pass values only in registers that LLVM chooses.
         assert!(!text.contains("P_CONSTANT"), "{text}");
-        let rules = include_str!("../../../rules/toymin.rules");
-        assert!(!pseudos("toymin", rules).contains("def "));
+        let rules = include_str!("../../../tests/unproved-rules/toymin.rules");
+        let text = pseudos("toymin", rules);
+        let mut others = text.lines().filter(|line| line.contains("def "));
+        // Branches are always whole, even with a single instruction.
+        assert!(text.contains("def P_BRANCH_EQ "), "{text}");
+        assert!(others.all(|line| line.contains("def P_BRANCH_")), "{text}");
     }
 
     #[test]

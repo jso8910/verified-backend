@@ -194,8 +194,9 @@ public:
   // The selector owns the nodes.
   Node value(Register Reg);
   Node constant(int64_t Number, Register Reg = Register());
-  /// A symbol's address or a block, as an instruction's operand.
-  Node target(const MachineOperand &Operand);
+  /// A symbol's address or a block, as an instruction's operand. IsAddress says
+  /// that a block stands for its address, and not for where to branch.
+  Node target(const MachineOperand &Operand, bool IsAddress = false);
   /// If Reg has the result already, rules may use it instead of the operands.
   Node operation(RuleOp Op, ArrayRef<Node> Children,
                  ArrayRef<MachineMemOperand *> Memory = {},

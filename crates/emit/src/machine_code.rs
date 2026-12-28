@@ -106,7 +106,8 @@ fn nop(model: &TargetModel) -> Result<String, String> {
 }
 
 /// LLVM's description of the C types and the stack. Alignments are listed where
-/// they differ from LLVM's defaults.
+/// they differ from LLVM's defaults. For `i64` that is always, because LLVM's
+/// default prefers another alignment than it requires.
 fn data_layout(abi: &Abi, order: Endianness) -> String {
     let order = match order {
         Endianness::Little => 'e',
@@ -116,7 +117,7 @@ fn data_layout(abi: &Abi, order: Endianness) -> String {
     let alignments = [
         ("i16", data.short, 2),
         ("i32", data.int, 4),
-        ("i64", data.long_long, 4),
+        ("i64", data.long_long, 0),
         ("f32", data.float, 4),
         ("f64", data.double, 8),
     ];
@@ -148,7 +149,7 @@ mod tests {
         abi.data.char_signed = !abi.data.char_signed;
         (abi.data.long_long.align, abi.data.double.align) = (4, 4);
         abi.data.pointer.align = 2;
-        assert_eq!(layout(&abi), "E-m:e-p:32:16-f64:32-n32-S128");
+        assert_eq!(layout(&abi), "E-m:e-p:32:16-i64:32-f64:32-n32-S128");
 
         abi.elf = Elf {
             relocations: abi.elf.relocations[..1].to_vec(),

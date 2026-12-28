@@ -13,7 +13,8 @@ const RANDOM_PER_RULE: usize = 200;
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let unreachable_ll =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codegen/unreachable.ll");
-    let rules_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../rules/{isa}.rules"));
+    let rules_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../tests/unproved-rules/{isa}.rules"));
     let text = fs::read_to_string(&rules_path)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", rules_path.display()));
     let set = RuleSet::parse(model, &text).expect("valid rule file");

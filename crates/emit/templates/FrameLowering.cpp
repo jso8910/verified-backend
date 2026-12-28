@@ -2,6 +2,7 @@
 
 #include "FrameLowering.h"
 #include "InstrInfo.h"
+#include "MachineFunctionInfo.h"
 #include "RegisterInfo.h"
 #include "Rules.h"
 #include "Subtarget.h"
@@ -29,20 +30,8 @@ namespace {
   reportFatalUsageError(Problem + ", in function " + MF.getName());
 }
 
-/// The allocatable registers whose value nothing from I on needs.
-SmallVector<Register, 32> freeRegisters(MachineBasicBlock &MBB,
-                                        MachineBasicBlock::iterator I) {
-  const MachineFunction &MF = *MBB.getParent();
-  LiveRegUnits Live(*MF.getSubtarget().getRegisterInfo());
-  Live.addLiveOuts(MBB);
-  for (const MachineInstr &MI : reverse(make_range(I, MBB.end())))
-    Live.stepBackward(MI);
-  SmallVector<Register, 32> Free;
-  for (MCPhysReg Reg : GPRRegClass)
-    if (!MF.getRegInfo().isReserved(Reg) && Live.available(Reg))
-      Free.push_back(Reg);
-  return Free;
-}
+/// More than most instructions take in the end.
+constexpr int64_t MaxExpandedSize = 32;
 
 RuleSelector::Node addConstant(RuleSelector &Selector, Register Reg,
                                int64_t Number) {
@@ -223,6 +212,21 @@ void addSlot(const MachineInstrBuilder &MI, int FrameIndex,
 
 } // namespace
 
+SmallVector<Register, 32>
+llvm::@ID@::freeRegisters(MachineBasicBlock &MBB,
+                             MachineBasicBlock::iterator I) {
+  const MachineFunction &MF = *MBB.getParent();
+  LiveRegUnits Live(*MF.getSubtarget().getRegisterInfo());
+  Live.addLiveOuts(MBB);
+  for (const MachineInstr &MI : reverse(make_range(I, MBB.end())))
+    Live.stepBackward(MI);
+  SmallVector<Register, 32> Free;
+  for (MCPhysReg Reg : GPRRegClass)
+    if (!MF.getRegInfo().isReserved(Reg) && Live.available(Reg))
+      Free.push_back(Reg);
+  return Free;
+}
+
 bool @ID@FrameLowering::hasFPImpl(const MachineFunction &MF) const {
   return MF.getFrameInfo().hasVarSizedObjects() ||
          MF.getTarget().Options.DisableFramePointerElim(MF);
@@ -249,6 +253,16 @@ void @ID@FrameLowering::processFunctionBeforeFrameFinalized(
         !MFI.isVariableSizedObjectIndex(Index) &&
         MFI.getObjectAlign(Index) > getStackAlign())
       fail("a stack object needs more alignment than the stack has", MF);
+
+  // The addresses that need no other register are those close to SP, where the
+  // last objects are.
+  int64_t Size = 0;
+  for (const MachineBasicBlock &MBB : MF)
+    Size += MBB.size() * MaxExpandedSize;
+  if (!STI.getInstrInfo()->isBranchOffsetInRange(JUMP, alignTo(Size, 16)))
+    for (int I = 0; I < 2; ++I)
+      MF.getInfo<@ID@MachineFunctionInfo>()->JumpSlots.push_back(
+          MFI.CreateSpillStackObject(4, Align(4)));
 
   // With all registers in use, an address takes at most three: the base, the
   // offset and their sum.
@@ -391,4 +405,17 @@ Register @ID@InstrInfo::isLoadFromStackSlot(const MachineInstr &MI,
 Register @ID@InstrInfo::isStoreToStackSlot(const MachineInstr &MI,
                                            int &FrameIndex) const {
   return accessedSlot(MI, P_FRAME_STORE32, FrameIndex);
+}
+
+void @ID@FrameLowering::accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL,
+                                   RuleOp Op, Register Reg,
+                                   int FrameIndex) const {
+  MachineFunction &MF = *MBB.getParent();
+  Register Base;
+  int64_t Offset = getFrameIndexReference(MF, FrameIndex, Base).getFixed();
+  RuleSelector Selector(MBB, MBB.end(), DL);
+  Selector.useOnly({});
+  auto [Node, Result] = frameAccess(Selector, Op, Reg, Base, Offset);
+  if (!Selector.select(Node, Result))
+    fail("a long jump needs a register, but no rule can save one", MF);
 }

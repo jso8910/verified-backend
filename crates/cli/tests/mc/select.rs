@@ -1,6 +1,6 @@
 //! Compiles random functions, runs them in the simulator, and compares the
 //! results with the same calculations in Rust.
-use std::fmt::Write;
+use std::{fmt::Write, path::PathBuf};
 
 use isa_spec::machine::Endianness;
 use model::TargetModel;
@@ -135,8 +135,6 @@ struct Function<'a> {
     count: usize,
     /// The block that the next instruction is in.
     block: String,
-    /// Which operations need no library function on this ISA.
-    binary: &'a [&'static str],
 }
 
 impl Function<'_> {
@@ -427,10 +425,7 @@ impl Function<'_> {
         let number = number / 4;
         let next = number / 8;
         match number % 8 {
-            0 | 1 => self.binary(
-                self.binary[(2 * next + number % 8) % self.binary.len()],
-                width,
-            ),
+            0 | 1 => self.binary(BINARY[(2 * next + number % 8) % BINARY.len()], width),
             2 => {
                 let bit = self.compare(COMPARISONS[next % 10], width);
                 self.convert(&bit, 32)
@@ -483,9 +478,8 @@ fn function(
 fn check_functions(
     model: &TargetModel,
     tools: &Tools,
-    binary: &[&'static str],
-    steps: usize,
-    count: usize,
+    library: &[PathBuf],
+    (steps, count): (usize, usize),
     arguments: &[&str],
 ) {
     let mut rng = StdRng::seed_from_u64(steps as u64);
@@ -516,7 +510,6 @@ fn check_functions(
             memory: std::array::from_fn(|_| memory.clone()),
             count: 0,
             block: "entry".into(),
-            binary,
             rng: &mut rng,
         };
         let name = format!("f{number}");
@@ -524,10 +517,12 @@ fn check_functions(
         ir += &text;
         tests.push((name, text, inputs, results));
     }
-    let program = run::compile(model, tools, &format!("select-{steps}.ll"), &ir, arguments);
+    let name = format!("select-{steps}{}.ll", arguments[0]);
+    let program = run::compile(model, tools, &name, &ir, arguments, library);
+    let mut caller = program.caller();
     for (name, text, inputs, results) in &tests {
         for (input, expected) in inputs.iter().zip(results) {
-            let found = run::call(&program, name, input);
+            let found = run::call(&program, &mut caller, name, input);
             assert_eq!(found[..expected.len()], expected[..], "{input:x?}\n{text}");
         }
     }
@@ -535,12 +530,11 @@ fn check_functions(
 }
 
 pub fn check(model: &TargetModel, tools: &Tools) {
-    check_functions(
-        model,
-        tools,
-        &BINARY[..8],
-        1,
-        1000,
-        &["-O2", "-verify-machineinstrs"],
-    );
+    let library = run::library(tools, "select-");
+    for level in ["-O2", "-O0"] {
+        for size in [(1, 1000), (30, 100)] {
+            let arguments = [level, "-verify-machineinstrs"];
+            check_functions(model, tools, &library, size, &arguments);
+        }
+    }
 }

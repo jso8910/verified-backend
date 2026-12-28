@@ -129,6 +129,11 @@ struct FormOperand {
   /// The relocation for a symbol with this specifier, or null.
   const FormRelocation *relocationFor(unsigned Specifier) const;
 
+  /// Whether an expression with this specifier can fill the operand.
+  bool acceptsSymbol(unsigned Specifier) const {
+    return relocationFor(Specifier) || (Specifier == 0 && WordBase);
+  }
+
   /// The first field, and the rest.
   std::pair<uint64_t, uint64_t> split(uint64_t Raw) const;
 

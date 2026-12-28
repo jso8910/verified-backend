@@ -4,8 +4,11 @@
 // run. For LLVM its condition is the opcode, and then the operands except the
 // block.
 
+#include "FrameLowering.h"
 #include "Idioms.h"
 #include "InstrInfo.h"
+#include "MachineFunctionInfo.h"
+#include "Subtarget.h"
 #include "MCTargetDesc/Forms.h"
 #include "Rules.h"
 #include "TargetMachine.h"
@@ -98,15 +101,16 @@ bool @ID@InstrInfo::reverseBranchCondition(
 
 bool @ID@InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
                                           int64_t BrOffset) const {
-  if (BranchOpc != JUMP)
+  ArrayRef<IdiomStep> Idiom = idiomOf(BranchOpc);
+  if (Idiom.empty())
     return RuleSelector::reaches(BranchOpc, BrOffset);
-  for (const IdiomStep &Step : idiomOf(JUMP)) {
+  for (const IdiomStep &Step : Idiom) {
     for (const FormOperand &Operand : formOf(Step.Opcode)->Operands)
       if (Step.Operands[Operand.position()].Kind == IdiomOperand::Argument)
         return Operand.reaches(BrOffset);
     BrOffset -= get(Step.Opcode).getSize();
   }
-  llvm_unreachable("a jump has a target");
+  llvm_unreachable("a jump or call has a target");
 }
 
 MachineBasicBlock *
@@ -119,8 +123,41 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
                                          MachineBasicBlock &RestoreBB,
                                          const DebugLoc &DL, int64_t BrOffset,
                                          RegScavenger *RS) const {
-  reportFatalUsageError(
-      "indirect branch insertion is not implemented yet (unit 17)");
+  MachineFunction &MF = *MBB.getParent();
+  // Uses the first of these registers for the address, and perhaps the others.
+  auto JumpThrough = [&](ArrayRef<Register> Registers,
+                         MachineBasicBlock &Target) {
+    if (Registers.empty())
+      return false;
+    MachineInstr *Last = MBB.empty() ? nullptr : &MBB.back();
+    MachineOperand Address = MachineOperand::CreateMBB(&Target);
+    RuleSelector Selector(MBB, MBB.end(), DL);
+    Selector.useOnly(Registers.drop_front());
+    if (!Selector.select(Selector.target(Address, /*IsAddress=*/true),
+                         Registers[0])) {
+      MBB.erase(Last ? std::next(Last->getIterator()) : MBB.begin(), MBB.end());
+      return false;
+    }
+    Target.setLabelMustBeEmitted();
+    BuildMI(&MBB, DL, get(JUMP_REGISTER)).addReg(Registers[0]);
+    appendWords(MBB);
+    return true;
+  };
+  if (JumpThrough(freeRegisters(MBB, MBB.end()), NewDestBB))
+    return;
+
+  // Borrow some, and restore them right before the destination.
+  ArrayRef<int> Slots = MF.getInfo<@ID@MachineFunctionInfo>()->JumpSlots;
+  const auto &Frame = *MF.getSubtarget<@ID@Subtarget>().getFrameLowering();
+  SmallVector<Register, 2> Borrowed;
+  for (auto [Reg, Slot] : zip(GPRRegClass, Slots)) {
+    Frame.accessSlot(MBB, DL, RuleOp::Store32, Reg, Slot);
+    Frame.accessSlot(RestoreBB, DL, RuleOp::Load32, Reg, Slot);
+    Borrowed.push_back(Reg);
+  }
+  if (!JumpThrough(Borrowed, RestoreBB))
+    reportFatalUsageError("a long jump needs more registers, in function " +
+                          MF.getName());
 }
 
 namespace {

@@ -1,6 +1,6 @@
 # C test programs
 
-Each program prints results about one topic. A test compiles it for a generated target and for the host, and compares what they print, so there are no files with expected output. Nothing runs them on a target yet.
+Each program prints results about one topic. A test compiles it for a generated target and for the host, and compares what they print, so there are no files with expected output.
 
 - `runtime.h`, `runtime.c`: start-up, printing, the functions that the compiler calls, and helpers. With `-DVB_HOST`, printing uses the host's `putchar`.
 - `link.ld`: the linker script for the simulator, `crates/sim`.

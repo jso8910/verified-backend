@@ -1,4 +1,4 @@
-; Stand-in rules for toymixed. Hand-written and unproved. See docs/rules.md.
+; UNPROVED, for tests only. Do not compile real programs with these rules.
 
 ; Constants and addresses
 
@@ -6,17 +6,25 @@ select constant_small
   (value #c)
   ADDI rd=$dst rs1=zero imm=c
 
+select constant_high
+  (value #c)
+  if (c & 0xfff) == 0
+  LUI rd=$dst imm=zext(c >> 12, 20)
+
+; ADDI sign-extends its 12-bit immediate, so add 0x800 to round the upper 20 bits.
 select constant
   (value #c)
-  MOVI32 rd=$dst imm=c
+  LUI rd=$high imm=zext((c + 0x800) >> 12, 20)
+  ADDI rd=$dst rs1=$high imm=sext(c, 12)
 
 select symbol
   (value @s)
-  MOVI32 rd=$dst imm=@s
+  LUI rd=$high imm=reloc("%hi", @s)
+  ADDI rd=$dst rs1=$high imm=reloc("%lo", @s)
 
 select copy
   (copy $a)
-  CMV rd=$dst rs1=$a
+  ADDI rd=$dst rs1=$a imm=0
 
 ; Arithmetic
 
@@ -28,21 +36,37 @@ select add_constant
   (add $a #c)
   ADDI rd=$dst rs1=$a imm=c
 
-; Adds like the rule above. Its condition is here to test how the C++ code
-; calculates with negative numbers. The limits are next to powers of two, which
-; the test always tries.
-select add_some_constants
-  (add $a #c)
-  if (c < -100 && c >> 4 != -16) || (c > 63 && c - 128 <= -1) || c >= 2047
-  ADDI rd=$dst rs1=$a imm=c
-
-select add_constant_32
-  (add $a #c)
-  ADDI32 rd=$dst rs1=$a imm=c
-
 select sub
   (sub $a $b)
   SUB rd=$dst rs1=$a rs2=$b
+
+select mul
+  (mul $a $b)
+  MUL rd=$dst rs1=$a rs2=$b
+
+select mulhu
+  (mulhu $a $b)
+  MULHU rd=$dst rs1=$a rs2=$b
+
+select mulhs
+  (mulhs $a $b)
+  MULH rd=$dst rs1=$a rs2=$b
+
+select divu
+  (divu $a $b)
+  DIVU rd=$dst rs1=$a rs2=$b
+
+select divs
+  (divs $a $b)
+  DIV rd=$dst rs1=$a rs2=$b
+
+select remu
+  (remu $a $b)
+  REMU rd=$dst rs1=$a rs2=$b
+
+select rems
+  (rems $a $b)
+  REM rd=$dst rs1=$a rs2=$b
 
 select and
   (and $a $b)
@@ -74,7 +98,7 @@ select shl
 
 select shl_constant
   (shl $a #c)
-  SLLI rd=$dst rs1=$a shamt=c
+  SLLI rd=$dst rs1=$a imm=c
 
 select shru
   (shru $a $b)
@@ -82,7 +106,7 @@ select shru
 
 select shru_constant
   (shru $a #c)
-  SRLI rd=$dst rs1=$a shamt=c
+  SRLI rd=$dst rs1=$a imm=c
 
 select shrs
   (shrs $a $b)
@@ -90,7 +114,7 @@ select shrs
 
 select shrs_constant
   (shrs $a #c)
-  SRAI rd=$dst rs1=$a shamt=c
+  SRAI rd=$dst rs1=$a imm=c
 
 rewrite sext8
   (sext8 $a)
@@ -158,131 +182,71 @@ rewrite ges
   (ges $a $b)
   (xor (lts $a $b) 1)
 
-; Conditional moves
-
-select select_eq_zero
-  (select (eq $c 0) $a $b)
-  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
-
-select select_ne_zero
-  (select (ne $c 0) $a $b)
-  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
-
-select select_eq
-  (select (eq $x $y) $a $b)
-  XOR rd=$c rs1=$x rs2=$y
-  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
-
-select select_ne
-  (select (ne $x $y) $a $b)
-  XOR rd=$c rs1=$x rs2=$y
-  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
-
-select select_ltu
-  (select (ltu $x $y) $a $b)
-  SLTU rd=$c rs1=$x rs2=$y
-  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
-
-select select_leu
-  (select (leu $x $y) $a $b)
-  SLTU rd=$c rs1=$y rs2=$x
-  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
-
-select select_gtu
-  (select (gtu $x $y) $a $b)
-  SLTU rd=$c rs1=$y rs2=$x
-  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
-
-select select_geu
-  (select (geu $x $y) $a $b)
-  SLTU rd=$c rs1=$x rs2=$y
-  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
-
-select select_lts
-  (select (lts $x $y) $a $b)
-  SLT rd=$c rs1=$x rs2=$y
-  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
-
-select select_les
-  (select (les $x $y) $a $b)
-  SLT rd=$c rs1=$y rs2=$x
-  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
-
-select select_gts
-  (select (gts $x $y) $a $b)
-  SLT rd=$c rs1=$y rs2=$x
-  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
-
-select select_ges
-  (select (ges $x $y) $a $b)
-  SLT rd=$c rs1=$x rs2=$y
-  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
-
 ; Memory
 
 select load8s
   (load8s $a)
-  LB rd=$dst imm=0 rs1=$a
+  LB rd=$dst offset=0 rs1=$a
 
 select load8s_offset
   (load8s (add $a #c))
-  LB rd=$dst imm=c rs1=$a
+  LB rd=$dst offset=c rs1=$a
 
 select load8u
   (load8u $a)
-  LBU rd=$dst imm=0 rs1=$a
+  LBU rd=$dst offset=0 rs1=$a
 
 select load8u_offset
   (load8u (add $a #c))
-  LBU rd=$dst imm=c rs1=$a
+  LBU rd=$dst offset=c rs1=$a
 
 select load16s
   (load16s $a)
-  LH rd=$dst imm=0 rs1=$a
+  LH rd=$dst offset=0 rs1=$a
 
 select load16s_offset
   (load16s (add $a #c))
-  LH rd=$dst imm=c rs1=$a
+  LH rd=$dst offset=c rs1=$a
 
 select load16u
   (load16u $a)
-  LHU rd=$dst imm=0 rs1=$a
+  LHU rd=$dst offset=0 rs1=$a
 
 select load16u_offset
   (load16u (add $a #c))
-  LHU rd=$dst imm=c rs1=$a
+  LHU rd=$dst offset=c rs1=$a
 
 select load32
   (load32 $a)
-  LW rd=$dst imm=0 rs1=$a
+  LW rd=$dst offset=0 rs1=$a
 
 select load32_offset
   (load32 (add $a #c))
-  LW rd=$dst imm=c rs1=$a
+  LW rd=$dst offset=c rs1=$a
 
 select store8
   (store8 $a $v)
-  SB rs2=$v imm=0 rs1=$a
+  SB rs2=$v offset=0 rs1=$a
 
 select store8_offset
   (store8 (add $a #c) $v)
-  SB rs2=$v imm=c rs1=$a
+  SB rs2=$v offset=c rs1=$a
 
 select store16
   (store16 $a $v)
-  SH rs2=$v imm=0 rs1=$a
+  SH rs2=$v offset=0 rs1=$a
 
 select store16_offset
   (store16 (add $a #c) $v)
-  SH rs2=$v imm=c rs1=$a
+  SH rs2=$v offset=c rs1=$a
 
 select store32
   (store32 $a $v)
-  SW rs2=$v imm=0 rs1=$a
+  SW rs2=$v offset=0 rs1=$a
 
 select store32_offset
   (store32 (add $a #c) $v)
-  SW rs2=$v imm=c rs1=$a
+  SW rs2=$v offset=c rs1=$a
 
 ; Branches
 

@@ -11,7 +11,7 @@ use sim::Program;
 
 use crate::{
     codegen::{assert_error, format_mir, mir_reg_of, return_mir},
-    run::{call, compile, compile_if_supported},
+    run::{call, compile},
     tools::Tools,
 };
 
@@ -687,6 +687,7 @@ impl<'a> Tester<'a> {
     /// instructions that ran.
     fn compare(&self, rng: &mut StdRng, program: &Program, functions: &[Function]) -> u64 {
         let mut steps = 0;
+        let mut caller = program.caller();
         for (index, function) in functions.iter().enumerate() {
             if function.shape.stack_arguments > 0 {
                 continue;
@@ -694,7 +695,7 @@ impl<'a> Tester<'a> {
             let arguments: Vec<u32> = self.arguments.iter().map(|_| rng.random()).collect();
             let name = format!("f{index}");
             let address = program.symbol(&name).expect("is in the program");
-            let run = program.call(address, &arguments, 1_000_000);
+            let run = caller.call(address, &arguments, 1_000_000);
             let run = run.unwrap_or_else(|failure| {
                 panic!(
                     "{name}: {failure}\n{}",
@@ -761,16 +762,22 @@ fn check_copies(tester: &Tester, tools: &Tools) {
         source += &tester.text(&name, &[], 0, false, true, &body);
         names.push(name);
     }
-    let program = compile(tester.model, tools, "copies.mir", &source, &FROM_FRAMES);
+    let program = compile(
+        tester.model,
+        tools,
+        "copies.mir",
+        &source,
+        &FROM_FRAMES,
+        &[],
+    );
     for name in &names {
-        let results = call(&program, name, &[0x1234_5678]);
+        let results = call(&program, &mut program.caller(), name, &[0x1234_5678]);
         assert_eq!(results[0], 0x1234_5678, "{name}");
     }
     println!("{pairs} copies, {} from SP", names.len() - pairs);
 }
 
 /// Compiles random functions from the pass that `arguments` name, and runs them.
-/// False if the code needs a constant pool that is not supported.
 fn check_functions(
     tester: &Tester,
     tools: &Tools,
@@ -778,7 +785,7 @@ fn check_functions(
     name: &str,
     shapes: &[Shape],
     arguments: &[&str],
-) -> bool {
+) {
     let mut functions = vec![];
     for shape in shapes {
         functions.push(tester.generate(rng, *shape, &functions));
@@ -786,11 +793,8 @@ fn check_functions(
     let texts = (0..functions.len())
         .map(|index| tester.function_text(&format!("f{index}"), &functions, index));
     let source: String = texts.collect();
-    let program = compile_if_supported(tester.model, tools, name, &source, arguments);
-    if let Some(program) = &program {
-        tester.compare(rng, program, &functions);
-    }
-    program.is_some()
+    let program = compile(tester.model, tools, name, &source, arguments, &[]);
+    tester.compare(rng, &program, &functions);
 }
 
 /// Functions that call each other, where every third has stack arguments.
@@ -819,16 +823,14 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     let mut run = |name, shapes: &[Shape], arguments: &[&str]| {
         check_functions(tester, tools, rng, name, shapes, arguments)
     };
-    assert!(run("small.mir", &shapes, &FROM_FRAMES));
+    run("small.mir", &shapes, &FROM_FRAMES);
 
-    // Sizes around the limits of immediates. Each is a program of its own,
-    // because constants must be close to the code.
+    // Sizes around the limits of immediates.
     let limits = [7, 8, 9, 10, 11, 12, 13, 15, 16].map(|bits| 1u32 << bits);
     let mut sizes = vec![100_000];
     for limit in limits {
         sizes.extend([limit - 120, limit - 8, limit, limit + 24]);
     }
-    let mut unsupported = 0;
     for size in &sizes {
         let shape = Shape {
             size: *size,
@@ -843,8 +845,7 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
             let pointer = if has_frame_pointer { "all" } else { "none" };
             let pointer = format!("-frame-pointer={pointer}");
             let arguments = [&FROM_FRAMES[..], &[&pointer]].concat();
-            let is_supported = run("large.mir", &[shape], &arguments);
-            unsupported += usize::from(!is_supported);
+            run("large.mir", &[shape], &arguments);
         }
     }
 
@@ -859,7 +860,7 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
         let pointer = format!("-frame-pointer={pointer}");
         let arguments = [&FROM_FRAMES[..], &[&pointer]].concat();
         let shapes = call_shapes(30, base);
-        assert!(run("calls.mir", &shapes, &arguments));
+        run("calls.mir", &shapes, &arguments);
     }
 
     // The register allocator spills.
@@ -870,12 +871,9 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     let shapes = call_shapes(20, base);
     let verify = "-verify-machineinstrs";
     let greedy = ["-start-before=greedy", verify];
-    assert!(run("greedy.mir", &shapes, &greedy));
+    run("greedy.mir", &shapes, &greedy);
     let fast = ["-O0", "-start-before=regallocfast", verify];
-    assert!(run("fast.mir", &shapes, &fast));
-    let large = 2 * sizes.len();
-    assert!(unsupported < large);
-    println!("{large} large frames, {unsupported} of them need an unsupported constant pool");
+    run("fast.mir", &shapes, &fast);
 }
 
 fn check_alignment(tester: &Tester, tools: &Tools) {
@@ -921,7 +919,7 @@ fn check_delay_slots(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     run.succeeded();
     let [filled, unfilled] = [filler, format!("{}-asm-printer", model.names.triple)].map(|pass| {
         let start = format!("-start-before={pass}");
-        let program = compile(model, tools, "slots.s.mir", &run.output, &[&start]);
+        let program = compile(model, tools, "slots.s.mir", &run.output, &[&start], &[]);
         let mut rng = StdRng::seed_from_u64(1);
         tester.compare(&mut rng, &program, &functions)
     });
@@ -967,9 +965,12 @@ fn check_call_register(tester: &Tester, tools: &Tools) {
     }
     callee += &tester.return_results();
     source += &tester.text("callee", &[], 0, false, false, &callee);
-    let program = compile(model, tools, "register.mir", &source, &FROM_FRAMES);
+    let program = compile(model, tools, "register.mir", &source, &FROM_FRAMES, &[]);
     let address = program.symbol("callee").expect("is in the program");
-    assert_eq!(call(&program, "caller", &[address, 77])[0], 77);
+    assert_eq!(
+        call(&program, &mut program.caller(), "caller", &[address, 77])[0],
+        77
+    );
 }
 
 pub fn check(model: &TargetModel, tools: &Tools) {

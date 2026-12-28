@@ -40,6 +40,13 @@ pub struct Program {
     stack_top: u32,
 }
 
+/// Calls functions of a program. It keeps the instructions that it has decoded,
+/// so it is faster than [`Program::call`] for many calls.
+pub struct Caller<'a> {
+    program: &'a Program,
+    runner: Runner<'a>,
+}
+
 /// Memory-mapped, and accepts only stores of its own size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Device {
@@ -114,6 +121,19 @@ pub enum Reason {
 /// Stack that belongs to the caller of [`Program::call`].
 const CALLER_BYTES: u32 = 256;
 
+impl Caller<'_> {
+    /// Like [`Program::call`].
+    pub fn call(
+        &mut self,
+        address: u32,
+        arguments: &[u32],
+        max_steps: u64,
+    ) -> Result<Call, Failure> {
+        let program = self.program;
+        program.call_with(&mut self.runner, address, arguments, max_steps)
+    }
+}
+
 impl Program {
     pub fn load(machine: &Machine, abi: &Abi, file: &[u8]) -> Result<Self, String> {
         load::load(machine, abi, file)
@@ -128,7 +148,8 @@ impl Program {
         let mut state = State::new(self);
         state.set(self.machine.isa.pc, self.entry);
         state.set(self.abi.registers.stack_pointer, self.stack_top);
-        let (status, steps) = self.steps(&mut state, None, max_steps)?;
+        self.set_constants(&mut state);
+        let (status, steps) = self.steps(&mut self.runner(), &mut state, None, max_steps)?;
         Ok(Exit {
             status: status.expect("only an exit stops the program"),
             output: state.output,
@@ -136,23 +157,49 @@ impl Program {
         })
     }
 
+    /// Only the registers that always have the same value by convention, such as
+    /// OpenRISC's `r0`, get it. Startup code in C cannot set them.
+    fn set_constants(&self, state: &mut State) {
+        for &(register, value) in &self.abi.registers.constants {
+            state.set(register, value);
+        }
+    }
+
+    fn runner(&self) -> Runner<'_> {
+        Runner::new(&self.machine).expect("the machine is valid")
+    }
+
+    pub fn caller(&self) -> Caller<'_> {
+        Caller {
+            program: self,
+            runner: self.runner(),
+        }
+    }
+
     /// Calls the function at `address` with arguments in registers. Also checks
     /// callee-saved registers, the stack pointer and the caller's stack.
     ///
-    /// The program's startup code does not run. Only the registers that always
-    /// have the same value by convention, such as OpenRISC's `r0`, get it.
+    /// The program's startup code does not run.
     ///
     /// Panics if there are more arguments than argument registers.
     pub fn call(&self, address: u32, arguments: &[u32], max_steps: u64) -> Result<Call, Failure> {
+        self.caller().call(address, arguments, max_steps)
+    }
+
+    fn call_with(
+        &self,
+        runner: &mut Runner,
+        address: u32,
+        arguments: &[u32],
+        max_steps: u64,
+    ) -> Result<Call, Failure> {
         let registers = &self.abi.registers;
         let mut state = State::new(self);
         assert!(arguments.len() <= self.abi.call.arguments.len());
         for (&register, &value) in self.abi.call.arguments.iter().zip(arguments) {
             state.set(register, value);
         }
-        for &(register, value) in &registers.constants {
-            state.set(register, value);
-        }
+        self.set_constants(&mut state);
         state.set(self.machine.isa.pc, address);
         let reserved = CALLER_BYTES.next_multiple_of(self.abi.stack_alignment);
         // The stack pointer is aligned before the call pushes anything.
@@ -182,7 +229,7 @@ impl Program {
         kept.push((registers.stack_pointer, return_sp));
         let stack = state.bytes_at(return_sp).to_vec();
 
-        let (status, steps) = self.steps(&mut state, Some(return_address), max_steps)?;
+        let (status, steps) = self.steps(runner, &mut state, Some(return_address), max_steps)?;
         let fail = |reason| Err(self.failure(reason, &state, steps));
         if let Some(status) = status {
             return fail(Reason::Exited(status));
@@ -209,11 +256,11 @@ impl Program {
     /// instruction at `stop`.
     fn steps(
         &self,
+        runner: &mut Runner,
         state: &mut State,
         stop: Option<u32>,
         max_steps: u64,
     ) -> Result<(Option<u32>, u64), Failure> {
-        let mut runner = Runner::new(&self.machine).expect("the machine is valid");
         for steps in 0..=max_steps {
             if let Some(status) = state.exit_status() {
                 return Ok((Some(status), steps));

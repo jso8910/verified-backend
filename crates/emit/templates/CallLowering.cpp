@@ -2,6 +2,7 @@
 #include "ABI.h"
 #include "Idioms.h"
 #include "MachineFunctionInfo.h"
+#include "Rules.h"
 #include "Subtarget.h"
 #include "TargetLowering.h"
 #include "llvm/CodeGen/CallingConvLower.h"
@@ -14,10 +15,15 @@
 #include "llvm/IR/Function.h"
 #include "llvm/Support/Alignment.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Target/TargetMachine.h"
 #include <algorithm>
 
 using namespace llvm;
 using namespace llvm::@ID@;
+
+/// A call instruction that reaches at least this far is good enough, unless
+/// the code model is `large`. LLD reports calls that do not reach.
+static constexpr int64_t UsualProgramSize = 1 << 19;
 
 namespace {
 
@@ -306,6 +312,17 @@ bool @ID@CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
   MachineFunction &MF = MIRBuilder.getMF();
   const auto &STI = MF.getSubtarget<@ID@Subtarget>();
   const TargetRegisterInfo &TRI = *STI.getRegisterInfo();
+  const TargetInstrInfo &TII = *STI.getInstrInfo();
+  bool IsNear = MF.getTarget().getCodeModel() != CodeModel::Large &&
+                TII.isBranchOffsetInRange(CALL, UsualProgramSize);
+  if (!Info.Callee.isReg() && !IsNear && !idiomOf(CALL_REGISTER).empty()) {
+    Register Address = MF.getRegInfo().createVirtualRegister(&GPRRegClass);
+    RuleSelector Selector(MIRBuilder.getMBB(), MIRBuilder.getInsertPt(),
+                          MIRBuilder.getDL());
+    if (!Selector.select(Selector.target(Info.Callee), Address))
+      reportFatalUsageError("no rule loads the address of a function");
+    Info.Callee = MachineOperand::CreateReg(Address, /*isDef=*/false);
+  }
   unsigned Opcode = Info.Callee.isReg() ? CALL_REGISTER : CALL;
   if (idiomOf(Opcode).empty())
     reportFatalUsageError("the ISA cannot call the address in a register");

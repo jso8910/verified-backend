@@ -220,8 +220,10 @@ RuleSelector::Node RuleSelector::constant(int64_t Number, Register Reg) {
   return add(std::move(N));
 }
 
-RuleSelector::Node RuleSelector::target(const MachineOperand &Operand) {
-  SelectNode N{Operand.isMBB() ? SelectNode::Label : SelectNode::Symbol};
+RuleSelector::Node RuleSelector::target(const MachineOperand &Operand,
+                                        bool IsAddress) {
+  SelectNode N{Operand.isMBB() && !IsAddress ? SelectNode::Label
+                                             : SelectNode::Symbol};
   N.Target = Operand;
   return add(std::move(N));
 }

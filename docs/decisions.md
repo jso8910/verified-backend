@@ -162,9 +162,19 @@ Chosen by Claude, and open to change.
 - A stack object that needs more alignment than the stack has is an error.
 - Delay slots get the instructions from right before the branch, if they are independent of it. An instruction from the target of the branch or after it is never used. Instructions that read the PC, transfer control or are not the size of a no-operation stay out.
 
+## Branches and words near the code †
+
+Chosen by Claude, and open to change.
+
+- A conditional branch is one pseudo-instruction until all passes that move or change branches have run, even if a single instruction does it. Its opposite is the rule with the opposite comparison and otherwise the same pattern, so no rule has to say which branches are opposites.
+- LLVM's branch relaxation makes branches longer. How far one reaches comes from its encoding.
+- A jump to a place out of reach goes through a register. If none is free, it saves one in a stack slot, which large functions reserve.
+- A load of a constant or address from near the code has the value itself as its operand. One late pass places all these words. It assumes that every branch grows as much as it can, so that later changes never move a word out of reach.
+- If the ABI has no relocation for such a load, as for ARM's `ldr r0, [pc, #4]`, the word must be in the same section, and the assembler fills in the distance.
+
 ## Stand-in rules †
 
-Compiling a program needs the parts that the LLM will supply. Until the prover exists, small hand-written rule files take their place in tests. They are marked unproved, and the tool refuses them unless it is given `--allow-unproved`.
+Compiling a program needs the parts that the LLM will supply. Until the prover exists, small hand-written rule files take their place in tests. They are in [tests/unproved-rules](../tests/unproved-rules), apart from anything that real code may use. The tool refuses them unless it is given `--allow-unproved`, and says in the code that it writes from them that they are unproved.
 
 ## Rule files †
 
@@ -182,6 +192,10 @@ Chosen by Claude, and open to change.
 - The tool tries both orders of operands that commute, and swapped comparisons. An address without an offset matches a rule for one with an offset of 0. A constant that fits no rule is computed into a register first.
 - If the instructions of a rule pass a value in a fixed register or in flags, they are one pseudo-instruction until registers are allocated. Nothing can then come between them.
 - An access to the stack frame also stays a pseudo-instruction until its offset is known, because the offset decides which rule applies.
+- Every value is legalized to 32 bits first. An operation that no rule covers becomes others in LLVM's code, or a call to compiler-rt. The tool splits loads and stores itself, because LLVM's version refuses or miscompiles big-endian ones.
+- A comparison or `select` without a rule becomes the opposite comparison or a branch.
+- A load is never part of a larger pattern, so ISAs with arithmetic on memory get slower code than they could.
+- Not supported, with an error: traps, fences and other rare intrinsics, and calculations with 128-bit floating point.
 - The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
 - `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.
 

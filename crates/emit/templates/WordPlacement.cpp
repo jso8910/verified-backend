@@ -51,6 +51,18 @@ MachineOperand *wordOperandOf(MachineInstr &MI) {
   return Operand ? &MI.getOperand(Operand->position()) : nullptr;
 }
 
+void addWord(MachineBasicBlock &MBB, MCSymbol *Label,
+             const MachineOperand &Value) {
+  const TargetInstrInfo &TII = *MBB.getParent()->getSubtarget().getInstrInfo();
+  BuildMI(&MBB, DebugLoc(), TII.get(WORD)).addSym(Label).add(Value);
+}
+
+/// Replaces a word's value by its place.
+void setWord(MachineOperand &Operand, MCSymbol *Label) {
+  Operand.ChangeToMCSymbol(Label);
+  Operand.setOffset(0);
+}
+
 Reach reachOf(const MachineInstr &MI) {
   const FormOperand &Operand = *wordOperand(*formOf(MI.getOpcode()));
   // The first word that the instruction does not reach, in one direction.
@@ -99,6 +111,17 @@ private:
 };
 
 } // namespace
+
+void llvm::@ID@::appendWords(MachineBasicBlock &MBB) {
+  for (MachineInstr &MI : MBB) {
+    MachineOperand *Operand = wordOperandOf(MI);
+    if (!Operand || Operand->isMCSymbol())
+      continue;
+    MCSymbol *Label = MBB.getParent()->getContext().createTempSymbol("word");
+    addWord(MBB, Label, *Operand);
+    setWord(*Operand, Label);
+  }
+}
 
 int64_t @ID@WordPlacement::sizeOf(const MachineInstr &MI) const {
   return TII->getInstSizeInBytes(MI) + (MI.isBranch() ? Growth : 0);
@@ -166,7 +189,7 @@ void @ID@WordPlacement::use(MachineInstr &MI) {
       Same->Position = std::min(Same->Position, Last);
     }
   }
-  Operand->ChangeToMCSymbol(Label);
+  setWord(*Operand, Label);
 }
 
 /// Puts all waiting words in a new block.
@@ -177,7 +200,7 @@ void @ID@WordPlacement::place(MachineBasicBlock &After) {
   Block->setAlignment(Align(WordSize));
   Position += WordSize - 1;
   for (Word &W : Waiting) {
-    BuildMI(Block, DebugLoc(), TII->get(WORD)).addSym(W.Label).add(W.Value);
+    addWord(*Block, W.Label, W.Value);
     W.Position = Position;
     Position += WordSize;
   }

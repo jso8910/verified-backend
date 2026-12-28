@@ -54,7 +54,8 @@ checks! {
     lowered_calls: |t| calls::check(t.model, t.tools);
     codegen_scaffolding: |t| codegen::check(t.model, t.machine_number, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
-    programs: |t| run::check(t.model, t.tools);
+    single_function: |t| run::check(t.model, t.tools);
+    c_programs: |t| run::check_programs(t.model, t.tools);
     stack_frames: |t| frames::check(t.model, t.tools);
     selection: |t| select::check(t.model, t.tools);
     round_trips: |t| forms::check(t.model, t.tools);

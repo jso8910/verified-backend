@@ -7,6 +7,7 @@
 #include "llvm/CodeGen/GlobalISel/LegalizerHelper.h"
 #include "llvm/CodeGen/GlobalISel/MachineIRBuilder.h"
 #include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/CodeGen/MachineJumpTableInfo.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
@@ -330,4 +331,17 @@ void @ID@LegalizerInfo::legalizeVAStart(MachineInstr &MI,
   auto *Info = Builder.getMF().getInfo<@ID@MachineFunctionInfo>();
   auto Address = Builder.buildFrameIndex(p0, Info->VariadicArguments);
   Builder.buildStore(Address, MI.getOperand(0), **MI.memoperands_begin());
+}
+
+bool @ID@LegalizerInfo::legalizeIntrinsic(LegalizerHelper &Helper,
+                                          MachineInstr &MI) const {
+  // The selector reports intrinsics that it does not support.
+  if (cast<GIntrinsic>(MI).getIntrinsicID() != Intrinsic::vacopy)
+    return true;
+  MachineIRBuilder &Builder = Helper.MIRBuilder;
+  Register To = MI.getOperand(1).getReg(), From = MI.getOperand(2).getReg();
+  auto List = Builder.buildLoad(p0, From, MachinePointerInfo(), Align(4));
+  Builder.buildStore(List, To, MachinePointerInfo(), Align(4));
+  MI.eraseFromParent();
+  return true;
 }

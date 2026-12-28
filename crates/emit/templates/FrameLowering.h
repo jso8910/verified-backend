@@ -14,6 +14,7 @@
 // Offsets of LLVM's stack objects start at SP before the call.
 
 #include "ABI.h"
+#include "Rules.h"
 #include "llvm/CodeGen/TargetFrameLowering.h"
 
 namespace llvm {
@@ -48,6 +49,11 @@ public:
                                      Register &FrameReg) const override;
   void processFunctionBeforeFrameFinalized(
       MachineFunction &MF, RegScavenger *RS = nullptr) const override;
+
+  /// Loads or stores a register at the end of a block, after register
+  /// allocation.
+  void accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL, @ID@::RuleOp Op,
+                  Register Reg, int FrameIndex) const;
 };
 
 } // namespace llvm

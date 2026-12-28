@@ -57,18 +57,19 @@ let Defs = [@STACK_POINTER@], Uses = [@STACK_POINTER@], hasSideEffects = true in
 }
 
 // An address in the stack frame, and accesses to one. The best instructions
-// depend on the final offset, so eliminateFrameIndex chooses them.
+// depend on the final offset, so eliminateFrameIndex chooses them. Spilled values
+// can have any class.
 def P_FRAME_ADDR
-    : VBPseudo<0, (outs GPR:$result), (ins i32imm:$index, i32imm:$offset)>;
+    : VBPseudo<0, (outs @REG_BANK_CLASS@:$result), (ins i32imm:$index, i32imm:$offset)>;
 let mayLoad = true in
   foreach Access = ["8U", "8S", "16U", "16S", "32"] in
     def P_FRAME_LOAD#Access
-        : VBPseudo<0, (outs GPR:$result), (ins i32imm:$index, i32imm:$offset)>;
+        : VBPseudo<0, (outs @REG_BANK_CLASS@:$result), (ins i32imm:$index, i32imm:$offset)>;
 let mayStore = true in
   foreach Access = ["8", "16", "32"] in
     def P_FRAME_STORE#Access
         : VBPseudo<0, (outs),
-                   (ins GPR:$value, i32imm:$index, i32imm:$offset)>;
+                   (ins @REG_BANK_CLASS@:$value, i32imm:$index, i32imm:$offset)>;
 
 // (select (comparison a b) x y) where no rule fits: the comparison's number, x,
 // y, a and b. The last two can be constants.

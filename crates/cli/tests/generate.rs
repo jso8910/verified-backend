@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 
-const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../rules");
+const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
 
 /// Runs `vb generate` for toymin, and gives the target's directory or the error.
 fn generate(name: &str, options: &[&str]) -> Result<PathBuf, String> {

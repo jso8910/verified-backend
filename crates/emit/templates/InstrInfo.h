@@ -13,6 +13,15 @@ namespace llvm {
 namespace @ID@ {
 /// The most bytes that a jump to any place takes, through a register.
 constexpr unsigned LongJumpSize = 64;
+
+/// The allocatable registers whose value nothing from I on needs, after register
+/// allocation. In FrameLowering.cpp.
+SmallVector<Register, 32> freeRegisters(MachineBasicBlock &MBB,
+                                        MachineBasicBlock::iterator I);
+
+/// Ends a block, which jumps somewhere, with the words that its instructions
+/// load. In WordPlacement.cpp.
+void appendWords(MachineBasicBlock &MBB);
 } // namespace @ID@
 
 class @ID@Subtarget;
