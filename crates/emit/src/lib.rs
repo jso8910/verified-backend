@@ -7,11 +7,13 @@ mod clang;
 mod codegen;
 mod description;
 mod forms;
+mod idioms;
 mod machine_code;
 pub mod names;
 pub mod operands;
 mod relocations;
 mod rules;
+mod sequence;
 mod template;
 
 use std::{
@@ -46,6 +48,7 @@ pub fn emit(
     rules::emit(model, rule_set, &mut files)?;
     clang::emit(model, &mut files)?;
     codegen::emit(model, &mut files)?;
+    idioms::emit(model, &mut files)?;
     machine_code::emit(model, machine_number, &mut files)?;
     let directories = files
         .keys()

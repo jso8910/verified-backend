@@ -15,6 +15,7 @@ add_llvm_target(@ID@CodeGen
   Branches.cpp
   CallLowering.cpp
   FrameLowering.cpp
+  Idioms.cpp
   InstrInfo.cpp
   InstructionSelector.cpp
   LegalizerInfo.cpp

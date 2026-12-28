@@ -3,25 +3,27 @@ use std::{
     collections::{BTreeSet, HashSet},
     fmt::Write as _,
     path::{Path, PathBuf},
+    slice,
 };
 
 use emit::{names, operands::layout};
 use isa_abi::{
     elf::{AddendStorage, Formula},
-    registers::{Preservation, RegisterRole},
+    registers::{Preservation, RegisterRole, ReturnAddress},
 };
 use isa_spec::{
     isa_specification::ArchitecturalRegister, machine::Endianness, syntax::OperandKind,
 };
 use model::{IdiomOperand, TargetModel, Write};
 
-use crate::tools::{ElfFile, Run, Tools};
+use crate::tools::{ElfFile, Run, Tools, decode};
 
 pub fn check(model: &TargetModel, machine_number: u16, tools: &Tools) {
     check_unreachable(model, machine_number, tools);
     check_regbankselect(tools);
     check_registers(model, tools);
     check_asm_printer(model, tools);
+    check_idioms(model, tools);
     println!("codegen scaffolding checked");
 }
 
@@ -36,7 +38,7 @@ fn mir_reg(role: &RegisterRole) -> String {
     format!("${}", names::register(role).to_ascii_lowercase())
 }
 
-fn mir_reg_of(model: &TargetModel, register: ArchitecturalRegister) -> String {
+pub fn mir_reg_of(model: &TargetModel, register: ArchitecturalRegister) -> String {
     let role = model
         .abi
         .registers
@@ -46,7 +48,7 @@ fn mir_reg_of(model: &TargetModel, register: ArchitecturalRegister) -> String {
 }
 
 /// Checks that the tool failed with the message `expected`.
-fn assert_error(run: &Run, expected: &str) {
+pub fn assert_error(run: &Run, expected: &str) {
     assert!(
         !run.success,
         "expected failure containing {expected:?}, but command succeeded:\n{}",
@@ -433,11 +435,8 @@ fn check_asm_printer(model: &TargetModel, tools: &Tools) {
         writeln!(body, "    {}", format_mir(model, sym_fi, &ops)).unwrap();
     }
 
-    // 4. MachineBasicBlock operand via the jump idiom. LLVM takes RV32IM's
-    // `jal zero` for a call and would leave out the label of a block that only
-    // it reaches, so the block also has itself as a predecessor.
-    let jump = format_idiom(model, &model.idioms.jump, Some("%bb.1"));
-    writeln!(body, "    {jump}").unwrap();
+    // 4. MachineBasicBlock operand via the JUMP pseudo-instruction.
+    writeln!(body, "    JUMP %bb.1").unwrap();
 
     let nop = format_idiom(model, &model.idioms.nop, None);
     let mir = format!(
@@ -446,8 +445,7 @@ fn check_asm_printer(model: &TargetModel, tools: &Tools) {
          name: asm_test\nconstants:\n  - id: 0\n    value: 'i32 305419896'\n    alignment: 4\n\
          jumpTable:\n  kind: block-address\n  entries:\n    - id: 0\n      blocks: [ '%bb.1' ]\n\
          body: |\n  bb.0.entry:\n    successors: %bb.1\n{body}\n  \
-         bb.1.target (ir-block-address-taken %ir-block.target):\n    \
-         successors: %bb.1\n    {nop}\n...\n"
+         bb.1.target (ir-block-address-taken %ir-block.target):\n    {nop}\n...\n"
     );
     let path = tools.write("asm-printer.mir", &mir);
     let pass = format!("-start-before={}-asm-printer", model.names.triple);
@@ -501,6 +499,117 @@ fn check_asm_printer(model: &TargetModel, tools: &Tools) {
     let pseudo_path = tools.write("pseudo-err.mir", &pseudo_mir);
     let run = tools.llc(&[&pass, "-filetype=asm", "-o", "-"], &pseudo_path);
     assert_error(&run, "pseudo-instruction reached");
+}
+
+/// Checks which instructions LLVM writes for calls, returns and jumps, with the
+/// ISA's own table of encodings.
+fn check_idioms(model: &TargetModel, tools: &Tools) {
+    /// The number of the block after all others.
+    const LAST: usize = 100;
+    let idioms = &model.idioms;
+    let argument = model.abi.call.arguments[0];
+    let register = mir_reg_of(model, argument);
+    let is_plain = |form: usize| {
+        let facts = &model.instructions[form];
+        form != idioms.nop.form && facts.memory.is_empty() && facts.transfer.is_none()
+    };
+    let mut plain = (0..model.instructions.len()).filter(|form| is_plain(*form));
+    let (filler, operands) = plain
+        .find_map(|form| Some((form, default_operands(model, form)?)))
+        .expect("has another instruction");
+    let filler_text = format_mir(model, filler, &operands);
+
+    let ret = match model.abi.registers.return_address {
+        ReturnAddress::Register(_) => "RETURN".into(),
+        ReturnAddress::Stack { .. } => {
+            let sp = mir_reg_of(model, model.abi.registers.stack_pointer);
+            format!("RETURN implicit-def {sp}, implicit {sp}")
+        }
+    };
+    let mut code = vec![
+        ("CALL &sym".to_string(), &idioms.call[..], 0),
+        (ret, slice::from_ref(&idioms.ret), 0),
+        (format!("JUMP %bb.{LAST}"), slice::from_ref(&idioms.jump), 0),
+        (
+            format!("JUMP_REGISTER {register}"),
+            slice::from_ref(&idioms.jump_register),
+            0,
+        ),
+    ];
+    if let Some(steps) = &idioms.call_register {
+        code.push((format!("CALL_REGISTER {register}"), steps, 0));
+    }
+    if model.machine.delay_slots > 0 {
+        let filled = format!("JUMP %bb.{LAST} {{\n      {filler_text}\n    }}");
+        code.push((filled, slice::from_ref(&idioms.jump), 1));
+    }
+    // Each in a block of its own, where a jump must be last.
+    let mut body = String::new();
+    for (block, (text, ..)) in code.iter().enumerate() {
+        let successors = match text.starts_with("RETURN") {
+            true => String::new(),
+            false => format!("successors: %bb.{LAST}\n    "),
+        };
+        write!(
+            body,
+            "  bb.{block}:\n    {successors}liveins: {register}\n    {text}\n\n"
+        )
+        .unwrap();
+    }
+    let mir = format!("---\nname: idioms\nbody: |\n{body}  bb.{LAST}:\n    {filler_text}\n...\n");
+    let path = tools.write("idioms.mir", &mir);
+    let object = tools.path("idioms.o");
+    let pass = format!("-start-before={}-asm-printer", model.names.triple);
+    let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
+    tools
+        .llc(&[&[&*pass], &output[..]].concat(), &path)
+        .succeeded();
+
+    let text = ElfFile::read(&object).text;
+    let mut rest = &text[..];
+    let mut found = vec![];
+    while !rest.is_empty() {
+        let (instruction, size) = decode(model, rest).expect("is an instruction");
+        rest = &rest[size..];
+        found.push(instruction);
+    }
+    // The operands are `None` where other tests check them, as for labels.
+    let expect = |idiom: &model::Idiom| {
+        let facts = model.instructions[idiom.form].operands.iter();
+        let operands = facts
+            .zip(&idiom.operands)
+            .map(|(facts, operand)| match operand {
+                IdiomOperand::Value(value) => Some(*value),
+                IdiomOperand::Argument => {
+                    let mut registers = facts.registers.iter();
+                    let named = registers.find(|(_, register)| *register == argument);
+                    named.map(|(value, _)| *value)
+                }
+            });
+        (idiom.form, operands.collect::<Vec<_>>())
+    };
+    let any_operands = vec![None; operands.len()];
+    let mut expected = vec![];
+    for (_, steps, filled) in code {
+        expected.extend(steps.iter().map(expect));
+        let last = steps.last().expect("has instructions");
+        for slot in 0..model.instructions[last.form].delay_slots {
+            expected.push(match slot < filled {
+                true => (filler, any_operands.clone()),
+                false => expect(&idioms.nop),
+            });
+        }
+    }
+    expected.push((filler, any_operands));
+    assert_eq!(found.len(), expected.len(), "{mir}\n{found:?}");
+    for (found, (form, operands)) in found.iter().zip(expected) {
+        let pairs = found.operands.iter().zip(operands);
+        let same = pairs.into_iter().all(|(a, b)| b.is_none_or(|b| *a == b));
+        assert!(
+            found.form == form && same,
+            "{mir}\n{found:?}, not form {form}"
+        );
+    }
 }
 
 /// Finds a form and operand that can hold a symbol relocation, preferring a

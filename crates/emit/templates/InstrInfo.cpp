@@ -1,5 +1,7 @@
 #include "InstrInfo.h"
 #include "ABI.h"
+#include "Idioms.h"
+#include "Rules.h"
 #include "Subtarget.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/MC/MCInst.h"
@@ -15,32 +17,25 @@ using namespace llvm;
                        @ID@::ADJCALLSTACKUP) {}
 
 unsigned @ID@InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
-  if (MI.isMetaInstruction() || MI.isTransient())
-    return 0;
-  if (MI.isBundle())
-    return getInstBundleSize(MI);
   if (MI.isInlineAsm()) {
     const MachineFunction *MF = MI.getParent()->getParent();
     const char *AsmStr = MI.getOperand(0).getSymbolName();
     return getInlineAsmLength(AsmStr, MF->getTarget().getMCAsmInfo());
   }
-  unsigned Size = MI.getDesc().getSize();
-  // Branches are placed before the delay slots are filled. An instruction in a
-  // delay slot is in the same bundle.
-  if (MI.getDesc().hasDelaySlot() && !MI.isBundledWithSucc())
-    Size += @ID@::DelaySlots * get(@ID@::NopOpcode).getSize();
+  // Counts what @ID@AsmPrinter::emitInstruction writes.
+  unsigned Size = @ID@::freeDelaySlots(MI) *
+                  get(@ID@::nop().getOpcode()).getSize();
+  MachineBasicBlock::const_instr_iterator I = MI.getIterator();
+  do {
+    Size += I->getDesc().getSize();
+  } while (I++->isBundledWithSucc());
   return Size;
 }
 
-MCInst @ID@InstrInfo::getNop() const {
-  MCInst Inst;
-  Inst.setOpcode(@ID@::NopOpcode);
-  for (const @ID@::NopOperand &Op : @ID@::NopOperands) {
-    Inst.addOperand(Op.IsReg
-                        ? MCOperand::createReg(static_cast<unsigned>(Op.Value))
-                        : MCOperand::createImm(Op.Value));
-  }
-  return Inst;
+MCInst @ID@InstrInfo::getNop() const { return @ID@::nop(); }
+
+bool @ID@InstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
+  return @ID@::RuleSelector::expand(MI);
 }
 
 std::pair<unsigned, unsigned>

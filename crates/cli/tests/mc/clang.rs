@@ -187,7 +187,7 @@ fn split_arguments(text: &str) -> Vec<&str> {
 }
 
 /// What the backend sees of an argument.
-fn ir_value(text: &str) -> Value {
+pub fn ir_value(text: &str) -> Value {
     let array = text.strip_prefix('[').and_then(|text| text.split_once(']'));
     let (count, element) = match array {
         Some((array, _)) => {
@@ -212,6 +212,15 @@ fn ir_value(text: &str) -> Value {
     }
 }
 
+/// The ABI for the arguments that Clang has not replaced by pointers.
+pub fn without_pointers(abi: &Abi) -> Abi {
+    let mut abi = abi.clone();
+    abi.call.by_reference_above = None;
+    abi.call.aggregates_by_reference = false;
+    abi.call.spilled_aggregates_by_reference = false;
+    abi
+}
+
 fn check_call(
     abi: &Abi,
     result: &CType,
@@ -226,10 +235,7 @@ fn check_call(
     let has_result = result.name != "void";
     let expected = abi.assign(has_result.then_some(result.value), &values);
 
-    let mut backend = abi.clone();
-    backend.call.by_reference_above = None;
-    backend.call.aggregates_by_reference = false;
-    backend.call.spilled_aggregates_by_reference = false;
+    let backend = without_pointers(abi);
     let is_padding = |text: &str| text.ends_with("undef") || text.ends_with("poison");
     // Only a passed value is variadic, and those come last.
     let passed = expected

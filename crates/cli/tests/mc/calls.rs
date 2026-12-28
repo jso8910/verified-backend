@@ -1,0 +1,550 @@
+//! Runs LLVM's code for random calls and functions in a small interpreter, and
+//! checks that every word is where [`Abi::assign`] puts it.
+use std::{collections::HashMap, fmt::Write};
+
+use isa_abi::{
+    Abi,
+    call::{Location, Passing, Value},
+};
+use isa_spec::{isa_specification::ArchitecturalRegister, machine::Endianness};
+use model::TargetModel;
+use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+use crate::{
+    clang::{ir_value, without_pointers},
+    codegen::{assert_error, mir_reg_of},
+    tools::Tools,
+};
+
+const CALLS: usize = 500;
+/// The stack pointer in every function, once it has its frame.
+const STACK: u32 = 0x8000_0000;
+/// Where callees store their arguments and callers their results.
+const OUTPUT: u32 = 0x4000;
+/// Marks bits that nothing defines.
+const JUNK: u64 = 0xdead_beef_dead_beef;
+
+/// What Clang passes directly.
+const TYPES: [&str; 12] = [
+    "i32",
+    "i64",
+    "ptr",
+    "i8 signext",
+    "i16 zeroext",
+    "[1 x i32]",
+    "[2 x i32]",
+    "[3 x i32]",
+    "[9 x i32]",
+    "[1 x i64]",
+    "[2 x i64]",
+    "[4 x i64]",
+];
+
+/// Runs generic machine instructions of one function, block after block.
+struct Interpreter<'a> {
+    order: Endianness,
+    /// Physical and virtual ones.
+    registers: HashMap<&'a str, u64>,
+    /// Words by address.
+    memory: HashMap<u32, u32>,
+    lines: std::vec::IntoIter<&'a str>,
+    fixed_stack: HashMap<&'a str, u32>,
+}
+
+/// Bits of a type such as `s32`, `p0` or `i8`.
+fn width(ty: &str) -> u32 {
+    match ty {
+        "p0" | "ptr" => 32,
+        _ => ty[1..].parse().unwrap_or_else(|_| panic!("type {ty}")),
+    }
+}
+
+fn low_bits(value: u64, width: u32) -> u64 {
+    value & (u64::MAX >> (64 - width))
+}
+
+/// Splits `%1:_(s32)` or `%1(s32)` into the register and its type.
+fn typed(operand: &str) -> (&str, u32) {
+    let (register, ty) = operand.split_once('(').unwrap_or((operand, "s32)"));
+    let register = register.split(':').next().unwrap();
+    (register, width(ty.trim_end_matches(')')))
+}
+
+impl<'a> Interpreter<'a> {
+    /// `mir` is the output of `llc`. Functions start with these registers.
+    fn new(
+        model: &TargetModel,
+        mir: &'a str,
+        function: &str,
+        registers: &'a [(String, u32)],
+    ) -> Self {
+        let start = mir.find(&format!("\nname: {function}\n"));
+        let start = start.or_else(|| mir.find(&format!("\nname:            {function}\n")));
+        let text = &mir[start.unwrap_or_else(|| panic!("no {function} in\n{mir}")) + 1..];
+        let text = &text[..text.find("\n...").unwrap()];
+        let (header, body) = text.split_once("body:").unwrap();
+        let mut fixed_stack = HashMap::new();
+        let objects = header
+            .split_once("fixedStack:")
+            .map_or("", |(_, text)| text);
+        for object in objects.lines().filter(|line| line.contains("- { id:")) {
+            let field = |name| {
+                let text = object.split_once(name)?.1;
+                text.split([',', ' ']).next()
+            };
+            let offset = field(" offset: ").map_or(0, |offset| offset.parse().unwrap());
+            let address = STACK.wrapping_add_signed(offset);
+            fixed_stack.insert(field(" id: ").unwrap(), address);
+        }
+        let lines: Vec<_> = body.lines().map(str::trim).collect();
+        Self {
+            order: model.machine.data_endianness,
+            registers: registers
+                .iter()
+                .map(|(name, value)| (&**name, (*value).into()))
+                .collect(),
+            memory: HashMap::new(),
+            lines: lines.into_iter(),
+            fixed_stack,
+        }
+    }
+
+    /// Runs until an instruction with one of these opcodes, and gives its text.
+    fn run_to(&mut self, stops: &[&str]) -> &'a str {
+        loop {
+            let line = self.lines.next().expect("the function ends too early");
+            if stops.contains(&line.split([' ', ',']).next().unwrap()) {
+                return line;
+            }
+            self.step(line);
+        }
+    }
+
+    fn step(&mut self, line: &'a str) {
+        let is_header = line.ends_with(':') || line.ends_with('|') || line.is_empty();
+        if is_header || line.starts_with("liveins") || line.starts_with("successors") {
+            return;
+        }
+        let line = line.split(" :: ").next().unwrap();
+        let (results, line) = line.split_once(" = ").unwrap_or(("", line));
+        let results: Vec<_> = results.split(", ").filter(|r| !r.is_empty()).collect();
+        // Flags such as `nuw` come before the opcode.
+        let start = line.find(|c: char| c.is_ascii_uppercase()).unwrap();
+        let (opcode, operands) = line[start..].split_once(' ').unwrap();
+        let operands: Vec<_> = operands.split(", ").collect();
+        let number = |text: &str| text.parse::<i64>().unwrap() as u64;
+        let value = |operand: &str| {
+            let (register, width) = typed(operand);
+            low_bits(self.registers[register], width)
+        };
+        let mut result = match opcode {
+            "ADJCALLSTACKDOWN" | "ADJCALLSTACKUP" => return,
+            "COPY" | "G_INTTOPTR" | "G_ZEXT" => value(operands[0]),
+            "G_CONSTANT" => {
+                let (ty, text) = operands[0].split_once(' ').unwrap();
+                low_bits(number(text), width(ty))
+            }
+            "G_SEXT" => {
+                let unused = 64 - typed(operands[0]).1;
+                ((value(operands[0]) << unused) as i64 >> unused) as u64
+            }
+            "G_ANYEXT" => {
+                let width = typed(operands[0]).1;
+                value(operands[0]) | JUNK << width
+            }
+            "G_TRUNC" | "G_ASSERT_SEXT" | "G_ASSERT_ZEXT" => value(operands[0]),
+            "G_IMPLICIT_DEF" => JUNK,
+            "G_PTR_ADD" => value(operands[0]).wrapping_add(value(operands[1])),
+            "G_FRAME_INDEX" => {
+                let id = operands[0].strip_prefix("%fixed-stack.").unwrap();
+                self.fixed_stack[id].into()
+            }
+            "G_MERGE_VALUES" => {
+                let parts = operands.iter().rev();
+                parts.fold(0, |high, part| high << typed(part).1 | value(part))
+            }
+            // The low part is first.
+            "G_UNMERGE_VALUES" => value(operands[0]),
+            "G_LOAD" => {
+                let address = value(operands[0]) as u32;
+                assert_eq!(typed(results[0]).1, 32, "{line}");
+                self.memory[&address].into()
+            }
+            "G_STORE" => {
+                let (stored, address) = (value(operands[0]), value(operands[1]) as u32);
+                let words = words(stored, typed(operands[0]).1, self.order);
+                self.memory.extend((address..).step_by(4).zip(words));
+                return;
+            }
+            _ => panic!("unexpected instruction: {line}"),
+        };
+        for part in results {
+            let (register, width) = typed(part);
+            self.registers.insert(register, low_bits(result, width));
+            result = result.checked_shr(width).unwrap_or(0);
+        }
+    }
+
+    fn at(&self, address: u32) -> Option<u32> {
+        self.memory.get(&address).copied()
+    }
+
+    fn register(&self, name: &str) -> Option<u32> {
+        self.registers.get(name).map(|value| *value as u32)
+    }
+}
+
+/// The words of a value in the order that they have in memory.
+fn words(value: u64, width: u32, order: Endianness) -> Vec<u32> {
+    match (width, order) {
+        (..=32, _) => vec![value as u32],
+        (_, Endianness::Little) => vec![value as u32, (value >> 32) as u32],
+        (_, Endianness::Big) => vec![(value >> 32) as u32, value as u32],
+    }
+}
+
+/// Makes a constant of a type in [`TYPES`], and gives its words. Each word is
+/// different.
+fn constant(ty: &str, order: Endianness, next: &mut u32) -> (String, Vec<u32>) {
+    let mut word = || {
+        *next += 1;
+        *next
+    };
+    if let Some((count, element)) = ty.strip_prefix('[').and_then(|ty| ty.split_once(" x ")) {
+        let element = element.trim_end_matches(']');
+        let elements = (0..count.parse().unwrap()).map(|_| constant(element, order, next));
+        let (texts, words): (Vec<_>, Vec<_>) = elements.unzip();
+        let texts: Vec<_> = texts
+            .iter()
+            .map(|text| format!("{element} {text}"))
+            .collect();
+        return (format!("[{}]", texts.join(", ")), words.concat());
+    }
+    match ty {
+        "i64" => {
+            let value = u64::from(word()) << 32 | u64::from(word());
+            (value.to_string(), words(value, 64, order))
+        }
+        "ptr" => {
+            let value = word();
+            (format!("inttoptr (i32 {value} to ptr)"), vec![value])
+        }
+        // Negative, so that the two extensions differ.
+        "i8 signext" => {
+            let value = -1 - (word() % 100) as i32;
+            (value.to_string(), vec![value as u32])
+        }
+        "i16 zeroext" => {
+            let value = -1 - (word() % 1000) as i32;
+            (value.to_string(), vec![value as u32 & 0xffff])
+        }
+        _ => {
+            let value = word();
+            (value.to_string(), vec![value])
+        }
+    }
+}
+
+/// The type without the attribute after it.
+fn bare(ty: &str) -> &str {
+    let attribute = ty.find(" signext").or_else(|| ty.find(" zeroext"));
+    &ty[..attribute.unwrap_or(ty.len())]
+}
+
+/// The bits of a register that storing a value of this type puts in memory.
+fn stored_bits(ty: &str, register: u32) -> u32 {
+    match bare(ty) {
+        "i8" => register & 0xff,
+        "i16" => register & 0xffff,
+        _ => register,
+    }
+}
+
+fn store(ty: &str, value: &str, address: u32) -> String {
+    let ty = bare(ty);
+    format!("  store {ty} {value}, ptr inttoptr (i32 {address} to ptr)\n")
+}
+
+pub fn check(model: &TargetModel, tools: &Tools) {
+    let abi = without_pointers(model.abi);
+    let order = model.machine.data_endianness;
+    let name = |register| mir_reg_of(model, register);
+    // Any different values.
+    let roles = abi.registers.roles.iter().map(|role| role.register);
+    let initial: Vec<_> = (0x700_0000..)
+        .zip(roles.filter(|register| register.width == 32))
+        .map(
+            |(value, register)| match register == abi.registers.stack_pointer {
+                true => (name(register), STACK),
+                false => (name(register), value),
+            },
+        )
+        .collect();
+    let mut rng = StdRng::seed_from_u64(13);
+    let mut next = 0x100_0000;
+    let mut ir = String::new();
+    let mut calls = vec![];
+    for call in 0..CALLS {
+        let types = (0..1 + call % 8).map(|_| TYPES[rng.random_range(0..TYPES.len())]);
+        let types: Vec<_> = types.collect();
+        // C promotes narrow variadic arguments.
+        let named = types.len() - call / 8 % types.len();
+        let is_promoted = |ty: &&str| !ty.contains("ext");
+        let variadic: Vec<_> = types[named..].iter().copied().filter(is_promoted).collect();
+        let dots = if variadic.is_empty() { "" } else { ", ..." };
+        let types = [&types[..named], &variadic].concat();
+        let (texts, words): (Vec<_>, Vec<_>) = types
+            .iter()
+            .map(|ty| constant(ty, order, &mut next))
+            .unzip();
+        let arguments = types.iter().zip(&texts).map(|(ty, v)| format!("{ty} {v}"));
+        let arguments: Vec<_> = arguments.collect();
+        let parameters = types[..named].iter().enumerate();
+        let parameters: Vec<_> = parameters.map(|(i, ty)| format!("{ty} %a{i}")).collect();
+        let mut stores = String::new();
+        for (index, ty) in types[..named].iter().enumerate() {
+            stores += &store(ty, &format!("%a{index}"), OUTPUT + 64 * index as u32);
+        }
+        let function_type: Vec<_> = types[..named].iter().map(|ty| bare(ty)).collect();
+        writeln!(
+            ir,
+            "declare void @f{call}({}{dots})\n\
+             define void @caller{call}() {{\n  \
+             call void ({}{dots}) @f{call}({})\n  ret void\n}}\n\
+             define void @callee{call}({}{dots}) {{\n{stores}  ret void\n}}",
+            types[..named].join(", "),
+            function_type.join(", "),
+            arguments.join(", "),
+            parameters.join(", "),
+        )
+        .unwrap();
+        let values = types
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| match index < named {
+                true => ir_value(ty),
+                false => ir_value(ty).variadic(),
+            });
+        calls.push((values.collect::<Vec<_>>(), types[..named].to_vec(), words));
+    }
+    let path = tools.write("random-calls.ll", &ir);
+    let run = tools.llc(
+        &[
+            "-stop-after=irtranslator",
+            "-verify-machineinstrs",
+            "-o",
+            "-",
+        ],
+        &path,
+    );
+    run.succeeded();
+    for (index, (values, types, words)) in calls.iter().enumerate() {
+        let caller = Interpreter::new(model, &run.output, &format!("caller{index}"), &initial);
+        check_caller(model, &abi, caller, values, words)
+            .unwrap_or_else(|error| panic!("caller{index}: {error}"));
+        let callee = Interpreter::new(model, &run.output, &format!("callee{index}"), &initial);
+        check_callee(model, &abi, callee, values, types)
+            .unwrap_or_else(|error| panic!("callee{index}: {error}"));
+    }
+    check_results(model, &abi, tools, &initial);
+    check_errors(model, tools);
+    println!("{CALLS} calls and functions place their arguments");
+}
+
+/// Successive words of each argument.
+fn places(abi: &Abi, values: &[Value]) -> (Vec<Vec<Location>>, u32) {
+    let assignment = abi.assign(None, values);
+    let direct = assignment
+        .arguments
+        .into_iter()
+        .map(|passing| match passing {
+            Passing::Direct(words) => words,
+            Passing::Indirect(_) => unreachable!("nothing goes by pointer"),
+        });
+    (direct.collect(), assignment.stack_size)
+}
+
+fn check_caller(
+    model: &TargetModel,
+    abi: &Abi,
+    mut code: Interpreter,
+    values: &[Value],
+    words: &[Vec<u32>],
+) -> Result<(), String> {
+    let (places, stack_size) = places(abi, values);
+    let start = code.run_to(&["ADJCALLSTACKDOWN"]);
+    if !start.starts_with(&format!("ADJCALLSTACKDOWN {stack_size}, 0,")) {
+        return Err(format!("needs {stack_size} bytes: {start}"));
+    }
+    let call = code.run_to(&["CALL"]);
+    let mut uses = vec![];
+    for (place, word) in places.iter().flatten().zip(words.iter().flatten()) {
+        let found = match *place {
+            Location::Register(register) => {
+                let name = mir_reg_of(model, register);
+                let found = code.register(&name);
+                uses.push(format!("implicit {name}"));
+                found
+            }
+            Location::Stack(offset) => code.at(STACK + offset),
+        };
+        if found != Some(*word) {
+            return Err(format!("{place:?} has {found:x?}, not {word:#x}"));
+        }
+    }
+    let operands: Vec<_> = call.split(", ").collect();
+    if !operands.contains(&"csr") {
+        return Err(format!("does not say what stays the same: {call}"));
+    }
+    match uses.iter().find(|used| !operands.contains(&&***used)) {
+        Some(missing) => Err(format!("no {missing} in {call}")),
+        None => Ok(()),
+    }
+}
+
+fn check_callee(
+    model: &TargetModel,
+    abi: &Abi,
+    mut code: Interpreter,
+    values: &[Value],
+    types: &[&str],
+) -> Result<(), String> {
+    let named = types.len();
+    let arguments = STACK + abi.registers.return_address.pushed_bytes();
+    let (places, stack_size) = places(abi, &values[..named]);
+    for offset in (0..stack_size).step_by(4) {
+        code.memory.insert(arguments + offset, 0x600_0000 + offset);
+    }
+    let before = |code: &Interpreter, place| match place {
+        Location::Register(register) => code.register(&mir_reg_of(model, register)),
+        Location::Stack(offset) => code.at(arguments + offset),
+    };
+    let expected = places.iter().zip(types).map(|(words, ty)| {
+        let words = words.iter().map(|place| before(&code, *place));
+        words
+            .map(|word| word.map(|word| stored_bits(ty, word)))
+            .collect::<Vec<_>>()
+    });
+    let expected: Vec<_> = expected.collect();
+    // The registers that the function must save, if it is variadic.
+    let mut free = &abi.call.arguments[..];
+    for place in places.iter().flatten() {
+        if let Location::Register(register) = place {
+            let index = free.iter().position(|r| r == register);
+            free = &free[index.map_or(0, |index| index + 1)..];
+        }
+    }
+    let is_variadic = values.len() > named && !abi.call.variadic_on_stack && stack_size == 0;
+    let saved: Vec<_> = free
+        .iter()
+        .map(|r| before(&code, Location::Register(*r)))
+        .collect();
+
+    code.run_to(&["RETURN"]);
+    for (index, words) in expected.iter().enumerate() {
+        let start = OUTPUT + 64 * index as u32;
+        let stored = (start..).step_by(4).map(|address| code.at(address));
+        let stored: Vec<_> = stored.take(words.len()).collect();
+        if stored != *words {
+            return Err(format!("argument {index} is {stored:x?}, not {words:x?}"));
+        }
+    }
+    if is_variadic {
+        let first = arguments - 4 * saved.len() as u32;
+        let stored: Vec<_> = (first..arguments).step_by(4).map(|a| code.at(a)).collect();
+        if stored != saved {
+            return Err(format!("saves {stored:x?}, not {saved:x?}"));
+        }
+    }
+    Ok(())
+}
+
+/// Checks results of calls and functions, also those too large for registers.
+fn check_results(model: &TargetModel, abi: &Abi, tools: &Tools, initial: &[(String, u32)]) {
+    let order = model.machine.data_endianness;
+    let name = |register: ArchitecturalRegister| mir_reg_of(model, register);
+    let mut next = 0x200_0000;
+    let mut ir = String::new();
+    let mut expected = vec![];
+    for (index, ty) in TYPES.iter().enumerate() {
+        let (text, words) = constant(ty, order, &mut next);
+        // Attributes come before the type of a result.
+        let bare = bare(ty);
+        let result = format!("{} {bare}", ty.strip_prefix(bare).unwrap());
+        write!(
+            ir,
+            "define {result} @function{index}() {{\n  ret {bare} {text}\n}}\n\
+             declare {result} @f{index}()\n\
+             define void @call{index}() {{\n  %r = call {result} @f{index}()\n{}  ret void\n}}\n",
+            store(ty, "%r", OUTPUT),
+        )
+        .unwrap();
+        expected.push(words);
+    }
+    ir += "define void @address(ptr sret(i32) %p) {\n  ret void\n}\n";
+    let path = tools.write("results.ll", &ir);
+    let run = tools.llc(
+        &[
+            "-stop-after=irtranslator",
+            "-verify-machineinstrs",
+            "-o",
+            "-",
+        ],
+        &path,
+    );
+    run.succeeded();
+    let code = |function: &str| Interpreter::new(model, &run.output, function, initial);
+    let registers: Vec<_> = abi.call.results.iter().map(|r| name(*r)).collect();
+    let address = name(abi.call.arguments[0]);
+    for (index, words) in expected.iter().enumerate() {
+        let mut function = code(&format!("function{index}"));
+        let address = function.register(&address).unwrap();
+        let end = function.run_to(&["RETURN"]);
+        let in_registers = words.len() <= registers.len();
+        for (offset, word) in words.iter().enumerate() {
+            let found = match in_registers {
+                true => function.register(&registers[offset]),
+                false => function.at(address + 4 * offset as u32),
+            };
+            assert_eq!(found, Some(*word), "word {offset} of {}", TYPES[index]);
+            let has_use =
+                end.contains(&format!("implicit {}", registers[offset % registers.len()]));
+            assert!(!in_registers || has_use, "{end}");
+        }
+        if in_registers {
+            let mut call = code(&format!("call{index}"));
+            call.run_to(&["CALL"]);
+            let results = registers.iter().map(|r| call.register(r).unwrap());
+            let results: Vec<_> = results
+                .map(|word| Some(stored_bits(TYPES[index], word)))
+                .collect();
+            call.run_to(&["RETURN"]);
+            let stored = (OUTPUT..).step_by(4).map(|address| call.at(address));
+            let stored: Vec<_> = stored.take(words.len()).collect();
+            assert_eq!(stored, results[..words.len()], "{}", TYPES[index]);
+        }
+    }
+    if abi.call.returns_result_address {
+        let mut function = code("address");
+        let address = function.register(&address);
+        let end = function.run_to(&["RETURN"]);
+        assert_eq!(function.register(&registers[0]), address);
+        assert!(end.contains(&format!("implicit {}", registers[0])), "{end}");
+    }
+}
+
+fn check_errors(model: &TargetModel, tools: &Tools) {
+    let refuse = |name: &str, ir: &str, expected: &str| {
+        let path = tools.write(name, ir);
+        let run = tools.llc(&["-stop-after=irtranslator", "-o", "-"], &path);
+        assert_error(&run, expected);
+    };
+    let tail = "declare void @g()\ndefine void @f() {\n  musttail call void @g()\n  ret void\n}\n";
+    refuse("musttail.ll", tail, "musttail");
+    let copy = "define void @f(ptr byval(i32) %p) {\n  ret void\n}\n";
+    refuse("byval.ll", copy, "byval");
+    if model.idioms.call_register.is_none() {
+        let call = "define void @f(ptr %g) {\n  call void %g()\n  ret void\n}\n";
+        refuse("indirect.ll", call, "address in a register");
+    }
+}

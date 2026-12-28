@@ -22,6 +22,7 @@ public:
 
   unsigned getInstSizeInBytes(const MachineInstr &MI) const override;
   MCInst getNop() const override;
+  bool expandPostRAPseudo(MachineInstr &MI) const override;
 
   std::pair<unsigned, unsigned>
   decomposeMachineOperandsTargetFlags(unsigned TF) const override;
@@ -48,7 +49,6 @@ public:
   using TargetInstrInfo::isStoreToStackSlot;
   Register isStoreToStackSlot(const MachineInstr &MI,
                               int &FrameIndex) const override;
-  bool expandPostRAPseudo(MachineInstr &MI) const override;
 
   // Implemented in Branches.cpp (unit 17).
   bool analyzeBranch(MachineBasicBlock &MBB, MachineBasicBlock *&TBB,

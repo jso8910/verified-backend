@@ -16,20 +16,6 @@ use crate::{
     instruction::{Facts, aligned},
 };
 
-/// Where the return address is on entry to a function, and how a call gets it
-/// there.
-#[derive(Clone, Copy)]
-enum Entry {
-    /// The call is a plain jump.
-    None,
-    Register,
-    /// Bytes that a call pushes, or `None` before one has been found.
-    Stack {
-        offset: i32,
-        pushed: Option<i64>,
-    },
-}
-
 pub(crate) struct Search<'s, 'a> {
     context: &'a Context<'a>,
     facts: &'s [Facts<'a>],
@@ -216,30 +202,22 @@ impl<'s, 'a> Search<'s, 'a> {
 
     pub fn run(self) -> Result<Idioms, String> {
         let missing = |what: &str| format!("no instruction {what} without other effects");
-        let entry = match self.context.abi.registers.return_address {
-            ReturnAddress::Register(_) => Entry::Register,
-            ReturnAddress::Stack { offset } => Entry::Stack {
-                offset,
-                pushed: None,
-            },
-        };
-        let jump = self.find(Self::label, Entry::None)?;
-        let jump_register = self.find(Self::base, Entry::None)?;
-        let (jump, _) = jump.ok_or_else(|| missing("jumps to a label"))?;
-        let (jump_register, _) =
+        let jump = self.find(Self::label, None)?;
+        let jump = jump.ok_or_else(|| missing("jumps to a label"))?;
+        let jump_register = self.find(Self::base, None)?;
+        let jump_register =
             jump_register.ok_or_else(|| missing("jumps to the address in a register"))?;
-        let call = self.call(Self::label, &jump, entry)?;
-        let (call, entry) = call.ok_or_else(|| {
+        let call = self.call(Self::label, &jump)?;
+        let call = call.ok_or_else(|| {
             missing("calls a label and stores the return address where the ABI expects it")
         })?;
-        let call_register = self.call(Self::base, &jump_register, entry)?;
         Ok(Idioms {
+            call_register: self.call(Self::base, &jump_register)?,
             jump,
             jump_register,
             call,
-            call_register: call_register.map(|(steps, _)| steps),
             ret: self
-                .ret(entry)?
+                .ret()?
                 .ok_or_else(|| missing("returns to the address that a call stores"))?,
             nop: self.nop,
         })
@@ -284,22 +262,22 @@ impl<'s, 'a> Search<'s, 'a> {
     }
 
     /// The first idiom that goes to its argument and stores the return address
-    /// as `entry` asks. Forms with the widest argument are tried first, so
+    /// in `link`, unless that is `None`. Forms with the widest argument are tried first, so
     /// that a jump has the longest range, and then the simplest.
     fn find(
         &self,
         arguments: fn(&Facts) -> Vec<Argument>,
-        entry: Entry,
-    ) -> Result<Option<(Idiom, Entry)>, String> {
+        link: Option<ReturnAddress>,
+    ) -> Result<Option<Idiom>, String> {
         // Saves trying every operand of forms that cannot store it.
-        let can_store = |model: &InstructionModel| match entry {
-            Entry::None => true,
-            Entry::Register => {
+        let can_store = |model: &InstructionModel| match link {
+            None => true,
+            Some(ReturnAddress::Register(_)) => {
                 let operands = model.operands.iter().map(|operand| operand.access);
                 let mut accesses = operands.chain(model.implicit.iter().map(|(_, a)| *a));
                 accesses.any(|access| access.write != Write::Never)
             }
-            Entry::Stack { .. } => model.memory.iter().any(|access| access.write),
+            Some(ReturnAddress::Stack { .. }) => model.memory.iter().any(|access| access.write),
         };
         let forms = self.facts.iter().enumerate();
         let mut forms: Vec<_> = forms
@@ -323,12 +301,10 @@ impl<'s, 'a> Search<'s, 'a> {
                 };
                 let target = (argument.target)(&chosen, argument.index);
                 let address = facts.return_address(self.slot_size());
-                let Some((mut goal, entry)) = self.store_link(&chosen, entry, address)? else {
-                    continue;
-                };
+                let mut goal = link.map_or(vec![], |link| self.store_link(link, address));
                 goal.push(self.go_to(target.clone()));
                 if self.reaches(&chosen, target, &goal)? {
-                    return Ok(Some((Idiom { form, operands }, entry)));
+                    return Ok(Some(Idiom { form, operands }));
                 }
             }
         }
@@ -344,30 +320,30 @@ impl<'s, 'a> Search<'s, 'a> {
         &self,
         arguments: fn(&Facts) -> Vec<Argument>,
         jump: &Idiom,
-        entry: Entry,
-    ) -> Result<Option<(Vec<Idiom>, Entry)>, String> {
-        if let Some((idiom, entry)) = self.find(arguments, entry)? {
-            return Ok(Some((vec![idiom], entry)));
+    ) -> Result<Option<Vec<Idiom>>, String> {
+        let return_address = self.context.abi.registers.return_address;
+        if let Some(idiom) = self.find(arguments, Some(return_address))? {
+            return Ok(Some(vec![idiom]));
         }
         let mut steps = vec![jump.clone()];
-        let (register, entry) = match self.context.abi.registers.return_address {
-            ReturnAddress::Register(link) => (link, entry),
+        let register = match return_address {
+            ReturnAddress::Register(link) => link,
             ReturnAddress::Stack { .. } => {
                 let Some(scratch) = self.scratch() else {
                     return Ok(None);
                 };
-                let Some((push, entry)) = self.push(scratch, entry)? else {
+                let Some(push) = self.push(scratch)? else {
                     return Ok(None);
                 };
                 steps.insert(0, push);
-                (scratch, entry)
+                scratch
             }
         };
         let Some(save) = self.save_address(register, &steps)? else {
             return Ok(None);
         };
         steps.insert(0, save);
-        Ok(Some((steps, entry)))
+        Ok(Some(steps))
     }
 
     /// A register that a call may change and that passes no argument.
@@ -380,19 +356,16 @@ impl<'s, 'a> Search<'s, 'a> {
     }
 
     /// Stores a register where a function expects its return address.
-    fn push(
-        &self,
-        register: ArchitecturalRegister,
-        entry: Entry,
-    ) -> Result<Option<(Idiom, Entry)>, String> {
+    fn push(&self, register: ArchitecturalRegister) -> Result<Option<Idiom>, String> {
         let registers = [register, self.context.machine.isa.sp.register];
         let tried = Values {
             registers: Some(&registers),
             numbers: &[-4, 4],
         };
         let stores = |model: &InstructionModel| !model.memory.is_empty();
-        self.step(tried, stores, |form| {
-            self.store_link(form, entry, self.context.read(number(register), 32))
+        self.step(tried, stores, |_| {
+            let link = self.context.abi.registers.return_address;
+            self.store_link(link, self.context.read(number(register), 32))
         })
     }
 
@@ -419,10 +392,10 @@ impl<'s, 'a> Search<'s, 'a> {
             let found = self.step(tried, suitable, |form| {
                 let address = offset(form.own_address(), distance);
                 let write = Effect::write_register(number(register), address);
-                Ok(Some((vec![write], ())))
+                vec![write]
             })?;
-            if let Some((idiom, ())) = found {
-                return Ok(Some(idiom));
+            if found.is_some() {
+                return Ok(found);
             }
         }
         Ok(None)
@@ -430,12 +403,12 @@ impl<'s, 'a> Search<'s, 'a> {
 
     /// The simplest suitable form that continues with the next instruction and
     /// has exactly the effects in `goal`.
-    fn step<T>(
+    fn step(
         &self,
         tried: Values,
         suitable: impl Fn(&InstructionModel) -> bool,
-        goal: impl Fn(&Form) -> Result<Option<(Vec<Effect>, T)>, String>,
-    ) -> Result<Option<(Idiom, T)>, String> {
+        goal: impl Fn(&Form) -> Vec<Effect>,
+    ) -> Result<Option<Idiom>, String> {
         let forms = self.facts.iter().enumerate();
         let mut forms: Vec<_> = forms
             .filter(|(_, f)| f.model.transfer.is_none() && !f.form.syntax.form.side_effects)
@@ -445,10 +418,9 @@ impl<'s, 'a> Search<'s, 'a> {
         for (form, facts) in forms {
             for operands in candidates(&facts.form, None, tried) {
                 if let Some(chosen) = choose(&facts.form, &operands)?
-                    && let Some((goal, result)) = goal(&chosen)?
-                    && chosen.equivalent(&chosen.effects, &[], &goal)?
+                    && chosen.equivalent(&chosen.effects, &[], &goal(&chosen))?
                 {
-                    return Ok(Some((Idiom { form, operands }, result)));
+                    return Ok(Some(Idiom { form, operands }));
                 }
             }
         }
@@ -466,42 +438,18 @@ impl<'s, 'a> Search<'s, 'a> {
         form.equivalent(&form.effects, &premises, goal)
     }
 
-    /// The effects that store the return address. `None` if this form moves the
-    /// stack pointer in a way that no call may.
-    fn store_link(
-        &self,
-        form: &Form,
-        entry: Entry,
-        address: Expr,
-    ) -> Result<Option<(Vec<Effect>, Entry)>, String> {
-        match entry {
-            Entry::None => Ok(Some((vec![], entry))),
-            Entry::Register => {
-                let ReturnAddress::Register(link) = self.context.abi.registers.return_address
-                else {
-                    return Ok(None);
-                };
-                let write = Effect::write_register(number(link), address);
-                Ok(Some((vec![write], entry)))
+    /// The effects that store the return address where the ABI wants it.
+    fn store_link(&self, link: ReturnAddress, address: Expr) -> Vec<Effect> {
+        match link {
+            ReturnAddress::Register(link) => {
+                vec![Effect::write_register(number(link), address)]
             }
-            Entry::Stack {
-                offset: slot,
-                pushed,
-            } => {
-                let moved = self.stack_change(form)?;
-                // The return address must not overwrite the caller's frame.
-                let slot_end = moved + i64::from(slot) + 4;
-                if moved > 0 || slot_end > 0 || pushed.is_some_and(|p| p != -moved) {
-                    return Ok(None);
-                }
-                let mut goal = self.move_stack(moved);
-                let slot_address = offset(self.stack_pointer(), moved + i64::from(slot));
-                goal.push(Effect::write_memory(slot_address, address, 32));
-                let entry = Entry::Stack {
-                    offset: slot,
-                    pushed: Some(-moved),
-                };
-                Ok(Some((goal, entry)))
+            ReturnAddress::Stack { offset: slot } => {
+                let pushed = i64::from(link.pushed_bytes());
+                let mut goal = self.move_stack(-pushed);
+                let slot = offset(self.stack_pointer(), i64::from(slot) - pushed);
+                goal.push(Effect::write_memory(slot, address, 32));
+                goal
             }
         }
     }
@@ -522,36 +470,15 @@ impl<'s, 'a> Search<'s, 'a> {
         )]
     }
 
-    /// How far the form moves the stack pointer in one state. Comparing it with
-    /// the goal then proves the distance for all states.
-    fn stack_change(&self, form: &Form) -> Result<i64, String> {
-        let sp = number(self.context.machine.isa.sp.register);
-        let sample = &form.samples[0];
-        for (guard, register, value) in form.register_writes() {
-            if *register == sp && self.context.evaluate(guard, sample)?.value == 1 {
-                let before = self.context.evaluate(&self.stack_pointer(), sample)?.value as u32;
-                let after = self.context.evaluate(value, sample)?.value as u32;
-                return Ok((after.wrapping_sub(before) as i32).into());
-            }
-        }
-        Ok(0)
-    }
-
-    fn ret(&self, entry: Entry) -> Result<Option<Idiom>, String> {
-        let (target, slot, popped) = match (entry, self.context.abi.registers.return_address) {
-            (
-                Entry::Stack {
-                    offset: slot,
-                    pushed,
-                },
-                _,
-            ) => {
+    fn ret(&self) -> Result<Option<Idiom>, String> {
+        let link = self.context.abi.registers.return_address;
+        let popped = i64::from(link.pushed_bytes());
+        let (target, slot) = match link {
+            ReturnAddress::Register(link) => (self.context.read(number(link), 32), 0),
+            ReturnAddress::Stack { offset: slot } => {
                 let address = offset(self.stack_pointer(), slot.into());
-                let popped = pushed.expect("a call was found first");
-                (read_memory(address, 32), i64::from(slot), popped)
+                (read_memory(address, 32), i64::from(slot))
             }
-            (_, ReturnAddress::Register(link)) => (self.context.read(number(link), 32), 0, 0),
-            (_, ReturnAddress::Stack { .. }) => return Ok(None),
         };
         let goal = [self.move_stack(popped), vec![self.go_to(target.clone())]].concat();
         let machine = self.context.machine;

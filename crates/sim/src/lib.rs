@@ -155,10 +155,9 @@ impl Program {
         let entry_sp = self.stack_top - reserved;
         state.set(registers.stack_pointer, entry_sp);
         let return_address = self.unused_address();
-        let return_sp = match registers.return_address {
+        match registers.return_address {
             ReturnAddress::Register(register) => {
                 state.set(register, return_address);
-                entry_sp
             }
             ReturnAddress::Stack { offset } => {
                 let slot = entry_sp.wrapping_add_signed(offset);
@@ -167,10 +166,9 @@ impl Program {
                 for (address, byte) in (slot..).zip(bytes.expect("four bytes")) {
                     state.write_byte(address.into(), byte);
                 }
-                // The return pops an address that the call pushed.
-                entry_sp.max(slot + 4)
             }
         };
+        let return_sp = entry_sp + registers.return_address.pushed_bytes();
 
         let mut kept: Vec<_> = registers
             .with(Preservation::Callee)
