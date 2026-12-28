@@ -10,6 +10,7 @@
 - [Z3](https://github.com/Z3Prover/z3), MIT license, answers the solver queries, through the `isa-spec` repository.
 - The sampler in `crates/model` mixes numbers with SplitMix64: Guy L. Steele Jr., Doug Lea and Christine H. Flood, [Fast Splittable Pseudorandom Number Generators](https://doi.org/10.1145/2660193.2660195), OOPSLA 2014. The constants are those of Sebastiano Vigna's public-domain version.
 - The C++ templates in [crates/emit](../crates/emit) were written for this project by Claude. The assembly parser started as a longer version by Gemini. They use LLVM's interfaces, and follow the structure of LLVM's Lanai target and of LLD's MSP430 code. The way that the linker finds the high part for a low part follows the RISC-V psABI and LLD's RISC-V code.
+- The Clang templates in [crates/emit/templates/Clang](../crates/emit/templates/Clang) follow Clang's Lanai, RISC-V and ARM targets. Gemini wrote them through the agy command-line tool, and Claude shortened and tested them.
 - [crates/sim](../crates/sim) was written for this project by Gemini, through the agy command-line tool, and Claude, who simplified it and rewrote the tests. It reads programs with [`object`](https://github.com/gimli-rs/object), Apache-2.0 OR MIT.
 - The programs in [tests/c](../tests/c) were written for this project by Gemini, through the agy command-line tool, and Claude, who fixed and checked them. `sha256.c` follows FIPS 180-4.
 
