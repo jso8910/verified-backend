@@ -6,6 +6,6 @@ vb_syscall:
     l.ori r3, r4, 0
     l.ori r4, r5, 0
     l.ori r5, r6, 0
-    l.sys 1
+    .4byte 0x20000001  # l.sys 1, which the specification leaves out
     l.jr r9
     l.nop 0

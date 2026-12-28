@@ -7,6 +7,6 @@ vb_syscall:
     mov r0, r1
     mov r1, r2
     mov r2, r3
-    svc #0
+    .4byte 0xef000000  @ svc #0, which the specification leaves out
     mov r7, r12
     bx lr

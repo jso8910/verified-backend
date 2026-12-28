@@ -233,19 +233,25 @@ impl<'a> Tester<'a> {
                     return None;
                 }
                 let mut operands = vec![];
+                let mut values = vec![];
                 let mut is_base_named = false;
                 for (index, operand) in facts.operands.iter().enumerate() {
-                    let mut names = operand.registers.iter().map(|(_, r)| mir_reg_of(model, *r));
+                    let mut find = |wanted: &str| {
+                        let registers = operand.registers.iter();
+                        let mut named = registers.map(|(n, r)| (*n, mir_reg_of(model, *r)));
+                        let (number, _) = named.find(|(_, name)| name == wanted)?;
+                        values.push(number as i64);
+                        operands.push(wanted.to_owned());
+                        Some(())
+                    };
                     if address.offset == Some(index) {
-                        syntax.operands[index].encode(offset).ok()?;
+                        values.push(offset);
                         operands.push(offset.to_string());
                     } else if address.base == Base::Operand(index) {
-                        is_base_named = operand.access.write == model::Write::Never
-                            && names.any(|name| name == base);
-                        operands.push(base.into());
+                        find(base)?;
+                        is_base_named = operand.access.write == model::Write::Never;
                     } else {
-                        names.find(|name| name == value)?;
-                        operands.push(value.into());
+                        find(value)?;
                     }
                 }
                 if let Base::Fixed(register) = address.base {
@@ -253,7 +259,10 @@ impl<'a> Tester<'a> {
                 }
                 let is_plain =
                     operands.iter().filter(|o| *o == value).count() == 1 || value == base;
-                (is_base_named && address.offset.is_some() && is_plain)
+                // Some forms have no encoding for an offset that others have.
+                syntax.encode(&values).ok()?;
+                let has_offset = address.offset.is_some() || offset == 0;
+                (is_base_named && has_offset && is_plain)
                     .then(|| format_mir(model, form, &operands))
             })
     }

@@ -6,5 +6,5 @@ vb_syscall:
     mv a0, a1
     mv a1, a2
     mv a2, a3
-    ecall
+    .4byte 0x00000073  # ecall, which the specification leaves out
     ret

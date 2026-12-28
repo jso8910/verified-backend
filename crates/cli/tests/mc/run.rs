@@ -11,6 +11,7 @@ use std::{
     thread,
 };
 
+use isa_spec::machine::Endianness;
 use model::TargetModel;
 use sim::{Caller, Program};
 
@@ -55,7 +56,7 @@ pub fn compile(
     load(
         model,
         tools,
-        &link(tools, name, &object, libraries, &options),
+        &link(tools, name, &[object], libraries, &options),
     )
 }
 
@@ -64,15 +65,17 @@ pub fn compile(
 fn link(
     tools: &Tools,
     name: &str,
-    object: &Path,
+    objects: &[PathBuf],
     libraries: &[PathBuf],
     options: &[&str],
 ) -> PathBuf {
     let script = format!("{PROGRAMS}/link.ld");
     let program = tools.path(&format!("{name}.elf"));
     let mut arguments = vec!["-T", &script, "-o", program.to_str().unwrap()];
+    arguments.extend(["-z", "max-page-size=0x2000"]);
     arguments.extend(options);
-    arguments.extend([object.to_str().unwrap(), "--start-lib"]);
+    arguments.extend(objects.iter().map(|path| path.to_str().unwrap()));
+    arguments.push("--start-lib");
     arguments.extend(libraries.iter().map(|path| path.to_str().unwrap()));
     arguments.push("--end-lib");
     tools.run("ld.lld", &arguments, &[]).succeeded();
@@ -122,6 +125,10 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> 
     results.into_iter().map(|(_, result)| result).collect()
 }
 
+/// Makes Clang call through registers. `long_branch` has functions so large that
+/// some call instructions do not reach past them.
+const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
+
 /// Compiles C files with Clang, and returns the errors of those that fail.
 fn compile_c(
     tools: &Tools,
@@ -130,7 +137,7 @@ fn compile_c(
     options: &[&str],
 ) -> Vec<Result<PathBuf, String>> {
     in_parallel(files, |file| {
-        let name = file.file_stem().unwrap().to_str().unwrap();
+        let name = stem(file);
         let object = tools.path(&format!("{prefix}{name}.o"));
         let arguments = [
             "-std=gnu17",
@@ -140,9 +147,8 @@ fn compile_c(
             "-o",
             object.to_str().unwrap(),
         ];
-        // Calls that go past this program's largest functions need a register.
         let model: &[&str] = match name {
-            "long_branch" => &["-Xclang", "-mcmodel=large"],
+            "long_branch" => &FAR_CALLS,
             _ => &[],
         };
         let run = tools.clang(&[&arguments, options, model].concat(), file);
@@ -153,16 +159,21 @@ fn compile_c(
     })
 }
 
+/// Where source code from others is: in the directory that `variable` names, or
+/// else in the one that the scripts use.
+fn source(variable: &str, usual: &str) -> PathBuf {
+    let named = std::env::var_os(variable).map(PathBuf::from);
+    named.unwrap_or_else(|| {
+        let home = std::env::home_dir().expect("there is a home directory");
+        home.join("Research/compiler").join(usual)
+    })
+}
+
 /// The functions that compiled code can call: those in `runtime.c`, and LLVM's
 /// compiler-rt. `prefix` keeps the files of parallel tests apart, and `options`
 /// are for Clang.
 pub fn library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
-    let root = std::env::var_os("VB_ROOT").map(PathBuf::from);
-    let root = root.unwrap_or_else(|| {
-        let home = std::env::home_dir().expect("there is a home directory");
-        home.join("Research/compiler/llvm-verified-backend")
-    });
-    let builtins = root.join("compiler-rt/lib/builtins");
+    let builtins = source("VB_ROOT", "llvm-verified-backend").join("compiler-rt/lib/builtins");
     let list = fs::read_to_string(format!("{PROGRAMS}/builtins.txt")).unwrap();
     let mut files: Vec<_> = list.lines().map(|name| builtins.join(name)).collect();
     files.push(format!("{PROGRAMS}/runtime.c").into());
@@ -205,14 +216,19 @@ fn qemu(isa: &str) -> Option<Qemu> {
 }
 
 impl Machine<'_> {
-    fn library(&self, isa: &str, tools: &Tools) -> Vec<PathBuf> {
+    fn library(&self, isa: &str, tools: &Tools, prefix: &str) -> Vec<PathBuf> {
         let Self::Qemu(qemu) = self else {
-            return library(tools, "programs-", &[]);
+            return library(tools, prefix, &[]);
         };
         let options = [("WRITE", qemu.write), ("EXIT", qemu.exit)]
             .map(|(name, number)| format!("-DVB_SYSCALL_{name}={number}"));
-        let mut library = library(tools, "qemu-", &[&options[0], &options[1]]);
-        let object = tools.path("qemu-syscall.o");
+        let prefix = format!("{prefix}qemu-");
+        let mut library = library(
+            tools,
+            &prefix,
+            &[&[&*options[0], &options[1]], &FAR_CALLS[..]].concat(),
+        );
+        let object = tools.path(&format!("{prefix}syscall.o"));
         let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
         let source = format!("{PROGRAMS}/qemu/{isa}.s");
         tools.llvm_mc(&output, Path::new(&source)).succeeded();
@@ -224,7 +240,7 @@ impl Machine<'_> {
     fn run(&self, tools: &Tools, program: &Path) -> Result<(u32, Vec<u8>), String> {
         match self {
             Self::Simulator(model) => {
-                let exit = load(model, tools, program).run(50_000_000);
+                let exit = load(model, tools, program).run(500_000_000);
                 let exit = exit.map_err(|failure| failure.to_string())?;
                 Ok((exit.status, exit.output))
             }
@@ -251,19 +267,77 @@ impl Machine<'_> {
     }
 }
 
+/// A program to run, and what it should print.
+struct Test {
+    name: String,
+    objects: Result<Vec<PathBuf>, String>,
+    expected: Vec<u8>,
+}
+
+/// Runs programs in the simulator, and also in QEMU if it has the ISA.
+fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) {
+    let machines = [
+        Some(Machine::Simulator(model)),
+        qemu(isa).map(Machine::Qemu),
+    ];
+    let mut problems = vec![];
+    for machine in machines.into_iter().flatten() {
+        let library = machine.library(isa, tools, &format!("{kind}-"));
+        let place = match &machine {
+            Machine::Simulator(_) => "the simulator",
+            Machine::Qemu(qemu) => qemu.command,
+        };
+        let found = in_parallel(tests, |test| {
+            let objects = test.objects.as_ref()?;
+            let program = link(tools, &test.name, objects, &library, &[]);
+            let (status, output) = machine.run(tools, &program)?;
+            if status != 0 {
+                return Err(format!("exit status {status}"));
+            }
+            let texts = [&output, &test.expected].map(|output| String::from_utf8_lossy(output));
+            let mut lines = texts[0].lines().zip(texts[1].lines());
+            match output == test.expected {
+                true => Ok(()),
+                false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
+            }
+        });
+        let before = problems.len();
+        problems.extend(tests.iter().zip(&found).filter_map(|(test, result)| {
+            let error = result.as_ref().err()?;
+            Some(format!("{} in {place}: {error}", test.name))
+        }));
+        let good = tests.len() - (problems.len() - before);
+        println!("{good} of {} {kind} programs run in {place}", tests.len());
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The entries of a directory, sorted.
+fn entries(directory: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(directory);
+    let entries = entries.unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
+    paths.sort();
+    paths
+}
+
+fn c_files(directory: &Path) -> Vec<PathBuf> {
+    let mut files = entries(directory);
+    files.retain(|path| path.extension().is_some_and(|extension| extension == "c"));
+    files
+}
+
+fn stem(file: &Path) -> &str {
+    file.file_stem().unwrap().to_str().unwrap()
+}
+
 /// Compiles the programs in `tests/c` for the target and for this machine, and
-/// compares what they print. Runs them in the simulator, and also in QEMU if it
-/// has the ISA.
+/// compares what they print.
 pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) {
-    let mut files: Vec<_> = fs::read_dir(PROGRAMS)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "c") && !path.ends_with("runtime.c"))
-        .collect();
-    files.sort();
-    let name = |file: &Path| file.file_stem().unwrap().to_str().unwrap().to_owned();
+    let mut files = c_files(Path::new(PROGRAMS));
+    files.retain(|path| !path.ends_with("runtime.c"));
     let expected = in_parallel(&files, |file| {
-        let program = tools.path(&format!("host-{}", name(file)));
+        let program = tools.path(&format!("host-{}", stem(file)));
         let mut clang = Command::new("clang");
         clang.args(["-std=gnu17", "-DVB_HOST", "-O1", "-o"]);
         clang.arg(&program).arg(file);
@@ -275,42 +349,61 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O1", "-O2", "-Os"] {
         let objects = compile_c(tools, &format!("program{level}-"), &files, &[level]);
         for ((file, object), expected) in files.iter().zip(objects).zip(&expected) {
-            tests.push((name(file) + level, object, expected));
+            tests.push(Test {
+                name: format!("{}{level}", stem(file)),
+                objects: object.map(|object| vec![object]),
+                expected: expected.clone(),
+            });
         }
     }
-    let machines = [
-        Some(Machine::Simulator(model)),
-        qemu(isa).map(Machine::Qemu),
-    ];
-    let mut problems = vec![];
-    for machine in machines.into_iter().flatten() {
-        let library = machine.library(isa, tools);
-        let place = match &machine {
-            Machine::Simulator(_) => "the simulator",
-            Machine::Qemu(qemu) => qemu.command,
-        };
-        let found = in_parallel(&tests, |(name, object, expected)| {
-            let program = link(tools, name, object.as_ref()?, &library, &[]);
-            let (status, output) = machine.run(tools, &program)?;
-            if status != 0 {
-                return Err(format!("exit status {status}"));
-            }
-            let texts = [&output, *expected].map(|output| String::from_utf8_lossy(output));
-            let mut lines = texts[0].lines().zip(texts[1].lines());
-            match output == **expected {
-                true => Ok(()),
-                false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
-            }
-        });
-        let results = tests.iter().zip(&found);
-        let failures = results.filter_map(|((name, ..), result)| {
-            let error = result.as_ref().err()?;
-            Some(format!("{name} in {place}: {error}"))
-        });
-        let before = problems.len();
-        problems.extend(failures);
-        let good = tests.len() - (problems.len() - before);
-        println!("{good} of {} C programs run in {place}", tests.len());
+    run_all(isa, model, tools, "C", &tests);
+}
+
+/// Runs the programs of Embench, which check their results themselves.
+pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) {
+    let embench = source("VB_EMBENCH", "embench/embench-iot");
+    let [support, sources] = ["support", "src"].map(|name| embench.join(name));
+    let own = Path::new(PROGRAMS).with_file_name("embench");
+    let include = [own.join("include"), support.clone()];
+    let include = include.map(|path| format!("-I{}", path.display()));
+    let mut programs = entries(&sources);
+    programs.retain(|path| path.is_dir());
+    if model.machine.data_endianness == Endianness::Big {
+        // It reads the bytes of its message as words, and expects the result
+        // that this has on a little-endian machine.
+        programs.retain(|path| !path.ends_with("md5sum"));
+        println!("skipped md5sum, which is only for little-endian machines");
     }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let common = [
+        own.join("libc.c"),
+        support.join("main.c"),
+        support.join("beebsc.c"),
+    ];
+    let mut tests = vec![];
+    for level in ["-O2", "-Os"] {
+        let options = [
+            level,
+            "-w",
+            "-DWARMUP_HEAT=1",
+            "-DGLOBAL_SCALE_FACTOR=1",
+            &include[0],
+            &include[1],
+        ];
+        let compile = |prefix: &str, files: &[PathBuf]| {
+            let prefix = format!("embench{level}-{prefix}");
+            let objects = compile_c(tools, &prefix, files, &options);
+            objects.into_iter().collect::<Result<Vec<_>, _>>()
+        };
+        let common = compile("", &common).unwrap();
+        for program in &programs {
+            let name = program.file_name().unwrap().to_str().unwrap();
+            let objects = compile(&format!("{name}-"), &c_files(program));
+            tests.push(Test {
+                name: format!("{name}{level}"),
+                objects: objects.map(|objects| [objects, common.clone()].concat()),
+                expected: vec![],
+            });
+        }
+    }
+    run_all(isa, model, tools, "Embench", &tests);
 }

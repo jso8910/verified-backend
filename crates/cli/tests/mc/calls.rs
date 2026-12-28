@@ -17,6 +17,8 @@ use crate::{
 };
 
 const CALLS: usize = 500;
+/// The second is for ISAs whose own call instruction does not reach far.
+const CALL: [&str; 2] = ["CALL", "CALL_REGISTER"];
 /// The stack pointer in every function, once it has its frame.
 const STACK: u32 = 0x8000_0000;
 /// Where callees store their arguments and callers their results.
@@ -177,6 +179,8 @@ impl<'a> Interpreter<'a> {
                 self.memory.extend((address..).step_by(4).zip(words));
                 return;
             }
+            // The address of the function to call.
+            _ if operands.iter().any(|operand| operand.starts_with('@')) => JUNK,
             _ => panic!("unexpected instruction: {line}"),
         };
         for part in results {
@@ -377,7 +381,7 @@ fn check_caller(
     if !start.starts_with(&format!("ADJCALLSTACKDOWN {stack_size}, 0,")) {
         return Err(format!("needs {stack_size} bytes: {start}"));
     }
-    let call = code.run_to(&["CALL"]);
+    let call = code.run_to(&CALL);
     let mut uses = vec![];
     for (place, word) in places.iter().flatten().zip(words.iter().flatten()) {
         let found = match *place {
@@ -514,7 +518,7 @@ fn check_results(model: &TargetModel, abi: &Abi, tools: &Tools, initial: &[(Stri
         }
         if in_registers {
             let mut call = code(&format!("call{index}"));
-            call.run_to(&["CALL"]);
+            call.run_to(&CALL);
             let results = registers.iter().map(|r| call.register(r).unwrap());
             let results: Vec<_> = results
                 .map(|word| Some(stored_bits(TYPES[index], word)))
