@@ -58,3 +58,21 @@ fn rejects_wrong_arguments() {
         assert!(error.contains(message), "{error}");
     }
 }
+
+/// Every target has a complete set of rules that pass random tests.
+#[test]
+fn stand_in_rules_are_complete() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules");
+    let expected = Path::new(env!("CARGO_MANIFEST_DIR")).join("expected");
+    let isas = fs::read_dir(expected).unwrap();
+    std::thread::scope(|scope| {
+        for isa in isas {
+            let isa = isa.unwrap().path().file_stem().unwrap().to_owned();
+            let file = directory.join(&isa).with_extension("rules");
+            scope.spawn(move || {
+                let output = vb(&["check-rules", isa.to_str().unwrap(), file.to_str().unwrap()]);
+                assert!(output.status.success(), "{output:?}");
+            });
+        }
+    });
+}

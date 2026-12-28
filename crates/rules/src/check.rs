@@ -196,7 +196,9 @@ fn check_steps(
         for (index, operand) in step.operands.iter().enumerate() {
             check_address(model, step.form, index, operand).or_else(error)?;
             match operand {
-                Operand::Number(number) | Operand::Pool(PoolValue::Number(number)) => {
+                Operand::Number(number)
+                | Operand::Named(number)
+                | Operand::Pool(PoolValue::Number(number)) => {
                     bound.check_number(number).or_else(error)?;
                 }
                 Operand::Pool(PoolValue::Symbol(symbol)) => {

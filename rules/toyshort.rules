@@ -1,0 +1,232 @@
+; Stand-in rules for toyshort. Hand-written and unproved. See docs/rules.md.
+
+; Constants and addresses
+
+select constant_small
+  (value #c)
+  MOVI rd=$dst imm=c
+
+select constant
+  (value #c)
+  LDPC rd=$dst target=pool(c)
+
+select symbol
+  (value @s)
+  LDPC rd=$dst target=pool(@s)
+
+select copy
+  (copy $a)
+  MOV rd=$dst rs=$a
+
+; Stack
+
+select add_sp_to_sp
+  (add sp #c) -> sp
+  ADDSP imm=c
+
+select add_sp
+  (add sp #c)
+  MOVSP rd=$t
+  ADDI rd=$t -> $dst imm=c
+
+select load32_sp
+  (load32 sp)
+  LDSP rd=$dst imm=0
+
+select load32_sp_offset
+  (load32 (add sp #c))
+  LDSP rd=$dst imm=c
+
+select store32_sp
+  (store32 sp $v)
+  STSP rs=$v imm=0
+
+select store32_sp_offset
+  (store32 (add sp #c) $v)
+  STSP rs=$v imm=c
+
+; Arithmetic
+
+select add
+  (add $a $b)
+  ADD rd=$a -> $dst rs=$b
+
+select add_constant
+  (add $a #c)
+  ADDI rd=$a -> $dst imm=c
+
+select sub
+  (sub $a $b)
+  SUB rd=$a -> $dst rs=$b
+
+select and
+  (and $a $b)
+  AND rd=$a -> $dst rs=$b
+
+select or
+  (or $a $b)
+  OR rd=$a -> $dst rs=$b
+
+select xor
+  (xor $a $b)
+  XOR rd=$a -> $dst rs=$b
+
+select shl
+  (shl $a $b)
+  SLL rd=$a -> $dst rs=$b
+
+select shl_constant
+  (shl $a #c)
+  SLLI rd=$a -> $dst shamt=c
+
+select shru
+  (shru $a $b)
+  SRL rd=$a -> $dst rs=$b
+
+select shru_constant
+  (shru $a #c)
+  SRLI rd=$a -> $dst shamt=c
+
+select shrs
+  (shrs $a $b)
+  SRA rd=$a -> $dst rs=$b
+
+select shrs_constant
+  (shrs $a #c)
+  SRAI rd=$a -> $dst shamt=c
+
+rewrite sext8
+  (sext8 $a)
+  (shrs (shl $a 24) 24)
+
+rewrite sext16
+  (sext16 $a)
+  (shrs (shl $a 16) 16)
+
+; Memory
+
+select load8s
+  (load8s $a)
+  LB rd=$dst imm=0 rb=$a
+
+select load8s_offset
+  (load8s (add $a #c))
+  LB rd=$dst imm=c rb=$a
+
+select load8u
+  (load8u $a)
+  LBU rd=$dst imm=0 rb=$a
+
+select load8u_offset
+  (load8u (add $a #c))
+  LBU rd=$dst imm=c rb=$a
+
+select load16s
+  (load16s $a)
+  LH rd=$dst imm=0 rb=$a
+
+select load16s_offset
+  (load16s (add $a #c))
+  LH rd=$dst imm=c rb=$a
+
+select load16u
+  (load16u $a)
+  LHU rd=$dst imm=0 rb=$a
+
+select load16u_offset
+  (load16u (add $a #c))
+  LHU rd=$dst imm=c rb=$a
+
+select load32
+  (load32 $a)
+  LW rd=$dst imm=0 rb=$a
+
+select load32_offset
+  (load32 (add $a #c))
+  LW rd=$dst imm=c rb=$a
+
+select store8
+  (store8 $a $v)
+  SB rs=$v imm=0 rb=$a
+
+select store8_offset
+  (store8 (add $a #c) $v)
+  SB rs=$v imm=c rb=$a
+
+select store16
+  (store16 $a $v)
+  SH rs=$v imm=0 rb=$a
+
+select store16_offset
+  (store16 (add $a #c) $v)
+  SH rs=$v imm=c rb=$a
+
+select store32
+  (store32 $a $v)
+  SW rs=$v imm=0 rb=$a
+
+select store32_offset
+  (store32 (add $a #c) $v)
+  SW rs=$v imm=c rb=$a
+
+; Branches
+
+select branch_eq
+  (branch (eq $a $b) @l)
+  CMP rs=$a rb=$b
+  BEQ target=@l
+
+select branch_eq_constant
+  (branch (eq $a #c) @l)
+  CMPI rs=$a imm=c
+  BEQ target=@l
+
+select branch_ne
+  (branch (ne $a $b) @l)
+  CMP rs=$a rb=$b
+  BNE target=@l
+
+select branch_ne_constant
+  (branch (ne $a #c) @l)
+  CMPI rs=$a imm=c
+  BNE target=@l
+
+select branch_lts
+  (branch (lts $a $b) @l)
+  CMP rs=$a rb=$b
+  BLT target=@l
+
+select branch_lts_constant
+  (branch (lts $a #c) @l)
+  CMPI rs=$a imm=c
+  BLT target=@l
+
+select branch_ges
+  (branch (ges $a $b) @l)
+  CMP rs=$a rb=$b
+  BGE target=@l
+
+select branch_ges_constant
+  (branch (ges $a #c) @l)
+  CMPI rs=$a imm=c
+  BGE target=@l
+
+select branch_ltu
+  (branch (ltu $a $b) @l)
+  CMP rs=$a rb=$b
+  BCC target=@l
+
+select branch_ltu_constant
+  (branch (ltu $a #c) @l)
+  CMPI rs=$a imm=c
+  BCC target=@l
+
+select branch_geu
+  (branch (geu $a $b) @l)
+  CMP rs=$a rb=$b
+  BCS target=@l
+
+select branch_geu_constant
+  (branch (geu $a #c) @l)
+  CMPI rs=$a imm=c
+  BCS target=@l

@@ -1,0 +1,303 @@
+; Stand-in rules for toymixed. Hand-written and unproved. See docs/rules.md.
+
+; Constants and addresses
+
+select constant_small
+  (value #c)
+  ADDI rd=$dst rs1=zero imm=c
+
+select constant
+  (value #c)
+  MOVI32 rd=$dst imm=c
+
+select symbol
+  (value @s)
+  MOVI32 rd=$dst imm=@s
+
+select copy
+  (copy $a)
+  CMV rd=$dst rs1=$a
+
+; Arithmetic
+
+select add
+  (add $a $b)
+  ADD rd=$dst rs1=$a rs2=$b
+
+select add_constant
+  (add $a #c)
+  ADDI rd=$dst rs1=$a imm=c
+
+select add_constant_32
+  (add $a #c)
+  ADDI32 rd=$dst rs1=$a imm=c
+
+select sub
+  (sub $a $b)
+  SUB rd=$dst rs1=$a rs2=$b
+
+select and
+  (and $a $b)
+  AND rd=$dst rs1=$a rs2=$b
+
+select and_constant
+  (and $a #c)
+  ANDI rd=$dst rs1=$a imm=c
+
+select or
+  (or $a $b)
+  OR rd=$dst rs1=$a rs2=$b
+
+select or_constant
+  (or $a #c)
+  ORI rd=$dst rs1=$a imm=c
+
+select xor
+  (xor $a $b)
+  XOR rd=$dst rs1=$a rs2=$b
+
+select xor_constant
+  (xor $a #c)
+  XORI rd=$dst rs1=$a imm=c
+
+select shl
+  (shl $a $b)
+  SLL rd=$dst rs1=$a rs2=$b
+
+select shl_constant
+  (shl $a #c)
+  SLLI rd=$dst rs1=$a shamt=c
+
+select shru
+  (shru $a $b)
+  SRL rd=$dst rs1=$a rs2=$b
+
+select shru_constant
+  (shru $a #c)
+  SRLI rd=$dst rs1=$a shamt=c
+
+select shrs
+  (shrs $a $b)
+  SRA rd=$dst rs1=$a rs2=$b
+
+select shrs_constant
+  (shrs $a #c)
+  SRAI rd=$dst rs1=$a shamt=c
+
+rewrite sext8
+  (sext8 $a)
+  (shrs (shl $a 24) 24)
+
+rewrite sext16
+  (sext16 $a)
+  (shrs (shl $a 16) 16)
+
+; Comparisons
+
+select ltu
+  (ltu $a $b)
+  SLTU rd=$dst rs1=$a rs2=$b
+
+select ltu_constant
+  (ltu $a #c)
+  SLTIU rd=$dst rs1=$a imm=c
+
+select lts
+  (lts $a $b)
+  SLT rd=$dst rs1=$a rs2=$b
+
+select lts_constant
+  (lts $a #c)
+  SLTI rd=$dst rs1=$a imm=c
+
+select eq_zero
+  (eq $a 0)
+  SLTIU rd=$dst rs1=$a imm=1
+
+select ne_zero
+  (ne $a 0)
+  SLTU rd=$dst rs1=zero rs2=$a
+
+rewrite eq
+  (eq $a $b)
+  (eq (xor $a $b) 0)
+
+rewrite ne
+  (ne $a $b)
+  (ne (xor $a $b) 0)
+
+rewrite leu
+  (leu $a $b)
+  (xor (ltu $b $a) 1)
+
+rewrite gtu
+  (gtu $a $b)
+  (ltu $b $a)
+
+rewrite geu
+  (geu $a $b)
+  (xor (ltu $a $b) 1)
+
+rewrite les
+  (les $a $b)
+  (xor (lts $b $a) 1)
+
+rewrite gts
+  (gts $a $b)
+  (lts $b $a)
+
+rewrite ges
+  (ges $a $b)
+  (xor (lts $a $b) 1)
+
+; Conditional moves
+
+select select_eq_zero
+  (select (eq $c 0) $a $b)
+  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
+
+select select_ne_zero
+  (select (ne $c 0) $a $b)
+  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
+
+select select_eq
+  (select (eq $x $y) $a $b)
+  XOR rd=$c rs1=$x rs2=$y
+  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
+
+select select_ne
+  (select (ne $x $y) $a $b)
+  XOR rd=$c rs1=$x rs2=$y
+  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
+
+select select_ltu
+  (select (ltu $x $y) $a $b)
+  SLTU rd=$c rs1=$x rs2=$y
+  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
+
+select select_leu
+  (select (leu $x $y) $a $b)
+  SLTU rd=$c rs1=$y rs2=$x
+  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
+
+select select_gtu
+  (select (gtu $x $y) $a $b)
+  SLTU rd=$c rs1=$y rs2=$x
+  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
+
+select select_geu
+  (select (geu $x $y) $a $b)
+  SLTU rd=$c rs1=$x rs2=$y
+  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
+
+select select_lts
+  (select (lts $x $y) $a $b)
+  SLT rd=$c rs1=$x rs2=$y
+  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
+
+select select_les
+  (select (les $x $y) $a $b)
+  SLT rd=$c rs1=$y rs2=$x
+  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
+
+select select_gts
+  (select (gts $x $y) $a $b)
+  SLT rd=$c rs1=$y rs2=$x
+  CMOVNZ rd=$b -> $dst rs1=$a rs2=$c
+
+select select_ges
+  (select (ges $x $y) $a $b)
+  SLT rd=$c rs1=$x rs2=$y
+  CMOVZ rd=$b -> $dst rs1=$a rs2=$c
+
+; Memory
+
+select load8s
+  (load8s $a)
+  LB rd=$dst imm=0 rs1=$a
+
+select load8s_offset
+  (load8s (add $a #c))
+  LB rd=$dst imm=c rs1=$a
+
+select load8u
+  (load8u $a)
+  LBU rd=$dst imm=0 rs1=$a
+
+select load8u_offset
+  (load8u (add $a #c))
+  LBU rd=$dst imm=c rs1=$a
+
+select load16s
+  (load16s $a)
+  LH rd=$dst imm=0 rs1=$a
+
+select load16s_offset
+  (load16s (add $a #c))
+  LH rd=$dst imm=c rs1=$a
+
+select load16u
+  (load16u $a)
+  LHU rd=$dst imm=0 rs1=$a
+
+select load16u_offset
+  (load16u (add $a #c))
+  LHU rd=$dst imm=c rs1=$a
+
+select load32
+  (load32 $a)
+  LW rd=$dst imm=0 rs1=$a
+
+select load32_offset
+  (load32 (add $a #c))
+  LW rd=$dst imm=c rs1=$a
+
+select store8
+  (store8 $a $v)
+  SB rs2=$v imm=0 rs1=$a
+
+select store8_offset
+  (store8 (add $a #c) $v)
+  SB rs2=$v imm=c rs1=$a
+
+select store16
+  (store16 $a $v)
+  SH rs2=$v imm=0 rs1=$a
+
+select store16_offset
+  (store16 (add $a #c) $v)
+  SH rs2=$v imm=c rs1=$a
+
+select store32
+  (store32 $a $v)
+  SW rs2=$v imm=0 rs1=$a
+
+select store32_offset
+  (store32 (add $a #c) $v)
+  SW rs2=$v imm=c rs1=$a
+
+; Branches
+
+select branch_eq
+  (branch (eq $a $b) @l)
+  BEQ rs1=$a rs2=$b target=@l
+
+select branch_ne
+  (branch (ne $a $b) @l)
+  BNE rs1=$a rs2=$b target=@l
+
+select branch_lts
+  (branch (lts $a $b) @l)
+  BLT rs1=$a rs2=$b target=@l
+
+select branch_ges
+  (branch (ges $a $b) @l)
+  BGE rs1=$a rs2=$b target=@l
+
+select branch_ltu
+  (branch (ltu $a $b) @l)
+  BLTU rs1=$a rs2=$b target=@l
+
+select branch_geu
+  (branch (geu $a $b) @l)
+  BGEU rs1=$a rs2=$b target=@l

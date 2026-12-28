@@ -1,0 +1,391 @@
+; Stand-in rules for Lanai. Hand-written and unproved. See docs/rules.md.
+
+; Constants and addresses. `r0` reads 0 and `r1` reads all ones.
+
+select constant_low
+  (value #c)
+  SLI imm=c rd=$dst
+
+select constant_high
+  (value #c)
+  OR_RI_HI rs1=r0 imm=c rd=$dst
+
+select constant_negative
+  (value #c)
+  AND_RI_LO rs1=r1 imm=c rd=$dst
+
+select constant
+  (value #c)
+  OR_RI_HI rs1=r0 imm=c & 0xffff0000 rd=$high
+  OR_RI_LO rs1=$high imm=c & 0xffff rd=$dst
+
+select symbol
+  (value @s)
+  OR_RI_HI rs1=r0 imm=reloc("hi", @s) rd=$high
+  OR_RI_LO rs1=$high imm=reloc("lo", @s) rd=$dst
+
+select copy
+  (copy $a)
+  OR_R rs1=$a rs2=r0 rd=$dst
+
+; Arithmetic
+
+select add
+  (add $a $b)
+  ADD_R rs1=$a rs2=$b rd=$dst
+
+select add_low
+  (add $a #c)
+  ADD_RI_LO rs1=$a imm=c rd=$dst
+
+select add_high
+  (add $a #c)
+  ADD_RI_HI rs1=$a imm=c rd=$dst
+
+select sub
+  (sub $a $b)
+  SUB_R rs1=$a rs2=$b rd=$dst
+
+select and
+  (and $a $b)
+  AND_R rs1=$a rs2=$b rd=$dst
+
+select and_low
+  (and $a #c)
+  AND_RI_LO rs1=$a imm=c rd=$dst
+
+select and_high
+  (and $a #c)
+  AND_RI_HI rs1=$a imm=c rd=$dst
+
+select or
+  (or $a $b)
+  OR_R rs1=$a rs2=$b rd=$dst
+
+select or_low
+  (or $a #c)
+  OR_RI_LO rs1=$a imm=c rd=$dst
+
+select or_high
+  (or $a #c)
+  OR_RI_HI rs1=$a imm=c rd=$dst
+
+select xor
+  (xor $a $b)
+  XOR_R rs1=$a rs2=$b rd=$dst
+
+select xor_low
+  (xor $a #c)
+  XOR_RI_LO rs1=$a imm=c rd=$dst
+
+select xor_high
+  (xor $a #c)
+  XOR_RI_HI rs1=$a imm=c rd=$dst
+
+select add_negative
+  (add $a #c)
+  SUB_RI_LO rs1=$a imm=-c rd=$dst
+
+; One instruction shifts left by a positive distance and right by a negative one.
+
+select shl
+  (shl $a $b)
+  SH_R rs1=$a rs2=$b rd=$dst
+
+select shl_constant
+  (shl $a #c)
+  SH_RI rs1=$a imm=c rd=$dst
+
+select shru
+  (shru $a $b)
+  SUB_R rs1=r0 rs2=$b rd=$distance
+  SH_R rs1=$a rs2=$distance rd=$dst
+
+select shru_constant
+  (shru $a #c)
+  SH_RI rs1=$a imm=-c rd=$dst
+
+select shrs
+  (shrs $a $b)
+  SUB_R rs1=r0 rs2=$b rd=$distance
+  SHA_R rs1=$a rs2=$distance rd=$dst
+
+select shrs_constant
+  (shrs $a #c)
+  SHA_RI rs1=$a imm=-c rd=$dst
+
+rewrite sext8
+  (sext8 $a)
+  (shrs (shl $a 24) 24)
+
+rewrite sext16
+  (sext16 $a)
+  (shrs (shl $a 16) 16)
+
+; Memory
+
+select load8u
+  (load8u $a)
+  ULDB_SPLS_ZERO rs1=$a rd=$dst
+
+select load8u_offset
+  (load8u (add $a #c))
+  ULDB_SPLS imm=c rs1=$a rd=$dst
+
+select load8s
+  (load8s $a)
+  LDB_SPLS_ZERO rs1=$a rd=$dst
+
+select load8s_offset
+  (load8s (add $a #c))
+  LDB_SPLS imm=c rs1=$a rd=$dst
+
+select load16u
+  (load16u $a)
+  ULDH_SPLS_ZERO rs1=$a rd=$dst
+
+select load16u_offset
+  (load16u (add $a #c))
+  ULDH_SPLS imm=c rs1=$a rd=$dst
+
+select load16s
+  (load16s $a)
+  LDH_SPLS_ZERO rs1=$a rd=$dst
+
+select load16s_offset
+  (load16s (add $a #c))
+  LDH_SPLS imm=c rs1=$a rd=$dst
+
+select load32
+  (load32 $a)
+  LD_RM_ZERO rs1=$a rd=$dst
+
+select load32_offset
+  (load32 (add $a #c))
+  LD_RM imm=c rs1=$a rd=$dst
+
+select store8
+  (store8 $a $v)
+  STB_SPLS_ZERO rd=$v rs1=$a
+
+select store8_offset
+  (store8 (add $a #c) $v)
+  STB_SPLS rd=$v imm=c rs1=$a
+
+select store16
+  (store16 $a $v)
+  STH_SPLS_ZERO rd=$v rs1=$a
+
+select store16_offset
+  (store16 (add $a #c) $v)
+  STH_SPLS rd=$v imm=c rs1=$a
+
+select store32
+  (store32 $a $v)
+  ST_RM_ZERO rd=$v rs1=$a
+
+select store32_offset
+  (store32 (add $a #c) $v)
+  ST_RM rd=$v imm=c rs1=$a
+
+; Comparisons
+
+select branch_eq
+  (branch (eq $a $b) @l)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  BEQ target=@l
+
+select branch_eq_constant
+  (branch (eq $a #c) @l)
+  SUBS_RI_LO rs1=$a imm=c rd=r0
+  BEQ target=@l
+
+select branch_ne
+  (branch (ne $a $b) @l)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  BNE target=@l
+
+select branch_ne_constant
+  (branch (ne $a #c) @l)
+  SUBS_RI_LO rs1=$a imm=c rd=r0
+  BNE target=@l
+
+select branch_ltu
+  (branch (ltu $a $b) @l)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  BULT target=@l
+
+select branch_ltu_constant
+  (branch (ltu $a #c) @l)
+  SUBS_RI_LO rs1=$a imm=c rd=r0
+  BULT target=@l
+
+select branch_leu
+  (branch (leu $a $b) @l)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  BULE target=@l
+
+select branch_leu_constant
+  (branch (leu $a #c) @l)
+  SUBS_RI_LO rs1=$a imm=c rd=r0
+  BULE target=@l
+
+select branch_gtu
+  (branch (gtu $a $b) @l)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  BUGT target=@l
+
+select branch_gtu_constant
+  (branch (gtu $a #c) @l)
+  SUBS_RI_LO rs1=$a imm=c rd=r0
+  BUGT target=@l
+
+select branch_geu
+  (branch (geu $a $b) @l)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  BUGE target=@l
+
+select branch_geu_constant
+  (branch (geu $a #c) @l)
+  SUBS_RI_LO rs1=$a imm=c rd=r0
+  BUGE target=@l
+
+select branch_lts
+  (branch (lts $a $b) @l)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  BLT target=@l
+
+select branch_lts_constant
+  (branch (lts $a #c) @l)
+  SUBS_RI_LO rs1=$a imm=c rd=r0
+  BLT target=@l
+
+select branch_les
+  (branch (les $a $b) @l)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  BLE target=@l
+
+select branch_les_constant
+  (branch (les $a #c) @l)
+  SUBS_RI_LO rs1=$a imm=c rd=r0
+  BLE target=@l
+
+select branch_gts
+  (branch (gts $a $b) @l)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  BGT target=@l
+
+select branch_gts_constant
+  (branch (gts $a #c) @l)
+  SUBS_RI_LO rs1=$a imm=c rd=r0
+  BGT target=@l
+
+select branch_ges
+  (branch (ges $a $b) @l)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  BGE target=@l
+
+select branch_ges_constant
+  (branch (ges $a #c) @l)
+  SUBS_RI_LO rs1=$a imm=c rd=r0
+  BGE target=@l
+
+select eq
+  (eq $a $b)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SCC rd=$dst cond=eq
+
+select ne
+  (ne $a $b)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SCC rd=$dst cond=ne
+
+select ltu
+  (ltu $a $b)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SCC rd=$dst cond=ult
+
+select leu
+  (leu $a $b)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SCC rd=$dst cond=ule
+
+select gtu
+  (gtu $a $b)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SCC rd=$dst cond=ugt
+
+select geu
+  (geu $a $b)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SCC rd=$dst cond=uge
+
+select lts
+  (lts $a $b)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SCC rd=$dst cond=lt
+
+select les
+  (les $a $b)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SCC rd=$dst cond=le
+
+select gts
+  (gts $a $b)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SCC rd=$dst cond=gt
+
+select ges
+  (ges $a $b)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SCC rd=$dst cond=ge
+
+select select_eq
+  (select (eq $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SEL rs1=$c rs2=$d rd=$dst cond=eq
+
+select select_ne
+  (select (ne $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SEL rs1=$c rs2=$d rd=$dst cond=ne
+
+select select_ltu
+  (select (ltu $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SEL rs1=$c rs2=$d rd=$dst cond=ult
+
+select select_leu
+  (select (leu $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SEL rs1=$c rs2=$d rd=$dst cond=ule
+
+select select_gtu
+  (select (gtu $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SEL rs1=$c rs2=$d rd=$dst cond=ugt
+
+select select_geu
+  (select (geu $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SEL rs1=$c rs2=$d rd=$dst cond=uge
+
+select select_lts
+  (select (lts $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SEL rs1=$c rs2=$d rd=$dst cond=lt
+
+select select_les
+  (select (les $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SEL rs1=$c rs2=$d rd=$dst cond=le
+
+select select_gts
+  (select (gts $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SEL rs1=$c rs2=$d rd=$dst cond=gt
+
+select select_ges
+  (select (ges $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SEL rs1=$c rs2=$d rd=$dst cond=ge

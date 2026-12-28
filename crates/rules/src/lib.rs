@@ -78,6 +78,9 @@ pub enum Operand {
     },
     /// The operand's value, modulo 2^32.
     Number(Number),
+    /// The name that is written as this number, for an operand with names. ARM's
+    /// shift distances are such names.
+    Named(Number),
     /// `@s`, a symbol or label. `reloc("%hi", @s)` asks for the part that a
     /// relocation with this operator stores.
     Symbol {
