@@ -44,3 +44,4 @@ So the same physical register has different names before and after a call. An ar
 | Instructions must be a whole number of bytes, at most 64 bits | LLVM's fixed-width encoding tables work in bytes, and larger encodings use a different interface |
 | At most two delay slots | A delay slot is an instruction after a branch that runs even if the branch is taken. Lanai has two after a load into the program counter, and no tested ISA has more. |
 | Memory must be one address space | The specification has a single memory |
+| A PC-relative load or store must not round the address of the instruction | No relocation in `isa-abi` rounds. The 16-bit ARM instruction set, Thumb, rounds down to a multiple of four when it loads a constant near the code. |
