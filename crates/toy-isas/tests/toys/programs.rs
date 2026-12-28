@@ -1,9 +1,12 @@
 //! Small programs, which test how instructions work together: calls, delay
 //! slots, stack use, loops, and constants stored near the code.
-use isa_spec::{evaluator::Runner, machine::Endianness, semantic_matching::BitWord};
-use toy_isas::{toyflags, toymin, toymixed, toyshort};
+use isa_spec::{evaluator::Runner, semantic_matching::BitWord};
+use toy_isas::{
+    asm::{Arg, Item, Toy},
+    toyflags, toymin, toymixed, toyshort,
+};
 
-use crate::{Toy, set_byte};
+use crate::set_byte;
 use Arg::{To, Value};
 use Item::{Align, Inst, Label, Word32};
 
@@ -11,66 +14,11 @@ const CODE: u32 = 0x100;
 const DATA: i64 = 0x400;
 const STACK_TOP: u32 = 0x500;
 
-#[derive(Clone, Copy)]
-enum Arg {
-    Value(i64),
-    /// The distance to a label.
-    To(&'static str),
-}
-
-enum Item<'a> {
-    Label(&'static str),
-    Inst(&'static str, &'a [Arg]),
-    Word32(u32),
-    Align(usize),
-}
-
-/// The bytes of `program`. `address_of` gives the address of a label.
-fn assemble(toy: &Toy, program: &[Item], address_of: &dyn Fn(&str) -> u32) -> Vec<u8> {
-    let mut bytes = vec![];
-    for item in program {
-        let here = CODE + bytes.len() as u32;
-        match item {
-            Label(_) => {}
-            Inst(form, args) => {
-                let distance = |label| i64::from(address_of(label)) - i64::from(here);
-                let args = args.iter().map(|arg| match arg {
-                    Value(value) => *value,
-                    To(label) => distance(label),
-                });
-                bytes.extend(toy.encode(form, &args.collect::<Vec<_>>()));
-            }
-            Word32(value) => bytes.extend(match toy.machine.data_endianness {
-                Endianness::Little => value.to_le_bytes(),
-                Endianness::Big => value.to_be_bytes(),
-            }),
-            Align(alignment) => bytes.resize(bytes.len().next_multiple_of(*alignment), 0),
-        }
-    }
-    bytes
-}
-
 /// Runs `program` up to the label `exit`. Returns the general registers and the
 /// first eight bytes of data.
 fn run(toy: &Toy, program: &[Item]) -> (Vec<u32>, Vec<u8>) {
-    // Sizes do not depend on labels, so any distance that every operand can
-    // hold is enough to find the addresses.
-    let address_of = |label: &str| {
-        let is_label = |item: &Item| matches!(item, Label(name) if *name == label);
-        let position = program.iter().position(is_label).expect(label);
-        let mut address = CODE as usize;
-        for item in &program[..position] {
-            address = match item {
-                Label(_) => address,
-                Inst(form, _) => address + toy.size(form),
-                Word32(_) => address + 4,
-                Align(alignment) => address.next_multiple_of(*alignment),
-            };
-        }
-        address as u32
-    };
     let mut state = toy.state(CODE);
-    for (address, byte) in (CODE..).zip(assemble(toy, program, &address_of)) {
+    for (address, byte) in (CODE..).zip(toy.assemble(CODE, program)) {
         set_byte(&mut state, address, byte);
     }
     for address in DATA as u32..STACK_TOP {
@@ -80,7 +28,7 @@ fn run(toy: &Toy, program: &[Item]) -> (Vec<u32>, Vec<u8>) {
     let top = BitWord::new(STACK_TOP.into(), 32);
     state.registers.insert(sp.into(), top);
 
-    let exit = address_of("exit");
+    let exit = toy.address_of(CODE, program, "exit");
     let pc = u128::from(toy.machine.isa.pc.identifier);
     let mut runner = Runner::new(toy.machine).unwrap();
     for _ in 0..500 {

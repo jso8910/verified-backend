@@ -1,0 +1,329 @@
+mod elf;
+
+use isa_abi::{Abi, registers::ReturnAddress};
+use isa_spec::{
+    evaluator::Fault,
+    machine::{Endianness, Machine},
+};
+use sim::{Device, Failure, Program, Reason};
+use toy_isas::{
+    asm::{
+        Arg::{To, Value},
+        Item::{self, Inst, Label, Word32},
+        Toy,
+    },
+    toyflags, toymin,
+};
+
+use elf::{ABSOLUTE, CODE, CONTENTS, DATA, DATA_BYTES, EXIT, Elf, OUTPUT, STACK_TOP, Symbol};
+
+fn load(toy: &Toy, abi: &Abi, program: &[Item]) -> Program {
+    let file = Elf::new(toy, abi, program).bytes();
+    Program::load(toy.machine, abi, &file).unwrap()
+}
+
+/// Sets r13 to zero, to use addresses as offsets.
+const ZERO: Item = Inst("XOR", &[Value(13), Value(13), Value(13)]);
+
+fn at(address: u32) -> i64 {
+    address.into()
+}
+
+/// Clang and LLD built the program. It gives the same output on this computer.
+#[test]
+fn a_linked_c_program_runs() {
+    let machine = isa_riscv::machine();
+    let file = include_bytes!("../data/program.elf");
+    let program = Program::load(&machine, &isa_riscv::abi::ilp32(), file).unwrap();
+    let exit = program.run(10_000).unwrap();
+    let output = String::from_utf8(exit.output).unwrap();
+    assert_eq!(output, include_str!("../data/program.out"));
+    assert_eq!(exit.status, 42);
+
+    // The program is unchanged by the first run.
+    assert_eq!(program.run(exit.steps).unwrap().steps, exit.steps);
+    let call = |name, arguments: &[u32]| {
+        let address = program.symbol(name).unwrap();
+        program.call(address, arguments, 1000).unwrap().results[0]
+    };
+    assert_eq!(call("factorial", &[5]), 120);
+    assert_eq!(call("mix", &[100, 7]), (100 ^ 7) / 3 + 100 % 7);
+    assert_eq!(program.symbol("missing"), None);
+}
+
+/// Output, initialized and zeroed data, and both byte orders.
+#[test]
+fn toy_programs_run() {
+    let toys: [(Machine, Abi); 2] = [
+        (toymin::machine(), toymin::abi()),
+        (toyflags::machine(), toyflags::abi()),
+    ];
+    for (machine, abi) in toys {
+        let toy = Toy::new(machine);
+        let program = [
+            ZERO,
+            Inst("LBU", &[Value(1), Value(at(DATA + 1)), Value(13)]),
+            Inst("SB", &[Value(1), Value(at(OUTPUT)), Value(13)]),
+            Inst(
+                "LBU",
+                &[Value(1), Value(at(DATA + DATA_BYTES - 1)), Value(13)],
+            ),
+            Inst("SB", &[Value(1), Value(at(OUTPUT)), Value(13)]),
+            Inst("LW", &[Value(1), Value(at(DATA)), Value(13)]),
+            Inst("SW", &[Value(1), Value(at(DATA + 4)), Value(13)]),
+            Inst("LW", &[Value(2), Value(at(DATA + 4)), Value(13)]),
+            Inst("SW", &[Value(2), Value(-4), Value(14)]),
+            Inst("LW", &[Value(3), Value(-4), Value(14)]),
+            Inst("SW", &[Value(3), Value(at(EXIT)), Value(13)]),
+        ];
+        let exit = load(&toy, &abi, &program).run(11).unwrap();
+        let word = CONTENTS[..4].try_into().unwrap();
+        let status = match toy.machine.data_endianness {
+            Endianness::Little => u32::from_le_bytes(word),
+            Endianness::Big => u32::from_be_bytes(word),
+        };
+        assert_eq!((exit.status, &exit.output[..]), (status, &[2, 0][..]));
+        assert_eq!(exit.steps, 11);
+    }
+}
+
+#[test]
+fn faults_are_reported() {
+    let toy = Toy::new(toymin::machine());
+    let run = |instruction: Item| {
+        let program = load(&toy, &toymin::abi(), &[ZERO, Label("bad"), instruction]);
+        program.run(100).unwrap_err()
+    };
+    let memory = |address, fault| Reason::Memory { address, fault };
+    let load_word = |address| run(Inst("LW", &[Value(1), Value(at(address)), Value(13)]));
+    let store = |form, address| run(Inst(form, &[Value(1), Value(at(address)), Value(13)]));
+
+    let cases = [
+        (load_word(0x6000), memory(0x6000, Fault::Unmapped)),
+        (store("SW", 0x6000), memory(0x6000, Fault::Unmapped)),
+        // Only half of the word is there.
+        (load_word(DATA + 8), memory(DATA + 8, Fault::Unmapped)),
+        (load_word(EXIT + 4), memory(EXIT + 4, Fault::Unmapped)),
+        (store("SW", CODE), memory(CODE, Fault::ReadOnly)),
+        (load_word(DATA + 1), memory(DATA + 1, Fault::Misaligned)),
+        (load_word(OUTPUT), Reason::Device(Device::Output)),
+        (load_word(EXIT), Reason::Device(Device::Exit)),
+        (store("SW", OUTPUT), Reason::Device(Device::Output)),
+        (store("SB", EXIT), Reason::Device(Device::Exit)),
+        (store("SH", EXIT + 2), Reason::Device(Device::Exit)),
+    ];
+    for (failure, reason) in cases {
+        assert_eq!(failure.reason, reason);
+        assert_eq!((failure.pc, failure.steps), (CODE + 4, 1));
+        assert_eq!(failure.location, Some(("bad".into(), 0)));
+    }
+
+    let failure = run(Inst("J", &[To("bad")]));
+    assert_eq!((failure.reason, failure.steps), (Reason::StepLimit, 100));
+    let failure = run(Word32(u32::MAX));
+    assert!(matches!(failure.reason, Reason::Step(_)));
+    assert_eq!(failure.instruction, None);
+    // The program continues after its last instruction.
+    let failure = run(Inst("NOP", &[]));
+    assert_eq!(failure.reason, memory(CODE + 8, Fault::Unmapped));
+}
+
+#[test]
+fn failures_say_where_and_what() {
+    let toy = Toy::new(toymin::machine());
+    let program = [
+        Label("main"),
+        ZERO,
+        Inst("ADDI", &[Value(1), Value(13), Value(b'!'.into())]),
+        Inst("SB", &[Value(1), Value(at(OUTPUT)), Value(13)]),
+        Inst("LW", &[Value(1), Value(at(DATA + 1)), Value(13)]),
+    ];
+    let failure = load(&toy, &toymin::abi(), &program).run(100).unwrap_err();
+    let expected = "memory at 0x2001: misaligned
+  at 0x100c <main+0xc>: lw r1, 8193(r13)
+  after 3 steps
+  output: \"!\"";
+    assert_eq!(failure.to_string(), expected);
+}
+
+#[test]
+fn symbols_and_the_entry_point_come_from_the_file() {
+    let toy = Toy::new(toyflags::machine());
+    let abi = toyflags::abi();
+    let program = [
+        Label("first"),
+        Inst("NOP", &[]),
+        Label("main"),
+        Inst("J", &[To("first")]),
+        Inst("J", &[To("main")]),
+    ];
+    let mut elf = Elf::new(&toy, &abi, &program);
+    elf.entry = CODE + 4;
+    let mut add = |name: &str, address, section, global| {
+        elf.symbols.push(Symbol {
+            name: name.into(),
+            address,
+            section,
+            global,
+        });
+    };
+    // A static function of another file, which must not replace the global one.
+    add("main", CODE, 1, false);
+    // None of these names a place in the code.
+    add("$x", CODE + 8, 1, false);
+    add("", CODE + 8, 1, false);
+    add("number", CODE + 8, ABSOLUTE, true);
+    let program = Program::load(toy.machine, &abi, &elf.bytes()).unwrap();
+    assert_eq!(program.symbol("main"), Some(CODE + 4));
+    // A jump cannot be in a delay slot.
+    let failure = program.run(10).unwrap_err();
+    assert_eq!((failure.pc, failure.steps), (CODE + 8, 1));
+    assert_eq!(failure.location, Some(("main".into(), 4)));
+    let text = failure.instruction.unwrap();
+    assert!(text.ends_with(" 0x1004 <main>"), "{text}");
+}
+
+/// Registers and the stack start with the same arbitrary values in every run.
+#[test]
+fn uninitialized_state_is_not_zero() {
+    let toy = Toy::new(toymin::machine());
+    for load_stack in [
+        Inst("NOP", &[]),
+        Inst("LW", &[Value(5), Value(-64), Value(14)]),
+    ] {
+        let store = Inst("SW", &[Value(5), Value(at(EXIT)), Value(13)]);
+        let program = load(&toy, &toymin::abi(), &[ZERO, load_stack, store]);
+        let exit = program.run(3).unwrap();
+        assert_ne!(exit.status, 0);
+        assert_eq!(program.run(3), Ok(exit));
+    }
+}
+
+/// On the toy with a delay slot, so that a call ends after the slot.
+#[test]
+fn calls_must_follow_the_abi() {
+    let toy = Toy::new(toyflags::machine());
+    let program = [
+        Label("sum"),
+        Inst("ADDI", &[Value(14), Value(14), Value(-4)]),
+        Inst("SW", &[Value(7), Value(0), Value(14)]),
+        Inst("ADD", &[Value(7), Value(0), Value(1)]),
+        Inst("MOV", &[Value(0), Value(7)]),
+        Inst("LW", &[Value(7), Value(0), Value(14)]),
+        Inst("JR", &[Value(15)]),
+        Inst("ADDI", &[Value(14), Value(14), Value(4)]),
+        Label("saved_register"),
+        Inst("JR", &[Value(15)]),
+        Inst("ADDI", &[Value(7), Value(7), Value(1)]),
+        Label("stack_pointer"),
+        Inst("JR", &[Value(15)]),
+        Inst("ADDI", &[Value(14), Value(14), Value(-4)]),
+        Label("callers_stack"),
+        Inst("LBU", &[Value(1), Value(5), Value(14)]),
+        Inst("ADDI", &[Value(1), Value(1), Value(1)]),
+        Inst("JR", &[Value(15)]),
+        Inst("SB", &[Value(1), Value(5), Value(14)]),
+        Label("exits"),
+        ZERO,
+        Inst("SW", &[Value(0), Value(at(EXIT)), Value(13)]),
+    ];
+    let program = load(&toy, &toyflags::abi(), &program);
+    let call = |name, arguments: &[u32]| {
+        let address = program.symbol(name).unwrap();
+        program.call(address, arguments, 100)
+    };
+    let sum = call("sum", &[40, 2]).unwrap();
+    assert_eq!((sum.results[0], sum.steps), (42, 7));
+
+    let reason = |name| call(name, &[9]).unwrap_err().reason;
+    assert_eq!(reason("saved_register"), Reason::Register("r7".into()));
+    assert_eq!(reason("stack_pointer"), Reason::Register("r14".into()));
+    let changed = STACK_TOP - 256 + 5;
+    assert_eq!(reason("callers_stack"), Reason::Stack(changed));
+    assert_eq!(reason("exits"), Reason::Exited(9));
+}
+
+/// A call that pushes the return address, as on Lanai, and one that stores it
+/// below the stack pointer.
+#[test]
+fn return_addresses_can_be_on_the_stack() {
+    let toy = Toy::new(toymin::machine());
+    let call = |offset, pop| -> Result<u32, Failure> {
+        let mut abi = toymin::abi();
+        abi.registers.return_address = ReturnAddress::Stack { offset };
+        let program = [
+            Inst("LW", &[Value(15), Value(offset.into()), Value(14)]),
+            Inst("ADDI", &[Value(14), Value(14), Value(pop)]),
+            Inst("JR", &[Value(15)]),
+        ];
+        let call = load(&toy, &abi, &program).call(CODE, &[42], 100)?;
+        Ok(call.results[0])
+    };
+    assert_eq!(call(0, 4), Ok(42));
+    assert_eq!(call(-4, 0), Ok(42));
+    for (offset, pop) in [(0, 0), (-4, 4)] {
+        let failure = call(offset, pop).unwrap_err();
+        assert_eq!(failure.reason, Reason::Register("r14".into()));
+    }
+}
+
+#[test]
+fn wrong_files_are_refused() {
+    let toy = Toy::new(toymin::machine());
+    let abi = toymin::abi();
+    let load = |change: &dyn Fn(&mut Elf)| {
+        let mut elf = Elf::new(&toy, &abi, &[Inst("NOP", &[])]);
+        change(&mut elf);
+        Program::load(toy.machine, &abi, &elf.bytes()).map(drop)
+    };
+    assert_eq!(load(&|_| ()), Ok(()));
+    let machine = abi.elf.machine;
+    let wrong_machine = format!("the file is for ELF machine 40, not {machine}");
+    let device = |elf: &mut Elf, name: &str, address| {
+        let mut symbols = elf.symbols.iter_mut();
+        symbols.find(|symbol| symbol.name == name).unwrap().address = address;
+    };
+    let cases: [(&str, &dyn Fn(&mut Elf)); 9] = [
+        ("the file is Big endian", &|e| {
+            e.endianness = Endianness::Big
+        }),
+        (&wrong_machine, &|e| e.machine = 40),
+        ("the file is not a linked executable", &|e| e.kind = 1),
+        ("the program has no symbol `vb_exit`", &|e| {
+            e.symbols.retain(|symbol| symbol.name != "vb_exit");
+        }),
+        ("a segment is larger in the file than in memory", &|e| {
+            e.segments[1].3 = 5;
+        }),
+        ("the stack would start below address 0", &|e| {
+            device(e, "vb_stack_top", 0x8_0000);
+        }),
+        (
+            "addresses 0x2000..0x200a and 0x2009..0x200a overlap",
+            &|e| {
+                device(e, "vb_output", DATA + 9);
+            },
+        ),
+        (
+            "addresses 0x1000..0x1004 and 0x1002..0x100c overlap",
+            &|e| {
+                e.segments[1].0 = CODE + 2;
+            },
+        ),
+        ("the program does not fit in 32-bit addresses", &|e| {
+            device(e, "vb_exit", u32::MAX);
+        }),
+    ];
+    for (expected, change) in cases {
+        assert_eq!(load(change), Err(expected.into()));
+    }
+    let refused = |file: &[u8]| {
+        Program::load(toy.machine, &abi, file)
+            .map(drop)
+            .unwrap_err()
+    };
+    assert!(refused(b"text").starts_with("invalid ELF file: "));
+    let mut wide = Elf::new(&toy, &abi, &[]).bytes();
+    wide[4] = 2;
+    assert_eq!(refused(&wide), "expected a 32-bit ELF file, not Elf64");
+}

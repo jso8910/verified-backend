@@ -12,6 +12,7 @@ publish = false
 anyhow = "1"
 emit = { path = "crates/emit" }
 model = { path = "crates/model" }
+object = { version = "0.41", default-features = false, features = ["read_core", "elf"] }
 rand = "0.10.2"
 toy-isas = { path = "crates/toy-isas" }
 isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "2b00780a3326e5b4b56fc2327dad40f9eccacf52" }
