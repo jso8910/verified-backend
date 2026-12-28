@@ -1,5 +1,5 @@
-//! The other files of the machine-code layer, and stand-ins for the parts that
-//! are not generated yet. They differ between targets only in a few values.
+//! The other files of the machine-code layer. They differ between targets only in
+//! a few values.
 use isa_abi::Abi;
 use isa_spec::machine::{Endianness, word_to_bits};
 use model::{IdiomOperand, TargetModel};

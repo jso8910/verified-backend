@@ -258,7 +258,7 @@ void @ID@FrameLowering::processFunctionBeforeFrameFinalized(
   // last objects are.
   int64_t Size = 0;
   for (const MachineBasicBlock &MBB : MF)
-    Size += MBB.size() * MaxExpandedSize;
+    Size += MBB.size() * MaxExpandedSize + MBB.getAlignment().value();
   if (!STI.getInstrInfo()->isBranchOffsetInRange(JUMP, alignTo(Size, 16)))
     for (int I = 0; I < 2; ++I)
       MF.getInfo<@ID@MachineFunctionInfo>()->JumpSlots.push_back(

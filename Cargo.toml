@@ -31,3 +31,10 @@ unsafe_code = "forbid"
 # Z3 checks and program simulation are too slow without optimization.
 [profile.dev]
 opt-level = 1
+
+# Tests run whole programs in the simulator, which is too slow without this.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.sim]
+opt-level = 2

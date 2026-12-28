@@ -133,30 +133,36 @@ void @ID@AsmPrinter::emitWord(const MachineInstr &MI) {
 }
 
 void @ID@AsmPrinter::emitInstruction(const MachineInstr *MI) {
+  if (MI->getOpcode() == @ID@::WORD)
+    return emitWord(*MI);
+  const TargetInstrInfo &TII = *MF->getSubtarget().getInstrInfo();
+  unsigned Size = 0;
+  auto Emit = [&](const MCInst &Inst) {
+    EmitToStreamer(*OutStreamer, Inst);
+    Size += TII.get(Inst.getOpcode()).getSize();
+  };
   MachineBasicBlock::const_instr_iterator I = MI->getIterator();
   MachineBasicBlock::const_instr_iterator E = MI->getParent()->instr_end();
   do {
     if (I->isBundle() || I->isMetaInstruction())
       continue;
-    if (I->getOpcode() == @ID@::WORD) {
-      emitWord(*I);
-      continue;
-    }
     ArrayRef<@ID@::IdiomStep> Idiom = @ID@::idiomOf(I->getOpcode());
     if (Idiom.empty()) {
       MCInst Inst;
       lowerMachineInstr(*I, Inst);
-      EmitToStreamer(*OutStreamer, Inst);
+      Emit(Inst);
       continue;
     }
     MCOperand Argument;
     if (I->getNumExplicitOperands() > 0)
       lowerOperand(I->getOperand(0), Argument);
     for (const @ID@::IdiomStep &Step : Idiom)
-      EmitToStreamer(*OutStreamer, @ID@::build(Step, Argument));
+      Emit(@ID@::build(Step, Argument));
   } while (++I != E && I->isInsideBundle());
   for (unsigned Slot = 0; Slot < @ID@::freeDelaySlots(*MI); ++Slot)
-    EmitToStreamer(*OutStreamer, @ID@::nop());
+    Emit(@ID@::nop());
+  // The distances of branches and words depend on this.
+  assert(Size == TII.getInstSizeInBytes(*MI) && "LLVM knows another size");
 }
 
 char @ID@AsmPrinter::ID = 0;

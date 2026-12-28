@@ -17,13 +17,22 @@ cargo run -p cli -- model rv32im     # print what the generators know about a ta
 scripts/e2e.sh rv32im model          # compare that with the expected model
 cargo run -p cli -- check-rules toymin tests/unproved-rules/toymin.rules   # test hand-written rules
 cargo run -p cli -- generate DIR rv32im or1k    # write LLVM targets to DIR
-scripts/e2e.sh rv32im mc             # build LLVM with the targets and test their machine code
+scripts/e2e.sh rv32im mc             # build LLVM with the targets and test them
 ```
 
 `cargo run -p cli -- list` prints the known ISAs. After an intended change of a model, read the difference and run the second command again with `--update`.
 
-So far, `generate` writes the machine-code layer of a target: registers and instructions, encoder, disassembler, assembly printer and parser, object files and LLD support. It also writes Clang's half of the target: C types and how calls pass their values. The compiler itself is a stand-in that only lets LLVM build. The parts of a target are listed in [llvm/README.md](llvm/README.md).
+`generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only rules so far are [hand-written and unproved](tests/unproved-rules), so `generate` needs `--rules DIR --allow-unproved` for a target that compiles C, and that target is only for tests.
 
-The machine-code layer is tested, not proved. `scripts/e2e.sh ISA mc` compares LLVM's tools with the ISA's syntax table and the ABI's relocations on random instructions and values. The first run builds LLVM, which takes long. Hand-written cases for the assembler are in [tests/asm](tests/asm). It also compares the LLVM IR of 2,000 random C calls with the ABI.
+## What is tested
+
+Nothing in a generated target is proved yet. `scripts/e2e.sh ISA mc` builds LLVM, which takes long the first time, and then runs these tests:
+
+- **Assembler, disassembler and linker:** random instructions and values, compared with the ISA's syntax table and the ABI's relocations, and with an independent assembler if there is one. Hand-written cases are in [tests/asm](tests/asm).
+- **Calls:** random C calls, compared with the ABI.
+- **Instruction selection and stack frames:** random functions in LLVM's languages, run in a simulator.
+- **C programs:** [28 programs](tests/c) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
+
+The simulator uses the same ISA specification as the generator. It finds mistakes in the generator, but not in the specification. QEMU can find both.
 
 The model comes from the ISA specification and the ABI, which are trusted. Claims about all operand values are checked with Z3, and tests compare the model with runs of single instructions. The code that derives the model is tested, not proved.

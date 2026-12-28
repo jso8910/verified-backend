@@ -170,6 +170,7 @@ Chosen by Claude, and open to change.
 - LLVM's branch relaxation makes branches longer. How far one reaches comes from its encoding.
 - A jump to a place out of reach goes through a register. If none is free, it saves one in a stack slot, which large functions reserve.
 - A load of a constant or address from near the code has the value itself as its operand. One late pass places all these words. It assumes that every branch grows as much as it can, so that later changes never move a word out of reach.
+- A call uses the ISA's own call instruction if that reaches at least 512 KiB, and otherwise a register. `-mcmodel=large` makes all calls use a register. LLD reports a call that does not reach.
 - If the ABI has no relocation for such a load, as for ARM's `ldr r0, [pc, #4]`, the word must be in the same section, and the assembler fills in the distance.
 
 ## Stand-in rules †
@@ -195,6 +196,7 @@ Chosen by Claude, and open to change.
 - Every value is legalized to 32 bits first. An operation that no rule covers becomes others in LLVM's code, or a call to compiler-rt. The tool splits loads and stores itself, because LLVM's version refuses or miscompiles big-endian ones.
 - A comparison or `select` without a rule becomes the opposite comparison or a branch.
 - A load is never part of a larger pattern, so ISAs with arithmetic on memory get slower code than they could.
+- Nothing combines operations yet, because the LLM will supply rules for that. Until then the code is correct but slow. For example, an array index is multiplied by the size of an element even if that is 2, and a sign-extending load becomes a load and two shifts.
 - Not supported, with an error: traps, fences and other rare intrinsics, and calculations with 128-bit floating point.
 - The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
 - `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.

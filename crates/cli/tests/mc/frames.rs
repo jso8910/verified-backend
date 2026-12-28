@@ -13,6 +13,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use sim::Program;
 
 use crate::{
+    branches::reach,
     codegen::{assert_error, format_mir, mir_reg_of, return_mir},
     run::{call, compile},
     tools::Tools,
@@ -1000,6 +1001,47 @@ fn check_calls(tester: &Tester, tools: &Tools) {
     }
 }
 
+/// Jumps that are too long for the ISA's instruction, forwards and backwards,
+/// while every register is in use.
+fn check_long_jumps(tester: &Tester, tools: &Tools) {
+    let model = tester.model;
+    let Some(reach) = reach(model, model.idioms.jump.form) else {
+        println!("jumps reach too far to test long ones");
+        return;
+    };
+    let registers = &tester.allocatable;
+    let live = registers.join(", ");
+    let mut source = String::new();
+    for (index, result) in registers.iter().enumerate() {
+        let define = registers.iter().enumerate();
+        let define = define.map(|(n, r)| format!("    {r} = P_FRAME_ADDR %stack.0, {}\n", 4 * n));
+        let define = define.collect::<String>();
+        let copy = match &tester.results[0] {
+            to if to == result => String::new(),
+            to => format!("    {to} = COPY {result}\n"),
+        };
+        let returns = copy + tester.return_results().as_str();
+        let gap = 2 * reach;
+        let body = format!(
+            "    successors: %bb.3\n{define}    JUMP %bb.3\n\
+             \x20 bb.1:\n    liveins: {live}\n{returns}\
+             \x20 bb.2 (align {gap}):\n    successors: %bb.3\n    liveins: {live}\n\
+             \x20 bb.3:\n    successors: %bb.1\n    liveins: {live}\n    JUMP %bb.1\n"
+        );
+        let size = 4 * registers.len() as u32;
+        source += &tester.text(&format!("far{index}"), &[(size, 4)], 0, false, false, &body);
+    }
+    let arguments = [&FROM_FRAMES[..], &["-O0"]].concat();
+    let program = compile(model, tools, "long-jumps.mir", &source, &arguments, &[]);
+    let mut caller = program.caller();
+    let mut call = |index| call(&program, &mut caller, &format!("far{index}"), &[])[0];
+    let first = call(0);
+    for (index, register) in registers.iter().enumerate() {
+        assert_eq!(call(index), first + 4 * index as u32, "{register}");
+    }
+    println!("long jumps keep {} registers", registers.len());
+}
+
 /// The same functions with and without instructions in delay slots.
 fn check_delay_slots(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     let model = tester.model;
@@ -1094,6 +1136,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
     check_random(&tester, tools, &mut rng);
     check_alignment(&tester, tools);
     check_calls(&tester, tools);
+    check_long_jumps(&tester, tools);
     check_call_register(&tester, tools);
     check_delay_slots(&tester, tools, &mut rng);
 }

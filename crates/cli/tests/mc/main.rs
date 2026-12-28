@@ -1,6 +1,7 @@
 //! Tests of the machine-code layer that `vb generate` writes, with LLVM's tools
 //! built from it. `scripts/e2e.sh ISA mc` builds them and runs this.
 mod assembler;
+mod branches;
 mod calls;
 mod clang;
 mod codegen;
@@ -58,6 +59,7 @@ checks! {
     c_programs: |t| run::check_programs(t.isa, t.model, t.tools);
     embench: |t| run::check_embench(t.isa, t.model, t.tools);
     stack_frames: |t| frames::check(t.model, t.tools);
+    distances: |t| branches::check(t.model, t.tools);
     selection: |t| select::check(t.model, t.tools);
     round_trips: |t| forms::check(t.model, t.tools);
     objects: |t| forms::check_object(t.model, t.machine_number, t.tools);
