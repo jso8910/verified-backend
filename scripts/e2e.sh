@@ -55,6 +55,7 @@ mc)
     build=${VB_BUILD:-$(basename "$PWD")}
     scripts/build-llvm.sh --targets "$targets" "$build" \
         llvm-mc lld yaml2obj llvm-objdump clang llc
+    scripts/fetch-embench.sh
     # LLVM's verifier reports errors by aborting, which some tests expect.
     ulimit -c 0
     VB_ISA=$isa \

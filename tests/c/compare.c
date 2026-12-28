@@ -82,8 +82,8 @@ int main(void) {
     /* A comparison is 0 or 1, so that other bits of it are 0. */
     uint32_t bits = 0u;
     for (uint32_t i = 0; i < 4u; i++) {
-        uint32_t less = (uint32_t)(vb_u32(i) < vb_u32(2u));
-        bits = (bits << 8) | ((less & 1u) << 4) | (less & 2u) | (less & 3u);
+        bits = (bits << 8) | ((uint32_t)(vb_u32(i) < vb_u32(2u)) & 2u) << 4 |
+               ((uint32_t)(vb_u32(i) < vb_u32(2u)) & 3u);
     }
     vb_hex32_nl(bits);
 
