@@ -11,6 +11,7 @@
 - The sampler in `crates/model` mixes numbers with SplitMix64: Guy L. Steele Jr., Doug Lea and Christine H. Flood, [Fast Splittable Pseudorandom Number Generators](https://doi.org/10.1145/2660193.2660195), OOPSLA 2014. The constants are those of Sebastiano Vigna's public-domain version.
 - The C++ templates in [crates/emit](../crates/emit) were written for this project by Claude. They use LLVM's interfaces, and follow the structure of its targets where noted.
 - [crates/sim](../crates/sim) was written for this project by Gemini, through the agy command-line tool, and Claude, who simplified it and rewrote the tests. It reads programs with [`object`](https://github.com/gimli-rs/object), Apache-2.0 OR MIT.
+- The programs in [tests/c](../tests/c) were written for this project by Gemini, through the agy command-line tool, and Claude, who fixed and checked them. `sha256.c` follows FIPS 180-4.
 
 Background only, nothing copied:
 
