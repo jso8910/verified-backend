@@ -1,0 +1,139 @@
+//! Registers, memory and devices of a running program.
+use isa_spec::{
+    bit::Bit,
+    evaluator::{Fault, ReadState, State as WriteState},
+    isa_specification::ArchitecturalRegister,
+    semantic_matching::BitWord,
+};
+use rand::{prelude::*, rngs::StdRng};
+
+use crate::{Device, Program, load::Region};
+
+pub struct State<'a> {
+    program: &'a Program,
+    /// Indexed by identifier.
+    registers: Vec<Option<BitWord>>,
+    regions: Vec<Region>,
+    pub output: Vec<u8>,
+    /// Bytes stored to the exit device, in memory order.
+    exit: Vec<u8>,
+}
+
+impl<'a> State<'a> {
+    /// Registers and the stack hold arbitrary values that are the same in every
+    /// run, so that a program which reads them too early is likely to fail.
+    pub fn new(program: &'a Program) -> Self {
+        let mut rng = StdRng::seed_from_u64(0);
+        let mut registers = vec![];
+        let isa = &program.machine.isa;
+        for register in isa.registers.iter().chain([&isa.pc]) {
+            let index = usize::from(register.identifier);
+            registers.resize(registers.len().max(index + 1), None);
+            let value = rng.random::<u128>() >> (128 - u32::from(register.width));
+            registers[index] = Some(BitWord::new(value, register.width.into()));
+        }
+        let mut regions = program.regions.clone();
+        let stack = regions.last_mut().expect("the stack is the last region");
+        rng.fill(&mut stack.data[..]);
+        Self {
+            program,
+            registers,
+            regions,
+            output: vec![],
+            exit: vec![],
+        }
+    }
+
+    pub fn get(&self, register: ArchitecturalRegister) -> u32 {
+        let value = self.registers[usize::from(register.identifier)];
+        value.expect("the ISA has the register").value as u32
+    }
+
+    pub fn set(&mut self, register: ArchitecturalRegister, value: u32) {
+        let value = BitWord::new(value.into(), register.width.into());
+        self.registers[usize::from(register.identifier)] = Some(value);
+    }
+
+    pub fn exit_status(&self) -> Option<u32> {
+        if self.exit.is_empty() {
+            return None;
+        }
+        let order = self.program.machine.data_endianness;
+        Some(number(&order.bits_from_bytes(&self.exit)) as u32)
+    }
+
+    /// The bytes from `address` up to the end of its region.
+    pub fn bytes_at(&self, address: u32) -> &[u8] {
+        let region = self.region(address.into());
+        region.map_or(&[], |(region, offset)| &region.data[offset..])
+    }
+
+    fn region(&self, address: u128) -> Option<(&Region, usize)> {
+        let address = u64::try_from(address).ok()?;
+        let region = self.regions.iter().find(|r| r.range().contains(&address))?;
+        Some((region, (address - region.start) as usize))
+    }
+}
+
+/// The number with these bits, most significant first.
+pub fn number(bits: &[Bit]) -> u64 {
+    let bits = bits.iter().map(|bit| u64::from(*bit == Bit::High));
+    bits.fold(0, |number, bit| number << 1 | bit)
+}
+
+impl ReadState for State<'_> {
+    fn read_register(&self, selector: BitWord) -> Result<BitWord, Fault> {
+        let register = self.registers.get(selector.value as usize);
+        register.copied().flatten().ok_or(Fault::Unmapped)
+    }
+
+    fn register_width(&self, selector: BitWord) -> Result<u16, Fault> {
+        self.read_register(selector).map(|value| value.width)
+    }
+
+    fn read_byte(&self, address: u128) -> Result<u8, Fault> {
+        let (region, offset) = self.region(address).ok_or(Fault::Unmapped)?;
+        Ok(region.data[offset])
+    }
+
+    fn check_store(&self, address: u128) -> Result<(), Fault> {
+        match self.region(address) {
+            Some((region, _)) if !region.writable => Err(Fault::ReadOnly),
+            // `check_access` has already refused other sizes.
+            None if self.program.device_at(address as u32).is_none() => Err(Fault::Unmapped),
+            _ => Ok(()),
+        }
+    }
+
+    fn check_access(&self, address: u128, bytes: u16) -> Result<(), Fault> {
+        let fits = match self.program.device_at(address as u32) {
+            Some((start, device)) => {
+                u128::from(start) == address && u16::from(device.bytes()) == bytes
+            }
+            // Bytes of another region or a device may follow.
+            None => self
+                .region(address)
+                .is_some_and(|(region, offset)| offset + usize::from(bytes) <= region.data.len()),
+        };
+        if fits { Ok(()) } else { Err(Fault::Unmapped) }
+    }
+}
+
+impl WriteState for State<'_> {
+    fn write_register(&mut self, selector: BitWord, value: BitWord) {
+        self.registers[selector.value as usize] = Some(value);
+    }
+
+    fn write_byte(&mut self, address: u128, value: u8) {
+        match self.program.device_at(address as u32) {
+            Some((_, Device::Output)) => self.output.push(value),
+            Some((_, Device::Exit)) => self.exit.push(value),
+            None => {
+                let mut regions = self.regions.iter_mut();
+                let region = regions.find(|r| r.range().contains(&(address as u64)));
+                let region = region.expect("the store was checked");
+                region.data[(address as u64 - region.start) as usize] = value;
+            }
+        }
+    }
+}

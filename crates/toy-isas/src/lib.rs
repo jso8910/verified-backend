@@ -1,5 +1,6 @@
 //! Small invented ISAs for testing backend generators, a deterministic random
 //! encoding generator, and ISAs that the generator must refuse.
+pub mod asm;
 mod common;
 mod fixed32;
 pub mod random;
