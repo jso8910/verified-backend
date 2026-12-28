@@ -2,6 +2,7 @@
 //! them. Encodings and assembly text are in the table of `forms.rs` instead.
 use std::{collections::HashSet, fmt::Write};
 
+use isa_abi::registers::Preservation;
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 use model::{Destination, InstructionModel, TargetModel};
 
@@ -12,14 +13,30 @@ use crate::{
 };
 
 pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
+    let constants: HashSet<_> = model
+        .abi
+        .registers
+        .constants
+        .iter()
+        .map(|(register, _)| *register)
+        .collect();
     let mut registers = String::new();
     for role in &model.abi.registers.roles {
         let (name, number) = (names::register(role), role.register.identifier);
         let text = names::string(&role.name);
-        writeln!(registers, "def {name} : VBRegister<{number}, {text}>;")
-            .expect("writing to a string");
+        let prefix = if constants.contains(&role.register) {
+            "let isConstant = true in "
+        } else {
+            ""
+        };
+        writeln!(
+            registers,
+            "{prefix}def {name} : VBRegister<{number}, {text}>;"
+        )
+        .expect("writing to a string");
     }
     let mut classes = Classes::new(model);
+    let reg_bank_class = classes.name(members(model, |register| register.width == 32));
     let mut instructions = String::new();
     for index in 0..model.instructions.len() {
         let instruction = instruction(model, index, &mut classes);
@@ -36,6 +53,18 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
             names(model, &flags),
         ),
     };
+    let callee_saved = members(model, |register| {
+        model
+            .abi
+            .registers
+            .get(register)
+            .is_some_and(|role| role.preservation == Preservation::Callee)
+    });
+    let callee_saved = match &*callee_saved {
+        [] => "(add)".into(),
+        _ => format!("(add {})", names(model, &callee_saved)),
+    };
+    let stack_pointer = names::register_of(model, model.abi.registers.stack_pointer)?;
     template!("Target.td").fill(
         files,
         &[
@@ -44,6 +73,9 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
             ("ALLOCATABLE", &names(model, &classes.sets[0])),
             ("CLASSES", &classes.definitions(model)),
             ("FLAGS", &flags),
+            ("CALLEE_SAVED", &callee_saved),
+            ("REG_BANK_CLASS", &reg_bank_class),
+            ("STACK_POINTER", &stack_pointer),
             ("INSTRUCTIONS", &instructions),
         ],
     );
@@ -168,8 +200,7 @@ fn properties(
     let (mut uses, mut defs) = (vec![], vec![]);
     for (register, access) in &facts.implicit {
         let name = names::register_of(model, *register)?;
-        // A register that may keep its old value depends on it.
-        if access.read || access.write == model::Write::Sometimes {
+        if access.needs_old_value() {
             uses.push(name.clone());
         }
         if access.write != model::Write::Never {
@@ -365,6 +396,26 @@ mod tests {
             operand.registers[0].1.width = 1;
             let error = described(&model).unwrap_err();
             assert!(error.contains("names a flag"), "{error}");
+        });
+    }
+
+    #[test]
+    fn constants_and_callee_saved_regs_are_described() {
+        with_model("toymin", |model| {
+            let text = described(&model).unwrap();
+            let csr =
+                "def CSR : CalleeSavedRegs<(add R_R7, R_R8, R_R9, R_R10, R_R11, R_R12, R_R13)>;";
+            assert!(text.contains(csr), "{text}");
+            assert!(text.contains("def GPRRegBank : RegisterBank<\"GPR\", [Registers1]>;"));
+            assert!(text.contains("let Defs = [R_R14], Uses = [R_R14] in {"));
+            assert!(!text.contains("isConstant = true"));
+        });
+        with_model("toymixed", |model| {
+            let text = described(&model).unwrap();
+            assert!(
+                text.contains("let isConstant = true in def R_R0 : VBRegister<0, \"r0\">;"),
+                "{text}"
+            );
         });
     }
 }

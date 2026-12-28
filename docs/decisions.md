@@ -142,6 +142,16 @@ The generator is tested on toy ISAs, RV32IM, ARM32, OpenRISC 1000 and Lanai.
 - A branch may write the address after it when it is not taken. That counts as not jumping.
 - A solver query that takes longer than 5 seconds is an error. The model never depends on the speed of the computer.
 
+## Code generation †
+
+Chosen by Claude, and open to change.
+
+- The files for code generation are next to `Target.td`. `ABI.h` has the registers' roles and other facts from the ABI. The C++ files are the same for every ISA.
+- There is no scheduling model yet.
+- A relocation operator is a flag on LLVM's operand. In LLVM's machine code text, `%hi` is `vb-hi`.
+- The size of a branch includes its delay slots, because LLVM places branches before the slots are filled.
+- **Missing:** RV32IM jumps with `jal zero`, which LLVM takes for a call, so it leaves out the label of a block that only this jump reaches. Jumps need an instruction of their own that LLVM knows to be a branch.
+
 ## Stand-in rules †
 
 Compiling a program needs the parts that the LLM will supply. Until the prover exists, small hand-written rule files take their place in tests. They are marked unproved, and the tool refuses them unless it is given `--allow-unproved`.

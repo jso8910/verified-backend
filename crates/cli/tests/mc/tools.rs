@@ -11,7 +11,7 @@ use isa_spec::{
     syntax::{AsmInstruction, OperandNames, Token},
 };
 use model::TargetModel;
-use object::{Object, ObjectSection, read::elf::ElfFile32};
+use object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile32};
 
 pub struct Tools {
     /// Where the tools are.
@@ -83,8 +83,11 @@ impl Tools {
             output: text(output.stdout),
             errors: text(output.stderr),
         };
-        // LLVM can print an error and crash later.
-        assert!(output.status.code().is_some(), "{tool}: {}", run.errors);
+        // LLVM can print an error and crash later. Only its verifier ends with a
+        // signal on purpose.
+        let is_verifier = run.errors.contains("*** Bad machine code");
+        let crashed = output.status.code().is_none() && !is_verifier;
+        assert!(!crashed, "{tool}: {}", run.errors);
         run
     }
 
@@ -98,6 +101,12 @@ impl Tools {
         let triple = format!("--target={}", self.triple);
         let arguments = [&[triple.as_str()], arguments].concat();
         self.run("clang", &arguments, &[file])
+    }
+
+    pub fn llc(&self, arguments: &[&str], file: &Path) -> Run {
+        let triple = format!("-mtriple={}", self.triple);
+        let arguments = [&[triple.as_str()], arguments].concat();
+        self.run("llc", &arguments, &[file])
     }
 
     /// Links object files with `.text` at `address`.
@@ -114,6 +123,9 @@ pub struct ElfFile {
     pub flags: u32,
     /// How many relocations `.text` has.
     pub relocations: usize,
+    pub machine: u16,
+    pub big_endian: bool,
+    pub symbols: Vec<String>,
 }
 
 impl ElfFile {
@@ -121,10 +133,24 @@ impl ElfFile {
         let data = fs::read(path).unwrap();
         let elf = ElfFile32::<object::Endianness>::parse(&*data).unwrap();
         let text = elf.section_by_name(".text").expect("has .text");
+        let big_endian = data[5] == 2;
+        let machine_bytes = [data[18], data[19]];
+        let machine = if big_endian {
+            u16::from_be_bytes(machine_bytes)
+        } else {
+            u16::from_le_bytes(machine_bytes)
+        };
+        let symbols = elf
+            .symbols()
+            .filter_map(|symbol| symbol.name().ok().map(str::to_owned))
+            .collect();
         Self {
             text: text.data().unwrap().to_vec(),
             flags: elf.elf_header().e_flags.get(elf.endian()).0,
             relocations: text.relocations().count(),
+            machine,
+            big_endian,
+            symbols,
         }
     }
 }

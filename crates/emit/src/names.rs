@@ -5,7 +5,7 @@
 //! other.
 use std::collections::HashMap;
 
-use isa_abi::registers::RegisterRole;
+use isa_abi::registers::{RegisterRole, ReturnAddress};
 use isa_spec::{isa_specification::ArchitecturalRegister, machine::Endianness, syntax::AsmForm};
 use model::TargetModel;
 
@@ -21,6 +21,38 @@ pub fn register_of(model: &TargetModel, register: ArchitecturalRegister) -> Resu
         let id = register.identifier;
         format!("the ABI gives register {id} no name")
     })
+}
+
+/// Enumerator of the return-address register, or `NoRegister` when calls place
+/// it on the stack.
+pub(crate) fn return_address(model: &TargetModel) -> Result<String, String> {
+    match model.abi.registers.return_address {
+        ReturnAddress::Register(register) => register_of(model, register),
+        ReturnAddress::Stack { .. } => Ok(format!("{}::NoRegister", model.names.id)),
+    }
+}
+
+/// Enumerator of the program counter, or `NoRegister` if the ABI gives it no
+/// name.
+pub(crate) fn program_counter(model: &TargetModel) -> String {
+    match model.abi.registers.get(model.machine.isa.pc) {
+        Some(role) => register(role),
+        None => format!("{}::NoRegister", model.names.id),
+    }
+}
+
+/// MIR target-flag name for a relocation operator such as `%hi`.
+pub fn target_flag_name(operator: &str) -> String {
+    let clean = |c: char| match c {
+        c if c.is_ascii_alphanumeric() => c.to_ascii_lowercase(),
+        _ => '-',
+    };
+    let body: String = operator
+        .trim_start_matches('%')
+        .chars()
+        .map(clean)
+        .collect();
+    format!("vb-{body}")
 }
 
 /// Opcode of the LLVM instruction for an assembly form, such as `I_ADD`.
@@ -81,5 +113,12 @@ mod tests {
     fn strings_are_escaped() {
         assert_eq!(string(r#"a"b\"#), r#""a\"b\\""#);
         assert_eq!(string("\t1é"), r#""\0111\303\251""#);
+    }
+
+    #[test]
+    fn target_flag_names_are_valid_mir_identifiers() {
+        assert_eq!(target_flag_name("%hi"), "vb-hi");
+        assert_eq!(target_flag_name("%pcrel_hi"), "vb-pcrel-hi");
+        assert_eq!(target_flag_name("lo"), "vb-lo");
     }
 }
