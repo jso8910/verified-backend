@@ -394,12 +394,17 @@ impl Parser<'_> {
                 })
             }
             (OperandKind::RegisterList, _) => Err("rules cannot use register lists".into()),
-            (OperandKind::Names(names), Some(Token::Name(text) | Token::Text(text))) => {
-                self.next();
-                let found = names.iter().find(|(_, name)| *name == text);
-                let (value, _) =
-                    found.ok_or_else(|| format!("\"{text}\" is not one of its names"))?;
-                Ok(Operand::Number(Number::Literal((*value).into())))
+            (OperandKind::Names(names), Some(token)) => {
+                if let Token::Name(text) | Token::Text(text) = &token
+                    && let Some((value, _)) = names.iter().find(|(_, name)| name == text)
+                {
+                    self.next();
+                    return Ok(Operand::Number(Number::Literal((*value).into())));
+                }
+                if let Token::Text(text) = token {
+                    return Err(format!("\"{text}\" is not one of its names"));
+                }
+                Ok(Operand::Named(self.number()?))
             }
             (_, Some(Token::Marked('@', symbol))) => {
                 self.next();

@@ -1,25 +1,62 @@
 //! Which rule applies, and what no rule covers.
-use isa_spec::syntax::ResolvedOperand;
+use isa_spec::{
+    bit::{Bit, BitPattern},
+    syntax::OperandKind,
+};
 use model::TargetModel;
 
 use crate::{
     Action, Node, Operand, Rule, RuleSet,
-    number::{Constants, Number},
+    number::Constants,
     operation::{Binary, Comparison, OPERATIONS, Operation},
 };
 
-/// The operand value that stands for `number`, whose upper bits do not matter
-/// because registers have 32 bits. `None` if the operand has no such value.
-pub fn encodable(
-    operand: &ResolvedOperand,
-    number: &Number,
+/// The value of an operand that is a number, or `None` if it does not fit. The
+/// number's upper bits do not matter, because registers have 32 bits.
+pub fn operand_value(
+    model: &TargetModel,
+    form: usize,
+    operand: usize,
+    value: &Operand,
     constants: &Constants,
 ) -> Result<Option<i64>, String> {
-    let number = number.evaluate(constants)?;
+    let resolved = &model.syntax.forms[form].operands[operand];
+    let number = match value {
+        Operand::Number(number) | Operand::Named(number) => number.evaluate(constants)?,
+        _ => return Ok(None),
+    };
+    if let (Operand::Named(_), OperandKind::Names(names)) = (value, &resolved.operand.kind) {
+        let text = format!("{}{number}", model.syntax.syntax.immediate_prefix);
+        let named = names.iter().find(|(_, name)| *name == text);
+        return Ok(named.map(|(value, _)| (*value).into()));
+    }
     let same = [number, i64::from(number as u32), i64::from(number as i32)];
-    Ok(same
-        .into_iter()
-        .find(|value| operand.encode(*value).is_ok()))
+    let mut same = same.into_iter();
+    Ok(same.find(|value| resolved.encode(*value).is_ok()))
+}
+
+/// Whether the ISA allows a form with these values for some choice of the other
+/// operands. It can refuse a number that an operand has bits for: Lanai's load
+/// with an offset of 0 is another form.
+pub fn allows(model: &TargetModel, form: usize, known: &[(usize, i64)]) -> Result<bool, String> {
+    let form = &model.syntax.forms[form];
+    let mut mask = 0;
+    let mut bits = 0;
+    for &(operand, value) in known {
+        let operand = &form.operands[operand];
+        mask |= operand.insert(u64::MAX);
+        bits |= operand.insert(operand.encode(value)?);
+    }
+    let agrees = |encoding: &BitPattern| {
+        let encoding = encoding.bits.iter().rev().enumerate();
+        encoding.into_iter().all(|(index, bit)| match bit {
+            _ if mask >> index & 1 == 0 => true,
+            Bit::High => bits >> index & 1 == 1,
+            Bit::Low => bits >> index & 1 == 0,
+            _ => true,
+        })
+    };
+    Ok(form.encodings.iter().any(agrees))
 }
 
 impl Rule {
@@ -31,13 +68,17 @@ impl Rule {
             return Ok(false);
         }
         for step in self.steps() {
-            let operands = &model.syntax.forms[step.form].operands;
-            for (operand, value) in operands.iter().zip(&step.operands) {
-                if let Operand::Number(number) = value
-                    && encodable(operand, number, constants)?.is_none()
-                {
-                    return Ok(false);
+            let mut known = vec![];
+            for (index, operand) in step.operands.iter().enumerate() {
+                if let Operand::Number(_) | Operand::Named(_) = operand {
+                    match operand_value(model, step.form, index, operand, constants)? {
+                        Some(value) => known.push((index, value)),
+                        None => return Ok(false),
+                    }
                 }
+            }
+            if !allows(model, step.form, &known)? {
+                return Ok(false);
             }
         }
         Ok(true)

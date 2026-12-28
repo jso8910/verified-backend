@@ -12,9 +12,10 @@ use isa_spec::{
     bit::BitPattern,
     evaluator::{PcConvention, PreparedInstruction, ReadState, State, evaluate_with_endianness},
     instruction_semantics::{Expr, constant},
-    isa_specification::{ArchitecturalRegister, DecodeMatch},
+    isa_specification::{ArchitecturalRegister, DecodeIndex},
     machine::{Endianness, word_to_bits},
     semantic_matching::{BitWord, MachineState},
+    syntax::OperandKind,
 };
 use model::{TargetModel, Write};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -25,7 +26,7 @@ use crate::{
     number::Constants,
     operation::{Meaning, Operation},
     registers::{Assignment, Registers},
-    select::encodable,
+    select::{allows, operand_value},
 };
 
 /// How many random inputs to try for each one that a rule applies to.
@@ -47,10 +48,14 @@ impl From<String> for Stop {
 /// Runs a rule on `runs` inputs. The error describes the first difference.
 pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<(), String> {
     let registers = Registers::new(model, rule)?;
+    let decoder = model.machine.isa.decode_index();
     let mut rng = StdRng::seed_from_u64(1);
     for _ in 0..runs {
         let mut skips = 0;
-        while let Err(stop) = Run::new(model, rule, registers.assign(&mut rng)?, &mut rng).run() {
+        loop {
+            let assignment = registers.assign(&mut rng)?;
+            let run = Run::new(model, &decoder, rule, assignment, &mut rng);
+            let Err(stop) = run.run() else { break };
             match stop {
                 Stop::Mistake(mistake) => return Err(mistake),
                 Stop::Skip(reason) if skips == ATTEMPTS => {
@@ -78,6 +83,7 @@ pub(crate) fn random_word(rng: &mut StdRng) -> u32 {
 /// One choice of registers, constants and addresses.
 struct Run<'r> {
     model: &'r TargetModel<'r>,
+    decoder: &'r DecodeIndex<'r>,
     rule: &'r Rule,
     assignment: Assignment,
     constants: Constants,
@@ -93,6 +99,7 @@ struct Run<'r> {
 impl<'r> Run<'r> {
     fn new(
         model: &'r TargetModel<'r>,
+        decoder: &'r DecodeIndex<'r>,
         rule: &'r Rule,
         assignment: Assignment,
         rng: &mut StdRng,
@@ -132,6 +139,7 @@ impl<'r> Run<'r> {
         });
         Self {
             model,
+            decoder,
             rule,
             assignment,
             constants,
@@ -295,11 +303,15 @@ impl<'r> Run<'r> {
             let written = written.filter(|(_, access)| access.write != Write::Never);
             may_change.extend(written.map(|(register, _)| *register));
 
-            let found = DecodeMatch {
-                instruction: form.instruction,
-                form: form.encoding,
-            };
-            let decoded = found.decode(&word_to_bits(word.into(), form.pattern.len()));
+            // A linker can turn the instruction into one of another form.
+            let bits = word_to_bits(word.into(), form.pattern.len());
+            let decoded = self.decoder.decode(&bits).ok_or_else(|| {
+                let name = &form.form.name;
+                format!(
+                    "`{name}`: {word:#x} is not an instruction, for {}",
+                    self.inputs()
+                )
+            })?;
             let prepared = PreparedInstruction::for_machine(&decoded, machine);
             let prepared = prepared.map_err(|e| e.to_string())?;
             set(&mut state, pc, own);
@@ -392,7 +404,6 @@ impl<'r> Run<'r> {
         let mut values = vec![];
         let mut relocated = vec![];
         for (index, operand) in step.operands.iter().enumerate() {
-            let resolved = &form.operands[index];
             values.push(match operand {
                 Operand::Register { input, output } => {
                     let place = output.as_ref().or(input.as_ref());
@@ -401,11 +412,14 @@ impl<'r> Run<'r> {
                     let named = named.find(|(_, r)| *r == register);
                     named.expect("the class has only such registers").0
                 }
-                Operand::Number(number) => encodable(resolved, number, &self.constants)?
-                    .expect("the rule applies to these constants"),
+                Operand::Number(_) | Operand::Named(_) => {
+                    let constants = &self.constants;
+                    let value = operand_value(self.model, step.form, index, operand, constants)?;
+                    value.expect("the rule applies to these constants")
+                }
                 Operand::Symbol { operator, symbol } => {
                     relocated.push((index, operator.as_deref(), self.addresses[symbol]));
-                    resolved.decode(0)?
+                    self.placeholder(step, index)?
                 }
                 Operand::Pool(value) => {
                     let value = match value {
@@ -422,8 +436,20 @@ impl<'r> Run<'r> {
             .try_fold(word, |word, (index, operator, address)| {
                 self.relocate(step.form, index, operator, address, own, word)
             })?;
-        form.decode(word).map_err(Stop::Skip)?;
         Ok(word)
+    }
+
+    /// A value for an operand that a relocation will replace. Some forms do not
+    /// allow 0.
+    fn placeholder(&self, step: &Step, operand: usize) -> Result<i64, String> {
+        let resolved = &self.model.syntax.forms[step.form].operands[operand];
+        let ones = (1 << resolved.bits.len()) - 1;
+        let values = [resolved.decode(0)?, resolved.decode(ones)?];
+        let mut values = values.into_iter();
+        let allowed = |value: &i64| allows(self.model, step.form, &[(operand, *value)]) == Ok(true);
+        values
+            .find(allowed)
+            .ok_or_else(|| "no placeholder for a symbol".into())
     }
 
     /// Fills an operand with an address as the assembler or linker does.
@@ -443,9 +469,15 @@ impl<'r> Run<'r> {
         let all = &self.model.abi.elf.relocations;
         let found = indexes.find(|&&index| all[index].operator.as_deref() == operator);
         let relocation = &all[*found.expect("rules are checked before")];
+        // The distance that fields of zero stand for, which the compiler
+        // subtracts in the relocation's addend.
+        let offset = match self.model.syntax.forms[form].operands[operand].operand.kind {
+            OperandKind::PcRelative { offset } => offset,
+            _ => 0,
+        };
         let value = match relocation.formula {
             Formula::Absolute => i64::from(address),
-            Formula::PcRelative => i64::from(address.wrapping_sub(own) as i32),
+            Formula::PcRelative => i64::from(address.wrapping_sub(own) as i32) - i64::from(offset),
             Formula::SameAsHighPart => {
                 return Err(Stop::Mistake(
                     "a rule cannot use the address of a high part".into(),

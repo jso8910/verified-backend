@@ -1,0 +1,388 @@
+; Stand-in rules for ARMv4T. Hand-written and unproved. See docs/rules.md.
+
+; Constants and addresses
+
+select constant_small
+  (value #c)
+  MOV_I rd=$dst imm=c
+
+select constant_inverted
+  (value #c)
+  MVN_I rd=$dst imm=~c
+
+select constant
+  (value #c)
+  LDR_I_PCREL rd=$dst offset=pool(c)
+
+select symbol
+  (value @s)
+  LDR_I_PCREL rd=$dst offset=pool(@s)
+
+select copy
+  (copy $a)
+  MOV_R rd=$dst rm=$a
+
+; Arithmetic. ARMv4 forbids multiplying into the register of the first factor.
+; Rules cannot say that yet, so there are none for multiplication.
+
+select add
+  (add $a $b)
+  ADD_R rd=$dst rn=$a rm=$b
+
+select add_constant
+  (add $a #c)
+  ADD_I rd=$dst rn=$a imm=c
+
+select sub
+  (sub $a $b)
+  SUB_R rd=$dst rn=$a rm=$b
+
+select sub_constant
+  (sub $a #c)
+  SUB_I rd=$dst rn=$a imm=c
+
+select and
+  (and $a $b)
+  AND_R rd=$dst rn=$a rm=$b
+
+select and_constant
+  (and $a #c)
+  AND_I rd=$dst rn=$a imm=c
+
+select or
+  (or $a $b)
+  ORR_R rd=$dst rn=$a rm=$b
+
+select or_constant
+  (or $a #c)
+  ORR_I rd=$dst rn=$a imm=c
+
+select xor
+  (xor $a $b)
+  EOR_R rd=$dst rn=$a rm=$b
+
+select xor_constant
+  (xor $a #c)
+  EOR_I rd=$dst rn=$a imm=c
+
+select add_negative
+  (add $a #c)
+  SUB_I rd=$dst rn=$a imm=-c
+
+select and_inverted
+  (and $a #c)
+  BIC_I rd=$dst rn=$a imm=~c
+
+select sub_from_constant
+  (sub #c $a)
+  RSB_I rd=$dst rn=$a imm=c
+
+select shl
+  (shl $a $b)
+  LSL_R rd=$dst rm=$a rs=$b
+
+select shl_constant
+  (shl $a #c)
+  LSL_I rd=$dst rm=$a amount=c
+
+select shru
+  (shru $a $b)
+  LSR_R rd=$dst rm=$a rs=$b
+
+select shru_constant
+  (shru $a #c)
+  LSR_I rd=$dst rm=$a amount=c
+
+select shrs
+  (shrs $a $b)
+  ASR_R rd=$dst rm=$a rs=$b
+
+select shrs_constant
+  (shrs $a #c)
+  ASR_I rd=$dst rm=$a amount=c
+
+rewrite sext8
+  (sext8 $a)
+  (shrs (shl $a 24) 24)
+
+rewrite sext16
+  (sext16 $a)
+  (shrs (shl $a 16) 16)
+
+; Memory
+
+select load8u
+  (load8u $a)
+  LDRB_I rd=$dst rn=$a offset=0
+
+select load8u_offset
+  (load8u (add $a #c))
+  LDRB_I rd=$dst rn=$a offset=c
+
+select load8s
+  (load8s $a)
+  LDRSB_I rd=$dst rn=$a offset=0
+
+select load8s_offset
+  (load8s (add $a #c))
+  LDRSB_I rd=$dst rn=$a offset=c
+
+select load16u
+  (load16u $a)
+  LDRH_I rd=$dst rn=$a offset=0
+
+select load16u_offset
+  (load16u (add $a #c))
+  LDRH_I rd=$dst rn=$a offset=c
+
+select load16s
+  (load16s $a)
+  LDRSH_I rd=$dst rn=$a offset=0
+
+select load16s_offset
+  (load16s (add $a #c))
+  LDRSH_I rd=$dst rn=$a offset=c
+
+select load32
+  (load32 $a)
+  LDR_I rd=$dst rn=$a offset=0
+
+select load32_offset
+  (load32 (add $a #c))
+  LDR_I rd=$dst rn=$a offset=c
+
+select store8
+  (store8 $a $v)
+  STRB_I rd=$v rn=$a offset=0
+
+select store8_offset
+  (store8 (add $a #c) $v)
+  STRB_I rd=$v rn=$a offset=c
+
+select store16
+  (store16 $a $v)
+  STRH_I rd=$v rn=$a offset=0
+
+select store16_offset
+  (store16 (add $a #c) $v)
+  STRH_I rd=$v rn=$a offset=c
+
+select store32
+  (store32 $a $v)
+  STR_I rd=$v rn=$a offset=0
+
+select store32_offset
+  (store32 (add $a #c) $v)
+  STR_I rd=$v rn=$a offset=c
+
+; Comparisons
+
+select branch_eq
+  (branch (eq $a $b) @l)
+  CMP_R rn=$a rm=$b
+  BEQ target=@l
+
+select branch_eq_constant
+  (branch (eq $a #c) @l)
+  CMP_I rn=$a imm=c
+  BEQ target=@l
+
+select branch_ne
+  (branch (ne $a $b) @l)
+  CMP_R rn=$a rm=$b
+  BNE target=@l
+
+select branch_ne_constant
+  (branch (ne $a #c) @l)
+  CMP_I rn=$a imm=c
+  BNE target=@l
+
+select branch_ltu
+  (branch (ltu $a $b) @l)
+  CMP_R rn=$a rm=$b
+  BLO target=@l
+
+select branch_ltu_constant
+  (branch (ltu $a #c) @l)
+  CMP_I rn=$a imm=c
+  BLO target=@l
+
+select branch_leu
+  (branch (leu $a $b) @l)
+  CMP_R rn=$a rm=$b
+  BLS target=@l
+
+select branch_leu_constant
+  (branch (leu $a #c) @l)
+  CMP_I rn=$a imm=c
+  BLS target=@l
+
+select branch_gtu
+  (branch (gtu $a $b) @l)
+  CMP_R rn=$a rm=$b
+  BHI target=@l
+
+select branch_gtu_constant
+  (branch (gtu $a #c) @l)
+  CMP_I rn=$a imm=c
+  BHI target=@l
+
+select branch_geu
+  (branch (geu $a $b) @l)
+  CMP_R rn=$a rm=$b
+  BHS target=@l
+
+select branch_geu_constant
+  (branch (geu $a #c) @l)
+  CMP_I rn=$a imm=c
+  BHS target=@l
+
+select branch_lts
+  (branch (lts $a $b) @l)
+  CMP_R rn=$a rm=$b
+  BLT target=@l
+
+select branch_lts_constant
+  (branch (lts $a #c) @l)
+  CMP_I rn=$a imm=c
+  BLT target=@l
+
+select branch_les
+  (branch (les $a $b) @l)
+  CMP_R rn=$a rm=$b
+  BLE target=@l
+
+select branch_les_constant
+  (branch (les $a #c) @l)
+  CMP_I rn=$a imm=c
+  BLE target=@l
+
+select branch_gts
+  (branch (gts $a $b) @l)
+  CMP_R rn=$a rm=$b
+  BGT target=@l
+
+select branch_gts_constant
+  (branch (gts $a #c) @l)
+  CMP_I rn=$a imm=c
+  BGT target=@l
+
+select branch_ges
+  (branch (ges $a $b) @l)
+  CMP_R rn=$a rm=$b
+  BGE target=@l
+
+select branch_ges_constant
+  (branch (ges $a #c) @l)
+  CMP_I rn=$a imm=c
+  BGE target=@l
+
+select eq
+  (eq $a $b)
+  MOV_I rd=$zero imm=0
+  CMP_R rn=$a rm=$b
+  MOV_I_COND rd=$zero -> $dst imm=1 cond=eq
+
+select ne
+  (ne $a $b)
+  MOV_I rd=$zero imm=0
+  CMP_R rn=$a rm=$b
+  MOV_I_COND rd=$zero -> $dst imm=1 cond=ne
+
+select ltu
+  (ltu $a $b)
+  MOV_I rd=$zero imm=0
+  CMP_R rn=$a rm=$b
+  MOV_I_COND rd=$zero -> $dst imm=1 cond=lo
+
+select leu
+  (leu $a $b)
+  MOV_I rd=$zero imm=0
+  CMP_R rn=$a rm=$b
+  MOV_I_COND rd=$zero -> $dst imm=1 cond=ls
+
+select gtu
+  (gtu $a $b)
+  MOV_I rd=$zero imm=0
+  CMP_R rn=$a rm=$b
+  MOV_I_COND rd=$zero -> $dst imm=1 cond=hi
+
+select geu
+  (geu $a $b)
+  MOV_I rd=$zero imm=0
+  CMP_R rn=$a rm=$b
+  MOV_I_COND rd=$zero -> $dst imm=1 cond=hs
+
+select lts
+  (lts $a $b)
+  MOV_I rd=$zero imm=0
+  CMP_R rn=$a rm=$b
+  MOV_I_COND rd=$zero -> $dst imm=1 cond=lt
+
+select les
+  (les $a $b)
+  MOV_I rd=$zero imm=0
+  CMP_R rn=$a rm=$b
+  MOV_I_COND rd=$zero -> $dst imm=1 cond=le
+
+select gts
+  (gts $a $b)
+  MOV_I rd=$zero imm=0
+  CMP_R rn=$a rm=$b
+  MOV_I_COND rd=$zero -> $dst imm=1 cond=gt
+
+select ges
+  (ges $a $b)
+  MOV_I rd=$zero imm=0
+  CMP_R rn=$a rm=$b
+  MOV_I_COND rd=$zero -> $dst imm=1 cond=ge
+
+select select_eq
+  (select (eq $a $b) $c $d)
+  CMP_R rn=$a rm=$b
+  MOV_R_COND rd=$d -> $dst rm=$c cond=eq
+
+select select_ne
+  (select (ne $a $b) $c $d)
+  CMP_R rn=$a rm=$b
+  MOV_R_COND rd=$d -> $dst rm=$c cond=ne
+
+select select_ltu
+  (select (ltu $a $b) $c $d)
+  CMP_R rn=$a rm=$b
+  MOV_R_COND rd=$d -> $dst rm=$c cond=lo
+
+select select_leu
+  (select (leu $a $b) $c $d)
+  CMP_R rn=$a rm=$b
+  MOV_R_COND rd=$d -> $dst rm=$c cond=ls
+
+select select_gtu
+  (select (gtu $a $b) $c $d)
+  CMP_R rn=$a rm=$b
+  MOV_R_COND rd=$d -> $dst rm=$c cond=hi
+
+select select_geu
+  (select (geu $a $b) $c $d)
+  CMP_R rn=$a rm=$b
+  MOV_R_COND rd=$d -> $dst rm=$c cond=hs
+
+select select_lts
+  (select (lts $a $b) $c $d)
+  CMP_R rn=$a rm=$b
+  MOV_R_COND rd=$d -> $dst rm=$c cond=lt
+
+select select_les
+  (select (les $a $b) $c $d)
+  CMP_R rn=$a rm=$b
+  MOV_R_COND rd=$d -> $dst rm=$c cond=le
+
+select select_gts
+  (select (gts $a $b) $c $d)
+  CMP_R rn=$a rm=$b
+  MOV_R_COND rd=$d -> $dst rm=$c cond=gt
+
+select select_ges
+  (select (ges $a $b) $c $d)
+  CMP_R rn=$a rm=$b
+  MOV_R_COND rd=$d -> $dst rm=$c cond=ge

@@ -1,0 +1,342 @@
+; Stand-in rules for OpenRISC. Hand-written and unproved. See docs/rules.md.
+
+; Constants and addresses. No register always reads zero: `r0` is only zero by convention.
+
+select constant_high
+  (value #c)
+  if (c & 0xffff) == 0
+  MOVHI rd=$dst imm=c >> 16 & 0xffff
+
+select constant
+  (value #c)
+  MOVHI rd=$high imm=c >> 16 & 0xffff
+  ORI rd=$dst ra=$high imm=c & 0xffff
+
+select symbol
+  (value @s)
+  MOVHI rd=$high imm=reloc("hi", @s)
+  ORI rd=$dst ra=$high imm=reloc("lo", @s)
+
+select copy
+  (copy $a)
+  OR rd=$dst ra=$a rb=$a
+
+; Arithmetic
+
+select add
+  (add $a $b)
+  ADD rd=$dst ra=$a rb=$b
+
+select sub
+  (sub $a $b)
+  SUB rd=$dst ra=$a rb=$b
+
+select mul
+  (mul $a $b)
+  MUL rd=$dst ra=$a rb=$b
+
+select divu
+  (divu $a $b)
+  DIVU rd=$dst ra=$a rb=$b
+
+select divs
+  (divs $a $b)
+  DIV rd=$dst ra=$a rb=$b
+
+select and
+  (and $a $b)
+  AND rd=$dst ra=$a rb=$b
+
+select or
+  (or $a $b)
+  OR rd=$dst ra=$a rb=$b
+
+select xor
+  (xor $a $b)
+  XOR rd=$dst ra=$a rb=$b
+
+select shl
+  (shl $a $b)
+  SLL rd=$dst ra=$a rb=$b
+
+select shru
+  (shru $a $b)
+  SRL rd=$dst ra=$a rb=$b
+
+select shrs
+  (shrs $a $b)
+  SRA rd=$dst ra=$a rb=$b
+
+select add_constant
+  (add $a #c)
+  ADDI rd=$dst ra=$a imm=c
+
+select mul_constant
+  (mul $a #c)
+  MULI rd=$dst ra=$a imm=c
+
+select and_constant
+  (and $a #c)
+  ANDI rd=$dst ra=$a imm=c
+
+select or_constant
+  (or $a #c)
+  ORI rd=$dst ra=$a imm=c
+
+select xor_constant
+  (xor $a #c)
+  XORI rd=$dst ra=$a imm=c
+
+select shl_constant
+  (shl $a #c)
+  SLLI rd=$dst ra=$a shamt=c
+
+select shru_constant
+  (shru $a #c)
+  SRLI rd=$dst ra=$a shamt=c
+
+select shrs_constant
+  (shrs $a #c)
+  SRAI rd=$dst ra=$a shamt=c
+
+rewrite remu
+  (remu $a $b)
+  (sub $a (mul (divu $a $b) $b))
+
+rewrite rems
+  (rems $a $b)
+  (sub $a (mul (divs $a $b) $b))
+
+select sext8
+  (sext8 $a)
+  EXTBS rd=$dst ra=$a
+
+select sext16
+  (sext16 $a)
+  EXTHS rd=$dst ra=$a
+
+select zext8
+  (and $a 0xff)
+  EXTBZ rd=$dst ra=$a
+
+select zext16
+  (and $a 0xffff)
+  EXTHZ rd=$dst ra=$a
+
+; Memory
+
+select load8u
+  (load8u $a)
+  LBZ rd=$dst offset=0 ra=$a
+
+select load8u_offset
+  (load8u (add $a #c))
+  LBZ rd=$dst offset=c ra=$a
+
+select load8s
+  (load8s $a)
+  LBS rd=$dst offset=0 ra=$a
+
+select load8s_offset
+  (load8s (add $a #c))
+  LBS rd=$dst offset=c ra=$a
+
+select load16u
+  (load16u $a)
+  LHZ rd=$dst offset=0 ra=$a
+
+select load16u_offset
+  (load16u (add $a #c))
+  LHZ rd=$dst offset=c ra=$a
+
+select load16s
+  (load16s $a)
+  LHS rd=$dst offset=0 ra=$a
+
+select load16s_offset
+  (load16s (add $a #c))
+  LHS rd=$dst offset=c ra=$a
+
+select load32
+  (load32 $a)
+  LWZ rd=$dst offset=0 ra=$a
+
+select load32_offset
+  (load32 (add $a #c))
+  LWZ rd=$dst offset=c ra=$a
+
+select store8
+  (store8 $a $v)
+  SB offset=0 ra=$a rb=$v
+
+select store8_offset
+  (store8 (add $a #c) $v)
+  SB offset=c ra=$a rb=$v
+
+select store16
+  (store16 $a $v)
+  SH offset=0 ra=$a rb=$v
+
+select store16_offset
+  (store16 (add $a #c) $v)
+  SH offset=c ra=$a rb=$v
+
+select store32
+  (store32 $a $v)
+  SW offset=0 ra=$a rb=$v
+
+select store32_offset
+  (store32 (add $a #c) $v)
+  SW offset=c ra=$a rb=$v
+
+; Comparisons. As a value, a comparison is a `select` between 1 and 0.
+
+select branch_eq
+  (branch (eq $a $b) @l)
+  SFEQ ra=$a rb=$b
+  BF target=@l
+
+select branch_eq_constant
+  (branch (eq $a #c) @l)
+  SFEQI ra=$a imm=c
+  BF target=@l
+
+select branch_ne
+  (branch (ne $a $b) @l)
+  SFNE ra=$a rb=$b
+  BF target=@l
+
+select branch_ne_constant
+  (branch (ne $a #c) @l)
+  SFNEI ra=$a imm=c
+  BF target=@l
+
+select branch_ltu
+  (branch (ltu $a $b) @l)
+  SFLTU ra=$a rb=$b
+  BF target=@l
+
+select branch_ltu_constant
+  (branch (ltu $a #c) @l)
+  SFLTUI ra=$a imm=c
+  BF target=@l
+
+select branch_leu
+  (branch (leu $a $b) @l)
+  SFLEU ra=$a rb=$b
+  BF target=@l
+
+select branch_leu_constant
+  (branch (leu $a #c) @l)
+  SFLEUI ra=$a imm=c
+  BF target=@l
+
+select branch_gtu
+  (branch (gtu $a $b) @l)
+  SFGTU ra=$a rb=$b
+  BF target=@l
+
+select branch_gtu_constant
+  (branch (gtu $a #c) @l)
+  SFGTUI ra=$a imm=c
+  BF target=@l
+
+select branch_geu
+  (branch (geu $a $b) @l)
+  SFGEU ra=$a rb=$b
+  BF target=@l
+
+select branch_geu_constant
+  (branch (geu $a #c) @l)
+  SFGEUI ra=$a imm=c
+  BF target=@l
+
+select branch_lts
+  (branch (lts $a $b) @l)
+  SFLTS ra=$a rb=$b
+  BF target=@l
+
+select branch_lts_constant
+  (branch (lts $a #c) @l)
+  SFLTSI ra=$a imm=c
+  BF target=@l
+
+select branch_les
+  (branch (les $a $b) @l)
+  SFLES ra=$a rb=$b
+  BF target=@l
+
+select branch_les_constant
+  (branch (les $a #c) @l)
+  SFLESI ra=$a imm=c
+  BF target=@l
+
+select branch_gts
+  (branch (gts $a $b) @l)
+  SFGTS ra=$a rb=$b
+  BF target=@l
+
+select branch_gts_constant
+  (branch (gts $a #c) @l)
+  SFGTSI ra=$a imm=c
+  BF target=@l
+
+select branch_ges
+  (branch (ges $a $b) @l)
+  SFGES ra=$a rb=$b
+  BF target=@l
+
+select branch_ges_constant
+  (branch (ges $a #c) @l)
+  SFGESI ra=$a imm=c
+  BF target=@l
+
+select select_eq
+  (select (eq $a $b) $c $d)
+  SFEQ ra=$a rb=$b
+  CMOV rd=$dst ra=$c rb=$d
+
+select select_ne
+  (select (ne $a $b) $c $d)
+  SFNE ra=$a rb=$b
+  CMOV rd=$dst ra=$c rb=$d
+
+select select_ltu
+  (select (ltu $a $b) $c $d)
+  SFLTU ra=$a rb=$b
+  CMOV rd=$dst ra=$c rb=$d
+
+select select_leu
+  (select (leu $a $b) $c $d)
+  SFLEU ra=$a rb=$b
+  CMOV rd=$dst ra=$c rb=$d
+
+select select_gtu
+  (select (gtu $a $b) $c $d)
+  SFGTU ra=$a rb=$b
+  CMOV rd=$dst ra=$c rb=$d
+
+select select_geu
+  (select (geu $a $b) $c $d)
+  SFGEU ra=$a rb=$b
+  CMOV rd=$dst ra=$c rb=$d
+
+select select_lts
+  (select (lts $a $b) $c $d)
+  SFLTS ra=$a rb=$b
+  CMOV rd=$dst ra=$c rb=$d
+
+select select_les
+  (select (les $a $b) $c $d)
+  SFLES ra=$a rb=$b
+  CMOV rd=$dst ra=$c rb=$d
+
+select select_gts
+  (select (gts $a $b) $c $d)
+  SFGTS ra=$a rb=$b
+  CMOV rd=$dst ra=$c rb=$d
+
+select select_ges
+  (select (ges $a $b) $c $d)
+  SFGES ra=$a rb=$b
+  CMOV rd=$dst ra=$c rb=$d

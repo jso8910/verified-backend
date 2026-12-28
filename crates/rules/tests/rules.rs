@@ -376,6 +376,11 @@ fn two_results_and_byte_loads_on_arm() {
         arm(),
         "select mulhu\n (mulhu $a $b)\n UMULL rdlo=$low rdhi=$dst rm=$a rs=$b",
     );
+    // `lsr` has no name for a distance of 0, and the field's value for 32 is 0.
+    passes(
+        arm(),
+        "select shru\n (shru $a #c)\n LSR_I rd=$dst rm=$a amount=c",
+    );
     fails(
         arm(),
         "select wrong\n (value #c)\n LDRB_I_PCREL rd=$dst offset=pool(c)",
