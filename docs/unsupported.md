@@ -10,6 +10,8 @@ Some CPUs split their general registers into groups with different abilities. M6
 
 The compiler must then choose a group for every value, and the best choice depends on how the value is used. The generator puts every value in one bank, so it would produce instructions that the CPU does not have.
 
+The generator refuses an ISA if two register operands, of the same or different instructions, have no allocatable register in common. Allocatable means 32 bits wide and not reserved by the ABI. An instruction that reaches only some of the registers, such as RISC-V's compressed ones, is not a second bank.
+
 Condition flags are not a second bank. They are handled as side effects of instructions.
 
 ## A stack that grows upwards
@@ -28,7 +30,10 @@ An accumulator machine has one special register that takes part in almost every 
 
 LLVM's register allocator expects many interchangeable registers. With one, every intermediate result competes for the same place. Two values that are needed at once cannot both have it, so allocation can fail outright instead of only producing slow code.
 
-The usual solution treats some memory locations as registers, then turns each operation into load, operate and store after allocation. That is a separate code generation method, and it is not implemented. The generator requires enough allocatable general registers to hold the operands and result of any instruction, and an address for a spill.
+The usual solution treats some memory locations as registers, then turns each operation into load, operate and store after allocation. That is a separate code generation method, and it is not implemented. The generator refuses an ISA in either of these cases:
+
+- An instruction reads and writes a 32-bit register that no operand names, other than the stack pointer or the program counter, and no instruction combines two registers into one that an operand names without using memory. A multiply-accumulate instruction beside normal ones is fine.
+- The operands can name too few allocatable registers. They need one for each register operand of the largest instruction, and one more for the address of a spill.
 
 ## Register windows
 
@@ -36,12 +41,22 @@ On most CPUs a function saves the registers it needs to memory. With register wi
 
 So the same physical register has different names before and after a call. An argument is written to one name and read from another. The ABI crate gives each argument a single register name, and the frame templates assume that a register keeps its name. The CPU also needs trap handlers that save windows to memory when the hidden registers run out.
 
+The generator refuses an ISA in either of these cases:
+
+- An instruction chooses a register by a number that depends on the state, such as a window pointer.
+- An instruction copies several fixed registers to other fixed registers at once. A swap is fine, and so are registers that the ABI does not list, such as those that a trap saves.
+
 ## Other limits
 
 | Limit | Reason |
 |---|---|
-| Registers and pointers must be 32 bits | Version 1 is 32-bit integer code |
+| Registers and pointers must be 32 bits, except for one-bit flags | Version 1 is 32-bit integer code |
 | Instructions must be a whole number of bytes, at most 64 bits | LLVM's fixed-width encoding tables work in bytes, and larger encodings use a different interface |
 | At most two delay slots | A delay slot is an instruction after a branch that runs even if the branch is taken. Lanai has two after a load into the program counter, and no tested ISA has more. |
 | Memory must be one address space | The specification has a single memory |
 | A PC-relative load or store must not round the address of the instruction | No relocation in `isa-abi` rounds. The 16-bit ARM instruction set, Thumb, rounds down to a multiple of four when it loads a constant near the code. |
+| A register operand must stand for one register, given by that operand alone | The model has one register for each operand, so register pairs do not fit |
+| Nothing may write a register that the ABI calls always zero | Such a write would be lost, and the specification must say so |
+| One instruction each must do nothing, jump to a label, jump to a register, call a label and return, without other effects | The generators use them, and no rule supplies them. A call through a register is optional. |
+
+Two more cases are accepted, with limits. If an instruction with delay slots writes the address after them when it does not jump, and instructions differ in size, the generators cannot tell that this is a conditional branch. An address other than a base register plus an offset is accepted, but the generators cannot use it for stack slots.

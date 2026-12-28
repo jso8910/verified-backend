@@ -1,0 +1,228 @@
+target VBToyshort, triple vbtoyshort
+nop: NOP
+jump: J target=<argument>
+jump to register: JR rs=<argument>
+call: CALL target=<argument>
+call to register: CALLR rs=<argument>
+return: RET
+
+MOVI: 2 bytes
+  $rd: names 0..7=r0..r7; written
+  $imm: R_TOYSHORT_8 R_TOYSHORT_PC8
+
+ADDI: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $imm: R_TOYSHORT_8 R_TOYSHORT_PC8
+
+CMPI: 2 bytes
+  $rs: names 0..7=r0..r7; read
+  $imm: R_TOYSHORT_8 R_TOYSHORT_PC8
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+LDPC: 2 bytes
+  $rd: names 0..7=r0..r7; written
+  $target: R_TOYSHORT_PC8
+  loads 32 bits at pc + $target - 4
+
+LDSP: 2 bytes
+  $rd: names 0..7=r0..r7; written
+  $imm: R_TOYSHORT_8 R_TOYSHORT_PC8
+  implicit sp: read
+  loads 32 bits at sp + $imm
+
+STSP: 2 bytes
+  $rs: names 0..7=r0..r7; read
+  $imm: R_TOYSHORT_8 R_TOYSHORT_PC8
+  implicit sp: read
+  stores 32 bits at sp + $imm
+
+ADDSP: 2 bytes
+  $imm: R_TOYSHORT_8 R_TOYSHORT_PC8
+  implicit sp: read and written
+
+MOV: 2 bytes
+  $rd: names 0..7=r0..r7; written
+  $rs: names 0..7=r0..r7; read
+
+CMP: 2 bytes
+  $rs: names 0..7=r0..r7; read
+  $rb: names 0..7=r0..r7; read
+  implicit flag_z: written
+  implicit flag_n: written
+  implicit flag_c: written
+  implicit flag_v: written
+
+LB: 2 bytes
+  $rd: names 0..7=r0..r7; written
+  $imm: no relocations
+  $rb: names 0..7=r0..r7; read
+  loads 8 bits at $rb + $imm
+
+LBU: 2 bytes
+  $rd: names 0..7=r0..r7; written
+  $imm: no relocations
+  $rb: names 0..7=r0..r7; read
+  loads 8 bits at $rb + $imm
+
+LH: 2 bytes
+  $rd: names 0..7=r0..r7; written
+  $imm: no relocations
+  $rb: names 0..7=r0..r7; read
+  loads 16 bits at $rb + $imm
+
+LHU: 2 bytes
+  $rd: names 0..7=r0..r7; written
+  $imm: no relocations
+  $rb: names 0..7=r0..r7; read
+  loads 16 bits at $rb + $imm
+
+LW: 2 bytes
+  $rd: names 0..7=r0..r7; written
+  $imm: no relocations
+  $rb: names 0..7=r0..r7; read
+  loads 32 bits at $rb + $imm
+
+SB: 2 bytes
+  $rs: names 0..7=r0..r7; read
+  $imm: no relocations
+  $rb: names 0..7=r0..r7; read
+  stores 8 bits at $rb + $imm
+
+SH: 2 bytes
+  $rs: names 0..7=r0..r7; read
+  $imm: no relocations
+  $rb: names 0..7=r0..r7; read
+  stores 16 bits at $rb + $imm
+
+SW: 2 bytes
+  $rs: names 0..7=r0..r7; read
+  $imm: no relocations
+  $rb: names 0..7=r0..r7; read
+  stores 32 bits at $rb + $imm
+
+J: 2 bytes
+  $target: R_TOYSHORT_PC11
+  goes to label $target
+
+CALL: 2 bytes
+  $target: R_TOYSHORT_PC11
+  implicit lr: written
+  goes to label $target
+  return address in lr
+
+BEQ: 2 bytes
+  $target: R_TOYSHORT_PC8
+  implicit flag_z: read
+  may go to label $target
+  inverse BNE
+
+BNE: 2 bytes
+  $target: R_TOYSHORT_PC8
+  implicit flag_z: read
+  may go to label $target
+  inverse BEQ
+
+BLT: 2 bytes
+  $target: R_TOYSHORT_PC8
+  implicit flag_n: read
+  implicit flag_v: read
+  may go to label $target
+  inverse BGE
+
+BGE: 2 bytes
+  $target: R_TOYSHORT_PC8
+  implicit flag_n: read
+  implicit flag_v: read
+  may go to label $target
+  inverse BLT
+
+BCS: 2 bytes
+  $target: R_TOYSHORT_PC8
+  implicit flag_c: read
+  may go to label $target
+  inverse BCC
+
+BCC: 2 bytes
+  $target: R_TOYSHORT_PC8
+  implicit flag_c: read
+  may go to label $target
+  inverse BCS
+
+SLLI: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $shamt: no relocations
+
+SRLI: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $shamt: no relocations
+
+SRAI: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $shamt: no relocations
+
+ADD: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $rs: names 0..7=r0..r7; read
+
+SUB: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $rs: names 0..7=r0..r7; read
+
+AND: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $rs: names 0..7=r0..r7; read
+
+OR: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $rs: names 0..7=r0..r7; read
+
+XOR: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $rs: names 0..7=r0..r7; read
+
+SLL: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $rs: names 0..7=r0..r7; read
+
+SRL: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $rs: names 0..7=r0..r7; read
+
+SRA: 2 bytes
+  $rd: names 0..7=r0..r7; read and written
+  $rs: names 0..7=r0..r7; read
+
+JR: 2 bytes
+  $rs: names 0..7=r0..r7; read
+  goes to $rs
+
+CALLR: 2 bytes
+  $rs: names 0..7=r0..r7; read
+  implicit lr: written
+  goes to $rs
+  return address in lr
+
+SETSP: 2 bytes
+  $rs: names 0..7=r0..r7; read
+  implicit sp: written
+
+SETLR: 2 bytes
+  $rs: names 0..7=r0..r7; read
+  implicit lr: written
+
+MOVSP: 2 bytes
+  $rd: names 0..7=r0..r7; written
+  implicit sp: read
+
+MOVLR: 2 bytes
+  $rd: names 0..7=r0..r7; written
+  implicit lr: read
+
+NOP: 2 bytes
+
+RET: 2 bytes
+  implicit lr: read
+  goes to lr

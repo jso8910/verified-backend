@@ -3,10 +3,20 @@
 //! Everything here is derived from the ISA specification, its syntax table and
 //! the ABI. Generators read this and never look at instruction effects, so
 //! that each fact is derived in one place.
+mod context;
+mod display;
+mod form;
+mod idioms;
+mod instruction;
+mod limits;
+mod relocation;
+
 use isa_abi::Abi;
 use isa_spec::{
     isa_specification::ArchitecturalRegister, machine::Machine, syntax::ResolvedSyntax,
 };
+
+use crate::{context::Context, form::Form, idioms::Search, instruction::Facts};
 
 pub struct TargetModel<'a> {
     pub machine: &'a Machine,
@@ -21,7 +31,7 @@ pub struct TargetModel<'a> {
 /// Names derived from [`Machine::name`]. `llvm/README.md` has the rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TargetNames {
-    /// C++ identifier and directory name, such as `VBToyMin`.
+    /// C++ identifier and directory name, such as `VBToymin`.
     pub id: String,
     /// Architecture in the target triple, such as `vbtoymin`.
     pub triple: String,
@@ -38,9 +48,11 @@ pub struct InstructionModel {
     pub implicit: Vec<(ArchitecturalRegister, Access)>,
     pub memory: Vec<MemoryModel>,
     /// How the instruction changes the PC. `None` if it always continues with
-    /// the next instruction.
+    /// the next instruction. Leaves out writes through an operand that names
+    /// the PC, which [`OperandModel::registers`] shows.
     pub transfer: Option<Transfer>,
-    /// Instructions executed after this one before a transfer takes effect.
+    /// Instructions executed after this one before a transfer takes effect, if
+    /// no operand names the PC as a destination.
     pub delay_slots: u8,
 }
 
@@ -63,14 +75,16 @@ pub enum Write {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperandModel {
-    /// Registers that a register operand can name, by operand value. Empty for
-    /// other operands.
+    /// Registers that a register operand can name, by operand value. For a
+    /// register list, by bit number. Empty for other operands.
     pub registers: Vec<(i64, ArchitecturalRegister)>,
     /// Access to the named register, or to each one in a register list. It is
-    /// the union over all operand values, except for the zero register.
+    /// the union over all operand values, except for the zero register. The
+    /// write is `Always` if any effect writes the register.
     pub access: Access,
     /// Indexes in `abi.elf.relocations` of those that patch exactly the bits
-    /// of this operand.
+    /// of this operand. In a label they put the whole value. In an immediate it
+    /// can be any part, such as the upper half, which the patches show.
     pub relocations: Vec<usize>,
 }
 
@@ -78,7 +92,8 @@ pub struct OperandModel {
 pub struct MemoryModel {
     pub write: bool,
     pub bytes: u8,
-    /// Whether every execution makes this access.
+    /// Whether every execution makes this access. The exception is a load into
+    /// the zero register, which may be left out.
     pub definite: bool,
     /// `None` if the address is not a base register plus an offset.
     pub address: Option<Address>,
@@ -106,6 +121,7 @@ pub struct Transfer {
     pub target: Destination,
     pub conditional: bool,
     /// Where the address after the instruction and its delay slots is written.
+    /// Each slot counts as one [`Idioms::nop`].
     pub link: Option<Base>,
     /// For a conditional transfer, the index of the form that transfers in
     /// exactly the other cases, given the same operands and state. Proved with
@@ -117,7 +133,8 @@ pub struct Transfer {
 pub enum Destination {
     /// Index of a PC-relative operand.
     Label(usize),
-    /// A register's value plus an offset.
+    /// A register's value plus an offset, if that is an aligned instruction
+    /// address. Other sums may be rounded, as RISC-V's `jalr` does.
     Register(Address),
     /// A value loaded from memory. Index in [`InstructionModel::memory`].
     Memory(usize),
@@ -138,9 +155,12 @@ pub struct Idioms {
     pub jump_register: Idiom,
     /// Goes to a label and stores the return address where the ABI wants it.
     pub call: Idiom,
-    pub call_register: Idiom,
+    /// Goes to the address in a register and stores the return address. `None`
+    /// if that takes several instructions, as on ARMv4T.
+    pub call_register: Option<Idiom>,
     /// Goes to the return address, starting from the state at function entry.
-    /// Where a call pushes the return address, this also pops it.
+    /// Where a call pushes the return address, this also pops it. The form has
+    /// no [`Transfer`] if it is a load that names the PC as its destination.
     pub ret: Idiom,
 }
 
@@ -158,4 +178,74 @@ pub enum IdiomOperand {
     Value(i64),
     /// The label or register that the idiom is about.
     Argument,
+}
+
+impl TargetNames {
+    /// Relies on [`Machine::validate`], which allows only lower-case letters
+    /// and digits after a first letter.
+    fn new(machine: &Machine) -> Self {
+        let (first, rest) = machine.name.split_at(1);
+        Self {
+            id: format!("VB{}{rest}", first.to_ascii_uppercase()),
+            triple: format!("vb{}", machine.name),
+        }
+    }
+}
+
+impl<'a> TargetModel<'a> {
+    /// Fails with the reason if the generators cannot handle the target.
+    pub fn derive(machine: &'a Machine, abi: &'a Abi) -> Result<Self, String> {
+        limits::check_machine(machine, abi)?;
+        machine.validate()?;
+        abi.validate(&machine.isa)?;
+        let syntax = machine.syntax.resolve(&machine.isa)?;
+        let (instructions, idioms) = derive_instructions(machine, abi, &syntax)?;
+        Ok(Self {
+            machine,
+            abi,
+            names: TargetNames::new(machine),
+            syntax,
+            instructions,
+            idioms,
+        })
+    }
+}
+
+fn derive_instructions(
+    machine: &Machine,
+    abi: &Abi,
+    syntax: &ResolvedSyntax,
+) -> Result<(Vec<InstructionModel>, Idioms), String> {
+    let context = Context::new(machine, abi);
+    let mut facts = vec![];
+    for form in &syntax.forms {
+        let derived = Form::new(&context, form).and_then(Facts::new);
+        facts.push(derived.map_err(|error| format!("{}: {error}", form.form.name))?);
+    }
+    limits::check_registers(&facts, abi)?;
+
+    let nop = idioms::nop(&facts, syntax)?;
+    let slot_size = facts[nop.form].model.size;
+    let mut changes = vec![];
+    for (index, form) in facts.iter().enumerate() {
+        if form.model.transfer.is_none() {
+            continue;
+        }
+        let mut inverse = None;
+        for (other, candidate) in facts.iter().enumerate() {
+            if other != index && form.is_inverse(candidate)? {
+                inverse = Some(other);
+                break;
+            }
+        }
+        changes.push((index, form.find_link(slot_size)?, inverse));
+    }
+    for (index, link, inverse) in changes {
+        let transfer = facts[index].model.transfer.as_mut();
+        let transfer = transfer.expect("only transfers were compared");
+        (transfer.link, transfer.inverse) = (link, inverse);
+    }
+    let idioms = Search::new(&context, &facts, nop).run()?;
+    let models = facts.into_iter().map(|facts| facts.model).collect();
+    Ok((models, idioms))
 }

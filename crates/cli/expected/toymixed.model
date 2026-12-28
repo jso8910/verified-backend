@@ -1,0 +1,249 @@
+target VBToymixed, triple vbtoymixed
+nop: NOP
+jump: J target=<argument>
+jump to register: CJR rs1=<argument>
+call: CALL target=<argument>
+call to register: CALLR rs1=<argument>
+return: CRET
+
+MOVI32: 6 bytes
+  $rd: names 0..31=r0..r31; written
+  $imm: R_TOYMIXED_IMM32
+
+ADDI32: 6 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $imm: R_TOYMIXED_IMM32
+
+NOP: 2 bytes
+
+CRET: 2 bytes
+  implicit r1: read
+  goes to r1
+
+CMV: 2 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+
+CADD: 2 bytes
+  $rd: names 0..31=r0..r31; read and written
+  $rs1: names 0..31=r0..r31; read
+
+CJR: 2 bytes
+  $rs1: names 0..31=r0..r31; read
+  goes to $rs1
+
+JR: 4 bytes
+  $rs1: names 0..31=r0..r31; read
+  goes to $rs1
+
+CALLR: 4 bytes
+  $rs1: names 0..31=r0..r31; read
+  implicit r1: written
+  goes to $rs1
+  return address in r1
+
+J: 4 bytes
+  $target: R_TOYMIXED_JMP20
+  goes to label $target
+
+CALL: 4 bytes
+  $target: R_TOYMIXED_JMP20
+  implicit r1: written
+  goes to label $target
+  return address in r1
+
+ADD: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+SUB: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+AND: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+OR: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+XOR: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+SLL: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+SRL: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+SRA: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+SLT: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+SLTU: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+CMOVZ: 4 bytes
+  $rd: names 0..31=r0..r31; may be written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+CMOVNZ: 4 bytes
+  $rd: names 0..31=r0..r31; may be written
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+
+ADDI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $imm: no relocations
+
+ANDI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $imm: no relocations
+
+ORI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $imm: no relocations
+
+XORI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $imm: no relocations
+
+SLTI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $imm: no relocations
+
+SLTIU: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $imm: no relocations
+
+SLLI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $shamt: no relocations
+
+SRLI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $shamt: no relocations
+
+SRAI: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $rs1: names 0..31=r0..r31; read
+  $shamt: no relocations
+
+LB: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $imm: no relocations
+  $rs1: names 0..31=r0..r31; read
+  loads 8 bits at $rs1 + $imm
+
+LBU: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $imm: no relocations
+  $rs1: names 0..31=r0..r31; read
+  loads 8 bits at $rs1 + $imm
+
+LH: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $imm: no relocations
+  $rs1: names 0..31=r0..r31; read
+  loads 16 bits at $rs1 + $imm
+
+LHU: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $imm: no relocations
+  $rs1: names 0..31=r0..r31; read
+  loads 16 bits at $rs1 + $imm
+
+LW: 4 bytes
+  $rd: names 0..31=r0..r31; written
+  $imm: no relocations
+  $rs1: names 0..31=r0..r31; read
+  loads 32 bits at $rs1 + $imm
+
+SB: 4 bytes
+  $rs2: names 0..31=r0..r31; read
+  $imm: no relocations
+  $rs1: names 0..31=r0..r31; read
+  stores 8 bits at $rs1 + $imm
+
+SH: 4 bytes
+  $rs2: names 0..31=r0..r31; read
+  $imm: no relocations
+  $rs1: names 0..31=r0..r31; read
+  stores 16 bits at $rs1 + $imm
+
+SW: 4 bytes
+  $rs2: names 0..31=r0..r31; read
+  $imm: no relocations
+  $rs1: names 0..31=r0..r31; read
+  stores 32 bits at $rs1 + $imm
+
+BEQ: 4 bytes
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+  $target: R_TOYMIXED_BR12
+  may go to label $target
+  inverse BNE
+
+BNE: 4 bytes
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+  $target: R_TOYMIXED_BR12
+  may go to label $target
+  inverse BEQ
+
+BLT: 4 bytes
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+  $target: R_TOYMIXED_BR12
+  may go to label $target
+  inverse BGE
+
+BGE: 4 bytes
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+  $target: R_TOYMIXED_BR12
+  may go to label $target
+  inverse BLT
+
+BLTU: 4 bytes
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+  $target: R_TOYMIXED_BR12
+  may go to label $target
+  inverse BGEU
+
+BGEU: 4 bytes
+  $rs1: names 0..31=r0..r31; read
+  $rs2: names 0..31=r0..r31; read
+  $target: R_TOYMIXED_BR12
+  may go to label $target
+  inverse BLTU
