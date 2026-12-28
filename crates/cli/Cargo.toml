@@ -30,3 +30,4 @@ toy-isas.workspace = true
 isa-testing.workspace = true
 object.workspace = true
 rand.workspace = true
+sim.workspace = true

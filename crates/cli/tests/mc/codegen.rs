@@ -519,16 +519,9 @@ fn check_idioms(model: &TargetModel, tools: &Tools) {
         .expect("has another instruction");
     let filler_text = format_mir(model, filler, &operands);
 
-    let ret = match model.abi.registers.return_address {
-        ReturnAddress::Register(_) => "RETURN".into(),
-        ReturnAddress::Stack { .. } => {
-            let sp = mir_reg_of(model, model.abi.registers.stack_pointer);
-            format!("RETURN implicit-def {sp}, implicit {sp}")
-        }
-    };
     let mut code = vec![
         ("CALL &sym".to_string(), &idioms.call[..], 0),
-        (ret, slice::from_ref(&idioms.ret), 0),
+        (return_mir(model), slice::from_ref(&idioms.ret), 0),
         (format!("JUMP %bb.{LAST}"), slice::from_ref(&idioms.jump), 0),
         (
             format!("JUMP_REGISTER {register}"),
@@ -609,6 +602,17 @@ fn check_idioms(model: &TargetModel, tools: &Tools) {
             found.form == form && same,
             "{mir}\n{found:?}, not form {form}"
         );
+    }
+}
+
+/// A return in LLVM's machine code text.
+pub fn return_mir(model: &TargetModel) -> String {
+    match model.abi.registers.return_address {
+        ReturnAddress::Register(_) => "RETURN".into(),
+        ReturnAddress::Stack { .. } => {
+            let sp = mir_reg_of(model, model.abi.registers.stack_pointer);
+            format!("RETURN implicit-def {sp}, implicit {sp}")
+        }
     }
 }
 

@@ -139,8 +139,8 @@ impl Program {
     /// Calls the function at `address` with arguments in registers. Also checks
     /// callee-saved registers, the stack pointer and the caller's stack.
     ///
-    /// The program's startup code does not run, so the function must not need
-    /// it. OpenRISC's, for example, sets `r0` to zero.
+    /// The program's startup code does not run. Only the registers that always
+    /// have the same value by convention, such as OpenRISC's `r0`, get it.
     ///
     /// Panics if there are more arguments than argument registers.
     pub fn call(&self, address: u32, arguments: &[u32], max_steps: u64) -> Result<Call, Failure> {
@@ -148,6 +148,9 @@ impl Program {
         let mut state = State::new(self);
         assert!(arguments.len() <= self.abi.call.arguments.len());
         for (&register, &value) in self.abi.call.arguments.iter().zip(arguments) {
+            state.set(register, value);
+        }
+        for &(register, value) in &registers.constants {
             state.set(register, value);
         }
         state.set(self.machine.isa.pc, address);

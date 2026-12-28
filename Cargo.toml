@@ -15,6 +15,7 @@ model = { path = "crates/model" }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf"] }
 rand = "0.10.2"
 rules = { path = "crates/rules" }
+sim = { path = "crates/sim" }
 toy-isas = { path = "crates/toy-isas" }
 isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "c93203ca58e251efe3b8b323eb7644826edccaf3" }
 isa-arm = { git = "https://github.com/jso8910/isa-spec", rev = "c93203ca58e251efe3b8b323eb7644826edccaf3" }

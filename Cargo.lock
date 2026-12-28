@@ -93,6 +93,7 @@ dependencies = [
  "object",
  "rand",
  "rules",
+ "sim",
  "toy-isas",
 ]
 
