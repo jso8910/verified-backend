@@ -18,11 +18,7 @@ fn machine_code() -> Result<()> {
         forms::check(model, &tools);
         forms::check_object(model, machine_number, &tools);
         relocations::check(model, machine_number, &tools);
-        if tools.has_parser {
-            assembler::check(model, &tools);
-        } else {
-            println!("not tested: assembling, because AsmParser/ is not generated yet");
-        }
+        assembler::check(&isa, model, &tools);
         Ok(())
     })
 }

@@ -1,0 +1,15 @@
+addxx r0, r1, r2 => unknown instruction
+add eq r0, r1, r2 => invalid operand
+ldr r0, [r1, #4 => too few operands
+add r0, r1, r99 => invalid operand
+add r0, r1, 4 => invalid operand
+add r0, r1, #0x101 => number out of range or misaligned
+add r0, r1, #4, #1 => rotated number out of range
+add r0, r1, #256, #2 => rotated number out of range
+b #3 => number out of range or misaligned
+ldm r0, {} => expected a register
+ldm r0, {r1, r1} => register is in the list twice
+ldm r0, {r4-r7, r5} => register is in the list twice
+ldm r0, {r7-r4} => register range is in the wrong order
+add r0, r1, r2, lsl #33 => unexpected token
+add r0, r1, r2, LSL #3 => unexpected token

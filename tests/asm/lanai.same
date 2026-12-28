@@ -1,0 +1,2 @@
+add %r1,4,%r2 => add %r1, 0x4, %r2
+add %sp, 4, %r2 => add %r4, 4, %r2

@@ -1,0 +1,7 @@
+ADDI a0 , a1,(1+2)*4 => addi a0, a1, 12
+addi x10, x11, -1 => addi a0, a1, -1
+lw a0, 0x10 ( sp ) => lw a0, 16(sp)
+addi a0, a1, 'A' => addi a0, a1, 65
+beq a0, a1, 8 /* comment */ => beq a0, a1, 8
+fence rw,rw => fence rw, rw
+y = 8; addi a0, a1, y => addi a0, a1, 8

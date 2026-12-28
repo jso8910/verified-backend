@@ -19,7 +19,6 @@ pub struct Tools {
     /// For temporary files.
     directory: PathBuf,
     triple: String,
-    pub has_parser: bool,
 }
 
 /// What a tool did.
@@ -60,10 +59,6 @@ impl Tools {
             bin: path("VB_BIN"),
             directory,
             triple: format!("{}-unknown-elf", model.names.triple),
-            has_parser: path("VB_TARGETS")
-                .join(&model.names.id)
-                .join("AsmParser/CMakeLists.txt")
-                .exists(),
         }
     }
 

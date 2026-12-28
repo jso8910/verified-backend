@@ -1,0 +1,2 @@
+add sp, r1 => register not allowed here
+add r0, r1, r2 => unexpected token

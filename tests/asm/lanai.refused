@@ -1,0 +1,7 @@
+sxyz %r1 => unknown instruction
+add r1, 4, %r2 => expected a register
+add %r1, %r99, %r2 => invalid operand
+add %r1, 0x10001, %r2 => invalid operand
+and %r1, 0x1234, %r2 => invalid operand
+add %r1, bogus(sym), %r2 => invalid operand
+ld 0[%r1*], %r2 => register not allowed here
