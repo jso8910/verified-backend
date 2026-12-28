@@ -1,0 +1,157 @@
+//! Rules that turn operations into instructions of one target.
+//!
+//! An LLM will write these, and later a prover checks them. Until then the
+//! rules are stand-ins: [`test`] runs each one on random inputs, which finds
+//! mistakes but proves nothing. `docs/rules.md` describes the file format.
+mod check;
+pub mod number;
+pub mod operation;
+mod parse;
+pub mod registers;
+pub mod select;
+pub mod test;
+
+use isa_spec::isa_specification::ArchitecturalRegister;
+use model::TargetModel;
+
+use crate::{number::Number, operation::Operation};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleSet {
+    /// In the order of the file.
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub name: String,
+    pub pattern: Node,
+    /// A fixed register that receives the pattern's value.
+    pub into: Option<ArchitecturalRegister>,
+    /// The rule applies only if this is not 0.
+    pub condition: Option<Number>,
+    pub action: Action,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Instructions to run in order.
+    Select(Vec<Step>),
+    /// Other operations, which need rules of their own.
+    Rewrite(Node),
+}
+
+/// An operation and its operands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    Operation(Operation, Vec<Node>),
+    /// `$a`, a value in any register that the instructions can name.
+    Register(String),
+    /// A register by its name in the ABI, such as `sp`.
+    Fixed(ArchitecturalRegister),
+    /// `#c`, a 32-bit constant.
+    Constant(String),
+    /// In a pattern, a constant with this value. A rewrite can calculate it.
+    Number(Number),
+    /// `@s`, the address of a symbol.
+    Symbol(String),
+    /// `@l`, the second operand of a branch.
+    Label(String),
+}
+
+/// One instruction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// Index in the model's `syntax.forms`.
+    pub form: usize,
+    /// In the order of the form's operands.
+    pub operands: Vec<Operand>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Operand {
+    /// The value that the instruction reads, and the one that it leaves in the
+    /// same register: `$a`, or `$a -> $dst` for both. At least one is present.
+    Register {
+        input: Option<Place>,
+        output: Option<Place>,
+    },
+    /// The operand's value, modulo 2^32.
+    Number(Number),
+    /// `@s`, a symbol or label. `reloc("%hi", @s)` asks for the part that a
+    /// relocation with this operator stores.
+    Symbol {
+        operator: Option<String>,
+        symbol: String,
+    },
+    /// `pool(c)`: a PC-relative operand that points to a word near the code,
+    /// which holds this value.
+    Pool(PoolValue),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PoolValue {
+    Number(Number),
+    Symbol(String),
+}
+
+/// Where an instruction finds or leaves a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// `$a` from the pattern, `$dst` for the result, or another name for a value
+    /// between two instructions.
+    Virtual(String),
+    Fixed(ArchitecturalRegister),
+}
+
+/// The name of the place for a pattern's value.
+pub const RESULT: &str = "dst";
+
+impl RuleSet {
+    /// Reads a rule file. An error names the line.
+    pub fn parse(model: &TargetModel, text: &str) -> Result<Self, String> {
+        let mut rules: Vec<Rule> = vec![];
+        for (line, rule) in parse::rules(model, text)? {
+            check::check(model, &rule).map_err(|e| format!("line {line}: {}: {e}", rule.name))?;
+            if rules.iter().any(|other| other.name == rule.name) {
+                return Err(format!("line {line}: two rules are named {}", rule.name));
+            }
+            rules.push(rule);
+        }
+        Ok(Self { rules })
+    }
+}
+
+impl Node {
+    pub fn visit(&self, found: &mut impl FnMut(&Node)) {
+        found(self);
+        if let Self::Operation(_, operands) = self {
+            for operand in operands {
+                operand.visit(found);
+            }
+        }
+    }
+
+    /// How many operations it contains.
+    pub fn size(&self) -> usize {
+        let mut size = 0;
+        self.visit(&mut |node| size += usize::from(matches!(node, Self::Operation(..))));
+        size
+    }
+}
+
+impl Rule {
+    pub fn steps(&self) -> &[Step] {
+        match &self.action {
+            Action::Select(steps) => steps,
+            Action::Rewrite(_) => &[],
+        }
+    }
+
+    /// Bytes of the instructions, without delay slots.
+    pub fn bytes(&self, model: &TargetModel) -> usize {
+        let steps = self.steps().iter();
+        let sizes = steps.map(|step| usize::from(model.instructions[step.form].size));
+        sizes.sum()
+    }
+}

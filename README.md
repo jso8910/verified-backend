@@ -5,6 +5,7 @@ Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code 
 Work in progress: the deterministic parts are being built first. Start with [the design decisions](docs/decisions.md).
 
 - ISA and ABI definitions: [isa-spec](https://github.com/jso8910/isa-spec)
+- How rules are written: [rule files](docs/rules.md)
 - What the generator refuses, and why: [unsupported ISAs](docs/unsupported.md)
 - Working rules: [AGENTS.md](AGENTS.md)
 - Sources: [attribution](docs/attribution.md)
@@ -14,6 +15,7 @@ Work in progress: the deterministic parts are being built first. Start with [the
 ```sh
 cargo run -p cli -- model rv32im     # print what the generators know about a target
 scripts/e2e.sh rv32im model          # compare that with the expected model
+cargo run -p cli -- check-rules toymin rules/toymin.rules   # test hand-written rules
 cargo run -p cli -- generate DIR rv32im or1k    # write LLVM targets to DIR
 ```
 

@@ -1,0 +1,394 @@
+//! Good rules pass and wrong ones are refused, with the reason.
+use isa_abi::Abi;
+use isa_spec::machine::Machine;
+use model::TargetModel;
+use rules::{RuleSet, test::test};
+
+const RUNS: usize = 1000;
+
+type Toy = (Machine, Abi);
+
+fn toymin() -> Toy {
+    (toy_isas::toymin::machine(), toy_isas::toymin::abi())
+}
+
+fn toyflags() -> Toy {
+    (toy_isas::toyflags::machine(), toy_isas::toyflags::abi())
+}
+
+fn toyshort() -> Toy {
+    (toy_isas::toyshort::machine(), toy_isas::toyshort::abi())
+}
+
+/// Reads rules and tests each one.
+fn check((machine, abi): Toy, text: &str) -> Result<(), String> {
+    let model = TargetModel::derive(&machine, &abi).expect("the toys are supported");
+    let set = RuleSet::parse(&model, text)?;
+    set.rules
+        .iter()
+        .try_for_each(|rule| test(&model, rule, RUNS))
+}
+
+#[track_caller]
+fn passes(toy: Toy, text: &str) {
+    assert_eq!(check(toy, text), Ok(()));
+}
+
+/// The error must contain `reason`.
+#[track_caller]
+fn fails(toy: Toy, text: &str, reason: &str) {
+    let error = check(toy, text).expect_err("the rule is wrong");
+    assert!(error.contains(reason), "{error}");
+}
+
+#[test]
+fn toymin_is_complete() {
+    let text = include_str!("../../../rules/toymin.rules");
+    passes(toymin(), text);
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let missing = |text: &str| {
+        RuleSet::parse(&model, text)
+            .unwrap()
+            .missing(&model)
+            .unwrap()
+    };
+    assert_eq!(missing(text), [""; 0]);
+
+    let without = |name: &str| {
+        let rules = text.split("\n\n");
+        let others = rules.filter(|rule| rule.lines().next() != Some(name));
+        let others: Vec<_> = others.collect();
+        assert!(others.join("\n\n").len() < text.len(), "{name}");
+        missing(&others.join("\n\n"))
+    };
+    assert_eq!(without("select sub"), ["`sub`"]);
+    // The rewrites of `sext8` and `sext16` need shifts by constants, which
+    // the general shift also covers.
+    assert_eq!(without("select shl_constant"), [""; 0]);
+    assert_eq!(without("rewrite sext8"), ["`sext8`", "`load8s`"]);
+    assert_eq!(without("select symbol"), ["the address of a symbol"]);
+    assert!(without("select constant")[0].starts_with("the constant 0x"));
+    // `ges` is the opposite, and `gts` the opposite with swapped operands.
+    assert_eq!(without("select branch_lts"), [""; 0]);
+}
+
+#[test]
+fn tied_operands_pools_and_the_stack_pointer() {
+    passes(
+        toyshort(),
+        "
+        select add
+          (add $a $b)
+          ADD rd=$a -> $dst rs=$b
+
+        select three
+          (sub (sub $a $b) $c)
+          SUB rd=$a -> $t rs=$b
+          SUB rd=$t -> $dst rs=$c
+
+        select constant
+          (value #c)
+          LDPC rd=$dst target=pool(c)
+
+        select symbol
+          (value @s)
+          LDPC rd=$dst target=pool(@s)
+
+        select adjust
+          (add sp #c) -> sp
+          ADDSP imm=c
+
+        select frame_load
+          (load32 (add sp #c))
+          LDSP rd=$dst imm=c
+        ",
+    );
+}
+
+#[test]
+fn flags_and_delay_slots() {
+    passes(
+        toyflags(),
+        "
+        select branch_eq
+          (branch (eq $a $b) @l)
+          CMP ra=$a rb=$b
+          BEQ target=@l
+        ",
+    );
+    fails(
+        toyflags(),
+        "
+        select branch_eq
+          (branch (eq $a $b) @l)
+          CMP ra=$a rb=$b
+          BNE target=@l
+        ",
+        "instead of",
+    );
+    fails(
+        toyflags(),
+        "
+        select branch_eq
+          (branch (eq $a $b) @l)
+          BEQ target=@l
+        ",
+        "it reads `flag_z`, which has no known value",
+    );
+}
+
+#[test]
+fn wrong_calculations() {
+    let toymin_rules = [
+        ("(add $a $b)", "SUB rd=$dst ra=$a rb=$b"),
+        ("(sub $a $b)", "SUB rd=$dst ra=$b rb=$a"),
+        ("(ltu $a $b)", "SLT rd=$dst ra=$a rb=$b"),
+        ("(shru $a #c)", "SRAI rd=$dst ra=$a shamt=c"),
+        // `ori` zero-extends.
+        (
+            "(value #c)\n if c >= -0x8000 && c < 0x8000",
+            "LUI rd=$z imm=0\n ORI rd=$dst ra=$z imm=zext(c, 16)",
+        ),
+        // `lui` leaves the low half 0.
+        ("(value #c)", "LUI rd=$dst imm=zext(c >> 16, 16)"),
+        (
+            "(value @s)",
+            "LUI rd=$h imm=reloc(\"%hi\", @s)\n ADDI rd=$dst ra=$h imm=reloc(\"%lo\", @s)",
+        ),
+        ("(load8u $a)", "LHU rd=$dst imm=0 ra=$a"),
+        ("(load16u $a)", "LHU rd=$dst imm=2 ra=$a"),
+        ("(store16 $a $v)", "SB rs=$v imm=0 ra=$a"),
+        ("(store8 $a $v)", "SH rs=$v imm=0 ra=$a"),
+        ("(store32 $a $v)", "SW rs=$a imm=0 ra=$v"),
+        ("(branch (ltu $a $b) @l)", "BLT ra=$a rb=$b target=@l"),
+        ("(branch (ltu $a $b) @l)", "BGEU ra=$a rb=$b target=@l"),
+    ];
+    for (pattern, steps) in toymin_rules {
+        let rule = format!("select wrong\n {pattern}\n {steps}\n");
+        let error = check(toymin(), &rule).expect_err(&rule);
+        assert!(!error.contains("applied to none"), "{rule}{error}");
+    }
+    fails(
+        toymin(),
+        "rewrite wrong\n (sext8 $a)\n (shru (shl $a 24) 24)",
+        "instead of",
+    );
+}
+
+/// `$t` and `$b` cannot share a register: `$b` is read after `$t` is written.
+/// The tester must know which values can, and must try it.
+#[test]
+fn registers_are_shared_only_when_free() {
+    passes(
+        toymin(),
+        "
+        select late_use
+          (add (add $a $b) $b)
+          ADD rd=$t ra=$a rb=$b
+          ADD rd=$dst ra=$t rb=$b
+
+        select unused_value_after_the_result
+          (add $a $b)
+          ADD rd=$dst ra=$a rb=$b
+          SUB rd=$t ra=$a rb=$b
+        ",
+    );
+    passes(
+        toyshort(),
+        "
+        select reversed
+          (sub $a $b)
+          MOV rd=$t rs=$a
+          SUB rd=$t -> $dst rs=$b
+        ",
+    );
+}
+
+#[test]
+fn refused_before_any_test() {
+    let cases = [
+        (
+            "(add $a $b)",
+            "ADD rd=$dst ra=$a rb=$c",
+            "`$c` has no value yet",
+        ),
+        (
+            "(add $a $b)",
+            "ADD rd=$t ra=$a rb=$b",
+            "no instruction writes the result",
+        ),
+        (
+            "(add $a $b)",
+            "ADD rd=$a ra=$a rb=$b",
+            "`$a` has a value already",
+        ),
+        ("(add $a $b)", "ADD rd=r14 ra=$a rb=$b", "it writes `r14`"),
+        (
+            "(add sp #c) -> r14",
+            "ADDI rd=$dst ra=r14 imm=c",
+            "no instruction writes the result",
+        ),
+        (
+            "(add $a $b)",
+            "ADD rd=$dst ra=$a rb=r5",
+            "`r5` has no known value",
+        ),
+        (
+            "(add $a $b)",
+            "ADD rd=$a -> $dst ra=$a rb=$b",
+            "it only writes a register",
+        ),
+        (
+            "(add $a $b)",
+            "CALL target=0\n ADD rd=$dst ra=$a rb=$b",
+            "it changes the PC",
+        ),
+        ("(add $a #c)", "ADDI rd=$dst ra=$a imm=d", "no constant `d`"),
+        (
+            "(value @s)",
+            "SLLI rd=$dst ra=r14 shamt=@s",
+            "has no relocation for a plain symbol",
+        ),
+        (
+            "(value #c)",
+            "LW rd=$dst imm=pool(c) ra=sp",
+            "is not the distance from the PC",
+        ),
+        (
+            "(store32 $a $v)",
+            "LW rd=$dst imm=0 ra=$a",
+            "has no value to store",
+        ),
+        (
+            "(branch (eq $a $b) @l)",
+            "ADD rd=$t ra=$a rb=$b",
+            "must end with a jump",
+        ),
+        (
+            "(branch $a @l)",
+            "BEQ ra=$a rb=$a target=@l",
+            "must be a comparison",
+        ),
+        (
+            "(add (store8 $a $b) $c)",
+            "MOV rd=$dst ra=$a",
+            "`store8` has no value",
+        ),
+        ("$a", "MOV rd=$dst ra=$a", "a pattern must be an operation"),
+        (
+            "(add $dst $b)",
+            "ADD rd=$t ra=$dst rb=$b",
+            "is the result, not an operand",
+        ),
+    ];
+    for (pattern, steps, reason) in cases {
+        fails(
+            toymin(),
+            &format!("select wrong\n {pattern}\n {steps}\n"),
+            reason,
+        );
+    }
+}
+
+#[test]
+fn mistakes_in_the_text_name_their_line() {
+    let good = "select a\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
+    let cases = [
+        (format!("{good}\n{good}"), "line 5: two rules are named a"),
+        ("select a\n (plus $a $b)\n".into(), "line 2"),
+        ("select a\n (add $a)\n".into(), "line 2"),
+        ("select a\n (add $a $b)\n PLUS rd=$dst\n".into(), "line 3"),
+        (
+            "select a\n (add $a $b)\n ADD rd=$dst ra=$a\n".into(),
+            "line 3",
+        ),
+        (
+            "select a\n (add $a $b)\n".into(),
+            "line 1: a: no instructions",
+        ),
+        (
+            "rewrite a\n (add $a $b)\n (sub $a $b)\n (sub $a $b)".into(),
+            "line 1",
+        ),
+    ];
+    for (text, line) in cases {
+        fails(toymin(), &text, line);
+    }
+}
+
+#[test]
+fn a_rewrite_keeps_the_kind_of_operation() {
+    let text = "rewrite wrong\n (store8 $a $b)\n (add $a $b)";
+    fails(toymin(), text, "only one side has a value");
+}
+
+#[test]
+fn coverage_needs_general_rules_that_end() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let text = "
+        select add
+          (add $a #c)
+          ADDI rd=$dst ra=$a imm=c
+
+        rewrite xor
+          (xor $a $b)
+          (xor $b $a)
+
+        select branch_eq
+          (branch (eq $a 0) @l)
+          BEQ ra=$a rb=$a target=@l
+        ";
+    let missing = RuleSet::parse(&model, text)
+        .unwrap()
+        .missing(&model)
+        .unwrap();
+    for name in ["`add`", "`xor`", "a branch on `eq`"] {
+        assert!(missing.contains(&name.into()), "{name}: {missing:?}");
+    }
+}
+
+#[test]
+fn effects_besides_the_result() {
+    fails(
+        toymin(),
+        "select wrong\n (load32 $a)\n LW rd=$dst imm=0 ra=$a\n SW rs=$a imm=0 ra=$a",
+        "it changed other memory",
+    );
+    fails(
+        toyshort(),
+        "select wrong\n (add $a $b)\n ADDSP imm=8\n ADD rd=$a -> $dst rs=$b",
+        "it changes `sp`",
+    );
+    let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    fails(
+        riscv,
+        "select wrong\n (copy $a)\n FENCE_TSO\n ADDI rd=$dst rs1=$a imm=0",
+        "effects that the ISA does not describe",
+    );
+}
+
+#[test]
+fn two_results_and_byte_loads_on_arm() {
+    let arm = || (isa_arm::machine(), isa_arm::abi::aapcs32());
+    passes(
+        arm(),
+        "select mulhu\n (mulhu $a $b)\n UMULL rdlo=$low rdhi=$dst rm=$a rs=$b",
+    );
+    fails(
+        arm(),
+        "select wrong\n (value #c)\n LDRB_I_PCREL rd=$dst offset=pool(c)",
+        "is not the distance from the PC",
+    );
+}
+
+/// A rule that never applies must not pass.
+#[test]
+fn unusable_rules() {
+    fails(
+        toymin(),
+        "select never\n (value #c)\n if c < 0 && c > 0\n LUI rd=$dst imm=c",
+        "applied to none",
+    );
+}

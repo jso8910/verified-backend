@@ -118,6 +118,14 @@ The generator is tested on toy ISAs, RV32IM, ARM32, OpenRISC 1000 and Lanai.
 
 Compiling a program needs the parts that the LLM will supply. Until the prover exists, small hand-written rule files take their place in tests. They are marked unproved, and the tool refuses them unless it is given `--allow-unproved`.
 
+## Rule files †
+
+[Rule files](rules.md) describes the format, which Claude chose while writing it and is open to change:
+
+- One text file for each target. A rule is a pattern of operations with a sequence of assembly forms, or a rewrite into other operations.
+- The tool derives immediate ranges and clobbered registers instead of asking for them.
+- Testing a rule on random inputs is a filter for mistakes. It never replaces the proof.
+
 ## Development †
 
 Claude and agy workers implement separate units, at most three at once. Each unit is reviewed and tested in its own pull request.
