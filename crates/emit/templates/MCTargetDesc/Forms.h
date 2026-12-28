@@ -54,6 +54,8 @@ struct FormOperand {
   enum KindTy : uint8_t {
     Register,
     Immediate,
+    /// A 32-bit number whose bits outside the fields are all ones.
+    OnesElsewhere,
     /// Parameter is the distance that fields of zero stand for.
     PCRelative,
     /// The first field is 1 to add the rest and 0 to subtract it.
@@ -73,7 +75,8 @@ struct FormOperand {
   const char *Name;
   KindTy Kind;
   bool Signed;
-  /// Zero bits below the fields, which the instruction does not store.
+  /// Bits below the fields, which the instruction does not store. They are
+  /// zeros, or ones for OnesElsewhere.
   uint8_t LowZeros;
   /// Width of the first field.
   uint8_t FirstWidth;

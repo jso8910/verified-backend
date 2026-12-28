@@ -190,6 +190,7 @@ fn operand(
     let (kind, signed, parameter) = match operand.operand.kind {
         OperandKind::Register => ("Register", false, 0),
         OperandKind::Immediate { signed } => ("Immediate", signed, 0),
+        OperandKind::OnesElsewhere => ("OnesElsewhere", false, 0),
         OperandKind::PcRelative { offset } => ("PCRelative", true, offset),
         OperandKind::SignMagnitude => ("SignMagnitude", true, 0),
         OperandKind::Rotated { step, signed } => ("Rotated", signed, step.into()),
@@ -199,17 +200,6 @@ fn operand(
     };
     let bits = arrays.add("uint8_t", operand.bits.iter().map(ToString::to_string));
     let mut registers = vec![];
-    if operand.operand.kind == OperandKind::RegisterList {
-        // Bit N is register N, as the syntax table defines.
-        for number in 0..operand.bits.len() {
-            let mut roles = model.abi.registers.roles.iter();
-            let role = roles.find(|role| {
-                usize::from(role.register.identifier) == number && role.register.width == 32
-            });
-            let role = role.ok_or_else(|| format!("register {number} of a list has no name"))?;
-            registers.push(format!("{{{number}, {}}}", names::register(role)));
-        }
-    }
     for &(value, register) in &facts.registers {
         let name = names::register_of(model, register)?;
         registers.push(format!("{{{value}, {name}}}"));

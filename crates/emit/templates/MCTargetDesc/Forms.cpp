@@ -103,6 +103,9 @@ std::optional<int64_t> FormOperand::decode(uint64_t Raw) const {
   switch (Kind) {
   case Immediate:
     return Number * (int64_t(1) << LowZeros);
+  case OnesElsewhere:
+    return maskTrailingOnes<uint32_t>(32) &
+           ~((Raw ^ maskTrailingOnes<uint64_t>(Bits.size())) << LowZeros);
   case PCRelative:
     return Number * (int64_t(1) << LowZeros) + Parameter;
   case SignMagnitude: {
