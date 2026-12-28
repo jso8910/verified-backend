@@ -1,0 +1,15 @@
+[package]
+name = "toy-isas"
+description = "Invented toy ISAs, random encoding generator and unsupported ISAs for testing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+isa-abi.workspace = true
+isa-spec.workspace = true
+rand.workspace = true
