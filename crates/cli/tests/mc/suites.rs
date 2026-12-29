@@ -267,6 +267,8 @@ fn check(
         "big-endian" => model.machine.data_endianness == Endianness::Big,
         "128-bit long double" => model.abi.data.long_double.size == 16,
         "structures passed directly" => !by_reference,
+        "vectors passed directly" => call.by_reference_above.is_none(),
+        "stack aligned to less than 16 bytes" => model.abi.stack_alignment < 16,
         "slow to compile" => true,
         name if isas.iter().any(|known| known == name) => name == isa,
         _ => panic!("unknown condition {condition}"),

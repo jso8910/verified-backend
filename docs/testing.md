@@ -72,7 +72,7 @@ On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench abo
 
 **Before a merge, `mc` runs only on OpenRISC, ARM and `toyshort`,** as far as the change can affect them. The other five ISAs run directly after it. So a turn on one of these five comes only then.
 
-The test prints how many programs it leaves out, and the file that names them. It cannot find a mistake that shows only at `-O0`, `-O1` or `-Os` on one ISA, unless the program has its turn there. In 14 cases, the ISA whose turn it is has the program on a list for that ISA, so only the complete version, `mc-all`, runs it successfully at that level. `mc-all` runs in the background after each larger change to the C++ templates, and once at the end of phase A.
+The test prints how many programs it leaves out, and the file that names them. It cannot find a mistake that shows only at `-O0`, `-O1` or `-Os` on one ISA, unless the program has its turn there. In 18 cases, the ISA whose turn it is has the program on a list for that ISA, so only the complete version, `mc-all`, runs it successfully at that level. `mc-all` runs in the background after each larger change to the C++ templates, and once at the end of phase A.
 
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 

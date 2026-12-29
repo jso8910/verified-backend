@@ -574,10 +574,12 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
             *value = select(condition.clone().unwrap(), meaningless, value.clone());
         }
     }
-    let mistake = |why: &str, error: &str, programs| Mistake {
+    // The errors name the first line that is wrong, but not the wrong value if that
+    // can be an address.
+    let mistake = |why: &str, errors: &[&str], programs| Mistake {
         excuse: Excuse {
             why: format!("Clang compiles it wrongly: {why}"),
-            errors: vec![error.to_owned()],
+            errors: errors.iter().map(|error| error.to_string()).collect(),
         },
         programs,
     };
@@ -588,13 +590,13 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
         mistakes: vec![
             mistake(
                 "`va_arg` reads a pointer where the caller passed a small struct itself",
-                "?1",
+                &[r#", "e85651c2"))"#],
                 &["varargs-O0", "varargs-O1", "varargs-O2", "varargs-Os"],
             ),
             mistake(
                 "with more than 32 KiB of variables, the address of one overwrites the value \
                  to store",
-                "?2",
+                &[r#", "a605d15b"))"#, r#", "0000026b"))"#],
                 &[
                     "long_branch-O0",
                     "debug_info-O0",
@@ -606,7 +608,7 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
             mistake(
                 "vectors on the stack are aligned to 16 bytes, but the stack only to 8, and an \
                  `or` calculates the address",
-                "?3",
+                &[r#"(("halves_5 "#, r#"(("words_5 "#, r#"(("words_4 "#],
                 &[
                     "volatile_structs-O1",
                     "volatile_structs-O2",

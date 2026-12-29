@@ -7,7 +7,8 @@
 #
 # A heading can start with conditions in parentheses: levels such as -O0, `big-endian`,
 # `128-bit long double`, `structures passed directly` for an ABI that never passes them by
-# reference, or the name of an ISA. Without them, a group is for all levels and ISAs.
+# reference, `vectors passed directly`, `stack aligned to less than 16 bytes`, or the name
+# of an ISA. Without them, a group is for all levels and ISAs.
 # `slow to compile` means that the compiler needs far too much time or memory, so it gets
 # less time than usual.
 
@@ -78,7 +79,11 @@ It needs an operating system, for `mmap`
 => 'sys/types.h' file not found
   loop-2f loop-2g
 
-Undefined behavior, 2^31 as a floating-point number does not fit `int`
+(-O0) Undefined behavior, 2^31 as a floating-point number does not fit `int`
+=> exit status 134
+  20031003-1
+
+(-O1, -O2, -Os) Undefined behavior, 2^31 as a floating-point number does not fit `int`. Clang then leaves the function `main` empty, so what follows it in memory runs
 => exit status 1
   20031003-1
 
