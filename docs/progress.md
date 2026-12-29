@@ -48,8 +48,10 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Questions | Block |
 |---|---|
+| [Q40](questions.md#q40-a-combining-rule-of-llvm-that-is-wrong), a combining rule of LLVM that is wrong | Nothing |
 | [Q38](questions.md#q38-how-the-prover-asks-about-a-sequence-of-instructions), provisional: how the prover asks about a sequence of instructions | Nothing for now |
 | [Q39](questions.md#q39-unaligned-accesses), provisional: unaligned accesses | Nothing for now |
+| [Q41](questions.md#q41-three-operations-that-llvm-never-makes), provisional: three operations that LLVM never makes | Nothing for now |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
@@ -282,6 +284,10 @@ None yet. Committed directly to main:
 - 29 December 2026: the cause of the crash with `pr58365.c`. LLVM's optimizer copies a structure with a `volatile` member as one vector, such as `<5 x i32>`, also in plain C. `splitStore` in `LegalizerInfo.cpp` treats it as a scalar, and an assertion fails. Tried from `-O1` up for RV32IM, ARM and Lanai. A vector of 4 words gives the error "unable to legalize instruction", which does not name the problem either. `-O0` works. The fix waits for unit 3, which changes the same file.
 - 29 December 2026: the review of unit 2 found no wrong answer of the solver function, in 4,473 random claims about real instructions. But callers could get a false proof in two easy ways: two sequences used the same names for different values, and a question with a wrong width was answered with the state before the sequence. Both are being fixed. The tests had missed 9 of the reviewer's 26 deliberate mistakes that matter, so tests are added too.
 - 29 December 2026, known gaps after unit 1: no test catches it if `keepsDistinct` is removed from `fillSlot` or from `oppositeBranch` in the C++ templates. Its author found no program that needs them. And `registers.rs` leaves out that equal values can share a register, which unit 4 must handle in the prover.
+- 29 December 2026: the review of unit 3 found older problems that this unit did not cause:
+  - [A combining rule of LLVM](questions.md#q40-a-combining-rule-of-llvm-that-is-wrong) gives wrong results for saturating shifts.
+  - `-g` with a 64-bit variable stops the compiler at `-O1` and `-O2`: "unable to map instruction: DBG_VALUE". For example, `long long f(int a){ long long x=a; x*=3; return x; }`. `-g` should only give a warning. To fix together with the `volatile` structures.
+  - Counting zeros or ones and reversing bytes or bits of a 48-bit number cannot be legalized.
 
 ## 7. Summaries
 
