@@ -50,7 +50,9 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None.
+| Questions | Block |
+|---|---|
+| [Q85](questions.md#q85-lanais-subtraction-with-carry), Lanai's subtraction with carry | Nothing |
 
 ## 3. Instructions
 
@@ -411,6 +413,9 @@ Committed directly to main:
 - 29 December 2026: the last review of the prover (`random-first`, 15175fb) found no false proof, with 119 more rules at edges of their conditions. The random tester missed three wrong rules that the solver found. That is its known weakness with rare inputs. #30 waits for Q82 and for the complete tests after #32.
 
 - 29 December 2026: TrueBit's interpreter was compiled and run in the sandbox. Then the safety check of Claude Code blocked the next step, which leaves two kinds of cases out of the comparison and runs it again. There is no result yet. The designer has the exact command and decides.
+
+- 29 December 2026: TrueBit's interpreter ran 30,990 cases for 178 of Lanai's 243 forms, without a mistake in our specification. 2,267 results differ, all explained: five mistakes of the interpreter, `subb` ([Q85](questions.md#q85-lanais-subtraction-with-carry)), and the load that Q83 forbids. It refuses 43 forms. 65 forms, almost all jumps, had no case because of a mistake in our draft of the test. A second run needs the designer's permission. Nothing is recorded yet.
+- 29 December 2026: with undefined shifts allowed only there (Q81), 115 of 120 programs in `tests/c` and all 36 runs of Embench from Google's Lanai backend are right. The other five are the two known bugs of that backend. These programs run 89 of the 243 forms. 59 forms are covered by neither source.
 
 ## 7. Summaries
 
