@@ -517,6 +517,12 @@ fn rewrites_of_optional_operations_need_rules() {
     assert_eq!(missing(&[rotl_a, rotl_b].join("\n")), ["`rotl`"]);
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n (sub (rotl $a 0) #(-c))\n";
     assert!(missing(add).contains(&"`add`".into()));
+    // These go around forever only if the operand is 7. The list does not look at
+    // what they calculate.
+    let mins = "rewrite mins\n (mins $a $b)\n (add $a $b)\n\n\
+                rewrite mins_7\n (mins $a #c)\n if c == 7\n (mins #c $a)\n";
+    let abs = "rewrite abs\n (abs $a)\n (mins $a 1)\n";
+    assert_eq!(missing(&[mins, abs].join("\n")), ["`mins`", "`abs`"]);
     // A calculation that fails stops the compiler. The random tester can miss it.
     let shift = |limit: &str| {
         format!(
