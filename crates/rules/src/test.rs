@@ -221,7 +221,8 @@ impl<'r> Run<'r> {
         }
         let expressions = values.iter().map(|value| constant((*value).into(), 32));
         let expressions: Vec<_> = expressions.collect();
-        if self.calculate(&operation.is_defined(&expressions))? == 0 {
+        let strict_alignment = self.model.machine.strict_alignment;
+        if self.calculate(&operation.is_defined(&expressions, strict_alignment))? == 0 {
             let name = operation.name();
             return Err(Stop::Skip(format!("`{name}` has no defined result")));
         }

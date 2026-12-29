@@ -589,6 +589,18 @@ fn effects_besides_the_result() {
     );
 }
 
+/// Rounding the address down changes nothing if it is aligned. The compiler keeps
+/// other accesses if the machine allows them.
+#[test]
+fn unaligned_accesses_count_if_the_machine_allows_them() {
+    let rule = "select load32\n (load32 $a)\n SRLI rd=$t ra=$a shamt=2\n \
+                SLLI rd=$u ra=$t shamt=2\n LW rd=$dst imm=0 ra=$u";
+    passes(toymin(), rule);
+    let (mut machine, abi) = toymin();
+    machine.strict_alignment = false;
+    fails((machine, abi), rule, "for $a = 0x");
+}
+
 #[test]
 fn two_results_and_byte_loads_on_arm() {
     passes(

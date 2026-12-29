@@ -60,7 +60,7 @@ The operations are those of LLVM's [Generic Machine IR](https://llvm.org/docs/Gl
 All values have 32 bits, because LLVM has already split or extended the others. Everything is defined for all operands unless the last column says otherwise. It has two cases:
 
 - **Result**: the result has no meaning, and neither has anything calculated from it, except by a `select` that does not choose it. The operation does nothing else. A rule for it may give any result there too, but must not trap or write to memory.
-- **Behavior**: the program must never do this, and an instruction may trap.
+- **Behavior**: the program must never do this, and an instruction may trap. For unaligned accesses, this is so only if the ISA has `strict_alignment`. Then the compiler has split all others. Otherwise a rule must be right for unaligned addresses too.
 
 [Decisions](decisions.md) says how a rewrite must treat both. For `bfxu` and `bfxs`, LLVM's documentation gives the allowed range, but not what happens outside it, and LLVM only makes constants inside. That only the result is undefined there is our choice, which the designer has not confirmed yet.
 
@@ -134,12 +134,12 @@ All values have 32 bits, because LLVM has already split or extended the others. 
 | `(select $c $a $b)` | `G_SELECT`. `$c` must be a comparison. A condition of another kind is compared with 0, by `ne`. | `$a` if the comparison `$c` is true, else `$b` | |
 | `(load8u $a)` | `G_ZEXTLOAD` or `G_LOAD` of 8 bits | The 8 bits in memory at the address `$a`, extended with zeros | |
 | `(load8s $a)` | `G_SEXTLOAD` of 8 bits | The 8 bits in memory at the address `$a`, extended with copies of the highest bit | |
-| `(load16u $a)` | `G_ZEXTLOAD` or `G_LOAD` of 16 bits | The 16 bits in memory at the address `$a`, extended with zeros, in the byte order of the ISA | Behavior, if the address is not a multiple of 2 |
-| `(load16s $a)` | `G_SEXTLOAD` of 16 bits | The 16 bits in memory at the address `$a`, extended with copies of the highest bit, in the byte order of the ISA | Behavior, if the address is not a multiple of 2 |
-| `(load32 $a)` | `G_LOAD` of 32 bits | The 32 bits in memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 4 |
+| `(load16u $a)` | `G_ZEXTLOAD` or `G_LOAD` of 16 bits | The 16 bits in memory at the address `$a`, extended with zeros, in the byte order of the ISA | Behavior, if the address is not a multiple of 2, if the ISA has `strict_alignment` |
+| `(load16s $a)` | `G_SEXTLOAD` of 16 bits | The 16 bits in memory at the address `$a`, extended with copies of the highest bit, in the byte order of the ISA | Behavior, if the address is not a multiple of 2, if the ISA has `strict_alignment` |
+| `(load32 $a)` | `G_LOAD` of 32 bits | The 32 bits in memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 4, if the ISA has `strict_alignment` |
 | `(store8 $a $b)` | `G_STORE` of 8 bits | No result. Writes the lowest 8 bits of `$b` to memory at the address `$a` | |
-| `(store16 $a $b)` | `G_STORE` of 16 bits | No result. Writes the lowest 16 bits of `$b` to memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 2 |
-| `(store32 $a $b)` | `G_STORE` of 32 bits | No result. Writes `$b` to memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 4 |
+| `(store16 $a $b)` | `G_STORE` of 16 bits | No result. Writes the lowest 16 bits of `$b` to memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 2, if the ISA has `strict_alignment` |
+| `(store32 $a $b)` | `G_STORE` of 32 bits | No result. Writes `$b` to memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 4, if the ISA has `strict_alignment` |
 | `(branch $c @l)` | `G_BRCOND`. `$c` must be a comparison, as for `select`. | No result. Jumps to `@l` if the comparison `$c` is true, else goes on with the next instruction | |
 
 The compiler also makes some of these operations itself. For example, stack frames use `add`, loads and stores, and `G_SEXT_INREG` with other sizes becomes `shl` and `shrs`.

@@ -290,13 +290,17 @@ fn documentation_agrees() {
         assert_eq!(is_unused, !operation.is_made_by_llvm(), "{name}");
 
         let any = vec![constant(0, 32); operation.operands()];
-        let start = match operation.definedness(&any) {
+        let start = match operation.definedness(&any, true) {
             None => "",
             Some((_, Undefined::Result)) => "Result, ",
             Some((_, Undefined::Behavior)) => "Behavior, ",
         };
         assert!(undefined.starts_with(start), "{name}: {undefined}");
         assert_eq!(undefined.is_empty(), start.is_empty(), "{name}");
+        // Only alignment depends on the machine.
+        let is_lenient = operation.definedness(&any, false).is_none();
+        let says_so = undefined.ends_with("if the ISA has `strict_alignment`");
+        assert_eq!(is_lenient && !start.is_empty(), says_so, "{name}");
     }
     assert_eq!(rows.len(), OPERATIONS.len());
 }
