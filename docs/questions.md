@@ -74,6 +74,39 @@ Blocks nothing.
 - **Commit:** on the branch `operation-catalogue`, since `2dc414f`.
 - **To undo it:** change the two operations in `Operation::definedness` and their rows in `docs/rules.md`.
 
+### Q43 to Q46. What the specifications forbid
+
+**Provisional since 29 December 2026.** Unit 8 read the manuals and found cases that the specifications allow or define, although a manual does not. A later search tries every instruction, so it could use them, and a proof would then be about something that the hardware does not promise. In all four, the strictest option was chosen, because this decides what counts as valid. Each one gets a commit of its own on the branches `specification-reasons`, named here when it exists.
+
+**Q43. Which ARM manual counts?** The ARM7TDMI data sheet is silent about some cases, or defines them, while ARM's later Architecture Reference Manual (DDI 0100I) calls them unpredictable. Examples are `swp` with equal registers, and loads that write back the address into the register that they load.
+
+- **a. Both, and the stricter one wins (chosen).**
+- **b. Only the data sheet,** because it describes exactly this processor.
+- **To undo it:** remove the restrictions whose source is DDI 0100I. Each one names its source.
+
+**Q44. `ldm` and `stm` with write-back, and the base register in the list.** The data sheet defines them, and the later manual calls most of them unpredictable. `isa-spec` cannot say "this register is not in that list".
+
+- **a. Add such a condition to `isa-spec`.** The exact solution, but it touches everything that unit 1 touched. Recommended for later, if a rule ever needs these instructions.
+- **b. Refuse all of these instructions in rules, with this reason.**
+- **c. Allow them, as the data sheet does.**
+- **d. The same condition as in Q45, option d (chosen).** A proof must show that the base is not in the list. This is as strict as b if the base is unknown. If it is fixed, as when registers are pushed to the stack, the instruction stays usable.
+- **To undo it:** remove the condition from these forms.
+
+**Q45. Results that a manual calls undefined or meaningless.** The specifications give them a value today. ARM's `muls` leaves the carry flag as it was, but the manual says that it becomes meaningless. OpenRISC's `l.div` by 0 gives -1, and Lanai's shift by -32 a shift by 32, but the manuals define neither.
+
+- **a. Refuse such instructions in rules.** Chosen for ARM's multiplications that set flags. It would be too strict for division and shifts, which rules need.
+- **b. A new kind of value in `isa-spec` that can be anything.** The most exact, and the most work.
+- **c. Leave it.** A false proof would be possible.
+- **d. An instruction says when its result is not defined, with a reason, and a proof must show that this never happens (chosen for division and shifts).** It works like the check for aligned addresses. A rule for division still passes, because division by 0 is undefined in the pattern too.
+- **Lanai's manual contradicts itself** about shifts by a register. One section uses only bit 31 and the lowest five bits of the amount, so only -32 is undefined. Another calls every amount outside -31 to 31 undefined. The second one is chosen, because it refuses more. To undo only this, change that one condition.
+- **To undo it:** remove the condition from the forms, and the requirement from `crates/model/src/sequence.rs`.
+
+**Q46. Restrictions of OpenRISC and Lanai.** `l.jalr r9` is not allowed. On Lanai, a store that uses the PC is undefined, and the manual does not say which value wins if a load also updates its result register as the base.
+
+- **a. Forbid all three (chosen).**
+- **b. Forbid only the first two,** which the manuals name.
+- **To undo it:** remove the restriction from the form.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions
