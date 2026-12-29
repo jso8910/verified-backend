@@ -2,7 +2,7 @@
 use std::sync::LazyLock;
 
 use isa_abi::Abi;
-use isa_spec::{isa_specification::fields_differ, machine::Machine};
+use isa_spec::{bit::Bit, isa_specification::fields_differ, machine::Machine, syntax::OperandKind};
 use model::TargetModel;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
@@ -658,6 +658,43 @@ fn effects_that_the_isa_does_not_describe() {
         "keeps the memory accesses before and after it in order, as other harts see them, except \
          that a load may still come before an earlier store",
     );
+}
+
+/// They return from an exception, so QEMU's user mode checks them only partly or
+/// not at all (docs/trust.md). The forms are found by what they encode, not by
+/// their mark.
+#[test]
+fn no_arm_form_that_copies_the_saved_status_can_be_used() {
+    let mut count = 0;
+    for form in &arm().syntax.forms {
+        let form = &form.form;
+        let mut fixed = form.fixed.iter();
+        let sets_flags =
+            fixed.any(|(field, bits)| field == "set_flags" && bits.bits == [Bit::High]);
+        if !form.name.contains("_PC") || !sets_flags {
+            continue;
+        }
+        count += 1;
+        let mut instruction = form.name.clone();
+        for operand in &form.operands {
+            let value = match &operand.kind {
+                OperandKind::Register => "$a".into(),
+                OperandKind::Names(names) => format!("{:?}", names[0].1),
+                _ => "4".to_string(),
+            };
+            instruction += &format!(" {}={value}", operand.name);
+        }
+        fails(
+            arm(),
+            &format!("select wrong\n (add $a $b)\n {instruction}"),
+            &format!(
+                "`{}` cannot be used in a rule. It has an effect that the ISA specification does \
+                 not describe: it copies the saved program status register (SPSR) to the CPSR",
+                form.name
+            ),
+        );
+    }
+    assert_eq!(count, 126);
 }
 
 /// OpenRISC's `NOP` only holds 0, because a simulator can give every other number
