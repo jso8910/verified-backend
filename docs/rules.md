@@ -63,4 +63,4 @@ Refused with an error: instructions with effects that the ISA does not describe,
 
 ## Known gaps
 
-- ARMv4 forbids a multiplication whose result is in the register of its first factor. Rules cannot say so yet, so the ARM file has no multiplication and programs would call library functions.
+- ARMv4 forbids a multiplication whose result is in the register of its first factor. The ISA specification cannot say so yet, so the ARM file has no multiplication and programs call library functions. [Planned](next-steps.md#1-operands-that-must-differ).

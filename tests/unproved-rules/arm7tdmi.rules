@@ -23,7 +23,7 @@ select copy
   MOV_R rd=$dst rm=$a
 
 ; Arithmetic. ARMv4 forbids multiplying into the register of the first factor.
-; Rules cannot say that yet, so there are none for multiplication.
+; The ISA specification cannot say that yet, so there are none for multiplication.
 
 select add
   (add $a $b)

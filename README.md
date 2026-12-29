@@ -2,7 +2,7 @@
 
 Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code generates everything that follows mechanically from the inputs. An LLM supplies the rest as rules and instruction sequences, and each one is proved before it is accepted.
 
-Work in progress: the deterministic parts are being built first. Start with [the design decisions](docs/decisions.md).
+Work in progress: the deterministic parts are built. The prover and the LLM are not. Start with [the design decisions](docs/decisions.md) and [the next steps](docs/next-steps.md).
 
 - ISA and ABI definitions: [isa-spec](https://github.com/jso8910/isa-spec)
 - How rules are written: [rule files](docs/rules.md)
@@ -32,7 +32,7 @@ Nothing in a generated target is proved yet. `scripts/e2e.sh ISA mc` builds LLVM
 - **Assembler, disassembler and linker:** random instructions and values, compared with the ISA's syntax table and the ABI's relocations, and with an independent assembler if there is one. Hand-written cases are in [tests/asm](tests/asm).
 - **Calls:** random C calls, compared with the ABI.
 - **Instruction selection and stack frames:** random functions in LLVM's languages, run in a simulator.
-- **C programs:** [28 programs](tests/c) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
+- **C programs:** [29 programs](tests/c) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
 
 The simulator uses the same ISA specification as the generator. It finds mistakes in the generator, but not in the specification. QEMU can find both.
 
