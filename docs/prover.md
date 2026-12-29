@@ -128,7 +128,18 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
 
-RESULTS
+On 29 December 2026, 575 of the 578 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction, and the third is long. The median time of a proof was 0.3 seconds, and the slowest took 4.5.
+
+| ISA | Proved | Unknown |
+|---|---|---|
+| ARM7TDMI | 88 | 0 |
+| Lanai | 89 | 0 |
+| OpenRISC | 110 | 3 |
+| RV32IM | 65 | 0 |
+| toyflags | 50 | 0 |
+| toymin | 46 | 0 |
+| toymixed | 71 | 0 |
+| toyshort | 56 | 0 |
 
 Not built:
 
