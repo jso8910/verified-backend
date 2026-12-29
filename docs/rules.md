@@ -167,7 +167,7 @@ Numbers are 64 bits wide while they are calculated. Constants start sign-extende
 - **Registers that must differ.** Some instructions forbid the same register in two operands, such as the result and the first factor of ARM's `mul`. The ISA specification says so, and LLVM then chooses different registers. A rule is refused if it forces one register on both, which means the same `$name` or fixed register. In `rd=$a -> $dst rm=$a` only `$dst` counts for `rd`, because LLVM copies `$a` to another register first.
 - **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, also inside a rewrite. LLVM replaces multiplication, division and the special operations if no rule matches them for any operands. This happens before rules are applied, so a rewrite may only use an operation that has a rule.
 
-Refused with an error: instructions with an effect that the ISA specification does not describe, jumps other than the last instruction of a `branch` rule, and writes to registers that a rule may not change.
+Refused with an error: instructions with an effect that the ISA specification does not describe, [loads into a register that never changes](target-model.md#accesses-that-a-specification-leaves-out), jumps other than the last instruction of a `branch` rule, and writes to registers that a rule may not change.
 
 The error for an undescribed effect gives the reason from the specification: "`SWP` cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect." `vb model ISA` shows the reason of every such instruction.
 

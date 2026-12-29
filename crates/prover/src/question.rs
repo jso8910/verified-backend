@@ -15,11 +15,12 @@ use isa_spec::{
 use model::{
     TargetModel,
     conditions::{all, any, both, choose, either, negate},
+    lost_access,
     places::{is_multiple, number, same_number},
-    sequence::{Requirement, Semantics, Sequence, Verdict},
+    sequence::{Requirement, RequirementKind, Semantics, Sequence, Verdict},
 };
 use rules::{
-    Node, Rule,
+    Action, Node, Rule,
     number::{Number, Unknowns},
     test::Case,
     tree::{Access, Side, Source, Tree, describe},
@@ -203,6 +204,17 @@ impl<'q> Question<'q> {
         match ask(&all(parts))? {
             Verdict::Proved => {}
             Verdict::Contradiction => return Err(never()),
+            // There is nothing to run, because the evaluator leaves it out too.
+            Verdict::Broken { requirement, .. }
+                if requirement.kind == RequirementKind::Accesses =>
+            {
+                let Action::Select(steps) = &self.rule.action else {
+                    unreachable!("only instructions have requirements");
+                };
+                let form = steps[requirement.instruction].form;
+                let reason = lost_access(&self.model.syntax.forms[form]);
+                return Err(Failure::Unsupported(reason));
+            }
             Verdict::Refuted(example) | Verdict::Broken { example, .. } => {
                 return Err(self.replay(&sequences, example, case));
             }

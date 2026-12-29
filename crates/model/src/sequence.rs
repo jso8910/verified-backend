@@ -29,7 +29,7 @@ use isa_spec::{
 };
 
 use crate::{
-    TargetModel,
+    TargetModel, accesses,
     context::{
         Context, all, any, both, conjuncts, constant_value, either, negate, number, same_number,
     },
@@ -381,6 +381,10 @@ pub enum RequirementKind {
     /// Every access that the instruction makes is aligned, if the machine needs
     /// that.
     Aligned,
+    /// The effects have every access to memory that the instruction makes. The
+    /// specification leaves out a load into a register that never changes, but a
+    /// processor may still make it.
+    Accesses,
     /// No value is [placed](Sequence::place) in the PC before the instruction.
     Placed,
     /// A manual defines what the instruction does, for the operands and the state
@@ -607,6 +611,7 @@ impl Sequence<'_> {
         let Resolved {
             effects, undefined, ..
         } = resolved.ok_or_else(|| at("the ISA does not allow these operands"))?;
+        let kept = accesses::conditions(context, syntax, &chosen)?;
         let reads = reads(context, &effects, &undefined);
         let operands_named = |index: usize| {
             let kind = &syntax.operands[index].operand.kind;
@@ -691,8 +696,11 @@ impl Sequence<'_> {
             });
             self.require(instruction, RequirementKind::Aligned, all(aligned));
         }
-        // They are about the state before the instruction, which does not have
+        // These are about the state before the instruction, which does not have
         // its writes yet.
+        let kept = kept.iter().map(|part| self.insert(part, &operands));
+        let kept = all(kept.collect::<Vec<_>>());
+        self.require(instruction, RequirementKind::Accesses, kept);
         for case in undefined {
             let condition = self.insert(&case.condition, &operands);
             let kind = RequirementKind::Defined(case.reason);

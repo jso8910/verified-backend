@@ -3,6 +3,7 @@
 //! Everything here is derived from the ISA specification, its syntax table and
 //! the ABI. Generators read this and never look at instruction effects, so
 //! that each fact is derived in one place.
+mod accesses;
 mod context;
 mod display;
 mod form;
@@ -37,6 +38,7 @@ use isa_spec::{
     syntax::{AsmForm, ResolvedForm, ResolvedSyntax},
 };
 
+pub use accesses::{refusal as lost_access, refuse_lost_access};
 pub use relocation::Relocated;
 
 use crate::{context::Context, form::Form, idioms::Search, instruction::Facts};

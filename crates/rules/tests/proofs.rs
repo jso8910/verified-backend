@@ -645,3 +645,51 @@ fn divisions_that_nobody_uses() {
         "rewrite wrong\n (add $a $b)\n (add $a (select (eq $b 0) 0 (add $b (and 0 (divu $a $b)))))";
     fails(or1k(), wrong, "for ");
 }
+
+/// The specifications describe a load into a register that never changes as no
+/// load at all. But RISC-V's manual says that it "must still raise any exceptions
+/// and cause any other side effects".
+#[test]
+fn loads_that_a_specification_leaves_out() {
+    let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
+    let toymixed = || (toy_isas::toymixed::machine(), toy_isas::toymixed::abi());
+    let refused = "leaves the access out";
+    // Alone, and before a correct load.
+    let add = |extra: &str, add: &str| format!("select add\n (add $a $b)\n {extra}\n {add}");
+    let load = |extra: &str, load: &str| format!("select load\n (load32 $a)\n {extra}\n {load}");
+    for offset in [0, 1] {
+        let extra = format!("LW rd=zero rs1=$a offset={offset}");
+        fails(riscv(), &add(&extra, "ADD rd=$dst rs1=$a rs2=$b"), refused);
+        fails(
+            riscv(),
+            &load(&extra, "LW rd=$dst rs1=$a offset=0"),
+            refused,
+        );
+    }
+    for extra in ["LD_RM_ZERO rs1=$a rd=r0", "LD_RM_ZERO rs1=$a rd=r1"] {
+        fails(lanai(), &add(extra, "ADD_R rs1=$a rs2=$b rd=$dst"), refused);
+        fails(lanai(), &load(extra, "LD_RM_ZERO rs1=$a rd=$dst"), refused);
+    }
+    let extra = "LW rd=r0 imm=0 rs1=$a";
+    fails(
+        toymixed(),
+        &add(extra, "ADD rd=$dst rs1=$a rs2=$b"),
+        refused,
+    );
+    fails(toymixed(), &load(extra, "LW rd=$dst imm=0 rs1=$a"), refused);
+
+    // A load counts, although nobody uses its value or the next instruction
+    // overwrites it. What only writes such a register still does nothing.
+    let extra = "LB rd=$t rs1=$a offset=0";
+    fails(
+        riscv(),
+        &add(extra, "ADD rd=$dst rs1=$a rs2=$b"),
+        "unmapped",
+    );
+    fails(riscv(), &load(extra, "LW rd=$dst rs1=$a offset=0"), "load");
+    passes(
+        riscv(),
+        &add("ADD rd=zero rs1=$a rs2=$b", "ADD rd=$dst rs1=$a rs2=$b"),
+    );
+}

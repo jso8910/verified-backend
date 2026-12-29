@@ -40,6 +40,26 @@ pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
     }
 }
 
+/// The registers that the rule names itself can be hard-wired. The compiler
+/// chooses the others, and never such a one.
+fn check_accesses(model: &TargetModel, step: &Step) -> Result<(), String> {
+    let known = &model.instructions[step.form].operands;
+    let syntax = &model.syntax.forms[step.form].operands;
+    let operands = step.operands.iter().zip(known).zip(syntax);
+    let chosen = operands.map(|((operand, known), syntax)| {
+        let Some(Place::Fixed(register)) = operand.register() else {
+            return Ok(None);
+        };
+        let mut named = known.registers.iter().filter(|(_, r)| r == register);
+        named
+            .next()
+            .map(|(value, _)| syntax.encode(*value))
+            .transpose()
+    });
+    let chosen = chosen.collect::<Result<Vec<_>, String>>()?;
+    model::refuse_lost_access(model, step.form, &chosen)
+}
+
 /// Stores and branches have no value, so no operation can use one. The
 /// condition of a branch or `select` is a comparison.
 fn check_nesting(node: &Node, is_root: bool) -> Result<(), String> {
@@ -182,6 +202,7 @@ fn check_steps(
             }
         }
         check_distinct(model, step).or_else(error)?;
+        check_accesses(model, step)?;
         for (register, access) in &facts.implicit {
             if access.read && !readable(&fixed, *register) {
                 return error(format!(

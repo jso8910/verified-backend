@@ -863,13 +863,7 @@ pub(crate) fn resolve(
     if samples.is_empty() {
         return Ok(None);
     }
-    let mut resolver = Resolver {
-        context,
-        syntax,
-        chosen,
-        known: vec![],
-        active: vec![],
-    };
+    let mut resolver = Resolver::new(context, syntax, chosen);
     let mut effects = vec![];
     for effect in &syntax.instruction.effects {
         effects.extend(resolver.effect(effect)?);
@@ -891,7 +885,7 @@ pub(crate) fn resolve(
     }))
 }
 
-struct Resolver<'a> {
+pub(crate) struct Resolver<'a> {
     context: &'a Context<'a>,
     syntax: &'a ResolvedForm<'a>,
     chosen: &'a [Option<u64>],
@@ -901,7 +895,21 @@ struct Resolver<'a> {
     active: Vec<ValueName>,
 }
 
-impl Resolver<'_> {
+impl<'a> Resolver<'a> {
+    pub fn new(
+        context: &'a Context<'a>,
+        syntax: &'a ResolvedForm<'a>,
+        chosen: &'a [Option<u64>],
+    ) -> Self {
+        Self {
+            context,
+            syntax,
+            chosen,
+            known: vec![],
+            active: vec![],
+        }
+    }
+
     fn effect(&mut self, effect: &Effect) -> Result<Option<Effect>, String> {
         let (Effect::WriteRegister { guard, .. } | Effect::WriteMemory { guard, .. }) = effect;
         let guard = self.resolve(guard)?;
@@ -935,7 +943,7 @@ impl Resolver<'_> {
     }
 
     /// Replaces fields and derived values, and folds what becomes constant.
-    fn resolve(&mut self, expr: &Expr) -> Result<Expr, String> {
+    pub fn resolve(&mut self, expr: &Expr) -> Result<Expr, String> {
         match expr {
             Expr::Operand(
                 OperandRef::ImmediateField(name)

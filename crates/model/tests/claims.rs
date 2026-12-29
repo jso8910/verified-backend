@@ -119,18 +119,26 @@ fn a_load_gets_what_a_store_left() {
         let byte = zero_extend(extract(word, low + 7, low), 32);
         let result = value(&mut sequence, &loaded);
         let is_byte = equal(result, byte);
-        // Register 0 is hard-wired only in RISC-V.
         let is_zero = equal(loaded, zero(5));
-        let right = or_expr(is_zero.clone(), is_byte.clone());
         let prove = |assumptions: &[Expr], conclusion| {
             prove(&semantics, &[&sequence], assumptions, conclusion)
         };
-        let aligned = [is_aligned(address)];
-        assert_eq!(prove(&aligned, &right), Verdict::Proved);
-        let always = prove(&aligned, &is_byte) == Verdict::Proved;
-        assert_eq!(always, abi.registers.constants.is_empty());
+        let aligned = is_aligned(address);
+        // Register 0 is hard-wired only in RISC-V. The specification then leaves
+        // out the load.
+        match prove(std::slice::from_ref(&aligned), &is_byte) {
+            Verdict::Proved => assert!(abi.registers.constants.is_empty()),
+            Verdict::Broken { requirement, .. } => {
+                assert_eq!(requirement.kind, RequirementKind::Accesses);
+                assert_eq!(requirement.instruction, 1);
+                assert!(!abi.registers.constants.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        let aligned = [aligned, not_expr(is_zero.clone())];
+        assert_eq!(prove(&aligned, &is_byte), Verdict::Proved);
         assert!(is_refuted(&prove(&aligned, &is_zero)));
-        let Verdict::Broken { requirement, .. } = prove(&[], &right) else {
+        let Verdict::Broken { requirement, .. } = prove(&[], &is_byte) else {
             panic!("the store can be unaligned");
         };
         assert_eq!(requirement.kind, RequirementKind::Aligned);

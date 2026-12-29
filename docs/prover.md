@@ -93,6 +93,7 @@ Z3 can take hours to compare two products. Before it gets a claim, `crates/model
 | Words near the code | The proof may assume that the word holds the value. `WordPlacement.cpp` is trusted to put it there. |
 | Delay slots | The proof is about the instructions of the rule alone, as if a no-operation was in the slot. The pass that fills them is trusted. |
 | Fixed facts | Registers such as RISC-V's `x0` have a known value, which the ABI states. |
+| Loads into registers that never change | The ISA specifications leave out such a load, but a processor may still make it. Rules with one are [refused](target-model.md#accesses-that-a-specification-leaves-out) (provisional, Q53 in the [open questions](questions.md)). |
 | Undefined results | Division by zero, shifts by 32 or more, and unaligned accesses. A rule may do anything there, but only if the *pattern* is undefined. If only the result of the pattern is undefined, the rule may give any result, but must not do anything else. [How undefined results spread](decisions.md#prover) is defined exactly. |
 
 ### Answers and records
