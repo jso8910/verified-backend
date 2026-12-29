@@ -15,6 +15,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
   - Unit 2: its part of `isa-spec` is merged. [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26) is finished. Its last fix gets a short check after the one of unit 1: `prove` now notices if a sequence is missing from its list.
   - Unit 3: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27) is reviewed and fixed, and contains unit 1. All tests pass twice on all eight ISAs. It is merged right after unit 1.
   - Units 4, 5 and 8 of wave 2 have started early: unit 8 mostly changes `isa-spec`, unit 5 starts from the finished branch of unit 3, and unit 4 from those of units 2 and 3 together.
+  - The `isa-spec` part of unit 8 is finished: [isa-spec #15](https://github.com/jso8910/isa-spec/pull/15), not reviewed yet.
 - **Next:** review and merge wave 1.
 - **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
@@ -55,6 +56,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q41](questions.md#q41-three-operations-that-llvm-never-makes), provisional: three operations that LLVM never makes | Nothing for now |
 | [Q42](questions.md#q42-bit-fields-outside-their-range), provisional: bit fields outside their range | Nothing for now |
 | [Q43 to Q46](questions.md#q43-to-q46-what-the-specifications-forbid), provisional: what the specifications forbid | Nothing for now |
+| [Q47](questions.md#q47-lanais-shifts-by-a-register-for-amounts-of-32-or-more), provisional: Lanai's shifts by 32 or more | Proofs of three hand-written Lanai rules |
+| [Q48](questions.md#q48-may-llvm-move-an-instruction-that-has-undefined-cases), provisional: may LLVM move an instruction that has undefined cases | Nothing for now |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions

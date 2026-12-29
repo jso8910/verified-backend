@@ -107,6 +107,23 @@ Blocks nothing.
 - **b. Forbid only the first two,** which the manuals name.
 - **To undo it:** remove the restriction from the form.
 
+### Q47. Lanai's shifts by a register, for amounts of 32 or more
+
+**Provisional since 29 December 2026.** It follows from [Q45](#q43-to-q46-what-the-specifications-forbid). In LLVM, a shift by 32 or more has an undefined result, but it may not do anything else, such as trap. The specification now says that nothing at all is defined about Lanai's shift instruction for such an amount. So the hand-written rules for `shl`, `shru` and `shrs` on Lanai will not be proved.
+
+- **a. Keep it strict (chosen).** A rule has to limit the amount to 0 to 31 first, which costs one more instruction. The three rules stay as they are for now, and are listed as a finding.
+- **b. A second, weaker kind of condition:** only the result is undefined. The shift then stays one instruction. This is the likely meaning of Lanai's manual, but the manual does not say it clearly.
+- **To undo it:** nothing has to be removed. Option b would be added to `isa-spec`.
+
+### Q48. May LLVM move an instruction that has undefined cases?
+
+**Provisional since 29 December 2026.** After selection, LLVM can execute an instruction earlier than the program does. For example, it can move a division out of a loop that checks the divisor first. If nothing is defined about a division by 0, this is not safe.
+
+- **a. Tell LLVM that these instructions have side effects (chosen).** LLVM should then not move, share or delete them. This makes the code slower where that would have helped. It affects OpenRISC's division and Lanai's shifts by a register. ARM's `ldm` and `stm` had this already.
+- **b. Let LLVM move them,** and list it as a known gap.
+- **Commit:** in a commit of its own on the branch `specification-reasons`, named here when it exists.
+- **To undo it:** remove one condition in `crates/emit/src/description.rs`.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions
