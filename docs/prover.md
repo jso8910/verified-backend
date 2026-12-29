@@ -79,7 +79,7 @@ A value can be in every register that LLVM allocates, and in the stack pointer, 
 | The label of a branch is aligned like an instruction | An instruction follows it, or the end of the function |
 | The address of a symbol fits its relocation | The linker reports an error otherwise |
 | A word near the code is aligned, in reach, and holds the value | `WordPlacement.cpp` |
-| If two values are in one register before an instruction, they are equal | One register holds one value. This is used only after all requirements are shown. **Not true for LLVM's undefined values:** after LLVM marks a use as undefined, nothing keeps the register, so two uses of one value can differ. [The fix](decisions.md#undefined-values) is decided and not built. |
+| If two values are in one register before an instruction, they are equal | One register holds one value. This is used only after all requirements are shown. For LLVM's undefined values, this holds because [selection replaces them by 0](instruction-selection.md#undefined-values). |
 
 Nothing is assumed about the values in registers. Even the alignment of the stack pointer is not used.
 

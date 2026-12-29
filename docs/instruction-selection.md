@@ -66,6 +66,23 @@ Before selection, LLVM moves operations by its own rules. A division never runs 
 
 A pseudo-instruction for a stack address, a stack access or a `select` does not have the flag, because its instructions are chosen later. They come from rules for operations that are always defined, so a proof of such a rule must show that no undefined case can happen.
 
+### Undefined values
+
+For LLVM, each use of an undefined value may read something else. A proof gives an operand of a rule one value. So selection puts the constant 0 into a register for each `G_IMPLICIT_DEF` ([decision](decisions.md#undefined-values)). `G_FREEZE` becomes a copy, and all its uses read that one register. This also holds if its operand is the result of an operation that LLVM calls poison, such as a shift by 40: an instruction has written some number to the register.
+
+Selection is late enough, because the combiner that runs after the legalizer still makes new undefined values, and no pass after selection makes one where code runs. This list comes from reading LLVM 23.1.7:
+
+| Passes | Why they make no new undefined value |
+|---|---|
+| ProcessImplicitDefs, PHI elimination, two-address, copy propagation, expansion of copies, spilling, branch folding | They only pass on one that is there already |
+| DetectDeadLanes, RenameIndependentSubregs, live range splitting, the rewriter of virtual registers | Only for parts of registers, which our targets do not have |
+| InitUndef | Only for operands that no rule has |
+| Register allocation | Only after the error that there are not enough registers |
+| Register coalescing | Only for a copy whose source has no value there. **A weak reason:** it depends on LLVM's analysis of live ranges |
+| Tail duplication | Only for a block that nothing reaches. **A weak reason:** it depends on how LLVM repairs the values after copying a block |
+
+The tests do not rely on this list. They look for undefined values in the machine code after selection, after register allocation and at the end. Check the list again when LLVM changes, and whether this is still needed once LLVM has a machine instruction `FREEZE`.
+
 [Decisions](decisions.md#applying-rules-) has the details, and [differences](llvm-differences.md#why-not-tablegens-matcher) the reasons for not using TableGen's matcher.
 
 ## What is trusted
@@ -80,6 +97,7 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 |---|---|
 | `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. Some keep more products alive than there are registers, with three of LLVM's register allocators, and must reach every instruction of the rules whose registers must differ. |
 | `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops at an instruction that the manual does not define. Lanai's rules limit the amount of a shift, so one that LLVM moves is still defined. So the test removes this limit after selection and runs the loops again. Then only the [flag](#instructions-with-undefined-cases) keeps them right. On OpenRISC, the test cannot notice a missing flag: the division also writes a flag of the processor, so MachineCSE does not move it. |
+| `undefined_values` | Functions with undefined and frozen values whose result is still defined, also with a rule that reads such a value twice. They must give the right result, and the machine code must have no undefined value. `c_programs` checks the same machine code for all C programs. |
 | `codegen_scaffolding` | Among other things, that MachineCSE moves every calculation with two operands before a check, except those with undefined cases and those that write another register, such as flags |
 | `special_operations` | [Special integer operations](work-list.md#the-catalogue), such as counting zeros, with special and random operands. The meanings in `crates/rules` give the expected results. An operation must stay after the legalizer exactly if there is a rule. For OpenRISC and Lanai, C code must use the instructions of the rules. |
 | `fixed_point` | Fixed-point operations, which have no rules: [two give the right results, and the others are errors](work-list.md#the-catalogue) |
