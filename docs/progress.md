@@ -50,7 +50,9 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None.
+| Questions | Block |
+|---|---|
+| [Q81](questions.md#q81-programs-from-googles-lanai-backend-that-use-an-undefined-shift), undefined shifts in programs from Google's Lanai backend | Only this check |
 
 ## 3. Instructions
 
@@ -396,6 +398,10 @@ Committed directly to main:
 - 29 December 2026: the reasons in all questions since 28 December were checked, after Q56. Wrong: "no emulator for Lanai exists" (Q79 asks again), and the reason about `_BitInt` was incomplete (Q80). Wrong without an effect on a decision: "no ISA that we know forbids the same register in two inputs" (Q30), although ARM's `swp` does, which no rule may use anyway. "A real ISA like toyshort is Thumb-1" (Q52), although Thumb-1 can copy the stack pointer to `lr`. The table of costs said that a leading sign shortens all of ARM's multiplications, which is wrong for `umull` and `umlal`, and is corrected. Not read again: the restrictions from the manuals of ARM and Lanai, which name their pages and were reviewed, and the manual of the OR1200.
 
 - 29 December 2026: the costs of the OR1200 were checked against its manual again, as the designer asked. All are right. The newer manual also gives 32 cycles for a division, which came from another core before.
+
+- 29 December 2026: Q79 said that TrueBit's interpreter is wrong because shifts to the right never set the carry flag. That is right, and the coordinator had not looked into the manual: "Right shifts clear C" (section RR). Its real mistakes, from reading: `sel`, `subb`, flags of `and`, `or` and `xor`, `scc` with a false condition, and the addresses of two instructions.
+- 29 December 2026: auto mode refused to compile and run TrueBit's interpreter. It waits for the designer's permission, and nobody tries another way.
+- 29 December 2026: two likely bugs in Google's Lanai backend in LLVM, found by its programs. A store to a stack frame over 32 KB overwrites its own value (`LanaiRegisterInfo::eliminateFrameIndex`), and variable arguments that are small structures are read wrongly. A search in LLVM's issues found neither. They do not affect our compilers.
 
 ## 7. Summaries
 
