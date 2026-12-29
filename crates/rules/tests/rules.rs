@@ -689,6 +689,28 @@ fn only_a_plain_nop_can_be_used() {
     refused("NOP_K imm=1", "`NOP_K` cannot be used in a rule");
 }
 
+/// A number is checked as soon as it is known, whatever the others are.
+#[test]
+fn numbers_without_constants_are_checked_with_the_rule() {
+    fails(
+        toymin(),
+        "select add\n (add $a $b)\n ADDI rd=$dst ra=$a imm=1<<64",
+        "`ADDI`: a shift by 64",
+    );
+    let add = |condition: &str| {
+        format!(
+            "select add\n (add $a #c)\n CMP_R rn=$a rm=$a\n \
+             ADD_I_COND rd=$a -> $dst rn=$a imm=c cond={condition}"
+        )
+    };
+    passes(arm(), &add("eq"));
+    fails(
+        arm(),
+        &add("99"),
+        "`ADD_I_COND`: the ISA does not allow it with these numbers",
+    );
+}
+
 #[test]
 fn two_results_and_byte_loads_on_arm() {
     passes(

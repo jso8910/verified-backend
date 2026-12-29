@@ -65,15 +65,19 @@ pub fn allows(model: &TargetModel, form: usize, known: &[(usize, i64)]) -> Resul
     Ok(!form.distinct.iter().any(are_equal) && form.incomplete_patterns().iter().any(agrees))
 }
 
-/// Whether the instruction can hold its numbers.
+/// Whether the instruction can hold its numbers. Without `constants`, only the
+/// numbers count that do not depend on them.
 pub fn holds_numbers(
     model: &TargetModel,
     step: &Step,
-    constants: &Constants,
+    constants: Option<&Constants>,
 ) -> Result<bool, String> {
     let mut known = vec![];
     for (index, operand) in step.operands.iter().enumerate() {
-        if let Operand::Number(_) | Operand::Named(_) = operand {
+        if let Operand::Number(number) | Operand::Named(number) = operand
+            && (constants.is_some() || !number.has_constants())
+        {
+            let constants = constants.unwrap_or(const { &Constants::new() });
             match operand_value(model, step.form, index, operand, constants)? {
                 Some(value) => known.push((index, value)),
                 None => return Ok(false),
@@ -92,7 +96,7 @@ impl Rule {
             return Ok(false);
         }
         for step in self.steps() {
-            if !holds_numbers(model, step, constants)? {
+            if !holds_numbers(model, step, Some(constants))? {
                 return Ok(false);
             }
         }

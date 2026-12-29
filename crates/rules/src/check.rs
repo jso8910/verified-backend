@@ -6,10 +6,8 @@ use isa_spec::isa_specification::ArchitecturalRegister;
 use model::{Base, Destination, TargetModel, Write};
 
 use crate::{
-    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step,
-    number::{Constants, Number},
-    operation::Operation,
-    select::holds_numbers,
+    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, number::Number,
+    operation::Operation, select::holds_numbers,
 };
 
 pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
@@ -184,14 +182,10 @@ fn check_steps(
         }
         check_distinct(model, step).or_else(error)?;
         // Constants from the pattern are known only when the rule is used.
-        let depends = |operand: &Operand| match operand {
-            Operand::Number(number) | Operand::Named(number) => number.has_constants(),
-            _ => false,
-        };
-        if !step.operands.iter().any(depends)
-            && holds_numbers(model, step, &Constants::new()) == Ok(false)
-        {
-            return error("the ISA does not allow it with these numbers".into());
+        match holds_numbers(model, step, None) {
+            Ok(true) => {}
+            Ok(false) => return error("the ISA does not allow it with these numbers".into()),
+            Err(reason) => return error(reason),
         }
         for (register, access) in &facts.implicit {
             if access.read && !readable(&fixed, *register) {
