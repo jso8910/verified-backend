@@ -9,6 +9,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
+- **The designer is away.** [Special rules](#working-without-the-designer) hold until the next message, which gets a short summary first.
 - **In progress:** wave 1.
   - Unit 1 is reviewed, and its author fixes what the review found: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25).
   - Unit 2 is built and in review: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist. A test must show this.
@@ -182,6 +183,48 @@ Summaries:
 - **29 December 2026, on answered questions.** "once you document the responses to the questions and if the questions are fully resolved, make sure to remove them from questions.md!"
 - **29 December 2026, on test programs.** "we need more test programs than just embench. start looking for a larger and more comprehensive testsuite which would work with our setup"
 - **29 December 2026, on claims.** The benchmarks are good enough for development, "but not yet for general claims. but this should certainly be flagged in advance of any writeup or report." This applies to every summary of this work too.
+
+### Working without the designer
+
+Given on 29 December 2026, word for word. It holds until the designer's next message, and then ends:
+
+~~~text
+I'm going to sleep for a few hours. Until my next message, work without waiting for me.
+This is a temporary exception to the rule on design decisions in AGENTS.md. Do not change
+that rule, and pass this exception on to subagents only as "ask the coordinator".
+
+If a new question comes up:
+- If the choice is easy to undo, use your recommended option for now. If it affects what
+  counts as proved or valid, use the strictest option, which refuses more.
+- Keep the question open in docs/questions.md, marked "provisional", with what you chose,
+  why, the commit, and how to undo it. Put it in a commit of its own if possible. It is
+  not a decision until I approve it.
+- If it is hard to undo, or you are unsure, stop only that part and work on something else.
+
+You may:
+- finish wave 1, and continue with waves 2 and 3 of phase A
+- merge pull requests after a fresh review and all their tests pass, isa-spec first
+- then do the other work listed for before phase B, such as adding GCC's tests and
+  TACLeBench, and ignoring prefetching
+
+You may not:
+- change or reinterpret a decision that I already made
+- start phase B or any full LLM run. If phase A is done, write its summary and the plan
+  and questions for phase B, then stop
+- change llvm/fixed.patch
+- weaken, skip or delete a test to make it pass
+- force-push, rewrite history, or delete branches, worktrees or files that you or your
+  subagents did not create
+- change anything outside verified-backend, isa-spec and their build folders
+- use paid services, or install system packages
+
+If something fails three times for the same reason, write down what you tried and move on.
+Do not end your turn while allowed work is left. If you hit a usage limit, continue after
+it resets. Commit and push finished work often, and keep docs/progress.md current.
+
+When I am back, start with a short summary: what was merged, every provisional choice to
+approve or undo, what is blocked, and which tests did not run or failed.
+~~~
 
 ## 4. Decisions
 
