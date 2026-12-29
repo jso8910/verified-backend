@@ -11,9 +11,9 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
 - **The designer is away.** [Special rules](#working-without-the-designer) hold until the next message, which gets a short summary first.
 - **In progress:** wave 1.
-  - Unit 1 is fixed after its review, and the fixes are being reviewed: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25).
-  - Unit 2 is fixed after its review. It takes over unit 1 next, and then the fixes are reviewed: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist. A test must show this.
-  - Unit 3 is built. What its review found so far is fixed. The review is paused until the one of unit 1 is done, because only one reviewer runs at a time: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27). Programs with fixed-point operations now compile (32-bit multiplications) or give a clear error (all others), and a tested table has LLVM's name of each operation. It conflicts with unit 1 in four files. Unit 1 is merged first, then unit 3 takes over main and runs its tests again.
+  - Unit 1: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13) is merged. [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25) gets one last fix, for a rule that is applied to the stack pointer, and is merged after that is checked.
+  - Unit 2 is fixed after its review. It is taking over unit 1, and then all changes are reviewed again: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist. A test must show this.
+  - Unit 3 is built. What its review found so far is fixed, and the review continues: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27). Programs with fixed-point operations now compile (32-bit multiplications) or give a clear error (all others), and a tested table has LLVM's name of each operation. It conflicts with unit 1 in four files. Unit 1 is merged first, then unit 3 takes over main and runs its tests again.
 - **Next:** review and merge them, then wave 2.
 - **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
@@ -274,6 +274,7 @@ In the order in which the designer made them, since this work began:
 None yet. Committed directly to main:
 
 - 28 December 2026: `scripts/fetch-llvm.sh`, with the pinned revision in `llvm/revision`. Tested with a full download, an interrupted one, an existing source and a wrong revision. The patch applied to the new download. `cargo fmt --check` and `cargo test` passed. LLVM was not built from the new download.
+- 29 December 2026: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), `ca62e8b`. An instruction form can require that two register fields differ, and ARM's multiplications do. One function says whether a word is a given form.
 
 ## 6. Problems
 
@@ -288,6 +289,7 @@ None yet. Committed directly to main:
   - [A combining rule of LLVM](questions.md#q40-a-combining-rule-of-llvm-that-is-wrong) gives wrong results for saturating shifts.
   - `-g` with a 64-bit variable stops the compiler at `-O1` and `-O2`: "unable to map instruction: DBG_VALUE". For example, `long long f(int a){ long long x=a; x*=3; return x; }`. `-g` should only give a warning. To fix together with the `volatile` structures.
   - Counting zeros or ones and reversing bytes or bits of a 48-bit number cannot be legalized.
+- 29 December 2026: the second review of unit 1 found an older bug that gives silently wrong code. After registers are allocated, `Rules.cpp` applied a rule to the stack pointer without checking that the result may share a register with an operand. A correct rule for adding a large constant then destroyed the stack pointer. No rule file has such a rule, but a run could find one, and the prover would accept it. Being fixed in unit 1, with that rule as a test.
 
 ## 7. Summaries
 
