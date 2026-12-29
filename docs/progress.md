@@ -114,7 +114,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None now.
+| Question | Blocks |
+|---|---|
+| [Q112](questions.md#q112-does-the-work-list-show-a-copy-that-only-one-rule-needs), a copy that only one rule needs | One detail of #29 |
 
 ## 3. Instructions
 
