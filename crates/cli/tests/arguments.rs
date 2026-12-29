@@ -102,6 +102,42 @@ fn prints_an_answer_for_every_rule() {
     }
 }
 
+/// A rule that applies to nearly none of the random inputs is no pass, and only the
+/// solver says whether it is right.
+#[test]
+fn shows_rules_that_were_hardly_tested() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hardly-tested.rules");
+    let file = file.to_str().unwrap();
+    let few = "nearly all random inputs were skipped: ";
+    for (condition, hidden) in [
+        ("c == 50", few),
+        (
+            "c == 1234",
+            "it applied to none of the random inputs: 0 passed, ",
+        ),
+    ] {
+        let rule =
+            format!("select rare\n (add $a #c)\n if {condition}\n ADDI rd=$dst rs1=$a imm=c\n");
+        fs::write(file, rule).unwrap();
+        let checked = vb(&["check-rules", "rv32im", file]);
+        let error = String::from_utf8(checked.stderr).unwrap();
+        assert!(!checked.status.success(), "{error}");
+        assert!(error.contains(&format!("rare: {hidden}")), "{error}");
+
+        let proved = vb(&["prove", "rv32im", file, "--seconds", "60"]);
+        let text = String::from_utf8(proved.stdout).unwrap();
+        assert!(proved.status.success(), "{text}");
+        assert!(
+            text.contains(&format!(": proved\n  random inputs: {hidden}")),
+            "{text}"
+        );
+        assert!(
+            text.contains("passed, ") && text.contains("skipped: the condition"),
+            "{text}"
+        );
+    }
+}
+
 /// Every target has a complete set of rules that pass random tests.
 #[test]
 fn stand_in_rules_are_complete() {

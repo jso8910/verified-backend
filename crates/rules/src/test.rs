@@ -4,6 +4,7 @@
 //! still unproved.
 use std::{
     cell::RefCell,
+    cmp::Reverse,
     collections::BTreeMap,
     fmt::{self, Display, Formatter},
     time::{Duration, Instant},
@@ -35,11 +36,43 @@ use crate::{
     tree::{Access, Side, Source, describe},
 };
 
-/// How many random inputs to try for each one that a rule applies to.
+/// How many random inputs to try before a rule applies to one. Fewer say nothing
+/// about how rarely it applies.
 const ATTEMPTS: usize = 5000;
+
+/// Nearly all inputs are skipped if there are more than this many for each one that
+/// passes. The hand-written rules skip up to 252, see `docs/rules.md`.
+const NEARLY_ALL: usize = 1000;
 
 /// Every run gets the same inputs.
 pub const SEED: u64 = 1;
+
+/// How often a rule passed, and how often it did not apply, with the reasons.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Inputs {
+    pub passed: usize,
+    pub skips: BTreeMap<String, usize>,
+}
+
+impl Inputs {
+    pub fn skipped(&self) -> usize {
+        self.skips.values().sum()
+    }
+}
+
+/// The most frequent reason is first.
+impl Display for Inputs {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "{} passed, {} skipped", self.passed, self.skipped())?;
+        let mut skips: Vec<_> = self.skips.iter().collect();
+        skips.sort_by_key(|(_, count)| Reverse(**count));
+        for (index, (reason, count)) in skips.into_iter().enumerate() {
+            let before = if index == 0 { ": " } else { ", " };
+            write!(f, "{before}{reason} ({count})")?;
+        }
+        Ok(())
+    }
+}
 
 /// Why a rule did not pass. Only an example says that the rule is wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,9 +80,11 @@ pub enum Failure {
     /// The rule is wrong for the inputs in this text.
     Example(String),
     /// It applied to none of the inputs.
-    NeverApplied(String),
+    NeverApplied(Inputs),
+    /// It applied to so few of the inputs that they show next to nothing.
+    NearlyAllSkipped(Inputs),
     /// The time was up before the last run.
-    Timeout,
+    Timeout(Inputs),
     /// The tester could not calculate something. Neither side is to blame.
     Error(String),
 }
@@ -58,10 +93,13 @@ impl Display for Failure {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         match self {
             Self::Example(text) => f.write_str(text),
-            Self::NeverApplied(reason) => {
-                write!(f, "it applied to none of {ATTEMPTS} inputs: {reason}")
+            Self::NeverApplied(inputs) => {
+                write!(f, "it applied to none of the random inputs: {inputs}")
             }
-            Self::Timeout => f.write_str("the random tests took too long"),
+            Self::NearlyAllSkipped(inputs) => {
+                write!(f, "nearly all random inputs were skipped: {inputs}")
+            }
+            Self::Timeout(inputs) => write!(f, "the random tests took too long: {inputs}"),
             Self::Error(error) => write!(f, "the random tester cannot run it: {error}"),
         }
     }
@@ -84,8 +122,9 @@ impl From<String> for Stop {
     }
 }
 
-/// Runs a rule on `runs` inputs. The error describes the first difference.
-pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<(), Failure> {
+/// Runs a rule until it has passed for `runs` inputs. The error describes the first
+/// difference, or why there were not enough inputs.
+pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<Inputs, Failure> {
     test_within(model, rule, runs, Duration::MAX)
 }
 
@@ -96,33 +135,42 @@ pub fn test_within(
     rule: &Rule,
     runs: usize,
     limit: Duration,
-) -> Result<(), Failure> {
+) -> Result<Inputs, Failure> {
     let start = Instant::now();
     let registers = Registers::new(model, rule).map_err(Failure::Error)?;
     let decoder = model.machine.isa.decode_index();
     let mut rng = StdRng::seed_from_u64(SEED);
-    for _ in 0..runs {
-        let mut skips = 0;
-        loop {
-            if start.elapsed() >= limit {
-                return Err(Failure::Timeout);
-            }
-            let assignment = registers.assign(&mut rng).map_err(Failure::Error)?;
-            let case = Case::random(model, rule, assignment, &mut rng);
-            let Err(stop) = case.run(model, &decoder, rule, &mut rng) else {
-                break;
-            };
-            match stop {
-                Stop::Mistake(mistake) => return Err(Failure::Example(mistake)),
-                Stop::Error(error) => return Err(Failure::Error(error)),
-                Stop::Skip(reason) if skips == ATTEMPTS => {
-                    return Err(Failure::NeverApplied(reason));
-                }
-                Stop::Skip(_) => skips += 1,
-            }
+    let mut inputs = Inputs::default();
+    while inputs.passed < runs {
+        if let Some(why) = why_to_stop(&inputs, runs, start.elapsed() >= limit) {
+            return Err(why(inputs));
+        }
+        let assignment = registers.assign(&mut rng).map_err(Failure::Error)?;
+        let case = Case::random(model, rule, assignment, &mut rng);
+        match case.run(model, &decoder, rule, &mut rng) {
+            Ok(()) => inputs.passed += 1,
+            Err(Stop::Skip(reason)) => *inputs.skips.entry(reason).or_default() += 1,
+            Err(Stop::Mistake(mistake)) => return Err(Failure::Example(mistake)),
+            Err(Stop::Error(error)) => return Err(Failure::Error(error)),
         }
     }
-    Ok(())
+    Ok(inputs)
+}
+
+/// Why no more inputs are tried, although the rule has not passed for `runs` yet.
+fn why_to_stop(inputs: &Inputs, runs: usize, is_late: bool) -> Option<fn(Inputs) -> Failure> {
+    let skipped = inputs.skipped();
+    if skipped >= ATTEMPTS {
+        if inputs.passed == 0 {
+            return Some(Failure::NeverApplied);
+        }
+        // Until the time is up, all runs that are still missing could pass.
+        let wanted = if is_late { inputs.passed } else { runs };
+        if skipped > NEARLY_ALL * wanted {
+            return Some(Failure::NearlyAllSkipped);
+        }
+    }
+    is_late.then_some(Failure::Timeout)
 }
 
 /// A 32-bit number, often one that is easy to get wrong.
@@ -725,7 +773,8 @@ impl Run<'_> {
     }
 
     /// Stores a value at `wanted`, or where a random operand value points. Returns
-    /// the operand's value and the address.
+    /// the operand's value and the address. Memory that exists already is that of
+    /// the pattern or of another such word.
     fn place_in_pool(
         &mut self,
         step: &Step,
@@ -745,22 +794,26 @@ impl Run<'_> {
             Some(address) => i64::from(address.wrapping_sub(base) as i32),
             None => {
                 let number = resolved.decode(self.rng.random::<u64>() & mask);
-                number.map_err(Stop::Skip)?
+                number.map_err(|_| Stop::Skip("no word near the code can be there".into()))?
             }
         };
         let address = base.wrapping_add(number as u32);
         if !address.is_multiple_of(4) {
-            return Err(Stop::Skip("the pool is not aligned".into()));
+            return Err(Stop::Skip("a word near the code is not aligned".into()));
         }
-        self.create_memory(address, 4);
         let bytes = match machine.data_endianness {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
         for (offset, byte) in (0..).zip(bytes) {
             let place = (address.wrapping_add(offset).into(), 8);
-            let memory = &mut self.case.before.memory;
-            memory.insert(place, BitWord::new(byte.into(), 8));
+            let byte = BitWord::new(byte.into(), 8);
+            // The compiler puts every word in a place of its own, so the pattern
+            // and the other words see nothing of it. The same bytes do no harm.
+            if *self.case.before.memory.entry(place).or_insert(byte) != byte {
+                let reason = "a word near the code is in the place of other memory";
+                return Err(Stop::Skip(reason.into()));
+            }
         }
         Ok((number, address))
     }
@@ -938,4 +991,51 @@ fn set(state: &mut MachineState, register: ArchitecturalRegister, value: u32) {
 fn get(state: &MachineState, register: ArchitecturalRegister) -> u32 {
     let value = state.read_register(selector(register));
     value.expect("every register has a value").value as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping() {
+        let kind = |passed: usize, skipped: usize, is_late| {
+            let skips = [("one".to_owned(), 1), ("two".to_owned(), skipped - 1)];
+            let inputs = Inputs {
+                passed,
+                skips: skips.into(),
+            };
+            let why = why_to_stop(&inputs, 1000, is_late)?;
+            Some(match why(inputs) {
+                Failure::NeverApplied(_) => "never applied",
+                Failure::NearlyAllSkipped(_) => "nearly all skipped",
+                Failure::Timeout(_) => "timeout",
+                failure => panic!("{failure}"),
+            })
+        };
+        assert_eq!(kind(0, ATTEMPTS - 1, false), None);
+        assert_eq!(kind(0, ATTEMPTS, false), Some("never applied"));
+        // Not after an input that passed, however many are skipped after it.
+        assert_eq!(kind(1, 1_000_000, false), None);
+        assert_eq!(kind(1, 1_000_001, false), Some("nearly all skipped"));
+        assert_eq!(kind(999, 1_000_001, false), Some("nearly all skipped"));
+
+        assert_eq!(kind(0, ATTEMPTS - 1, true), Some("timeout"));
+        assert_eq!(kind(0, ATTEMPTS, true), Some("never applied"));
+        assert_eq!(kind(1, ATTEMPTS - 1, true), Some("timeout"));
+        assert_eq!(kind(4, ATTEMPTS, true), Some("nearly all skipped"));
+        assert_eq!(kind(5, ATTEMPTS, true), Some("timeout"));
+    }
+
+    #[test]
+    fn counted_inputs() {
+        let skips = [("rare", 2), ("often", 30)].map(|(why, count)| (why.to_owned(), count));
+        let inputs = Inputs {
+            passed: 4,
+            skips: skips.into(),
+        };
+        let text = "4 passed, 32 skipped: often (30), rare (2)";
+        assert_eq!(inputs.to_string(), text);
+        assert_eq!(Inputs::default().to_string(), "0 passed, 0 skipped");
+    }
 }

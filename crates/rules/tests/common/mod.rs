@@ -10,7 +10,7 @@ use model::TargetModel;
 use prover::{Answer, prove};
 use rules::{
     Rule, RuleSet,
-    test::{Failure, test},
+    test::{Failure, Inputs, test},
 };
 
 pub const RUNS: usize = 1000;
@@ -52,7 +52,7 @@ pub const NEVER: &str = "it can never apply";
 
 /// What the random tester and the solver say about a rule, and how long each took.
 pub struct Both {
-    pub tested: Result<(), Failure>,
+    pub tested: Result<Inputs, Failure>,
     pub proved: Result<Answer, String>,
     pub times: [Duration; 2],
 }
@@ -85,15 +85,18 @@ pub fn both(
 
 /// Why both answers cannot be right.
 pub fn contradiction(
-    tested: &Result<(), Failure>,
+    tested: &Result<Inputs, Failure>,
     proved: &Result<Answer, String>,
 ) -> Option<&'static str> {
     match (tested, proved) {
         (Err(Failure::Example(_)), Ok(Answer::Proved)) => Some("a proved rule is wrong"),
         (Err(Failure::Error(_)), Ok(Answer::Proved)) => Some("the tester cannot run a proved rule"),
-        (Ok(()) | Err(Failure::Example(_)), Err(never)) if never == NEVER => {
+        (Ok(_) | Err(Failure::Example(_) | Failure::NearlyAllSkipped(_)), Err(never))
+            if never == NEVER =>
+        {
             Some("a rule that can never apply did")
         }
+
         _ => None,
     }
 }
@@ -107,9 +110,13 @@ pub fn check(target: impl Target, text: &str) -> Result<(), String> {
         rules.try_for_each(|rule| {
             let Both { tested, proved, .. } = both(model, rule, RUNS, LIMIT).unwrap();
             match (&tested, &proved) {
-                (Ok(()), Ok(Answer::Proved)) => {}
+                (Ok(_), Ok(Answer::Proved)) => {}
                 (
-                    Err(Failure::Example(_) | Failure::NeverApplied(_)),
+                    Err(
+                        Failure::Example(_)
+                        | Failure::NeverApplied(_)
+                        | Failure::NearlyAllSkipped(_),
+                    ),
                     Ok(Answer::Wrong(_) | Answer::Unsupported(_)),
                 ) => {}
                 (Err(Failure::NeverApplied(_)), Err(never)) if never == NEVER => {}
@@ -117,7 +124,7 @@ pub fn check(target: impl Target, text: &str) -> Result<(), String> {
                 (Err(Failure::Error(error)), Err(same)) if error == same => {}
                 _ => panic!("{}: tested {tested:?}, proved {proved:?}", rule.name),
             }
-            tested.map_err(|failure| failure.to_string())
+            tested.map(|_| ()).map_err(|failure| failure.to_string())
         })
     })
 }

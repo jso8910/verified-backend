@@ -2,18 +2,26 @@
 //! and the prover must agree about all of them.
 mod common;
 
-use std::sync::LazyLock;
+use std::{collections::BTreeMap, sync::LazyLock};
 
-use isa_spec::{isa_specification::fields_differ, machine::Machine};
+use isa_spec::{
+    evaluator::State,
+    isa_specification::fields_differ,
+    machine::Machine,
+    semantic_matching::{BitWord, MachineState},
+};
 use model::TargetModel;
+use prover::Answer;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
     RuleSet,
     registers::{Assignment, Registers},
-    test::test,
+    test::{Case, Failure, Placement, test},
 };
 
-use common::{RUNS, Target, Toy, check, fails, instruction, passes, toyflags, toymin, toyshort};
+use common::{
+    LIMIT, RUNS, Target, Toy, both, check, fails, instruction, passes, toyflags, toymin, toyshort,
+};
 
 /// Shared, because deriving this model takes seconds.
 fn arm() -> &'static TargetModel<'static> {
@@ -708,7 +716,7 @@ fn registers_that_must_differ() {
         ";
     let set = RuleSet::parse(model, rules).unwrap();
     for rule in &set.rules {
-        assert_eq!(test(model, rule, RUNS), Ok(()));
+        test(model, rule, RUNS).unwrap();
     }
 
     // Nothing can keep two operands apart that are only read.
@@ -827,4 +835,104 @@ fn unusable_rules() {
         "select never\n (value #c)\n if c < 0 && c > 0\n LUI rd=$dst imm=c",
         "applied to none",
     );
+}
+
+/// The compiler puts every such word in a place of its own. Random inputs can put it
+/// where other memory is, and must not call the rule wrong for that.
+#[test]
+fn words_near_the_code_are_apart() {
+    let difference = |second: &str| {
+        format!(
+            "select difference\n (sub #a {second})\n LDPC rd=$x target=pool(a)\n \
+             LDPC rd=$y target=pool({})\n SUB rd=$x -> $dst rs=$y",
+            second.trim_start_matches('#')
+        )
+    };
+    for rule in [difference("#b"), difference("@s")] {
+        passes(toyshort(), &rule);
+        toyshort().with(|model| {
+            let set = RuleSet::parse(model, &rule).unwrap();
+            let inputs = test(model, &set.rules[0], RUNS).unwrap();
+            let reason = "a word near the code is in the place of other memory";
+            assert!(inputs.skips.contains_key(reason), "{inputs}");
+        });
+    }
+
+    // Random inputs are too rarely like this one, so it is chosen.
+    let text = |offset: &str| {
+        format!(
+            "select sum\n (add (load32 $a) #c)\n LDR_I_PCREL rd=$x offset=pool(c)\n \
+             LDR_I rd=$y rn=$a offset={offset}\n ADD_R rd=$dst rn=$x rm=$y"
+        )
+    };
+    let mistake = |offset: &str, word: u32| {
+        let model = arm();
+        let set = RuleSet::parse(model, &text(offset)).unwrap();
+        let registers = &model.machine.isa.registers;
+        let mut before = MachineState::default();
+        for register in registers {
+            let selector =
+                BitWord::new(register.identifier.into(), register.identifier_width.into());
+            let value = BitWord::new(0x1010, 32).value % (1 << register.width);
+            before.write_register(selector, BitWord::new(value, register.width.into()));
+        }
+        // `$a` is the only one that is read before it is written.
+        let names = ["x", "y", "a", "dst"].map(str::to_owned);
+        let placements = (0..3).map(|index| Placement {
+            address: 0x1000 + 4 * index,
+            registers: names
+                .iter()
+                .cloned()
+                .zip(registers.iter().copied())
+                .collect(),
+            pool: (index == 0).then_some(word),
+        });
+        let case = Case {
+            placements: placements.collect(),
+            is_split: false,
+            values: [("a".to_owned(), 0x1010)].into(),
+            constants: [("c".to_owned(), 5)].into(),
+            addresses: BTreeMap::new(),
+            before,
+        };
+        case.mistake(model, &set.rules[0]).unwrap()
+    };
+    passes(arm(), &text("0"));
+    assert_eq!(mistake("0", 0x1010), None);
+    // These inputs show mistakes otherwise.
+    assert_eq!(mistake("0", 0x1020), None);
+    assert!(mistake("4", 0x1020).is_some());
+}
+
+/// A rule that applies to very few inputs is hardly tested, which is no pass.
+#[test]
+fn few_inputs_are_no_pass() {
+    let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let riscv = TargetModel::derive(&riscv.0, &riscv.1).unwrap();
+    let rule = |condition: &str, form: &str| {
+        riscv.with(|model| {
+            let text =
+                format!("select rare\n (add $a #c)\n if {condition}\n {form} rd=$dst rs1=$a imm=c");
+            let set = RuleSet::parse(model, &text).unwrap();
+            both(model, &set.rules[0], RUNS, LIMIT).unwrap()
+        })
+    };
+    let rare = rule("c == 50", "ADDI");
+    let Err(Failure::NearlyAllSkipped(inputs)) = rare.tested else {
+        panic!("{:?}", rare.tested);
+    };
+    assert!(
+        inputs.passed > 0 && inputs.skipped() > 1000 * inputs.passed,
+        "{inputs}"
+    );
+    assert_eq!(rare.proved, Ok(Answer::Proved));
+    let rarer = rule("c == 1234", "ADDI");
+    let Err(Failure::NeverApplied(inputs)) = rarer.tested else {
+        panic!("{:?}", rarer.tested);
+    };
+    assert_eq!(inputs.passed, 0);
+    assert_eq!(rarer.proved, Ok(Answer::Proved));
+    // An example is an example, however rare the inputs are.
+    let wrong = rule("c == 50", "XORI");
+    assert!(matches!(wrong.tested, Err(Failure::Example(_))));
 }

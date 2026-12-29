@@ -285,10 +285,11 @@ fn outcome(model: &TargetModel, changed: &Rule) -> Outcome {
     };
     let mut mistake = None;
     let tested = match both.tested {
-        Ok(()) => "no example",
+        Ok(_) => "no example",
         Err(Failure::Example(_)) => "example",
         Err(Failure::NeverApplied(_)) => "never applied",
-        Err(failure @ (Failure::Timeout | Failure::Error(_))) => {
+        Err(Failure::NearlyAllSkipped(_)) => "nearly all skipped",
+        Err(failure @ (Failure::Timeout(_) | Failure::Error(_))) => {
             mistake = Some(failure.to_string());
             "error"
         }

@@ -2,7 +2,7 @@
 //! registers that LLVM chooses later, and in a model of the target.
 mod common;
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use isa_abi::elf::{Range, Relocation};
 use isa_spec::instruction_semantics::{
@@ -14,7 +14,7 @@ use prover::{Answer, decide, prove};
 use rules::{
     RuleSet,
     operation::{OPERATIONS, Operation},
-    test::{Failure, test, test_within},
+    test::{Failure, Inputs, test, test_within},
 };
 
 use common::{
@@ -812,8 +812,13 @@ fn random_inputs_come_first() {
             // The inputs are the same ones every time.
             assert_eq!(tested, test(model, rule, RUNS));
             let hurried = test_within(model, rule, RUNS, Duration::ZERO);
-            assert_eq!(hurried, Err(Failure::Timeout));
-            (tested, decide(model, rule, limit).unwrap())
+            assert_eq!(hurried, Err(Failure::Timeout(Inputs::default())));
+            let decision = decide(model, rule, limit).unwrap();
+            // The second is over early on a busy computer.
+            if let Ok(_) | Err(Failure::Example(_)) = decision.tested {
+                assert_eq!(decision.tested, tested);
+            }
+            (tested, decision.answer)
         })
     };
 
@@ -824,25 +829,31 @@ fn random_inputs_come_first() {
         panic!("{tested:?}");
     };
     assert_eq!(decided, Answer::Wrong(example));
+    let passed = Ok(Inputs {
+        passed: RUNS,
+        skips: BTreeMap::new(),
+    });
     let right = "select right\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
     let (tested, decided) = answer(right, Duration::ZERO);
-    assert_eq!(tested, Ok(()));
+    assert_eq!(tested, passed);
     assert!(matches!(decided, Answer::Unknown(_)), "{decided:?}");
-    assert_eq!(answer(right, LIMIT), (Ok(()), Answer::Proved));
+    assert_eq!(answer(right, LIMIT), (passed.clone(), Answer::Proved));
 
     // Random inputs miss this one, and the solver does not.
     let rare = "rewrite rare\n (add $a $b)\n (select (eq $a 0x12345678) 0 (add $a $b))";
     let (tested, decided) = answer(rare, LIMIT);
-    assert_eq!(tested, Ok(()));
+    assert_eq!(tested, passed);
     is_wrong(Ok(decided), &["$a = 0x12345678"]);
 }
 
 /// What must stop all work, because the tester or the prover has a mistake.
 #[test]
 fn contradictions() {
-    let passed = Ok(());
+    let inputs = Inputs::default;
+    let passed = Ok(inputs());
     let example = Err(Failure::Example("example".into()));
-    let never_applied = Err(Failure::NeverApplied("range".into()));
+    let never_applied = Err(Failure::NeverApplied(inputs()));
+    let nearly_all_skipped = Err(Failure::NearlyAllSkipped(inputs()));
     let error = Err(Failure::Error("stuck".into()));
     let proved = Ok(Answer::Proved);
     let wrong = Ok(Answer::Wrong("example".into()));
@@ -854,6 +865,7 @@ fn contradictions() {
         (&error, &proved),
         (&example, &never),
         (&passed, &never),
+        (&nearly_all_skipped, &never),
     ] {
         let found = contradiction(tested, answer);
         assert!(found.is_some(), "{tested:?} {answer:?}");
@@ -862,6 +874,8 @@ fn contradictions() {
     for (tested, answer) in [
         (&passed, &proved),
         (&never_applied, &proved),
+        (&nearly_all_skipped, &proved),
+        (&nearly_all_skipped, &wrong),
         (&passed, &wrong),
         (&passed, &unknown),
         (&example, &wrong),
