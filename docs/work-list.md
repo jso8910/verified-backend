@@ -162,7 +162,7 @@ An entry has:
 - **Calls with very many arguments.** The arguments on the stack lie below the compiler's own slots. With very many, no load or store reaches a slot, and compiling stops with an error. No rule can solve this, so no entry includes it. It will be [fixed later](decisions.md#calls-with-very-many-arguments).
 - **What is only slow.** An optional entry is shown as open, but not whether this ISA could do better.
 - **Pseudo-instructions after register allocation.** The generator tells LLVM a little more about which of their registers must differ than the list knows. So a frame entry could count as covered with such a rule, and the compiler still reports an error.
-- **Many registers at once.** The compiler keeps three slots in the stack frame for registers that an address needs. The list does not count how many a rule needs at the same time. In a test with an artificial rule for constants that needs four, LLVM crashed in a function with a large frame, although the list was complete. How to handle this is open ([question 123](questions.md)). No hand-written rule set is known to need more than three there.
+- **Many registers at once.** The compiler keeps three slots in the stack frame for registers that an address needs. The list does not count how many a rule needs at the same time. In a test with an artificial rule for constants that needs four, LLVM crashed in a function with a large frame, although the list was complete. Later, the list will count them and [refuse more than three](decisions.md#legalization). No hand-written rule set is known to need more than three there.
 - **Which larger patterns are useful.** That is phase 3.
 
 ## What is trusted
