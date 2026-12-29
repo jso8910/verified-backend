@@ -126,6 +126,28 @@ Blocks nothing.
 - **Commit:** in a commit of its own on the branch `specification-reasons`, named here when it exists.
 - **To undo it:** remove one condition in `crates/emit/src/description.rs`.
 
+### Q49 to Q51. What the prover refuses
+
+**Provisional since 29 December 2026.** Unit 4 found three cases that the approved text does not settle. In all three, the strictest option was chosen. The commits are on the branch `prover`, named here when they exist.
+
+**Q49. How often may a rule read or write memory?** [The approved text](prover.md) says that a rule may only read memory that the pattern reads. It does not say whether it may read it twice, or in two halves.
+
+- **a. Exactly the accesses of the pattern, each once and with the same size (chosen).** Anything else would be wrong for `volatile`. The random tester checks it too.
+- **b. Allow more for accesses that are not `volatile`.** Rules cannot tell the two apart today.
+- **To undo it:** remove this part of the conclusion and of the random tester.
+
+**Q50. An instruction that also writes a fixed register which LLVM uses for values.** After register allocation, `Rules.cpp` does not check whether such a register is in use.
+
+- **a. Refuse such a rule as unsupported, and name the instruction and the register (chosen),** unless the rule names the register with `-> register`.
+- **b. Teach `Rules.cpp` to check it.** Useful if an ISA needs it.
+- **To undo it:** remove the check, after building b.
+
+**Q51. Division if an operand is itself undefined,** such as `(divs a (shl b c))` for `c` of 32 or more. LLVM's reference says that the behavior is undefined if the divisor is. It says nothing about the other operand.
+
+- **a. The strict reading for each side (chosen).** In a pattern, only the result counts as undefined then. In a replacement, the behavior does, if any value of the operand could cause it.
+- **b. Undefined behavior on both sides.** It follows LLVM's text for the divisor, and accepts more rules with a division inside a larger pattern.
+- **To undo it:** use one reading for both sides in `crates/rules/src/tree.rs`.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions
