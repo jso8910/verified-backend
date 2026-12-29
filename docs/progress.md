@@ -12,7 +12,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **The designer is away.** [Special rules](#working-without-the-designer) hold until the next message, which gets a short summary first.
 - **Wave 1 is merged:** units 1, 2 and 3.
 - **In progress:** wave 2. After a merge, the other branches merge a local branch such as `joined-unit-8`, which has main's content and the history of the merged branch.
-  - Unit 8 is merged. A small second part, [verified-backend #31](https://github.com/jso8910/verified-backend/pull/31), corrects what `vb model` shows and one test, and waits for its review. The author now looks for more gaps in the specifications.
+  - Unit 8 is merged. A small second part, [verified-backend #31](https://github.com/jso8910/verified-backend/pull/31), corrects what `vb model` shows and one test, and waits for its review. The author now closes four more gaps in the specifications, in [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16).
   - Unit 9 has started with the known crashes, on the branch `known-crashes`.
   - Unit 4, the prover, on the branch `prover`. `vb prove` works: with a limit of 60 seconds, it proves 575 of the 578 hand-written rules. None is wrong. `remu`, `rems` and `clmul` of OpenRISC are undecided. A fresh reviewer tries to break it at `c036a77`, and has found two holes ([Q53](questions.md#q53-loads-into-a-register-that-is-always-0), [Q54](questions.md#q54-copies-that-the-compiler-inserts-between-the-instructions-of-a-rule)), which the author fixes.
   - Unit 5, the work list, on the branch `work-list`, is built. [verified-backend #29](https://github.com/jso8910/verified-backend/pull/29) waits for its review, and `mc` passes on all eight ISAs. Its new stage `scripts/e2e.sh ISA required` tests a compiler that has only the required rules.
@@ -62,7 +62,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q52](questions.md#q52-copies-of-the-stack-pointer-if-some-registers-cannot-take-part), provisional: copies of the stack pointer | Nothing for now |
 | [Q53](questions.md#q53-loads-into-a-register-that-is-always-0), provisional: loads into a register that is always 0 | Nothing for now |
 | [Q54](questions.md#q54-copies-that-the-compiler-inserts-between-the-instructions-of-a-rule), provisional: copies that the compiler inserts | Nothing for now |
-| [Q55](questions.md#q55-a-lanai-load-that-updates-its-base-if-the-base-is-the-pc), provisional: a Lanai load that updates the PC | Nothing for now |
+| [Q55](questions.md#q55-four-more-gaps-in-the-specifications), provisional: four more gaps in the specifications | Nothing for now |
 | [Q56](questions.md#q56-the-alignment-of-vectors), provisional: the alignment of vectors | Nothing for now |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 

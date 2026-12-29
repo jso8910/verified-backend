@@ -166,7 +166,7 @@ Blocks nothing.
 **Provisional since 29 December 2026.** The review of the prover found a wrong rule that was proved: an addition with an extra `lw` into `x0`. `isa-spec` says that such a load reads no memory. RISC-V's manual says that it still accesses the address, so it can trap or read a device. Lanai and `toymixed` have the same problem.
 
 - **a. Refuse such an instruction in every rule, with the reason (chosen).** No useful rule needs one.
-- **b. Describe it exactly in `isa-spec`:** the load happens, and its result is thrown away. The simulator would then also stop at an invalid address. Recommended for later, because it corrects the cause.
+- **b. Describe it exactly in `isa-spec`:** the load happens, and its result is thrown away. The simulator would then also stop at an invalid address. Recommended for later, because it corrects the cause. Unit 8 proposes a third kind of effect, "read memory and throw the value away", with about 300 lines in both repositories.
 - **Commit:** in a commit of its own on the branch `prover`, named here when it exists.
 - **To undo it:** build b first, then revert that commit.
 
@@ -180,14 +180,20 @@ Blocks nothing.
 - **Commit:** in a commit of its own on the branch `prover`, named here when it exists.
 - **To undo it:** the problem needs one of the three, so replace a by b or c.
 
-### Q55. A Lanai load that updates its base, if the base is the PC
+### Q55. Four more gaps in the specifications
 
-**Provisional since 29 December 2026.** The manual does not say what happens. Lanai's stores with the PC are refused already ([Q46](#q43-to-q46-what-the-specifications-forbid)).
+**Provisional since 29 December 2026.** After the two holes in the prover, unit 8 looked for everything that a specification assumes although no manual says it. For all four, the instruction is refused, or a proof must show that the case never happens.
 
-- **a. Refuse it (chosen).**
-- **b. Allow it, and list it as a gap.**
-- **Commit:** on the branch `specification-gaps` of `isa-spec`, named here when it exists.
-- **To undo it:** remove the restriction from the form.
+| Instruction | What is unclear | Chosen |
+|---|---|---|
+| Lanai: a load that updates its base, if the base is the PC | The manual does not mention it | Refused |
+| Lanai: `popc`, `leadz` and `trailz` that set flags | The manual does not say which flags. The forms that set no flags are clear, and stay. | Undefined case |
+| ARM: `str`, `strt` and `stm` of the PC | The data sheet says that the stored value is 12 bytes ahead. The later manual allows 8 or 12. | Refused |
+| OpenRISC: `l.nop` with a number other than 0 | A simulator can give the number a meaning, such as ending the program | Refused in rules, as an undescribed effect |
+
+- **The alternative** for each is to allow it, and to list it as a gap.
+- **Commits:** on the branch `specification-gaps` of `isa-spec`, one for each, named in [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16).
+- **To undo one:** revert its commit.
 
 ### Q56. The alignment of vectors
 
