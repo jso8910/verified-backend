@@ -158,8 +158,8 @@ Blocks nothing.
 - **a. Choose the register for such a copy with the rules (chosen),** as for other operations. LLVM then never uses `lr` there. The required entries "a copy of `sp`" and "a copy to `sp`" stay required, but ask only for registers that LLVM can still choose.
 - **b. Reserve `lr` on `toyshort`.** The smallest change, but it hides the problem.
 - **c. Change nothing.** `vb generate` then refuses `toyshort`, and its tests cannot run.
-- **Commit:** in a commit of its own on the branch `work-list`, named here when it exists.
-- **To undo it:** revert that commit.
+- **Commit:** `cb6dee0`, with a test in `624dd4a`, on the branch `work-list`.
+- **To undo it:** revert `624dd4a`, then `cb6dee0`. The work list then refuses `toyshort` again.
 
 ## Before the search of phase B
 
