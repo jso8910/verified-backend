@@ -38,6 +38,34 @@ Its license says "for research purposes only", and that it must not be sold or p
 
 Until there is an answer, it is not compiled.
 
+### Q62. One name for a symbol and a label in a rule
+
+If a rule used the same name for a symbol and a label, the prover took both for one address. A branch that never happens was proved because of that. The author of the prover fixed it (`2bde06c` on the branch `prover`), and had to choose how:
+
+- **a. The rule check refuses one name for both (recommended, and what the branch does now).** Simple, and a reader cannot mix them up either. No hand-written rule is affected.
+- **b. Keep two separate lists of names,** so that `value @l` and the label `@l` are different things.
+
+Blocks the merge of the prover, because one of the two is needed.
+
+### Q63. May `vb prove` try random inputs first?
+
+For some wrong rules, the solver finds no example within 60 seconds, but the random tester finds one at once. An example is a wrong rule for ARM's `umlal`. Then the answer is "unknown" instead of "wrong, with this example".
+
+- **a. Yes, run the random tester before the solver (recommended).** It costs little and can only turn an answer into "wrong", never into "proved". An LLM learns more from an example than from "unknown".
+- **b. No, keep the two apart,** and leave it to the caller to run both.
+
+Blocks nothing.
+
+### Q64. Helping the solver with remainders
+
+OpenRISC's `remu` and `rems` stay unknown. The solver would have to find out by itself that `a = (a / b) * b + a % b`. [Splitting into cases](decisions.md#proof-timeouts-) probably does not help much here.
+
+- **a. Give the prover this fact for each division, after proving it once by itself, for 32 bits (recommended).** Nothing new is trusted. If the solver cannot prove the fact either, we ask again.
+- **b. Trust the fact without a proof.** It is true in mathematics, but a mistake in how we write it down would give false proofs.
+- **c. Leave both rules unproved.** Then a real OpenRISC backend cannot use them, and calls a library function for remainders if no other proved rule exists.
+
+Blocks only the proofs of these two rules. Nobody has tried yet whether the fact is enough.
+
 ## Provisional choices to confirm
 
 ### Q38. How the prover asks about a sequence of instructions
@@ -48,7 +76,7 @@ Until there is an answer, it is not compiled.
 2. **Some unusual instructions are refused in a sequence:** accesses that are not 1, 2, 4, 8 or 16 bytes, registers used with another width than their own, and two writes of one instruction to the same place, also if both values are equal. No ISA here needs them. The alternative is to describe them too, which is more work.
 
 3. **Details of the method:**
-   - A question may not assume anything about a value that an instruction calculates. The prover or the search may need that later, and it would then be added for that one case.
+   - A question may not assume anything about a value that an instruction calculates. The prover or the search may need that later, and it would then be added for that one case. There is one exception today: if two values are in the same register, they count as equal. It is only used after all conditions are shown.
    - The time limit is for the whole question, not for each condition.
    - An example shows only what the failing part depends on, not the whole state.
 
@@ -153,18 +181,20 @@ Until there is an answer, it is not compiled.
 
 - **a. Exactly the accesses of the pattern, each once and with the same size (chosen).** Anything else would be wrong for `volatile`. The random tester checks it too.
 - **b. Allow more for accesses that are not `volatile`.** Rules cannot tell the two apart today.
+- **What a costs:** it also refuses correct rules that load two bytes as two single bytes, or the reverse. An ISA without the right instruction must leave this to the legalizer.
 - **To undo it:** remove this part of the conclusion and of the random tester.
 
 **Q50. An instruction that also writes a fixed register which LLVM uses for values.** After register allocation, `Rules.cpp` does not check whether such a register is in use.
 
 - **a. Refuse such a rule as unsupported, and name the instruction and the register (chosen),** unless the rule names the register with `-> register`.
 - **b. Teach `Rules.cpp` to check it.** Useful if an ISA needs it.
-- **To undo it:** remove the check, after building b. It affects none of the 578 hand-written rules.
+- **To undo it:** remove the check, after building b. It affects none of the 578 hand-written rules, but it would refuse instructions with a fixed second result, such as `mul` on x86.
 
 **Q51. Division if an operand is itself undefined,** such as `(divs a (shl b c))` for `c` of 32 or more. LLVM's reference says that the behavior is undefined if the divisor is. It says nothing about the other operand.
 
 - **a. The strict reading for each side (chosen).** In a pattern, only the result counts as undefined then. In a replacement, the behavior does, if any value of the operand could cause it.
 - **b. Undefined behavior on both sides.** It follows LLVM's text for the divisor, and accepts more rules with a division inside a larger pattern.
+- **What a costs:** it refuses a rule for `(divu (shl $a $b) $c)` whose instructions limit the shift amount.
 - **To undo it:** use one reading for both sides in `crates/rules/src/tree.rs`.
 
 ### Q52. Copies of the stack pointer, if some registers cannot take part
@@ -194,7 +224,8 @@ Until there is an answer, it is not compiled.
 - **b. Refuse every `copy` rule that changes flags.** Simpler, but then an ISA whose only copy changes flags cannot be used at all.
 - **c. Make these copies before the first instruction of the rule.** That needs more registers, and is not always possible.
 - **Commit:** `377055b` on the branch `prover`.
-- **To undo it:** the problem needs one of the three, so replace a by b or c.
+- **Long jumps follow the same principle:** the compiler also inserts code for them. If flags are in use there and the only rule for an address changes them, it stops with an error that names the function. Only a test made for it does this today, on toyflags.
+- **To undo it:** the problem needs one of the three, so replace a by b or c. For long jumps, b and c are not enough, so that part has to stay.
 
 ### Q55. Four more gaps in the specifications
 
@@ -209,7 +240,7 @@ Until there is an answer, it is not compiled.
 
 - **The alternative** for each is to allow it, and to list it as a gap.
 - **Commits:** in [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16), in the order of the table: `b9065ef`, `d581a1f`, `60e64cb` and `b337fb4`.
-- **To undo one:** revert its commit. Only `b9065ef` has a conflict, in a table of the documentation. The expected models here change too.
+- **To undo one:** revert its commit. Only `b9065ef` has a conflict, in the list "Allowed, but not fully defined" for Lanai: keep the item about the base `%pc`, and drop the one about `F = 1`. The expected models here change too.
 
 ### Q56. The alignment of vectors
 
@@ -238,6 +269,8 @@ Until there is an answer, it is not compiled.
 - **a. A rule may write the stack pointer only once (chosen).** Others are refused as unsupported, with this reason.
 - **b. Several steps are allowed if none is above both the first and the last value.** More exact, and useful for an ISA whose instructions can only add small constants.
 - **c. Ignore interrupts,** and say so in the documentation.
+- **Recommended now: b.** The author of the prover pointed out that a also refuses harmless rules on ISAs with small constants. a stays until there is an answer, because it refuses more.
+- **Not checked:** whether an interrupt is safe everywhere in the generated code. The code at the start and end of a function was read, and moves the stack pointer in the right order. No test covers it.
 - **Commit:** `53d7477` on the branch `prover`. It refuses no hand-written rule on seven ISAs. OpenRISC is still being checked.
 - **To undo it:** remove this one check.
 
