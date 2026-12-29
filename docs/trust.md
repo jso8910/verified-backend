@@ -96,7 +96,7 @@ Each proof is about one rule alone. Why is a whole function right then?
 
 **The argument.** A proof covers every state before the rule in which the behavior of the pattern is defined: all values in registers and flags, and all memory. A correct program never reaches another state. The proof shows that the rule gives the right result, and that nothing else changes that LLVM may rely on. So the state after one rule is always a state that the proof of the next one covers. Step by step, the instructions do what LLVM's operations do. This holds for any number of rules in any order, and no proof about pairs of rules is needed.
 
-**The argument has one hole today:** it needs that a value stays the same until its last use. LLVM does not promise this for [undefined values](#2-the-prover), so it does not hold for a rule that uses such a value twice.
+**The argument has one hole today:** it needs that a value stays the same until its last use. LLVM does not promise this for [undefined values](#2-the-prover), so it does not hold for a rule that uses such a value twice. [The fix](decisions.md#undefined-values) is decided and not built.
 
 **It needs one thing:** each rule must run as it was proved. Four causes can break that:
 
