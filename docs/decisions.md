@@ -211,6 +211,19 @@ Combining replaces operations by better ones before instructions are chosen. For
 - Our code applies them from a table in `Rules.inc`, in the pass after the legalizer. All values have 32 bits there, as the operations in rule files assume.
 - The proof shows that both sides are equal for all values, and for all constants that the condition allows. It does not need the ISA.
 
+**When a rule of the LLM is accepted.** Decided on 28 December 2026, for whoever builds this part. A proof shows that both sides of a rule are equal, not that the right side is better. So the tool also compares their costs:
+
+- A `combine` is accepted only if its right side costs less than its left side. Otherwise the tool refuses it and says both costs, even if it is proved.
+- The cost of a side is the sum of the costs of its operations.
+- An operation costs as many instructions as the target's selection rules need for it. The ISA specification can give another cost, for example 4 for a multiplication that takes 4 cycles.
+
+For example, `(mul $a 3)` to `(add (shl $a 1) $a)` is accepted if a multiplication costs 4, and refused if it costs 1.
+
+This also makes sure that the LLM's rules end. Each use of one lowers the cost of the program, so two of them cannot undo each other. That holds only if the tool keeps to these conditions, which follow from the decision:
+
+- The cost is lower for all constants that the rule's condition allows, not only for some.
+- An operation of the left side counts only if it disappears. One whose result is also used elsewhere stays in the program.
+
 ## Applying rules †
 
 Chosen by Claude, and open to change.
@@ -234,5 +247,5 @@ Claude and agy workers implement separate units, at most three at once. Each uni
 
 For the LLM's combining rules, before they are built:
 
-- How does the tool decide that a replacement is better? A proof shows only that it is equal.
-- How does the tool make sure that combining ends? Two rules could undo each other, or undo one of LLVM's.
+- How does the tool make sure that a rule of the LLM and one of LLVM's do not undo each other forever? LLVM's rules do not follow our costs.
+- What does an operation cost that becomes a call to a library function, such as a multiplication on an ISA without one?
