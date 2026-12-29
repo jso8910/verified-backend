@@ -4,6 +4,8 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
+    fs,
+    path::Path,
 };
 
 use emit::names;
@@ -21,7 +23,7 @@ use crate::{
     branches::reach,
     codegen::{assert_error, format_mir, mir_reg_of, return_mir},
     rules as rule_files,
-    run::{call, compile},
+    run::{call, compile, library},
     tools::Tools,
 };
 
@@ -970,6 +972,62 @@ fn check_large_frame(tester: &Tester, tools: &Tools) {
     }
 }
 
+/// Copies of the stack pointer in registers that LLVM chooses.
+fn check_stack_pointer(tester: &Tester, tools: &Tools) {
+    fn few(n: u32, seed: u32) -> u32 {
+        (0..n).fold(seed, |seed, i| {
+            let first = if i == 0 { 3 } else { 0 };
+            (((seed.wrapping_add(i)) ^ first) << 1) ^ i
+        })
+    }
+    fn many(n: u32, seed: u32) -> u32 {
+        let mut v: [u32; 8] = std::array::from_fn(|i| seed.wrapping_add(i as u32));
+        for i in 0..n {
+            let stored = v[0].wrapping_add(i);
+            v[0] = v[0].wrapping_add(v[1] ^ stored);
+            for k in 1..7 {
+                let other = if k % 2 == 1 { i } else { v[k - 2] };
+                v[k] = v[k].wrapping_add(v[k + 1] ^ other);
+            }
+            v[7] = v[7].wrapping_add(stored);
+        }
+        v.into_iter().fold(0, |a, b| a ^ b)
+    }
+    fn frame(n: u32, seed: u32) -> u32 {
+        let fixed = (0..n).fold(seed, |fixed, i| {
+            let more = fixed.wrapping_add(i);
+            (more ^ 5).wrapping_add(more)
+        });
+        fixed ^ seed
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codegen/stack_pointer.c");
+    let library = library(tools, "frames-", &[]);
+    for level in ["-O0", "-O1", "-O2", "-Os"] {
+        let output = tools.path(&format!("stack_pointer{level}.ll"));
+        let options = ["-S", "-emit-llvm", level, "-o", output.to_str().unwrap()];
+        tools.clang(&options, &source).succeeded();
+        let ir = fs::read_to_string(&output).unwrap();
+        for allocator in ALLOCATORS {
+            let arguments = [allocator, &["-verify-machineinstrs"]].concat();
+            let name = format!("stack_pointer{level}.ll");
+            let program = compile(tester.model, tools, &name, &ir, &arguments, &library);
+            let functions: [(&str, fn(u32, u32) -> u32); 3] =
+                [("few", few), ("many", many), ("frame", frame)];
+            for (name, expected) in functions {
+                for arguments in [[0, 7], [1, 9], [13, 0x8765_4321]] {
+                    let results = call(&program, &mut program.caller(), name, &arguments);
+                    let [n, seed] = arguments;
+                    assert_eq!(
+                        results[0],
+                        expected(n, seed),
+                        "{name} {level} {allocator:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn check_alignment(tester: &Tester, tools: &Tools) {
     let alignment = 2 * tester.model.abi.stack_alignment;
     let ret = format!("    {}\n", return_mir(tester.model));
@@ -1233,5 +1291,6 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_call_register(&tester, tools);
     check_delay_slots(&tester, tools, &mut rng);
     check_distinct(isa, model, tools);
+    check_stack_pointer(&tester, tools);
     check_large_frame(&tester, tools);
 }

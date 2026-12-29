@@ -35,6 +35,8 @@ Loads and stores that are too large or not aligned enough are split by our own c
 - **What must stay together.** A branch, or a rule that passes a value in flags or a fixed register, becomes one pseudo-instruction. It is expanded after register allocation.
 - **What no rule covers.** A comparison or `select` without a rule becomes a branch. Otherwise the compiler reports an error. It never falls back to another way of selecting.
 
+- **Copies of the stack pointer** are selected with rules too (provisional, [question 52](questions.md)). LLVM's own `COPY` can get any register, but perhaps no instruction can copy the stack pointer to or from each of them. The instruction of a rule limits the choice. All other copies stay LLVM's until registers are allocated.
+
 Stack frames, spills and copies use the same class, `RuleSelector`, later in the compiler. See [calls and frames](calls-and-frames.md).
 
 [Decisions](decisions.md#applying-rules-) has the details, and [differences](llvm-differences.md#why-not-tablegens-matcher) the reasons for not using TableGen's matcher.

@@ -392,7 +392,9 @@ impl Wants<'_> {
     }
 
     /// `copyRegister` in `FrameLowering.cpp` needs instructions that use no other
-    /// register.
+    /// register. `selectCopy` in `InstructionSelector.cpp` still can choose
+    /// registers for copies of the stack pointer, so those only copy it to and from
+    /// the frame pointer later.
     fn copies(&mut self) {
         let registers = &self.model.abi.registers;
         let (sp, fp) = (registers.stack_pointer, registers.frame_pointer);
@@ -403,13 +405,21 @@ impl Wants<'_> {
             result: Some(to),
             free: Free::Only(vec![]),
         };
+        let chosen = |tree, result| Task {
+            text: "with a register that LLVM chooses".into(),
+            tree,
+            limits: None,
+            result,
+            free: Free::New {
+                is_allocated: false,
+            },
+        };
         let between = |from: &[_], to: &[_]| -> Vec<_> {
             let pairs = from.iter().flat_map(|a| to.iter().map(move |b| (*a, *b)));
             let pairs = pairs.filter(|(from, to)| from != to);
             pairs.map(|(from, to)| alone(from, to)).collect()
         };
         let any = &self.any;
-        let with_fp: Vec<_> = any.iter().copied().chain([fp]).collect();
         let stack = self.name(sp);
         let mut copies = vec![
             (
@@ -420,12 +430,18 @@ impl Wants<'_> {
             (
                 format!("a copy of `{stack}`"),
                 format!("(copy {stack})"),
-                between(&[sp], &with_fp),
+                vec![
+                    chosen(Tree::Value(Register::Physical(sp)), None),
+                    alone(sp, fp),
+                ],
             ),
             (
                 format!("a copy to `{stack}`"),
                 format!("(copy $a) -> {stack}"),
-                between(&with_fp, &[sp]),
+                vec![
+                    chosen(Tree::Value(Register::Virtual(0)), Some(sp)),
+                    alone(fp, sp),
+                ],
             ),
         ];
         for register in self.special().into_iter().flatten() {
@@ -437,7 +453,12 @@ impl Wants<'_> {
             ));
         }
         for (name, pattern, tasks) in copies {
-            self.frame(&name, &pattern, ALONE, tasks);
+            let has_choice = tasks.iter().any(|t| matches!(t.free, Free::New { .. }));
+            let comment = match has_choice {
+                true => "The copy between it and the frame pointer must not need another register.",
+                false => ALONE,
+            };
+            self.frame(&name, &pattern, comment, tasks);
         }
     }
 

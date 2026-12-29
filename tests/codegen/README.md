@@ -7,3 +7,4 @@
 - `unused.ll`: 64-bit values without a use.
 - `combining.ll`: operations that LLVM's combining rules replace.
 - `regbankselect.mir`: register banks of generic instructions.
+- `stack_pointer.c`: C functions that keep copies of the stack pointer in registers, also with every register in use. They run in the simulator, for each optimization level and register allocator.
