@@ -79,6 +79,31 @@ It has all the others. This comes from reading `rtl/verilog/or1200_ctrl.v`, `or1
 | One instruction each must do nothing, jump to a label, jump to a register and return, without other effects | The generators use them, and no rule supplies them |
 | A call must be one instruction, or up to three: save the return address in a register, push it if the ABI wants it on the stack, and jump | The generators do not search for other sequences. A call through a register is optional. |
 
+## Vectors in C
+
+Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for every target:
+
+- Vectors can be copied, and their elements read and written.
+- Calculations with vectors are errors, which name the operation and the function.
+- Functions cannot get or return vectors in registers yet. The error names the function. Large vectors, which go through memory, work.
+- Vectors of `_Bool`, which only Clang has, are an error, also if a program only names the type. Eight elements share a byte in memory, and Clang and LLVM disagree about the size if their number is no multiple of 8.
+- [A vector is aligned like its elements](decisions.md#applying-rules-), also where the ABI says something else:
+
+| ISA | Alignment of vectors in the ABI | Ours |
+|---|---|---|
+| RV32IM | [That of the elements](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/96c634b/riscv-cc.adoc) | The same |
+| ARM | [8, for vectors of 8 and 16 bytes that map to its containerized vectors](https://github.com/ARM-software/abi-aa/blob/47ff1c9/aapcs32/aapcs32.rst) | **Differs** |
+| OpenRISC | 8, for vectors of 8 bytes (table 17-2 of the [manual](https://github.com/openrisc/doc)) | **Differs** |
+| Lanai | We know no document | |
+
+LLVM's own compiler for RISC-V also differs from that ABI: it aligns vectors to their size. If the alignment differs, a structure or array with a vector can have another layout, so code from two compilers must not share it.
+
+This does not affect C without the extension.
+
+## Debug information
+
+`-g` and its variants give the warning "debug information is not supported, and left out". The object file is the same as without them: it has no information about lines, variables or types. So a debugger shows only the machine code and the names of functions. [This is a decision](decisions.md#version-1) for version 1.
+
 ## In sequences of instructions
 
 An ISA can have these instructions, but [a sequence](target-model.md#sequences-of-instructions), and so a rule, cannot use them:
