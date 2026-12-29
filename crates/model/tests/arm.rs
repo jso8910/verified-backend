@@ -57,7 +57,8 @@ fn arm() {
     assert_eq!((address.base, address.offset), (Base::Operand(1), Some(2)));
     assert_eq!(load.operands[1].access.write, Write::Always);
 
+    // Every register but the PC, whose stored value differs between processors.
     let store = form(&model, "STMDB");
-    assert_eq!(store.operands[1].registers.len(), 16);
-    assert_eq!(store.memory.len(), 16);
+    assert_eq!(store.operands[1].registers.len(), 15);
+    assert_eq!(store.memory.len(), 15);
 }

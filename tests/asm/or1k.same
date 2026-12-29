@@ -1,0 +1,3 @@
+l.nop 0 => l.nop
+l.nop 0x1 => l.nop 1
+.long 0x15000001 => l.nop 1
