@@ -215,6 +215,16 @@ Blocks nothing.
 - **Commit:** `29f9bcf` on the branch `known-crashes`.
 - **To undo it:** revert that commit. After Q56, that leaves many more programs refused on OpenRISC than before, so undo both or none.
 
+### Q58. Moving the stack pointer in several steps
+
+**Provisional since 29 December 2026.** The review of the prover found that a rule may move the stack pointer up too far, and then back down. The end result is right, so the rule is proved. But in between, data that is still needed is below the stack pointer, and an interrupt could overwrite it. Interrupts are not part of any decision so far.
+
+- **a. A rule may write the stack pointer only once (chosen).** Others are refused as unsupported, with this reason.
+- **b. Several steps are allowed if none is above both the first and the last value.** More exact, and useful for an ISA whose instructions can only add small constants.
+- **c. Ignore interrupts,** and say so in the documentation.
+- **Commit:** on the branch `prover`, named here when it exists.
+- **To undo it:** remove this one check.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions
