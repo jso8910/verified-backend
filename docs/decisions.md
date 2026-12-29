@@ -95,7 +95,7 @@ Thread-local variables are not supported in version 1 (2026-12-28). They and pos
 
 ## A run uses only its own rules
 
-Decided on 28 December 2026. Not built. A run for an ISA is the whole process: first the search and the selection harness, which produce a working backend, then the optimization harness, which improves it. A real run may use only rules that it generated itself.
+Decided on 28 December 2026. Not built. A run for an ISA is the whole process: first the search and the selection harness, which produce a working backend, then the optimization harness, which improves it. A real run may use only rules that it generated itself. Every time that somebody generates a backend is a new run (29 December 2026).
 
 | Allowed | Not allowed, even if proved |
 |---|---|
@@ -109,12 +109,21 @@ Decided on 28 December 2026. Not built. A run for an ISA is the whole process: f
 - Every rule records where it came from: the search or an LLM agent, and which run. A real run refuses any other rule, and a test checks this.
 - LLVM's own combining and legalization rules are part of LLVM and stay as they are.
 
+Decided on 29 December 2026:
+
+- **Every run finds its rules again**, even those that an earlier run already found and proved. A later run must not be much faster because of an earlier one, or make the same backend again because it reuses the rules.
+- **Proofs may be cached between runs**, to save time. The cache only answers whether a submitted rule is proved. No run and no agent gets rules from it.
+- **Agents do not hear whether an answer came from the cache.**
+- **`vb generate` refuses every rule that does not come from a run**, unless it gets `--allow-hand-written`. Only tests use this option, and the generated code says so.
+- **The origin of a rule is in the file with its proof**, which only the tool writes. The rule stays exactly what the search or the LLM submitted.
+
 **Hand-written rules are never used for a real backend.** They may only test the tool, be compared with the results after a run, and show the format in a prompt for another ISA.
 
 ## Prover
 
-Decided on 28 December 2026. Not built. [Its page](prover.md) is approved, except for [three assumptions](questions.md#q2-three-things-that-a-proof-assumes) that are still open. Also decided:
+Decided on 28 December 2026. Not built. [Its page](prover.md) is approved. Also decided:
 
+- **A proof assumes three things that other code does** (29 December 2026): words near the code are in place, delay slots do nothing, and the linker reports addresses that do not fit. That code is [trusted](prover.md#what-is-trusted) and tested.
 - **Every write counts, also to the stack.** `Z3EquivalenceManager` ignores some writes to the stack. The prover must not.
 - **One function in `isa-spec` asks the solver:** is this expression always true, under these assumptions? Everything about rules and proofs stays in this repository, in `crates/prover`.
   - It reuses the existing translation from expressions to Z3, without the exponential rewriting that `crates/model` works around. `Z3EquivalenceManager` stays as it is.

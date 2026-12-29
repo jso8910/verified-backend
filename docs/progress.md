@@ -6,11 +6,11 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 ## 1. Current state
 
-*28 December 2026*
+*29 December 2026*
 
-- **Phase:** A, steps 1 to 3. The designer answered Q1 to Q9 and the three older questions.
-- **In progress:** wave 1, units 1 to 3.
-- **Next:** wave 2. Unit 4, the prover, needs an answer to the rest of [Q2](questions.md#q2-three-things-that-a-proof-assumes). Unit 5 does not.
+- **Phase:** A, steps 1 to 3. All questions that block it are answered.
+- **In progress:** wave 1, units 1 to 3, each with a subagent.
+- **Next:** review and merge them, then wave 2.
 
 ### Plan for phase A
 
@@ -40,9 +40,7 @@ All are in [questions](questions.md), with options, a recommendation and what th
 
 | Questions | Block |
 |---|---|
-| [Q2](questions.md#q2-three-things-that-a-proof-assumes), three assumptions of a proof | Unit 4, in wave 2 |
-| [Q10 and Q11](questions.md#q10-what-stops-hand-written-rules-from-being-used), hand-written rules and the origin of rules | Unit 6, in wave 3 |
-| [Q12 to Q17](questions.md#for-phase-b-the-selection-harness), the selection harness | Phase B |
+| [Q12 to Q17 and Q24](questions.md#for-phase-b-the-selection-harness), the selection harness | Phase B |
 | [Q18](questions.md#q18-models-and-repetitions-for-step-5), models and repetitions | Step 5 |
 | [Q19 to Q23](questions.md#for-phase-c-the-optimization-harness), the optimization harness | Phase C |
 
@@ -193,6 +191,8 @@ In the order in which the designer made them, since this work began:
 - 28 December 2026: [Claude Code runs the agents](decisions.md#harnesses-for-the-llm), also for measurements
 - 28 December 2026: [rules that undo each other, and the cost of library functions](decisions.md#combining-)
 - 28 December 2026, Q9: [MicroBlaze](decisions.md#the-isa-that-nobody-used) is the ISA that nobody used
+- 29 December 2026, the rest of Q2: [what a proof assumes](decisions.md#prover)
+- 29 December 2026, Q10 and Q11: [hand-written rules, the origin of rules, and what may be kept between runs](decisions.md#a-run-uses-only-its-own-rules)
 
 ## 5. Merged pull requests
 

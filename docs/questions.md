@@ -4,39 +4,6 @@ Only the designer answers these. The most urgent come first. Answer in the chat,
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## For phase A, soon
-
-### Q2. Three things that a proof assumes
-
-The rest of Q2 is decided. A proof is about the few instructions of one rule. Three things around them are done by other code, so the proof takes them as given:
-
-- **Words near the code are in place.** ARM cannot write a large constant into one instruction. The rule says "load the word at this distance", and the number itself is stored between two functions or behind a jump. The proof assumes that the word there holds the right number. `WordPlacement.cpp` puts it there, after the rules were applied.
-- **Delay slots do nothing.** On OpenRISC and Lanai, the instruction after a jump still runs, even if the jump is taken. That place is the delay slot. The proof of a branch rule assumes that the instruction there has no effect. That is so at first. Later, `DelaySlotFiller.cpp` may move a useful instruction from before the branch into it.
-- **The linker reports addresses that do not fit.** The address of a variable or function is unknown until the linker runs. An instruction may have room for 16 bits of it. The proof covers every address that fits. If one does not fit, our linker code stops with an error, so no wrong program comes out.
-
-If one of these pieces of code has a mistake, a proved rule can still end up in a wrong program. That is why [the prover's page](prover.md#what-is-trusted) lists them as trusted, and programs in the simulator test them.
-
-- **a. Accept all three (recommended).** They are about code that runs after the rules, and one rule cannot say anything about it.
-- **b. Accept them, and later prove more about that code**, as a project of its own after step 6.
-
-Blocks the prover, which starts after the first three units.
-
-### Q10. What stops hand-written rules from being used
-
-They are never used for a real backend, but once they are proved, `vb generate` could not tell them from others.
-
-- **a. `vb generate` refuses every rule that does not come from a run, unless it gets `--allow-hand-written` (recommended).** Only tests give this option. The generated code says so, as it does for unproved rules today.
-- **b. It accepts them with a warning.**
-
-Blocks unit 6, the last part of the prover.
-
-### Q11. Where the origin of a rule is recorded
-
-- **a. In the file with the proofs (recommended).** Only the tool writes that file, and the rule stays exactly what the LLM or the search submitted.
-- **b. In the rule file**, as a line in each rule. Easier to read, but the text that an LLM submits must then not contain it.
-
-Blocks unit 6.
-
 ## For phase B, the selection harness
 
 ### Q12. The rest of the harness design
@@ -66,6 +33,15 @@ Blocks the server.
 - **b. An LLM looks at every result first.** Uses tokens for entries that are already solved.
 
 Recommended limits: try every single instruction and every sequence of two, then three while time is left. The time for each entry is proposed after measuring.
+
+Blocks the search.
+
+### Q24. May the search find the same rules in every run
+
+Every run must [find its rules again](decisions.md#a-run-uses-only-its-own-rules). An LLM's answers vary. But the search is a fixed procedure: for the same ISA and enough time, it finds the same rules each time, although it really searches again.
+
+- **a. That is fine (recommended).** The search is also the baseline that shows what the LLM adds, and a baseline should not vary. Backends still differ in everything that an LLM writes.
+- **b. The search tries candidates in a random order for each run**, and takes the first good one. Backends then differ more, but may be slower for no reason, and runs are harder to compare.
 
 Blocks the search.
 
