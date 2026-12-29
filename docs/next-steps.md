@@ -151,6 +151,7 @@ The first C features to support, in this order (decided on 29 December 2026):
 2. `__builtin_return_address` and `__builtin_frame_address`
 3. Small vectors as arguments and results of functions, as each ABI says. [Calculations with vectors](decisions.md#calculations-with-vectors) are only half useful without them.
 4. Division and conversion of `_BitInt` with more than 64 bits. LLVM's pass `ExpandIRInsts` can split such a division into other operations. Our compilers then stop, because they cannot count the leading zeros of a number with 128 bits. What is missing after that is not known.
+5. Local variables with more alignment than the stack has, such as `_Alignas(16)`, by aligning the stack in functions that need it. LLVM's ARM backend does this. It also allows [the alignment of vectors that ARM's ABI asks for](decisions.md#applying-rules-).
 
 ## Smaller improvements
 
