@@ -19,7 +19,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
   - Unit 5, the work list, is finished: [verified-backend #29](https://github.com/jso8910/verified-backend/pull/29). `vb work-list` says for all constants and offsets what is missing, and `scripts/e2e.sh ISA required` tests a compiler with only the required rules. Both pass on all eight ISAs. It must follow the changes of the prover in `Rules.cpp` first, so its review comes after the merge of the prover.
 - **Next:** review and merge units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written, and one for unit 9, which has the work below for before phase B and the known crashes. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 - **Also to do in phase A,** decided on 29 December 2026: after the merge of the prover, [large structures](decisions.md#large-structures-passed-by-value) in memory. Then the exact check of [the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) with its test for whole programs, [the cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, and [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation.
-- **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-).
+- **Also to do before phase B:** build the [costs of instructions](decisions.md#costs-of-instructions), which are approved. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-).
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
 
 ### Plan for phase A
@@ -50,9 +50,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Questions | Block |
-|---|---|
-| [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
+None.
 
 ## 3. Instructions
 
@@ -294,6 +292,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q66: [C features that are refused](decisions.md#c-features-that-are-refused), and what never happens silently
 - 29 December 2026, Q68: [the stack pointer as a result](decisions.md#the-stack-pointer-inside-a-rule), directly after the merge of the prover and before phase B
 - 29 December 2026, Q69: [calculations with vectors](decisions.md#calculations-with-vectors), after the known crashes
+- 29 December 2026, Q37: [costs of instructions](decisions.md#costs-of-instructions), with the exact cost of each multiplication in the simulator
 
 ## 5. Merged pull requests
 

@@ -468,6 +468,18 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 - Before it applies a `combine` rule of the LLM, it compares the cost of the whole expression around it.
 - It chooses the selection rules that write an expression with the lowest cost. Today it prefers the rule that covers most operations.
 
+### Costs of instructions
+
+Decided on 29 December 2026. Not built. The search of phase B needs it.
+
+- **[The tables](instruction-costs.md) are approved,** with these processors: Ibex for RV32IM, ARM7TDMI for ARM, OR1200 for OpenRISC, and LLVM's own timings for Lanai.
+- **The size of the factors of ARM's multiplications is not guessed:**
+  - When the simulator measures a program, it knows the factors, and uses the exact cost of each multiplication.
+  - A comparison of two sides of a rule uses the average cost in the visible benchmark programs, rounded. If the factor is a constant in the rule, its real size counts.
+  - Until this is measured, a factor counts as 16 bits.
+- **An instruction can have a second cost, for when its condition is false,** such as a branch that is not taken. The simulator uses the right one. A comparison of two sides of a rule uses the higher one, because nobody knows the condition there.
+- **A check against a real processor:** if there are published numbers that the simulator's cycles can be compared with, for example for Ibex, Claude does that once and logs the difference. The simulator's result is never called a measurement of real hardware.
+
 ## Applying rules †
 
 Chosen by Claude, and open to change.
