@@ -16,6 +16,31 @@ const LEVELS: [&str; 4] = ["-O0", "-O1", "-O2", "-Os"];
 
 const LEFT_OUT: &str = "Left out";
 
+/// Whether a program runs at a level on an ISA in the short version of a set. All
+/// programs run at -O2, but large ones take turns there too. At the other levels, each
+/// program runs on one of the ISAs. Programs and ISAs are given by their positions.
+fn is_in_short(program: usize, is_large: bool, level: &str, isa: usize, isas: usize) -> bool {
+    let level_number = LEVELS.iter().position(|known| *known == level).unwrap();
+    let has_turn = (program + level_number + isa).is_multiple_of(isas);
+    has_turn || level == "-O2" && !is_large
+}
+
+/// Every program runs at every level on exactly one ISA, or on all of them.
+#[test]
+fn every_program_runs_at_every_level() {
+    let isas = cli::targets().len();
+    for (program, is_large) in (0..2000).flat_map(|program| [(program, false), (program, true)]) {
+        for level in LEVELS {
+            let runs = |isa: &usize| is_in_short(program, is_large, level, *isa, isas);
+            let expected = match level == "-O2" && !is_large {
+                true => isas,
+                false => 1,
+            };
+            assert_eq!((0..isas).filter(runs).count(), expected);
+        }
+    }
+}
+
 /// A program of several C files.
 struct Program {
     name: String,
@@ -145,25 +170,28 @@ fn downloaded_programs_are_noticed() {
     );
 }
 
-/// Compiles programs at all levels and runs them. Each list of programs that do not
-/// count has a name.
+/// Compiles programs and runs them. Each list of programs that do not count has a name.
+/// Another list names large programs, each in a line with what it needs.
 fn check(
     isa: &str,
     model: &TargetModel,
     tools: &Tools,
     kind: &str,
     lists: &[(&str, &str)],
+    large: &str,
     programs: &[Program],
 ) {
     let call = &model.abi.call;
     let by_reference = call.by_reference_above.is_some()
         || call.aggregates_by_reference
         || call.spilled_aggregates_by_reference;
+    let isas: Vec<_> = cli::targets().into_iter().map(|(m, _)| m.name).collect();
     let applies = |condition: &str| match condition {
         "big-endian" => model.machine.data_endianness == Endianness::Big,
         "128-bit long double" => model.abi.data.long_double.size == 16,
         "structures passed directly" => !by_reference,
         "slow to compile" => true,
+        name if isas.iter().any(|known| known == name) => name == isa,
         _ => panic!("unknown condition {condition}"),
     };
     let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
@@ -179,12 +207,33 @@ fn check(
         let output = || host_output(tools, &program.name, &program.files, &options);
         program.prints_result.then(output)
     });
-    let programs = programs.iter().zip(&expected);
-    let runs = LEVELS.iter().flat_map(|level| {
-        let programs = programs.clone();
-        programs.map(move |(program, expected)| (program, expected, *level))
-    });
-    let runs: Vec<_> = runs.collect();
+    let large = large.lines().filter(|line| !line.starts_with('#'));
+    let large: Vec<_> = large.map(|line| line.split(' ').next().unwrap()).collect();
+    let unknown = large.iter().find(|name| !names.contains(name));
+    assert_eq!(unknown, None, "a large program is not there");
+    let is_complete = std::env::var_os("VB_COMPLETE").is_some();
+    let isa_number = isas.iter().position(|known| known == isa).unwrap();
+    let mut runs = vec![];
+    for level in LEVELS {
+        let mut skipped = vec![];
+        for (number, (program, expected)) in programs.iter().zip(&expected).enumerate() {
+            let is_large = large.contains(&&*program.name);
+            if is_complete || is_in_short(number, is_large, level, isa_number, isas.len()) {
+                runs.push((program, expected, level));
+            } else {
+                skipped.push(&*program.name);
+            }
+        }
+        if !skipped.is_empty() {
+            let list = tools.write(&format!("{kind}{level}.skipped"), &skipped.join("\n"));
+            println!(
+                "The short version leaves out {} of {} {kind} programs at {level}: {}",
+                skipped.len(),
+                programs.len(),
+                list.display()
+            );
+        }
+    }
     let little_time = tools.with_little_time();
     let tests = in_parallel(&runs, |(program, expected, level)| {
         let group = group_of(program, level);
@@ -314,7 +363,7 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
             include_str!("../../../../tests/gcc-torture/known-failures.txt"),
         ),
     ];
-    check(isa, model, tools, "GCC", &lists, &programs);
+    check(isa, model, tools, "GCC", &lists, "", &programs);
 }
 
 /// Runs the programs of TACLeBench. Nearly all check their results themselves. For
@@ -352,6 +401,7 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
         tools,
         "TACLeBench",
         &[(LEFT_OUT, list)],
+        include_str!("../../../../tests/tacle-bench/large.txt"),
         &programs,
     );
 }

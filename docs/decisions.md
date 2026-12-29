@@ -509,7 +509,7 @@ Decided on 29 December 2026.
 - **New work goes beside phase B or later,** unless it could make a wrong rule count as proved, or phase B needs it. If something new seems to belong before phase B, Claude asks first, and says how much it delays the start.
 - **Long tests do not hold up phase B:**
   - Before a merge or a phase, only a short version of each test runs, at most 30 minutes in total for each. This includes the random mixes of rules, Csmith and GCC's tests. Longer versions run in the background.
-  - **Short versions of GCC's tests and TACLeBench** (not built). All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. For TACLeBench, the largest programs also take turns at `-O2`. A test prints what it leaves out.
+  - **Short versions of GCC's tests and TACLeBench.** All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. For TACLeBench, the largest programs also take turns at `-O2`. A test prints what it leaves out.
   - `scripts/e2e.sh ISA mc` runs the short versions, and a new stage `mc-all` the complete ones. The complete ones also run in the background after each larger change to the C++ templates, so that a mistake is not found only at the end of the phase.
   - Before a merge, only the tests run that the change can affect. If the generated compiler for an ISA is exactly the same as before, its end-to-end tests are not repeated. All tests on all ISAs run once at the end of phase A.
   - In [the queue](testing.md#limits-for-memory-and-time), commands that a merge waits for go first, and background jobs last.

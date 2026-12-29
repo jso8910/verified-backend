@@ -4,6 +4,7 @@
 #   scripts/e2e.sh ISA model            compare the printed model with the expected one
 #   scripts/e2e.sh ISA model --update   replace the expected model, after reading the diff
 #   scripts/e2e.sh ISA mc               generate LLVM targets, build them and test their machine code
+#   scripts/e2e.sh ISA mc-all           the same, with all of GCC's tests and TACLeBench, in the background
 #
 # mc builds the targets of all known ISAs at once, so testing the next ISA
 # builds nothing. llvm/README.md and build-llvm.sh explain the build. It waits
@@ -14,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-    sed -n '4,6s/^# *//p' "$0" >&2
+    sed -n '4,7s/^# *//p' "$0" >&2
     exit 2
 }
 
@@ -42,7 +43,10 @@ model)
         echo "$isa model: ok"
     fi
     ;;
-mc)
+mc | mc-all)
+    if [[ $stage == mc-all ]]; then
+        export VB_BACKGROUND=1 VB_COMPLETE=1
+    fi
     [[ ${VB_HEAVY-} ]] || exec scripts/heavy.sh scripts/e2e.sh "$@"
     cargo build --quiet --package cli
     vb=${CARGO_TARGET_DIR:-target}/debug/vb
@@ -63,10 +67,10 @@ mc)
     VB_ISA=$isa \
         VB_BIN=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}/build/$build/bin \
         cargo test --quiet --package cli --test mc -- --ignored --nocapture
-    echo "$isa mc: ok"
+    echo "$isa $stage: ok"
     ;;
 *)
-    echo "unknown stage $stage, expected: model or mc" >&2
+    echo "unknown stage $stage, expected: model, mc or mc-all" >&2
     exit 2
     ;;
 esac

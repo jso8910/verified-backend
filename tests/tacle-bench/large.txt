@@ -1,0 +1,12 @@
+# Programs of TACLeBench that need more than 100 million instructions at some level on
+# some ISA, with the most that was measured on 29 December 2026. In the short version of
+# the test, they take turns on the ISAs at -O2 too. A program over the limit of 500
+# million has no exact number yet.
+ammunition over 500 million
+cubic 182 million, at -O0 on toyshort
+dijkstra 444 million, at -O0 on toyshort
+filterbank 327 million, at -O0 on toyshort
+fmref 136 million, at -O0 on toyshort
+mpeg2 over 500 million
+pm over 500 million
+test3 over 500 million

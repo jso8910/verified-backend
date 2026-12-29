@@ -3,9 +3,10 @@
 #
 # Each group has a heading with the exact reason, and then indented names of programs. A
 # heading can start with conditions in parentheses: levels such as -O0, `big-endian`,
-# `128-bit long double`, or `structures passed directly` for an ABI that never passes them
-# by reference. Without them, a group is for all levels and ISAs. `slow to compile` means
-# that the compiler needs far too much time or memory, so it gets less time than usual.
+# `128-bit long double`, `structures passed directly` for an ABI that never passes them by
+# reference, or the name of an ISA. Without them, a group is for all levels and ISAs.
+# `slow to compile` means that the compiler needs far too much time or memory, so it gets
+# less time than usual.
 
 A GNU extension that Clang refuses, functions inside functions
   20000822-1 20010209-1 20010605-1 20030501-1 20040520-1 20061220-1 20090219-1 920415-1

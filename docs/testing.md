@@ -12,7 +12,8 @@ It checks that a generated target makes correct programs. Tests are the only evi
 |---|---|---|
 | `cargo test` | Tests of each crate. Those that need LLVM are skipped and shown as ignored. | |
 | `scripts/e2e.sh ISA model` | Compares the [target model](target-model.md) with the expected one | |
-| `scripts/e2e.sh ISA mc` | Generates all targets, builds LLVM with them, and runs all tests of one ISA | A long LLVM build the first time |
+| `scripts/e2e.sh ISA mc` | Generates all targets, builds LLVM with them, and runs all tests of one ISA, with [short versions](#short-and-complete-versions) of GCC's tests and TACLeBench | A long LLVM build the first time |
+| `scripts/e2e.sh ISA mc-all` | The same with the complete versions, in the background | The same |
 | `vb check-rules ISA FILE` | Runs each [rule](rules.md) on random inputs | |
 | `scripts/check-llvm-patch.sh NAME` | Tests [the LLVM patch](../llvm/README.md) alone | An LLVM build |
 | `scripts/check-c-tests.sh` | Checks the C test programs themselves, on the host with Clang's sanitizers | Clang |
@@ -58,6 +59,15 @@ A test is only useful if the expected result does not come from the code that it
 - **[Known failures](../tests/gcc-torture/known-failures.txt)** need something that [our compilers do not support yet](unsupported.md#c-features).
 
 The tests compile and run these programs too, print both lists with the reasons, and fail if a listed program works in the simulator. So the lists stay true. If a compilation is known to need far too much time or memory, the list says so, and the compiler gets only 5 seconds of processor time.
+
+### Short and complete versions
+
+On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take about 25 and 10 minutes:
+
+- **At `-O2`, all programs run on every ISA,** except for [8 large ones](../tests/tacle-bench/large.txt) of TACLeBench.
+- **At `-O0`, `-O1` and `-Os`, each program runs on only one of the ISAs,** and so do the large ones at `-O2`. A fixed rule chooses it from the numbers of the program, the level and the ISA, so every program still runs at every level somewhere. `is_in_short` in `crates/cli/tests/mc/suites.rs` is this rule, and `cargo test` checks it.
+
+The test prints how many programs it leaves out, and the file that names them. It cannot find a mistake that shows only at `-O0`, `-O1` or `-Os` on one ISA, unless the program has its turn there. The complete version, `mc-all`, runs in the background after each larger change to the C++ templates, and once at the end of phase A.
 
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 
