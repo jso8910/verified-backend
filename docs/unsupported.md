@@ -72,6 +72,10 @@ Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for ev
 
 This does not affect C without the extension.
 
+## Debug information
+
+`-g` and its variants give the warning "debug information is not supported, and left out". The object file is the same as without them: it has no information about lines, variables or types. So a debugger shows only the machine code and the names of functions. [This is a decision](decisions.md#version-1) for version 1.
+
 ## In sequences of instructions
 
 An ISA can have these instructions, but [a sequence](target-model.md#sequences-of-instructions), and so a rule, cannot use them:
