@@ -8,7 +8,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 *29 December 2026*
 
-- **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is, and no question is open.
+- **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is, and section 2 has the open questions.
 - **At most three agents write code,** and one reviews. The longest chain is 1, 2, 3, 5, 7, so that work goes first.
 - **The plan and the questions for phase B** are written while 15 and 16 run. Phase B starts only when the designer approves it.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
@@ -19,8 +19,8 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 | | Work | State | Waits for |
 |---|---|---|---|
-| 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Reviewed.** Rules checked again for 3 of 8 ISAs | Its last checks |
-| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Reviewed,** no false proof left | 1, then the last tests |
+| 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
+| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Reviewed,** no false proof left. Merging main, then its last tests | – |
 | 3 | [Undefined values](decisions.md#undefined-values) | Preparing: a list of LLVM's passes | 2 |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Must follow the prover's changes, then review | 2 |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | Not started | 3, 4 |
@@ -29,7 +29,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 8 | Finding operations | Not started | 4 |
 | 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved, nothing built | 4 |
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | Last changes, then review | – |
-| 11 | GCC's tests and TACLeBench | **Running:** no wrong result on ARM and Lanai, the others not finished | – |
+| 11 | GCC's tests and TACLeBench | **Nearly done:** no wrong result on seven ISAs, toymixed is running | – |
 | 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, [internal errors](decisions.md#internal-errors-of-the-compiler) and ignored prefetching | Not started | 10, 11 |
 | 13 | [Large structures](decisions.md#large-structures-passed-by-value) | Not started | 2, 10 |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
@@ -44,7 +44,7 @@ Then all tests on all ISAs run once, and the phase gets its summary.
 |---|---|---|
 | [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
-| [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are in review, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). Lanai is running. |
+| [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are in review, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work and wait for a pull request. A reader still has to compare 154 forms with the manual. |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
 | [LLVM's wrong rule for saturating shifts](decisions.md#a-wrong-combining-rule-in-llvm) | Any time | Started on a branch, paused |
@@ -81,7 +81,9 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None.
+| Questions | Block |
+|---|---|
+| [Q87](questions.md#q87-short-versions-of-gccs-tests-and-taclebench), short versions of GCC's tests and TACLeBench | Only these |
 
 ## 3. Instructions
 
@@ -365,6 +367,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [verified-backend #28](https://github.com/jso8910/verified-backend/pull/28), `addfbf2`. A claim about instructions fails if a case can happen that the manual does not define, and names the reason. The simulator stops at such a case, and LLVM may not move these instructions ([Q47](decisions.md#what-the-manuals-leave-open), [Q48](decisions.md#may-llvm-move-such-instructions)). One review, which found nothing to fix. 159 tests passed, and `mc` 19 of 19 on all eight ISAs.
 - 29 December 2026: [verified-backend #31](https://github.com/jso8910/verified-backend/pull/31), `c6c0bd9`. The model lists only undefined cases that can happen, so five of Lanai's instructions lose LLVM's flag for them. A program tests this flag. A fresh reviewer compared the list with about 1.5 million runs of the evaluator. `cargo test` passes with 159 tests, and `mc` on all eight ISAs. For ARM, Lanai and OpenRISC, `mc` ran on the branch, which has the same code.
 - 29 December 2026: [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16), `ff83126`. Four more cases that the manuals leave open are refused or marked. `cargo test` passes with 291 tests on `a4ad39e`, and only a document changed after that. A fresh reviewer compared the decoders before and after on 4.5 million random words for each of ARM, Lanai and OpenRISC. The fix that it asked for, `l.nop 0x0`, was checked by the coordinator.
+- 29 December 2026: [verified-backend #32](https://github.com/jso8910/verified-backend/pull/32), `36e077e`. It pins isa-spec #16, and one wrong use of a relocation is refused. `cargo test` passed with 162 tests on the branch, and the tests of the crates `rules` and `model` again on the merged version. `mc` passed for ARM, Lanai and OpenRISC on a commit with the same generated targets. It did not run for the other five ISAs, because their targets are the same as before.
 
 Committed directly to main:
 
@@ -448,6 +451,9 @@ Committed directly to main:
 
 - 29 December 2026: TrueBit's interpreter ran 30,990 cases for 178 of Lanai's 243 forms, without a mistake in our specification. 2,267 results differ, all explained: five mistakes of the interpreter, `subb` ([Q85](decisions.md#independent-checks-of-the-isa-specifications)), and the load that Q83 forbids. It refuses 43 forms. 65 forms, almost all jumps, had no case because of a mistake in our draft of the test. A second run needs the designer's permission. Nothing is recorded yet.
 - 29 December 2026: with undefined shifts allowed only there (Q81), 115 of 120 programs in `tests/c` and all 36 runs of Embench from Google's Lanai backend are right. The other five are the two known bugs of that backend. These programs run 89 of the 243 forms. 59 forms are covered by neither source.
+
+- 29 December 2026: Claude Code's safety check blocked the second run of TrueBit's interpreter before it started. It is given up for good, as decided. The draft and the downloaded copy are removed. The first run compared 135 of Lanai's 243 forms, and showed no mistake of ours. Of all forms, the programs from Google's backend never run 154. 81 are covered by neither. The ten forms of `subb` come on top, because the interpreter calculates them differently.
+- 29 December 2026: GCC's tests and TACLeBench ran completely on seven ISAs, without a wrong result of our compiler. They found six kinds of errors while compiling, one mistake in our simulator and three in our test scripts. Seven to twelve programs need more steps than allowed on Lanai and the toy ISAs, above all `ammunition` and `pm`.
 
 ## 7. Summaries
 
