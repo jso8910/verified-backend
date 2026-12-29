@@ -61,9 +61,13 @@ public:
   }
 
   bool runOnMachineFunction(MachineFunction &MF) override {
+    if (!@ID@::checkFeatures(MF.getFunction())) {
+      // Later passes could only find consequences of these errors.
+      MF.getProperties().setFailedISel();
+      return false;
+    }
     for (Instruction &I : instructions(MF.getFunction()))
       I.dropDbgRecords();
-    @ID@::checkFeatures(MF.getFunction());
     return IRTranslator::runOnMachineFunction(MF);
   }
 };

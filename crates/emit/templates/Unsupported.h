@@ -20,8 +20,9 @@ void reportUnsupported(const Function &F, const Twine &Message,
                        const DiagnosticLocation &Where = {});
 
 /// Reports what the function uses that the later passes would ignore, or only
-/// describe badly.
-void checkFeatures(const Function &F);
+/// describe badly. Returns false if there is something. Only errors that are found
+/// here can name a line of the source.
+bool checkFeatures(const Function &F);
 
 /// Reports the uses of functions that unwind the stack. This must run before
 /// LLVM's passes, which can add such calls for `cleanup`.

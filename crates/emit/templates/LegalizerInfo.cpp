@@ -3,7 +3,6 @@
 #include "MachineFunctionInfo.h"
 #include "Rules.h"
 #include "Subtarget.h"
-#include "Unsupported.h"
 #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
 #include "llvm/CodeGen/GlobalISel/LegalizerHelper.h"
 #include "llvm/CodeGen/GlobalISel/MachineIRBuilder.h"
@@ -212,86 +211,6 @@ void lowerSignedHighProduct(MachineInstr &MI, MachineIRBuilder &Builder) {
   auto Product = Builder.buildInstr(G_UMULH, {Ty}, {A, B});
   auto Rest = Builder.buildSub(Ty, Product, IfNegative(A, B));
   Builder.buildSub(Result, Rest, IfNegative(B, A));
-}
-
-/// Operations that are always errors, and what a C program uses to get them. No
-/// rule says how to do them.
-const std::pair<unsigned, StringLiteral> Unsupported[] = {
-    {G_TRAP, "__builtin_trap"},
-    {G_UBSANTRAP, "a trap of a sanitizer"},
-    {G_FENCE, "a fence such as __atomic_thread_fence"},
-    {G_READCYCLECOUNTER, "__builtin_readcyclecounter"},
-    {G_READSTEADYCOUNTER, "__builtin_readsteadycounter"},
-    {G_GET_ROUNDING, "__builtin_flt_rounds"},
-    {G_SMULFIXSAT, "a fixed-point operation"},
-    {G_UMULFIXSAT, "a fixed-point operation"},
-    {G_SDIVFIX, "a fixed-point operation"},
-    {G_UDIVFIX, "a fixed-point operation"},
-    {G_SDIVFIXSAT, "a fixed-point operation"},
-    {G_UDIVFIXSAT, "a fixed-point operation"},
-};
-
-/// The same for LLVM's intrinsics.
-const std::pair<Intrinsic::ID, StringLiteral> UnsupportedIntrinsics[] = {
-    {Intrinsic::returnaddress, "__builtin_return_address"},
-    {Intrinsic::frameaddress, "__builtin_frame_address"},
-    {Intrinsic::eh_return_i32, "__builtin_eh_return"},
-    {Intrinsic::eh_unwind_init, "__builtin_unwind_init"},
-    {Intrinsic::eh_dwarf_cfa, "__builtin_dwarf_cfa"},
-    {Intrinsic::clear_cache, "__builtin___clear_cache"},
-};
-
-bool isDivision(unsigned Opcode) {
-  return is_contained({G_SDIV, G_UDIV, G_SREM, G_UREM}, Opcode);
-}
-
-/// Whether MI divides or converts an integer that only `_BitInt` can be.
-bool usesWideInteger(const MachineInstr &MI, const MachineRegisterInfo &MRI) {
-  unsigned Opcode = MI.getOpcode();
-  auto IsWide = [&](unsigned Operand) {
-    return MRI.getType(MI.getOperand(Operand).getReg()).getSizeInBits() > 64;
-  };
-  if (Opcode == G_SITOFP || Opcode == G_UITOFP)
-    return IsWide(1);
-  return (isDivision(Opcode) || Opcode == G_FPTOSI || Opcode == G_FPTOUI) &&
-         IsWide(0);
-}
-
-/// Reports an error, and goes on without the operation.
-void reportAndErase(MachineInstr &MI, MachineIRBuilder &Builder,
-                    const Twine &Message) {
-  reportUnsupported(Builder.getMF().getFunction(), Message, MI.getDebugLoc());
-  for (const MachineOperand &Result : MI.defs())
-    Builder.buildUndef(Result.getReg());
-  MI.eraseFromParent();
-}
-
-/// The error for MI, which no rule or library function can do.
-std::string describe(const MachineInstr &MI, MachineIRBuilder &Builder) {
-  const MachineRegisterInfo &MRI = *Builder.getMRI();
-  unsigned Opcode = MI.getOpcode();
-  StringRef Name = Builder.getTII().getName(Opcode);
-  if (usesWideInteger(MI, MRI))
-    return ((isDivision(Opcode) ? "division"
-                                : "conversion from or to floating point") +
-            Twine(" of _BitInt with more than 64 bits is not supported yet, "
-                  "because the compiler cannot split it into smaller "
-                  "operations (") +
-            Name + ")")
-        .str();
-  // These two are only errors for some sizes, like the calculations.
-  bool IsFixedPoint = Opcode == G_SMULFIX || Opcode == G_UMULFIX;
-  StringRef What = IsFixedPoint ? "a fixed-point operation"
-                                : "a calculation with 128-bit floating point";
-  for (const auto &[Other, Description] : Unsupported)
-    if (Other == Opcode)
-      What = Description;
-  auto IsHalf = [&](unsigned Operand) {
-    return MRI.getType(MI.getOperand(Operand).getReg()) == s16;
-  };
-  if ((Opcode == G_FPEXT && IsHalf(1)) || (Opcode == G_FPTRUNC && IsHalf(0)))
-    What = "__fp16";
-  return (What + " is not supported (" + Name + ")").str();
 }
 
 /// Calls `modf` or `frexp`, which get the address for the second result. LLVM's
@@ -533,8 +452,6 @@ bool callFunction(MachineInstr &MI, LegalizerHelper &Helper,
   for (unsigned Opcode : {G_UAVGFLOOR, G_UAVGCEIL, G_SAVGFLOOR, G_SAVGCEIL,
                           G_CLMUL, G_SBFX, G_UBFX})
     DefinitionsOf(Opcode);
-  for (const auto &[Opcode, Description] : Unsupported)
-    getActionDefinitionsBuilder(Opcode).custom();
   // Rules have no fixed-point operations. LLVM can write only two with others,
   // and only up to 32 bits, because it needs a product of twice the size.
   getActionDefinitionsBuilder({G_SMULFIX, G_UMULFIX})
@@ -624,11 +541,9 @@ bool callFunction(MachineInstr &MI, LegalizerHelper &Helper,
   getActionDefinitionsBuilder({G_FCOPYSIGN, G_IS_FPCLASS, G_FMAD}).lower();
   getActionDefinitionsBuilder(G_FPTRUNC)
       .libcallFor({{s32, s64}})
-      .customIf(LegalityPredicates::typeIs(0, s16))
       .customIf(Is128Bit(1));
   getActionDefinitionsBuilder(G_FPEXT)
       .libcallFor({{s64, s32}})
-      .customIf(LegalityPredicates::typeIs(1, s16))
       .customIf(Is128Bit(0));
   getActionDefinitionsBuilder(G_FCMP)
       .customIf(Is128Bit(1))
@@ -691,10 +606,8 @@ bool @ID@LegalizerInfo::legalizeCustom(
              Builder.getMRI()->getType(MI.getOperand(0).getReg()) != s128) {
     if (!callFunction(MI, Helper, LocObserver))
       return false;
-  } else {
-    reportAndErase(MI, Builder, describe(MI, Builder));
-    return true;
-  }
+  } else
+    return false;
   MI.eraseFromParent();
   return true;
 }
@@ -773,19 +686,10 @@ void @ID@LegalizerInfo::legalizeVAStart(MachineInstr &MI,
 
 bool @ID@LegalizerInfo::legalizeIntrinsic(LegalizerHelper &Helper,
                                           MachineInstr &MI) const {
-  MachineIRBuilder &Builder = Helper.MIRBuilder;
-  Intrinsic::ID ID = cast<GIntrinsic>(MI).getIntrinsicID();
-  if (ID != Intrinsic::vacopy) {
-    std::string What = ("the intrinsic " + Intrinsic::getBaseName(ID)).str();
-    for (const auto &[Other, Description] : UnsupportedIntrinsics)
-      if (Other == ID)
-        What = Description.str();
-    What += " is not supported";
-    if (Intrinsic::getBaseName(ID).starts_with("llvm.eh."))
-      What += ", because the tables for unwinding the stack are missing";
-    reportAndErase(MI, Builder, What);
+  // The selector reports the others.
+  if (cast<GIntrinsic>(MI).getIntrinsicID() != Intrinsic::vacopy)
     return true;
-  }
+  MachineIRBuilder &Builder = Helper.MIRBuilder;
   Register To = MI.getOperand(1).getReg(), From = MI.getOperand(2).getReg();
   auto List = Builder.buildLoad(p0, From, MachinePointerInfo(), Align(4));
   Builder.buildStore(List, To, MachinePointerInfo(), Align(4));

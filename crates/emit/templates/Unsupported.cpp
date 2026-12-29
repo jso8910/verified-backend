@@ -1,6 +1,7 @@
 // Errors about programs that use something that this compiler does not support.
 
 #include "Unsupported.h"
+#include "ABI.h"
 #include "MCTargetDesc/InternalError.h"
 #include "MCTargetDesc/MCTargetDesc.h"
 #include "llvm/ADT/FloatingPointMode.h"
@@ -14,26 +15,184 @@
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/DiagnosticHandler.h"
+#include "llvm/IR/DiagnosticPrinter.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Operator.h"
 #include <memory>
 #include <string>
 #include <utility>
 
 using namespace llvm;
 
-void llvm::@ID@::reportUnsupported(const Function &F, const Twine &Message,
-                                   const DiagnosticLocation &Where) {
-  F.getContext().diagnose(DiagnosticInfoUnsupported(F, Message, Where));
+namespace {
+
+/// An error that names the function in the same way for Clang and for llc.
+class FeatureError : public DiagnosticInfoUnsupported {
+public:
+  using DiagnosticInfoUnsupported::DiagnosticInfoUnsupported;
+
+  void print(DiagnosticPrinter &DP) const override {
+    if (isLocationAvailable())
+      DP << getLocationStr();
+    else
+      DP << getFunction().getParent()->getSourceFileName();
+    DP << ": " << getMessage();
+  }
+};
+
+/// What a C program uses to get an intrinsic that no rule can have. The text is
+/// empty if the intrinsic can work.
+StringRef nameOf(const IntrinsicInst &I) {
+  switch (I.getIntrinsicID()) {
+  case Intrinsic::trap:
+  case Intrinsic::debugtrap:
+  case Intrinsic::ubsantrap:
+    // With -ftrap-function, it becomes a call.
+    if (I.hasFnAttr("trap-func-name"))
+      return "";
+    return I.getIntrinsicID() == Intrinsic::trap        ? "__builtin_trap"
+           : I.getIntrinsicID() == Intrinsic::debugtrap ? "__builtin_debugtrap"
+                                                        : "a trap of a sanitizer";
+  case Intrinsic::readcyclecounter:
+    return "__builtin_readcyclecounter";
+  case Intrinsic::readsteadycounter:
+    return "__builtin_readsteadycounter";
+  case Intrinsic::get_rounding:
+    return "__builtin_flt_rounds";
+  case Intrinsic::returnaddress:
+    return "__builtin_return_address";
+  case Intrinsic::frameaddress:
+    return "__builtin_frame_address";
+  case Intrinsic::clear_cache:
+    return "__builtin___clear_cache";
+  case Intrinsic::eh_return_i32:
+    return "__builtin_eh_return";
+  case Intrinsic::eh_unwind_init:
+    return "__builtin_unwind_init";
+  case Intrinsic::eh_dwarf_cfa:
+    return "__builtin_dwarf_cfa";
+  case Intrinsic::smul_fix:
+  case Intrinsic::umul_fix:
+    // LLVM can write smaller ones with normal multiplications.
+    if (I.getType()->getScalarSizeInBits() <= 32)
+      return "";
+    [[fallthrough]];
+  case Intrinsic::smul_fix_sat:
+  case Intrinsic::umul_fix_sat:
+  case Intrinsic::sdiv_fix:
+  case Intrinsic::udiv_fix:
+  case Intrinsic::sdiv_fix_sat:
+  case Intrinsic::udiv_fix_sat:
+    return "a fixed-point operation";
+  default:
+    return "";
+  }
 }
 
-void llvm::@ID@::checkFeatures(const Function &F) {
+bool hasVector(Type *Ty) {
+  return Ty->isVectorTy() || any_of(Ty->subtypes(), hasVector);
+}
+
+/// Whether I calculates with a type, and does not only copy it.
+bool calculatesWith(const Instruction &I, function_ref<bool(Type *)> IsType) {
+  // This only copies a bit.
+  if (auto *Intrinsic = dyn_cast<IntrinsicInst>(&I);
+      Intrinsic && Intrinsic->getIntrinsicID() == Intrinsic::copysign)
+    return false;
+  bool IsCalculation = isa<UnaryOperator, BinaryOperator, FCmpInst>(I) ||
+                       (isa<CastInst>(I) && !isa<BitCastInst>(I)) ||
+                       (isa<IntrinsicInst>(I) && isa<FPMathOperator>(I));
+  return IsCalculation &&
+         (IsType(I.getType()) || any_of(I.operands(), [&](const Use &Operand) {
+            return IsType(Operand->getType());
+          }));
+}
+
+/// Why I is an error, or an empty text. What this misses is an error of a later
+/// pass, without a line.
+std::string problemOf(const Instruction &I) {
+  if (auto *Call = dyn_cast<CallBase>(&I)) {
+    if (Call->isInlineAsm())
+      return "inline assembly is not supported";
+    if (Call->isMustTailCall())
+      return "musttail calls are not supported";
+    if (!isa<IntrinsicInst>(Call)) {
+      auto IsVector = [](const Use &Value) {
+        return hasVector(Value->getType());
+      };
+      if (hasVector(Call->getType()) || any_of(Call->args(), IsVector))
+        return "passing vectors to functions is not supported yet";
+      CallingConv::ID CC = Call->getCallingConv();
+      if (CC != CallingConv::C && CC != CallingConv::Fast)
+        return "this calling convention is not supported";
+    }
+  }
+  auto *Intrinsic = dyn_cast<IntrinsicInst>(&I);
+  StringRef Operation =
+      Intrinsic ? Intrinsic::getBaseName(Intrinsic->getIntrinsicID())
+                : I.getOpcodeName();
+  if (StringRef Name = Intrinsic ? nameOf(*Intrinsic) : ""; !Name.empty()) {
+    std::string Message = (Name + " is not supported").str();
+    if (Operation.starts_with("llvm.eh."))
+      Message += ", because the tables for unwinding the stack are missing";
+    return Message;
+  }
+  if (isa<FenceInst>(I))
+    return "a fence such as __atomic_thread_fence is not supported";
+  if (auto *Alloca = dyn_cast<AllocaInst>(&I))
+    if (Alloca->isStaticAlloca() &&
+        Alloca->getAlign().value() > @ID@::StackAlignment)
+      return "a stack object needs more alignment than the stack has";
+
+  unsigned Opcode = I.getOpcode();
+  bool IsDivision =
+      is_contained({Instruction::SDiv, Instruction::UDiv, Instruction::SRem,
+                    Instruction::URem},
+                   Opcode);
+  bool IsConversion =
+      is_contained({Instruction::FPToSI, Instruction::FPToUI,
+                    Instruction::SIToFP, Instruction::UIToFP},
+                   Opcode);
+  bool IsWide = calculatesWith(I, [](Type *Ty) {
+    return Ty->isIntOrIntVectorTy() && Ty->getScalarSizeInBits() > 64;
+  });
+  if ((IsDivision || IsConversion) && IsWide)
+    return std::string(IsDivision ? "division"
+                                  : "conversion from or to floating point") +
+           " of _BitInt with more than 64 bits is not supported yet, because "
+           "the compiler cannot split it into smaller operations";
+  if (calculatesWith(I, [](Type *Ty) { return Ty->isHalfTy(); }))
+    return "__fp16 is not supported";
+  if (calculatesWith(I, [](Type *Ty) { return Ty->isFP128Ty(); }))
+    return ("a calculation with 128-bit floating point is not supported (" +
+            Operation + ")")
+        .str();
+  return "";
+}
+
+} // namespace
+
+void llvm::@ID@::reportUnsupported(const Function &F, const Twine &Message,
+                                   const DiagnosticLocation &Where) {
+  std::string Text = ("in function '" + F.getName() + "': " + Message).str();
+  F.getContext().diagnose(FeatureError(F, Text, Where));
+}
+
+bool llvm::@ID@::checkFeatures(const Function &F) {
+  bool IsSupported = true;
+  auto Report = [&](const Twine &Message, const DiagnosticLocation &Where) {
+    reportUnsupported(F, Message, Where);
+    IsSupported = false;
+  };
   auto Refuse = [&](bool IsUsed, const Twine &What) {
     if (IsUsed)
-      reportUnsupported(F, What + " is not supported");
+      Report(What + " is not supported", {});
   };
   Refuse(F.hasStackProtectorFnAttr(), "-fstack-protector");
   Refuse(F.hasFnAttribute(Attribute::SpeculativeLoadHardening),
@@ -47,13 +206,26 @@ void llvm::@ID@::checkFeatures(const Function &F) {
          "the attribute zero_call_used_regs");
   Refuse(F.hasFnAttribute("target-features") || F.hasFnAttribute("target-cpu"),
          "the attribute target");
+  CallingConv::ID CC = F.getCallingConv();
+  Refuse(CC != CallingConv::C && CC != CallingConv::Fast,
+         "this calling convention");
+  Refuse(any_of(F.args(), [](const Argument &A) { return A.hasByValAttr(); }),
+         "a byval argument");
   // The functions for floating point do not look at this setting.
   if (F.getDenormalFPEnv() != DenormalFPEnv::getDefault())
-    reportUnsupported(F, "treating denormal numbers as zero is not supported, "
-                         "because they are always kept (-fdenormal-fp-math)");
-  for (const Instruction &I : instructions(F))
-    if (auto *Call = dyn_cast<CallBase>(&I); Call && Call->isInlineAsm())
-      reportUnsupported(F, "inline assembly is not supported", I.getDebugLoc());
+    Report("treating denormal numbers as zero is not supported, because they "
+           "are always kept (-fdenormal-fp-math)",
+           {});
+  if (hasVector(F.getFunctionType()))
+    Report("passing vectors to functions is not supported yet", {});
+  for (const Instruction &I : instructions(F)) {
+    // The later passes drop such instructions.
+    if (I.use_empty() && !I.mayHaveSideEffects() && !I.isTerminator())
+      continue;
+    if (std::string Problem = problemOf(I); !Problem.empty())
+      Report(Problem, I.getDebugLoc());
+  }
+  return IsSupported;
 }
 
 void llvm::@ID@::checkUnwinding(const Module &M) {

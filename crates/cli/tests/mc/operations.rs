@@ -289,22 +289,22 @@ pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
         )
     };
     let unsupported = [
-        ("smul.fix", 64, "G_SMULFIX"),
-        ("umul.fix", 64, "G_UMULFIX"),
-        ("smul.fix.sat", 32, "G_SMULFIXSAT"),
-        ("umul.fix.sat", 32, "G_UMULFIXSAT"),
-        ("sdiv.fix", 32, "G_SDIVFIX"),
-        ("udiv.fix", 32, "G_UDIVFIX"),
-        ("sdiv.fix.sat", 32, "G_SDIVFIXSAT"),
-        ("udiv.fix.sat", 32, "G_UDIVFIXSAT"),
+        ("smul.fix", 64),
+        ("umul.fix", 64),
+        ("smul.fix.sat", 32),
+        ("umul.fix.sat", 32),
+        ("sdiv.fix", 32),
+        ("udiv.fix", 32),
+        ("sdiv.fix.sat", 32),
+        ("udiv.fix.sat", 32),
     ];
-    for (intrinsic, bits, opcode) in unsupported {
+    for (intrinsic, bits) in unsupported {
         let input = tools.write("fixed-point.ll", &function("f", intrinsic, bits, 15));
         let output = tools.path("fixed-point.o");
-        let message = format!("a fixed-point operation is not supported ({opcode})");
+        let message = "in function 'f': a fixed-point operation is not supported";
         for level in ["-O0", "-O2"] {
             let arguments = [level, "-c", "-o", output.to_str().unwrap()];
-            assert_clear_error(&tools.clang(&arguments, &input), &message);
+            assert_clear_error(&tools.clang(&arguments, &input), message);
         }
     }
 

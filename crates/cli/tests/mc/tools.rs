@@ -256,9 +256,15 @@ impl Tools {
     }
 
     pub fn llc(&self, arguments: &[&str], file: &Path) -> Run {
+        let run = self.try_llc(arguments, file);
+        run.unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Returns an error if llc crashes.
+    pub fn try_llc(&self, arguments: &[&str], file: &Path) -> Result<Run, String> {
         let triple = format!("-mtriple={}", self.triple);
         let arguments = [&[triple.as_str()], arguments].concat();
-        self.run("llc", &arguments, &[file])
+        self.try_run("llc", &arguments, &[file])
     }
 
     /// Links object files with `.text` at `address`.

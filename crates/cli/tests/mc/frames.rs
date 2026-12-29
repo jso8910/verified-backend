@@ -19,7 +19,7 @@ use sim::Program;
 
 use crate::{
     branches::reach,
-    codegen::{assert_error, format_mir, mir_reg_of, return_mir},
+    codegen::{assert_error, assert_internal_error, format_mir, mir_reg_of, return_mir},
     rules as rule_files,
     run::{call, compile},
     tools::{ElfFile, Tools, decode},
@@ -976,7 +976,10 @@ fn check_alignment(tester: &Tester, tools: &Tools) {
     let source = tester.text("aligned", &[(4, alignment)], 0, false, false, &ret);
     let path = tools.write("aligned.mir", &source);
     let run = tools.llc(&["-start-before=prolog-epilog", "-o", "-"], &path);
-    assert_error(&run, "needs more alignment than the stack has, in function");
+    assert_error(
+        &run,
+        "in function 'aligned': a stack object needs more alignment than the stack has",
+    );
     assert!(run.errors.contains("aligned"), "{}", run.errors);
 }
 
@@ -1131,7 +1134,7 @@ fn check_changes_of_long_jumps(isa: &str, tester: &Tester, tools: &Tools) {
             );
             let path = tools.write("changes-of-long-jumps.mir", &mir);
             let own = ["-O0", "-stop-after=branch-relaxation", option, "-o", "-"];
-            let run = tools.llc(
+            let run = tools.try_llc(
                 &[&["-start-before=prolog-epilog"], &own[..]].concat(),
                 &path,
             );
@@ -1139,15 +1142,14 @@ fn check_changes_of_long_jumps(isa: &str, tester: &Tester, tools: &Tools) {
                 let mut flags = flags.iter();
                 flags.any(|flag| text.contains(&format!("implicit-def {flag}")))
             };
-            if !run.success {
-                // No rule of this ISA loads an address without changing flags.
-                assert_error(
-                    &run,
-                    "internal check failed in function 'far': a long jump needs a register",
-                );
-                assert!(keeps_flags && isa == "toyflags", "{}", run.errors);
+            // No rule of this ISA loads an address without changing flags.
+            if keeps_flags && isa == "toyflags" {
+                let problem = "in function 'far': a long jump needs a register, but no rule";
+                assert_internal_error(run, problem);
                 continue;
             }
+            let run = run.unwrap_or_else(|error| panic!("{error}"));
+            run.succeeded();
             // The code before the jump, and the block that restores registers.
             let blocks = run.output.split("\n  bb.").skip(1);
             let blocks = blocks.filter(|b| !["0", "1", "2"].iter().any(|n| b.starts_with(n)));

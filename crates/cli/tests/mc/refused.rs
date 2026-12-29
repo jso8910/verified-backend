@@ -7,8 +7,10 @@ use std::{
     process::{Command, Stdio},
 };
 
+use model::TargetModel;
+
 use crate::{
-    codegen::assert_clear_error,
+    codegen::{assert_clear_error, assert_internal_error},
     tools::{Run, Tools},
 };
 
@@ -203,13 +205,13 @@ const REFUSED: &[Refused] = &[
     ),
     refused(
         "`_Unwind_`",
-        "in function f int (): _Unwind_Backtrace is not supported, because the tables for unwinding the stack are missing",
+        "in function 'f': _Unwind_Backtrace is not supported, because the tables for unwinding the stack are missing",
         &[],
         "int _Unwind_Backtrace(void *, void *);\nint f(void) { return _Unwind_Backtrace(0, 0); }",
     ),
     refused(
         "`_Unwind_`",
-        "in function f ptr (): _Unwind_Resume is not supported",
+        "in function 'f': _Unwind_Resume is not supported",
         &["-fexceptions"],
         "void _Unwind_Resume(void *);\nvoid *f(void) { return (void *)_Unwind_Resume; }",
     ),
@@ -322,7 +324,7 @@ fn compile(tools: &Tools, options: &[&str], file: &Path) -> (Run, bool) {
     (run, output.exists())
 }
 
-pub fn check(tools: &Tools) {
+pub fn check(model: &TargetModel, tools: &Tools) {
     for case in REFUSED {
         let file = tools.write("refused.c", case.code);
         for level in ["-O0", "-O2"] {
@@ -333,7 +335,7 @@ pub fn check(tools: &Tools) {
             assert!(!has_output, "{} leaves an output file", case.message);
             if case.documented == WIDE_ROW {
                 assert_clear_error(&run, WIDE);
-                assert_clear_error(&run, "in function f");
+                assert_clear_error(&run, "in function 'f': ");
             }
         }
         let row = format!("{} |", case.documented);
@@ -346,10 +348,40 @@ pub fn check(tools: &Tools) {
             case.documented
         );
     }
+    check_lines(tools);
     check_warnings(tools);
     check_library(tools);
-    check_internal(tools);
+    check_internal(model, tools);
     check_crashes(tools);
+}
+
+/// Checks that errors name the line if there is debug information. The compiler
+/// drops the lines before it chooses instructions, so these are found before that.
+fn check_lines(tools: &Tools) {
+    for statement in [
+        "__builtin_trap();",
+        "__atomic_thread_fence(5);",
+        "*q = *q / 3;",
+        "*q = x;",
+        "x = *h;",
+        "*p = __builtin_return_address(0);",
+        "__asm__(\"nop\");",
+        "*v = g(*v);",
+        "*p = &&other; if (x == 7) goto *(p[1]); other: __builtin_trap();",
+    ] {
+        let code = format!(
+            "typedef int two __attribute__((vector_size(8)));\ntwo g(two);\n\
+             void f(float x, void **p, _BitInt(100) *q, __fp16 *h, two *v) {{\n\
+             *p = 0;\n{statement}\n*q = 1; *(volatile float *)h = x;\n}}\n"
+        );
+        let file = tools.write("lines.c", &code);
+        for level in ["-O0", "-O2"] {
+            let (run, has_output) = compile(tools, &[level, "-gline-tables-only"], &file);
+            assert_clear_error(&run, "lines.c:5:");
+            assert_clear_error(&run, "in function 'f': ");
+            assert!(!has_output);
+        }
+    }
 }
 
 /// Checks the features that are only a warning.
@@ -453,15 +485,18 @@ fn check_library(tools: &Tools) {
 }
 
 /// Checks the text of internal errors, and that they leave no output.
-fn check_internal(tools: &Tools) {
-    let expected = [
-        "internal check failed in function 'f': pseudo-instruction reached",
-        "This is a bug in the compiler backend, not in your program. No output was written.",
-        &format!("Please report it at {}, with this message", ADDRESS.trim()),
-        "Target: ",
-        "verified-backend ",
-        ", LLVM 23.1.7",
-    ];
+fn check_internal(model: &TargetModel, tools: &Tools) {
+    let target = &model.names.triple;
+    let version = env!("CARGO_PKG_VERSION");
+    let expected = format!(
+        "internal check failed in function 'f': pseudo-instruction reached {}AsmPrinter: \
+         PATCHABLE_OP.\nThis is a bug in the compiler backend, not in your program. No output \
+         was written.\nPlease report it at {}, with this message, the command line, and if \
+         possible a small program that shows it.\nTarget: {target}, verified-backend {version}, \
+         LLVM 23.1.7\n",
+        model.names.id,
+        ADDRESS.trim(),
+    );
     // LLVM has an instruction for this that no target must know.
     let code = "define void @f() \"patchable-function-entry\"=\"3\" {\n  ret void\n}\n";
     let file = tools.write("internal.ll", code);
@@ -470,14 +505,11 @@ fn check_internal(tools: &Tools) {
     let output = tools.path("internal.o");
     fs::write(&output, "an older result").unwrap();
     let arguments = ["-filetype=obj", "-o", output.to_str().unwrap()];
-    let other = tools.llc(&arguments, &file);
-    assert!(!other.success);
+    let other = tools.try_llc(&arguments, &file);
     // LLVM opens the file before it compiles, so the older result is gone too.
     assert!(!output.exists());
-    for errors in [run.errors, other.errors] {
-        for part in expected {
-            assert!(errors.contains(part), "no {part:?} in {errors}");
-        }
+    for run in [Ok(run), other] {
+        assert_internal_error(run, &expected);
     }
 }
 
@@ -521,27 +553,29 @@ fn check_crashes(tools: &Tools) {
 pub fn check_many_arguments(tools: &Tools) {
     let compile = |count: usize| {
         let list = |item: &str| vec![item; count].join(",");
-        let names: Vec<_> = (0..20).map(|n| format!("x{n}")).collect();
+        // More values are in use at the same time than there are registers, before
+        // and after the call.
+        let names: Vec<_> = (0..24).map(|n| format!("x{n}")).collect();
         let values: Vec<_> = names.iter().map(|name| format!("{name}=v")).collect();
-        let uses: Vec<_> = names
-            .iter()
-            .map(|name| format!("v=a*{name};a+={name};"))
-            .collect();
-        // Many values are in use at the same time, so all registers are.
+        let mut uses = String::new();
+        for (n, name) in names.iter().enumerate() {
+            let next = &names[(n + 7) % names.len()];
+            uses += &format!("v={name}+n;{name}+={next}*a;{next}^={name};");
+        }
         let code = format!(
             "void many({}); extern volatile int v;\n\
-             int f(int a) {{ int {}; {} many({}); return a+{}; }}\n",
+             int f(int a, int b, int c, int d, int n) {{\n\
+             int {}; {uses}{uses}{uses} many({}); return a+b+c+d+n+{}; }}\n",
             list("int"),
             values.join(","),
-            uses.join(""),
             list("a"),
             names.join("+"),
         );
         let file = tools.write("many-arguments.c", &code);
-        let (run, has_output) = self::compile(tools, &["-O0"], &file);
+        let (run, has_output) = self::compile(tools, &["-O2"], &file);
         if !run.success {
             assert_clear_error(&run, "a call has too many arguments on the stack");
-            assert_clear_error(&run, "in function f");
+            assert_clear_error(&run, "in function 'f': ");
         }
         assert_eq!(run.success, has_output);
         run.success

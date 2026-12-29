@@ -31,15 +31,10 @@ namespace {
 const LLT Pointer = LLT::pointer(0, 32);
 const LLT Word = LLT::scalar(32);
 
-/// Whether `F` can pass or get a value of this type.
-bool isSupported(Type *Ty, const Function &F) {
-  if (Ty->isVectorTy()) {
-    reportUnsupported(F, "passing vectors to functions is not supported yet");
-    return false;
-  }
+/// Whether functions can pass or get a value of this type.
+bool isSupported(Type *Ty) {
   if (Ty->isAggregateType())
-    return all_of(Ty->subtypes(),
-                  [&](Type *Part) { return isSupported(Part, F); });
+    return all_of(Ty->subtypes(), isSupported);
   return Ty->isIntegerTy() || Ty->isPointerTy() || Ty->isFloatTy() ||
          Ty->isDoubleTy() || Ty->isFP128Ty();
 }
@@ -232,7 +227,7 @@ bool @ID@CallLowering::lowerReturn(MachineIRBuilder &MIRBuilder,
     Address = FLI.DemoteRegister;
     insertSRetStores(MIRBuilder, Val->getType(), VRegs, Address);
   } else if (!VRegs.empty()) {
-    if (!isSupported(Val->getType(), F))
+    if (!isSupported(Val->getType()))
       return false;
     ArgInfo Result(VRegs, Val->getType(), 0);
     setArgFlags(Result, AttributeList::ReturnIndex, DL, F);
@@ -256,18 +251,13 @@ bool @ID@CallLowering::assignArguments(ArrayRef<ArgInfo> Arguments,
                                        CCState &State) const {
   const Function &F = State.getMachineFunction().getFunction();
   CallingConv::ID CC = State.getCallingConv();
-  if (CC != CallingConv::C && CC != CallingConv::Fast) {
-    reportUnsupported(F, "this calling convention is not supported");
+  // checkFeatures has reported what this refuses.
+  if (CC != CallingConv::C && CC != CallingConv::Fast)
     return false;
-  }
   const DataLayout &DL = F.getDataLayout();
   ArgumentAssigner Assigner;
   for (const ArgInfo &Argument : Arguments) {
-    if (Argument.Flags[0].isByVal()) {
-      reportUnsupported(F, "byval arguments are not supported");
-      return false;
-    }
-    if (!isSupported(Argument.Ty, F))
+    if (Argument.Flags[0].isByVal() || !isSupported(Argument.Ty))
       return false;
     size_t First = Parts.size();
     splitToValueTypes(Argument, Parts, DL, State.getCallingConv());
@@ -317,11 +307,8 @@ bool @ID@CallLowering::lowerFormalArguments(MachineIRBuilder &MIRBuilder,
 bool @ID@CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
                                  CallLoweringInfo &Info) const {
   MachineFunction &MF = MIRBuilder.getMF();
-  if (Info.IsMustTailCall) {
-    reportUnsupported(MF.getFunction(), "musttail calls are not supported",
-                      MIRBuilder.getDL());
+  if (Info.IsMustTailCall)
     return false;
-  }
   const auto &STI = MF.getSubtarget<@ID@Subtarget>();
   const TargetRegisterInfo &TRI = *STI.getRegisterInfo();
   const TargetInstrInfo &TII = *STI.getInstrInfo();
@@ -338,8 +325,7 @@ bool @ID@CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
   unsigned Opcode = Info.Callee.isReg() ? CALL_REGISTER : CALL;
   if (idiomOf(Opcode).empty()) {
     reportUnsupported(MF.getFunction(),
-                      "calling the address in a register is not supported",
-                      MIRBuilder.getDL());
+                      "calling the address in a register is not supported");
     return false;
   }
 
@@ -363,7 +349,7 @@ bool @ID@CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
                              Call->getOperand(0), 0);
 
   if (Info.CanLowerReturn && !Info.OrigRet.Ty->isVoidTy()) {
-    if (!isSupported(Info.OrigRet.Ty, MF.getFunction()))
+    if (!isSupported(Info.OrigRet.Ty))
       return false;
     SmallVector<ArgInfo, 4> Results;
     splitToValueTypes(Info.OrigRet, Results, MF.getDataLayout(), Info.CallConv);
