@@ -12,11 +12,13 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 - **The rule:** on toyshort, `(sub #a #b)` loads two words that the compiler places near the code, and subtracts them. The solver says proved, and random inputs say wrong.
 - **The cause is in the random tester.** It puts each word at a random place, and sometimes both at the same one. Then the second word overwrites the first. `WordPlacement.cpp` never does this, and the solver knows it. The coordinator read the code and agrees with the reviewer.
+- **The same with memory of the pattern:** if a word lies where the pattern loads, a correct rule on ARM becomes wrong. The reviewer chose such inputs by hand. 200,000 random ones did not hit it.
 - **What is affected:** the tester could call a correct rule wrong. No wrong rule could count as proved, and no hand-written rule has two such words.
+- **A second mistake in the tester, found in the same review:** it can say that a rule applied to no input, although it did. An example is a rule with the condition `c == 50`, which few random inputs meet. If the solver then said that this rule can never apply, the comparison would miss the contradiction. No such case is known.
 
 Options:
 
-- **a. Correct the tester (recommended).** It skips an input if a word overlaps another one, or memory that the pattern reads, with other bytes. The rule becomes a permanent test, on toyshort and ARM.
+- **a. Correct the tester (recommended).** It skips an input if a word overlaps another one, or memory that the pattern reads, with other bytes. It says "applied to no input" only if that is true. The examples become permanent tests.
 - **b. Change nothing,** and refuse rules with two such words. An LLM could then not use some correct rules.
 
 Blocks the merge of the prover.
