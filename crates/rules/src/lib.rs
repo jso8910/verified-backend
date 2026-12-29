@@ -35,6 +35,8 @@ pub struct Rule {
     pub action: Action,
 }
 
+/// A third kind, `combine`, is planned for improvements. "Combining" in
+/// docs/decisions.md says how it must work, and when the tool accepts one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Instructions to run in order.
