@@ -117,11 +117,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q138](questions.md#q138-is-the-stack-pointer-aligned-in-functions-that-call-nothing), the alignment of the stack in small functions | The merge of 5 |
-| [Q139](questions.md#q139-when-does-a-file-really-need-unwinding), unwinding | A small part of 12 |
-| [Q140](questions.md#q140-what-happens-to--fdenormal-fp-math), an option for floating point | A small part of 12 |
+None now.
 
 ## 3. Instructions
 
@@ -670,6 +666,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q125: [constants are left out](decisions.md#one-value-one-calculation) when a value is calculated only once
 - 29 December 2026, Q126 to Q129: [C features that have no effect](decisions.md#c-features-that-have-no-effect) become an error, a warning or a part of the documentation
 - 29 December 2026, Q130 to Q137: [details of the selection harness](decisions.md#details-of-the-selection-harness)
+- 29 December 2026, Q138: [the stack pointer stays aligned in every function](decisions.md#the-stack-pointer-inside-a-rule)
+- 29 December 2026, Q139 and Q140: [when unwinding is an error, and `-fdenormal-fp-math`](decisions.md#c-features-that-have-no-effect)
 
 ## 5. Merged pull requests
 
@@ -837,7 +835,7 @@ Committed directly to main:
 - 29 December 2026: Google's Lanai backend aligns a vector on the stack to 16 bytes, but the stack only to 8, and then calculates some addresses wrongly (`volatile_structs`). LLVM's issues with "Lanai" in the title have no report of it. Nothing was reported to LLVM.
 - 29 December 2026: LLVM's GlobalISel limits a variable index of a vector without a `freeze` (`clampVectorIndex`), and its older instruction selector has one. With our proofs, a program could then read or write outside of the vector: [the fix](decisions.md#an-undefined-index-of-a-vector). Nothing was reported to LLVM.
 - 29 December 2026: **the reviewer of #36 showed the wrong program for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector).** With 57 proved rules that it wrote for this, LLVM IR for RV32IM reads and writes at unmapped addresses. With a `freeze` on the index, 2,160 calls gave no wrong result, and neither did 7,680 calls of functions with many other operations. Not covered: other ISAs, division, floating point, fixed point, saturating shifts and unusual widths.
-- 29 December 2026: in functions that call nothing, the stack pointer is not always aligned as the ABI requires, and the proof for the stack pointer would assume that it is: [Q138](questions.md#q138-is-the-stack-pointer-aligned-in-functions-that-call-nothing). No wrong program is known.
+- 29 December 2026: in functions that call nothing, the stack pointer is not always aligned as the ABI requires, and the proof for the stack pointer would assume that it is: [the decision](decisions.md#the-stack-pointer-inside-a-rule). No wrong program is known.
 
 ## 7. Summaries
 
