@@ -170,6 +170,16 @@ Blocks nothing.
 - **Commit:** in a commit of its own on the branch `prover`, named here when it exists.
 - **To undo it:** build b first, then revert that commit.
 
+### Q54. Copies that the compiler inserts between the instructions of a rule
+
+**Provisional since 29 December 2026.** The review of the prover found two rules that are both correct but give a wrong program together. After registers are chosen, the compiler sometimes copies a value between two instructions of a rule, with the first `copy` rule of the ISA. If this copy also changes the flags, it destroys the result of a comparison before it. The hand-written rules are not affected.
+
+- **a. Only use a copy that changes nothing except its result (chosen).** If an ISA has none, `vb generate` refuses the rules that could need one, and says why.
+- **b. Refuse every `copy` rule that changes flags.** Simpler, but then an ISA whose only copy changes flags cannot be used at all.
+- **c. Make these copies before the first instruction of the rule.** That needs more registers, and is not always possible.
+- **Commit:** in a commit of its own on the branch `prover`, named here when it exists.
+- **To undo it:** the problem needs one of the three, so replace a by b or c.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions

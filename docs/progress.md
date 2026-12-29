@@ -60,6 +60,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q49 to Q51](questions.md#q49-to-q51-what-the-prover-refuses), provisional: what the prover refuses | Nothing for now |
 | [Q52](questions.md#q52-copies-of-the-stack-pointer-if-some-registers-cannot-take-part), provisional: copies of the stack pointer | Nothing for now |
 | [Q53](questions.md#q53-loads-into-a-register-that-is-always-0), provisional: loads into a register that is always 0 | Nothing for now |
+| [Q54](questions.md#q54-copies-that-the-compiler-inserts-between-the-instructions-of-a-rule), provisional: copies that the compiler inserts | Nothing for now |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
@@ -313,6 +314,7 @@ Committed directly to main:
 - 29 December 2026: the work list found programs that do not compile for `toyshort`, because LLVM copies the stack pointer to `lr`. See [Q52](questions.md#q52-copies-of-the-stack-pointer-if-some-registers-cannot-take-part).
 - 29 December 2026: with one build shared by several branches, compare the generated targets with `diff -r` first. If they are identical, the build of the other branch can be used for `mc`, with `VB_BIN`.
 - 29 December 2026: **the first version of the prover accepted a wrong rule**, found by its review before it was merged. A load into a register that is always 0 was not noticed, because `isa-spec` says that it reads nothing. The random tester missed it too. See [Q53](questions.md#q53-loads-into-a-register-that-is-always-0).
+- 29 December 2026: **two proved rules could give a wrong program together**, found by the same review and confirmed on ARM. A copy that `Rules.cpp` inserts between two instructions of a rule could destroy the flags. So the prover relied on something that nothing guaranteed. See [Q54](questions.md#q54-copies-that-the-compiler-inserts-between-the-instructions-of-a-rule).
 
 ## 7. Summaries
 
