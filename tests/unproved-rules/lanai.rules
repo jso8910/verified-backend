@@ -87,10 +87,15 @@ select add_negative
   SUB_RI_LO rs1=$a imm=-c rd=$dst
 
 ; One instruction shifts left by a positive distance and right by a negative one.
+; The manual defines distances from -31 to 31 only. LLVM's shift may get a larger
+; one, if nothing uses the result. So the rules with a distance in a register use
+; its lowest five bits (provisional, Q47 in docs/questions.md).
 
 select shl
   (shl $a $b)
-  SH_R rs1=$a rs2=$b rd=$dst
+  SLI imm=31 rd=$mask
+  AND_R rs1=$b rs2=$mask rd=$distance
+  SH_R rs1=$a rs2=$distance rd=$dst
 
 select shl_constant
   (shl $a #c)
@@ -98,7 +103,9 @@ select shl_constant
 
 select shru
   (shru $a $b)
-  SUB_R rs1=r0 rs2=$b rd=$distance
+  SLI imm=31 rd=$mask
+  AND_R rs1=$b rs2=$mask rd=$right
+  SUB_R rs1=r0 rs2=$right rd=$distance
   SH_R rs1=$a rs2=$distance rd=$dst
 
 select shru_constant
@@ -107,7 +114,9 @@ select shru_constant
 
 select shrs
   (shrs $a $b)
-  SUB_R rs1=r0 rs2=$b rd=$distance
+  SLI imm=31 rd=$mask
+  AND_R rs1=$b rs2=$mask rd=$right
+  SUB_R rs1=r0 rs2=$right rd=$distance
   SHA_R rs1=$a rs2=$distance rd=$dst
 
 select shrs_constant
