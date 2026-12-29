@@ -17,7 +17,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
   - Unit 4, the prover, on the branch `prover`. `vb prove` works: with a limit of 60 seconds, it proves 575 of the 578 hand-written rules. None is wrong. `remu`, `rems` and `clmul` of OpenRISC are undecided. A fresh reviewer tried to break it at `c036a77`, with 181 rules by hand and 50,997 random ones, and found two holes ([Q53](decisions.md#details-of-proofs), [Q54](decisions.md#details-of-proofs)), and some gaps in the tests. The author has fixed them, and found and fixed a third false proof. The same reviewer checks that now, at `1cdd243`. The pull request is [verified-backend #30](https://github.com/jso8910/verified-backend/pull/30). The wrong rules and the programs of the review are in `target/agent-tasks/review-prover`.
   - Unit 5, the work list, is finished: [verified-backend #29](https://github.com/jso8910/verified-backend/pull/29). `vb work-list` says for all constants and offsets what is missing, and `scripts/e2e.sh ISA required` tests a compiler with only the required rules. Both pass on all eight ISAs. It must follow the changes of the prover in `Rules.cpp` first, so its review comes after the merge of the prover.
 - **Next:** review and merge units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written, and one for unit 9, which has the work below for before phase B and the known crashes. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
-- **Also to do in phase A,** decided on 29 December 2026: the exact check of [the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) with its test for whole programs, [the cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, and [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation.
+- **Also to do in phase A,** decided on 29 December 2026: after the merge of the prover, [large structures](decisions.md#large-structures-passed-by-value) in memory. Then the exact check of [the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) with its test for whole programs, [the cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, and [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation.
 - **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-).
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
 
@@ -59,7 +59,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q63](questions.md#q63-may-vb-prove-try-random-inputs-first): random inputs before the solver | Nothing |
 | [Q64](questions.md#q64-helping-the-solver-with-remainders): helping the solver with remainders | Proofs of `remu` and `rems` on OpenRISC |
 | [Q66](questions.md#q66-c-features-that-stop-the-compiler): C features that stop the compiler | The fix of `modf` |
-| [Q67](questions.md#q67-large-structures-passed-by-value): large structures passed by value | The fix of what used up the memory |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
@@ -292,6 +291,7 @@ In the order in which the designer made them, since this work began:
   - Q58: [the stack pointer inside a rule](decisions.md#the-stack-pointer-inside-a-rule), and a test with interrupts for whole programs
   - Q41, Q42: [two groups of operations](decisions.md#legalization)
   - Q52, Q56, Q57: [copies of the stack pointer, and alignment](decisions.md#applying-rules-)
+- 29 December 2026, Q67: [large structures](decisions.md#large-structures-passed-by-value) are passed in memory, after the prover is merged
 
 ## 5. Merged pull requests
 

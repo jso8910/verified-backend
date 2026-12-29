@@ -269,10 +269,19 @@ One table in each target says how relocations change bits. The assembler and LLD
 
 Clang decides what goes by pointer. The backend then places the words of what is left, in the order of the arguments. Chosen by Claude, and open to change:
 
-- Clang passes a structure directly as an array of `i32`, or of `i64` if it is aligned to 8 bytes, so that the backend knows that its words belong together.
+- Clang passes a structure directly as an array of `i32`, or of `i64` if it is aligned to 8 bytes, so that the backend knows that its words belong together. [Large structures](#large-structures-passed-by-value) will be an exception.
 - If an ABI passes structures by pointer once the registers run out, Clang fills the free registers with an unused argument, and the pointer goes on the stack.
 - Inline assembly has no constraints of its own for a target, and atomic operations are never inline.
 - Not followed: alignment that a `typedef` adds to a scalar does not change where it is passed. `_BitInt` between 33 and 63 bits is not extended.
+
+### Large structures passed by value
+
+Decided on 29 December 2026. Not built. It comes after the prover is merged.
+
+- **Clang passes a structure of more than 64 bytes in memory, with LLVM's `byval`,** where the ABI passes structures directly. LLVM's own ARM target does the same. Structures of up to 64 bytes stay arrays of words.
+- The words end up in the same registers and stack slots as before, so the ABI does not change.
+- **Why:** GCC's test `pr23135` passes a structure of 128 KB. As an array of 32,768 words, LLVM's optimizer needs more than 30 GB for it, because it copies the whole array for each word.
+- **Tests:** calls with structures just below, at and above 64 bytes, also if they are partly in registers and partly on the stack, on every ISA whose ABI passes structures directly.
 
 ## Supported ISAs †
 
