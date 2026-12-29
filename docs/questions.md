@@ -23,4 +23,16 @@ Both operations are already decided for [the intermediate steps](harnesses.md#in
 
 Blocks a part of the second pull request for division, and nothing in phase A.
 
-The next one is Q120.
+### Q120. How does the short version of GCC's tests get below 30 minutes?
+
+You decided that more of the largest programs take turns if it takes longer. The agent estimates 45 minutes on all eight ISAs together for GCC's tests, and 30 for TACLeBench. More turns do not help much, because the largest programs take turns already. Without its three large programs, the short version takes 16 minutes. The other 29 come from a few runs of 4 to 11 minutes, in which most of the computer waits for one program, such as `vla-dealloc-1` on toymixed.
+
+ARM, toyshort and Lanai are measured, on a busy computer. For toyflags and toymixed, the agent used the numbers of toyshort. I did not repeat anything. The largest number of instructions stays 2,434 million, so the limit of 4,000 million is enough so far.
+
+- **a. Seven programs take turns only on RV32IM, OpenRISC and ARM:** `20040811-1`, `pr43220`, `vla-dealloc-1`, `ammunition`, `mpeg2`, `pm` and `test3`. They need more than 500 million instructions on the ISAs without fast multiplication or division. Each still runs at every level on one ISA. The estimate is 18 minutes each for GCC's tests and TACLeBench. The complete version still runs them on all eight ISAs, in the background. What is lost: the short version never runs these seven on Lanai and the toys.
+- **b. Turns on all eight ISAs, and 45 minutes for GCC's tests.** This changes the limit of 30 minutes.
+- **c. As a, but only until [the simulator is faster](decisions.md#order-of-the-work-and-long-tests) (recommended).** Then the agent measures again, and the seven programs return to all eight ISAs if the short version stays below 30 minutes.
+
+Blocks the last step of GCC's tests and TACLeBench (11).
+
+The next one is Q121.

@@ -118,6 +118,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Question | Blocks |
 |---|---|
 | [Q119](questions.md#q119-may-the-translation-to-whole-numbers-also-know-the-lowest-bits-of-a-value-and-zeros-in-front), two more operations as whole numbers | A part of the second pull request for division |
+| [Q120](questions.md#q120-how-does-the-short-version-of-gccs-tests-get-below-30-minutes), the time of the short version of GCC's tests | The last step of 11 |
 
 ## 3. Instructions
 
