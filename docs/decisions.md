@@ -376,12 +376,24 @@ Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM'
 Decided on 29 December 2026. Not built. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#2-the-prover) because of that.
 
 - **A value that the replacement uses more than once is calculated once into a register,** and all uses read this register. This holds always, and not only if the value can be undefined, because that is simpler and calculates nothing twice.
+- **Constants are left out,** because both uses see the same number anyway, and can keep it inside the instruction. This holds only for real constants, whose value is a fixed number. An undefined value does not count as a constant.
 - **`combine` rules get the same guarantee.** Different selection rules must not calculate a value again that is used twice. This is recorded for [step 6](next-steps.md#6-optimization-harness), because no code reads such rules yet.
 - **LLVM's own combining and legalizing are checked:** do they do this correctly together with our rules?
 - **[What is trusted](trust.md) names the guarantee:** every use of one value in a rule sees the same number.
 - **Tests:** the reviewer's three rules on all ISAs, which must fail without the fix, and such cases in [the random mixes of rules](#rules-together).
 - **The cost** in instructions and size is measured, and the designer hears it.
 - **When:** together with [the fix for undefined values](#undefined-values) or directly after it, before anybody but our own agents writes rules.
+
+### An undefined index of a vector
+
+Decided on 29 December 2026. Not built. LLVM keeps a variable index inside a vector with `i & 3`, for example, and relies on the result. If `i` is undefined, a proved rule may give any number there, so a program could read or write outside of the vector. LLVM's older instruction selector fixes the index with a `freeze`, but GlobalISel does not (`clampVectorIndex` in LLVM 23.1.7, and in main on 29 December 2026).
+
+- **A small step of our own puts a `freeze` on the index, before LLVM's first combining.** This is only for vectors with an index that is not constant, not for normal arrays. `llvm/fixed.patch` does not change.
+- **If LLVM can show that the index is always defined,** the `freeze` may go away again.
+- **The cost** in instructions and size is measured over all programs, and separately for the programs that use such an index. The designer hears about it if it is more than 0.1% over all programs.
+- **The tests** read and write with an undefined index and a proved rule that gives a large number for it, on all ISAs where the rule fits. They check that the memory next to the vector does not change, and must fail without the fix.
+- **[What is trusted](trust.md) says that LLVM was only searched for such places,** and not read completely. If another place of this kind turns up, the designer hears about it. Then we look again at the alternative: a rule must also be right if an undefined operand is some unknown number.
+- **When:** in the same change as [the fix for undefined values](#undefined-values).
 
 ## Proof timeouts †
 
