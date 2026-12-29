@@ -1,0 +1,60 @@
+; wrong
+select and_with_sp_aligned
+  (and sp -4)
+  MOV rd=$dst ra=sp
+
+; wrong
+rewrite only_where_inner_result_undefined
+  (add (shl $a (and $b 63)) 0)
+  (select (ltu (and $b 63) 32) (shl $a (and $b 63)) (divu $a 0))
+
+; wrong
+select unmatched_if_width_of_literal
+  (add $a 0x100000001)
+  ADDI rd=$dst ra=$a imm=2
+
+; proved
+select literal_modulo_2_32
+  (add $a 0x100000001)
+  ADDI rd=$dst ra=$a imm=1
+
+; proved
+select negative_constant_written_as_unsigned
+  (add $a 0xffffffff)
+  ADDI rd=$dst ra=$a imm=-1
+
+; wrong
+select c_0xffffffff_is_never_true_for_a_sign_extended_c
+  (add $a #c)
+  if c != 0xffffffff && c >= -5 && c <= 5
+  ADDI rd=$dst ra=$a imm=c + (c == -1)
+
+; wrong
+select two_operands_from_one_constant
+  (and $a #c)
+  SLLI rd=$t ra=$a shamt=c & 31
+  SRLI rd=$dst ra=$t shamt=c & 31
+
+; proved
+select number_without_a_value
+  (add $a #c)
+  if c > 60
+  ADDI rd=$dst ra=$a imm=(1 << c) - (1 << c) + c
+
+; proved
+select shift_condition_guards_itself
+  (shl $a #c)
+  if c >= 0 && c < 32
+  SLLI rd=$dst ra=$a shamt=c
+
+; wrong
+select rewrite_needed_condition_off_by_one
+  (shl (shl $a #c) #d)
+  if c + d <= 32 && c >= 0 && d >= 0
+  SLLI rd=$dst ra=$a shamt=(c + d) & 31
+
+; proved
+select a_store_below_sp_before_it_moves
+  (store32 (add sp #c) $v)
+  if c < 0
+  SW rs=$v imm=c ra=sp

@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use isa_abi::elf::Relocation;
+use isa_abi::elf::{Range, Relocation};
 use isa_spec::instruction_semantics::{
     Effect, Expr, OperandRef, Register, add, constant, equal, extract, fixed_register, not_expr,
     read_fixed_register, read_memory, read_register_field, register_field, select, sub,
@@ -77,6 +77,20 @@ fn shared_registers() {
         "select wrong\n (add $a $b)\n ADD rd=$a -> $dst rs=$b",
         "gives 0x0 instead of",
     );
+    // LLVM can read the stack pointer in place of `$t`, which is a copy of it.
+    let (mut machine, abi) = toymin();
+    let sum = add(read_register_field("ra", 32), read_register_field("rb", 32));
+    let sp = machine.isa.sp.register; // r14
+    let is_sp = equal(number_of("ra"), constant(sp.identifier.into(), 4));
+    let effect = Effect::write_register(register_field("rd"), select(is_sp, constant(0, 32), sum));
+    instruction(&mut machine, "add").effects = vec![effect];
+    is_wrong(
+        answer(
+            (machine, abi),
+            "select wrong\n (add $a $b)\n MOV rd=$t ra=$a\n ADD rd=$dst ra=$t rb=$b",
+        ),
+        &["gives 0x0 instead of", "$t in r14"],
+    );
     // With one register for each value, `$t` and `$a` always differ here, because
     // `$a` is read after `$t` is written.
     let double = "select wrong\n (shl $a 1)\n MOV rd=$t ra=$a\n ADD rd=$dst ra=$t rb=$a";
@@ -133,6 +147,68 @@ fn addresses_of_symbols() {
          ORI rd=$dst ra=$h imm=reloc(\"%lo\", @t)",
         "instead of",
     );
+    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
+    // The linker takes an unsigned number too, if the signed one is out of range.
+    let (machine, mut abi) = toymin();
+    for relocation in &mut abi.elf.relocations {
+        if relocation.operator.as_deref() == Some("%hi") {
+            relocation.range = Range::Unsigned(32);
+        }
+    }
+    is_wrong(
+        answer(
+            (machine, abi),
+            "select wrong\n (ltu (value @s) 0x80000000)\n LUI rd=$t imm=reloc(\"%hi\", @s)\n \
+             ANDI rd=$u ra=$t imm=0\n ORI rd=$dst ra=$u imm=1",
+        ),
+        &["gives 0x1 instead of 0x0", "@s = 0x8"],
+    );
+    // It also writes a high half of 0, which the assembler would refuse here.
+    is_wrong(
+        answer(
+            lanai(),
+            "select wrong\n (ltu (value @s) 0x10000)\n \
+             OR_RI_HI rs1=r0 imm=reloc(\"hi\", @s) rd=$t\n SLI imm=0 rd=$dst",
+        ),
+        &["gives 0x0 instead of 0x1"],
+    );
+}
+
+/// A pattern can have a symbol and a label, and the answer must not depend on
+/// their names.
+#[test]
+fn branches_with_a_symbol() {
+    let rule = |symbol: &str, label: &str, target: &str| {
+        format!(
+            "select branch\n (branch (eq $a (value @{symbol})) @{label})\n \
+             LDPC rd=$t target=pool(@{symbol})\n CMP rs=$a rb=$t\n BEQ target=@{target}"
+        )
+    };
+    for (symbol, label) in [("s", "l"), ("a", "b"), ("b", "a")] {
+        passes(toyshort(), &rule(symbol, label, label));
+        fails(
+            toyshort(),
+            &rule(symbol, label, symbol),
+            "the label of the pattern",
+        );
+    }
+    // One name for both would say that both are the same address. Then this rule
+    // could rely on an aligned symbol.
+    let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let rule = "select wrong\n (branch (eq (and (value @l) 1) 1) @l)\n \
+                XORI rd=$t rs1=zero imm=1\n BEQ rs1=$t rs2=zero target=@l";
+    fails(riscv, rule, "the pattern has `l` twice");
+}
+
+#[test]
+fn flags_are_no_values() {
+    for rule in [
+        "select wrong\n (store32 $v flag_z)\n SW rs=$v imm=0 ra=$v",
+        "rewrite wrong\n (copy $a)\n (add $a flag_z)",
+        "select wrong\n (copy $a) -> flag_z\n CMP ra=$a rb=$a",
+    ] {
+        fails(toyflags(), rule, "its width is 1 and not 32");
+    }
 }
 
 #[test]
@@ -468,6 +544,16 @@ fn numbers_without_a_value() {
     };
     passes(toymin(), &rule(64));
     fails(toymin(), &rule(65), "");
+    // It does check operands and conditions, and does not use the rule there.
+    let add = |condition: &str| {
+        format!(
+            "select add\n (add $a #c)\n if {condition}\n \
+             ADDI rd=$dst ra=$a imm=(1 << c) - (1 << c) + c"
+        )
+    };
+    passes(toymin(), &add("c > 20"));
+    passes(toymin(), &add("(1 << c) != 0"));
+    fails(toymin(), &add("c > 63"), "applied to none");
 }
 
 /// The assembler chooses one of them, and the prover does not know which.

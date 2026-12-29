@@ -19,6 +19,7 @@ pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
         return Err(format!("`${RESULT}` is the result, not an operand"));
     }
     check_nesting(&rule.pattern, true)?;
+    check_fixed(model, rule)?;
     if let Some(condition) = &rule.condition {
         bound.check_number(condition)?;
     }
@@ -58,6 +59,28 @@ fn check_accesses(model: &TargetModel, step: &Step) -> Result<(), String> {
     });
     let chosen = chosen.collect::<Result<Vec<_>, String>>()?;
     model::refuse_lost_access(model, step.form, &chosen)
+}
+
+/// A flag has fewer bits than a value.
+fn check_fixed(model: &TargetModel, rule: &Rule) -> Result<(), String> {
+    let mut registers = Vec::from_iter(rule.into);
+    let mut add = |node: &Node| {
+        if let Node::Fixed(register) = node {
+            registers.push(*register);
+        }
+    };
+    rule.pattern.visit(&mut add);
+    if let Action::Rewrite(node) = &rule.action {
+        node.visit(&mut add);
+    }
+    match registers.iter().find(|register| register.width != 32) {
+        Some(register) => Err(format!(
+            "{} cannot be a value, because its width is {} and not 32",
+            name(model, *register),
+            register.width
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Stores and branches have no value, so no operation can use one. The
@@ -110,6 +133,9 @@ impl Names {
                 repeated = Some(name.clone());
             }
         });
+        // Both are addresses, and one name must mean one address.
+        let repeated =
+            repeated.or_else(|| names.symbols.intersection(&names.labels).next().cloned());
         match repeated {
             Some(name) => Err(format!("the pattern has `{name}` twice")),
             None => Ok(names),

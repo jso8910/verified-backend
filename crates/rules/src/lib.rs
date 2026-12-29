@@ -161,6 +161,17 @@ impl Node {
 }
 
 impl Rule {
+    /// The label of a branch.
+    pub fn label(&self) -> Option<&str> {
+        match &self.pattern {
+            Node::Operation(_, operands) => operands.iter().find_map(|operand| match operand {
+                Node::Label(name) => Some(name.as_str()),
+                _ => None,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn steps(&self) -> &[Step] {
         match &self.action {
             Action::Select(steps) => steps,

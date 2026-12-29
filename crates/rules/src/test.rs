@@ -524,8 +524,7 @@ impl Run<'_> {
                 value: memory(self.model, &state, address, bytes),
             },
             Outcome::Branch(is_taken) => {
-                let label = self.case.addresses.values().next();
-                let label = *label.expect("a branch has only a label");
+                let label = self.case.addresses[self.rule.label().expect("a branch has a label")];
                 let target = target.map_or(end, |target| target as u32);
                 match (target == label, target == end) {
                     // Both go to the same place.

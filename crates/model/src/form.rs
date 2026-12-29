@@ -723,13 +723,16 @@ fn fits(syntax: &ResolvedForm, encoding: &BitPattern, chosen: &[Option<u64>]) ->
 /// Whether the bits of `raw` match one of the patterns.
 fn matches_any(raw: &Expr, patterns: &HashSet<BitPattern>) -> Expr {
     let width = raw.expr_width().expect("an operand has a width").into();
-    let refused = patterns
-        .iter()
+    // Sorted, because how many patterns are left depends on the order, and the
+    // solver must always get the same question.
+    let mut sorted: Vec<_> = patterns.iter().collect();
+    sorted.sort_by_cached_key(|pattern| required(pattern));
+    let refused = sorted
+        .into_iter()
         .fold(HashSet::from([BitPattern::variable(width)]), |rest, p| {
             rest.iter().flat_map(|r| r.cube_subtract(p)).collect()
         });
     let matches = |patterns: &HashSet<BitPattern>| {
-        // Sorted, so that the solver always gets the same question.
         let patterns: BTreeSet<_> = patterns.iter().map(required).collect();
         any(patterns.into_iter().map(|(mask, value)| {
             let constant = |value: u64| constant(value.into(), width as u16);

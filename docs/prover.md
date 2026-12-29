@@ -55,13 +55,14 @@ A value can be in every register that LLVM allocates, and in the stack pointer, 
 
 ### What a proof assumes
 
-All but the last are added by `Question::assume`, with the reason beside each. The last one comes from `Sequence::place`. A proof is about one rule alone. [The next section](#what-the-compiler-relies-on-besides-the-proofs) says what must hold when the compiler puts rules together.
+`Question::assume` adds most of them, with the reason beside each. The one about registers that never change and the last one are in `crates/model/src/sequence.rs`. A proof is about one rule alone. [The next section](#what-the-compiler-relies-on-besides-the-proofs) says what must hold when the compiler puts rules together.
 
 | Assumption | Why it holds |
 |---|---|
 | The rule's condition is true, and its numbers fit the operands | `applies` in `Rules.cpp` uses the rule only then |
 | The behavior of the pattern is defined | The program never does what is undefined |
 | Registers are in the classes of their operands, and differ as above | LLVM's register allocator |
+| A register that never changes, such as RISC-V's `x0`, has the value that the ABI states | The ABI and the ISA specification say so. Each read of it gives this value, before and after the rule. |
 | An instruction is at an aligned address | The assembler aligns it. Nothing is known about the distance between two instructions of a rule, because LLVM can insert others. |
 | The address of a symbol fits its relocation | The linker reports an error otherwise |
 | A word near the code is aligned, in reach, and holds the value | `WordPlacement.cpp` |
@@ -153,6 +154,7 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | Test | What it checks |
 |---|---|
 | `cargo test -p rules --test proofs` | At least one wrong rule for each row of [the table above](#what-needs-care), for each way in which an undefined result spreads, and for each kind of thing that a rule may not change. The random tester and the prover must agree about each. Also the facts that `Rules.cpp` uses and no rule mentions. |
+| `cargo test -p rules --test reviewed` | About 180 rules from a review, most of them wrong for few inputs, each with the right answer. The review was done by another agent (Claude), which also compared 50,997 random rules with a runner of its own. |
 | `cargo test -p rules --test rules` | The random tester's own tests. The prover gets the same rules, and must agree. |
 | `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. A proved one must pass the random tester. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |
 | `cargo test -p cli --test generate` | A rule set in which every copy changes flags is refused if a rule needs a copy between its instructions |

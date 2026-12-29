@@ -684,8 +684,8 @@ impl Run<'_> {
             .filter(|write| write.instruction == last)
             .map(|write| both(write.condition, same_number(&write.register, &pc))));
         let target = choose(jumps, after.register(&pc, 32)?, next.clone());
-        let label = self.question.addresses.values().next();
-        let label = label.ok_or("a branch has a label".to_owned())?;
+        let label = self.question.rule.label();
+        let label = &self.question.addresses[label.ok_or("a branch has a label".to_owned())?];
         Ok(equal(target, choose(condition, label.clone(), next)))
     }
 

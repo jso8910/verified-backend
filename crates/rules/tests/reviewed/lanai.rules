@@ -1,0 +1,106 @@
+; wrong
+select shift_32
+  (shl $a $b)
+  SH_R rs1=$a rs2=$b rd=$dst
+
+; proved
+select base_updated
+  (load32 $a)
+  LD_RM_POST imm=4 rs1=$a -> $u rd=$dst
+  ADD_R rs1=$u rs2=$dst rd=$x
+
+; wrong
+select r1_is_1_not_1
+  (add $a 1)
+  ADD_R rs1=$a rs2=r1 rd=$dst
+
+; refused: `ADD_R`: `pc` has no known value
+select reads_r2_pc
+  (add $a 1)
+  ADD_R rs1=$a rs2=pc rd=$dst
+
+; refused: `ADD_R`: it writes `rv`
+select writes_r3
+  (add $a $b)
+  ADD_R rs1=$a rs2=$b rd=rv
+  OR_R rs1=rv rs2=r0 rd=$dst
+
+; wrong
+select cond
+  (gts $a $b)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SCC rd=$dst cond=ge
+
+; wrong
+select sli_range_21_bits
+  (value #c)
+  if c >= 0 && c <= 0x200000
+  SLI imm=c & 0x1fffff rd=$dst
+
+; wrong
+select sel_order
+  (select (eq $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  SEL rs1=$d rs2=$c rd=$dst cond=eq
+
+; wrong
+select or_ri_lo_with_high_zero_in_split
+  (value #c)
+  OR_RI_HI rs1=r0 imm=c & 0xffff0000 rd=$h
+  ADD_RI_LO rs1=$h imm=sext(c, 16) & 0xffff rd=$t
+  OR_RI_LO rs1=$t imm=1 rd=$dst
+
+; proved
+select symbol_21_bit
+  (load32 (value @s))
+  LD_SLS addr=@s rd=$dst
+
+; wrong
+select symbol_21_bit_wrong
+  (load32 (add (value @s) 4))
+  LD_SLS addr=@s rd=$dst
+
+; wrong
+select pre_vs_post
+  (load32 $a)
+  LD_RM_PRE imm=4 rs1=$a -> $u rd=$dst
+
+; wrong
+select subb_borrow
+  (sub (sub $a $b) $c)
+  SUBS_R rs1=$a rs2=$b rd=$t
+  SUBB_R rs1=$t rs2=$c rd=$dst
+
+; wrong
+select conditional_write_old_value_of_another
+  (select (lts $a $b) $c $d)
+  SUBS_R rs1=$a rs2=$b rd=r0
+  ADD_R_COND rs1=$c rs2=r0 rd=$d -> $dst cond=mi
+
+; wrong
+select shift_to_the_left_instead
+  (shrs $a #c)
+  if c > 0 && c < 32
+  SH_RI rs1=$a imm=c rd=$dst
+
+; refused: `LD_RM_ZERO` cannot be used in a rule with a register that never changes in this place
+select load_into_r0
+  (add $a $b)
+  LD_RM_ZERO rs1=$a rd=r0
+  ADD_R rs1=$a rs2=$b rd=$dst
+
+; wrong
+select shift_with_an_undefined_amount_into_r0
+  (add $a $b)
+  SH_R rs1=$a rs2=$b rd=r0
+  ADD_R rs1=$a rs2=$b rd=$dst
+
+; refused: `LD_RM_POST` cannot be used in a rule with a register that never changes in this place
+select base_updated_value_lost
+  (add $a 4)
+  LD_RM_POST imm=4 rs1=$a -> $dst rd=r0
+
+; refused: `sr_z` cannot be a value
+select flag_as_a_value
+  (store32 $v sr_z)
+  ST_RM_ZERO rd=$v rs1=$v

@@ -11,8 +11,8 @@ use crate::{
     operation::{Binary, Comparison, OPERATIONS, Operation},
 };
 
-/// The value of an operand that is a number, or `None` if it does not fit. The
-/// number's upper bits do not matter, because registers have 32 bits.
+/// The value of an operand that is a number, or `None` if it does not fit or if a
+/// shift goes too far, as in `Rules.cpp`. The number's upper bits do not matter, because registers have 32 bits.
 pub fn operand_value(
     model: &TargetModel,
     form: usize,
@@ -22,8 +22,11 @@ pub fn operand_value(
 ) -> Result<Option<i64>, String> {
     let resolved = &model.syntax.forms[form].operands[operand];
     let number = match value {
-        Operand::Number(number) | Operand::Named(number) => number.evaluate(constants)?,
+        Operand::Number(number) | Operand::Named(number) => number.evaluate(constants),
         _ => return Ok(None),
+    };
+    let Ok(number) = number else {
+        return Ok(None);
     };
     if let (Operand::Named(_), OperandKind::Names(names)) = (value, &resolved.operand.kind) {
         let text = format!("{}{number}", model.syntax.syntax.immediate_prefix);
@@ -69,7 +72,7 @@ impl Rule {
     /// Whether the condition holds and the instructions can hold the numbers.
     pub fn applies(&self, model: &TargetModel, constants: &Constants) -> Result<bool, String> {
         if let Some(condition) = &self.condition
-            && condition.evaluate(constants)? == 0
+            && condition.evaluate(constants).unwrap_or(0) == 0
         {
             return Ok(false);
         }
