@@ -68,8 +68,8 @@ Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for ev
 - Vectors can be copied, and their elements read and written.
 - Calculations with vectors are errors, which name the operation and the function.
 - Functions cannot get or return vectors in registers yet. The error names the function. Large vectors, which go through memory, work.
-- Vectors of `_Bool`, which only Clang has, are errors too. In memory, eight of their elements share a byte. If their number is no multiple of 8, Clang itself can stop with an assertion, because it and LLVM disagree about the size.
-- A vector is aligned like its elements. This differs from two ABIs. [Whether ARM should follow its ABI is open](questions.md#q86-the-alignment-of-vectors-on-arm-after-the-trial), because a trial showed that normal C can then get errors:
+- Vectors of `_Bool`, which only Clang has, are an error, also if a program only names the type. Eight elements share a byte in memory, and Clang and LLVM disagree about the size if their number is no multiple of 8.
+- [A vector is aligned like its elements](decisions.md#applying-rules-), also where the ABI says something else:
 
 | ISA | Alignment of vectors in the ABI | Ours |
 |---|---|---|

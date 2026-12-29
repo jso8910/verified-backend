@@ -4,11 +4,18 @@
 // A structure that is not passed by pointer becomes an array of i32, or of i64
 // if it is aligned to 8 bytes. Clang copies its bytes in memory order. The
 // backend places the words, and knows from the array that they belong together.
+//
+// This file also refuses vectors of `_Bool`.
 
 #include "ABIInfoImpl.h"
 #include "CodeGenModule.h"
 #include "TargetInfo.h"
+#include "clang/AST/ASTConsumer.h"
+#include "clang/Frontend/CompilerInstance.h"
+#include "clang/Frontend/FrontendAction.h"
+#include "clang/Frontend/FrontendPluginRegistry.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/TargetParser/VBTargetConstants.h"
 #include <algorithm>
 #include <cstdint>
 #include <memory>
@@ -200,6 +207,48 @@ private:
     return classifyDirectScalar(Ty);
   }
 };
+
+/// Refuses vectors of `_Bool`, also if nothing uses the type. Eight elements
+/// share a byte in memory, and Clang and LLVM disagree about the size of some.
+class @ID@VectorCheck final : public ASTConsumer {
+  CompilerInstance &CI;
+  size_t Checked = 0;
+
+public:
+  explicit @ID@VectorCheck(CompilerInstance &CI) : CI(CI) {}
+
+  /// Runs before Clang makes code for the declaration, which stops at errors.
+  bool HandleTopLevelDecl(DeclGroupRef Group) override {
+    // Clang keeps every type that the program has used so far, in this order.
+    const auto &Types = CI.getASTContext().getTypes();
+    for (; Checked < Types.size(); ++Checked) {
+      if (!Types[Checked]->isExtVectorBoolType())
+        continue;
+      DiagnosticsEngine &Diags = CI.getDiagnostics();
+      Diags.Report((*Group.begin())->getBeginLoc(),
+                   Diags.getCustomDiagID(DiagnosticsEngine::Error,
+                                         "vectors of _Bool are not supported"));
+    }
+    return true;
+  }
+};
+
+/// Tells Clang to run the check.
+class @ID@VectorCheckAction final : public PluginASTAction {
+  std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &CI,
+                                                 StringRef) override {
+    return std::make_unique<@ID@VectorCheck>(CI);
+  }
+  /// Whether to run at all. Other targets in this Clang can have such vectors.
+  bool ParseArgs(const CompilerInstance &CI,
+                 const std::vector<std::string> &) override {
+    return CI.getTarget().getTriple().getArch() == llvm::VB::@ID@::Arch;
+  }
+  ActionType getActionType() override { return AddBeforeMainAction; }
+};
+
+FrontendPluginRegistry::Add<@ID@VectorCheckAction>
+    RegisterVectorCheck("@ID@-vector-check", "refuse vectors of _Bool");
 
 } // namespace
 

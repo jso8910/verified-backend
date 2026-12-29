@@ -107,38 +107,56 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     }
 
     let two = "typedef int two __attribute__((vector_size(8)));";
-    let bits = "typedef _Bool bits __attribute__((ext_vector_type(8)));";
     // Larger ones can be passed in memory, which works.
     let call = "passing vectors to functions is not supported yet, in function f";
     let result = "two g(void);\nvoid f(two *a) { *a = g(); }";
-    // Several elements share a byte.
-    let bit = ["unable to legalize", "(in function: f)"];
-    let variable = "_Bool f(bits *a, int i) { return (*a)[i]; }";
-    for (name, ty, function, messages) in [
+    for (name, function, messages) in [
         (
             "sum",
-            two,
             "void f(two *a, two *b) { *a = *a + *b; }",
             [" = G_ADD ", "(in function: f)"],
         ),
-        ("argument", two, "void f(two a) {}", [call; 2]),
-        ("result", two, "two f(two *a) { return *a; }", [call; 2]),
-        (
-            "call",
-            two,
-            "void g(two);\nvoid f(two *a) { g(*a); }",
-            [call; 2],
-        ),
-        ("call-result", two, result, [call; 2]),
-        ("bit", bits, "_Bool f(bits *a) { return (*a)[3]; }", bit),
-        ("variable-bit", bits, variable, bit),
+        ("argument", "void f(two a) {}", [call; 2]),
+        ("result", "two f(two *a) { return *a; }", [call; 2]),
+        ("call", "void g(two);\nvoid f(two *a) { g(*a); }", [call; 2]),
+        ("call-result", result, [call; 2]),
     ] {
-        let source = tools.write(&format!("vector-{name}.c"), &format!("{ty}\n{function}"));
+        let source = tools.write(&format!("vector-{name}.c"), &format!("{two}\n{function}"));
         let run = compile(&[], &source);
         for message in messages {
             assert_error(&run, message);
         }
     }
+
+    // Several elements share a byte. Clang and LLVM disagree about the size of 9.
+    for count in [2, 8, 9] {
+        let ty = format!("_Bool bits __attribute__((ext_vector_type({count})))");
+        for code in [
+            format!("typedef {ty};"),
+            format!("extern {ty};"),
+            format!("typedef {ty}; bits x[2] = {{{{1}}, {{1}}}};"),
+            format!("typedef {ty}; struct s {{ char c; bits x; }} y;"),
+            format!("typedef {ty}; int size = sizeof(bits);"),
+            format!("typedef {ty}; void f(bits *a, bits *b) {{ *a = *b; }}"),
+            format!("typedef {ty}; _Bool f(bits *a, int i) {{ return (*a)[i]; }}"),
+        ] {
+            let source = tools.write("vector-bits.c", &code);
+            for level in ["-O0", "-O2"] {
+                let run = compile(&[level], &source);
+                assert_error(&run, "error: vectors of _Bool are not supported");
+                assert!(
+                    !run.errors.contains("PLEASE submit"),
+                    "{code}: {}",
+                    run.errors
+                );
+            }
+        }
+    }
+    // Other front ends do not ask Clang.
+    let elements = "define i1 @f(ptr %p, i32 %i) {\n%v = load <8 x i1>, ptr %p\n\
+                    %e = extractelement <8 x i1> %v, i32 %i\nret i1 %e\n}\n";
+    let run = tools.llc(&["-o", "-"], &tools.write("vector-bits.ll", elements));
+    assert_error(&run, "unable to legalize");
 
     let plain = tools.write("plain.c", "extern int x;\nint f(void) { return x; }");
     compile(&[], &plain).succeeded();
