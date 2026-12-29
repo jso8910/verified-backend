@@ -9,8 +9,8 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is, and section 2 has the open questions.
-- **At most three agents write code,** and one reviews. The longest chain is 1, 2, 3, 5, 7, so that work goes first.
-- **The plan and the questions for phase B** are written while 15 and 16 run. Phase B starts only when the designer approves it.
+- **At most three agents write code,** and two review. The longest chain is 2, 5, 7, so that work goes first. 3 runs beside it, with another agent.
+- **The plan and the questions for phase B** are being written now. Phase B starts only when the designer approves it.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
 ### Before phase B
@@ -21,9 +21,9 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 |---|---|---|---|
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
 | 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Reviewed,** also its last merge with main. `cargo test` passes on the final commit `04814ea`. Still running, and the merge waits for both: the proofs of all rules, and the full run of all changed rules | – |
-| 3 | [Undefined values](decisions.md#undefined-values) | Preparing: a list of LLVM's passes | 2 |
+| 3 | [Undefined values](decisions.md#undefined-values) | Preparing: a list of LLVM's passes. By the agent of 10 | 2 |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Must follow the prover's changes, then review | 2 |
-| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | Not started | 3, 4 |
+| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | Not started | 2. Its part for the work list waits for 4 |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
 | 8 | Finding operations | Not started | 4 |
@@ -31,12 +31,10 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Built,** with ignored prefetching. Its last tests are running, then review | – |
 | 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. The last tests and the review wait for 10, and [a higher step limit](#6-problems) for numbers | 10 |
 | 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started | 10, 11 |
-| 13 | [Large structures](decisions.md#large-structures-passed-by-value) | Not started | 2, 10 |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
-| 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9, 13 |
-| 16 | [Csmith](decisions.md#test-programs) | Not started | 10, 12, 13 |
+| 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
 
-Then all tests on all ISAs run once, and the phase gets its summary.
+13 and 16 moved [beside phase B](#beside-phase-b) on the same day. Then all tests on all ISAs run once, and the phase gets its summary.
 
 ### Beside phase B
 
@@ -48,6 +46,8 @@ Then all tests on all ISAs run once, and the phase gets its summary.
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
 | [LLVM's wrong rule for saturating shifts](decisions.md#a-wrong-combining-rule-in-llvm) | Any time | Started on a branch, paused |
+| 13. [Large structures](decisions.md#large-structures-passed-by-value) | Any time after 10 | Not started |
+| 16. [Csmith](decisions.md#test-programs) | Any time after 12 and 13 | Not started |
 | Longer versions of GCC's tests, random mixes and Csmith | Any time | |
 | [The cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation, and tests for seven mistakes in unit 1 | Any time | Not started |
 
@@ -277,6 +277,10 @@ Given on 29 December 2026, after [Q56](decisions.md#applying-rules-) was approve
 
 > From now on, facts in a question that my decision depends on must be checked first, with the source named, such as the section of the manual or the test that was run. If something is not checked, say so in the question.
 
+### A shorter way to phase B
+
+Given on 29 December 2026, as approval of the coordinator's proposal: a second reviewer, [end-to-end tests on three ISAs before a merge and on five after it](decisions.md#order-of-the-work-and-long-tests), large structures and Csmith beside phase B, and the plan with the questions for phase B now. This changes the limit of one reviewer in the prompt above.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -357,6 +361,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q86: [vectors on ARM are aligned like their elements](decisions.md#applying-rules-), and vectors of `_Bool` are an error
 - 29 December 2026, Q87: [short and complete versions of GCC's tests and TACLeBench](decisions.md#order-of-the-work-and-long-tests)
 - 29 December 2026, Q88 and Q89: [three missing costs, the form of the tables, and tables that belong to a processor](decisions.md#costs-of-instructions), which adds to Q37
+- 29 December 2026: [a shorter way to phase B](decisions.md#order-of-the-work-and-long-tests). A second reviewer, end-to-end tests on three ISAs before a merge and on five after it, large structures and Csmith beside phase B, and the plan for phase B now
 
 ## 5. Merged pull requests
 
