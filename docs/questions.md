@@ -180,6 +180,15 @@ Blocks nothing.
 - **Commit:** in a commit of its own on the branch `prover`, named here when it exists.
 - **To undo it:** the problem needs one of the three, so replace a by b or c.
 
+### Q55. A Lanai load that updates its base, if the base is the PC
+
+**Provisional since 29 December 2026.** The manual does not say what happens. Lanai's stores with the PC are refused already ([Q46](#q43-to-q46-what-the-specifications-forbid)).
+
+- **a. Refuse it (chosen).**
+- **b. Allow it, and list it as a gap.**
+- **Commit:** on the branch `specification-gaps` of `isa-spec`, named here when it exists.
+- **To undo it:** remove the restriction from the form.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions
