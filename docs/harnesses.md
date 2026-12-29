@@ -35,10 +35,10 @@ These are all that a worker has: no shell, no files, no network, no direct acces
 
 | Tool | What it does |
 |---|---|
-| `work_list` | Shows what is missing, optionally only one phase. For one entry, also earlier attempts, counterexamples and the current rules for it. |
+| `work_list` | Shows what is missing, optionally only one phase. For one entry, also earlier attempts, counterexamples and the current rules for it. Can also list [the facts that the agent may see](decisions.md#facts-and-the-proof-helper). |
 | `find_instructions` | Finds instructions by operation, operands, or registers and flags that they change, and shows their exact meaning. ARM has 915 forms, too many for a prompt. |
 | `check` | Compares a pattern or instructions with other instructions, without submitting. Can also run them on given values and show each step. |
-| `submit_rule` | Runs all checks and the proof, then adds the rule. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
+| `submit_rule` | Runs all checks, compares [costs](decisions.md#costs-before-the-proof), and proves the rule, then adds it. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
 | `remove_rule` | Removes a rule for one of the agent's own entries, if no entry gets worse |
 | `search_sequence` | The superoptimizer. Searches for a cheaper sequence, or fills the gaps in one, such as "`LUI`, then `ADDI`: find the constants". |
 | `compile` | Compiles sample programs with the current rules. Shows the assembly, the size, the number of executed instructions, and which rules were used. |
@@ -72,7 +72,7 @@ An orchestrator and subagents, both LLMs (decided on 28 December 2026). There is
 Submitting and accepting are separate (decided on 28 December 2026):
 
 1. A subagent submits a change: one or more rules to add, replace or remove together, and the name of the [note](#notes) that explains the idea. It gets a number.
-2. The prover checks the rules, and the tool compares the [costs](#costs) of both sides.
+2. The tool tests the rules with random inputs and compares the [costs](#costs) of both sides. If the change is worthwhile, the prover checks the rules. Otherwise it [waits without a proof](decisions.md#costs-before-the-proof).
 3. The tool compiles and runs many programs with and without the change, and reports executed instructions and size for each program. No LLM can forget this, and it costs no tokens.
 4. The subagent submits other versions, then accepts the best one by its number. Only this changes the rules.
 
@@ -113,8 +113,8 @@ A `combine` rule must make the program cheaper (decided on 28 December 2026):
 
 So the answer depends on the selection rules, and changes with them. A proof does not, so it is never repeated for this reason:
 
-- **A proved rule that costs too much is kept, not thrown away.** It waits.
-- **When selection rules change,** the server computes the costs of all `combine` rules again. If a waiting rule became good, the orchestrator and its author hear about it, and it can be measured and accepted. If the author is gone, the agent that now has the area gets the idea with its [note](#notes). If an accepted rule is no longer cheaper, the server switches it off and says so. That happens too when nothing is removed, because a new selection rule can make the left side cheaper.
+- **A rule that costs too much is kept, not thrown away.** It waits, and [is only proved when it becomes worthwhile](decisions.md#costs-before-the-proof) (changed on 29 December 2026).
+- **When selection rules change,** the server computes the costs of all `combine` rules again. If a waiting rule became good, it is proved if it was not yet. The orchestrator and its author hear about it, and it can be measured and accepted. If the author is gone, the agent that now has the area gets the idea with its [note](#notes). If an accepted rule is no longer cheaper, the server switches it off and says so. That happens too when nothing is removed, because a new selection rule can make the left side cheaper.
 - **Agents must not guess.** Their instructions say: submit every rule that could be cheaper with some set of selection rules, even if it is not with the current ones. Only then does the server know it. Agents use their own idea of costs only to choose what to try.
 
 **This no longer guarantees that combining ends.** Take an ISA where a shift costs 2, an addition 1, and an instruction that shifts and adds 1. Both rules make their left side cheaper:

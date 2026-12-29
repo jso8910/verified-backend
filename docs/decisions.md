@@ -625,6 +625,8 @@ These come close:
 
 Every exception goes here: who saw what, when, and whether the tool changed afterwards. An accident is logged too, and the designer hears about it at once. The designer decides whether MicroBlaze still counts as unseen.
 
+**It still does, with the exceptions below** (decided on 29 December 2026). Every report about its results links to this list.
+
 | When | Who | What | Did the tool change because of it? |
 |---|---|---|---|
 | 28 December 2026, 23:26 | The coordinator | Chose MicroBlaze, and named two of its features from its training as a reason. The generator already supported one of them, for other ISAs. Whether it can handle the other was not checked. So the choice was not blind. The two features were in docs/questions.md for about half an hour, and are still in git's history. | No |
@@ -681,7 +683,7 @@ Combining replaces operations by better ones before instructions are chosen. For
 - A `combine` is used only if its right side costs less than its left side, for all constants that its condition allows.
 - The cost of a side is that of the cheapest instructions with which the current selection rules can write all of it. An operation of the left side counts only if it disappears. One whose result is also used elsewhere stays in the program.
 - The ISA specification gives the cost of each instruction, for example 4 for a multiplication that takes 4 cycles. The default is 1. The designer defines the numbers. Claude prepares a table for each ISA, with a proposed number for each kind of instruction and the place in a manual that it comes from, and the designer changes and approves it before the search of the selection harness is built (29 December 2026). Until then, every instruction costs 1. ARM's proposal comes from the ARM7TDMI manual, and RV32IM's from a small processor with published timings.
-- A proved rule that costs too much is kept. When selection rules change, the server compares the costs of all rules again, and tells the agents which ones became good and which ones it switched off.
+- A rule that costs too much is kept, [proved or not](#costs-before-the-proof). When selection rules change, the server compares the costs of all rules again, and tells the agents which ones became good and which ones it switched off.
 
 For example, `(mul $a 5)` to `(add (shl $a 2) $a)` on ARM: with a selection rule for a shift and an addition in one instruction, the right side costs 1. It is accepted if a multiplication costs more than that, and waits otherwise.
 
@@ -702,6 +704,19 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 
 - Before it applies a `combine` rule of the LLM, it compares the cost of the whole expression around it.
 - It chooses the selection rules that write an expression with the lowest cost. Today it prefers the rule that covers most operations.
+
+### Costs before the proof
+
+Decided on 29 December 2026. Not built. Until then, only proved rules were to wait because of their cost.
+
+**The order for a submission:** format and rule checks, random tests, costs, proof, and then the measurement in the optimization harness. The random tests refuse a wrong rule, whatever it costs.
+
+- **Optimization harness:** if the right side is not cheaper with the current selection rules for any constants that the rule allows, the rule waits without a proof. It is not rejected. The agent hears both costs, and that nothing is proved yet. If the rule becomes worthwhile later, it is proved then, and everything else goes on as decided.
+- **Selection harness:** if an entry has no rule yet, cost never stops a proof. If accepted rules already cover every case of the new one and cost at most as much, it waits too.
+- **A rule that only makes the code smaller, at the same cost, counts as worthwhile.**
+- The log and the reports list waiting rules without a proof separately. They never count as proved.
+
+Open: [Q108 to Q110](questions.md).
 
 ### Costs of instructions
 
@@ -815,24 +830,26 @@ Decided on 29 December 2026. Not built. A fact is a statement about arithmetic t
 **An agent sees only the built-in facts and its own,** not those that other agents proved. There are two exceptions:
 
 - With the message board, facts are shared like everything else there.
-- An agent that takes over an entry gets the facts from earlier attempts at it, except those from the proof helper.
+- An agent that takes over an entry gets the facts from earlier attempts at it, except those from the proof helper. In the optimization harness, facts follow the [notes](harnesses.md#notes): an agent that takes over an area in the same round gets its facts, and one of a later round only those that belong to an idea that it is handed.
 
 This also holds for indirect ways, such as error messages and names that are already taken:
 
 - If an agent proves a fact that a hidden one already covers, it is proved again as if it were new.
-- No facts come from other runs, other models or other ISAs. Agents can list the facts that they may see.
+- No facts come from other runs, other models or other ISAs. Agents can list the facts that they may see with `work_list`, which gets one more option for that.
 - Names and descriptions of facts that an agent wrote are data, not instructions.
 
 **If a fact from a run becomes built-in,** that is a change of the tool. It is logged, and runs from before and after it are not compared. For MicroBlaze, the built-in facts are fixed before the first run, and none becomes built-in because of it before all its runs are done.
 
-**The proof helper** is a separate agent for proofs that are too slow. It comes after [intermediate steps](harnesses.md#intermediate-steps), and works the same with separate areas and with the message board. It can be switched off.
+**The proof helper** is a separate agent for proofs that are too slow. It comes after [intermediate steps](harnesses.md#intermediate-steps). It works in both harnesses, and the same with separate areas and with the message board. It can be switched off.
 
 - **It starts if** a proof timed out, random tests found no mistake, the automatic attempts failed, and the agent's own second attempt failed too or the agent gave up. The number of attempts is a setting.
 - **It sees** this rule, the failed attempts, the built-in facts, and all facts proved in this run, also those of other agents.
 - **It can only suggest facts and steps,** and not change the rule. The tool proves everything, as always.
 - **Meanwhile the rule is "pending",** and the agent continues with other work. The rule is not used before it is proved.
-- **If it succeeds,** the rule is checked against the current rules again and then added. The agent only hears "proved, with additional steps that you cannot see". It never sees a fact, name or author, not even later. The stored proof and the log have everything.
+- **If it succeeds,** the rule is checked against the current rules again. In the selection harness, it is then added. In the optimization harness, the submission goes the normal way: the tool measures it, and its author accepts it or not. If the author is gone, the agent that now has the area gets the submission with its note.
+- **The agent only hears** "proved, with additional steps that you cannot see". It never sees a fact, name or author, not even later. The stored proof and the log have everything.
 - **If it finds an example that shows that the rule is wrong,** and the evaluator confirms it, the agent gets this example.
+- **It never works on a rule that waits because of its [cost](#costs-before-the-proof).**
 - **One helper at a time,** with a limit of tokens for each rule. Its tokens count for the run, but are listed separately.
 - **It does not delay the first full run.** If it is not ready by then, that run goes without it.
 

@@ -27,7 +27,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
 | 8 | Finding operations | Not started | 4 |
-| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications is built, [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20). The simulator waits for a place for a writer | 4, only for its second part |
+| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications is built, [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20). The simulator gets the next free place for a writer | 4, only for its second part |
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Reviewed,** nothing left to fix. All eight ISAs run on it together with the prover, which also replaces the runs on main after #30 | – |
 | 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. **Reviewed:** four points are fixed, and the reviewer looks at them again. Its last tests wait for 10, and [a higher step limit](#6-problems) for numbers | 10 |
 | 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10 | 10, 11 |
@@ -116,7 +116,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q105](questions.md#q105-what-happens-in-the-optimization-harness-when-the-helper-has-proved-a-rule), [Q106](questions.md#q106-who-gets-the-facts-if-an-area-changes-hands) and [Q107](questions.md#q107-which-tool-lists-the-facts-that-an-agent-may-see), details of facts and the proof helper | B9, B11, and the list of facts in B4 |
+| [Q108](questions.md#q108-a-rule-at-the-same-cost-but-with-smaller-code-does-the-compiler-compare-size-too), [Q109](questions.md#q109-several-rules-in-one-submission) and [Q110](questions.md#q110-a-rule-that-is-cheaper-for-only-some-of-its-constants), details of costs before the proof | Nothing before step 6, except how selection chooses between rules with the same cost |
 
 ## 3. Instructions
 
@@ -571,6 +571,9 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [up to four agents write code at once](decisions.md#order-of-the-work-and-long-tests)
 - 29 December 2026: [the fact about division stays](decisions.md#a-fact-about-division), [which facts agents see, a helper for slow proofs, and what is evaluated after a run](decisions.md#facts-and-the-proof-helper)
 - 29 December 2026: [the order of the two new effects was influenced by the unseen ISA](decisions.md#was-anything-built-or-decided-because-of-microblaze), as the designer reported
+- 29 December 2026, Q105 to Q107: [details of facts and the proof helper](decisions.md#facts-and-the-proof-helper)
+- 29 December 2026: [costs are compared before the proof](decisions.md#costs-before-the-proof), which changes that only proved rules wait because of their cost
+- 29 December 2026: [MicroBlaze still counts as unseen](decisions.md#log-of-exceptions), with the listed exceptions
 
 ## 5. Merged pull requests
 
