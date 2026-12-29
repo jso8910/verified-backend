@@ -8,8 +8,8 @@ use std::{
 
 use emit::names;
 use isa_abi::registers::{Preservation, ReturnAddress};
-use isa_spec::machine::Endianness;
-use model::{Base, IdiomOperand, TargetModel};
+use isa_spec::{machine::Endianness, syntax::AsmInstruction};
+use model::{Access, Base, IdiomOperand, TargetModel};
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use rules::{
     Node, Rule,
@@ -22,7 +22,7 @@ use crate::{
     codegen::{assert_error, format_mir, mir_reg_of, return_mir},
     rules as rule_files,
     run::{call, compile},
-    tools::Tools,
+    tools::{ElfFile, Tools, decode},
 };
 
 /// Stack objects: one of the tested size, and one for the registers' contents,
@@ -1075,6 +1075,51 @@ fn check_long_jumps(tester: &Tester, tools: &Tools) {
     println!("long jumps keep {} registers", registers.len());
 }
 
+/// An instruction in a delay slot must not change what the jump reads, which the
+/// manual of OpenRISC forbids (section 6.3.1), nor access what the jump writes,
+/// such as the return address. Returns how many slots have a useful instruction.
+fn check_slots(model: &TargetModel, mut text: &[u8]) -> usize {
+    let mut code = vec![];
+    while !text.is_empty() {
+        let (instruction, size) = decode(model, text).expect("is an instruction");
+        code.push(instruction);
+        text = &text[size..];
+    }
+    // The registers that an instruction reads and those that it writes.
+    let accessed = |instruction: &AsmInstruction| {
+        let facts = &model.instructions[instruction.form];
+        let operands = facts.operands.iter().zip(&instruction.operands);
+        let named = operands.filter_map(|(facts, value)| {
+            let mut registers = facts.registers.iter();
+            let (_, register) = registers.find(|(number, _)| number == value)?;
+            Some((*register, facts.access))
+        });
+        let all: Vec<_> = named.chain(facts.implicit.iter().copied()).collect();
+        let changeable = |register: &_| model.abi.registers.constant(*register).is_none();
+        let those = |wanted: fn(&Access) -> bool| -> HashSet<_> {
+            let some = all.iter().filter(|(_, access)| wanted(access));
+            some.map(|(r, _)| *r).filter(changeable).collect()
+        };
+        [those(|a| a.read), those(|a| a.write != model::Write::Never)]
+    };
+    let mut used = 0;
+    for (index, jump) in code.iter().enumerate() {
+        let slots = usize::from(model.instructions[jump.form].delay_slots);
+        let [jump_reads, jump_writes] = accessed(jump);
+        for slot in &code[index + 1..][..slots] {
+            let [reads, writes] = accessed(slot);
+            assert!(
+                writes.is_disjoint(&jump_reads)
+                    && writes.is_disjoint(&jump_writes)
+                    && reads.is_disjoint(&jump_writes),
+                "{slot:?} is in a slot of {jump:?}"
+            );
+            used += usize::from(slot.form != model.idioms.nop.form);
+        }
+    }
+    used
+}
+
 /// The same functions with and without instructions in delay slots.
 fn check_delay_slots(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     let model = tester.model;
@@ -1106,14 +1151,20 @@ fn check_delay_slots(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
         &path,
     );
     run.succeeded();
+    let mut used = vec![];
     let [filled, unfilled] = [filler, format!("{}-asm-printer", model.names.triple)].map(|pass| {
         let start = format!("-start-before={pass}");
         let program = compile(model, tools, "slots.s.mir", &run.output, &[&start], &[]);
+        let object = ElfFile::read(&tools.path("slots.s.mir.o"));
+        used.push(check_slots(model, &object.text));
         let mut rng = StdRng::seed_from_u64(1);
         tester.compare(&mut rng, &program, &functions)
     });
-    assert!(filled < unfilled, "no delay slot was filled");
-    println!("delay slots: {filled} instead of {unfilled} instructions ran");
+    assert!(filled < unfilled && used[0] > 0, "no delay slot was filled");
+    println!(
+        "delay slots: {} filled, {filled} instead of {unfilled} instructions ran",
+        used[0]
+    );
 }
 
 /// A call to an address that is loaded right before.
