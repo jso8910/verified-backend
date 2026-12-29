@@ -125,7 +125,7 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 |---|---|
 | `cargo test -p rules --test proofs` | At least one wrong rule for each row of [the table above](#what-needs-care), for each way in which an undefined result spreads, and for each kind of thing that a rule may not change. The random tester and the prover must agree about each. Also the facts that `Rules.cpp` uses and no rule mentions. |
 | `cargo test -p rules --test rules` | The random tester's own tests. The prover gets the same rules, and must agree. |
-| `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. A proved one must pass the random tester. For three toy ISAs, the test lists all changes that are still proved. Each was found harmless by hand. |
+| `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. A proved one must pass the random tester. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
 
@@ -141,6 +141,19 @@ On 29 December 2026, 575 of the 578 hand-written rules were proved, none was wro
 | toymin | 46 | 0 |
 | toymixed | 71 | 0 |
 | toyshort | 56 | 0 |
+
+The same day, all 13955 changed rules of the eight ISAs were tried, with 5 to 20 seconds for each:
+
+| Answer | Changed rules |
+|---|---|
+| Refused before the proof | 1758 |
+| Wrong, and confirmed by the evaluator | 11560 |
+| Can never apply | 58 |
+| Unsupported | 32 |
+| Unknown | 176 |
+| Still proved | 371 |
+
+All of the 371 passed the random tester. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap. No person has checked this. It shows no hole, but it is no proof that there is none.
 
 Not built:
 
