@@ -48,7 +48,7 @@ Pages about the project as a whole:
 - [Next steps](next-steps.md): what to build, in which order
 - [Progress](progress.md): the log of building them, and what is in progress
 - [Deterministic or LLM](deterministic-or-llm.md): who does what
-- [Unsupported ISAs](unsupported.md) and [differences from other LLVM backends](llvm-differences.md)
+- [Unsupported ISAs and features of C](unsupported.md) and [differences from other LLVM backends](llvm-differences.md)
 - [Attribution](attribution.md)
 
 ## How it works

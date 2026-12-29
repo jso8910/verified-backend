@@ -1,10 +1,36 @@
 # Programs of GCC's torture tests that need something which our compilers do not support
-# yet. docs/llvm-differences.md#what-is-missing says what happens instead. The test
-# compiles and runs them too, and fails if one of them works. left-out.txt explains the
-# format.
+# yet. docs/unsupported.md#c-features says what happens instead. The test compiles and
+# runs them too, and fails if one of them works. left-out.txt explains the format.
 
 (-O1, -O2, -Os) A structure of 128 KB is passed by value, which needs more memory than the limit. docs/decisions.md#large-structures-passed-by-value will solve it
   pr23135
+
+(-O0) A structure of 128 KB is passed by value, and the program calculates with vectors of integers
+  pr23135
+
+It calculates with vectors of integers. docs/decisions.md#calculations-with-vectors will solve it
+  pr53645 pr53645-2 pr60960 pr65427 simd-1 simd-2 simd-5 simd-6
+
+(-O0, -O1, -Os) It calculates with vectors of integers. docs/decisions.md#calculations-with-vectors will solve it
+  scal-to-vec2
+
+It calculates with vectors of floating-point numbers
+  20050604-1 20060420-1
+
+(-O0, -O1, -Os) It calculates with vectors of floating-point numbers
+  scal-to-vec1 scal-to-vec3
+
+It passes or returns vectors
+  20050316-1 20050316-2 20050316-3 pr71626-1 pr71626-2
+
+(-O0) It passes or returns vectors
+  simd-4
+
+It uses an element of a vector with a variable index
+  ieee-pr72824-2 pr70903 pr85169
+
+(-O0) It reads a vector as an integer
+  20050607-1
 
 Inline assembly without instructions, which only limits the optimizer
   20001009-2 20020107-1 20030222-1 20050203-1 20061031-1 20071211-1 20071220-1

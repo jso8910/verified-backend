@@ -53,7 +53,7 @@ A test is only useful if the expected result does not come from the code that it
 **Programs that do not count.** There are [two kinds](decisions.md#test-programs):
 
 - **Left out,** in a list for [GCC's tests](../tests/gcc-torture/left-out.txt) and one for [TACLeBench](../tests/tacle-bench/left-out.txt): the program itself cannot work, for example because only GCC does what it expects. "It fails" is not a reason.
-- **[Known failures](../tests/gcc-torture/known-failures.txt)** need something that [our compilers do not support yet](llvm-differences.md#what-is-missing).
+- **[Known failures](../tests/gcc-torture/known-failures.txt)** need something that [our compilers do not support yet](unsupported.md#c-features).
 
 The tests compile and run these programs too, print both lists with the reasons, and fail if a listed program works in the simulator. So the lists stay true.
 

@@ -1,10 +1,37 @@
-# Unsupported ISAs
+# Unsupported
+
+## C features
+
+A compiler that this tool generates refuses these. [Decided](decisions.md#c-features-that-are-refused) on 29 December 2026: it must never ignore or replace one silently if that could change what the program does. The list is not complete yet.
+
+| Feature | Effect |
+|---|---|
+| Stopping the program with `__builtin_trap` | An error that names it, as for all rows up to 128-bit floating point |
+| Traps of sanitizers, with `-fsanitize-trap` | An error |
+| Fences, such as `__atomic_thread_fence`, `__atomic_signal_fence` and `__sync_synchronize` | An error |
+| `__builtin_readcyclecounter` | An error |
+| `__builtin_readsteadycounter` | An error |
+| `__builtin_flt_rounds`, the current rounding mode | An error |
+| Most [fixed-point operations](work-list.md#the-catalogue) | An error |
+| Calculations, comparisons and conversions with 128-bit floating point, which some ABIs use for `long double` | An error |
+| Inline assembly | An error |
+| [Calculations with vectors](decisions.md#calculations-with-vectors), passing and returning them, and access to one element with a variable index | An error |
+| `setjmp` and `longjmp` | Clang refuses the built-in functions with an error |
+| `__builtin_return_address` and `__builtin_frame_address` | An error |
+| `musttail` calls | An error. Other tail calls become normal calls. |
+| Stack objects with more alignment than the stack has | An error |
+| Position-independent code | An error |
+| Thread-local variables | An error |
+
+[Known failures](../tests/gcc-torture/known-failures.txt) of GCC's tests need some of these.
+
+## ISAs
 
 The generator refuses an ISA it cannot handle, with an error that names the reason. A wrong backend is worse than none. Each case below has a test ISA that must be refused.
 
 These are limits of this tool, not of LLVM. Most could be added later.
 
-## Two register banks
+### Two register banks
 
 Some CPUs split their general registers into groups with different abilities. M68k has data registers for arithmetic and address registers for addressing memory. A value may need a copy from one group to the other before it can be used.
 
@@ -14,17 +41,17 @@ The generator refuses an ISA if two register operands, of the same or different 
 
 Condition flags are not a second bank. They are handled as side effects of instructions.
 
-## A stack that grows upwards
+### A stack that grows upwards
 
 On nearly every CPU, pushing data lowers the stack pointer. An upward stack reverses the sign of every frame offset, and changes where arguments and saved registers go. The ABI crate and the frame templates assume a downward stack.
 
-## Overlapping encodings
+### Overlapping encodings
 
 Two instructions overlap when the same bits could mean either one. The CPU, the disassembler and the simulator might then disagree about what a program does. This is an error in the specification, so there is nothing to support. The error names both instructions and shows a pattern that matches both.
 
 A specification may still define a general instruction and give a special case of it another name, such as `mv` for `addi` with zero. That is an alias, not an overlap.
 
-## Accumulator machines
+### Accumulator machines
 
 An accumulator machine has one special register that takes part in almost every calculation. `add x` means "accumulator = accumulator + x". The 6502 and many small microcontrollers work this way.
 
@@ -35,7 +62,7 @@ The usual solution treats some memory locations as registers, then turns each op
 - An instruction reads and writes a 32-bit register that no operand names, other than the stack pointer or the program counter, and no instruction combines two registers into one that an operand names without using memory. A multiply-accumulate instruction beside normal ones is fine.
 - The operands can name too few allocatable registers. They need one for each register operand of the largest instruction, and one more for the address of a spill.
 
-## Register windows
+### Register windows
 
 On most CPUs a function saves the registers it needs to memory. With register windows, as on SPARC, the CPU has a large hidden set of registers and shows a function only part of it, the window. A call slides the window along. The caller's "out" registers become the callee's "in" registers, and the callee gets fresh local registers without saving anything.
 
@@ -46,7 +73,7 @@ The generator refuses an ISA in either of these cases:
 - An instruction chooses a register by a number that depends on the state, such as a window pointer.
 - An instruction copies several fixed registers to other fixed registers at once. A swap is fine, and so are registers that the ABI does not list, such as those that a trap saves.
 
-## Other limits
+### Other limits
 
 | Limit | Reason |
 |---|---|
@@ -61,7 +88,7 @@ The generator refuses an ISA in either of these cases:
 | One instruction each must do nothing, jump to a label, jump to a register and return, without other effects | The generators use them, and no rule supplies them |
 | A call must be one instruction, or up to three: save the return address in a register, push it if the ABI wants it on the stack, and jump | The generators do not search for other sequences. A call through a register is optional. |
 
-## In sequences of instructions
+### In sequences of instructions
 
 An ISA can have these instructions, but [a sequence](target-model.md#sequences-of-instructions), and so a rule, cannot use them:
 
@@ -72,6 +99,6 @@ An ISA can have these instructions, but [a sequence](target-model.md#sequences-o
 | Uses a register with another width than its own, or an operand that can name registers of several widths | The solver would take it for two registers |
 | Writes a register or a byte twice, for the operands and the state that it runs with | The ISA does not say which value stays |
 
-## Cases with limits
+### Cases with limits
 
 Two more cases are accepted, with limits. If an instruction with delay slots writes the address after them when it does not jump, and instructions differ in size, the generators cannot tell that this is a conditional branch. An address other than a base register plus an offset is accepted, but the generators cannot use it for stack slots.

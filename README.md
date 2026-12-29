@@ -20,7 +20,7 @@ A [profile](docs/decisions.md#test-programs) will choose the kind of work, and [
 - ISA and ABI definitions: [isa-spec](https://github.com/jso8910/isa-spec)
 - What is deterministic, and what an LLM does: [overview](docs/deterministic-or-llm.md)
 - How rules are written: [rule files](docs/rules.md)
-- What the generator refuses, and why: [unsupported ISAs](docs/unsupported.md)
+- What the generator refuses, and why: [unsupported ISAs and features of C](docs/unsupported.md)
 - What is different from other LLVM backends: [differences](docs/llvm-differences.md)
 - Working rules: [AGENTS.md](AGENTS.md)
 - Sources: [attribution](docs/attribution.md)
