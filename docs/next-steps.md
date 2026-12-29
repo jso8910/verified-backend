@@ -150,6 +150,7 @@ The first C features to support, in this order (decided on 29 December 2026):
 1. Inline assembly with text. [The workaround for empty inline assembly](decisions.md#empty-inline-assembly) then goes away.
 2. `__builtin_return_address` and `__builtin_frame_address`
 3. Small vectors as arguments and results of functions, as each ABI says. [Calculations with vectors](decisions.md#calculations-with-vectors) are only half useful without them.
+4. Division and conversion of `_BitInt` with more than 64 bits. LLVM's pass `ExpandIRInsts` can split such a division into other operations. Our compilers then stop, because they cannot count the leading zeros of a number with 128 bits. What is missing after that is not known.
 
 ## Smaller improvements
 

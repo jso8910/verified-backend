@@ -50,10 +50,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Questions | Block |
-|---|---|
-| [Q79](questions.md#q79-an-interpreter-for-lanai-exists-after-all), an interpreter for Lanai | Nothing |
-| [Q80](questions.md#q80-large-_bitint-division-llvm-can-do-it-itself), large `_BitInt` division | Nothing |
+None.
 
 ## 3. Instructions
 
@@ -316,6 +313,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [better random inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions), after the merge of the prover and still in phase A
 - 29 December 2026, Q77: [ARM aligns vectors to their size, at most to 8](decisions.md#applying-rules-), if the trial works
 - 29 December 2026, Q78: [vectors as arguments and results](decisions.md#calculations-with-vectors) stay an error in version 1
+- 29 December 2026, Q79: [TrueBit's interpreter](decisions.md#independent-checks-of-the-isa-specifications) is a second check for Lanai, only locally
+- 29 December 2026, Q80: large `_BitInt` division stays an error, and is [on the list for later](next-steps.md#after-version-1)
 
 ## 5. Merged pull requests
 
@@ -395,6 +394,8 @@ Committed directly to main:
 - 29 December 2026, review of the prover with the random tester (ff3a23e and 1cdd243): no false proof on random rules for all eight ISAs, and no contradiction for 1,796 proved rules with 4,000 inputs each. Two mistakes of the tester were already known (Q70). A long run continues correctly after it is killed. Not noticed by any test: `CanBorrow` in `Branches.cpp` always true, and `check_stack_pointer` without implicit writes of the stack pointer. The author looks at both. Mistakes put into the Rust code are still being tried.
 
 - 29 December 2026: the reasons in all questions since 28 December were checked, after Q56. Wrong: "no emulator for Lanai exists" (Q79 asks again), and the reason about `_BitInt` was incomplete (Q80). Wrong without an effect on a decision: "no ISA that we know forbids the same register in two inputs" (Q30), although ARM's `swp` does, which no rule may use anyway. "A real ISA like toyshort is Thumb-1" (Q52), although Thumb-1 can copy the stack pointer to `lr`. The table of costs said that a leading sign shortens all of ARM's multiplications, which is wrong for `umull` and `umlal`, and is corrected. Not read again: the restrictions from the manuals of ARM and Lanai, which name their pages and were reviewed, and the manual of the OR1200.
+
+- 29 December 2026: the costs of the OR1200 were checked against its manual again, as the designer asked. All are right. The newer manual also gives 32 cycles for a division, which came from another core before.
 
 ## 7. Summaries
 
