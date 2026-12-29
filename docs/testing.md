@@ -57,10 +57,12 @@ They run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM programs als
 QEMU does not know Lanai. Clang has a backend for it by Google, which does not use our specification. The check `installed_clang` of `scripts/e2e.sh lanai mc` compiles the same programs with it, and runs them in our simulator. If one goes wrong, the specification, the simulator or Google's backend has a mistake. It needs a Clang with the target `lanai` in the `PATH`, such as the one of Arch Linux.
 
 - **It is no check of single instructions.** It prints the forms that ran, 89 of 243, and those that did not.
-- **Undefined shifts.** For shifts of 64 bits, Google's backend also shifts by amounts that the manual leaves undefined, and then does not use the result. The simulator stops at such a shift, as everywhere. Then only this check runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this: 32 of 156.
-- **Five programs fail because of mistakes in Clang,** and the check names them. It fails if one of them works, so that the list stays right.
+- **Undefined shifts.** For shifts of 64 bits, Google's backend also shifts by amounts that the manual leaves undefined, and then does not use the result. The simulator stops at such a shift, as everywhere. Then only this check runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this: 36 of 176.
+- **Twelve programs fail because of mistakes in Clang,** and the check names them. It fails if one of them works, so that the list stays right.
   - `varargs` at all four levels: a function with variable arguments gets a small `struct` itself, but `va_arg` expects a pointer to it. `LanaiABIInfo` in Clang classifies the argument, but inherits `EmitVAArg` from `DefaultABIInfo`.
-  - `long_branch` at `-O0`: with more than 32 KiB of local variables, `LanaiRegisterInfo::eliminateFrameIndex` puts the address of a variable in the register that holds the value to store.
+  - `long_branch` at `-O0` and `debug_info` at all four levels: with more than 32 KiB of local variables, `LanaiRegisterInfo::eliminateFrameIndex` puts the address of a variable in the register that holds the value to store.
+  - `volatile_structs` at `-O1`, `-O2` and `-Os`: Clang aligns a vector on the stack to 16 bytes, but Lanai's stack is only aligned to 8. LLVM then calculates the address of an element with `or`, which is wrong if the stack pointer is not a multiple of 16.
+- **`vector_layout` is left out,** because it checks how our own compilers align vectors. The test that `-g` changes nothing is also only for them, because Clang writes debug information for Lanai.
 
 ### Benchmark programs
 

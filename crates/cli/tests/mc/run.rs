@@ -405,15 +405,25 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: Tools) {
         target: "lanai",
         machine,
         undefined: AtomicUsize::new(0),
-        // `va_arg` reads a pointer where the caller passed a small struct itself,
-        // and with more than 32 KiB of variables the address of one overwrites the
-        // value to store. LLVM's issues have neither.
+        // - `varargs`: `va_arg` reads a pointer where the caller passed a small
+        //   struct itself.
+        // - `long_branch`, `debug_info`: with more than 32 KiB of variables, the
+        //   address of one overwrites the value to store.
+        // - `volatile_structs`: vectors on the stack are aligned to 16 bytes, but
+        //   the stack only to 8, and an `or` calculates the address.
         mistakes: &[
             "varargs-O0",
             "varargs-O1",
             "varargs-O2",
             "varargs-Os",
             "long_branch-O0",
+            "debug_info-O0",
+            "debug_info-O1",
+            "debug_info-O2",
+            "debug_info-Os",
+            "volatile_structs-O1",
+            "volatile_structs-O2",
+            "volatile_structs-Os",
         ],
     });
     let mut used = check_programs(isa, model, &tools);
@@ -452,6 +462,10 @@ fn stem(file: &Path) -> &str {
 pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
     let mut files = c_files(Path::new(PROGRAMS));
     files.retain(|path| !path.ends_with("runtime.c"));
+    if tools.installed_clang.is_some() {
+        files.retain(|path| !path.ends_with("vector_layout.c"));
+        println!("skipped vector_layout, which checks how our own compiler aligns vectors");
+    }
     let expected = in_parallel(&files, |file| {
         let program = tools.path(&format!("host-{}", stem(file)));
         let options = ["-std=gnu17", "-DVB_HOST", "-O1", "-o"].map(PathBuf::from);
