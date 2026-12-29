@@ -212,6 +212,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q31: [how a sequence of instructions becomes expressions](decisions.md#prover), and clear reasons for refused instructions
 - 29 December 2026, Q18: [the first full runs](next-steps.md#5-first-experiments), their stages, models, evaluation and costs, and [an experiment that starts with Haiku](next-steps.md#future-experiments)
 - 29 December 2026: [MicroBlaze is also compared with GCC](decisions.md#the-isa-that-nobody-used)
+- 29 December 2026: correction to Q18. Starting with a cheaper model is [an idea for the product](next-steps.md#future-wishes), not only an experiment, and [stage 3](next-steps.md#is-a-cheaper-model-first-worth-it) decides about it
 
 ## 5. Merged pull requests
 

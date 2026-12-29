@@ -89,6 +89,16 @@ For each: entries solved, attempts, cost, and quality compared with the hand-wri
 
 For each run also: how much of the work list is proved, unknown or missing, tokens and time, whether all program tests pass, and the size and speed of [the benchmark programs](testing.md#benchmark-programs), with [the warning about them](../README.md).
 
+### Is a cheaper model first worth it?
+
+Stage 3 has the data for this, without extra runs (decided on 29 December 2026). For each kind of task, compare starting with Haiku and moving up with starting with Sonnet:
+
+- **Expected total cost**, including failed attempts. A high failure rate alone does not matter: at the same number of tokens for each entry, Haiku costs 10 to 20 times less than Sonnet, so solving about 1 entry in 10 could already pay for itself. A failed attempt can use more tokens than a successful one, up to the limit, so use the measured numbers.
+- **Time.** Failed attempts take time too.
+- **Quality of the rules.** The stronger model never sees an entry that Haiku solved badly.
+
+The answer can differ by kind. Haiku might be good at constants and fail at comparisons, and would then start only the constants. The groups are small, so the result is a first estimate. It also assumes that the stronger model does as well after a failed attempt as from the start.
+
 ### Costs of the models
 
 Dollars for a million tokens, from [Anthropic's price list](https://platform.claude.com/docs/en/about-claude/pricing) on 29 December 2026. Check it again before the runs.
@@ -128,8 +138,8 @@ Ideas of the designer for later. Nobody works on them now, and they need a desig
 
 - **A tool that finds the costs of instructions** (29 December 2026). The user describes a processor, for example by its name or the repository with its code, and an LLM agent answers with the timing of each instruction. Today, [the designer defines these numbers](decisions.md#combining-).
 - **Rules that jump over their own instructions** (29 December 2026). Only the last instruction of a rule may jump. Look at this again if many ISAs lack rules for minimum, maximum or `select`, which such a jump could write on an ISA without conditional instructions. The prover would have to follow both ways.
+- **A cheaper model first** (29 December 2026), an idea for the final product and not only an experiment. Start an entry with a cheaper model, and move up to a stronger one if it finds no rule within the token limit for an entry. A weaker model cannot make a rule wrong, because every rule is proved. Whether to start with Haiku, and for which kinds of tasks, depends on [stage 3](#is-a-cheaper-model-first-worth-it). If Haiku fails so often that this does not pay off, start with Sonnet.
 
 ## Future experiments
 
 - **Two profiles for the same ISA** (29 December 2026). Generate one backend for each of two [profiles](decisions.md#test-programs), and test both on the hidden programs of both. This shows whether a specialized compiler is really better at its own kind of work, and how much it loses on the other. It needs enough programs of both kinds, the profiles and the optimization harness.
-- **Haiku first** (29 December 2026). Start every entry with Haiku, and pass only the unsolved ones to a stronger model. A weaker model cannot make a rule wrong, because every rule is proved. If this works, it makes generating several backends cheap.
