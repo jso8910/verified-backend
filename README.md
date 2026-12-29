@@ -10,9 +10,18 @@ Work in progress: the deterministic parts are built. The prover can decide about
 
 **This is a goal, not a result.** If a compiler backend is easy to generate, nobody has to share one that is a compromise for all programs. The same CPU could have several, each optimized for a different kind of work, such as signal processing or control code. Each could then make faster code for its own programs than a general one.
 
-A specialized compiler can make other programs slower, but its rules cannot make them wrong, because each rule must be proved for all inputs before it is used. This holds for the rules only. The rest of the backend is [trusted and tested, not proved](docs/prover.md#what-is-trusted), and the prover itself is not built yet.
+A specialized compiler can make other programs slower, but its rules cannot make them wrong, because each rule must be proved for all inputs before it is used. This holds for the rules only. The rest of the backend is [trusted and tested, not proved](docs/prover.md#what-is-trusted).
 
 A [profile](docs/decisions.md#test-programs) will choose the kind of work, and [an experiment](docs/next-steps.md#future-experiments) will test the idea. Version 1 is for 32-bit integer CPUs, so work that needs floating-point or vector instructions, such as inference, has to wait.
+
+## An ISA that the tool has not seen
+
+A tool that only works for the ISAs that it was built with has not reached the goal. So MicroBlaze is kept back as a test.
+
+- **There are no results yet,** and its specification is not written.
+- Its manual, specification, test details and failures are not used to build or change the tool. [The rules and all exceptions](docs/decisions.md#the-isa-that-nobody-used) are public.
+- The tool stays the same because of the results. This section will give the commit of the tool that the runs used. If the tool changes later because of MicroBlaze, the results from before stay here, and MicroBlaze no longer counts as unseen.
+- **The limit:** LLMs probably know MicroBlaze and its GCC backend from their training. So it is new for the tool, but not for the models. The toy ISAs are new for the models, but were used to build the tool.
 
 ## Where to read more
 
@@ -36,6 +45,8 @@ cargo run -p cli -- prove toymin tests/unproved-rules/toymin.rules --seconds 60 
 cargo run -p cli -- generate DIR rv32im or1k    # write LLVM targets to DIR
 scripts/e2e.sh rv32im mc             # build LLVM with the targets and test them
 ```
+
+The OpenRISC compiler needs [a chip with some optional instructions](docs/unsupported.md#openrisc-chips-without-optional-instructions), which an OR1200 with default settings does not have.
 
 `cargo run -p cli -- list` prints the known ISAs. After an intended change of a model, read the difference and run the second command again with `--update`.
 

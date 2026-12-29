@@ -89,7 +89,7 @@ Two rules that are each proved can still give a wrong program together. For exam
 
 These facts about LLVM's order of passes matter here:
 
-1. If an instruction of a rule reads a flag or a fixed register that an earlier one wrote, the rule is one pseudo-instruction at first. `Sequence::passes_value` in `crates/emit/src/sequence.rs` is the only place that decides this. A rule can read flags in no other way, because `check.rs` refuses it. So for all other rules, LLVM may put copies, spills and other instructions in between. They change flags at most, and the prover gives [every instruction new registers](#which-registers-a-proof-is-about).
+1. If an instruction of a rule reads a flag or a fixed register that an earlier one wrote, the rule is one pseudo-instruction at first. `Sequence::passes_value` in `crates/rules/src/sequence.rs` is the only place that decides this. A rule can read flags in no other way, because `check.rs` refuses it. So for all other rules, LLVM may put copies, spills and other instructions in between. They change flags at most, and the prover gives [every instruction new registers](#which-registers-a-proof-is-about).
 2. Until the pass "Post-RA pseudo instruction expansion", no flag is in use between two instructions. Register allocation and "Prologue/Epilogue Insertion" run before it. The latter checks this in every function, in `processFunctionBeforeFrameFinalized`.
 3. After it, flags can be in use between any two instructions, also at the end of a block, because "Branch Probability Basic Block Placement" can split blocks. "Branch relaxation" comes later, then our pass that expands conditional branches, and then the one for delay slots.
 
@@ -160,7 +160,7 @@ Both are [decided](decisions.md#details-of-proofs).
 
 ### Stored proofs
 
-**Not built:** The result is stored with a hash of everything that it depends on: the rule, the ISA specification, the ABI, the meanings of operations and the version of the prover. If one of them changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-). [Where the proofs are](decisions.md#prover) is decided.
+**Not built.** [Decided](decisions.md#stored-proofs): a text file beside the rules, with a hash of everything that a proof depends on. If something changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
 
 ## What is trusted
 

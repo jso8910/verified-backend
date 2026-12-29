@@ -55,6 +55,7 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 | The translation to Z3, in `isa-spec` | |
 | The translation to whole numbers, in `crates/prover` (decided, not built) | Exactly the same value as with 32 bits, also when a result wraps around. It is right because [SMT-LIB](https://smt-lib.org/theories-FixedSizeBitVectors.shtml) defines these operations on bits by whole numbers. |
 | [Intermediate steps](harnesses.md#intermediate-steps) (decided, not built) | That the steps together prove exactly the claim of the rule |
+| [The file with stored proofs](decisions.md#stored-proofs) (decided, not built) | That nobody wrote "proved" into it by hand. Only a repetition of all proofs finds that. |
 | Z3 | That "no counterexample exists" is true. Z3 gives no proof that another program checks. |
 | Rust's compiler, its libraries and the computer | |
 
@@ -91,6 +92,8 @@ The prover assumes these facts. Generated C++, LLVM or the linker must make them
 - A program never does what LLVM's documentation calls undefined.
 
 **The world of a proof is simple.** It has one processor core, and memory that only the program changes. There are no interrupts, no other threads, no memory protection and no code that changes itself. Time, energy and what an attacker could learn from them play no role.
+
+**The check of the stack pointer** (decided, not built) will assume that the first and the last value of a rule are less than 2 GB apart. [Why](decisions.md#the-stack-pointer-inside-a-rule).
 
 ### Why proved rules also work together
 

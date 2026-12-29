@@ -33,7 +33,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 |---|---|---|---|
 | Which registers must differ | Deterministic, from the ISA specification | Yes | 1 |
 | Proof of every rule | Deterministic, with Z3 | No | 2 |
-| Intermediate steps for a proof | **LLM**. Each step is proved. | No | 2, 4 |
+| Intermediate steps for a proof | **LLM**. Each step is proved. [A second LLM](decisions.md#facts-and-the-proof-helper) can help with slow proofs, but never changes the rule. | No | 2, 4 |
 | Which rules are missing | Deterministic, with Z3 | Yes | 3 |
 | Which operations an ISA can do | Deterministic | No | 3 |
 | Search for simple rules | Deterministic | No | 4 |
@@ -43,6 +43,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | Larger patterns that the search does not find | **LLM** | No | 6 |
 | `combine` rules for one ISA | **LLM** | No | 6 |
 | Areas for the agents, and when to stop early | **LLM**, the orchestrator | No | 6 |
+| Whether a rule is in its agent's [area](decisions.md#areas-of-the-optimization-harness) | Deterministic if it fits a list, otherwise **LLM**, the orchestrator | No | 6 |
 | Reports of problems and complaints, and their summary | **LLM**. A report changes nothing by itself. | No | 4, 6 |
 | Costs, benchmarks and conflicts between agents | Deterministic | No | 6 |
 | Which measured submission to accept | **LLM**. Only proved ones can be accepted. | No | 6 |
