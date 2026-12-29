@@ -6,7 +6,12 @@ use std::collections::HashSet;
 use isa_abi::{call::EvenRegister, registers::Preservation};
 use model::TargetModel;
 
-use crate::{Files, arrays::Arrays, forms, names, template::template};
+use crate::{
+    Files,
+    arrays::Arrays,
+    forms, names,
+    template::{Template, template},
+};
 
 pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
     let id = ("ID", &*model.names.id);
@@ -14,6 +19,7 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
     for template in [
         template!("CallLowering.cpp"),
         template!("CallLowering.h"),
+        template!("Combiner.td"),
         template!("FrameLowering.cpp"),
         template!("FrameLowering.h"),
         template!("InstrInfo.cpp"),
@@ -43,6 +49,14 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         template!("WordPlacement.cpp"),
     ] {
         template.fill(files, &[id, name]);
+    }
+    for (path, stage, is_first) in [
+        ("PreLegalizerCombiner.cpp", "PreLegalizer", "true"),
+        ("PostLegalizerCombiner.cpp", "PostLegalizer", "false"),
+    ] {
+        let template = template!("Combiner.cpp");
+        let values = [id, name, ("STAGE", stage), ("IS_FIRST", is_first)];
+        Template { path, ..template }.fill(files, &values);
     }
     emit_abi(model, files)
 }

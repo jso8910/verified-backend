@@ -65,9 +65,19 @@ public:
     return false;
   }
 
+  void addPreLegalizeMachineIR() override {
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(create@ID@PreLegalizerCombinerPass());
+  }
+
   bool addLegalizeMachineIR() override {
     addPass(new Legalizer());
     return false;
+  }
+
+  void addPreRegBankSelect() override {
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(create@ID@PostLegalizerCombinerPass());
   }
 
   bool addRegBankSelect() override {
@@ -110,6 +120,8 @@ extern "C" LLVM_EXTERNAL_VISIBILITY void LLVMInitialize@ID@Target() {
   PassRegistry &PR = *PassRegistry::getPassRegistry();
   initializeGlobalISel(PR);
   initialize@ID@AsmPrinterPass(PR);
+  initialize@ID@PreLegalizerCombinerPass(PR);
+  initialize@ID@PostLegalizerCombinerPass(PR);
   initialize@ID@WordPlacementPass(PR);
   initialize@ID@ExpandBranchesPass(PR);
   initialize@ID@DelaySlotFillerPass(PR);

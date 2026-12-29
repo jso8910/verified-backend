@@ -15,6 +15,7 @@
 - The rule tables were written for this project by Gemini, through the agy command-line tool, and Claude, who rewrote the C++ that applies them.
 - Call lowering in [crates/emit](../crates/emit) follows LLVM's `RISCVCallLowering`, `ARMCallLowering` and `M68kCallLowering`. Gemini wrote a first version through the agy command-line tool, and Claude rewrote most of it and its tests.
 - Instruction selection, legalization, branches and the placement of words near the code were written for this project by Claude. They use the interfaces of LLVM's GlobalISel and `BranchRelaxation`. The idea of words between the instructions follows LLVM's constant island passes, but shares no code with them.
+- The combiner applies the rules in LLVM's `Combine.td`. Claude wrote the pass, which follows LLVM's `RISCVPreLegalizerCombiner`.
 - Stack frames, spills, copies and the delay slot filler were written for this project by Claude. They use the interfaces and default code of LLVM's `TargetFrameLowering` and register scavenger.
 - [crates/sim](../crates/sim) was written for this project by Gemini, through the agy command-line tool, and Claude, who simplified it and rewrote the tests. It reads programs with [`object`](https://github.com/gimli-rs/object), Apache-2.0 OR MIT.
 - The programs in [tests/c](../tests/c) were written for this project by Gemini, through the agy command-line tool, and Claude, who fixed and checked them. `sha256.c` follows FIPS 180-4. The system calls in `tests/c/qemu` have the numbers of Linux. Claude wrote them.

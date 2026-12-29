@@ -94,6 +94,30 @@ pub fn check_unsupported(tools: &Tools) {
     );
 }
 
+/// Checks that LLVM's combining rules run before and after the legalizer, and
+/// that they never make a load of a big-endian value smaller. The smaller load
+/// would need another address.
+pub fn check_combining(model: &TargetModel, tools: &Tools) {
+    let input = fixture("combining.ll");
+    let stage = |name: &str| {
+        let stop = format!("-stop-after={}-{name}-combiner", model.names.triple);
+        let run = tools.llc(&["-O2", &stop, "-o", "-"], &input);
+        run.succeeded();
+        run.output
+    };
+    let before = stage("PreLegalizer");
+    assert!(
+        before.contains("G_SHL") && !before.contains("G_MUL"),
+        "{before}"
+    );
+    assert!(before.contains("G_SEXTLOAD"), "{before}");
+    let little = model.machine.data_endianness == Endianness::Little;
+    assert_eq!(before.contains("(load (s8)"), little, "{before}");
+    let after = stage("PostLegalizer");
+    // The negation of a carry, which only the legalizer makes a comparison.
+    assert!(!after.contains("G_XOR"), "{after}");
+}
+
 /// Renders one `MachineInstr` in MIR syntax from `model`'s operand layout.
 pub fn format_mir(model: &TargetModel, form_idx: usize, operands: &[String]) -> String {
     let layout = layout(model, form_idx);

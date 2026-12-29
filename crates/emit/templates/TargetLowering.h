@@ -4,6 +4,7 @@
 #include "ABI.h"
 #include "MCTargetDesc/MCTargetDesc.h"
 #include "RegisterInfo.h"
+#include "Rules.h"
 #include "llvm/CodeGen/TargetLowering.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 
@@ -35,6 +36,14 @@ public:
   }
 
   bool useSoftFloat() const override { return true; }
+
+  /// Whether a division by a constant should stay one. Otherwise the combiner
+  /// multiplies instead, which needs the upper half of a product.
+  bool isIntDivCheap(EVT VT, AttributeList) const override {
+    using @ID@::RuleOp, @ID@::RuleSelector;
+    return VT.getSizeInBits() > 32 || !RuleSelector::covers(RuleOp::Mul) ||
+           !RuleSelector::covers(RuleOp::Mulhu);
+  }
 
   /// Replaces P_SELECT, which needs new blocks, so the selector cannot do it.
   MachineBasicBlock *

@@ -13,7 +13,7 @@ use std::{
 
 use isa_spec::machine::Endianness;
 use model::TargetModel;
-use sim::{Caller, Program};
+use sim::{Caller, Exit, Program};
 
 use crate::{
     codegen::return_mir,
@@ -236,13 +236,11 @@ impl Machine<'_> {
         library
     }
 
-    /// The exit status, and what the program prints.
-    fn run(&self, tools: &Tools, program: &Path) -> Result<(u32, Vec<u8>), String> {
+    fn run(&self, tools: &Tools, program: &Path) -> Result<Exit, String> {
         match self {
             Self::Simulator(model) => {
                 let exit = load(model, tools, program).run(500_000_000);
-                let exit = exit.map_err(|failure| failure.to_string())?;
-                Ok((exit.status, exit.output))
+                exit.map_err(|failure| failure.to_string())
             }
             Self::Qemu(qemu) => {
                 let mut elf = fs::read(program).unwrap();
@@ -259,7 +257,11 @@ impl Machine<'_> {
                 let run = command.args(["60", qemu.command]).arg(program).output();
                 let run = run.map_err(|error| error.to_string())?;
                 match run.status.code() {
-                    Some(status) => Ok((status as u32, run.stdout)),
+                    Some(status) => Ok(Exit {
+                        status: status as u32,
+                        output: run.stdout,
+                        steps: 0,
+                    }),
                     None => Err(String::from_utf8_lossy(&run.stderr).into()),
                 }
             }
@@ -274,7 +276,9 @@ struct Test {
     expected: Vec<u8>,
 }
 
-/// Runs programs in the simulator, and also in QEMU if it has the ISA.
+/// Runs programs in the simulator, and also in QEMU if it has the ISA. Writes
+/// how many instructions each one executes, and its size in bytes, to a file for
+/// `scripts/compare-quality.sh`.
 fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) {
     let machines = [
         Some(Machine::Simulator(model)),
@@ -290,17 +294,25 @@ fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[T
         let found = in_parallel(tests, |test| {
             let objects = test.objects.as_ref()?;
             let program = link(tools, &test.name, objects, &library, &[]);
-            let (status, output) = machine.run(tools, &program)?;
-            if status != 0 {
-                return Err(format!("exit status {status}"));
+            let exit = machine.run(tools, &program)?;
+            if exit.status != 0 {
+                return Err(format!("exit status {}", exit.status));
             }
-            let texts = [&output, &test.expected].map(|output| String::from_utf8_lossy(output));
+            let texts =
+                [&exit.output, &test.expected].map(|output| String::from_utf8_lossy(output));
             let mut lines = texts[0].lines().zip(texts[1].lines());
-            match output == test.expected {
-                true => Ok(()),
+            match exit.output == test.expected {
+                true => Ok((exit.steps, ElfFile::read(&program).text.len())),
                 false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
             }
         });
+        if let Machine::Simulator(_) = machine {
+            let quality = tests.iter().zip(&found).filter_map(|(test, result)| {
+                let (steps, size) = result.as_ref().ok()?;
+                Some(format!("{}\t{steps}\t{size}\n", test.name))
+            });
+            tools.write(&format!("{kind}.quality"), &quality.collect::<String>());
+        }
         let before = problems.len();
         problems.extend(tests.iter().zip(&found).filter_map(|(test, result)| {
             let error = result.as_ref().err()?;
