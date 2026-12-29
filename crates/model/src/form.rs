@@ -1,6 +1,6 @@
 //! One assembly form with its effects resolved: fixed fields are constants, and
 //! operand fields are parts of virtual registers (see [`crate::context`]).
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use isa_spec::{
     bit::{Bit, BitPattern},
@@ -562,15 +562,27 @@ fn allowed(context: &Context, syntax: &ResolvedForm, index: usize) -> Expr {
 /// This says what [`ResolvedForm::is_encoding`] says of a word, but unknown
 /// operands need an expression. So it uses the patterns and adds what they lack.
 pub(crate) fn encodable(syntax: &ResolvedForm, chosen: &[Option<u64>], raw: &[Expr]) -> Expr {
-    matches_form(syntax, syntax.incomplete_patterns(), chosen, raw)
+    let raw: Vec<_> = raw.iter().cloned().map(Some).collect();
+    matches_form(syntax, syntax.incomplete_patterns(), chosen, &raw)
 }
 
-/// [`encodable`], if `patterns` are the incomplete ones of the form.
+/// Whether the form has an encoding with these raw operands, for some choice of
+/// those that are `None`.
+pub fn is_possible(syntax: &ResolvedForm, raw: &[Option<Expr>]) -> Expr {
+    let chosen = raw.iter().map(|raw| {
+        let raw = constant_value(raw.as_ref()?)?;
+        Some(raw.value as u64)
+    });
+    let chosen: Vec<_> = chosen.collect();
+    matches_form(syntax, syntax.incomplete_patterns(), &chosen, raw)
+}
+
+/// [`is_possible`], if `patterns` are the incomplete ones of the form.
 fn matches_form(
     syntax: &ResolvedForm,
     patterns: &[BitPattern],
     chosen: &[Option<u64>],
-    raw: &[Expr],
+    raw: &[Option<Expr>],
 ) -> Expr {
     let encodings = patterns.iter();
     let encodings: Vec<_> = encodings.filter(|e| fits(syntax, e, chosen)).collect();
@@ -587,7 +599,9 @@ fn matches_form(
         });
         patterns.collect()
     };
-    let mut related: Vec<usize> = (0..raw.len()).filter(|&i| chosen[i].is_none()).collect();
+    let unknown = (0..raw.len()).filter_map(|i| Some((i, raw[i].clone()?)));
+    let unknown: BTreeMap<_, _> = unknown.filter(|(i, _)| chosen[*i].is_none()).collect();
+    let mut related: Vec<usize> = unknown.keys().copied().collect();
     let mut conditions = vec![];
     // Most operands do not depend on others: each of their patterns occurs with
     // each pattern of the others. Asking about them alone needs far fewer cases.
@@ -595,17 +609,20 @@ fn matches_form(
         let others: Vec<_> = related.iter().copied().filter(|i| *i != index).collect();
         let alone = together(&[index]);
         if alone.len() * together(&others).len() == together(&related).len() {
-            conditions.push(matches_any(&raw[index], &alone));
+            conditions.push(matches_any(&unknown[&index], &alone));
             related = others;
         }
     }
     if !related.is_empty() {
-        let whole = concat(related.iter().map(|&i| raw[i].clone()));
+        let whole = concat(related.iter().map(|i| unknown[i].clone()));
         conditions.push(matches_any(&whole, &together(&related)));
     }
     // The patterns also match two equal registers where the ISA forbids them.
     let distinct = syntax.distinct.iter();
-    conditions.extend(distinct.map(|&[a, b]| negate(same_number(&raw[a], &raw[b]))));
+    conditions.extend(distinct.filter_map(|&[a, b]| {
+        let is_same = same_number(raw[a].as_ref()?, raw[b].as_ref()?);
+        Some(negate(is_same))
+    }));
     all(conditions)
 }
 
@@ -1033,8 +1050,10 @@ mod tests {
                         seed: 0,
                         operands: operands.to_vec(),
                     };
-                    let answer =
-                        context.evaluate(&matches_form(&form, &patterns, &chosen, &raw), &sample);
+                    let answer = context.evaluate(
+                        &matches_form(&form, &patterns, &chosen, &raw.clone().map(Some)),
+                        &sample,
+                    );
                     let operands = form.operands.iter().zip(values);
                     let bits = operands.fold(word(&form.pattern.bits), |bits, (operand, value)| {
                         bits | operand.insert(value)

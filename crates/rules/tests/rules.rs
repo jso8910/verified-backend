@@ -9,6 +9,7 @@ use rules::{
     RuleSet,
     registers::{Assignment, Registers},
     test::test,
+    work_list::{Entry, Warning, WorkList},
 };
 
 const RUNS: usize = 1000;
@@ -52,6 +53,23 @@ impl Target for &TargetModel<'_> {
     }
 }
 
+/// The entries of the work list for which the compiler would fail, by name.
+fn errors(model: &TargetModel, text: &str) -> Vec<Entry> {
+    let rules = RuleSet::parse(model, text).unwrap();
+    let list = WorkList::new(model, &rules).unwrap();
+    list.errors().cloned().collect()
+}
+
+fn warnings(model: &TargetModel, text: &str) -> Vec<Warning> {
+    let rules = RuleSet::parse(model, text).unwrap();
+    WorkList::new(model, &rules).unwrap().warnings
+}
+
+fn missing(model: &TargetModel, text: &str) -> Vec<String> {
+    let errors = errors(model, text).into_iter();
+    errors.map(|entry| entry.name).collect()
+}
+
 /// Reads rules and tests each one.
 fn check(target: impl Target, text: &str) -> Result<(), String> {
     target.with(|model| {
@@ -79,30 +97,35 @@ fn toymin_is_complete() {
     passes(toymin(), text);
     let (machine, abi) = toymin();
     let model = TargetModel::derive(&machine, &abi).unwrap();
-    let missing = |text: &str| {
-        RuleSet::parse(&model, text)
-            .unwrap()
-            .missing(&model)
-            .unwrap()
-    };
-    assert_eq!(missing(text), [""; 0]);
+    assert_eq!(missing(&model, text), [""; 0]);
 
     let without = |name: &str| {
         let rules = text.split("\n\n");
         let others = rules.filter(|rule| rule.lines().next() != Some(name));
         let others: Vec<_> = others.collect();
         assert!(others.join("\n\n").len() < text.len(), "{name}");
-        missing(&others.join("\n\n"))
+        errors(&model, &others.join("\n\n"))
     };
-    assert_eq!(without("select sub"), ["`sub`"]);
+    let names = |name: &str| -> Vec<_> {
+        let errors = without(name).into_iter();
+        errors.map(|entry| entry.name).collect()
+    };
+    assert_eq!(names("select sub"), ["`sub`"]);
     // The rewrites of `sext8` and `sext16` need shifts by constants, which
     // the general shift also covers.
-    assert_eq!(without("select shl_constant"), [""; 0]);
-    assert_eq!(without("rewrite sext8"), ["`sext8`", "`load8s`"]);
-    assert_eq!(without("select symbol"), ["the address of a symbol"]);
-    assert!(without("select constant")[0].starts_with("the constant 0x"));
+    assert_eq!(names("select shl_constant"), [""; 0]);
+    assert_eq!(names("rewrite sext8"), ["`sext8`", "`load8s`"]);
+    assert_eq!(
+        names("select symbol"),
+        ["the address of a symbol", "the address of a far jump"]
+    );
+    // Rules that make constants for other operations need it too.
+    let constant = &without("select constant")[0];
+    assert_eq!(constant.name, "a constant");
+    let problem = constant.problem.as_ref().unwrap();
+    assert!(problem.contains("#c = 0x"), "{problem}");
     // `ges` is the opposite, and `gts` the opposite with swapped operands.
-    assert_eq!(without("select branch_lts"), [""; 0]);
+    assert_eq!(names("select branch_lts"), [""; 0]);
 }
 
 #[test]
@@ -421,10 +444,7 @@ fn coverage_needs_general_rules_that_end() {
           (branch (eq $a 0) @l)
           BEQ ra=$a rb=$a target=@l
         ";
-    let missing = RuleSet::parse(&model, text)
-        .unwrap()
-        .missing(&model)
-        .unwrap();
+    let missing = missing(&model, text);
     for name in ["`add`", "`xor`", "a branch on `eq`"] {
         assert!(missing.contains(&name.into()), "{name}: {missing:?}");
     }
@@ -438,10 +458,7 @@ fn rewrites_of_optional_operations_need_rules() {
     let (machine, abi) = toymin();
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let basic = include_str!("../../../tests/unproved-rules/toymin.rules");
-    let missing = |rule: &str| {
-        let set = RuleSet::parse(&model, &format!("{basic}\n{rule}\n")).unwrap();
-        set.missing(&model).unwrap()
-    };
+    let missing = |rule: &str| missing(&model, &format!("{basic}\n{rule}\n"));
     let general = "rewrite rotr\n (rotr $a $b)\n \
         (or (shru $a (and $b 31)) (shl $a (and (sub 0 $b) 31)))\n";
     let constant = "rewrite rotr_constant\n (rotr $a #c)\n \
@@ -500,10 +517,13 @@ fn rewrites_of_optional_operations_need_rules() {
     assert_eq!(missing(&[rotl_a, rotl_b].join("\n")), ["`rotl`"]);
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n (sub (rotl $a 0) #(-c))\n";
     assert!(missing(add).contains(&"`add`".into()));
-    // This one would end, but nothing checks that.
+    // This one ends, but only after more steps than the list follows. It says so.
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n \
         (add (add $a 100000) #(c - 100000))\n";
-    assert!(missing(add).contains(&"`add`".into()));
+    assert_eq!(missing(add), [""; 0]);
+    let warnings = warnings(&model, &format!("{basic}\n{add}"));
+    let is_undecided = |w: &Warning| w.rule == "add_big" && w.text.contains("leads back to itself");
+    assert!(warnings.iter().any(is_undecided), "{warnings:?}");
 }
 
 /// The same for constants, symbols, comparisons and branches.
@@ -512,61 +532,66 @@ fn other_rewrites_need_rules() {
     let (machine, abi) = toymin();
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let basic = include_str!("../../../tests/unproved-rules/toymin.rules");
-    let missing = |rule: &str| {
-        let set = RuleSet::parse(&model, &format!("{basic}\n{rule}\n")).unwrap();
-        set.missing(&model).unwrap()
+    // The compiler prefers a rule for the same operation that is no rewrite, so
+    // this one is left out.
+    let instead_of = |other: &str, rule: &str| {
+        let all = basic.split("\n\n").chain([rule]);
+        let left = all.filter(|text| other.is_empty() || text.lines().next() != Some(other));
+        left.collect::<Vec<_>>().join("\n\n")
     };
-    let contains = |rule: &str, name: &str| {
-        let found = missing(rule);
-        assert!(
-            found.iter().any(|n| n.starts_with(name)),
-            "{rule}: {found:?}"
-        );
+    let is_open = |other: &str, rule: &str, name: &str, problem: &str| {
+        let found = errors(&model, &instead_of(other, rule));
+        let is_this = |entry: &Entry| {
+            let text = entry.problem.as_deref().unwrap_or_default();
+            entry.name.starts_with(name) && text.contains(problem)
+        };
+        assert!(found.iter().any(is_this), "{rule}: {found:?}");
     };
     // A constant from two others. Only one of them has a rule for its operation.
-    let halves = "rewrite halves\n (value #c)\n if (c & 0xffff) != 0 && c > 0xffff\n ";
+    let halves = "rewrite halves\n (value #c)\n if (c & 0xffff) != 0\n ";
     let good = format!("{halves}(or #(c & 0xffff0000) #(c & 0xffff))\n");
-    assert_eq!(missing(&good), [""; 0]);
-    contains(
-        &format!("{halves}(rotl #(c & 0xffff0000) #(c & 0xffff))\n"),
-        "a constant",
-    );
-    // Into itself, and into one that leads back.
-    contains(
-        "rewrite same\n (value #c)\n if c > 0xffff\n (or #c 0)\n",
-        "the constant",
-    );
-    contains(
-        "rewrite pair\n (value #c)\n if c > 0xffff\n (xor #(c ^ 1) 1)\n",
-        "the constant",
-    );
-
-    contains(
-        "rewrite bad_symbol\n (value @s)\n (rotl @s 0)\n",
-        "the address of a symbol",
-    );
-    contains(
-        "rewrite bad_ltu\n (ltu $a $b)\n (ltu (rotl $a 0) $b)\n",
-        "`ltu`",
-    );
-    contains(
-        "rewrite bad_select\n (select (ltu $a $b) $c $d)\n (select (ltu $a $b) (rotl $c 0) $d)\n",
-        "`select`",
-    );
-    let branch = "rewrite other_branch\n (branch (ltu $a #c) @l)\n ";
+    let bad = format!("{halves}(rotl #(c & 0xffff0000) #(c & 0xffff))\n");
+    let constant = "select constant";
+    let low = "select low\n (value #c)\n if c > 0 && c <= 0xffff\n ORI rd=$dst ra=$zero imm=c\n";
+    let low = low.replace(" ORI", " LUI rd=$zero imm=0\n ORI");
+    let with_low = |rule: &str| format!("{low}\n{rule}");
     assert_eq!(
-        missing(&format!("{branch}(branch (ne (ltu $a #c) 0) @l)\n")),
+        missing(&model, &instead_of(constant, &with_low(&good))),
         [""; 0]
     );
-    contains(
-        &format!("{branch}(branch (ne (rotl $a #c) 0) @l)\n"),
-        "a branch on `ltu`",
+    is_open(constant, &with_low(&bad), "a constant", "#c = 0x");
+    // The compiler never uses the bad one if a rule for all constants is there.
+    let unused = format!("{basic}\n{bad}");
+    assert_eq!(missing(&model, &unused), [""; 0]);
+    let warnings = warnings(&model, &unused);
+    let is_unused = |w: &Warning| w.rule == "halves" && w.text.contains("never used");
+    assert!(warnings.iter().any(is_unused), "{warnings:?}");
+    // Into itself, and into one that leads back.
+    for replacement in ["(or #c 0)", "(xor #(c ^ 1) 1)"] {
+        let rule = format!("rewrite same\n (value #c)\n if (c & 0xffff) != 0\n {replacement}\n");
+        is_open(constant, &rule, "a constant", "`same` leads back to itself");
+    }
+
+    let bad = "rewrite bad_symbol\n (value @s)\n (rotl @s 0)\n";
+    is_open(
+        "select symbol",
+        bad,
+        "the address of a symbol",
+        "no rule applies",
     );
+    let bad = "rewrite bad_ltu\n (ltu $a $b)\n (ltu (rotl $a 0) $b)\n";
+    is_open("select ltu", bad, "`ltu`", "");
+    let bad =
+        "rewrite bad_select\n (select (ltu $a $b) $c $d)\n (select (ltu $a $b) (rotl $c 0) $d)\n";
+    is_open("", bad, "`select`", "");
+    let branch = "rewrite other_branch\n (branch (ltu $a #c) @l)\n ";
+    let good = format!("{branch}(branch (ne (ltu $a #c) 0) @l)\n");
+    assert_eq!(missing(&model, &instead_of("", &good)), [""; 0]);
+    let bad = format!("{branch}(branch (ne (rotl $a #c) 0) @l)\n");
+    is_open("", &bad, "a branch on `ltu`", "`other_branch`");
     // The compiler can swap the operands, so this never ends.
-    contains(
-        &format!("{branch}(branch (gtu #c $a) @l)\n"),
-        "a branch on `ltu`",
-    );
+    let endless = format!("{branch}(branch (gtu #c $a) @l)\n");
+    is_open("", &endless, "a branch on `ltu`", "leads back to itself");
 }
 
 #[test]

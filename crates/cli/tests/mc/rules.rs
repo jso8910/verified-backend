@@ -16,7 +16,11 @@ pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
         .join(format!("../../tests/unproved-rules/{isa}.rules"));
     let text =
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-    RuleSet::parse(model, &text).expect("valid rule file")
+    let set = RuleSet::parse(model, &text).expect("valid rule file");
+    match std::env::var_os("VB_ONLY_REQUIRED") {
+        Some(_) => set.only_required(model).expect("complete rules"),
+        None => set,
+    }
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {

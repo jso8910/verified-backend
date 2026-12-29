@@ -17,6 +17,8 @@ pub mod conditions {
     pub use crate::context::{all, any, both, either, negate};
 }
 
+pub use form::is_possible;
+
 use isa_abi::Abi;
 use isa_spec::{
     isa_specification::ArchitecturalRegister, machine::Machine, syntax::ResolvedSyntax,

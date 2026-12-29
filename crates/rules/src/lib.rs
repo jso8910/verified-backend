@@ -4,13 +4,16 @@
 //! rules are stand-ins: [`test`] runs each one on random inputs, which finds
 //! mistakes but proves nothing. `docs/rules.md` describes the file format.
 mod check;
+mod compiler;
 pub mod fits;
 pub mod number;
 pub mod operation;
 mod parse;
+mod paths;
 pub mod registers;
 pub mod select;
 pub mod test;
+pub mod work_list;
 
 pub use check::{pool_address, unequal_inputs};
 
