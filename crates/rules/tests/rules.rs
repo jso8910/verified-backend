@@ -19,7 +19,7 @@ use rules::{
     RuleSet,
     registers::{Assignment, Registers},
     test::{Case, Failure, Placement, test},
-    work_list::{Entry, Warning, WorkList},
+    work_list::{Entry, State as Coverage, Warning, WorkList},
 };
 
 use common::{
@@ -576,12 +576,26 @@ fn rewrites_of_optional_operations_need_rules() {
     assert_eq!(rotl.name, "`rotl`");
     let problem = rotl.problem.as_deref().unwrap();
     assert!(problem.contains("shifts a number by"), "{problem}");
-    // This one ends, but only after more steps than the list follows. It says so.
+    // These end, but only after more steps than the list follows. A required entry is
+    // open then, and an optional one gets a warning. Both show where it gave up.
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n \
         (add (add $a 100000) #(c - 100000))\n";
-    assert_eq!(missing(add), [""; 0]);
-    let warnings = warnings(&model, &format!("{basic}\n{add}"));
-    let is_undecided = |w: &Warning| w.rule == "add_big" && w.text.contains("leads back to itself");
+    let open = errors(&model, &format!("{basic}\n{add}"));
+    let add = open.iter().find(|entry| entry.name == "`add`").unwrap();
+    assert_eq!(add.state, Coverage::Open);
+    let gave_up = "gave up at this chain of rewrites:";
+    let problem = add.problem.as_deref().unwrap();
+    let start = "the result of the rewrite `add_big`: not decided, for example for ";
+    assert!(problem.starts_with(start), "{problem}");
+    let end = format!("The tool {gave_up} `add_big` 21 times");
+    assert!(problem.ends_with(&end), "{problem}");
+
+    let rotl_c = "rewrite rotl_c\n (rotl $a #c)\n if c > 0\n (rotl $a #(c - 1))\n";
+    let all = format!("{basic}\n{rotl_b}\n{rotl_c}");
+    assert_eq!(errors(&model, &all).len(), 0);
+    let chain = format!("the tool {gave_up} `rotl_c` 21 times");
+    let warnings = warnings(&model, &all);
+    let is_undecided = |w: &Warning| w.rule == "rotl_c" && w.text.contains(&chain);
     assert!(warnings.iter().any(is_undecided), "{warnings:?}");
 }
 

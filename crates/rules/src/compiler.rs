@@ -162,6 +162,8 @@ pub enum Free {
 struct State {
     path: Path,
     free: Vec<ArchitecturalRegister>,
+    /// See [`Answer::used`].
+    used: Vec<Option<usize>>,
 }
 
 /// What `RuleSelector::select` returns in each case.
@@ -208,15 +210,31 @@ pub struct Compiler<'a> {
     solver: Solver,
 }
 
+/// A case that needs more rewrites than this follows.
+#[derive(Debug)]
+pub struct Undecided {
+    /// The rewrites that led to each other, the first one first.
+    pub chain: Vec<String>,
+    pub example: Constants,
+}
+
 /// What happens to a tree.
 #[derive(Debug, Default)]
 pub struct Answer {
     /// Constants for which no rule helps, in one example for each case.
     pub failed: Vec<Constants>,
-    /// Rules that may be applied forever. This could not be decided.
-    pub undecided: Vec<String>,
+    /// Where rewrites were not followed any further. This could not be decided.
+    pub undecided: Vec<Undecided>,
     /// Whether it needs a branch around a copy.
     pub uses_branch: bool,
+    /// Whether some of `failed` are about the replacement of a rewrite. The
+    /// compiler can still find another way then, which the list does not accept.
+    pub is_rewrite_wrong: bool,
+    /// If the tree has no unknown constants: the rules whose instructions the
+    /// compiler inserts, in this order, and `None` for a branch around a copy.
+    /// `Compiler::rules` has them in the same order. A test compares this with
+    /// the compiler.
+    pub used: Vec<Option<usize>>,
 }
 
 /// What a selector may do.
@@ -577,17 +595,24 @@ impl<'a> Compiler<'a> {
             [path, _] = selector.split(path.take().expect("just made"), limits)?;
         }
         let path = path.ok_or("no constants meet the condition")?;
-        let state = State { path, free };
+        let state = State {
+            path,
+            free,
+            used: vec![],
+        };
         let tree = Rc::new(tree);
-        let failed = match &*tree {
+        let outcome = match &*tree {
             Tree::Operation(Operation::Branch, _) => selector.branch(&tree, state)?,
-            Tree::Operation(Operation::Store(_), _) => selector.select(&tree, None, state)?.failed,
+            Tree::Operation(Operation::Store(_), _) => selector.select(&tree, None, state)?,
             _ => {
                 let result = result.map_or_else(|| selector.new_virtual(), Register::Physical);
-                selector.select(&tree, Some(result), state)?.failed
+                selector.select(&tree, Some(result), state)?
             }
         };
-        selector.fail(failed);
+        if let ([state], false) = (&*outcome.done, tree.has_unknown()) {
+            selector.answer.used.clone_from(&state.used);
+        }
+        selector.fail(outcome.failed);
         Ok(selector.answer)
     }
 
@@ -814,13 +839,13 @@ impl Selector<'_> {
     }
 
     /// `RuleSelector::branch`, which needs no jump after it here.
-    fn branch(&mut self, tree: &Rc<Tree>, state: State) -> Result<Vec<State>, String> {
+    fn branch(&mut self, tree: &Rc<Tree>, state: State) -> Result<Outcome, String> {
         let opposite = Rc::new(reversed(tree));
-        let mut failed = vec![];
-        for state in self.apply_rules(tree, None, state)?.failed {
-            failed.extend(self.apply_rules(&opposite, None, state)?.failed);
-        }
-        Ok(failed)
+        let mut outcome = self.apply_rules(tree, None, state)?;
+        self.retry(&mut outcome, |this, state| {
+            this.apply_rules(&opposite, None, state)
+        })?;
+        Ok(outcome)
     }
 
     /// Continues each case with another attempt.
@@ -882,8 +907,12 @@ impl Selector<'_> {
             self.fall_back(&root, result, &mut outcome)?;
         }
         // New registers never run out, so the cases need not stay apart.
-        if self.mode.makes_registers && outcome.failed.is_empty() && !outcome.done.is_empty() {
-            outcome.done = vec![start];
+        if self.mode.makes_registers
+            && outcome.failed.is_empty()
+            && let [first, ..] = &mut *outcome.done
+        {
+            let used = std::mem::take(&mut first.used);
+            outcome.done = vec![State { used, ..start }];
         }
         self.copies -= usize::from(is_copy);
         Ok(outcome)
@@ -996,6 +1025,9 @@ impl Selector<'_> {
                 this.select(value, Some(register), state)
             })?;
         }
+        for state in &mut outcome.done {
+            state.used.push(None);
+        }
         Ok(outcome)
     }
 
@@ -1011,7 +1043,11 @@ impl Selector<'_> {
             unreachable!("the root is an operation");
         };
         let mut outcome = Outcome::default();
-        let State { mut path, free } = state;
+        let State {
+            mut path,
+            free,
+            used,
+        } = state;
         for (index, prepared) in compiler.rules.iter().enumerate() {
             if !self.is_used[index]
                 || !prepared.rule.serves(*operation)
@@ -1038,12 +1074,13 @@ impl Selector<'_> {
                     let state = State {
                         path,
                         free: free.clone(),
+                        used: used.clone(),
                     };
                     outcome.extend(match &prepared.rule.action {
                         Action::Rewrite(node) => {
                             self.rewrite(index, node, &found, result, state)?
                         }
-                        Action::Select(_) => self.emit(prepared, &found, slots, state)?,
+                        Action::Select(_) => self.emit(index, &found, slots, state)?,
                     });
                 }
                 match no {
@@ -1052,7 +1089,7 @@ impl Selector<'_> {
                 }
             }
         }
-        outcome.failed.push(State { path, free });
+        outcome.failed.push(State { path, free, used });
         Ok(outcome)
     }
 
@@ -1096,12 +1133,13 @@ impl Selector<'_> {
     /// Fills the slots, and copies operands that an instruction changes.
     fn emit(
         &mut self,
-        prepared: &Prepared,
+        index: usize,
         found: &Match,
         slots: Vec<Option<Register>>,
         state: State,
     ) -> Result<Outcome, String> {
-        let model = self.compiler.model;
+        let compiler = self.compiler;
+        let (model, prepared) = (compiler.model, &compiler.rules[index]);
         let mut outcome = Outcome::default();
         let mut cases = vec![(state, slots)];
         for (slot, name) in prepared.slots.names.iter().enumerate() {
@@ -1139,7 +1177,8 @@ impl Selector<'_> {
             }
             cases = next;
         }
-        for (state, slots) in cases {
+        for (mut state, slots) in cases {
+            state.used.push(Some(index));
             outcome.extend(self.copy_changed(prepared, &slots, state)?);
         }
         Ok(outcome)
@@ -1253,8 +1292,19 @@ impl Selector<'_> {
             if repeats >= MAX_REPEATS {
                 return Err(format!("the rewrite `{name}` leads back to itself forever"));
             }
-            if !self.answer.undecided.contains(name) {
-                self.answer.undecided.push(name.clone());
+            // Once there were too many in total, every other one stops here too.
+            let mut undecided = self.answer.undecided.iter();
+            let is_new = match self.rewrites.len() >= MAX_REWRITES {
+                true => !undecided.any(|other| other.chain.last() == Some(name)),
+                false => undecided.next().is_none(),
+            };
+            if is_new {
+                let chain = self.rewrites.iter().map(|(index, _)| *index).chain([index]);
+                let names = chain.map(|index| compiler.rules[index].rule.name.clone());
+                self.answer.undecided.push(Undecided {
+                    chain: names.collect(),
+                    example: example.clone(),
+                });
             }
             return Ok(Outcome::default());
         }
@@ -1284,7 +1334,8 @@ impl Selector<'_> {
         self.rewrites.pop();
         // Another branch or comparison can hide that a rewrite does not work. It is
         // a mistake all the same.
-        if self.mode.makes_registers && !self.mode.is_allocated {
+        if self.mode.makes_registers && !self.mode.is_allocated && !outcome.failed.is_empty() {
+            self.answer.is_rewrite_wrong = true;
             self.fail(std::mem::take(&mut outcome.failed));
         }
         Ok(outcome)

@@ -2,7 +2,7 @@
 //!
 //! `docs/work-list.md` describes the list, also as JSON.
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
 };
 
@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::{
     Action, Node, Rule, RuleSet,
     check::unusable,
-    compiler::{Answer, Compiler, Free, Register, Stage, Tree},
+    compiler::{Answer, Compiler, Free, Register, Stage, Tree, Undecided},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
     paths::name as constant_name,
@@ -767,7 +767,11 @@ impl<'a> Review<'a> {
 
     /// The state of an entry and what is wrong with it. Also adds rewrites that
     /// may never end.
-    fn state(&self, wanted: &Wanted, undecided: &mut BTreeSet<String>) -> (State, Option<String>) {
+    fn state(
+        &self,
+        wanted: &Wanted,
+        undecided: &mut BTreeMap<String, String>,
+    ) -> (State, Option<String>) {
         let bad = match wanted.entry.is_required {
             true => State::Open,
             false => State::Broken,
@@ -779,14 +783,24 @@ impl<'a> Review<'a> {
             return (State::Open, self.only_some(*operation));
         }
         let mut uses_branch = false;
+        // An optional entry that is not decided gets only a warning.
+        let mut is_decided = |answer: &Answer, text: &str, constants: &[String]| {
+            for case in &answer.undecided {
+                let last = case.chain.last().expect("one was not followed").clone();
+                undecided.entry(last).or_insert_with(|| chain_of(case));
+            }
+            if let Some(example) = answer.failed.first() {
+                return Err(example_of(text, constants, example));
+            }
+            match answer.undecided.first() {
+                Some(case) if wanted.entry.is_required => Err(gave_up(text, constants, case)),
+                _ => Ok(()),
+            }
+        };
         let mut check = |answer: Result<Answer, String>, text: &str, constants: &[String]| {
             let answer = answer?;
-            undecided.extend(answer.undecided);
             uses_branch |= answer.uses_branch;
-            match answer.failed.first() {
-                None => Ok(()),
-                Some(example) => Err(example_of(text, constants, example)),
-            }
+            is_decided(&answer, text, constants)
         };
         let result = if let Need::Frame(tasks) = need {
             tasks.iter().try_for_each(|task| {
@@ -820,8 +834,14 @@ impl<'a> Review<'a> {
             State::Covered
         };
         for (index, rule) in rewrites {
-            if let Err(problem) = self.check_rewrite(index, undecided) {
-                return (bad, Some(format!("the rewrite `{}`: {problem}", rule.name)));
+            if let Err(problem) = self.check_rewrite(index, &mut is_decided) {
+                return (
+                    bad,
+                    Some(format!(
+                        "the result of the rewrite `{}`: {problem}",
+                        rule.name
+                    )),
+                );
             }
         }
         (covered, None)
@@ -829,7 +849,11 @@ impl<'a> Review<'a> {
 
     /// Selects the program that a rewrite is for, also with constants as its
     /// operands.
-    fn check_rewrite(&self, index: usize, undecided: &mut BTreeSet<String>) -> Result<(), String> {
+    fn check_rewrite(
+        &self,
+        index: usize,
+        mut is_decided: impl FnMut(&Answer, &str, &[String]) -> Result<(), String>,
+    ) -> Result<(), String> {
         let rule = self.compiler.rules().nth(index).expect("it is in the list");
         let mut registers = vec![];
         rule.pattern.visit(&mut |node| {
@@ -848,10 +872,7 @@ impl<'a> Review<'a> {
         for known in choices {
             let (tree, constants) = self.compiler.program(index, &known)?;
             let answer = self.select(tree, constants.len())?;
-            undecided.extend(answer.undecided);
-            if let Some(example) = answer.failed.first() {
-                return Err(example_of("no rule for its result", &constants, example));
-            }
+            is_decided(&answer, "", &constants)?;
         }
         Ok(())
     }
@@ -907,7 +928,7 @@ impl WorkList {
             compiler: &compiler,
             is_used: &vec![true; rules.rules.len()],
         };
-        let mut undecided = BTreeSet::new();
+        let mut undecided = BTreeMap::new();
         let mut entries = vec![];
         for wanted in Wants::all(&compiler) {
             let (state, problem) = review.state(&wanted, &mut undecided);
@@ -917,11 +938,9 @@ impl WorkList {
                 ..wanted.entry
             });
         }
-        let undecided = undecided.into_iter().map(|rule| Warning {
+        let undecided = undecided.into_iter().map(|(rule, chain)| Warning {
             rule,
-            text: "it leads back to itself more often than the tool follows. If its condition \
-                   does not end that, the compiler never finishes"
-                .into(),
+            text: format!("the tool {chain}. If no condition ends it, the compiler never finishes"),
         });
         let mut warnings = review.warnings()?;
         warnings.extend(undecided);
@@ -1052,7 +1071,7 @@ impl RuleSet {
         let compiler = Compiler::new(model, self)?;
         let wanted = Wants::all(&compiler);
         let mut is_used = vec![true; self.rules.len()];
-        let mut undecided = BTreeSet::new();
+        let mut undecided = BTreeMap::new();
         let mut is_complete = |is_used: &[bool]| {
             let review = Review {
                 compiler: &compiler,
@@ -1095,16 +1114,42 @@ impl RuleSet {
 
 /// An example for a case that no rule covers.
 fn example_of(text: &str, constants: &[String], example: &Constants) -> String {
+    match (text, values_of(constants, example)) {
+        ("", None) => "no rule applies".into(),
+        ("", Some(values)) => format!("for example, no rule applies {values}"),
+        (_, None) => format!("for example {text}"),
+        (_, Some(values)) => format!("for example {text}, {values}"),
+    }
+}
+
+/// Why it is not known whether the rules cover a case.
+fn gave_up(text: &str, constants: &[String], case: &Undecided) -> String {
+    let values = values_of(constants, &case.example);
+    let place = [Some(text.to_owned()), values].into_iter().flatten();
+    let place: Vec<_> = place.filter(|part| !part.is_empty()).collect();
+    let place = match place.is_empty() {
+        true => String::new(),
+        false => format!(", for example {}", place.join(", ")),
+    };
+    format!("not decided{place}. The tool {}", chain_of(case))
+}
+
+fn chain_of(case: &Undecided) -> String {
+    let chain = case.chain.chunk_by(|a, b| a == b).map(|same| match same {
+        [name] => format!("`{name}`"),
+        _ => format!("`{}` {} times", same[0], same.len()),
+    });
+    let chain: Vec<_> = chain.collect();
+    format!("gave up at this chain of rewrites: {}", chain.join(", "))
+}
+
+/// Such as `for #c = 0x1`.
+fn values_of(constants: &[String], example: &Constants) -> Option<String> {
     let values = constants.iter().enumerate().filter_map(|(index, name)| {
         let value = *example.get(&constant_name(index))? as u32;
         let sigil = if name.starts_with('$') { "" } else { "#" };
         Some(format!("{sigil}{name} = {value:#x}"))
     });
     let values: Vec<_> = values.collect();
-    match (text, values.is_empty()) {
-        ("", true) => "no rule applies".into(),
-        ("", false) => format!("for example, no rule applies for {}", values.join(", ")),
-        (_, true) => format!("for example {text}"),
-        (_, false) => format!("for example {text}, for {}", values.join(", ")),
-    }
+    (!values.is_empty()).then(|| format!("for {}", values.join(", ")))
 }
