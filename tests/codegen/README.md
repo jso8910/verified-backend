@@ -7,6 +7,6 @@
 - `unused.ll`: 64-bit values without a use.
 - `combining.ll`: operations that LLVM's combining rules replace.
 - `checks.ll`: loops that check an operand before they use it. The simulator runs the result, and
-  stops if LLVM moved an instruction to where the manual does not define it.
+  stops at an instruction that the manual does not define.
 - `checks.mir`: the same loop as machine code, for one pass of LLVM and every instruction.
 - `regbankselect.mir`: register banks of generic instructions.

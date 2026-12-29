@@ -49,11 +49,15 @@ These passes of LLVM 23.1.7 can run an instruction where it did not run before. 
 |---|---|
 | MachineCSE, which also moves two equal instructions before a branch | `isCSECandidate` |
 | MachineLICM, which moves instructions out of loops | `isSafeToMove` |
-| BranchFolding, which moves the common start of two blocks before their branch | `isSafeToMove` |
 | Early if-conversion and if-conversion. Our targets do not use them | `isSafeToMove` |
 | Register allocation, which can repeat a calculation | Only for instructions with another flag, which we never set |
 
-MachineSink only moves an instruction to where it runs less often. Tail duplication copies a block only into blocks that always continue there. The schedulers stay inside a block and never cross a call. Our own code for delay slots takes only instructions from right before the jump, which run in any case, and also skips those with the flag.
+BranchFolding moves an instruction before a branch only if both following blocks start with it, so it runs in any case. MachineSink only moves an instruction to where it runs less often. Tail duplication copies a block only into blocks that always continue there. The schedulers stay inside a block and never cross a call. Our own code for delay slots takes only instructions from right before the jump, which run in any case, and also skips those with the flag.
+
+These tests notice a missing flag:
+
+- `codegen_scaffolding` on Lanai, for MachineCSE and its shifts by a register.
+- Two unit tests in `crates/emit`, for the generated descriptions: `undefined_cases_are_side_effects` for OpenRISC's division, and `keeps_undefined_cases_behind_their_checks` for a pseudo-instruction that contains one.
 
 Check this table again when LLVM changes.
 
@@ -74,7 +78,7 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | Test | What it checks |
 |---|---|
 | `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. Some keep more products alive than there are registers, with three of LLVM's register allocators, and must reach every instruction of the rules whose registers must differ. |
-| `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops if LLVM moved one to where the manual does not define it. |
+| `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops at an instruction that the manual does not define. This cannot notice a missing [flag](#instructions-with-undefined-cases) today: Lanai's rules limit the amount, so a shift that LLVM moves is still defined, and OpenRISC's division writes a flag, so MachineCSE does not move it. |
 | `codegen_scaffolding` | Among other things, that MachineCSE moves every calculation with two operands before a check, except those with undefined cases and those that write another register, such as flags |
 | `special_operations` | [Special integer operations](work-list.md#the-catalogue), such as counting zeros, with special and random operands. The meanings in `crates/rules` give the expected results. An operation must stay after the legalizer exactly if there is a rule. For OpenRISC and Lanai, C code must use the instructions of the rules. |
 | `fixed_point` | Fixed-point operations, which have no rules: [two give the right results, and the others are errors](work-list.md#the-catalogue) |
