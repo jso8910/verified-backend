@@ -116,7 +116,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None now.
+| Question | Blocks |
+|---|---|
+| [Q126](questions.md#q126-which-features-without-any-effect-become-an-error) to [Q129](questions.md#q129-may-these-be-ignored-with-a-reason-in-the-documentation), features and options without an effect | Parts of 12 |
 
 ## 3. Instructions
 
