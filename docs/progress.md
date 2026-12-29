@@ -52,7 +52,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Questions | Block |
 |---|---|
-| [Q76](questions.md#q76-when-are-nearly-all-inputs-of-a-rule-skipped), when nearly all inputs of a rule are skipped | The merge of the prover |
 | [Q77](questions.md#q77-the-alignment-of-vectors-again-the-reason-was-wrong), the alignment of vectors, because the reason of the decision was wrong | The merge of the known crashes (#33) |
 | [Q78](questions.md#q78-small-vectors-as-arguments-and-results-of-functions), small vectors as arguments and results | Nothing |
 
@@ -307,6 +306,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [a measurement after step 6](next-steps.md#7-is-a-peephole-step-worth-it) shows whether peephole rules are worth it
 - 29 December 2026, Q75: [the check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) is always switched on, if it costs at most 2%
 - 29 December 2026: four agents may write code until one of them finishes, then three again
+- 29 December 2026, Q76: more than 1,000 skipped inputs for each one that passed are ["nearly all"](decisions.md#random-inputs-and-the-prover)
+- 29 December 2026: [better random inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions), after the merge of the prover and still in phase A
 
 ## 5. Merged pull requests
 
