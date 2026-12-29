@@ -287,6 +287,7 @@ In the order in which the designer made them, since this work began:
 Committed directly to main:
 
 - 28 December 2026: `scripts/fetch-llvm.sh`, with the pinned revision in `llvm/revision`. Tested with a full download, an interrupted one, an existing source and a wrong revision. The patch applied to the new download. `cargo fmt --check` and `cargo test` passed. LLVM was not built from the new download.
+- 29 December 2026: `847c20e`, three of the small points from the last review of unit 1. Target models are derived somewhat faster, and three comments are correct. All models are unchanged, and `cargo test` passes with 151 tests. The tests for seven mistakes that nothing noticed are still missing.
 
 ## 6. Problems
 
@@ -306,6 +307,8 @@ Committed directly to main:
 - 29 December 2026: with unit 1, deriving ARM's target model takes about 30% longer, 13.3 s instead of 9.9 s of CPU time. The reviewer found the reason: `samples` in `crates/model/src/form.rs` checks every sample with `is_encoding`, but only forms with registers that must differ need it.
 - 29 December 2026: small points left from the last review of unit 1. Correct the sentence about copies of the stack pointer at `can_be_given` in `crates/rules/src/registers.rs`. Say at `becomes` in `InstructionSelector.cpp` that its limit to `GPR` keeps the stack pointer out of pseudo-instructions, which is needed for correct code. Test that two results of one instruction, the frame pointer, the return address, and the table rows of pseudo-instructions and tied operands are handled: seven deliberate mistakes there were not noticed. Perhaps keep the reviewer's brute-force test.
 - 29 December 2026: 28 of 116 runs of C programs on Lanai execute a shift that the manual does not define. See [Q47](questions.md#q47-lanais-shifts-by-a-register-for-amounts-of-32-or-more).
+- 29 December 2026: the work list found programs that do not compile for `toyshort`, because LLVM copies the stack pointer to `lr`. See [Q52](questions.md#q52-copies-of-the-stack-pointer-if-some-registers-cannot-take-part).
+- 29 December 2026: with one build shared by several branches, compare the generated targets with `diff -r` first. If they are identical, the build of the other branch can be used for `mc`, with `VB_BIN`.
 
 ## 7. Summaries
 
