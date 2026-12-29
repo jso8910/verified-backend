@@ -30,7 +30,7 @@ use crate::{
     operation::Meaning,
     registers::{Assignment, Registers},
     select::{allows, operand_value},
-    tree::{Access, Source, describe},
+    tree::{Access, Side, Source, describe},
 };
 
 /// How many random inputs to try for each one that a rule applies to.
@@ -223,7 +223,7 @@ impl Run<'_> {
         }
         // This also creates the memory that the pattern uses. An instruction that
         // uses other memory fails.
-        let pattern = self.evaluate(&rule.pattern)?;
+        let pattern = self.evaluate(&rule.pattern, Side::Pattern)?;
         if !pattern.has_behavior {
             return Err(Stop::Skip("the pattern has no defined behavior".into()));
         }
@@ -234,13 +234,12 @@ impl Run<'_> {
         let mut problems = vec![];
         let actual = match &rule.action {
             Action::Rewrite(node) => {
-                let actual = self.evaluate(node)?;
+                let actual = self.evaluate(node, Side::Replacement)?;
                 if !actual.has_behavior || pattern.has_result && !actual.has_result {
                     return Err(self.mistake("it has no defined result", &pattern.outcome, &[]));
                 }
-                if !are_same(&pattern.loads, &actual.loads) {
-                    problems.push("it loads something else".into());
-                }
+                let stores = actual.outcome.stores();
+                self.compare_accesses(&pattern, &actual.loads, &stores, &mut problems);
                 actual.outcome
             }
             Action::Select(steps) => self.execute(steps, &pattern, &mut problems)?,
@@ -253,6 +252,22 @@ impl Run<'_> {
             true => Ok(()),
             // Only what happens besides the result was tested.
             false => Err(Stop::Skip("the pattern has no defined result".into())),
+        }
+    }
+
+    /// Every access must be one of the pattern, also where its result is undefined.
+    fn compare_accesses(
+        &self,
+        pattern: &Known,
+        loads: &[(u32, u16)],
+        stores: &[(u32, u16)],
+        problems: &mut Vec<String>,
+    ) {
+        if !are_same(&pattern.outcome.stores(), stores) {
+            problems.push("it changed other memory".into());
+        }
+        if !are_same(&pattern.loads, loads) {
+            problems.push("it loads something else".into());
         }
     }
 
@@ -315,8 +330,8 @@ impl Run<'_> {
         role.map_or("the PC", |role| &role.name)
     }
 
-    fn evaluate(&mut self, node: &Node) -> Result<Known, Stop> {
-        let tree = describe(node, self.model.machine.strict_alignment, self)?;
+    fn evaluate(&mut self, node: &Node, side: Side) -> Result<Known, Stop> {
+        let tree = describe(node, side, self.model.machine.strict_alignment, self)?;
         let loads = tree.loads.iter();
         let loads = loads.map(|load| Ok((self.calculate(&load.address)?, load.bytes)));
         Ok(Known {
@@ -480,16 +495,7 @@ impl Run<'_> {
             }
         }
 
-        let expected_store = match pattern.outcome {
-            Outcome::Store { address, bytes, .. } => vec![(address, bytes)],
-            _ => vec![],
-        };
-        if !are_same(&expected_store, &stores) {
-            problems.push("it changed other memory".into());
-        }
-        if !are_same(&pattern.loads, &loads) {
-            problems.push("it loads something else".into());
-        }
+        self.compare_accesses(pattern, &loads, &stores, problems);
         Ok(match pattern.outcome {
             Outcome::Value(_) => {
                 let last = self.case.placements.last().expect("a rule has a step");
@@ -619,8 +625,8 @@ impl Run<'_> {
             _ => 0,
         };
         let value = match relocation.formula {
-            Formula::Absolute => i64::from(address),
-            Formula::PcRelative => i64::from(address.wrapping_sub(own) as i32) - i64::from(offset),
+            Formula::Absolute => address,
+            Formula::PcRelative => address.wrapping_sub(own).wrapping_sub(offset as u32),
             Formula::SameAsHighPart => {
                 return Err(Stop::Mistake(
                     "a rule cannot use the address of a high part".into(),
@@ -635,8 +641,12 @@ impl Run<'_> {
             ByteOrder::Data => machine.data_endianness,
             ByteOrder::Instruction => order,
         };
-        let applied = relocation.apply(value, endianness, &mut bytes);
-        applied.map_err(|e| Stop::Skip(format!("{}: {e}", relocation.name)))?;
+        // Addresses wrap around, so this can be a signed or an unsigned number.
+        // The linker takes the signed one if both are in range.
+        let signed = relocation.apply(i64::from(value as i32), endianness, &mut bytes);
+        signed
+            .or_else(|_| relocation.apply(value.into(), endianness, &mut bytes))
+            .map_err(|e| Stop::Skip(format!("{}: {e}", relocation.name)))?;
         Ok(BitPattern::new(order.bits_from_bytes(&bytes)).to_int() as u64)
     }
 
@@ -813,6 +823,16 @@ enum Outcome {
     },
     /// Whether it is taken.
     Branch(bool),
+}
+
+impl Outcome {
+    /// Address and bytes of each store.
+    fn stores(&self) -> Vec<(u32, u16)> {
+        match self {
+            Self::Store { address, bytes, .. } => vec![(*address, *bytes)],
+            _ => vec![],
+        }
+    }
 }
 
 impl Display for Outcome {

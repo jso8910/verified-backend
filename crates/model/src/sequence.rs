@@ -33,6 +33,7 @@ use crate::{
     context::{Context, all, any, both, constant_value, either, negate, number, same_number},
     form::{Reached, Read, choose, chosen, encodable, fold, offset, reads, resolve, written_value},
     instruction::is_multiple,
+    relocation::{Relocated, relocated},
 };
 
 /// What the instructions of a target do, for sequences of them.
@@ -59,6 +60,25 @@ impl<'a> Semantics<'a> {
     /// choice of those that are `None`.
     pub fn encodable(&self, form: usize, operands: &[Option<Expr>]) -> Expr {
         encodable(&self.model.syntax.forms[form], operands)
+    }
+
+    /// The raw bits that a relocation leaves in an operand for a value of 32 bits,
+    /// which is what the relocation's formula gives. `relocation` is an index in
+    /// the ABI's list, and one of those that the model names for the operand.
+    pub fn relocated(
+        &self,
+        form: usize,
+        operand: usize,
+        relocation: usize,
+        value: &Expr,
+    ) -> Result<Relocated, String> {
+        let known = &self.model.instructions[form].operands[operand].relocations;
+        if !known.contains(&relocation) || value.expr_width() != Some(32) {
+            return Err("the operand cannot hold such an address".into());
+        }
+        let form = &self.model.syntax.forms[form];
+        let relocation = &self.model.abi.elf.relocations[relocation];
+        Ok(relocated(&self.context, form, operand, relocation, value))
     }
 
     /// The empty sequence, in a state that nothing is known about.

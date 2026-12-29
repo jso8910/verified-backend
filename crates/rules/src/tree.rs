@@ -4,13 +4,27 @@
 //! operation to those that use it. "Prover" in `docs/decisions.md` has the exact
 //! definition. The random tester calculates with known numbers and the prover
 //! with unknown ones. Both use [`describe`], so they agree about every case.
+//!
+//! Where LLVM's documentation leaves a case open, each [`Side`] of a rule takes
+//! the answer that refuses more rules.
 use isa_spec::instruction_semantics::{Expr, bool_const, constant, equal};
-use model::conditions::{all, both, choose, negate};
+use model::conditions::{all, both, choose, either, negate};
 
 use crate::{
     Node,
     operation::{Binary, Meaning, Operation, Undefined},
 };
+
+/// Which side of a rule a tree is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// Where its behavior is undefined, a rule may do anything. So this counts as
+    /// undefined only what LLVM's documentation surely says.
+    Pattern,
+    /// Its behavior must be defined wherever the pattern's is. So this counts as
+    /// undefined all that could be.
+    Replacement,
+}
 
 /// Bytes that an operation reads or writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,7 +38,8 @@ pub struct Access {
 pub struct Tree {
     /// Of its root.
     pub meaning: Meaning,
-    /// Whether the value of the root means something. Always, if it has none.
+    /// Whether the value of the root, or the one that it stores, means something.
+    /// Always, if there is none.
     pub has_result: Expr,
     /// Whether the program may do this at all. If not, nothing else here means
     /// anything, and an instruction may trap.
@@ -50,10 +65,12 @@ pub trait Source {
 /// `strict_alignment` is that of the machine.
 pub fn describe<S: Source>(
     node: &Node,
+    side: Side,
     strict_alignment: bool,
     source: &mut S,
 ) -> Result<Tree, S::Error> {
     let mut walk = Walk {
+        side,
         strict_alignment,
         source,
         has_behavior: bool_const(true),
@@ -69,6 +86,7 @@ pub fn describe<S: Source>(
 }
 
 struct Walk<'s, S> {
+    side: Side,
     strict_alignment: bool,
     source: &'s mut S,
     has_behavior: Expr,
@@ -99,15 +117,26 @@ impl<S: Source> Walk<'_, S> {
             }),
             _ => None,
         };
+        let mut has_result = match operation {
+            // The value that is not chosen does not matter.
+            Operation::Select => {
+                let is_first = negate(equal(values[0].clone(), constant(0, 32)));
+                let chosen = choose(is_first, defined[1].clone(), defined[2].clone());
+                both(defined[0].clone(), chosen)
+            }
+            Operation::Store(_) => defined[1].clone(),
+            Operation::Branch => bool_const(true),
+            _ => all(defined.clone()),
+        };
         let mut allowed = match operation {
-            // An undefined value must never be an address, be stored or decide a
-            // branch.
-            _ if access.is_some() || *operation == Operation::Branch => all(defined.clone()),
+            // An undefined value must never be an address or decide a branch
+            // (LangRef, "Poison Values").
+            Operation::Load { .. } | Operation::Store(_) | Operation::Branch => defined[0].clone(),
             _ => bool_const(true),
         };
-        let inputs = match worst_operands(*operation) {
+        let inputs = match (worst_operands(*operation), self.side) {
             // The behavior must be defined for whatever an undefined operand is.
-            Some(worst) => {
+            (Some(worst), Side::Replacement) => {
                 let inputs = values.iter().zip(&defined).zip(worst);
                 let inputs = inputs.map(|((value, is_defined), worst)| {
                     choose(
@@ -118,24 +147,20 @@ impl<S: Source> Walk<'_, S> {
                 });
                 inputs.collect()
             }
-            None => values.clone(),
-        };
-        let mut has_result = match operation {
-            // The value that is not chosen does not matter.
-            Operation::Select => {
-                let is_first = negate(equal(values[0].clone(), constant(0, 32)));
-                let chosen = choose(is_first, defined[1].clone(), defined[2].clone());
-                both(defined[0].clone(), chosen)
-            }
-            _ => all(defined),
+            _ => values.clone(),
         };
         match operation.definedness(&inputs, self.strict_alignment) {
-            Some((is_defined, Undefined::Behavior)) => allowed = both(allowed, is_defined),
             Some((is_defined, Undefined::Result)) => has_result = both(has_result, is_defined),
+            Some((is_defined, Undefined::Behavior)) => {
+                // LLVM does not say what a division by an undefined number does if
+                // that number happens to be harmless.
+                let is_harmless = match (worst_operands(*operation), self.side) {
+                    (Some(_), Side::Pattern) => negate(all(defined)),
+                    _ => bool_const(false),
+                };
+                allowed = both(allowed, either(is_harmless, is_defined));
+            }
             None => {}
-        }
-        if !operation.has_value() {
-            has_result = bool_const(true);
         }
         let has_behavior = both(self.has_behavior.clone(), allowed);
         self.has_behavior = self.source.shorten(has_behavior)?;

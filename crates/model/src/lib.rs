@@ -34,6 +34,8 @@ use isa_spec::{
     isa_specification::ArchitecturalRegister, machine::Machine, syntax::ResolvedSyntax,
 };
 
+pub use relocation::Relocated;
+
 use crate::{context::Context, form::Form, idioms::Search, instruction::Facts};
 
 pub struct TargetModel<'a> {
