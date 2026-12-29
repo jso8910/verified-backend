@@ -195,6 +195,8 @@ struct Seen {
     written: BTreeSet<Place>,
     unwritten: BTreeSet<Place>,
     loads_or_stores: BTreeSet<usize>,
+    /// The manual did not define what a run did.
+    undefined: bool,
     transferred: bool,
     /// Went where the model says.
     arrived: bool,
@@ -331,6 +333,16 @@ impl<'m> Checker<'m> {
                     prepared.delay_slots(),
                     "{context}: slots"
                 );
+            }
+            // Only these states have the right values in hard-wired registers,
+            // without which another case could happen.
+            let close = TestState::close(model, 4, &mut self.rng);
+            if let Ok(writes) = prepared.writes(&close)
+                && let Some(reason) = writes.undefined()
+            {
+                let is_listed = facts.undefined.iter().any(|listed| listed == reason);
+                assert!(is_listed, "{context}: an unlisted undefined case, {reason}");
+                seen.undefined = true;
             }
             // Only alignment can fail, and the model does not cover it.
             let Ok(writes) = prepared.writes(&state) else {
@@ -572,6 +584,10 @@ impl<'m> Checker<'m> {
                 "{name}: memory access {index} never happens"
             );
         }
+        assert!(
+            model.undefined.is_empty() || seen.undefined,
+            "{name}: no undefined case ever happens"
+        );
         if let Some(transfer) = &model.transfer {
             assert!(seen.transferred, "{name}: never transfers");
             // Loaded targets are often unaligned.
@@ -620,6 +636,8 @@ impl<'m> Checker<'m> {
             let bits = order.bits_from_bytes(bytes);
             isa_spec::bit::BitPattern::new(bits).to_int() as u64
         };
+        // The linker can change an operand only if the form has other values of it.
+        let samples: Vec<_> = (0..40).map(|_| self.operands(form)).collect();
         for (index, relocation) in self.model.abi.elf.relocations.iter().enumerate() {
             let endianness = match relocation.byte_order {
                 ByteOrder::Data => machine.data_endianness,
@@ -665,7 +683,8 @@ impl<'m> Checker<'m> {
                 } else {
                     first >= operand.operand.low_zeros.into()
                 };
-                let expected = fits && linear && bits == patched && whole;
+                let varies = samples.iter().any(|values| values[i] != samples[0][i]);
+                let expected = fits && linear && varies && bits == patched && whole;
                 assert_eq!(listed, expected, "{context}");
                 if !listed {
                     continue;

@@ -427,7 +427,8 @@ mod tests {
     #[test]
     fn undefined_cases_are_side_effects() {
         let flagged = with_side_effects(&isa_or1k::machine(), &isa_or1k::abi::abi());
-        assert_eq!(flagged, ["DIV", "DIVU"]);
+        // `NOP_K` is not undefined, but can have a meaning in a simulator.
+        assert_eq!(flagged, ["DIV", "DIVU", "NOP_K"]);
         // The second one always shifts by register 0, which is 0.
         let flagged = with_side_effects(&isa_lanai::machine(), &isa_lanai::abi::abi());
         let has = |name: &str| flagged.iter().any(|flagged| flagged == name);

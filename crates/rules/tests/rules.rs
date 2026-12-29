@@ -663,6 +663,57 @@ fn unaligned_accesses_count_if_the_machine_allows_them() {
     fails((machine, abi), rule, "for $a = 0x");
 }
 
+/// OpenRISC's `NOP` only holds 0, because a simulator can give every other number
+/// a meaning.
+#[test]
+fn only_a_plain_nop_can_be_used() {
+    let check = |nop: &str| {
+        let or1k = (isa_or1k::machine(), isa_or1k::abi::abi());
+        let text = format!(
+            "select value\n (value @s)\n {nop}\n MOVHI rd=$h imm=reloc(\"hi\", @s)\n \
+             ORI rd=$dst ra=$h imm=reloc(\"lo\", @s)"
+        );
+        check(or1k, &text)
+    };
+    assert_eq!(check("NOP imm=0"), Ok(()));
+    let refused = |nop: &str, reason: &str| {
+        let error = check(nop).expect_err(nop);
+        assert!(error.contains(reason), "{nop}: {error}");
+    };
+    refused("NOP", "`NOP` needs operand `imm`");
+    for nop in ["NOP imm=1", "NOP imm=0x8000"] {
+        refused(nop, "`NOP`: the ISA does not allow it with these numbers");
+    }
+    refused(
+        "NOP imm=reloc(\"lo\", @s)",
+        "`imm` has no relocation for \"lo\"",
+    );
+    refused("NOP_K imm=0", "`NOP_K` cannot be used in a rule");
+    refused("NOP_K imm=1", "`NOP_K` cannot be used in a rule");
+}
+
+/// A number is checked as soon as it is known, whatever the others are.
+#[test]
+fn numbers_without_constants_are_checked_with_the_rule() {
+    fails(
+        toymin(),
+        "select add\n (add $a $b)\n ADDI rd=$dst ra=$a imm=1<<64",
+        "`ADDI`: a shift by 64",
+    );
+    let add = |condition: &str| {
+        format!(
+            "select add\n (add $a #c)\n CMP_R rn=$a rm=$a\n \
+             ADD_I_COND rd=$a -> $dst rn=$a imm=c cond={condition}"
+        )
+    };
+    passes(arm(), &add("eq"));
+    fails(
+        arm(),
+        &add("99"),
+        "`ADD_I_COND`: the ISA does not allow it with these numbers",
+    );
+}
+
 #[test]
 fn two_results_and_byte_loads_on_arm() {
     passes(

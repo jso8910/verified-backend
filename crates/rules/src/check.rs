@@ -7,7 +7,7 @@ use model::{Base, Destination, TargetModel, Write};
 
 use crate::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, number::Number,
-    operation::Operation,
+    operation::Operation, select::holds_numbers,
 };
 
 pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
@@ -229,6 +229,12 @@ fn check_steps(
         }
         check_distinct(model, step).or_else(error)?;
         check_accesses(model, step)?;
+        // Constants from the pattern are known only when the rule is used.
+        match holds_numbers(model, step, None) {
+            Ok(true) => {}
+            Ok(false) => return error("the ISA does not allow it with these numbers".into()),
+            Err(reason) => return error(reason),
+        }
         for (register, access) in &facts.implicit {
             if access.read && !readable(&fixed, *register) {
                 return error(format!(

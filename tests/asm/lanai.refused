@@ -5,3 +5,4 @@ add %r1, 0x10001, %r2 => invalid operand
 and %r1, 0x1234, %r2 => invalid operand
 add %r1, bogus(sym), %r2 => invalid operand
 ld 0[%r1*], %r2 => register not allowed here
+ld 4[*%pc], %r5 => register not allowed here
