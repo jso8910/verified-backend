@@ -192,8 +192,8 @@ Blocks nothing.
 | OpenRISC: `l.nop` with a number other than 0 | A simulator can give the number a meaning, such as ending the program | Refused in rules, as an undescribed effect |
 
 - **The alternative** for each is to allow it, and to list it as a gap.
-- **Commits:** on the branch `specification-gaps` of `isa-spec`, one for each, named in [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16).
-- **To undo one:** revert its commit.
+- **Commits:** in [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16), in the order of the table: `b9065ef`, `d581a1f`, `60e64cb` and `b337fb4`.
+- **To undo one:** revert its commit. Only `b9065ef` has a conflict, in a table of the documentation. The expected models here change too.
 
 ### Q56. The alignment of vectors
 
