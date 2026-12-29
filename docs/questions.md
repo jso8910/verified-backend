@@ -60,7 +60,7 @@ Blocks nothing.
 - **b. Remove them.**
 
 - **Why:** they cost nothing, and their meanings are tested.
-- **Commit:** `5f01a9f` on the branch `operation-catalogue`, not merged yet.
+- **Commit:** `5f01a9f` on the branch `operation-catalogue`, on main as part of `3a2bd80`.
 - **To undo it:** remove three rows of `operation.rs` and of the table in `docs/rules.md`.
 
 ### Q42. Bit fields outside their range
@@ -71,7 +71,7 @@ Blocks nothing.
 - **b. The behavior is undefined.** A rule for `bfxu` could then trap there.
 
 - **Why:** a is stricter for the rules that select these operations. LLVM's own code also treats them as operations without side effects.
-- **Commit:** on the branch `operation-catalogue`, since `2dc414f`.
+- **Commit:** on the branch `operation-catalogue` since `2dc414f`, on main as part of `3a2bd80`.
 - **To undo it:** change the two operations in `Operation::definedness` and their rows in `docs/rules.md`.
 
 ### Q43 to Q46. What the specifications forbid
@@ -111,9 +111,11 @@ Blocks nothing.
 
 **Provisional since 29 December 2026.** It follows from [Q45](#q43-to-q46-what-the-specifications-forbid). In LLVM, a shift by 32 or more has an undefined result, but it may not do anything else, such as trap. The specification now says that nothing at all is defined about Lanai's shift instruction for such an amount. So the hand-written rules for `shl`, `shru` and `shrs` on Lanai will not be proved.
 
-- **a. Keep it strict (chosen).** A rule has to limit the amount to 0 to 31 first, which costs one more instruction. The three rules stay as they are for now, and are listed as a finding.
+- **a. Keep it strict (chosen).** The three rules limit the amount to 0 to 31 first, which costs one more instruction.
 - **b. A second, weaker kind of condition:** only the result is undefined. The shift then stays one instruction. This is the likely meaning of Lanai's manual, but the manual does not say it clearly.
-- **To undo it:** nothing has to be removed. Option b would be added to `isa-spec`.
+- **Found with it:** the simulator now stops if a program executes an undefined case. 28 of 116 runs of C programs on Lanai did, for example because LLVM makes a 64-bit shift from shifts whose result it then does not use. Real hardware may do what we assumed, but the manual does not promise it.
+- **Commit:** in a commit of its own on the branch `specification-reasons`, named here when it exists.
+- **To undo it:** revert that commit, and add option b to `isa-spec`.
 
 ### Q48. May LLVM move an instruction that has undefined cases?
 
