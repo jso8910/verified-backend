@@ -38,7 +38,7 @@ These are all that a worker has: no shell, no files, no network, no direct acces
 | `work_list` | Shows what is missing, optionally only one phase. For one entry, also earlier attempts, counterexamples and the current rules for it. Can also list [the facts that the agent may see](decisions.md#facts-and-the-proof-helper). |
 | `find_instructions` | Finds instructions by operation, operands, or registers and flags that they change, and shows their exact meaning. ARM has 915 forms, too many for a prompt. |
 | `check` | Compares a pattern or instructions with other instructions, without submitting. Can also run them on given values and show each step. |
-| `submit_rule` | Runs all checks, compares [costs](decisions.md#costs-before-the-proof), and proves the rule, then adds it. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
+| `submit_rule` | Takes one or more rules that belong together. Runs all checks, compares [costs](decisions.md#costs-before-the-proof), and proves the rules, then adds them. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
 | `remove_rule` | Removes a rule for one of the agent's own entries, if no entry gets worse |
 | `search_sequence` | The superoptimizer. Searches for a cheaper sequence, or fills the gaps in one, such as "`LUI`, then `ADDI`: find the constants". |
 | `compile` | Compiles sample programs with the current rules. Shows the assembly, the size, the number of executed instructions, and which rules were used. |
@@ -48,7 +48,7 @@ These are all that a worker has: no shell, no files, no network, no direct acces
 
 - The prompt has the [rule format](rules.md), with examples from another ISA.
 - `check` is the prover, called without submitting. A second checker would drift away from the first.
-- Every submission also analyses all rules together, for rules that hide one another or rewrite forever. The LLM cannot skip this.
+- Every submission also analyses all rules together, for rules that hide one another or rewrite forever. The LLM cannot skip this. It is refused if `vb generate` would refuse the rules with it, [with the reason](decisions.md#harnesses-for-the-llm).
 - `search_sequence` uses the same [costs](#costs) of instructions as the optimization harness, then their size.
 - Left out on purpose: a tool that finds the missing condition of a rule, because counterexamples usually show it, and one that suggests intermediate steps, because the LLM can do that.
 
