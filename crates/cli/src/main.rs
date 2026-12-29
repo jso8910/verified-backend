@@ -110,6 +110,7 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
         let result = rules::test::test(model, rule, 1000);
         problems.extend(result.err().map(|error| format!("{}: {error}", rule.name)));
     }
+    problems.extend(emit::check_rules(model, &set).err());
     let missing = set.missing(model)?;
     problems.extend(missing.iter().map(|need| format!("no rule covers {need}")));
     match problems.is_empty() {

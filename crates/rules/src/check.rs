@@ -328,7 +328,7 @@ pub fn unequal_inputs(model: &TargetModel, form: usize, pair: [usize; 2]) -> Opt
 }
 
 /// The name of a register in an error message.
-fn name(model: &TargetModel, register: ArchitecturalRegister) -> String {
+pub fn name(model: &TargetModel, register: ArchitecturalRegister) -> String {
     let role = model.abi.registers.get(register);
     role.map_or("the PC".into(), |role| format!("`{}`", role.name))
 }

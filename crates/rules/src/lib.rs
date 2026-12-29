@@ -13,7 +13,7 @@ pub mod select;
 pub mod test;
 pub mod tree;
 
-pub use check::{check, pool_address, unequal_inputs};
+pub use check::{check, name as register_name, pool_address, unequal_inputs};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;

@@ -9,13 +9,16 @@
 //
 // If the instructions of a rule pass a value in a fixed register or in flags,
 // nothing may come between them. They stay one pseudo-instruction until
-// RuleSelector::expand.
+// RuleSelector::expand. Until LLVM expands these, no register that only passes
+// values within a rule is in use between two instructions, so any rule can be
+// applied there. After that, code must call useAfterExpansion.
 
 #ifndef LLVM_LIB_TARGET_@ID@_RULES_H
 #define LLVM_LIB_TARGET_@ID@_RULES_H
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/CodeGen/LiveRegUnits.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/CodeGen/Register.h"
@@ -166,6 +169,8 @@ struct Rule {
   bool IsRewrite;
   /// The fixed register for the result, or no register.
   MCPhysReg Into;
+  /// The other fixed registers that the instructions change, such as flags.
+  ArrayRef<MCPhysReg> Changes;
   uint8_t NumPatternRegisters;
   uint8_t NumConstants;
   uint8_t NumSymbols;
@@ -210,6 +215,14 @@ public:
     Free.assign(Registers.begin(), Registers.end());
   }
 
+  /// For code after LLVM has expanded pseudo-instructions. It can be between
+  /// the instructions of a rule. So only rules apply that change nothing in use
+  /// besides their result. Live has what is in use, or else that is everything.
+  void useAfterExpansion(std::optional<LiveRegUnits> Live) {
+    IsExpanded = true;
+    InUse = std::move(Live);
+  }
+
   // The selector owns the nodes.
   Node value(Register Reg);
   Node constant(int64_t Number, Register Reg = Register());
@@ -249,6 +262,9 @@ public:
   /// MI is something else.
   static bool expand(MachineInstr &MI);
 
+  /// Whether a rule changes Reg without naming it as its result.
+  static bool changes(Register Reg);
+
 private:
   struct Match;
 
@@ -259,7 +275,8 @@ private:
   Node replacement(const Rule &R, unsigned Index, const Match &M);
   /// Inserts the rule's instructions. Slots has the registers that are known.
   bool emit(const Rule &R, const Match &M, MutableArrayRef<Register> Slots);
-  void emitSteps(const Rule &R, ArrayRef<Register> Slots, const Match &M);
+  void emitStep(const RuleStep &Step, ArrayRef<Register> Slots, const Match &M);
+  bool keepsOthers(const Rule &R) const;
   void insert(const MCInstrDesc &Desc, SmallVectorImpl<MachineOperand> &Operands,
               const Match &M);
   /// Returns no register if none is left.
@@ -278,6 +295,8 @@ private:
   bool IsCopying = false;
   bool IsTrial = false;
   bool MakesRegisters = true;
+  bool IsExpanded = false;
+  std::optional<LiveRegUnits> InUse;
   SmallVector<Register, 16> Free;
 };
 

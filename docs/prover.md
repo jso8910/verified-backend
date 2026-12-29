@@ -55,7 +55,7 @@ A value can be in every register that LLVM allocates, and in the stack pointer, 
 
 ### What a proof assumes
 
-All but the last are added by `Question::assume`, with the reason beside each. The last one comes from `Sequence::place`. There are no others.
+All but the last are added by `Question::assume`, with the reason beside each. The last one comes from `Sequence::place`. A proof is about one rule alone. [The next section](#what-the-compiler-relies-on-besides-the-proofs) says what must hold when the compiler puts rules together.
 
 | Assumption | Why it holds |
 |---|---|
@@ -68,6 +68,34 @@ All but the last are added by `Question::assume`, with the reason beside each. T
 | If two values are in one register before an instruction, they are equal | One register holds one value. This is used only after all requirements are shown. |
 
 Nothing is assumed about the values in registers. Even the alignment of the stack pointer is not used.
+
+### What the compiler relies on besides the proofs
+
+Two rules that are each proved can still give a wrong program together. For example, ARM's `select` rule compares, and then multiplies if the numbers were equal. The compiler may have to copy a register between these two instructions. A copy with `adds` is correct alone, but it destroys the flags of the comparison (provisional, [Q54](questions.md)).
+
+These facts about LLVM's order of passes matter here:
+
+1. If an instruction of a rule reads a flag or a fixed register that an earlier one wrote, the rule is one pseudo-instruction at first. `Sequence::passes_value` in `crates/emit/src/sequence.rs` is the only place that decides this. A rule can read flags in no other way, because `check.rs` refuses it. So for all other rules, LLVM may put copies, spills and other instructions in between. They change flags at most, and the prover gives [every instruction new registers](#which-registers-a-proof-is-about).
+2. Until the pass "Post-RA pseudo instruction expansion", no flag is in use between two instructions. Register allocation and "Prologue/Epilogue Insertion" run before it. The latter checks this in every function, in `processFunctionBeforeFrameFinalized`.
+3. After it, flags can be in use between any two instructions, also at the end of a block, because "Branch Probability Basic Block Placement" can split blocks. "Branch relaxation" comes later, then our pass that expands conditional branches, and then the one for delay slots.
+
+Every place where generated C++ inserts code after registers are allocated:
+
+| Place | When | What must not change there | What guarantees it |
+|---|---|---|---|
+| Spills and reloads, `P_FRAME_*` | Before the expansion | Registers in use | The prover refuses a rule that changes a register without an operand for it, if LLVM can have a value there. No flags are in use. The scavenger, or `useOnly`, gives free registers for values in between. |
+| Stack addresses, in `eliminateFrameIndex` | Before the expansion | The same | The same |
+| Moving SP, saving registers and the frame pointer, in the prologue, epilogue and around calls | Before the expansion | The same | The same. While SP changes, only free registers are used, because the scavenger's slots are not in place. |
+| LLVM's register copies, `copyPhysReg` | During the expansion, between two of LLVM's instructions, never inside a rule | Registers in use | The prover, as above. Only rules that are no pseudo-instruction are used, because nothing would expand them. |
+| Copies inside a rule, in `RuleSelector::insert`, if an instruction changes a register whose old value must stay | During the expansion, and when conditional branches expand | Everything besides the result, except before the first instruction, where no flag is in use | Only rules are used whose instructions write nothing but the result. `Rule::Changes` lists the rest. It comes from the writes that the target model derives, not from a list by hand. The generator [refuses](rules.md#what-the-tool-works-out-itself) a rule set without such a copy. |
+| Long jumps, in `insertIndirectBranch`, and the two registers that they save and restore | After the expansion | Everything in use | Only rules are used that change nothing in use, by LLVM's liveness at the end of the block. If LLVM does not track it, everything counts as in use. Reserved registers always do, and are never borrowed. If no rule is left, the compiler stops with an error. |
+| Jumps around words near the code | After the expansion | Everything | The model takes a jump only if it does nothing but set the PC |
+| Delay slots | At the end | What the moved instruction and the jump use | The pass compares their registers, flags and memory. A no-operation is only taken if it has no effect. |
+| Calls, returns, jumps and no-operations | While printing | Everything but what the instruction says | The model compares the exact effects |
+
+Large constants are no place of their own. They are part of a rule, and words near the code are data.
+
+We made this list by looking for every use of `RuleSelector` and `BuildMI` in the templates, and by printing LLVM's passes with `-debug-pass=Structure`. Nothing proves that it is complete. Look again when LLVM or a template changes.
 
 ### Undefined results
 
@@ -114,7 +142,7 @@ A rule that can never apply, because its condition is never true or no operand c
 A proof is about one rule, not about the backend. These parts are only tested:
 
 - the ISA specification, the ABI and the meanings of operations
-- `Rules.cpp`, which matches rules, and the Rust code that writes its tables. It also uses commuted operands, swapped and opposite comparisons, and offsets of 0, which no rule mentions. A test proves these few facts once for all ISAs.
+- `Rules.cpp`, which matches rules, and the Rust code that writes its tables. [Between the instructions of a rule](#what-the-compiler-relies-on-besides-the-proofs), it must insert only what changes nothing else. It also uses commuted operands, swapped and opposite comparisons, and offsets of 0, which no rule mentions. A test proves these few facts once for all ISAs.
 - frames, calls, branches and all other templates, among them those that place words near the code, fill delay slots and check addresses in the linker
 - LLVM itself, Z3 and the prover's own code
 
@@ -127,6 +155,8 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | `cargo test -p rules --test proofs` | At least one wrong rule for each row of [the table above](#what-needs-care), for each way in which an undefined result spreads, and for each kind of thing that a rule may not change. The random tester and the prover must agree about each. Also the facts that `Rules.cpp` uses and no rule mentions. |
 | `cargo test -p rules --test rules` | The random tester's own tests. The prover gets the same rules, and must agree. |
 | `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. A proved one must pass the random tester. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |
+| `cargo test -p cli --test generate` | A rule set in which every copy changes flags is refused if a rule needs a copy between its instructions |
+| `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. Long jumps also keep the frame pointer. An instruction that reads flags too early is an error. |
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
 

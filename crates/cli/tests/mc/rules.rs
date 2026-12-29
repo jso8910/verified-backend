@@ -19,6 +19,16 @@ pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
     RuleSet::parse(model, &text).expect("valid rule file")
 }
 
+/// For each rule that changes flags and has a better one for the same pattern,
+/// the option that makes LLVM prefer it. A wrong use of it is then noticed.
+pub fn prefer_flags(isa: &str, model: &TargetModel) -> Vec<String> {
+    let rules = read(isa, model).rules.into_iter();
+    let rules = rules.filter(|rule| rule.name.ends_with("_with_flags"));
+    rules
+        .map(|rule| format!("-{}-test-preferred-rule={}", model.names.triple, rule.name))
+        .collect()
+}
+
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let unreachable_ll =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codegen/unreachable.ll");

@@ -625,6 +625,15 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         }
     }
     check_products(isa, model, tools, &library);
+    // Copies between the instructions of a rule must keep its flags.
+    for option in rules::prefer_flags(isa, model) {
+        for level in ["-O2", "-O0"] {
+            for body in [(Body::Mixed(30), 100), (Body::Products(20), 20)] {
+                let arguments = [level, "-verify-machineinstrs", &option];
+                check_functions(model, tools, &library, body, &arguments);
+            }
+        }
+    }
 }
 
 /// LLVM keeps an operation behind a check of its operand. The simulator stops at
