@@ -10,6 +10,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
 - **The designer is back** since 09:10 on 29 December 2026, so the [special rules](#working-without-the-designer) have ended. New questions wait for an answer again. All provisional choices, Q38 to Q58, are approved, some with changes.
+- **After the crash at 10:02** on 29 December, all five interrupted agents continue since about 10:25, with `target/agent-tasks/after-the-crash.md`. They repeat every test that was stopped.
 - **Wave 1 is merged:** units 1, 2 and 3.
 - **In progress:** wave 2. After a merge, the other branches merge a local branch such as `joined-unit-8`, which has main's content and the history of the merged branch.
   - Unit 8 is merged. A small second part, [verified-backend #31](https://github.com/jso8910/verified-backend/pull/31), corrects what `vb model` shows and one test, and is merged too. [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16) closes four more gaps in the specifications. Its part here is on the branch `specification-gaps`. The review asked for one fix there, because the assembler refused `l.nop 0x0`. It is done in `a4ad39e`, and all 291 tests pass. The merge waits for the tests of the compiler with it. isa-spec #16 is merged first, then the branch here.
@@ -308,6 +309,7 @@ Committed directly to main:
 
 - 28 December 2026: `scripts/fetch-llvm.sh`, with the pinned revision in `llvm/revision`. Tested with a full download, an interrupted one, an existing source and a wrong revision. The patch applied to the new download. `cargo fmt --check` and `cargo test` passed. LLVM was not built from the new download.
 - 29 December 2026: `847c20e`, three of the small points from the last review of unit 1. Target models are derived somewhat faster, and three comments are correct. All models are unchanged, and `cargo test` passes with 151 tests. The tests for seven mistakes that nothing noticed are still missing.
+- 29 December 2026: `5114a4a`, [limits for memory and time](testing.md#limits-for-memory-and-time) after the crash. `cargo test` passes with 160 tests, `scripts/check-c-tests.sh` passes, and `mc` on all eight ISAs, all with the limits.
 
 ## 6. Problems
 
