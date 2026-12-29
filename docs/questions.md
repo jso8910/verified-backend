@@ -6,26 +6,21 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q117. What does the work list say about an entry that it could not decide?
+### Q119. May the translation to whole numbers also know the lowest bits of a value, and zeros in front?
 
-The list follows the compiler step by step, and gives up after 20 nested or 40 followed rewrites (`crates/rules/src/compiler.rs` on the branch). It then shows a warning, but still says `covered`. The page says that covered means "the compiler can always do it". The review of #29 found this with rules that take 1000 away from a large constant again and again. I checked the code, but did not repeat the example.
+After a timeout, the prover tries whole numbers. The agent built this for [the decided operations](decisions.md#a-fact-about-division), and it now stops at two more:
 
-- **a. A required entry that could not be decided is open, with this reason (recommended).** The list then never promises too much. `vb generate` also refuses rules that are right but need this many rewrites. None of the hand-written ones do.
-- **b. A state of its own, "not decided",** which `vb generate` accepts with a warning. Then a compiler can fail that the list let through.
-- **c. It stays,** and the page and `--json` say that such an entry is not certain.
+- **The lowest bits of a value.** Every number in a rule needs this, because the prover calculates numbers with more bits, and then takes the lowest 32 (`Question::calculate` in `crates/prover/src/question.rs`, checked).
+- **Zeros in front.** A comparison gives one bit, and a rule that uses its result as a 32-bit value needs them.
 
-Blocks the merge of #29.
+With both, a trial of the agent on OpenRISC proved three rules in at most 0.04 s that had no answer before. An example is "divide by 100, then by 10" to "divide by 1000". Bits alone gave no answer in 3 to 5 s. I did not repeat these measurements.
 
-### Q118. When is a crash with very many arguments fixed?
+Both operations are already decided for [the intermediate steps](harnesses.md#intermediate-steps) (B9), as part of "cutting out and extending bits". Q114 had an option b that moved all of that and choices forward, which you did not choose. When I asked, I did not know that every rule with a number needs the first one.
 
-Valid C stops the generated compilers with "Incomplete scavenging after 2nd pass" if a call puts very many arguments on the stack. The review of #29 found it, and #29 does not cause it. I repeated it with main's compiler: on toyshort, a call with 256 `int` arguments works and one with 257 fails. One program with 600 fails on RV32IM, and one with 8,300 on Lanai. The compiler reserves a few slots for moments when no register is free. They lie above the arguments, and then no load or store can reach them without a free register. No rule can solve this. The C standard only promises 127 arguments. The mistake stops the compiler, and gives no wrong program.
+- **a. Yes, both now (recommended).** They are exact: the lowest k bits are the remainder of a division by 2^k, and zeros in front do not change a number. The same tests and deliberate mistakes as for the other operations. Bits from the middle or the top, and choices, stay for B9.
+- **b. Only the lowest bits.** Rules with numbers work, and rules that use the result of a comparison do not.
+- **c. Neither before B9.** Until then, whole numbers after a timeout help only rules without numbers.
 
-It will matter more with [large structures](decisions.md#large-structures-passed-by-value), because an ABI can put a whole structure among the arguments.
+Blocks a part of the second pull request for division, and nothing in phase A.
 
-- **a. Together with large structures, beside phase B (recommended).** It would then be finished before the first full run with an LLM, as large structures must be. Until then, the documentation names the limit.
-- **b. Now, with the internal errors of phase A** (12). This makes phase A longer.
-- **c. Later than version 1,** as a documented limit.
-
-Blocks nothing now.
-
-The next one is Q119.
+The next one is Q120.

@@ -74,6 +74,7 @@ The list of what is missing (28 December 2026): [the work list's page](work-list
 
 - What frames, spills and copies need becomes required entries. If a hand-written rule set fails a new required entry, the designer hears about it. The entry does not become optional to make it pass.
 - `vb generate` refuses rules that leave a required entry open. Missing optional entries are only shown.
+- **A required entry that the list could not decide is open** (29 December 2026). The list gives up after a fixed number of rewrites. The reason then shows the chain of rules where it gave up, so that an agent sees which rule it has to add or change. This also refuses rules that are right but need more rewrites.
 - `vb work-list ISA FILE` prints the list, and `--json` prints it for programs, with `serde` and `serde_json`.
 - **A copy that only one rule needs is no entry,** because programs in general do not need it. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and shows the reason at the end, also with `--json`. So the list never looks complete if `vb generate` would refuse the rules (29 December 2026). [The harnesses](#harnesses-for-the-llm) check this for every submission.
 - A rule that never applies because another one always wins is a warning, not an error. This check stays simple, because choosing by cost will replace the order of rules. A rule that can never apply because of its own condition or operands is still [refused by the prover](prover.md#answers-and-records).
@@ -427,6 +428,13 @@ Decided on 29 December 2026. Not built. It comes after the prover is merged.
 - The words end up in the same registers and stack slots as before, so the ABI does not change.
 - **Why:** GCC's test `pr23135` passes a structure of 128 KB. As an array of 32,768 words, LLVM's optimizer needs more than 30 GB for it, because it copies the whole array for each word.
 - **Tests:** calls with structures just below, at and above 64 bytes, also if they are partly in registers and partly on the stack, on every ISA whose ABI passes structures directly.
+
+### Calls with very many arguments
+
+Decided on 29 December 2026. Not built. Valid C stops the generated compilers if a call puts very many arguments on the stack, such as 257 of type `int` on toyshort. The slots that the compiler needs when no register is free lie above the arguments, and no load or store reaches them there. This gives no wrong program.
+
+- **It is fixed together with [large structures](#large-structures-passed-by-value),** beside phase B and before the first full run with an LLM.
+- **Until then, the error is clear:** it names the function, and says that the call has too many arguments on the stack. This belongs to [the internal errors](#internal-errors-of-the-compiler) of phase A, if it is only a small addition there. If it is not, Claude asks.
 
 ## Supported ISAs †
 
