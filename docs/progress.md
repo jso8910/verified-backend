@@ -11,6 +11,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
 - **In progress:** wave 1, units 1 to 3, each with a subagent.
 - **Next:** review and merge them, then wave 2.
+- **Also to do before phase B:** propose a table of instruction costs for each ISA, and more test programs.
 
 ### Plan for phase A
 
@@ -41,7 +42,6 @@ All are in [questions](questions.md), with options, a recommendation and what th
 | Questions | Block |
 |---|---|
 | [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
-| [Q25](questions.md#q25-the-costs-of-instructions-as-numbers), the costs of instructions as numbers | Phase C, and helps the search in phase B |
 
 ## 3. Instructions
 
@@ -197,6 +197,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q12 to Q17 and Q24: [the selection harness](decisions.md#harnesses-for-the-llm), its server, search, tools, division of work and storage
 - 29 December 2026, Q19 to Q21: [library functions, costs of instructions, and rules that undo each other](decisions.md#combining-)
 - 29 December 2026, Q22 and Q23: [what the server refuses, how results are shown, and hidden programs](decisions.md#harnesses-for-the-llm)
+- 29 December 2026, Q25: [who defines the costs of instructions, and when](decisions.md#combining-)
+- 29 December 2026: [a future wish](next-steps.md#future-wishes), a tool that finds these costs. Not to be built now.
 
 ## 5. Merged pull requests
 

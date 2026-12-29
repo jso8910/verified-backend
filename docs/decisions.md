@@ -280,7 +280,7 @@ Combining replaces operations by better ones before instructions are chosen. For
 
 - A `combine` is used only if its right side costs less than its left side, for all constants that its condition allows.
 - The cost of a side is that of the cheapest instructions with which the current selection rules can write all of it. An operation of the left side counts only if it disappears. One whose result is also used elsewhere stays in the program.
-- The ISA specification gives the cost of each instruction, for example 4 for a multiplication that takes 4 cycles. The default is 1. The designer defines the numbers (29 December 2026). [They are still missing](questions.md#q25-the-costs-of-instructions-as-numbers).
+- The ISA specification gives the cost of each instruction, for example 4 for a multiplication that takes 4 cycles. The default is 1. The designer defines the numbers. Claude prepares a table for each ISA, with a proposed number for each kind of instruction and the place in a manual that it comes from, and the designer changes and approves it before the search of the selection harness is built (29 December 2026). Until then, every instruction costs 1. ARM's proposal comes from the ARM7TDMI manual, and RV32IM's from a small processor with published timings.
 - A proved rule that costs too much is kept. When selection rules change, the server compares the costs of all rules again, and tells the agents which ones became good and which ones it switched off.
 
 For example, `(mul $a 5)` to `(add (shl $a 2) $a)` on ARM: with a selection rule for a shift and an addition in one instruction, the right side costs 1. It is accepted if a multiplication costs more than that, and waits otherwise.

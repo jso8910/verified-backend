@@ -14,14 +14,3 @@ Put off by the designer on 29 December 2026: "let's worry about those experiment
 - Recommended weights, in proportion to prices: input 1, writing to the cache 1.25, reading from it 0.1, output 5. The current prices are checked first.
 
 Blocks only step 5. Asked again with the proposal of the runs.
-
-## For phase C, the optimization harness
-
-### Q25. The costs of instructions, as numbers
-
-[The designer defines them](decisions.md#combining-), and the ISA specification stores them. They are still missing for every ISA. Until they exist, every instruction costs 1.
-
-Recommended: Claude prepares one table for each ISA, with a proposed number for each kind of instruction and the place in a manual that it comes from. The designer changes and approves it. ARM's proposal would come from the ARM7TDMI manual, which lists cycles. RV32IM has no single processor, so its proposal would follow a small one with published timings.
-
-- **a. Before phase B's search (recommended).** The search adds the cheapest rule, so it can use the numbers too.
-- **b. Before phase C**, which cannot start without them.
