@@ -33,6 +33,8 @@ Checked by me on RV32IM at `-O2`:
 - **Without any special rule, with the compiler of main:** `%x = freeze i32 undef`, then `(a * b) xor %x xor %x`. The result must be `a * b`, because all uses of a frozen value must be the same (LLVM's LangRef, "freeze"). Ours is always 0. The cause is that we turn `G_FREEZE` into a copy, and the pass removes it.
 - **With a rule that is proved:** a `select` without a branch, which uses `$b` twice. For `select i1 %t, i32 %a, i32 undef`, the result must be `%a` if `%t` is true. Ours is always 0.
 
+The reviewer got wrong code with that rule in six cases: `undef`, `poison` and `freeze` of them, a PHI with only undefined inputs, the undefined half of a split value, an undefined 64-bit value in a split `select`, an undefined `i8` that is widened, and a shift by 32 that LLVM folds to an undefined value. All six are one operation, `G_IMPLICIT_DEF`, when instructions are selected, so option a covers them at their source. One case is open and only from reading: LLVM's `InlineSpiller` does not store an undefined value to the stack.
+
 **LLVM has the same bug.** Its [issue 60429](https://github.com/llvm/llvm-project/issues/60429) is open. In November 2026 its main branch got [an operation `FREEZE`](https://github.com/llvm/llvm-project/pull/240469) that keeps one value. LLVM 23.1.7 does not have it.
 
 **How often C reaches it.** I counted the undefined values just before instructions are selected, for RV32IM and Lanai:

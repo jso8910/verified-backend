@@ -409,6 +409,8 @@ Committed directly to main:
 - 29 December 2026: the reviewer of the prover found that LLVM's `undef` can have a different value at each use, so a proved rule that uses an input twice can give a wrong program. `freeze` is wrong for the same reason, also on main. Confirmed by the coordinator, see Q82.
 - 29 December 2026: a rule with each of the other 100 ARM forms that copy the SPSR was tried too. All are refused.
 
+- 29 December 2026: the last review of the prover (`random-first`, 15175fb) found no false proof, with 119 more rules at edges of their conditions. The random tester missed three wrong rules that the solver found. That is its known weakness with rare inputs. #30 waits for Q82 and for the complete tests after #32.
+
 ## 7. Summaries
 
 None yet.
