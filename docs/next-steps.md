@@ -127,6 +127,13 @@ Decided on 29 December 2026. This work comes after phase A:
 
 **Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a proved rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
 
+## After version 1
+
+The first C features to support, in this order (decided on 29 December 2026):
+
+1. Inline assembly with text. [The workaround for empty inline assembly](decisions.md#empty-inline-assembly) then goes away.
+2. `__builtin_return_address` and `__builtin_frame_address`
+
 ## Smaller improvements
 
 These do not block anything above:
