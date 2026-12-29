@@ -40,9 +40,8 @@ All are in [questions](questions.md), with options, a recommendation and what th
 
 | Questions | Block |
 |---|---|
-| [Q12 to Q17 and Q24](questions.md#for-phase-b-the-selection-harness), the selection harness | Phase B |
-| [Q18](questions.md#q18-models-and-repetitions-for-step-5), models and repetitions | Step 5 |
-| [Q19 to Q23](questions.md#for-phase-c-the-optimization-harness), the optimization harness | Phase C |
+| [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
+| [Q25](questions.md#q25-the-costs-of-instructions-as-numbers), the costs of instructions as numbers | Phase C, and helps the search in phase B |
 
 ## 3. Instructions
 
@@ -176,6 +175,8 @@ Summaries:
 ### Later instructions
 
 - **28 December 2026, on open questions.** In the designer's words: "let me know at any point if there are any other questions which need to be dealt with later, because i want to avoid the run stopping overnight. you can ask them nonblocking (perhaps open up a file with them so i can easily see them) and ill respond. try to surface questions early if possible". So open questions now have their home in [questions](questions.md), not in the "Open" section of decisions.md, and include those of later phases.
+- **29 December 2026, on answered questions.** "once you document the responses to the questions and if the questions are fully resolved, make sure to remove them from questions.md!"
+- **29 December 2026, on test programs.** "we need more test programs than just embench. start looking for a larger and more comprehensive testsuite which would work with our setup"
 
 ## 4. Decisions
 
@@ -193,6 +194,9 @@ In the order in which the designer made them, since this work began:
 - 28 December 2026, Q9: [MicroBlaze](decisions.md#the-isa-that-nobody-used) is the ISA that nobody used
 - 29 December 2026, the rest of Q2: [what a proof assumes](decisions.md#prover)
 - 29 December 2026, Q10 and Q11: [hand-written rules, the origin of rules, and what may be kept between runs](decisions.md#a-run-uses-only-its-own-rules)
+- 29 December 2026, Q12 to Q17 and Q24: [the selection harness](decisions.md#harnesses-for-the-llm), its server, search, tools, division of work and storage
+- 29 December 2026, Q19 to Q21: [library functions, costs of instructions, and rules that undo each other](decisions.md#combining-)
+- 29 December 2026, Q22 and Q23: [what the server refuses, how results are shown, and hidden programs](decisions.md#harnesses-for-the-llm)
 
 ## 5. Merged pull requests
 

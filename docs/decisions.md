@@ -280,15 +280,23 @@ Combining replaces operations by better ones before instructions are chosen. For
 
 - A `combine` is used only if its right side costs less than its left side, for all constants that its condition allows.
 - The cost of a side is that of the cheapest instructions with which the current selection rules can write all of it. An operation of the left side counts only if it disappears. One whose result is also used elsewhere stays in the program.
-- The ISA specification gives the cost of each instruction, for example 4 for a multiplication that takes 4 cycles. The default is 1.
+- The ISA specification gives the cost of each instruction, for example 4 for a multiplication that takes 4 cycles. The default is 1. The designer defines the numbers (29 December 2026). [They are still missing](questions.md#q25-the-costs-of-instructions-as-numbers).
 - A proved rule that costs too much is kept. When selection rules change, the server compares the costs of all rules again, and tells the agents which ones became good and which ones it switched off.
 
 For example, `(mul $a 5)` to `(add (shl $a 2) $a)` on ARM: with a selection rule for a shift and an addition in one instruction, the right side costs 1. It is accepted if a multiplication costs more than that, and waits otherwise.
 
 Decided on 28 December 2026, for two more cases:
 
-- **A rule of the LLM and one of LLVM's undo each other.** The number of combining steps has a limit. When it is reached, combining stops, and the program is still correct. Our tests fail then, so that somebody notices and fixes the rule. Such a conflict must not reach the final compiler.
-- **An operation becomes a call to a library function.** The ISA specification can give the cost. Otherwise the tool measures each function once for each ISA in the simulator, as part of generating the backend, and uses that. One number for all functions would be crude, because a division usually costs much more than a multiplication. [When exactly](questions.md#q19-when-library-functions-are-measured) is open.
+- **A rule of the LLM and one of LLVM's undo each other.** The number of combining steps has a limit. When it is reached, combining stops, and the program is still correct. Our tests fail then, so that somebody notices and fixes the rule. Such a conflict must not reach the final compiler. Decided on 29 December 2026:
+  - A submission that reaches the limit cannot be accepted. The agent sees which rules undo each other, and the expression where it happens. It can change its own rule, or switch off LLVM's rule by name in the same submission. It should try to narrow its own rule first.
+  - Switching off a rule of LLVM needs no proof, but a written reason, and goes through the same tests and benchmarks as any other change. It applies only to this ISA and run, can be undone later, and is listed in the final report.
+  - It uses LLVM's own way to disable a combining rule by name. `llvm/fixed.patch` does not change.
+  - The final compiler keeps the limit, because other programs can have conflicts that no test program shows. When it is reached there, combining stops and the program stays correct.
+- **An operation becomes a call to a library function.** The ISA specification can give the cost. Otherwise the tool measures each function in the simulator, as part of generating the backend, and uses that. One number for all functions would be crude, because a division usually costs much more than a multiplication.  Decided on 29 December 2026:
+  - It measures right after the selection harness has a working backend, and again between rounds of the optimization harness. During a round the costs stay the same.
+  - When the numbers change, the costs of all rules are compared again, as when selection rules change. The log says which rules that switched on or off.
+  - The inputs are a mix of small, large and special numbers, the same for all runs, so that runs can be compared.
+  - Measuring after every accepted change could be better if the costs of library calls change a lot. So the analysis of each run says how much they changed.
 
 The compiler also compares costs, because a rule can be good alone and bad in some places. [Costs](harnesses.md#costs) has examples.
 
@@ -332,6 +340,22 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Full runs with LLMs** are started by the agent that develops the tool, but only when the designer tells it to. It then analyses all output. Tests use a scripted client, and a few small runs with a cheap model.
 - **Claude Code runs the agents**, also for measurements. Another harness can be considered later, but is not required.
 - **If a proof times out**, the LLM can suggest intermediate steps, each proved separately.
+
+Decided on 29 December 2026, with approval of [the design of both harnesses](harnesses.md):
+
+- **One server for all agents of a run.** The runner starts it, and agents connect over HTTP on this computer only, with a random key for each run. It uses `rmcp`, the official Rust library for MCP.
+- **The search adds proved rules at once**, the cheapest for each entry. LLMs work only on what is left. The optimization harness can still change these rules, but its agents are told that they are probably good already. The search tries every single instruction and every sequence of two, then three while time is left. The time for each entry is proposed after measuring. It may find the same rules in every run.
+- **All eight tools** are built with the selection harness.
+- **Dividing the work of the selection harness**, all as settings: four agents at once, and a limit on tokens for each entry. If budget is left at the end, a new agent tries each unsolved entry once more and sees the earlier attempts. Required entries come first. Agents get an optional entry only if the search finds a related instruction. For the others, LLVM's expansion stays.
+- **Each run has a folder of its own.** Logs go to `$VB_RUNS`, by default `~/Research/compiler/vb-runs`, in `RUN/`. Rules and proofs of a finished run go to `rules/ISA/RUN/` in git.
+- **The server refuses to accept a change that**
+  - makes the benchmark programs slower overall. That is the geometric mean of new cost divided by old cost over all visible benchmark programs, where the cost is the executed instructions, weighted by their costs. Above 1 is refused. A change that only reduces size is allowed if this mean does not get worse.
+  - leaves a required entry of the work list without a rule, or makes any test program fail.
+- **A single program that gets clearly slower** needs a reason from the agent, which is logged. The limit is proposed after the first measurements.
+- **Results always show every program**, not only the mean, and code size the same way as a separate number. The final report has both for the hidden programs.
+- **If other rules changed since the measurement**, the benchmark runs again. If the result is still at least as good, the change is accepted. Otherwise nothing changes, and the agent sees the new result and decides again.
+- **LLVM's combining rules belong to no area.** An agent needs the orchestrator's permission to switch one off, because it affects everybody.
+- **Hidden programs:** agents see measurements of `tests/c` and half of Embench. The other half is only for the final result. The halves are chosen at random and written down before the first run. More programs than Embench are needed.
 
 ## Development †
 
