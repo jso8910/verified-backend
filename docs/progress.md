@@ -57,6 +57,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q61](questions.md#q61-the-licenses-of-susan-and-epic-in-taclebench): the licenses of `susan` and `epic` | Two programs of TACLeBench |
 | [Q65](questions.md#q65-the-step-limit-for-taclebench): the step limit for TACLeBench | One program at `-O0` |
 | [Q62](questions.md#q62-one-name-for-a-symbol-and-a-label-in-a-rule): one name for a symbol and a label | The merge of the prover |
+| [Q68](questions.md#q68-the-stack-pointer-as-an-ordinary-result): the stack pointer as an ordinary result | The exact check of the stack pointer |
 | [Q63](questions.md#q63-may-vb-prove-try-random-inputs-first): random inputs before the solver | Nothing |
 | [Q64](questions.md#q64-helping-the-solver-with-remainders): helping the solver with remainders | Proofs of `remu` and `rems` on OpenRISC |
 | [Q66](questions.md#q66-c-features-that-stop-the-compiler): C features that stop the compiler | The fix of `modf` |
@@ -344,6 +345,7 @@ Committed directly to main:
 - 29 December 2026: `cargo test` failed on the prover's branch at `1cdd243`, because one list of expected results did not have a new rule. Corrected in `7295846`. The author had run only some of the tests after adding the rule.
 - 29 December 2026: 120 small files with mathematics functions, on RV32IM and OpenRISC. Without special options, only `modf` and `modff` stop the compiler. It was only checked that the files compile. They are in `target/agent-tasks/unit-9b`, with the results.
 - 29 December 2026, 10:02: **the computer ran out of memory.** One clang process used more than 16 GB, and Linux ended it together with the coordinator and all subagents. All commits were pushed afterwards, and files that were not committed are on `backup-2026-12-29-known-crashes` and `backup-2026-12-29-more-programs`. The cause is our backend: GCC's test `pr23135` passes structures of 128 KB by value, and on ARM the time grows much faster than their size. 32 KB take 12 seconds at `-O1`, and LLVM's own ARM compiler needs no measurable time for 128 KB.
+- 29 December 2026: the second review of the prover found that the check "a rule writes the stack pointer only once" misses rules where the compiler chooses the stack pointer for `$dst`. ARM's hand-written rule `add_late` has the same gap. It matters only with interrupts. It is not known yet whether the compiler ever makes that choice. See [Q68](questions.md#q68-the-stack-pointer-as-an-ordinary-result).
 
 ## 7. Summaries
 
