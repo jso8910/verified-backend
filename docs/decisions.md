@@ -267,13 +267,113 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 
 Claude and agy workers implement separate units, at most three at once. Each unit is reviewed and tested in its own pull request.
 
+Changed on 28 December 2026 for [steps 1 to 6](next-steps.md): Claude coordinates them, with at most three subagents that write code and one that reviews, all Claude Opus 5.6. Documents and small fixes of the coordinator go directly to main. [The designer's prompt](progress.md#the-prompt) has all rules.
+
 ## Open
 
-[Harnesses](harnesses.md) has proposals for these.
+Only the designer answers these. Each has a recommendation by Claude, which is not a decision. [Progress](progress.md) says which work waits for them.
 
-- Does our own loop that calls an LLM's API replace Claude Code for measurements?
+### Q1. Equal registers where the ISA forbids them
 
-For the LLM's combining rules, before they are built:
+[Step 1](next-steps.md#1-operands-that-must-differ) has the design, in four parts. What does an instruction such as `mul r0, r0, r1` mean on the ARM7TDMI?
+
+- **a. It is not an instruction (recommended).** The assembler reports an error, the disassembler does not know it, and the simulator stops. This is how the ISA specifications treat other forbidden encodings, and it makes a mistake in the compiler visible.
+- **b. It is an instruction that only the compiler avoids.** The assembler accepts it, and a mistake in the compiler could stay hidden.
+
+Blocks step 1. The answer also approves the four parts, unless it says otherwise.
+
+### Q2. The design of the prover
+
+Is [the prover's page](prover.md) approved as it is? Its main proposals are:
+
+- [what is proved](prover.md#what-it-does) for each kind of rule, including that a rule may read only memory that its pattern reads
+- [what a proof may assume](prover.md#what-needs-care): words near the code are in place, delay slots do nothing, facts from the ABI hold, and the linker reports values out of range
+- [the four answers](prover.md#answers-and-records), and that a rule which can never apply is an error
+- the random tester reports a replacement without a defined result as a mistake
+
+One addition is recommended: `Rules.cpp` also uses commuted operands, swapped and opposite comparisons, and offsets of 0, which no rule mentions. A test proves these facts once for all ISAs. The C++ that uses them stays trusted.
+
+Blocks the prover, and through it step 4.
+
+### Q3. How to ask the solver
+
+`Z3EquivalenceManager` in `isa-spec` only compares two programs. `crates/model` therefore wraps each claim in two artificial programs, and the time limit is fixed at 5 seconds.
+
+- **a. `isa-spec` gets a function for one claim (recommended):** is this expression always true, under these assumptions, within this time? The answer is yes, no with an example, or unknown. The model and the prover both use it, and the artificial programs disappear.
+- **b. Only the time limit becomes an argument.** Less work in `isa-spec`, but the prover has to share the artificial programs.
+
+Blocks the prover and the parts of the work list that need a proof.
+
+### Q4. Where proofs are stored
+
+- **a. In a file beside each rule file, in git (recommended).** `vb generate` compares hashes and does not prove again. `vb prove` can repeat all proofs, and a test does. Somebody who edits the file by hand can fake a proof, but an LLM that writes rules cannot reach it.
+- **b. Nowhere.** `vb generate` proves everything each time. Nothing can be faked, but every trial waits for all proofs.
+- **c. In a cache outside git.** A new clone starts without proofs.
+
+[The hash](prover.md#answers-and-records) includes the version of the prover. Recommended: compute it from the source code of the prover and what it uses. Nobody can then forget to change a version number, but every edit of that code repeats all proofs.
+
+Blocks `vb generate` without `--allow-unproved`.
+
+### Q5. The hand-written rules once they are proved
+
+They are in `tests/unproved-rules`, which will then be the wrong name. [`rules/`](prover.md#answers-and-records) is for rules from the search and from LLMs.
+
+- **a. Move them to `tests/hand-written-rules` (recommended)**, with their proofs. The tests then use them without `--allow-unproved`. A file with a rule that cannot be proved still needs the option, and the documents list the rule and the reason.
+- **b. Leave them where they are.**
+
+Blocks the end of step 2.
+
+### Q6. Other solvers
+
+[When a proof times out](#proof-timeouts-), other solvers beside Z3 are the second thing to try. Which ones, and when are they added? Each one that may answer "proved" is trusted like Z3, and has to be installed.
+
+- **a. When the first rule needs one (recommended)**, Bitwuzla first, because it specializes in the arithmetic of fixed-width numbers, then cvc5. Until then a timeout goes from splitting into cases to testing every input.
+- **b. Both now.**
+- **c. Bitwuzla now**, and cvc5 only if needed.
+
+Blocks only that part of step 2.
+
+### Q7. The design of the work list
+
+Is [the work list's page](work-list.md) approved, so that [everything it lacks](work-list.md#what-the-first-version-checks) is built? Details that the page leaves open, with recommendations:
+
+- What frames, spills and copies need becomes required entries, for example a copy without a third register.
+- A missing required entry is an error in `vb generate`, as today. A missing optional one is only shown.
+- `vb work-list ISA FILE` prints the list, and `--json` prints it for programs. This adds the libraries `serde` and `serde_json`, which the MCP server needs too.
+- Rules that never apply because another one always wins are found with the solver. Which rules LLVM never uses while compiling real programs comes with the tool `compile` in step 4.
+
+Blocks the rest of step 3.
+
+### Q8. Which operations are in the catalogue
+
+Phase 2 of [the work list](work-list.md#how-it-works) needs a list of operations that LLVM can make beyond the current 39.
+
+- **a. All 32-bit integer operations with one result (recommended)**, about 34: rotations and double shifts, minimum and maximum, absolute values and differences, averages, saturating additions, subtractions and shifts, counting zeros, ones and sign bits, reversing bytes and bits, bit fields, three-way comparisons and carry-less multiplication. An ISA that nobody has tried may have any of them. The meaning of each is trusted, so a test compares it with LLVM's own expansion.
+- **b. Only those that one of the eight ISAs does in one instruction**, such as rotation, and counting zeros and ones. Fewer meanings to trust, but the tool then has to change for new ISAs.
+
+Not included in either: additions with a carry, which [rules cannot express](work-list.md#how-it-works).
+
+Blocks the catalogue and the search in it.
+
+### Q9. The ISA that nobody used
+
+The last run of [step 5](next-steps.md#5-first-experiments) needs an ISA that nobody used while building the tool, and somebody has to write its specification and ABI. Which one, and who writes it?
+
+- **a. MicroBlaze (recommended).** 32-bit, with an emulator in QEMU and an assembler in GNU binutils to check the specification. LLVM removed its backend years ago. Its prefix instruction for large constants and its delay slots make it a real test. Nobody has checked yet whether the generator accepts it.
+- **b. An ISA invented by the designer.** No LLM can know it, but nothing independent can check the specification.
+- **c. MIPS32 or another common one.** Easy to check, but LLMs have seen many backends for it.
+
+Recommended: a subagent writes the specification during phase B, from the manual, in `isa-spec`. The coordinator learns only whether its tests pass, and the tool is not changed because of it.
+
+Blocks only that run, but takes long to prepare.
+
+### Our own loop for measurements
+
+Does our own loop that calls an LLM's API replace Claude Code for measurements? [Harnesses](harnesses.md#connection-to-the-llm) compares both. Recommended: no, not for the first runs, because it is more code and paid API use. Blocks nothing.
+
+### For the LLM's combining rules
+
+Both block step 6. [Harnesses](harnesses.md#what-needs-care) has the proposals, which are also the recommendations.
 
 - How does the tool make sure that a rule of the LLM and one of LLVM's do not undo each other forever? LLVM's rules do not follow our costs.
 - What does an operation cost that becomes a call to a library function, such as a multiplication on an ISA without one?

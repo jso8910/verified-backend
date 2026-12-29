@@ -1,0 +1,206 @@
+# Progress
+
+The log of building everything in [next steps](next-steps.md), coordinated by Claude. Someone with no other context can continue from here: read [the prompt](#the-prompt) first, then the current state.
+
+Each fact has one home, and this page links to it. Sections 1 and 2 are rewritten to stay current. The others only grow: nothing in them is deleted or reworded, and a mistake gets a correction with its date. Only the coordinator edits this page.
+
+## 1. Current state
+
+*28 December 2026*
+
+- **Phase:** A, steps 1 to 3. The plan below waits for the designer's approval and for answers to the open questions. Nothing of it is started.
+- **Done before the phases:** `scripts/fetch-llvm.sh`, and this page.
+- **Next:** after the approval, record the answers, then start units 1 to 3.
+
+### Plan for phase A
+
+Each unit is one subagent and one pull request in each repository that it changes. Units in the same wave run at the same time.
+
+| Wave | Unit | Step | Repository | Content |
+|---|---|---|---|---|
+| 1 | 1. Registers that must differ | 1 | both | The condition in `isa-spec`, `@earlyclobber`, the rule check, the tester, `mul`, `mulhu` and `mulhs` for ARM. Also the space in TableGen's constraints, which two such results need. |
+| 1 | 2. Questions to the solver | 2 | both | One function for "is this always true?", with a time limit as an argument. `crates/model` changes to it. |
+| 1 | 3. Catalogue of operations | 3 | verified-backend | The meaning of each new operation, and the C++ that makes it legal if there is a rule for it |
+| 2 | 4. Prover | 2 | verified-backend | `crates/prover` and `vb prove`: `select` and `rewrite` rules, the four answers, counterexamples checked by the evaluator, one wrong rule for each row of [the table](prover.md#what-needs-care). High effort. |
+| 2 | 5. Work list | 3 | verified-backend | All constants and offsets, what frames, spills and copies need, rules that are never used, optional entries, output for programs |
+| 3 | 6. Records and tests of the prover | 2 | verified-backend | Stored proofs, `vb generate` without `--allow-unproved`, automatic changes to correct rules, every input of a toy ISA, splitting into cases, measured times. High effort. |
+| 3 | 7. Finding operations | 3 | verified-backend | Compares every instruction form with every operation, and proves the matches |
+
+- Unit 7 finds only what one instruction does. Sequences belong to the search in step 4.
+- The default timeout is a question for later: the times of unit 6 come first, then a proposal.
+- Two things in existing code must not reach the prover. `Z3EquivalenceManager` ignores some writes to the stack, and the prover must report every write. The random tester skips inputs for which a replacement is undefined, and unit 4 fixes that.
+- LLVM builds run one at a time, because of the lock in `scripts/build-llvm.sh`.
+- `llvm/fixed.patch` does not change.
+
+The phase is done when the three "Done when" paragraphs in [next steps](next-steps.md) hold, and `scripts/e2e.sh ISA mc` passes for all eight ISAs.
+
+## 2. Open questions
+
+All are in [decisions](decisions.md#open), with options and a recommendation.
+
+| Question | Blocks |
+|---|---|
+| [Q1. Equal registers where the ISA forbids them](decisions.md#q1-equal-registers-where-the-isa-forbids-them) | Unit 1 |
+| [Q2. The design of the prover](decisions.md#q2-the-design-of-the-prover) | Units 4 and 6 |
+| [Q3. How to ask the solver](decisions.md#q3-how-to-ask-the-solver) | Units 2, 4, 5, 7 |
+| [Q4. Where proofs are stored](decisions.md#q4-where-proofs-are-stored) | Unit 6 |
+| [Q5. The hand-written rules once they are proved](decisions.md#q5-the-hand-written-rules-once-they-are-proved) | Unit 6 |
+| [Q6. Other solvers](decisions.md#q6-other-solvers) | Part of unit 6 |
+| [Q7. The design of the work list](decisions.md#q7-the-design-of-the-work-list) | Unit 5 |
+| [Q8. Which operations are in the catalogue](decisions.md#q8-which-operations-are-in-the-catalogue) | Units 3 and 7 |
+| [Q9. The ISA that nobody used](decisions.md#q9-the-isa-that-nobody-used) | The last run of step 5 |
+| [Our own loop for measurements](decisions.md#our-own-loop-for-measurements) | Nothing yet. Asked again before phase B. |
+| [Endless combining with LLVM's rules, and the cost of library calls](decisions.md#for-the-llms-combining-rules) | Phase C |
+
+## 3. Instructions
+
+### The prompt
+
+Given by the designer on 28 December 2026, word for word:
+
+~~~text
+Read AGENTS.md, docs/architecture.md, docs/decisions.md, docs/next-steps.md,
+docs/prover.md, docs/work-list.md, docs/harnesses.md and docs/deterministic-or-llm.md.
+You coordinate building everything in docs/next-steps.md, including both LLM harnesses.
+
+First, two small tasks:
+- Create docs/progress.md as described under "Records", including this prompt.
+- Add scripts/fetch-llvm.sh, which clones LLVM at the pinned revision into $VB_ROOT if it
+  is not there, like scripts/fetch-embench.sh. Keep LLVM a separate clone: no submodule,
+  and no LLVM source files in this repository.
+
+Then work in three phases. Before each one, give me a plan to approve, and list every
+open question you need me to answer for it.
+  A. Steps 1 to 3: registers that must differ, the prover, and the work list.
+  B. Step 4: the search, the MCP server, the runner and the selection harness.
+     Then prepare step 5. When everything is ready, stop, propose the runs in order with
+     a token budget for each, and wait. Run step 5 yourself, but only when I tell you to.
+     Analyze it as described under "Analyzing full runs". Then summarize the results, and
+     say what they suggest changing in the tool and in the plan for step 6.
+  C. Step 6: the optimization harness. Start only after step 5 has run and I have seen
+     the results. Its full runs also need my go-ahead.
+
+LLM use:
+- Never start a full harness run unless I tell you to start that run.
+- Test mostly with the scripted client. Real LLM tests are small Rust tests marked
+  #[ignore], with Haiku 5.5 (claude-haiku-5-5), toymin, one or two entries and a small
+  fixed token budget. They test the harness, not how good the LLM is.
+- You and your subagents may run these small LLM tests without asking me. Run them
+  whenever you change the harness or its client, and report the result.
+- Put all agent and orchestrator prompts in prompts/. When you first write one, point it
+  out to me with its path. This is only a notice: do not stop or wait for my answer.
+
+Analyzing full runs:
+- Watch and analyze all output, including the logs and the agents' reports. Logs can be
+  huge, so do not skim or silently truncate them. Use scripts to count and extract, and
+  read the rest in parts.
+- Before you write any summary, save a structured breakdown to docs/runs/, one file for
+  each run: the setup (ISA, model, commit, settings), the outcome of every work-list
+  entry, attempts per rule, failures grouped by cause with counts and examples, tokens
+  spent against the budget, test and Embench results, and the grouped agent reports.
+- Base the summary on that file. Say which logs you did not read in full. Keep the raw
+  logs on disk, outside git, and record where they are.
+
+Subagents:
+- Run at most 3 subagents at once that write code, plus 1 reviewer, on Opus 5.6
+  (claude-opus-5-6) with medium effort. Use fewer if the work is not independent. Never
+  use an older Opus. If you can only choose "opus", check that it means 5.6.
+- Exception: for the prover (step 2) and for reviewing it, use Opus 5.6 with high effort.
+- Give every subagent, reviewers included, a git worktree of its own (isolation:
+  "worktree"). That only covers verified-backend. For work in isa-spec, create a worktree
+  of that repository and tell the subagent its path. Nobody else works in your checkout.
+- Pull main after every merge, and push main before you start a subagent. This applies to
+  both repositories.
+- Remove a worktree and its LLVM build once its pull request is merged. Remove only those
+  that you or your subagents created, and check first that nothing in them is unsaved.
+
+The LLVM patch:
+- Do not change llvm/fixed.patch unless it is completely necessary, which means that
+  nothing in our own templates, generator or scripts can solve the problem. A subagent
+  must ask you first. The pull request must explain why there was no other way.
+- All worktrees share one LLVM source, so a changed patch breaks the builds of all others
+  until they have it too. If it must change:
+    1. Let running LLVM builds finish, and tell all other subagents not to start any.
+    2. Make the change in a pull request of its own, with nothing else in it. Have it
+       reviewed, test it with scripts/check-llvm-patch.sh, and merge it first.
+    3. Immediately have every active worktree merge main, before anyone builds again.
+
+Commits and review:
+- Commit your own work directly to main, without a pull request or review: docs/progress.md,
+  answered decisions, docs/runs/, other documents and small fixes. Before you push code,
+  run cargo fmt --check and all relevant tests. Leave larger code changes to subagents.
+- Each unit that a subagent builds gets a pull request in verified-backend or isa-spec.
+- Before merging it, have a fresh subagent review it: one that did not work on the change
+  and does not get the implementer's reasoning. Give it the pull request's branch, the
+  diff, AGENTS.md and the relevant docs/*.md. Its worktree starts on main, so it must
+  first check out the latest commit of the branch (git checkout --detach origin/BRANCH).
+  It must check the diff against those documents, look for bugs, weakened checks and
+  design decisions that I did not approve, and run the relevant tests itself, including
+  new ones. Fix what it finds, and have large fixes reviewed again.
+- Never weaken, skip or delete a test, loosen a check, or raise a limit just to make
+  something pass. If a test is really wrong, explain why in the pull request.
+- Merge it yourself once the review is resolved and all relevant tests pass. If a check
+  fails and you can't fix it properly, ask me.
+- If a unit changes both repositories, merge isa-spec first. Then pin verified-backend to
+  the merged commit on isa-spec's main, run the tests again, and merge verified-backend.
+- Keep each part's page in docs/ current in the same change as its code.
+
+Records:
+- Every fact has one home. docs/progress.md only links to it, with one line each:
+    - decisions: docs/decisions.md, with the date
+    - open questions: the "Open" section of docs/decisions.md, each with its options, your
+      recommendation, and what it blocks. If the details are in a part's page, link there.
+    - designs: the part's page in docs/
+    - full runs: docs/runs/
+- docs/progress.md is the log of this work. Someone with no other context must be able to
+  continue from it. It has two kinds of sections.
+  Rewritten to stay current:
+    1. current state: phase, what is in progress, and what comes next
+    2. links to all questions that are open now
+  Append only. Never delete, shorten or reword old entries. If one was wrong, add a
+  correction with the date:
+    3. this prompt, word for word, and any later instructions that change it
+    4. links to decisions, in the order I made them
+    5. merged pull requests: what changed, which tests ran, and what the review found
+    6. problems: failed attempts and why, known bugs, and tests that were skipped
+    7. the summary of each phase
+- When I answer a question, do all of this in one commit: record the decision in
+  docs/decisions.md, remove the question from its "Open" section, update every page that
+  called it open or a proposal, and move its link in docs/progress.md from 2 to 4.
+- Never remove an open question for any other reason, unless I say so.
+- Only you edit docs/progress.md, not the subagents. Update it right after every merged
+  pull request, and whenever I decide something.
+- After your conversation is condensed, or in a new chat, read docs/progress.md first.
+
+Summaries:
+- At the end of each phase, tell me what works, what was tested and how, and what is
+  still missing. Also save it in docs/progress.md, because I may not read it right away.
+- At the very end, give me one broad summary of the whole project with the same three
+  points. Write it for someone who has not read the earlier ones. Include the results of
+  all full runs, the decisions I made along the way, and anything that failed, was
+  skipped or is only partly tested.
+~~~
+
+### Later instructions
+
+None yet.
+
+## 4. Decisions
+
+In the order in which the designer made them, since this work began:
+
+- 28 December 2026: [who builds steps 1 to 6, and what needs a pull request](decisions.md#development-)
+
+## 5. Merged pull requests
+
+None yet. Committed directly to main:
+
+- 28 December 2026: `scripts/fetch-llvm.sh`, with the pinned revision in `llvm/revision`. Tested with a full download, an interrupted one, an existing source and a wrong revision. The patch applied to the new download. `cargo fmt --check` and `cargo test` passed. LLVM was not built from the new download.
+
+## 6. Problems
+
+None yet.
+
+## 7. Summaries
+
+None yet.

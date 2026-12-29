@@ -44,6 +44,7 @@ Pages about the project as a whole:
 
 - [Decisions](decisions.md): what is decided, and what is open
 - [Next steps](next-steps.md): what to build, in which order
+- [Progress](progress.md): the log of building them, and what is in progress
 - [Deterministic or LLM](deterministic-or-llm.md): who does what
 - [Unsupported ISAs](unsupported.md) and [differences from other LLVM backends](llvm-differences.md)
 - [Attribution](attribution.md)
