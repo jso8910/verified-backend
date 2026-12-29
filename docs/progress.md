@@ -53,6 +53,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Questions | Block |
 |---|---|
 | [Q85](questions.md#q85-lanais-subtraction-with-carry), Lanai's subtraction with carry | Nothing |
+| [Q86](questions.md#q86-the-alignment-of-vectors-on-arm-after-the-trial), the alignment of vectors on ARM | Nothing. isa-spec #17 waits for it |
 
 ## 3. Instructions
 
