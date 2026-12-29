@@ -1329,6 +1329,24 @@ fn placed_values_are_in_their_registers() {
     assert!(sequence.place(&address, &[(a.clone(), short)]).is_err());
 }
 
+/// What an instruction calculates in an undefined case means nothing. So it must
+/// not show that this case is impossible.
+#[test]
+fn placed_values_do_not_hide_an_undefined_case() {
+    let (machine, abi) = (isa_or1k::machine(), isa_or1k::abi::abi());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    push(&model, &mut sequence, "DIV", &[x(3), x(4), x(5)]);
+    // The specification gives another quotient for a division by 0.
+    let quotient = value(&mut sequence, &x(3));
+    let values = [(x(6), quotient), (x(6), constant(5, 32))];
+    let address = semantics.unknown(0, 32);
+    sequence.place(&address, &values).unwrap();
+    let verdict = prove(&semantics, &[&sequence], &[], &bool_const(true));
+    assert_eq!(undefined(&verdict), (0, "the divisor in rB is 0"));
+}
+
 /// LLVM never writes Lanai's `or` with a high half of 0, because it writes the same
 /// constant in another way. The linker can still put a 0 there.
 #[test]
