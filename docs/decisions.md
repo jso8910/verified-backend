@@ -342,7 +342,7 @@ Decided on 29 December 2026.
 
 ### Independent checks of the ISA specifications
 
-Decided on 29 December 2026. Not built.
+Decided on 29 December 2026. Built, except that TrueBit's interpreter was given up on the same day, as decided for this case: the safety check blocked its second run. The comparison of Lanai's forms with the manual by another agent is not done yet.
 
 - **Each instruction of ARM and RV32IM is compared with QEMU,** with random and special values, as for OpenRISC. This includes all jumps of ARM and all 47 instructions of RV32IM. Results are recorded, so that the normal tests do not need QEMU.
 - **Lanai gets two checks:**
