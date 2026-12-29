@@ -48,14 +48,18 @@ fn number_of(field: &str) -> Expr {
 }
 
 /// `add` that gives something else if both operands are in the same register.
-fn toymin_that_compares_numbers() -> common::Toy {
-    let (mut machine, abi) = toymin();
-    let sum = add(read_register_field("ra", 32), read_register_field("rb", 32));
-    let same = equal(number_of("ra"), number_of("rb"));
+fn that_compares_numbers(target: common::Toy, [a, b]: [&str; 2]) -> common::Toy {
+    let (mut machine, abi) = target;
+    let sum = add(read_register_field(a, 32), read_register_field(b, 32));
+    let same = equal(number_of(a), number_of(b));
     let result = select(same, constant(0, 32), sum);
     instruction(&mut machine, "add").effects =
         vec![Effect::write_register(register_field("rd"), result)];
     (machine, abi)
+}
+
+fn toymin_that_compares_numbers() -> common::Toy {
+    that_compares_numbers(toymin(), ["ra", "rb"])
 }
 
 /// LLVM can put two equal values in one register, or a value and its copy.
@@ -64,6 +68,12 @@ fn shared_registers() {
     fails(
         toymin_that_compares_numbers(),
         "select wrong\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b",
+        "gives 0x0 instead of",
+    );
+    // The result can only be in the register of `$b` if `$a` is there too.
+    fails(
+        that_compares_numbers(toyshort(), ["rd", "rs"]),
+        "select wrong\n (add $a $b)\n ADD rd=$a -> $dst rs=$b",
         "gives 0x0 instead of",
     );
     // With one register for each value, `$t` and `$a` always differ here, because
@@ -286,6 +296,12 @@ fn divisions_by_undefined_numbers() {
     passes(
         toymin(),
         &format!("rewrite right\n {undefined}\n (shru $a (and $b 31))"),
+    );
+    // The operand that is calculated here is never 0, but `shl` can give anything.
+    fails(
+        toymin(),
+        "rewrite wrong\n (divu $a (or (shl $c $b) 1))\n (divu $a (or 1 (shl $c $b)))",
+        "for ",
     );
     // For `$b` = 32 and `$c` = 0, LLVM only says that the result is undefined.
     fails(
