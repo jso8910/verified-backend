@@ -1,0 +1,24 @@
+//! The state of a run, in which LLMs write the rules of an ISA, and the tools that
+//! they use for it. There is no LLM and no server in this crate.
+//!
+//! - [`Run`] is the state. It starts, continues and answers the calls of the tools.
+//! - [`tools`] has the arguments and answers of each tool.
+//! - `proved` makes sure that only proved rules are ever added.
+//! - [`log`] is the file from which a run continues.
+//!
+//! `docs/harnesses.md` describes the design.
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+mod groups;
+mod instructions;
+pub mod log;
+mod proved;
+mod review;
+mod run;
+pub mod tools;
+
+pub use groups::{Group, groups};
+pub use proved::{Change, NotProved};
+pub use review::{missing, work_list};
+pub use run::{Run, Settings, default_folder};

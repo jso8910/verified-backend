@@ -199,6 +199,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness"
+version = "0.1.0"
+dependencies = [
+ "emit",
+ "isa-abi",
+ "isa-arm",
+ "isa-lanai",
+ "isa-or1k",
+ "isa-riscv",
+ "isa-spec",
+ "model",
+ "prover",
+ "rules",
+ "serde",
+ "serde_json",
+ "toy-isas",
+]
+
+[[package]]
 name = "isa-abi"
 version = "0.1.0"
 source = "git+https://github.com/jso8910/isa-spec?rev=53729834bf37450d2a103557e800bc8b66ecdea7#53729834bf37450d2a103557e800bc8b66ecdea7"

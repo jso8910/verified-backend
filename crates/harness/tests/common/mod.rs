@@ -1,0 +1,23 @@
+//! Shared by all tests of this crate.
+use std::{fs, path::PathBuf, time::Duration};
+
+use model::TargetModel;
+
+/// Enough for every rule in these tests.
+pub const LIMIT: Duration = Duration::from_secs(60);
+
+/// A new model of a toy ISA, which lives until the tests end.
+pub fn model(name: &str) -> &'static TargetModel<'static> {
+    let mut all = toy_isas::all().into_iter();
+    let target = all.find(|(machine, _)| machine.name == name).unwrap();
+    let (machine, abi) = Box::leak(Box::new(target));
+    Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
+}
+
+/// The path of a folder that does not exist yet.
+pub fn folder(name: &str) -> PathBuf {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let folder = folder.join("../../target/tests/harness").join(name);
+    let _ = fs::remove_dir_all(&folder);
+    folder
+}
