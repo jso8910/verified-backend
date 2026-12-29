@@ -2,9 +2,9 @@
 //! LLVM's tools compare most of them with LLVM's own code. Here are the results
 //! that its documentation gives for special operands, and separate calculations
 //! for the operations that LLVM has no code for.
-use isa_spec::instruction_semantics::constant;
+use isa_spec::instruction_semantics::{Expr, bool_const, constant, read_register};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
-use rules::operation::{Binary, Comparison, OPERATIONS, Operation, Ternary, Undefined};
+use rules::operation::{Binary, Comparison, Meaning, OPERATIONS, Operation, Ternary, Undefined};
 
 const MIN: u32 = 1 << 31;
 const MAX: u32 = MIN - 1;
@@ -216,6 +216,54 @@ fn only_these_commute() {
         let mut pairs = special.iter().flat_map(|a| special.map(|b| (*a, b)));
         let same = pairs.all(|(a, b)| result(name, &[a, b]) == result(name, &[b, a]));
         assert_eq!(operation.commutes(), same, "{name}");
+    }
+}
+
+/// How many bits of the operands each bit of `expr` multiplies at most, if bits are
+/// numbers modulo 2. `None` for anything that is not such a polynomial.
+fn degree(expr: &Expr) -> Option<u32> {
+    let is_zero = |expr: &Expr| matches!(expr, Expr::Const { value: 0, .. });
+    match expr {
+        Expr::Const { .. } => Some(0),
+        Expr::ReadRegister { .. } => Some(1),
+        Expr::Xor(a, b) => Some(degree(a)?.max(degree(b)?)),
+        Expr::Extract { value, .. } => degree(value),
+        Expr::ShiftLeft(value, distance) if matches!(**distance, Expr::Const { .. }) => {
+            degree(value)
+        }
+        // With one bit as the condition, this is its product with each bit.
+        Expr::Select {
+            condition,
+            when_true,
+            when_false,
+        } if is_zero(when_false) => Some(degree(condition)? + degree(when_true)?),
+        // One bit, or its opposite.
+        Expr::Equal(a, b) if a.expr_width() == Some(1) => Some(degree(a)?.max(degree(b)?)),
+        _ => None,
+    }
+}
+
+/// No solver decides this in a minute. But if a polynomial modulo 2 with at most
+/// two factors in each term is 0 for every input with at most two ones, all its
+/// terms are 0. So these inputs prove that both orders are always equal.
+#[test]
+fn carryless_products_commute() {
+    let product = Operation::named("clmul").unwrap();
+    let operands = [0, 1].map(|number| read_register(constant(number, 5), 32));
+    let Meaning::Value(meaning) = product.meaning(&operands) else {
+        panic!("it has a value");
+    };
+    assert_eq!(degree(&meaning), Some(2));
+    let is_defined = product.is_defined(&operands, true);
+    assert_eq!(is_defined, bool_const(true));
+    for first in 0..64 {
+        for second in 0..64 {
+            let both = (1_u64 << first) | (1 << second);
+            for input in [0, both] {
+                let [a, b] = [input as u32, (input >> 32) as u32];
+                assert_eq!(result("clmul", &[a, b]), result("clmul", &[b, a]));
+            }
+        }
     }
 }
 

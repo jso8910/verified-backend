@@ -10,7 +10,10 @@ use isa_spec::instruction_semantics::{
 };
 use model::TargetModel;
 use prover::{Answer, prove};
-use rules::RuleSet;
+use rules::{
+    RuleSet,
+    operation::{OPERATIONS, Operation},
+};
 
 use common::{LIMIT, Target, fails, instruction, passes, toyflags, toymin, toyshort};
 
@@ -444,4 +447,80 @@ fn counterexamples_are_complete() {
             "code at",
         ],
     );
+}
+
+/// Rules.cpp uses these for every ISA, and no rule mentions them. They are about
+/// operations alone, so one ISA is enough.
+#[test]
+fn facts_that_no_rule_mentions() {
+    let mut facts = vec![
+        // An address or a copy also matches with an offset of 0.
+        ("(copy $a)".to_owned(), "(add $a 0)".to_owned()),
+        ("(add $a 0)".into(), "(copy $a)".into()),
+    ];
+    for (name, operation, _) in OPERATIONS {
+        let operands = ["$a", "$b", "$c"][..operation.operands()].join(" ");
+        let swapped = operands.replace("$a $b", "$b $a");
+        // The solver cannot decide this one. `tests/operations.rs` proves it.
+        if operation.commutes() && name != "clmul" {
+            facts.push((
+                format!("({name} {operands})"),
+                format!("({name} {swapped})"),
+            ));
+        }
+        let Operation::Compare(comparison) = operation else {
+            continue;
+        };
+        let given = format!("({name} $a $b)");
+        let other = Operation::Compare(comparison.swapped()).name();
+        let opposite = Operation::Compare(comparison.opposite()).name();
+        let opposite = format!("({opposite} $a $b)");
+        facts.extend([
+            (given.clone(), format!("({other} $b $a)")),
+            (given.clone(), format!("(xor {opposite} 1)")),
+            (given.clone(), format!("(select {given} 1 0)")),
+            // Also why a branch to one block is the opposite branch to the other.
+            (
+                format!("(select {given} $c $d)"),
+                format!("(select {opposite} $d $c)"),
+            ),
+        ]);
+    }
+    assert!(facts.len() > 60, "{}", facts.len());
+    for (pattern, replacement) in facts {
+        passes(
+            toymin(),
+            &format!("rewrite fact\n {pattern}\n {replacement}"),
+        );
+    }
+    // An operation that does not commute, and a comparison that is only close.
+    for (pattern, replacement) in [
+        ("(sub $a $b)", "(sub $b $a)"),
+        ("(ltu $a $b)", "(leu $b $a)"),
+        ("(ltu $a $b)", "(xor (gtu $a $b) 1)"),
+    ] {
+        let rule = format!("rewrite wrong\n {pattern}\n {replacement}");
+        fails(toymin(), &rule, "instead of");
+    }
+}
+
+/// Dividing by 0 is undefined although `select` does not choose the quotient.
+#[test]
+fn divisions_that_nobody_uses() {
+    let or1k = || (isa_or1k::machine(), isa_or1k::abi::abi());
+    // The pattern divides too, so its behavior is undefined for `$b` = 0. A rule
+    // may do anything there.
+    passes(
+        or1k(),
+        "select right\n (select (eq $b 0) -1 (divs $a $b))\n DIV rd=$dst ra=$a rb=$b",
+    );
+    // Here the pattern is defined for every `$b`.
+    fails(
+        or1k(),
+        "select wrong\n (add $a $b)\n DIV rd=$t ra=$a rb=$b\n ADD rd=$dst ra=$a rb=$b",
+        "the divisor in rB is 0",
+    );
+    let wrong =
+        "rewrite wrong\n (add $a $b)\n (add $a (select (eq $b 0) 0 (add $b (and 0 (divu $a $b)))))";
+    fails(or1k(), wrong, "for ");
 }
