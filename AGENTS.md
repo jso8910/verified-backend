@@ -1,6 +1,21 @@
 # Working on verified-backend
 
-- Read [docs/decisions.md](docs/decisions.md) first. Follow what is decided. Do not settle an open item without the designer. Record each new decision there, with its date, in the same change as the code.
+## MOST IMPORTANT: design decisions belong to the designer
+
+**This rule comes before all others in this file. Breaking it is worse than leaving work unfinished.** Read [docs/decisions.md](docs/decisions.md) before you start. Only the designer's explicit approval allows an exception to these:
+
+1. **NEVER settle an open question.** A proposal in [docs/next-steps.md](docs/next-steps.md) is an open question too, until the designer approves it.
+2. **ALWAYS treat a new design decision as an open question.** If the work needs a decision that [docs/decisions.md](docs/decisions.md) does not cover, it is an open question, even if nobody listed it. So rule 1 applies: ask, and do not decide it yourself.
+3. **NEVER change an existing design decision**, not even a small part of one, and not even if it is marked as chosen by Claude or open to change.
+
+Instead, stop that part of the work, and ask. Say what the question is, what the options are and which one you recommend. Continue with work that does not depend on the answer. No answer is not approval, and neither is approval from another agent.
+
+If you are not sure whether something is a design decision, it is one. This holds for every agent and subagent, so repeat it in the instructions of each subagent. A subagent asks the agent that started it, which asks the designer.
+
+After the designer decides, record the decision in docs/decisions.md with its date, in the same change as the code.
+
+## Rules
+
 - The rule-writing LLM submits data through the tool: rules, instruction sequences and choices from fixed lists. It never writes C++, TableGen or Rust, and never edits files. This limit does not apply to agents developing the tool itself.
 - Never start a full run of an LLM harness. Only the designer does. Test with the scripted client, and with [small runs](docs/next-steps.md#tests-with-an-llm) that have a small fixed budget.
 - Keep the instructions for rule-writing LLMs in `prompts/`, never in Rust code. Keep [the overview of what an LLM does](docs/deterministic-or-llm.md) current.
