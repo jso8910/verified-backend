@@ -116,7 +116,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None now.
+| Question | Blocks |
+|---|---|
+| [Q130](questions.md#q130-for-which-entries-is-a-rule) to [Q137](questions.md#q137-when-are-two-missing-parts-of-check-built), details of the selection harness | Parts of B2 |
 
 ## 3. Instructions
 
