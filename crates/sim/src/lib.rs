@@ -79,6 +79,8 @@ pub struct Exit {
     pub status: u32,
     pub output: Vec<u8>,
     pub steps: u64,
+    /// The cost of all instructions that ran, on the machine's default processor.
+    pub cycles: u64,
     /// The addresses of all instructions that ran.
     pub executed: HashSet<u32>,
 }
@@ -90,6 +92,8 @@ pub struct Call {
     pub results: Vec<u32>,
     pub output: Vec<u8>,
     pub steps: u64,
+    /// Like [`Exit::cycles`].
+    pub cycles: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +168,7 @@ impl Program {
             status: status.expect("only an exit stops the program"),
             output: state.output,
             steps,
+            cycles: state.cycles,
             executed: state.executed,
         })
     }
@@ -260,6 +265,7 @@ impl Program {
             results: results.map(|&register| state.get(register)).collect(),
             output: state.output,
             steps,
+            cycles: state.cycles,
         })
     }
 
@@ -287,6 +293,7 @@ impl Program {
                 // The hardware may do something else than the specification.
                 Ok(step) => {
                     state.executed.insert(pc);
+                    state.cycles += u64::from(step.cycles);
                     step.undefined.map(Reason::Undefined)
                 }
                 Err(error) => Some(self.reason(error)),

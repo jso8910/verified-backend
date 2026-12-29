@@ -274,6 +274,7 @@ impl Machine<'_> {
                         status: status as u32,
                         output: run.stdout,
                         steps: 0,
+                        cycles: 0,
                         executed: HashSet::new(),
                     }),
                     None => Err(String::from_utf8_lossy(&run.stderr).into()),

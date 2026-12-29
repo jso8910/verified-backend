@@ -55,6 +55,28 @@ fn a_linked_c_program_runs() {
     assert_eq!(program.symbol("missing"), None);
 }
 
+/// The cycles are counted by hand from the disassembly and Ibex's table.
+#[test]
+fn calls_count_cycles() {
+    let machine = isa_riscv::machine();
+    let file = include_bytes!("../data/program.elf");
+    let program = Program::load(&machine, &isa_riscv::abi::ilp32(), file).unwrap();
+    let mut caller = program.caller();
+    let mut call = |name, arguments: &[u32]| {
+        let address = program.symbol(name).unwrap();
+        let call = caller.call(address, arguments, 1000).unwrap();
+        (call.steps, call.cycles)
+    };
+    // Three instructions, a branch that is taken, and the return.
+    assert_eq!(call("factorial", &[1]), (5, 3 + 3 + 2));
+    // Now that branch is not taken. Four times: `mul`, `addi` and a branch, which is
+    // not taken the last time.
+    let rounds = 4 * (3 + 1) + 3 * 3 + 1;
+    assert_eq!(call("factorial", &[5]), (17, 3 + 1 + rounds + 2));
+    // Among calculations, `remu` and `mulhu`.
+    assert_eq!(call("mix", &[100, 7]), (9, 6 + 38 + 4 + 2));
+}
+
 /// Output, initialized and zeroed data, and both byte orders.
 #[test]
 fn toy_programs_run() {
@@ -87,7 +109,8 @@ fn toy_programs_run() {
             Endianness::Big => u32::from_be_bytes(word),
         };
         assert_eq!((exit.status, &exit.output[..]), (status, &[2, 0][..]));
-        assert_eq!(exit.steps, 11);
+        // The toy ISAs have no costs, so each instruction takes one cycle.
+        assert_eq!((exit.steps, exit.cycles), (11, 11));
     }
 }
 

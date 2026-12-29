@@ -359,6 +359,7 @@ pub fn machine(name: &str, isa: ISA, pc: Pc, forms: Vec<AsmForm>) -> Machine {
             forms,
             ..Default::default()
         },
+        costs: vec![],
     }
 }
 
