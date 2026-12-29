@@ -103,6 +103,8 @@ So even after a run without a missed mistake, the prover is well tested, and not
 
 **Known gap: undefined values.** A proof assumes that a value of the pattern is the same in every instruction of the rule. LLVM's `undef` can differ at each use, so a proved rule that uses such a value twice can give a wrong program. `freeze` is wrong for the same reason. Six cases are known, and all start as the operation `G_IMPLICIT_DEF`. No C program with a wrong result is known, but nobody has searched for one. LLVM has [the same bug](https://github.com/llvm/llvm-project/issues/60429). [The fix](decisions.md#undefined-values) is decided and not built.
 
+**Known gap: a rewrite that uses an operand twice.** The proof gives the operand one value. But the compiler puts its operation into both places, and each can then use another rule. If the operation has no defined result, such as a shift that goes too far, two proved rules can give two numbers there. This only matters if the pattern has a defined result anyway, as with `select`. Three proved rules for RV32IM gave a wrong program this way (29 December 2026). None of the hand-written rules is affected. [The fix](decisions.md#one-value-one-calculation) is decided and not built.
+
 ## 3. What a proof assumes about the compiler
 
 The prover assumes these facts. Generated C++, LLVM or the linker must make them true, and they are only tested:
@@ -131,7 +133,7 @@ Each proof is about one rule alone. Why is a whole function right then?
 
 **The argument.** A proof covers every state before the rule in which the behavior of the pattern is defined: all values in registers and flags, and all memory. A correct program never reaches another state. The proof shows that the rule gives the right result, and that nothing else changes that LLVM may rely on. So the state after one rule is always a state that the proof of the next one covers. Step by step, the instructions do what LLVM's operations do. This holds for any number of rules in any order, and no proof about pairs of rules is needed.
 
-**The argument has one hole today:** it needs that a value stays the same until its last use. LLVM does not promise this for [undefined values](#2-the-prover), so it does not hold for a rule that uses such a value twice. [The fix](decisions.md#undefined-values) is decided and not built.
+**The argument has two holes today:** it needs that a value stays the same until its last use. LLVM does not promise this for [undefined values](#2-the-prover), so it does not hold for a rule that uses such a value twice. [The fix](decisions.md#undefined-values) is decided and not built. The gap with [a rewrite that uses an operand twice](#2-the-prover) is a second one.
 
 **It needs one thing:** each rule must run as it was proved. Four causes can break that:
 

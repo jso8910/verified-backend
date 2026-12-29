@@ -131,6 +131,8 @@ Decided on 29 December 2026. This work comes after phase A. It needs no knowledg
 
 [Its design](harnesses.md#optimization-harness) includes the [experiment](harnesses.md#experiment-areas-or-a-message-board) that compares two ways for agents to work at the same time.
 
+**`combine` rules must keep [one value, one calculation](decisions.md#one-value-one-calculation):** a value that the replacement uses twice must not be calculated again by different selection rules.
+
 [Areas are checked](decisions.md#areas-of-the-optimization-harness), by the server and by the orchestrator, and [attacks](decisions.md#attacks-on-the-harness) test that.
 
 **Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
