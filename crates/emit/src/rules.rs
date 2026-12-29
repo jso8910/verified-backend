@@ -979,8 +979,9 @@ mod tests {
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let rules = "
             select branch_quotient
-              (branch (eq (divu $a $b) 0) @l)
-              DIVU rd=$t ra=$a rb=$b
+              (branch (eq (divu (add $a $b) $b) 0) @l)
+              ADD rd=$sum ra=$a rb=$b
+              DIVU rd=$t ra=$sum rb=$b
               SFEQI ra=$t imm=0
               BF target=@l
 
