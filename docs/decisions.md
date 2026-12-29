@@ -87,6 +87,11 @@ The catalogue of operations (28 December 2026) has all 32-bit integer operations
 - Fixed-point operations such as `G_SMULFIX` are left out (29 December 2026). LLVM's documentation leaves their rounding open, so they have no single meaning, and plain C never makes them. Programs that use one must still compile with LLVM's own expansion, or give a clear error. A test shows which one happens.
 - The operations in rule files are those of LLVM's Generic Machine IR. Their short names are ours, and follow LLVM's with `s` or `u` at the end (29 December 2026). [The table](rules.md) shows LLVM's `G_` name next to each one, or what it corresponds to, and a test checks that it agrees with `operation.rs`. Agents get the table with the meanings, including when a result is undefined.
 
+Approved on 29 December 2026:
+
+- **`G_CLMUL`, `G_ABDS` and `G_ABDU` stay,** although LLVM's own code never makes them from a program. The documentation says so, and a work list never asks for them. A `rewrite` or `combine` rule could make them later.
+- **`bfxu` and `bfxs` outside their range have an undefined result,** not undefined behavior.
+
 ## Version 1
 
 32-bit integer code. No floating-point instructions, vectors, exceptions or position-independent code. Relocatable object files are required and are a separate matter from position-independent code.
@@ -160,6 +165,63 @@ Decided on 28 December 2026. Only its base is built. [Its page](prover.md) is ap
   - Each point is tested with a wrong rule that must be refused, and with rules like the one above that must be accepted.
 - **Facts that `Rules.cpp` uses and no rule mentions**, such as commuted operands, swapped and opposite comparisons and an offset of 0, are proved once for all ISAs, in a test. The C++ that uses them stays trusted.
 - **Proofs are stored in a file beside each rule file, in git.** `vb generate` compares hashes and does not prove again. `vb prove` can repeat all proofs, and a test does. The version of the prover in the hash is computed from the source code of the prover and what it uses.
+
+### Details of proofs
+
+Approved on 29 December 2026. All of it is built on the branch `prover`, unless it says otherwise.
+
+- **One method asks a question about a sequence of instructions.** It passes the definitions itself, shows every condition first, and has an answer of its own for one that fails. The time limit is for the whole question. An example shows only what the failing part depends on.
+- **A question assumes nothing about a value that an instruction calculates.** There is one exception: two values in the same register count as equal. It is only used after all conditions are shown.
+- **Refused in a sequence:** accesses that are not 1, 2, 4, 8 or 16 bytes, registers used with another width than their own, and two writes of one instruction to the same place.
+- **An unaligned access is undefined only if the ISA has `strict_alignment`.** Otherwise a rule must be right for unaligned addresses too.
+- **A rule makes exactly the memory accesses of its pattern,** each once and with the same size. So a rule cannot split an access. This is a [known limit](prover.md), to look at again if an ISA needs it.
+- **An instruction that also writes a fixed register which LLVM uses for values is refused,** unless the rule names it with `-> register`. The documentation lists this as a known limit, with `mul` of x86 as the example. `Rules.cpp` learns to check such registers when an ISA needs it.
+- **Division if an operand is itself undefined:** each side gets its strict reading. In a pattern, only the result counts as undefined. In a replacement, the behavior does, if any value of the operand could cause it.
+- **A load into a register that is always 0 or another fixed value is refused in every rule,** with the reason. Later, [a new effect](#an-unknown-value-and-a-load-that-is-thrown-away) replaces this check, and its wrong rules stay as tests.
+- **Code that the compiler inserts after registers are chosen must change nothing that is in use:** copies, and what long jumps need. `vb generate` refuses rules that could need such a copy if the ISA has none, and says why. If a long jump finds flags in use and no rule that keeps them, the compiler stops with an error that names the function.
+
+### The stack pointer inside a rule
+
+Decided on 29 December 2026. Not built. An interrupt can come after every instruction and use the memory below the stack pointer.
+
+- **After every instruction of a rule, the stack pointer must be between its first and its last value, and aligned as the ABI requires.** Too high would expose data that is still needed. Far too low, an interrupt would write to memory outside the stack.
+- Until this is built, a rule may write the stack pointer only once.
+- Tests: rules that go too high, too low, and to an unaligned value.
+- **Whole programs are tested too.** An option of the simulator acts like an interrupt: at random moments, with a fixed seed, it overwrites the memory below the stack pointer. If an ABI protects an area there, that area is left alone. All C programs run with it on all eight ISAs. This also covers the code for stack frames, which no proof covers.
+
+## What the manuals leave open
+
+Approved on 29 December 2026.
+
+- **If two manuals differ, the stricter one wins.** For ARM, these are the ARM7TDMI data sheet and the Architecture Reference Manual (DDI 0100I). Each restriction names its source.
+- **An instruction says when it is not defined, with a reason, and a proof must show that this never happens.** This is the rule for division, for shifts, and for ARM's `ldm` and `stm` with write-back if the base is in the list, or if they run past the top of memory. The simulator stops at such a case.
+  - On OpenRISC, the smallest number divided by -1 counts as undefined too.
+  - On ARM, the case counts even if the condition of the instruction is false.
+  - Lanai's manual contradicts itself about shifts by a register. All amounts outside -31 to 31 count as undefined.
+- **ARM's multiplications that set flags are refused in rules,** until [the new effect](#an-unknown-value-and-a-load-that-is-thrown-away) exists.
+- **Forbidden:** `l.jalr r9` on OpenRISC. On Lanai, a store that uses the PC, a load that also updates its result register as the base, a store that updates the register that it stores, and a load that updates the PC as its base. On ARM, a store of the PC.
+- **`l.nop` with a number other than 0** is refused in rules, because a simulator can give the number a meaning.
+- **Lanai's shift rules limit the amount to 0 to 31 first,** which costs two instructions. `popc`, `leadz` and `trailz` that set flags are an undefined case for now.
+- **What this costs is measured:** how much slower the benchmarks get on Lanai and OpenRISC because of the limited shifts and because LLVM may not move such instructions. Not done yet.
+
+### An unknown value, and a load that is thrown away
+
+Decided on 29 December 2026. Not built. It comes after phase A, and before anybody writes the MicroBlaze specification. Claude estimates the work for both first, and tells the designer if it is much more than the 300 lines expected for the second.
+
+- **A new effect in `isa-spec`: "this register or flag gets an unknown value".** A proof must hold for every possible value. The evaluator uses random ones with a fixed seed, and an example of a wrong rule shows the value.
+- **Only where a manual clearly says that just the value is undefined,** such as the carry flag after ARM's `muls`. Rules may then use these instructions again. The same goes for the flags of Lanai's `popc`, `leadz` and `trailz` that the manual does not name.
+- **If a manual leaves open what else happens, such as a trap, or if it is unclear which of the two it means,** a proof must still show that the case never happens. So Lanai's shifts and OpenRISC's division stay as they are.
+- Tests: a rule that ignores the flag must be proved, and one that reads it refused.
+- **A second new effect: "read memory and throw the value away",** for loads into a register that is always 0. The check that refuses these loads then goes away, but its wrong rules stay as tests.
+
+### May LLVM move such instructions?
+
+Decided on 29 December 2026.
+
+- **Division: no.** Instructions with undefined cases tell LLVM that they have side effects, so it does not move, share or delete them.
+- **Others: only if it is safe, not built.** If the prover shows that the undefined case cannot happen for any input, without using that the pattern is defined, LLVM may move, share and delete the instructions of that rule. This is true for Lanai's shifts, because the rules limit the amount first. LLVM's flag must then depend on the rule and not only on the instruction.
+- Claude first measures the gain and proposes how to do it. It is not urgent and must not delay phase A.
+- Tests: a division behind a check is not moved, and a limited shift is.
 
 ## Proof timeouts †
 
@@ -356,6 +418,12 @@ Chosen by Claude, and open to change.
 - Not supported, with an error: traps, fences and other rare intrinsics, and calculations with 128-bit floating point.
 - The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
 - `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.
+
+Approved on 29 December 2026. Built on branches, not on main yet:
+
+- **The register for a copy of the stack pointer is chosen with the rules,** as for other operations. On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
+- **Vectors are aligned like their elements,** because none of our ABIs says anything about vectors. In C, this is only visible with GCC's vector extension.
+- **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
 ## Harnesses for the LLM
 
