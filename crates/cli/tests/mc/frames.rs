@@ -24,7 +24,7 @@ use crate::{
     codegen::{assert_error, format_mir, mir_reg_of, return_mir},
     rules as rule_files,
     run::{call, compile, library},
-    tools::{ElfFile, Tools, decode},
+    tools::{ElfFile, Tools, decode, nop},
 };
 
 /// Stack objects: one of the tested size, and one for the registers' contents,
@@ -1201,6 +1201,8 @@ fn check_slots(model: &TargetModel, mut text: &[u8]) -> usize {
         };
         [those(|a| a.read), those(|a| a.write != model::Write::Never)]
     };
+    // Other instructions can have the same form, such as an addition of 0.
+    let nop = nop(model);
     let mut used = 0;
     for (index, jump) in code.iter().enumerate() {
         let slots = usize::from(model.instructions[jump.form].delay_slots);
@@ -1213,7 +1215,7 @@ fn check_slots(model: &TargetModel, mut text: &[u8]) -> usize {
                     && reads.is_disjoint(&jump_writes),
                 "{slot:?} is in a slot of {jump:?}"
             );
-            used += usize::from(slot.form != model.idioms.nop.form);
+            used += usize::from(*slot != nop);
         }
     }
     used

@@ -11,7 +11,7 @@ use isa_spec::{
     machine::word_to_bits,
     syntax::{AsmInstruction, OperandNames, Token},
 };
-use model::TargetModel;
+use model::{IdiomOperand, TargetModel};
 use object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile32};
 
 pub struct Tools {
@@ -158,6 +158,19 @@ impl ElfFile {
             big_endian,
             symbols,
         }
+    }
+}
+
+/// The instruction that does nothing.
+pub fn nop(model: &TargetModel) -> AsmInstruction {
+    let nop = &model.idioms.nop;
+    let values = nop.operands.iter().map(|operand| match operand {
+        IdiomOperand::Value(value) => *value,
+        IdiomOperand::Argument => panic!("it has no arguments"),
+    });
+    AsmInstruction {
+        form: nop.form,
+        operands: values.collect(),
     }
 }
 
