@@ -135,6 +135,8 @@ With names for products, quotients and remainders, the solver no longer knows ho
 - The fact uses the same names as the rest of the claim. So it helps only if the claim divides the same numbers, and multiplies the quotient by the same divisor.
 - It is only used while products can have any value. With their real values, it says nothing new.
 
+**A question contains the fact exactly if** the pattern or the replacement of the rule has `divu`, `divs`, `remu` or `rems`, *and* the claim in question contains a product, quotient or remainder, *and* it is asked for any values of these. In such a claim, whether two operands are equal is asked with the names that products got so far. A rule without these four operations gets the same questions as without the fact.
+
 **It is proved for all 32-bit numbers,** by tests that run with `cargo test`, for the same expressions that the prover uses. The formula is only in `division.rs`:
 
 1. **Unsigned,** with [whole numbers](#whole-numbers).
@@ -271,13 +273,13 @@ The evaluator also confirms each counterexample of the solver. So if the evaluat
 
 ### Results
 
-On 29 December 2026, 578 of the 581 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.4 seconds, and the slowest took 4.3, on a computer with other work. With a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
+On 29 December 2026, 580 of the 581 hand-written rules were proved, none was wrong or unsupported, and one stayed unknown after 60 seconds: `clmul` on OpenRISC, which is long. Without [the fact about division](#the-fact-about-division), `remu` and `rems` of OpenRISC stayed unknown too. With it, each takes less than 0.2 seconds. The median time of a proof was 0.4 seconds, and the slowest took 4.3, on a computer with other work. With a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 
 | ISA | Proved | Unknown |
 |---|---|---|
 | ARM7TDMI | 90 | 0 |
 | Lanai | 89 | 0 |
-| OpenRISC | 110 | 3 |
+| OpenRISC | 112 | 1 |
 | RV32IM | 65 | 0 |
 | toyflags | 50 | 0 |
 | toymin | 46 | 0 |
