@@ -409,6 +409,8 @@ Committed directly to main:
 
 - 29 December 2026: the last review of the prover (`random-first`, 15175fb) found no false proof, with 119 more rules at edges of their conditions. The random tester missed three wrong rules that the solver found. That is its known weakness with rare inputs. #30 waits for Q82 and for the complete tests after #32.
 
+- 29 December 2026: TrueBit's interpreter was compiled and run in the sandbox. Then the safety check of Claude Code blocked the next step, which leaves two kinds of cases out of the comparison and runs it again. There is no result yet. The designer has the exact command and decides.
+
 ## 7. Summaries
 
 None yet.
