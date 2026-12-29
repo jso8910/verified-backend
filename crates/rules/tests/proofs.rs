@@ -4,6 +4,7 @@ mod common;
 
 use std::time::Duration;
 
+use isa_abi::elf::Relocation;
 use isa_spec::instruction_semantics::{
     Effect, Expr, OperandRef, Register, add, constant, equal, extract, fixed_register, not_expr,
     read_fixed_register, read_memory, read_register_field, register_field, select, sub,
@@ -217,6 +218,12 @@ fn fixed_facts() {
         "select wrong\n (add sp #c)\n ADDI rd=$dst rs1=zero imm=c",
         "instead of",
     );
+    // The assembler puts instructions at multiples of 4, and nothing more is known.
+    let address = |bits: u32| {
+        format!("select address\n (value 0)\n AUIPC rd=$t imm=0\n ANDI rd=$dst rs1=$t imm={bits}")
+    };
+    passes(riscv(), &address(3));
+    is_wrong(answer(riscv(), &address(4)), &["gives 0x4 instead of"]);
 }
 
 /// Each point of "How an undefined result spreads" in docs/decisions.md.
@@ -399,6 +406,72 @@ fn one_byte_too_many() {
         "select wrong\n (add $a $b)\n LW rd=$t imm=0 ra=$a\n ADD rd=$dst ra=$a rb=$b",
         "",
     );
+}
+
+/// The same for rewrites. Each of these gives the right value.
+#[test]
+fn rewrites_with_other_accesses() {
+    for (pattern, replacement) in [
+        (
+            "(load32 $a)",
+            "(or (load32 $a) (and (load32 (add $a 4)) 0))",
+        ),
+        ("(load32 $a)", "(or (load32 $a) (load32 $a))"),
+        ("(load8u $a)", "(and (load32 $a) 255)"),
+        ("(copy $a)", "(or $a (and (load32 $a) 0))"),
+        ("(and (load32 $a) 0)", "(value 0)"),
+        ("(store32 $a $v)", "(store32 (add $a 4) $v)"),
+        ("(store32 $a $v)", "(store8 $a $v)"),
+    ] {
+        let rule = format!("rewrite wrong\n {pattern}\n {replacement}");
+        fails(toymin(), &rule, "");
+    }
+}
+
+/// The compiler calculates the numbers of a replacement without a check.
+#[test]
+fn numbers_without_a_value() {
+    let rule = |limit| {
+        format!("rewrite multiply\n (shl $a #c)\n if c >= 0 && c < {limit}\n (mul $a #(1 << c))")
+    };
+    passes(toymin(), &rule(64));
+    fails(toymin(), &rule(65), "");
+}
+
+/// The assembler chooses one of them, and the prover does not know which.
+#[test]
+fn relocations_that_do_different_things() {
+    let (machine, abi) = toymin();
+    let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let set = RuleSet::parse(&model, text).unwrap();
+    let rule = set.rules.iter().find(|rule| rule.name == "symbol");
+    let known = &abi.elf.relocations;
+    let low = known
+        .iter()
+        .position(|r| r.operator.as_deref() == Some("%lo"));
+    let answer_with = |alignment: u32| {
+        let mut others = abi.clone();
+        let other = Relocation {
+            alignment,
+            ..known[low.unwrap()].clone()
+        };
+        others.elf.relocations.push(other);
+        let mut model = TargetModel::derive(&machine, &abi).unwrap();
+        for operand in model.instructions.iter_mut().flat_map(|i| &mut i.operands) {
+            if operand.relocations.contains(&low.unwrap()) {
+                operand.relocations.push(known.len());
+            }
+        }
+        model.abi = &others;
+        prove(&model, rule.unwrap(), LIMIT)
+    };
+    assert_eq!(answer_with(1), Ok(Answer::Proved));
+    let answer = answer_with(4);
+    let Ok(Answer::Unsupported(reason)) = &answer else {
+        panic!("{answer:?}");
+    };
+    assert!(reason.contains("do different things"), "{reason}");
 }
 
 /// An instruction that writes a register which LLVM may use for another value.
