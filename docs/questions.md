@@ -98,6 +98,7 @@ Blocks nothing.
 - **b. A new kind of value in `isa-spec` that can be anything.** The most exact, and the most work.
 - **c. Leave it.** A false proof would be possible.
 - **d. An instruction says when its result is not defined, with a reason, and a proof must show that this never happens (chosen for division and shifts).** It works like the check for aligned addresses. A rule for division still passes, because division by 0 is undefined in the pattern too.
+- **Lanai's manual contradicts itself** about shifts by a register. One section uses only bit 31 and the lowest five bits of the amount, so only -32 is undefined. Another calls every amount outside -31 to 31 undefined. The second one is chosen, because it refuses more. To undo only this, change that one condition.
 - **To undo it:** remove the condition from the forms, and the requirement from `crates/model/src/sequence.rs`.
 
 **Q46. Restrictions of OpenRISC and Lanai.** `l.jalr r9` is not allowed. On Lanai, a store that uses the PC is undefined, and the manual does not say which value wins if a load also updates its result register as the base.
