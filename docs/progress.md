@@ -118,7 +118,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None now.
+| Question | Blocks |
+|---|---|
+| [Q141](questions.md#q141-how-does--g-stop-changing-the-code), code that changes with `-g` | The merges of 4 and B2 |
 
 ## 3. Instructions
 
@@ -853,6 +855,7 @@ Committed directly to main:
 - 29 December 2026: LLVM's GlobalISel limits a variable index of a vector without a `freeze` (`clampVectorIndex`), and its older instruction selector has one. With our proofs, a program could then read or write outside of the vector: [the fix](decisions.md#an-undefined-index-of-a-vector). Nothing was reported to LLVM.
 - 29 December 2026: **the reviewer of #36 showed the wrong program for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector).** With 57 proved rules that it wrote for this, LLVM IR for RV32IM reads and writes at unmapped addresses. With a `freeze` on the index, 2,160 calls gave no wrong result, and neither did 7,680 calls of functions with many other operations. Not covered: other ISAs, division, floating point, fixed point, saturating shifts and unusual widths.
 - 29 December 2026: in functions that call nothing, the stack pointer is not always aligned as the ABI requires, and the proof for the stack pointer would assume that it is: [the decision](decisions.md#the-stack-pointer-inside-a-rule). No wrong program is known.
+- 29 December 2026: with only the required rules, `-g` changes the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: [Q141](questions.md#q141-how-does--g-stop-changing-the-code). Nothing was reported to LLVM.
 
 ## 7. Summaries
 
