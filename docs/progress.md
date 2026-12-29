@@ -42,6 +42,7 @@ All are in [questions](questions.md), with options, a recommendation and what th
 
 | Questions | Block |
 |---|---|
+| [Q29](questions.md#q29-benchmarks-for-a-kind-of-application), benchmarks for a kind of application | Nothing yet |
 | [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
 
 ## 3. Instructions
