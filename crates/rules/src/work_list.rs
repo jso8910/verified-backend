@@ -29,6 +29,9 @@ pub struct WorkList {
     pub warnings: Vec<Warning>,
     /// Instructions with something to know before writing a rule with them.
     pub instructions: Vec<Instruction>,
+    /// Why the generator refuses the rules even if they cover every entry. `vb`
+    /// fills this in, because the generator is another crate.
+    pub refused: Option<String>,
 }
 
 /// Something that programs can need rules for.
@@ -942,6 +945,7 @@ impl WorkList {
             entries,
             warnings,
             instructions: instructions.collect(),
+            refused: None,
         })
     }
 
@@ -1015,6 +1019,9 @@ impl fmt::Display for WorkList {
                 names.join(", "),
                 reason.trim_end_matches('.')
             )?;
+        }
+        if let Some(reason) = &self.refused {
+            writeln!(f, "\n`vb generate` refuses these rules: {reason}.")?;
         }
         Ok(())
     }

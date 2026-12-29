@@ -219,17 +219,22 @@ fn frame_entries() {
     );
 }
 
+/// ARM's copies that change nothing else, also by adding 0.
+const CLEAN_COPIES: [&str; 3] = ["select copy", "select add_constant", "select add_negative"];
+/// Two of these rules without the copies.
+const ONLY_ADDITIONS: &str = "\
+    select add_constant\n (add $a #c)\n if c != 0\n ADD_I rd=$dst rn=$a imm=c\n\n\
+    select add_negative\n (add $a #c)\n if c != 0\n SUB_I rd=$dst rn=$a imm=-c\n\n";
+
 /// Once LLVM expands pseudo-instructions, fewer rules apply.
 #[test]
 fn entries_after_expansion() {
     // This one changes `$t` after its first instruction, and flags are in use then.
     let late = "select add_late";
     let with_flags = "select copy_with_flags";
-    // All copies that change nothing else, also by adding 0.
-    let clean = ["select copy", "select add_constant", "select add_negative"];
+    let clean = CLEAN_COPIES;
     let and = |others: &[&'static str]| [&clean, others].concat();
-    let adds = "select add_constant\n (add $a #c)\n if c != 0\n ADD_I rd=$dst rn=$a imm=c\n\n\
-         select add_negative\n (add $a #c)\n if c != 0\n SUB_I rd=$dst rn=$a imm=-c\n\n";
+    let adds = ONLY_ADDITIONS;
     let symbol = "select symbol\n (value @s)\n LDR_I_PCREL rd=$dst offset=pool(@s)\n \
          CMP_I rn=$dst imm=0";
     let load = "select load32_offset\n (load32 (add $a #c))\n CMP_I rn=$a imm=0\n \
@@ -434,14 +439,41 @@ fn only_required_rules() {
     assert!(counts.iter().all(is_smaller), "{counts:?}");
 }
 
+/// What `vb work-list` prints.
+fn print_list(isa: &str, file: &str, options: &[&str]) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+    let output = command.args(["work-list", isa, file]).args(options);
+    String::from_utf8(output.output().unwrap().stdout).unwrap()
+}
+
+/// Rules can cover every entry although the generator refuses them, because one of
+/// them needs a copy that no program needs.
+#[test]
+fn refused_rules() {
+    let left = without(
+        &text("arm7tdmi"),
+        &[&CLEAN_COPIES[..], &["select add_late"]].concat(),
+    );
+    let file = concat!(env!("CARGO_TARGET_TMPDIR"), "/refused.rules");
+    fs::write(file, format!("{left}\n\n{ONLY_ADDITIONS}")).unwrap();
+    let reason = "rule `select_product`: `MUL_COND` changes a register that may have to be \
+                  copied first, but no rule copies `r0` to `r1` without changing anything else, \
+                  such as flags";
+    let printed = print_list("arm7tdmi", file, &[]);
+    assert!(printed.starts_with("arm7tdmi: rules cover 54 of 54 required"));
+    let end = format!("\n`vb generate` refuses these rules: {reason}.\n");
+    assert!(printed.ends_with(&end), "{printed}");
+    let printed = print_list("arm7tdmi", file, &["--json"]);
+    let list: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(list["refused"], reason);
+}
+
 /// What programs read, as `docs/work-list.md` describes it.
 #[test]
 fn json() {
     let print = |isa: &str| -> serde_json::Value {
-        let file = format!("{RULES}/{isa}.rules");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
-        let output = command.args(["work-list", isa, &file, "--json"]).output();
-        serde_json::from_slice(&output.unwrap().stdout).unwrap()
+        let printed = print_list(isa, &format!("{RULES}/{isa}.rules"), &["--json"]);
+        serde_json::from_str(&printed).unwrap()
     };
     let instruction = |list: &serde_json::Value, name: &str| {
         let mut all = list["instructions"].as_array().unwrap().iter();
@@ -451,6 +483,7 @@ fn json() {
     };
     let list = print("arm7tdmi");
     assert_eq!(list["isa"], "arm7tdmi");
+    assert!(list["refused"].is_null());
     let entries = list["entries"].as_array().unwrap();
     let find = |name: &str| entries.iter().find(|entry| entry["name"] == name);
     let add = find("`add`").unwrap();

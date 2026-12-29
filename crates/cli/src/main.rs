@@ -103,7 +103,11 @@ fn print_work_list(
 ) -> Result<()> {
     with_model(isa, |model, _| {
         let text = read(file)?;
-        let list = RuleSet::parse(model, &text).and_then(|rules| WorkList::new(model, &rules));
+        let list = RuleSet::parse(model, &text).and_then(|rules| {
+            let mut list = WorkList::new(model, &rules)?;
+            list.refused = emit::check_rules(model, &rules).err();
+            Ok(list)
+        });
         let list = list.map_err(|error| anyhow!("{file}: {error}"))?;
         std::io::stdout().write_all(print(&list)?.as_bytes())?;
         Ok(())
