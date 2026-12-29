@@ -49,9 +49,10 @@ For OpenRISC, the manual is not clear. Its stack is only aligned to 4, and the A
 
 Options:
 
-- **a. Follow the ABI on ARM, and keep the rest (recommended).** ARM aligns vectors of 8 bytes and more to 8, which its stack allows. The other ISAs keep the alignment of the elements, OpenRISC with a note in the documentation. The value comes from the ABI description in `isa-spec`. It needs a trial, to see that LLVM's copies of structures still work.
+- **a. Follow the ABI on ARM, and keep the rest (recommended).** ARM aligns a vector to its size, but at most to 8, which its stack allows. For vectors below 8 bytes, the ABI says nothing, and this is what GCC and Clang both do. The other ISAs keep the alignment of the elements, OpenRISC with a note in the documentation. The value comes from the ABI description in `isa-spec`. It needs a trial, to see that LLVM's copies of structures still work.
 - **b. Also use 8 on OpenRISC.** This follows the table, but local vectors would then be an error, because the stack is only aligned to 4.
-- **c. Keep the decision for all ISAs,** with the right reason and a documented difference on ARM.
+- **c. Like a, but ARM's vectors below 8 bytes are aligned like their elements.** The ABI allows it, but a vector of four `char` then has 1 instead of the 4 of GCC and Clang.
+- **d. Keep the decision for all ISAs,** with the right reason and a documented difference on ARM.
 
 Blocks the merge of the known crashes (#33), because the alignment is part of it.
 
