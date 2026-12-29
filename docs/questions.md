@@ -282,7 +282,7 @@ Blocks the fix of `modf`. The list only has what somebody thought of, so there m
 | OpenRISC: `l.nop` with a number other than 0 | A simulator can give the number a meaning, such as ending the program | Refused in rules, as an undescribed effect |
 
 - **The alternative** for each is to allow it, and to list it as a gap.
-- **Commits:** in [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16), in the order of the table: `b9065ef`, `d581a1f`, `60e64cb` and `b337fb4`.
+- **Commits:** in [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16), in the order of the table: `b9065ef`, `d581a1f`, `60e64cb`, and `b337fb4` with `a4ad39e`.
 - **To undo one:** revert its commit. Only `b9065ef` has a conflict, in the list "Allowed, but not fully defined" for Lanai: keep the item about the base `%pc`, and drop the one about `F = 1`. The expected models here change too.
 
 ### Q56. The alignment of vectors
