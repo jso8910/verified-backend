@@ -88,6 +88,8 @@ impl Tools {
     /// Returns an error if the tool crashes.
     pub fn try_run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
         let mut command = Command::new(self.bin.join(tool));
+        // Finding the names for a stack trace takes longer than all the rest.
+        command.env("LLVM_DISABLE_SYMBOLIZATION", "1");
         let output = command.args(arguments).args(files).output();
         let output = output.unwrap_or_else(|error| panic!("{tool}: {error}"));
         let text = |bytes| String::from_utf8(bytes).unwrap();
@@ -113,9 +115,15 @@ impl Tools {
     }
 
     pub fn clang(&self, arguments: &[&str], file: &Path) -> Run {
+        let run = self.try_clang(arguments, file);
+        run.unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Returns an error if Clang crashes.
+    pub fn try_clang(&self, arguments: &[&str], file: &Path) -> Result<Run, String> {
         let triple = format!("--target={}", self.triple);
         let arguments = [&[triple.as_str()], arguments].concat();
-        self.run("clang", &arguments, &[file])
+        self.try_run("clang", &arguments, &[file])
     }
 
     pub fn llc(&self, arguments: &[&str], file: &Path) -> Run {

@@ -3,6 +3,10 @@
 
 #define fabs(x) __builtin_fabs(x)
 #define fabsf(x) __builtin_fabsf(x)
+float fminf(float x, float y);
+float fmaxf(float x, float y);
+double fmin(double x, double y);
+double fmax(double x, double y);
 double floor(double x);
 double pow(double x, double y);
 double sqrt(double x);

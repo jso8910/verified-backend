@@ -28,16 +28,23 @@ A test is only useful if the expected result does not come from the code that it
 | Random functions | The same calculations in Rust |
 | Meanings of special integer operations | LLVM's own code for them, on ISAs without a rule. [Seven](work-list.md#the-catalogue) have none, and are compared with a separate calculation in Rust. |
 | C programs | The same program on the host |
-| Embench | Each program checks its own result |
+| Embench and GCC's torture tests | Each program checks its own result |
+| TACLeBench | The same, except that [three programs](../tests/tacle-bench) are compared with the host |
 
 ### Programs
 
 - **[C programs](../tests/c)**, one for each topic, at four optimization levels.
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
+- **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels.
+- **[TACLeBench](../tests/tacle-bench)**, 57 larger programs by many authors, at four levels.
+
+`scripts/fetch-programs.sh` downloads the last three. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` compares with the host's.
+
+**Programs that do not count.** A list for [GCC's tests](../tests/gcc-torture/left-out.txt) and one for [TACLeBench](../tests/tacle-bench/left-out.txt) name every program that cannot run, with the reason. "It fails" is not a reason. A test prints these lists, and fails if a listed program works in the simulator. Groups that wait for an answer of the designer say so.
 
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 
-They run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
+All programs run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
 
 ### Benchmark programs
 
@@ -70,7 +77,7 @@ Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are le
 
 ### Speed and size
 
-These tests also write the number of executed instructions and the size of each program to `*.quality` files. `scripts/compare-quality.sh BEFORE AFTER` compares two runs. Executed instructions are not time.
+These tests also write `target/tmp/VB<ISA>/*.quality`, with one line for each program: its name, the number of executed instructions, its size in bytes, and the seconds that the simulator needed. `scripts/compare-quality.sh BEFORE AFTER` compares the instructions and sizes of two runs. Executed instructions are not time. The full messages of programs that fail are in `*.problems`.
 
 ## What is trusted
 

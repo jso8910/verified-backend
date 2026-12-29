@@ -69,6 +69,15 @@ static void test_floating(void) {
         vb_f64_nl(sqrt(fabs(x)));
         vb_f64_nl(sqrt(fabs(x) * 1e-3));
     }
+    for (size_t i = 0; i < VB_ARRAY_LEN(numbers); i++) {
+        double x = vb_in_f64(numbers[i]), y = vb_in_f64(numbers[(5 * i + 3) % 12]);
+        float a = vb_in_f32((float)x), b = vb_in_f32((float)y);
+        vb_f64_nl(fmin(x, y) + fmax(x, y) * 3);
+        vb_f32_nl(fminf(a, b) + fmaxf(a, b) * 3);
+    }
+    double nan = vb_in_f64(__builtin_nan(""));
+    vb_f64_nl(fmin(nan, 2) + fmax(3, nan));
+    vb_f32_nl(fminf((float)nan, 2) + fmaxf(3, (float)nan));
     vb_f64_nl(floor(-1e300));
     vb_f64_nl(floor(vb_in_f64(-0.25)));
     vb_f64_nl(sqrt(vb_in_f64(1.7e308)));
@@ -95,6 +104,7 @@ static void test_strings(void) {
         }
         const char *found = strchr(a, 'b');
         vb_hex32(found ? (uint32_t)(found - a) : 99);
+        vb_hex32((uint32_t)strspn(a, "ba"));
         found = strrchr(a, '\0');
         vb_hex32((uint32_t)(found - a));
         found = memchr(a, 'b', strlen(a));

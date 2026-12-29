@@ -41,6 +41,14 @@ void *memchr(const void *s, int c, size_t n) {
     return NULL;
 }
 
+size_t strspn(const char *s, const char *accepted) {
+    size_t length = 0;
+    while (s[length] != '\0' && strchr(accepted, s[length]) != NULL) {
+        length++;
+    }
+    return length;
+}
+
 int strncmp(const char *a, const char *b, size_t n) {
     for (; n > 0; a++, b++, n--) {
         if (*a != *b || *a == '\0') {

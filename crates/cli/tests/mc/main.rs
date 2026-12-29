@@ -12,6 +12,7 @@ mod relocations;
 mod rules;
 mod run;
 mod select;
+mod suites;
 mod tools;
 
 use anyhow::Result;
@@ -61,6 +62,8 @@ checks! {
     single_function: |t| run::check(t.model, t.tools);
     c_programs: |t| run::check_programs(t.isa, t.model, t.tools);
     embench: |t| run::check_embench(t.isa, t.model, t.tools);
+    tacle_bench: |t| suites::check_tacle_bench(t.isa, t.model, t.tools);
+    gcc_torture: |t| suites::check_torture(t.isa, t.model, t.tools);
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);

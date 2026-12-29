@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 
+#define EOF (-1)
 typedef struct vb_file FILE;
 extern FILE *stdout, *stderr;
 

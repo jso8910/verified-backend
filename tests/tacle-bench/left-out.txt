@@ -1,0 +1,14 @@
+# Programs of TACLeBench that do not count. tests/gcc-torture/left-out.txt explains
+# the format.
+
+Not compiled, waiting for Q61: its license allows only research, and forbids to sell it
+  susan
+
+Not compiled, waiting for Q61: its license allows only education and research, and requires permission to distribute it
+  epic
+
+Waiting for Q59 (big-endian): it reads the lower half of a number at the higher address. LLVM's own big-endian MIPS target fails too
+  isqrt
+
+Waiting for Q59 (big-endian): it reads and writes four bytes as one number. LLVM's own big-endian MIPS target fails too
+  rijndael_dec rijndael_enc

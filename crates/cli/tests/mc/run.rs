@@ -173,9 +173,15 @@ pub fn compile_file(
     let name = stem(file);
     let object = tools.path(&format!("{prefix}{name}.o"));
     let include = format!("-I{LIBC}/include");
+    // Clang ignores options such as -fno-builtin-abs if it finds -ffreestanding,
+    // even before -fhosted.
+    let environment = match options.contains(&"-fhosted") {
+        true => "-fhosted",
+        false => "-ffreestanding",
+    };
     let arguments = [
         "-std=gnu17",
-        "-ffreestanding",
+        environment,
         "-ffunction-sections",
         // Otherwise a crash leaves files in the system's temporary directory.
         "-fno-crash-diagnostics",
@@ -183,10 +189,10 @@ pub fn compile_file(
         "-o",
         object.to_str().unwrap(),
     ];
-    let run = tools.clang(&[&arguments, options, &[&include]].concat(), file);
+    let run = tools.try_clang(&[&arguments, options, &[&include]].concat(), file)?;
     match run.success {
         true => Ok(object),
-        false => Err(format!("{name} {options:?}: {}", run.errors)),
+        false => Err(run.errors),
     }
 }
 
@@ -301,15 +307,34 @@ impl Machine<'_> {
     }
 }
 
-/// A program to run, and what it should print.
+/// A program to run.
 pub struct Test {
     pub name: String,
     pub objects: Result<Vec<PathBuf>, String>,
-    pub expected: Vec<u8>,
+    /// What it should print, if that matters.
+    pub expected: Option<Vec<u8>>,
     /// For the linker.
     pub options: &'static [&'static str],
-    /// The program must fail, for this reason.
-    pub left_out: Option<String>,
+    pub left_out: Option<LeftOut>,
+}
+
+/// Why a program does not count. It must fail, so that the list stays true.
+#[derive(Clone)]
+pub struct LeftOut {
+    /// `Left out`, or `Waiting for` a question to the designer.
+    pub group: String,
+    pub reason: String,
+}
+
+/// The line of an error message that says most.
+fn first_line(problem: &str) -> &str {
+    let mut lines = problem.lines();
+    let says_most = |line: &&str| line.contains("error: ") || line.contains("Assertion `");
+    let first = problem.lines().next().unwrap_or_default();
+    match lines.find(says_most) {
+        Some(line) if !says_most(&first) => line,
+        _ => first,
+    }
 }
 
 /// Runs programs in the simulator, and also in QEMU if it has the ISA. Writes
@@ -322,12 +347,18 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
     ];
     let mut problems = vec![];
     for machine in machines.into_iter().flatten() {
+        // Left-out programs may have undefined behavior, so they can work in one
+        // machine by accident. Only the simulator decides.
+        let tests: Vec<_> = match &machine {
+            Machine::Simulator(_) => tests.iter().collect(),
+            Machine::Qemu(_) => tests.iter().filter(|t| t.left_out.is_none()).collect(),
+        };
         let library = machine.library(isa, tools, &format!("{kind}-"));
         let place = match &machine {
             Machine::Simulator(_) => "the simulator",
             Machine::Qemu(qemu) => qemu.command,
         };
-        let found = in_parallel(tests, |test| {
+        let found = in_parallel(&tests, |test| {
             let objects = test.objects.as_ref()?;
             let program = try_link(tools, &test.name, objects, &library, test.options)?;
             let start = Instant::now();
@@ -336,13 +367,15 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             if exit.status != 0 {
                 return Err(format!("exit status {}", exit.status));
             }
-            let texts =
-                [&exit.output, &test.expected].map(|output| String::from_utf8_lossy(output));
-            let mut lines = texts[0].lines().zip(texts[1].lines());
-            match exit.output == test.expected {
-                true => Ok((exit.steps, ElfFile::read(&program).text.len(), seconds)),
-                false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
+            if let Some(expected) = &test.expected
+                && *expected != exit.output
+            {
+                let texts = [&exit.output, expected].map(|text| String::from_utf8_lossy(text));
+                let mut lines = texts[0].lines().zip(texts[1].lines());
+                let different = lines.find(|(a, b)| a != b);
+                return Err(format!("wrong output: {different:?}"));
             }
+            Ok((exit.steps, ElfFile::read(&program).text.len(), seconds))
         });
         if let Machine::Simulator(_) = machine {
             let quality = tests.iter().zip(&found).filter_map(|(test, result)| {
@@ -352,19 +385,35 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             });
             tools.write(&format!("{kind}.quality"), &quality.collect::<String>());
         }
-        let before = problems.len();
         problems.extend(tests.iter().zip(&found).filter_map(|(test, result)| {
             let problem = match (result, &test.left_out) {
                 (Err(error), None) => error.clone(),
-                (Ok(_), Some(reason)) => format!("it works, but is left out: {reason}"),
+                (Ok(_), Some(why)) => format!("it works. {}: {}", why.group, why.reason),
                 _ => return None,
             };
             Some(format!("{} in {place}: {problem}", test.name))
         }));
-        let good = tests.len() - (problems.len() - before);
-        println!("{good} of {} {kind} programs run in {place}", tests.len());
+        let should_run = tests
+            .iter()
+            .zip(&found)
+            .filter(|(t, _)| t.left_out.is_none());
+        let good = should_run
+            .clone()
+            .filter(|(_, result)| result.is_ok())
+            .count();
+        println!(
+            "{good} of {} {kind} programs run in {place}",
+            should_run.count()
+        );
     }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let all = tools.write(&format!("{kind}.problems"), &problems.join("\n"));
+    let first = problems.iter().map(|problem| first_line(problem));
+    let first = first.collect::<Vec<_>>().join("\n");
+    assert!(
+        problems.is_empty(),
+        "{first}\nEverything: {}",
+        all.display()
+    );
 }
 
 /// The entries of a directory, sorted.
@@ -386,19 +435,26 @@ pub fn stem(file: &Path) -> &str {
     file.file_stem().unwrap().to_str().unwrap()
 }
 
+/// Compiles C files for this machine, runs the program and returns what it prints.
+pub fn host_output(tools: &Tools, name: &str, files: &[PathBuf], options: &[&str]) -> Vec<u8> {
+    let program = tools.path(&format!("host-{name}"));
+    let mut clang = Command::new("clang");
+    clang.args(["-std=gnu17", "-DVB_HOST", "-O1", "-w", "-o"]);
+    clang.arg(&program).args(options).args(files);
+    clang.arg(format!("{PROGRAMS}/runtime.c")).arg("-lm");
+    assert!(clang.status().unwrap().success(), "{name}");
+    let run = Command::new(program).output().unwrap();
+    assert!(run.status.success(), "{name}: {}", run.status);
+    run.stdout
+}
+
 /// Compiles the programs in `tests/c` for the target and for this machine, and
 /// compares what they print.
 pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) {
     let mut files = c_files(Path::new(PROGRAMS));
     files.retain(|path| !path.ends_with("runtime.c"));
     let expected = in_parallel(&files, |file| {
-        let program = tools.path(&format!("host-{}", stem(file)));
-        let mut clang = Command::new("clang");
-        clang.args(["-std=gnu17", "-DVB_HOST", "-O1", "-o"]);
-        clang.arg(&program).arg(file);
-        clang.arg(format!("{PROGRAMS}/runtime.c")).arg("-lm");
-        assert!(clang.status().unwrap().success(), "{file:?}");
-        Command::new(program).output().unwrap().stdout
+        host_output(tools, stem(file), std::slice::from_ref(file), &[])
     });
     let mut tests = vec![];
     for level in ["-O0", "-O1", "-O2", "-Os"] {
@@ -407,7 +463,7 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) {
             tests.push(Test {
                 name: format!("{}{level}", stem(file)),
                 objects: object.map(|object| vec![object]),
-                expected: expected.clone(),
+                expected: Some(expected.clone()),
                 options: &[],
                 left_out: None,
             });
@@ -456,7 +512,7 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) {
             tests.push(Test {
                 name: format!("{name}{level}"),
                 objects: objects.map(|objects| [objects, common.clone()].concat()),
-                expected: vec![],
+                expected: Some(vec![]),
                 options: &[],
                 left_out: None,
             });

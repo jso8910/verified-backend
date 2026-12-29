@@ -20,7 +20,10 @@
 - Stack frames, spills, copies and the delay slot filler were written for this project by Claude. They use the interfaces and default code of LLVM's `TargetFrameLowering` and register scavenger.
 - [crates/sim](../crates/sim) was written for this project by Gemini, through the agy command-line tool, and Claude, who simplified it and rewrote the tests. It reads programs with [`object`](https://github.com/gimli-rs/object), Apache-2.0 OR MIT.
 - The programs in [tests/c](../tests/c) were written for this project by Gemini, through the agy command-line tool, and Claude, who fixed and checked them. `sha256.c` follows FIPS 180-4. The system calls in `tests/c/qemu` have the numbers of Linux. Claude wrote them.
-- [Embench](https://github.com/embench/embench-iot), GPL-3.0-or-later, by Embecosm, the University of Bristol and others. The tests download and run it, and this repository contains none of it. Claude wrote the small C library for it in [tests/embench](../tests/embench).
+- [Embench](https://github.com/embench/embench-iot), GPL-3.0-or-later, by Embecosm, the University of Bristol and others. The tests download and run it, and this repository contains none of it. Claude wrote the board's functions in [tests/embench](../tests/embench).
+- [GCC's torture tests](https://gcc.gnu.org), GPL-3.0-or-later, by the GCC developers, in the copy of [LLVM's test suite](https://github.com/llvm/llvm-test-suite), whose own list of tests that Clang cannot run also helped to find reasons. The tests download and run them, and this repository contains none of them.
+- [TACLeBench](https://github.com/tacle/tacle-bench), by Heiko Falk and others, with [a license for each program](#licenses-of-taclebench). The tests download and run it, and this repository contains none of it. Claude wrote the files in [tests/tacle-bench](../tests/tacle-bench) that print results.
+- Claude wrote the small C library in [tests/libc](../tests/libc) for these programs.
 - [QEMU](https://www.qemu.org), GPL-2.0, runs test programs if it is installed. It is an independent check of the ISA specifications.
 
 Background only, nothing copied:
@@ -28,3 +31,31 @@ Background only, nothing copied:
 - Sources of the proposed [instruction costs](instruction-costs.md), only the numbers: the documentation of [Ibex](https://github.com/lowRISC/ibex) (lowRISC, Apache-2.0) and [mor1kx](https://github.com/openrisc/mor1kx) (OpenRISC contributors), ARM Limited's ARM7TDMI Technical Reference Manual (ARM DDI 0210C), Damjan Lampret's OpenRISC 1200 IP Core Specification (revision 0.6), and LLVM's Lanai backend.
 - Florian Drescher and Alexis Engelke, [Synthesizing Instruction Selection Back-Ends from ISA Specifications Made Practical](https://db.in.tum.de/~drescher/paper-isel-syn.pdf). Synthesized, solver-checked GlobalISel rules for AArch64 and RISC-V.
 - Michael McLoughlin et al., [Scaling Instruction-Selection Verification against Authoritative ISA Semantics](https://doi.org/10.1145/3764383), OOPSLA 2025. Verification of Cranelift's instruction selection rules.
+
+## Licenses of TACLeBench
+
+As each program states it. Some programs also contain files of a C library with their own notices, such as that of Sun's mathematics library, which allows every use if the notice stays.
+
+| Programs | License |
+|---|---|
+| `bitcount`, `bsort`, `complex_updates`, `countnegative`, `fft`, `fir2dim`, `iir`, `matrix1`, `ndes`, `petrinet`, `prime`, `recursion`, `st`, `statemate`, `cover`, `duff` | May be used, modified and distributed freely |
+| `binarysearch`, `insertsort`, `ludcmp`, `minver`, `adpcm_dec`, `adpcm_enc` | The same, but the SNU-RT Benchmark Suite must be acknowledged |
+| `cosf`, `cubic`, `deg2rad`, `isqrt`, `rad2deg` | Free without restrictions |
+| `fac` | Public domain |
+| `bitonic`, `filterbank`, `audiobeam`, `fmref` | MIT |
+| `lms` | ISC |
+| `pm` | BSD 3-clause |
+| `rijndael_dec`, `rijndael_enc` | Two conditions like those of BSD 2-clause, by Brian Gladman |
+| `lift` | GPL-3.0-or-later |
+| `powerwindow`, `quicksort`, `dijkstra`, `test3` | GPL, without a version |
+| `ammunition` | GPL 2 and LGPL 2 |
+| `sha` | LGPL, and may be used freely |
+| `jfdctint`, `cjpeg_transupp`, `cjpeg_wrbmp` | The Independent JPEG Group's, for any purpose if it is acknowledged |
+| `md5` | RSA Data Security's, which must be named |
+| `g723_enc` | Sun's, for unrestricted use |
+| `gsm_dec`, `gsm_enc` | Any use if the notice stays, by Jutta Degener and Carsten Bormann |
+| `huff_dec`, `huff_enc` | Free, but David Bourgin's name must stay in the source |
+| `anagram` | May be distributed freely if changes are marked, by Raymond Chen |
+| `mpeg2`, `h264_dec` | Free of charge, by the MPEG Software Simulation Group and the ITU. Both warn that commercial video software may need patent licenses. |
+| `epic` | Only for education and research. Distribution and commercial use need permission of M.I.T. and the authors. **Not used**, until the designer has decided (Q61). |
+| `susan` | Only for research. It must not be sold, and the header must stay. **Not used**, until the designer has decided (Q61). |

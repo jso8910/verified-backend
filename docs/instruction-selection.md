@@ -85,4 +85,4 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
 | `combining` | Operations that LLVM's combining rules should replace |
 | `unsupported_features` | That unsupported code is an error |
-| `c_programs`, `embench` | Whole programs. See [testing](testing.md). |
+| `c_programs`, `embench`, `gcc_torture`, `tacle_bench` | Whole programs. See [testing](testing.md). |
