@@ -6,21 +6,108 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q40. A combining rule of LLVM that is wrong
+[Q37](#before-the-search-of-phase-b) and the provisional choices below wait too.
 
-LLVM's rule `shift_of_shifted_logic_chain` moves two shifts through an `and`, `or` or `xor`. That is right for normal shifts, but LLVM also uses it for shifts that saturate (`G_USHLSAT`, `G_SSHLSAT`), where it is wrong. Tried on 29 December 2026 with RV32IM at `-O2`: for `x` = 2^30 and `y` = 2^31 + 1, `ushl.sat(ushl.sat(x, 1) ^ y, 1)` is 2. The compiler turns it into `ushl.sat(x, 2) ^ ushl.sat(y, 1)`, which is 0. No LLM or rule file is involved.
+### Q59. Which reasons may leave a program of GCC's tests out?
 
-Plain C does not seem to reach it: no pass of LLVM that we use makes saturating shifts, and a C function that saturates by hand stayed as it was. Programs in LLVM IR that use them get wrong code.
+[Decided](decisions.md#test-programs): a list names each program that is left out, with the reason. The first run on RV32IM and OpenRISC found programs for which no agreed reason fits:
 
-[Decided](decisions.md#a-run-uses-only-its-own-rules): LLVM's own rules stay as they are. So nothing was changed.
+1. **The program expects something that only GCC promises:** an optimization of GCC, or its types for bit-fields. Clang on a normal computer fails too.
+2. **The program needs something that our compilers do not support yet,** such as `setjmp` (20 programs), `long double` with 128 bits (35) or inline assembly (61, see Q60).
+3. **The program only works with one byte order.** This is about TACLeBench: `isqrt`, `rijndael_enc` and `rijndael_dec` fail on OpenRISC, and fail the same way with LLVM's own MIPS compiler if it stores the highest byte first.
 
-- **a. Switch this rule off by name in every generated compiler (recommended).** It is one line in `Combiner.cpp`, and needs no patch. Normal shifts lose this simplification too, because it is one rule for all of them. An LLM or a rule of ours can add it again for normal shifts, with a proof. We would first measure what it costs.
-- **b. Leave it, and list it as a known problem.** This is what happens now.
-- **c. Refuse saturating shifts with an error**, so that no program gets wrong code. Then two operations of the catalogue go away.
+- **a. The first and third kinds are left out, with the exact cause for each program, and the third only on ISAs with the other byte order. The second kind goes on a separate list of known failures, with a link to [what is not supported](unsupported.md) (recommended).** So every gap of ours stays visible.
+- **b. All kinds are left out with their reason.** Simpler, but our own gaps look like problems of the programs.
 
-Should somebody also report it to LLVM? That would be public, so only the designer can decide it.
+Blocks only the final list.
+
+### Q60. Empty inline assembly
+
+[Decided](decisions.md#version-1): inline assembly comes later. 61 programs of GCC's tests use it. 60 of them have only an empty `asm("")`, which stops the compiler from optimizing across it and creates no instruction:
+
+| What the empty `asm` has | Programs |
+|---|---|
+| Nothing else | 12 |
+| Only a "memory" clobber | 14 |
+| Operands, in a register, in memory, or in either | 34 |
+
+- **a. Support only empty inline assembly now, with the operands in the table (recommended).** All 60 programs could then be tested, and benchmarks often use it too. Any other text stays a clear error.
+- **b. Leave it for later,** together with all inline assembly.
 
 Blocks nothing.
+
+### Q61. The licenses of `susan` and `epic` in TACLeBench
+
+Both allow only some uses. We would only download and compile them, and [not copy them into this repository](decisions.md#test-programs).
+
+- **`susan`:** "for research purposes only", must not be sold, or passed on without its header. It also names a patent.
+- **`epic`:** use, copying and changes "for educational and research purposes only and without fee". Anything else, also passing on parts of it, needs permission from M.I.T.
+
+The notes of the other 55 programs that we use have no such limit.
+
+- **a. Use both as tests and in the benchmark.** This fits if the project stays research.
+- **b. Leave both out (recommended).** Then nobody has to ask what counts as research if the tool is used commercially one day.
+
+Until there is an answer, neither is compiled. Before the question came up, a test on OpenRISC had already compiled and run both. `susan` gave another result there than on this computer. Nobody knows the reason yet, so it could be a mistake of ours, or the byte order as in Q59. With b, we would not find out.
+
+### Q62. One name for a symbol and a label in a rule
+
+If a rule used the same name for a symbol and a label, the prover took both for one address. A branch that never happens was proved because of that. The author of the prover fixed it (`2bde06c` on the branch `prover`), and had to choose how:
+
+- **a. The rule check refuses one name for both (recommended, and what the branch does now).** Simple, and a reader cannot mix them up either. No hand-written rule is affected.
+- **b. Keep two separate lists of names,** so that `value @l` and the label `@l` are different things.
+
+Blocks the merge of the prover, because one of the two is needed.
+
+### Q63. May `vb prove` try random inputs first?
+
+For some wrong rules, the solver finds no example within 60 seconds, but the random tester finds one at once. An example is a wrong rule for ARM's `umlal`. Then the answer is "unknown" instead of "wrong, with this example".
+
+- **a. Yes, run the random tester before the solver (recommended).** It costs little and can only turn an answer into "wrong", never into "proved". An LLM learns more from an example than from "unknown".
+- **b. No, keep the two apart,** and leave it to the caller to run both.
+
+Blocks nothing.
+
+### Q64. Helping the solver with remainders
+
+OpenRISC's `remu` and `rems` stay unknown. The solver would have to find out by itself that `a = (a / b) * b + a % b`. [Splitting into cases](decisions.md#proof-timeouts-) probably does not help much here.
+
+- **a. Give the prover this fact for each division, after proving it once by itself, for 32 bits (recommended).** Nothing new is trusted. If the solver cannot prove the fact either, we ask again.
+- **b. Trust the fact without a proof.** It is true in mathematics, but a mistake in how we write it down would give false proofs.
+- **c. Leave both rules unproved.** Then a real OpenRISC backend cannot use them, and calls a library function for remainders if no other proved rule exists.
+
+Blocks only the proofs of these two rules. Nobody has tried yet whether the fact is enough.
+
+### Q65. The step limit for TACLeBench
+
+The simulator stops a program after 500 million instructions. `ammunition` needs more at `-O0`, on RV32IM and OpenRISC, and passes in QEMU, which has no such limit. ISAs without a multiplication may have more such programs.
+
+- **a. A higher limit only for TACLeBench (recommended).** The limit only exists to stop endless loops. The number of instructions is being measured, and then we propose a limit.
+- **b. List such runs as left out in the simulator.** They still run in QEMU, where it supports the ISA.
+- **c. Smaller inputs.** That changes the programs.
+
+Blocks only these runs.
+
+### Q66. C features that stop the compiler
+
+110 small C files on RV32IM and OpenRISC showed which features end in LLVM's fatal error with a stack dump. For traps, fences, rare intrinsics and 128-bit floating point, [a clear error is decided](decisions.md#applying-rules-) and is being built. Vectors, prefetching and too much alignment are part of the known crashes. The rest is not decided:
+
+| Feature | When a program reaches it | Recommended |
+|---|---|---|
+| `modf` and `modff` | **In every normal program that calls them,** at every level | A call to the library function, as `pow` does today |
+| Other mathematics functions, such as `sin`, `exp`, `log` and `lround` | Only with `-ffast-math` or `-fno-math-errno` | The same |
+| `__builtin_powi`, `__builtin_frexp`, `fminimum`, `fmaximum`, `canonicalize` | Only with the builtin | The same where a library function exists, otherwise a clear error |
+| `_BitInt` with more than 64 bits: division, and conversion from and to floating point | Rare | A clear error. compiler-rt has no functions for this on 32-bit ISAs. |
+| `__fp16` | Rare | A clear error |
+| `__builtin_return_address`, `__builtin_frame_address` | Debugging, `-finstrument-functions`, six of GCC's tests | A clear error for now |
+| `-fstack-protector`, `__clear_cache`, `__builtin_eh_return` | An option, or system code | A clear error for now |
+| Inline assembly with text, `musttail` | Already [an error](llvm-differences.md#what-is-missing), but with a stack dump | A clear error |
+
+- **a. As in the table (recommended).**
+- **b. A clear error for all of them.** Less work, but normal programs that call `modf`, or use `-ffast-math`, would not compile.
+- **c. Change some rows.** Say which.
+
+Blocks the fix of `modf`. The list only has what somebody thought of, so there may be more.
 
 ## Provisional choices to confirm
 
@@ -32,7 +119,7 @@ Blocks nothing.
 2. **Some unusual instructions are refused in a sequence:** accesses that are not 1, 2, 4, 8 or 16 bytes, registers used with another width than their own, and two writes of one instruction to the same place, also if both values are equal. No ISA here needs them. The alternative is to describe them too, which is more work.
 
 3. **Details of the method:**
-   - A question may not assume anything about a value that an instruction calculates. The prover or the search may need that later, and it would then be added for that one case.
+   - A question may not assume anything about a value that an instruction calculates. The prover or the search may need that later, and it would then be added for that one case. There is one exception today: if two values are in the same register, they count as equal. It is only used after all conditions are shown.
    - The time limit is for the whole question, not for each condition.
    - An example shows only what the failing part depends on, not the whole state.
 
@@ -137,18 +224,20 @@ Blocks nothing.
 
 - **a. Exactly the accesses of the pattern, each once and with the same size (chosen).** Anything else would be wrong for `volatile`. The random tester checks it too.
 - **b. Allow more for accesses that are not `volatile`.** Rules cannot tell the two apart today.
+- **What a costs:** it also refuses correct rules that load two bytes as two single bytes, or the reverse. An ISA without the right instruction must leave this to the legalizer.
 - **To undo it:** remove this part of the conclusion and of the random tester.
 
 **Q50. An instruction that also writes a fixed register which LLVM uses for values.** After register allocation, `Rules.cpp` does not check whether such a register is in use.
 
 - **a. Refuse such a rule as unsupported, and name the instruction and the register (chosen),** unless the rule names the register with `-> register`.
 - **b. Teach `Rules.cpp` to check it.** Useful if an ISA needs it.
-- **To undo it:** remove the check, after building b. It affects none of the 578 hand-written rules.
+- **To undo it:** remove the check, after building b. It affects none of the 578 hand-written rules, but it would refuse instructions with a fixed second result, such as `mul` on x86.
 
 **Q51. Division if an operand is itself undefined,** such as `(divs a (shl b c))` for `c` of 32 or more. LLVM's reference says that the behavior is undefined if the divisor is. It says nothing about the other operand.
 
 - **a. The strict reading for each side (chosen).** In a pattern, only the result counts as undefined then. In a replacement, the behavior does, if any value of the operand could cause it.
 - **b. Undefined behavior on both sides.** It follows LLVM's text for the divisor, and accepts more rules with a division inside a larger pattern.
+- **What a costs:** it refuses a rule for `(divu (shl $a $b) $c)` whose instructions limit the shift amount.
 - **To undo it:** use one reading for both sides in `crates/rules/src/tree.rs`.
 
 ### Q52. Copies of the stack pointer, if some registers cannot take part
@@ -159,7 +248,74 @@ Blocks nothing.
 - **b. Reserve `lr` on `toyshort`.** The smallest change, but it hides the problem.
 - **c. Change nothing.** `vb generate` then refuses `toyshort`, and its tests cannot run.
 - **Commit:** `cb6dee0`, with a test in `624dd4a`, on the branch `work-list`.
-- **To undo it:** revert `624dd4a`, then `cb6dee0`. The work list then refuses `toyshort` again.
+- **To undo it:** revert `624dd4a`, then `cb6dee0`. Each has one small conflict, and the text of [verified-backend #29](https://github.com/jso8910/verified-backend/pull/29) says how to solve it. The work list then refuses `toyshort` again. Because `scripts/e2e.sh` generates all ISAs together, no end-to-end test runs until `toyshort` is solved in another way, such as b. So choosing c also needs a decision about `toyshort`.
+
+### Q53. Loads into a register that is always 0
+
+**Provisional since 29 December 2026.** The review of the prover found a wrong rule that was proved: an addition with an extra `lw` into `x0`. `isa-spec` says that such a load reads no memory. RISC-V's manual says that it still accesses the address, so it can trap or read a device. Lanai and `toymixed` have the same problem, on Lanai also for `r1`, which is always -1.
+
+- **a. Refuse such an instruction in every rule, with the reason (chosen).** No useful rule needs one.
+- **b. Describe it exactly in `isa-spec`:** the load happens, and its result is thrown away. The simulator would then also stop at an invalid address. Recommended for later, because it corrects the cause. Unit 8 proposes a third kind of effect, "read memory and throw the value away", with about 300 lines in both repositories.
+- **Commit:** `d50ac32` on the branch `prover`.
+- **To undo it:** build b first, then revert that commit.
+
+### Q54. Copies that the compiler inserts between the instructions of a rule
+
+**Provisional since 29 December 2026.** The review of the prover found two rules that are both correct but give a wrong program together. After registers are chosen, the compiler sometimes copies a value between two instructions of a rule, with the first `copy` rule of the ISA. If this copy also changes the flags, it destroys the result of a comparison before it. The hand-written rules are not affected.
+
+- **a. Only use a copy that changes nothing except its result (chosen).** If an ISA has none, `vb generate` refuses the rules that could need one, and says why.
+- **b. Refuse every `copy` rule that changes flags.** Simpler, but then an ISA whose only copy changes flags cannot be used at all.
+- **c. Make these copies before the first instruction of the rule.** That needs more registers, and is not always possible.
+- **Commit:** `377055b` on the branch `prover`.
+- **Long jumps follow the same principle:** the compiler also inserts code for them. If flags are in use there and the only rule for an address changes them, it stops with an error that names the function. Only a test made for it does this today, on toyflags.
+- **To undo it:** the problem needs one of the three, so replace a by b or c. For long jumps, b and c are not enough, so that part has to stay.
+
+### Q55. Four more gaps in the specifications
+
+**Provisional since 29 December 2026.** After the two holes in the prover, unit 8 looked for everything that a specification assumes although no manual says it. For all four, the instruction is refused, or a proof must show that the case never happens.
+
+| Instruction | What is unclear | Chosen |
+|---|---|---|
+| Lanai: a load that updates its base, if the base is the PC | The manual does not mention it | Refused |
+| Lanai: `popc`, `leadz` and `trailz` that set flags | The manual does not say which flags. The forms that set no flags are clear, and stay. | Undefined case |
+| ARM: `str`, `strt` and `stm` of the PC | The data sheet says that the stored value is 12 bytes ahead. The later manual allows 8 or 12. | Refused |
+| OpenRISC: `l.nop` with a number other than 0 | A simulator can give the number a meaning, such as ending the program | Refused in rules, as an undescribed effect |
+
+- **The alternative** for each is to allow it, and to list it as a gap.
+- **Commits:** in [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16), in the order of the table: `b9065ef`, `d581a1f`, `60e64cb` and `b337fb4`.
+- **To undo one:** revert its commit. Only `b9065ef` has a conflict, in the list "Allowed, but not fully defined" for Lanai: keep the item about the base `%pc`, and drop the one about `F = 1`. The expected models here change too.
+
+### Q56. The alignment of vectors
+
+**Provisional since 29 December 2026.** LLVM turns a local copy of a structure with a `volatile` member into a vector, and aligns it to its size, such as 32 bytes. No stack of our ISAs is aligned like that, so valid C is refused.
+
+- **a. Vectors are aligned like their elements (chosen).** In C, this is only visible with GCC's vector extension: `_Alignof` of a vector of four `int` is 4 instead of 16. None of our ABIs says anything about vectors.
+- **b. Give every object on the stack at most the alignment of the stack.** This would silently break `_Alignas(32)`, which is an error today.
+- **c. Leave the error.** Then some valid C stays refused.
+- **Commit:** `0e5581f` on the branch `known-crashes`.
+- **To undo it:** revert that commit.
+
+### Q57. The alignment that LLVM prefers for parts of structures
+
+**Provisional since 29 December 2026.** On ISAs whose stack is aligned to less than 8 bytes, today only OpenRISC, some valid C programs are refused with "a stack object needs more alignment than the stack has". LLVM splits a local structure into parts, and by default prefers 8 bytes for each, although the program does not ask for it. This error is older than the work on it.
+
+- **a. Tell LLVM to prefer the alignment of the stack (chosen),** if that is below 8. The required alignment, the layout of structures and calls stay the same.
+- **b. Leave the error, and list it as a gap.**
+- **c. Align the stack anew in such functions.** Much more work, and it touches the decision about that error.
+- **Commit:** `29f9bcf` on the branch `known-crashes`.
+- **To undo it:** revert that commit. After Q56, that leaves many more programs refused on OpenRISC than before, so undo both or none.
+
+### Q58. Moving the stack pointer in several steps
+
+**Provisional since 29 December 2026.** The review of the prover found that a rule may move the stack pointer up too far, and then back down. The end result is right, so the rule is proved. But in between, data that is still needed is below the stack pointer, and an interrupt could overwrite it. Interrupts are not part of any decision so far.
+
+- **a. A rule may write the stack pointer only once (chosen).** Others are refused as unsupported, with this reason.
+- **b. Several steps are allowed if none is above both the first and the last value.** More exact, and useful for an ISA whose instructions can only add small constants.
+- **c. Ignore interrupts,** and say so in the documentation.
+- **Recommended now: b.** The author of the prover pointed out that a also refuses harmless rules on ISAs with small constants. a stays until there is an answer, because it refuses more.
+- **Not checked:** whether an interrupt is safe everywhere in the generated code. The code at the start and end of a function was read, and moves the stack pointer in the right order. No test covers it.
+- **Commit:** `53d7477` on the branch `prover`. It refuses no hand-written rule on seven ISAs. OpenRISC is still being checked.
+- **To undo it:** remove this one check.
 
 ## Before the search of phase B
 

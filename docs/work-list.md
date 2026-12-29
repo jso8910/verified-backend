@@ -41,7 +41,7 @@ LLVM makes the averages, `G_UBFX` and `G_SBFX` only if they are legal, so a prog
 
 **LLVM never makes `G_CLMUL`, `G_ABDS` and `G_ABDU`** (`Operation::is_made_by_llvm`), neither from LLVM IR nor in its own rules. So a rule for them has no effect today, and they must not become entries of a list. For example, `llvm.clmul.i32` is an error on OpenRISC, although there is a rule for `clmul`. A `rewrite` or `combine` rule of ours could make them.
 
-**Known problem:** LLVM's combining rule `shift_of_shifted_logic_chain` is wrong for saturating shifts (`G_USHLSAT`, `G_SSHLSAT`). At `-O2`, programs in LLVM IR that use two of them in a row, with an `and`, `or` or `xor` in between, can get wrong results, on every ISA.
+**Known problem,** which [will be avoided](decisions.md#a-wrong-combining-rule-in-llvm)**:** LLVM's combining rule `shift_of_shifted_logic_chain` is wrong for saturating shifts (`G_USHLSAT`, `G_SSHLSAT`). At `-O2`, programs in LLVM IR that use two of them in a row, with an `and`, `or` or `xor` in between, can get wrong results, on every ISA.
 
 LLVM also uses a rule for smaller values, by extending them first, but not for rotations, funnel shifts, `G_SCMP`, `G_UCMP` and averages: its legalizer cannot do that.
 
