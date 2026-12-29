@@ -78,7 +78,7 @@ impl<'a> Search<'a> {
         values.find(|v| v.name == *name).map(|v| &v.value)
     }
 
-    fn field<'e>(expr: &'e Expr) -> Option<&'e str> {
+    fn field(expr: &Expr) -> Option<&str> {
         match expr {
             Expr::Operand(
                 OperandRef::ImmediateField(name)
