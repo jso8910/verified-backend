@@ -41,7 +41,7 @@ Stack frames, spills and copies use the same class, `RuleSelector`, later in the
 
 After selection, LLVM may move an instruction to where it runs although the program would have skipped it. In a test, it moved Lanai's shift out of a loop that first checks the amount. That is wrong if the ISA's manual [does not define](rules.md#what-the-tool-works-out-itself) the instruction for some values.
 
-So the generator sets LLVM's flag `hasSideEffects` for these instructions, and for pseudo-instructions that contain one (provisional, [Q48](questions.md)). They are OpenRISC's `l.div` and `l.divu`, Lanai's 27 forms of a shift by a register, and ARM's `ldm` and `stm`, which had it before. An instruction does not count if its undefined cases can never happen, such as five loads and stores of Lanai that shift by a register that is always 0. The price is that LLVM does not move, share or delete them, nor put them into delay slots.
+So the generator sets LLVM's flag `hasSideEffects` for these instructions, and for pseudo-instructions that contain one ([decision](decisions.md#may-llvm-move-such-instructions)). They are OpenRISC's `l.div` and `l.divu`, Lanai's 27 forms of a shift by a register, and ARM's `ldm` and `stm`, which had it before. An instruction does not count if its undefined cases can never happen, such as five loads and stores of Lanai that shift by a register that is always 0. The price is that LLVM does not move, share or delete them, nor put them into delay slots.
 
 These passes of LLVM 23.1.7 can run an instruction where it did not run before. All of them respect the flag:
 
