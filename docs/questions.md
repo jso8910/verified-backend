@@ -49,7 +49,7 @@ Blocks nothing.
 - **c. Refuse such ISAs for now.** This would also refuse test ISAs that work today.
 
 - **Why:** a refuses more rules than today and is exact. c refuses even more, but would take away tests that exist.
-- **Commit:** part of unit 4, the prover. It will be named here.
+- **Commit:** `566677a` on the branch `prover`.
 - **To undo it:** the condition is in one place, where the operations say when they are undefined.
 
 ### Q41. Three operations that LLVM never makes
