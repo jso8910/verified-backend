@@ -615,8 +615,8 @@ These come close:
 
 | What | Because of MicroBlaze? |
 |---|---|
-| [Two new effects in `isa-spec`](#an-unknown-value-and-a-load-that-is-thrown-away), built before its specification | The reasons are ARM's `muls`, the flags of three Lanai instructions, and RISC-V's loads into `x0`, all found in reviews. **The order was influenced.** It came from the adviser chat, whose reason for putting the load that is thrown away first was a feature of MicroBlaze. The need for this effect came from other ISAs. |
-| [Optional instructions](next-steps.md#after-version-1), after version 1 | The reason is the OR1200. But Claude had told the designer a few hours before that parts of MicroBlaze are optional too, so an influence cannot be excluded. Not built. |
+| [Two new effects in `isa-spec`](#an-unknown-value-and-a-load-that-is-thrown-away), built before its specification | The reasons are ARM's `muls`, the flags of three Lanai instructions, and RISC-V's loads into `x0`, all found in reviews. **The order was influenced,** as the designer reported. It came from the adviser chat, which gave a feature of MicroBlaze as a reason. The need for both effects came from other ISAs. |
+| [Optional instructions](next-steps.md#after-version-1), after version 1 | The reason is the OR1200. But Claude had said something about MicroBlaze to the designer a few hours before, so an influence cannot be excluded. Not built. |
 | [The hash of stored proofs](#stored-proofs) covers only the crate of one ISA | MicroBlaze was the example for "a new ISA is added". No feature of it matters there. |
 
 **The adviser chat:** an LLM helps the designer with answers, and suggested many of them. It knows MicroBlaze from its training, like every LLM here. So an influence on other answers cannot be excluded.
@@ -630,9 +630,10 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | When | Who | What | Did the tool change because of it? |
 |---|---|---|---|
 | 28 December 2026, 23:26 | The coordinator | Chose MicroBlaze, and named two of its features from its training as a reason. The generator already supported one of them, for other ISAs. Whether it can handle the other was not checked. So the choice was not blind. The two features were in docs/questions.md for about half an hour, and are still in git's history. | No |
-| 29 December 2026, 1:20 | The coordinator | Looked for GCC and QEMU, and saw the names of QEMU's programs. Said from its training that some parts are optional. One of them was an example in this section until the same afternoon, where agents could read it. | No |
+| 29 December 2026, 1:20 | The coordinator | Looked for GCC and QEMU, and saw the names of QEMU's programs. Named a property of it from its training. An example of that was in this section until the same afternoon, where agents could read it. | No |
 | 29 December 2026, 8:45 | The agent for GCC's tests | A search showed one line of a GCC test program with a condition for MicroBlaze. The coordinator saw this line again during the check above, and did not look at the lines around it. | No |
 | 29 December 2026, reported at about 15:00 | The designer's adviser chat | Named a feature of MicroBlaze as the reason to build an effect in `isa-spec` before its specification | Not yet. The effect is not built, and would be built anyway because of other ISAs. |
+| 29 December 2026, 14:50 to 15:00 | The first reviewer, and perhaps every agent that was active | The designer's report of the row above, with the feature, was among the messages that are copied to agents when they start or continue. The reviewer also found a detail in this log with a search for something else. It read nothing further, and told the coordinator at once. The details moved to [the page behind the warning](unseen-isa/exceptions.md). | No |
 
 ## Stand-in rules †
 
