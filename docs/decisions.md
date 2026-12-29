@@ -259,7 +259,8 @@ Decided on 28 December 2026, and not built. [Next steps](next-steps.md#4-selecti
 - **The budget is a number of weighted tokens.** A rate limit pauses a run, which continues by itself after the limit resets.
 - **Trials read the rules from a file**, so that LLVM is not built again for each one.
 - **Prompts** are text files in `prompts/`.
-- **Full runs with LLMs** are started only by the designer. Tests use a scripted client, and a few small runs with a cheap model.
+- **Agents can report** problems with the specification, the rule format and the harness, and general complaints such as missing information or ideas for improvements. They keep working. At the end of each run, the orchestrator groups duplicates and summarizes the reports.
+- **Full runs with LLMs** are started by the agent that develops the tool, but only when the designer tells it to. It then analyses all output. Tests use a scripted client, and a few small runs with a cheap model.
 - **If a proof times out**, the LLM can suggest intermediate steps, each proved separately.
 
 ## Development †
