@@ -61,8 +61,9 @@ checks! {
     combining: |t| codegen::check_combining(t.model, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
     single_function: |t| run::check(t.model, t.tools);
-    c_programs: |t| run::check_programs(t.isa, t.model, t.tools);
-    embench: |t| run::check_embench(t.isa, t.model, t.tools);
+    c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
+    embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
+    installed_clang: |t| run::check_installed_clang(t.isa, t.model, Tools::new(t.model, t.machine_number));
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.model, t.tools);
     work_list: |t| work_list::check(t.isa, t.model, t.tools);

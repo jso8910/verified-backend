@@ -76,6 +76,11 @@ The list of what is missing (28 December 2026): [the work list's page](work-list
 - `vb generate` refuses rules that leave a required entry open. Missing optional entries are only shown.
 - **A required entry that the list could not decide is open** (29 December 2026). The list gives up after a fixed number of rewrites. The reason then shows the chain of rules where it gave up, so that an agent sees which rule it has to add or change. This also refuses rules that are right but need more rewrites.
 - `vb work-list ISA FILE` prints the list, and `--json` prints it for programs, with `serde` and `serde_json`.
+- **Rules for frames may need at most three new values at once** (29 December 2026). The compiler has three slots on the stack for the moments when no register is free, and stops with an error if a rule needs more.
+  - The list counts exactly how many new values are needed at the same time. If it is more than three, the entry is open, and the reason names the rule and the number.
+  - The number 3 is in one place in the code, and [the instructions for agents](harnesses.md) name this limit.
+  - If a run gives up on an entry because of this limit, the report says so. The designer then decides again whether the compiler gets as many slots as the rules need.
+  - It is built with the second part of the list, after [the check of the stack pointer](#the-stack-pointer-inside-a-rule).
 - **A copy that only one rule needs is no entry,** because programs in general do not need it. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and shows the reason at the end, also with `--json`. So the list never looks complete if `vb generate` would refuse the rules (29 December 2026). [The harnesses](#harnesses-for-the-llm) check this for every submission.
 - A rule that never applies because another one always wins is a warning, not an error. This check stays simple, because choosing by cost will replace the order of rules. A rule that can never apply because of its own condition or operands is still [refused by the prover](prover.md#answers-and-records).
 - A test for all eight ISAs shows that rules which cover only the required entries compile all test programs, so that the list and the C++ cannot drift apart.
@@ -337,7 +342,7 @@ Decided on 29 December 2026.
 
 ### Independent checks of the ISA specifications
 
-Decided on 29 December 2026. Not built.
+Decided on 29 December 2026. Built, except that TrueBit's interpreter was given up on the same day, as decided for this case: the safety check blocked its second run. The comparison of Lanai's forms with the manual by another agent is not done yet.
 
 - **Each instruction of ARM and RV32IM is compared with QEMU,** with random and special values, as for OpenRISC. This includes all jumps of ARM and all 47 instructions of RV32IM. Results are recorded, so that the normal tests do not need QEMU.
 - **Lanai gets two checks:**
@@ -359,7 +364,10 @@ Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM'
 - **An undefined value becomes the constant 0.** Then one register holds one value, `freeze` is right, and no proof changes.
 - **When:** late enough that no later pass can make new undefined values that reach a rule or a `freeze`. If LLVM can still make them later, these are handled too, and a test finds any that are left.
 - **Tests on all ISAs:** `(a * b) xor x xor x` with a frozen undefined `x`, and the proved `select` rule that uses a value twice.
-- **The cost** in instructions and code size is measured. The designer hears about it if it is more than 0.1%.
+- **The cost** in instructions and code size is measured. The designer hears about it if it is more than 0.1%. The cost on OpenRISC, ARM and toyshort is accepted (29 December 2026): over all programs, at most 0.06% more instructions. Two single levels are at 0.11% and 0.12%, each because of one program that then has too few registers. If another ISA is above 0.1% over all programs, Claude asks again.
+- **Calculating a constant again,** instead of storing it on the stack, is a unit of its own beside phase B, and not urgent (29 December 2026). The generator does not tell LLVM today that this is possible.
+  - Claude first measures how much it brings on all programs, and tells the designer before building more than a small trial.
+  - LLVM may only calculate a constant again if the instructions change nothing else, such as flags.
 - **When the project moves to an LLVM version with the operation `FREEZE`,** check whether this is still needed.
 - **Order:** the prover may be merged first, because the mistake is not in the prover and main has it already. The fix comes directly afterwards, before anything but our own agents writes rules.
 
@@ -588,7 +596,7 @@ Decided on 29 December 2026.
   - No test is removed without asking the designer.
 - **Shorter waiting for tests** (29 December 2026). No test is removed or weakened by this.
   - **Bundles:** reviewed branches that are ready at about the same time are joined, tested together once, and then merged. No branch waits more than 20 minutes for another one. If a bundle fails, the branch that causes it is found, and the others are merged without it. Changes to the prover stay in a bundle of their own.
-  - **A third place in `heavy.sh`,** only for commands that do not build LLVM, with 4 GB for all of their processes. A command that needs more goes to the normal places. If less than 4 GB of memory are free, the place is removed again. This replaces Claude's earlier answer that a third place does not work.
+  - **A third place in `heavy.sh`,** only for commands that do not build LLVM, with 4 GB for all of their processes. A command that needs more goes to the normal places. Such commands also take a normal place if nobody waits for it (chosen by Claude). If less than 4 GB of memory are free, the place is removed again. This replaces Claude's earlier answer that a third place does not work.
   - **Deliberate mistakes, changed rules and measurements run in the background,** unless a merge really needs their result. If several of them wait and a processor is free, Claude proposes how to run more than one.
   - **`cargo test` runs once on the joined version** if several agents wait for it on versions that will be joined anyway.
 - **A faster simulator,** beside phase B and before the benchmark of the harness (B6). It looks up each instruction and walks through its expressions again at every step. Claude measures where the time goes, and proposes how to make it faster. The slow version stays as the reference, and both must agree after every instruction in the tests.

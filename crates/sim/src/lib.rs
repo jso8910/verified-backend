@@ -4,14 +4,18 @@
 //!
 //! - `vb_output`: a 1-byte store here appends to the output.
 //! - `vb_exit`: a 4-byte store here ends the program with that status.
-//! - `vb_stack_top`: the first stack pointer. 1 MiB below it is the stack.
+//! - `vb_stack_top`: the end of the stack, which has 1 MiB.
 //!
 //! The simulator uses the same specification as the generator, so it finds
 //! mistakes of the generator but not of the specification.
 mod load;
 mod state;
 
-use std::{cell::RefCell, collections::HashMap, fmt};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
 use isa_abi::{
     Abi,
@@ -76,6 +80,8 @@ pub struct Exit {
     pub status: u32,
     pub output: Vec<u8>,
     pub steps: u64,
+    /// The addresses of all instructions that ran.
+    pub executed: HashSet<u32>,
 }
 
 /// A function that returned and kept what the ABI says it must.
@@ -151,13 +157,17 @@ impl Program {
     pub fn run(&self, max_steps: u64) -> Result<Exit, Failure> {
         let mut state = State::new(self);
         state.set(self.machine.isa.pc, self.entry);
-        state.set(self.abi.registers.stack_pointer, self.stack_top);
+        // As after a call, so that the entry point can be a compiled function.
+        let registers = &self.abi.registers;
+        let sp = self.stack_top - registers.return_address.pushed_bytes();
+        state.set(registers.stack_pointer, sp);
         self.set_constants(&mut state);
         let (status, steps) = self.steps(&mut self.runner(), &mut state, None, max_steps)?;
         Ok(Exit {
             status: status.expect("only an exit stops the program"),
             output: state.output,
             steps,
+            executed: state.executed,
         })
     }
 
@@ -286,7 +296,10 @@ impl Program {
             let pc = state.get(self.machine.isa.pc);
             let reason = match runner.step(state) {
                 // The hardware may do something else than the specification.
-                Ok(step) => step.undefined.map(Reason::Undefined),
+                Ok(step) => {
+                    state.executed.insert(pc);
+                    step.undefined.map(Reason::Undefined)
+                }
                 Err(error) => Some(self.reason(error)),
             };
             if let Some(reason) = reason {
