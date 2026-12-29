@@ -1,4 +1,6 @@
 //! Good rules pass and wrong ones are refused, with the reason.
+use std::sync::LazyLock;
+
 use isa_abi::Abi;
 use isa_spec::{isa_specification::fields_differ, machine::Machine};
 use model::TargetModel;
@@ -25,28 +27,49 @@ fn toyshort() -> Toy {
     (toy_isas::toyshort::machine(), toy_isas::toyshort::abi())
 }
 
-fn arm() -> Toy {
-    (isa_arm::machine(), isa_arm::abi::aapcs32())
+/// Shared, because deriving this model takes seconds.
+fn arm() -> &'static TargetModel<'static> {
+    static MACHINE: LazyLock<Toy> = LazyLock::new(|| (isa_arm::machine(), isa_arm::abi::aapcs32()));
+    static MODEL: LazyLock<TargetModel> =
+        LazyLock::new(|| TargetModel::derive(&MACHINE.0, &MACHINE.1).unwrap());
+    &MODEL
+}
+
+/// A model, or what it can be derived from.
+trait Target {
+    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R;
+}
+
+impl Target for Toy {
+    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R {
+        work(&TargetModel::derive(&self.0, &self.1).expect("the toys are supported"))
+    }
+}
+
+impl Target for &TargetModel<'_> {
+    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R {
+        work(self)
+    }
 }
 
 /// Reads rules and tests each one.
-fn check((machine, abi): Toy, text: &str) -> Result<(), String> {
-    let model = TargetModel::derive(&machine, &abi).expect("the toys are supported");
-    let set = RuleSet::parse(&model, text)?;
-    set.rules
-        .iter()
-        .try_for_each(|rule| test(&model, rule, RUNS))
+fn check(target: impl Target, text: &str) -> Result<(), String> {
+    target.with(|model| {
+        let set = RuleSet::parse(model, text)?;
+        let mut rules = set.rules.iter();
+        rules.try_for_each(|rule| test(model, rule, RUNS))
+    })
 }
 
 #[track_caller]
-fn passes(toy: Toy, text: &str) {
-    assert_eq!(check(toy, text), Ok(()));
+fn passes(target: impl Target, text: &str) {
+    assert_eq!(check(target, text), Ok(()));
 }
 
 /// The error must contain `reason`.
 #[track_caller]
-fn fails(toy: Toy, text: &str, reason: &str) {
-    let error = check(toy, text).expect_err("the rule is wrong");
+fn fails(target: impl Target, text: &str, reason: &str) {
+    let error = check(target, text).expect_err("the rule is wrong");
     assert!(error.contains(reason), "{error}");
 }
 
@@ -430,11 +453,10 @@ fn registers_that_must_differ() {
             same("`rdlo` and `rdhi`", "`$dst`"),
         ),
     ];
-    let (machine, abi) = arm();
-    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let model = arm();
     for (pattern, steps, reason) in cases {
         let rule = format!("select wrong\n {pattern}\n {steps}");
-        let error = RuleSet::parse(&model, &rule).expect_err("no instruction does this");
+        let error = RuleSet::parse(model, &rule).expect_err("no instruction does this");
         assert!(error.contains(&reason), "{error}");
     }
 
@@ -456,9 +478,9 @@ fn registers_that_must_differ() {
           MOV_I rd=$zero imm=0
           UMLAL rdlo=$zero -> $low rdhi=$zero -> $dst rm=$a rs=$b
         ";
-    let set = RuleSet::parse(&model, rules).unwrap();
+    let set = RuleSet::parse(model, rules).unwrap();
     for rule in &set.rules {
-        assert_eq!(test(&model, rule, RUNS), Ok(()));
+        assert_eq!(test(model, rule, RUNS), Ok(()));
     }
 
     // Nothing can keep two operands apart that are only read.
@@ -483,11 +505,10 @@ fn require_different(machine: &mut Machine, name: &str, fields: [&str; 2]) {
 /// still chooses the others.
 #[test]
 fn choices_keep_registers_different() {
-    let (machine, abi) = arm();
-    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let model = arm();
     let text = "select mulhu\n (mulhu $a $b)\n UMULL rdlo=$low rdhi=$dst rm=$a rs=$b";
-    let set = RuleSet::parse(&model, text).unwrap();
-    let registers = Registers::new(&model, &set.rules[0]).unwrap();
+    let set = RuleSet::parse(model, text).unwrap();
+    let registers = Registers::new(model, &set.rules[0]).unwrap();
     let mut distinct = registers.distinct().to_vec();
     distinct.iter_mut().for_each(|pair| pair.sort());
     distinct.sort();
@@ -506,13 +527,13 @@ fn choices_keep_registers_different() {
 }
 
 /// Whether the test ever chooses registers for which `is_wanted` holds.
-fn chooses(toy: Toy, text: &str, is_wanted: impl Fn(&Assignment) -> bool) -> bool {
-    let (machine, abi) = toy;
-    let model = TargetModel::derive(&machine, &abi).unwrap();
-    let set = RuleSet::parse(&model, text).unwrap();
-    let registers = Registers::new(&model, &set.rules[0]).unwrap();
-    let mut rng = StdRng::seed_from_u64(2);
-    (0..20 * RUNS).any(|_| is_wanted(&registers.assign(&mut rng).unwrap()))
+fn chooses(target: impl Target, text: &str, is_wanted: impl Fn(&Assignment) -> bool) -> bool {
+    target.with(|model| {
+        let set = RuleSet::parse(model, text).unwrap();
+        let registers = Registers::new(model, &set.rules[0]).unwrap();
+        let mut rng = StdRng::seed_from_u64(2);
+        (0..20 * RUNS).any(|_| is_wanted(&registers.assign(&mut rng).unwrap()))
+    })
 }
 
 /// A result can replace an operand that the instruction also reads for another
@@ -538,6 +559,38 @@ fn a_result_can_take_the_register_of_another_old_value() {
     let crossed = |r: &Assignment| r["low"] == r["c"] && r["dst"] != r["c"];
     assert!(chooses(arm(), rule, crossed));
     passes(arm(), rule);
+    // Here the instruction also reads `$c` in a register of its own.
+    let rule = "select sum\n (add (mulhu $a $c) $c)\n MOV_I rd=$zero imm=0\n \
+                UMLAL rdlo=$zero -> $low rdhi=$c -> $dst rm=$a rs=$c";
+    assert!(!chooses(arm(), rule, |r| r["low"] == r["c"]));
+    passes(arm(), rule);
+}
+
+/// The generated compiler applies rules to the stack pointer, so the test must
+/// try it for the operands and the result, but not for other values.
+#[test]
+fn choices_include_the_stack_pointer() {
+    let sp = arm().machine.isa.sp.register;
+    let add = "select add\n (add $a #c)\n MOV_I rd=$t imm=c\n ADD_R rd=$dst rn=$t rm=$a";
+    assert!(chooses(arm(), add, |r| r["a"] == sp && r["dst"] == sp));
+    assert!(!chooses(arm(), add, |r| r["t"] == sp));
+    // `$t` is in the register of `$dst`, which is needed before the last use of
+    // `$a`.
+    let late = "select add_late\n (add $a #c)\n LDR_I_PCREL rd=$t offset=pool(c)\n \
+                CMP_R rn=$t rm=$t\n ADD_R_COND rd=$t -> $dst rn=$t rm=$a cond=eq";
+    assert!(chooses(arm(), late, |r| r["a"] == sp && r["dst"] != sp));
+    assert!(chooses(arm(), late, |r| r["a"] != sp && r["dst"] == sp));
+    passes(arm(), late);
+}
+
+/// A value and a fixed register can be two operands that must differ.
+#[test]
+fn choices_differ_from_fixed_registers() {
+    let sp = arm().machine.isa.sp.register;
+    let rule = |factors| format!("select mul\n (mul $a sp)\n MUL rd=$dst {factors}");
+    let is_sp = |r: &Assignment| r["dst"] == sp;
+    assert!(chooses(arm(), &rule("rm=$a rs=sp"), is_sp));
+    assert!(!chooses(arm(), &rule("rm=sp rs=$a"), is_sp));
 }
 
 /// A rule that never applies must not pass.

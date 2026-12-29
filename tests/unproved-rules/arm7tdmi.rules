@@ -51,10 +51,19 @@ select mulhs
 ; in instructions that the compiler adds after it chose the registers.
 select add_inverted
   (add $a #c)
-  if c < -256
+  if c < -256 && c >= -65536
   MVN_I rd=$number imm=~c
   MOV_I rd=$one imm=1
   MLA rd=$dst rm=$number rs=$one rn=$a
+
+; Here the result cannot be in the register of the operand, which is read last.
+; So the compiler must not use it as it is to move the stack pointer.
+select add_late
+  (add $a #c)
+  if c < -65536
+  LDR_I_PCREL rd=$t offset=pool(c)
+  CMP_R rn=$t rm=$t
+  ADD_R_COND rd=$t -> $dst rn=$t rm=$a cond=eq
 
 select sub
   (sub $a $b)

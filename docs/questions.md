@@ -4,6 +4,24 @@ Only the designer answers these. The most urgent come first. Answer in the chat,
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
+## Waiting for an answer
+
+### Q40. A combining rule of LLVM that is wrong
+
+LLVM's rule `shift_of_shifted_logic_chain` moves two shifts through an `and`, `or` or `xor`. That is right for normal shifts, but LLVM also uses it for shifts that saturate (`G_USHLSAT`, `G_SSHLSAT`), where it is wrong. Tried on 29 December 2026 with RV32IM at `-O2`: for `x` = 2^30 and `y` = 2^31 + 1, `ushl.sat(ushl.sat(x, 1) ^ y, 1)` is 2. The compiler turns it into `ushl.sat(x, 2) ^ ushl.sat(y, 1)`, which is 0. No LLM or rule file is involved.
+
+Plain C does not seem to reach it: no pass of LLVM that we use makes saturating shifts, and a C function that saturates by hand stayed as it was. Programs in LLVM IR that use them get wrong code.
+
+[Decided](decisions.md#a-run-uses-only-its-own-rules): LLVM's own rules stay as they are. So nothing was changed.
+
+- **a. Switch this rule off by name in every generated compiler (recommended).** It is one line in `Combiner.cpp`, and needs no patch. Normal shifts lose this simplification too, because it is one rule for all of them. An LLM or a rule of ours can add it again for normal shifts, with a proof. We would first measure what it costs.
+- **b. Leave it, and list it as a known problem.** This is what happens now.
+- **c. Refuse saturating shifts with an error**, so that no program gets wrong code. Then two operations of the catalogue go away.
+
+Should somebody also report it to LLVM? That would be public, so only the designer can decide it.
+
+Blocks nothing.
+
 ## Provisional choices to confirm
 
 ### Q38. How the prover asks about a sequence of instructions
@@ -13,8 +31,13 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 1. **One method asks a question about a sequence.** It passes the definitions itself, shows every condition first, and has an answer of its own for one that fails. The alternative is to leave this to each caller, with a comment.
 2. **Some unusual instructions are refused in a sequence:** accesses that are not 1, 2, 4, 8 or 16 bytes, registers used with another width than their own, and two writes of one instruction to the same place, also if both values are equal. No ISA here needs them. The alternative is to describe them too, which is more work.
 
-- **Why:** both are the strictest option, which refuses more.
-- **Commit:** being written, on the branch `one-claim`. It will be named here.
+3. **Details of the method:**
+   - A question may not assume anything about a value that an instruction calculates. The prover or the search may need that later, and it would then be added for that one case.
+   - The time limit is for the whole question, not for each condition.
+   - An example shows only what the failing part depends on, not the whole state.
+
+- **Why:** where there was a choice, this is the strictest option, which refuses more.
+- **Commit:** `70c1b4f` and `47fdc4a` on the branch `one-claim`, not merged yet.
 - **To undo it:** remove the method and call the parts directly. For 2, extend `crates/model/src/sequence.rs`.
 
 ### Q39. Unaligned accesses
@@ -28,6 +51,28 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 - **Why:** a refuses more rules than today and is exact. c refuses even more, but would take away tests that exist.
 - **Commit:** part of unit 4, the prover. It will be named here.
 - **To undo it:** the condition is in one place, where the operations say when they are undefined.
+
+### Q41. Three operations that LLVM never makes
+
+**Provisional since 29 December 2026.** [The catalogue](decisions.md#legalization) has all operations "that LLVM can make". The review of unit 3 found that LLVM's own code never makes `G_CLMUL`, `G_ABDS` and `G_ABDU` from a program, so a rule that selects them has no effect today.
+
+- **a. Keep them, say so in the documentation, and never ask for them in a work list (chosen).** A `rewrite` or `combine` rule of ours could make them later.
+- **b. Remove them.**
+
+- **Why:** they cost nothing, and their meanings are tested.
+- **Commit:** `5f01a9f` on the branch `operation-catalogue`, not merged yet.
+- **To undo it:** remove three rows of `operation.rs` and of the table in `docs/rules.md`.
+
+### Q42. Bit fields outside their range
+
+**Provisional since 29 December 2026.** `bfxu` and `bfxs` take some bits out of a number. LLVM's documentation says which positions and widths are allowed, but not what happens with others. LLVM itself only makes constants inside the range, so nothing depends on this today.
+
+- **a. Outside the range, the result is undefined (chosen).** So a rule for `bfxu` may give any result there, but must not trap, and a rewrite must not use such a value.
+- **b. The behavior is undefined.** A rule for `bfxu` could then trap there.
+
+- **Why:** a is stricter for the rules that select these operations. LLVM's own code also treats them as operations without side effects.
+- **Commit:** on the branch `operation-catalogue`, since `2dc414f`.
+- **To undo it:** change the two operations in `Operation::definedness` and their rows in `docs/rules.md`.
 
 ## Before the search of phase B
 

@@ -781,6 +781,9 @@ const FROM_FRAMES: [&str; 3] = [
     "-verify-machineinstrs",
 ];
 
+/// Arguments that select LLVM's greedy, basic and fast register allocators.
+pub const ALLOCATORS: [&[&str]; 3] = [&["-O2"], &["-O2", "-regalloc=basic"], &["-O0"]];
+
 /// Whether a function has a frame pointer, and a variable-size object.
 const POINTERS: [(bool, bool); 3] = [(false, false), (true, false), (false, true)];
 
@@ -941,6 +944,30 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     run("greedy.mir", &shapes, &greedy);
     let fast = ["-O0", "-start-before=regallocfast", verify];
     run("fast.mir", &shapes, &fast);
+}
+
+/// A frame from LLVM IR, with each register allocator. Rules for large constants
+/// must work for the stack pointer, which is the operand and the result.
+fn check_large_frame(tester: &Tester, tools: &Tools) {
+    let ir = "
+        define i32 @large(i32 %a, i32 %b) {
+          %array = alloca [25001 x i32]
+          %last = getelementptr [25001 x i32], ptr %array, i32 0, i32 25000
+          store volatile i32 %a, ptr %array
+          store volatile i32 %b, ptr %last
+          %x = load volatile i32, ptr %array
+          %y = load volatile i32, ptr %last
+          %difference = sub i32 %x, %y
+          ret i32 %difference
+        }
+        ";
+    for allocator in ALLOCATORS {
+        let arguments = [allocator, &["-verify-machineinstrs"]].concat();
+        let program = compile(tester.model, tools, "large.ll", ir, &arguments, &[]);
+        // This also checks that the stack pointer is restored.
+        let results = call(&program, &mut program.caller(), "large", &[50, 8]);
+        assert_eq!(results[0], 42, "{allocator:?}");
+    }
 }
 
 fn check_alignment(tester: &Tester, tools: &Tools) {
@@ -1206,4 +1233,5 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_call_register(&tester, tools);
     check_delay_slots(&tester, tools, &mut rng);
     check_distinct(isa, model, tools);
+    check_large_frame(&tester, tools);
 }

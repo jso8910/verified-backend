@@ -158,8 +158,8 @@ bool allows(const Rule &R, unsigned Slot, Register Reg) {
         zip_equal(forms()[Step.Form].Operands, Step.Operands), [&](auto Pair) {
           auto &[Operand, S] = Pair;
           bool Uses = S.Kind == StepOperand::Register &&
-                      ((!S.InputIsFixed && S.Input == Slot) ||
-                       (!S.OutputIsFixed && S.Output == Slot));
+                      ((!S.Input.IsFixed && S.Input.Index == Slot) ||
+                       (!S.Output.IsFixed && S.Output.Index == Slot));
           return !Uses || any_of(Operand.Registers, [&](FormRegister Allowed) {
                    return Allowed.Register == Reg.id();
                  });
@@ -167,31 +167,46 @@ bool allows(const Rule &R, unsigned Slot, Register Reg) {
   });
 }
 
-/// The registers that an instruction reads and writes for an operand, given the
-/// one in each slot.
-Register inputOf(const StepOperand &S, ArrayRef<Register> Slots) {
-  return S.InputIsFixed ? Register(S.Input) : Slots[S.Input];
-}
-Register outputOf(const StepOperand &S, ArrayRef<Register> Slots) {
-  return S.OutputIsFixed ? Register(S.Output) : Slots[S.Output];
+/// The register of a place, given the one in each slot. None if there is no place
+/// or the slot has no register yet.
+Register registerOf(RulePlace Place, ArrayRef<Register> Slots) {
+  if (Place.IsFixed)
+    return Register(Place.Index);
+  return Place.Index == NoSlot ? Register() : Slots[Place.Index];
 }
 
 /// Whether operands that must be different registers are. Slots without a
-/// register do not count. The register allocator ensures this for the registers
-/// that it chooses, so it matters only if a register is chosen already.
+/// register do not count.
 bool keepsDistinct(const Rule &R, ArrayRef<Register> Slots) {
   return all_of(R.Steps, [&](const RuleStep &Step) {
     const Form &F = forms()[Step.Form];
     auto RegisterOf = [&](unsigned Operand) {
       const StepOperand &S = Step.Operands[Operand];
-      return F.Operands[Operand].Result >= 0 ? outputOf(S, Slots)
-                                             : inputOf(S, Slots);
+      return registerOf(F.Operands[Operand].Result >= 0 ? S.Output : S.Input,
+                        Slots);
     };
     return none_of(F.Distinct, [&](std::pair<uint8_t, uint8_t> Pair) {
       Register First = RegisterOf(Pair.first);
       return First && First == RegisterOf(Pair.second);
     });
   });
+}
+
+/// Whether no instruction of the rule overwrites a value that is still needed.
+/// Slots without a register do not count.
+bool keepsValues(const Rule &R, ArrayRef<Register> Slots) {
+  return none_of(R.Overlaps, [&](const RuleOverlap &Overlap) {
+    Register Written = registerOf(Overlap.Written, Slots);
+    return Written && Written == registerOf(Overlap.Other, Slots) &&
+           Written != registerOf(Overlap.Copied, Slots);
+  });
+}
+
+/// Whether the rule is right with these registers. LLVM's register allocator
+/// ensures this for the registers that it chooses, so it matters only if a
+/// register is chosen already, as in all code inserted after it.
+bool keepsApart(const Rule &R, ArrayRef<Register> Slots) {
+  return keepsDistinct(R, Slots) && keepsValues(R, Slots);
 }
 
 bool isTarget(const SelectNode &N) {
@@ -492,7 +507,7 @@ bool RuleSelector::applyRules(Node N, Register Result) {
         continue;
       if (R.ResultSlot != NoSlot)
         Slots[R.ResultSlot] = Result;
-      if (!keepsDistinct(R, Slots))
+      if (!keepsApart(R, Slots))
         continue;
       unsigned NumOwnSlots =
           R.NumSlots - R.NumPatternRegisters - (R.ResultSlot != NoSlot);
@@ -537,7 +552,9 @@ bool RuleSelector::fillSlot(const Rule &R, unsigned Slot,
   }
   auto *Found = find_if(Free, [&](Register Reg) {
     Slots[Slot] = Reg;
-    return allows(R, Slot, Reg) && keepsDistinct(R, Slots);
+    // A free register is not one of the operands, but it can be the result's,
+    // or a second one that a condition of the rule excludes.
+    return allows(R, Slot, Reg) && keepsApart(R, Slots);
   });
   if (Found == Free.end())
     return false;
@@ -594,10 +611,10 @@ void RuleSelector::emitSteps(const Rule &R, ArrayRef<Register> Slots,
       if (S.Kind == StepOperand::Register) {
         if (Operand.Result >= 0)
           Operands[Operand.Result] =
-              MachineOperand::CreateReg(outputOf(S, Slots), /*isDef=*/true);
+              MachineOperand::CreateReg(registerOf(S.Output, Slots), /*isDef=*/true);
         if (Operand.Input >= 0)
           Operands[Operand.Input] =
-              MachineOperand::CreateReg(inputOf(S, Slots), /*isDef=*/false);
+              MachineOperand::CreateReg(registerOf(S.Input, Slots), /*isDef=*/false);
         continue;
       }
       MachineOperand &Result = Operands[Operand.Input];
@@ -609,18 +626,18 @@ void RuleSelector::emitSteps(const Rule &R, ArrayRef<Register> Slots,
         Result.setImm(valueOf(Operand, S, M.Constants).value());
         break;
       case StepOperand::Symbol:
-        Result = *M.Symbols[S.Input]->Target;
+        Result = *M.Symbols[S.Input.Index]->Target;
         Result.setTargetFlags(S.Specifier);
         break;
       case StepOperand::Label:
-        Result = *M.Labels[S.Input]->Target;
+        Result = *M.Labels[S.Input.Index]->Target;
         break;
       // @ID@WordPlacement replaces the value of a word by its place.
       case StepOperand::PoolNumber:
         Result.setImm(int32_t(evaluate(S.Expr, M.Constants).value()));
         break;
       case StepOperand::PoolSymbol:
-        Result = *M.Symbols[S.Input]->Target;
+        Result = *M.Symbols[S.Input.Index]->Target;
         break;
       }
     }
@@ -711,7 +728,9 @@ unsigned RuleSelector::oppositeBranch(unsigned Opcode,
       Slots.push_back(Operands[Operand].getReg());
       Fits = Fits && allows(Other, Slot, Slots.back());
     }
-    if (Fits && keepsDistinct(Other, Slots))
+    // The registers were chosen for the conditions of R, and the instructions of
+    // Other can have others.
+    if (Fits && keepsApart(Other, Slots))
       return Other.PseudoOpcode;
   }
   return 0;
