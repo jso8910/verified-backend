@@ -14,7 +14,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **In progress:** wave 2. Unit 8 merges `main` itself. The other two merge the local branch `joined-wave-1` (`87f6b23`), which has main's content and the history of the merged branches.
   - Unit 4, the prover, on the branch `prover`. `vb prove` works: with a limit of 60 seconds, it proves 575 of the 578 hand-written rules. None is wrong. `remu`, `rems` and `clmul` of OpenRISC are undecided. More wrong rules, documentation and the full tests are still missing.
   - Unit 5, the work list, on the branch `work-list`. Its `crates/rules/src/fits.rs` (`371c706`) is also used by unit 4.
-  - Unit 8, on the branch `specification-reasons`: [isa-spec #15](https://github.com/jso8910/isa-spec/pull/15) is being reviewed. Its part here now adds undefined cases to `crates/model/src/sequence.rs`, which unit 4 needs.
+  - Unit 8, on the branch `specification-reasons`: its part of `isa-spec` is merged. Its part here is finished except for one test on `toyshort` and `toyflags`, and the complete `mc` runs.
 - **Next:** review and merge wave 2: unit 8 first, then units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written, and one for unit 9, which has the work below for before phase B and the known crashes. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 - **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-).
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
@@ -283,6 +283,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25), `fedc329`. Rules respect registers that must differ or must not be shared, also after register allocation and for the stack pointer. Three reviews. `mc` passed on all eight ISAs.
 - 29 December 2026: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27), `3a2bd80`. LLVM's special integer operations in rules, with their exact meaning and when they are undefined, and a stricter check for missing rules. `mc` passed twice on all eight ISAs. The coordinator checked its last fix, a fresh reviewer everything before it.
 - 29 December 2026: [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26), `8822ba6`. `crates/model` turns a sequence of instructions into expressions, and `prove` answers a claim about it. Two reviews and a short check of the last fix. 151 tests passed on the merged version, and `mc` 18 of 18 on all eight ISAs.
+- 29 December 2026: [isa-spec #15](https://github.com/jso8910/isa-spec/pull/15), `0eb0f44`. The specifications forbid what the manuals forbid, and say when a result is not defined, with [provisional choices](questions.md#q43-to-q46-what-the-specifications-forbid). Two reviews. The reviewer's own definition of ARM agrees for all words that it covers, and for 5.2 million `ldm` and `stm`. The manual of RV32IM was not compared again.
 
 Committed directly to main:
 
