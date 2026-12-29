@@ -116,7 +116,10 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None now.
+| Question | Blocks |
+|---|---|
+| [Q124](questions.md#q124-reading-or-writing-outside-of-a-vector-because-of-an-undefined-index), an undefined index of a vector | The merge of 3 |
+| [Q125](questions.md#q125-is-a-constant-also-calculated-only-once), constants that a rewrite uses twice | The merge of 3 |
 
 ## 3. Instructions
 
@@ -751,6 +754,7 @@ Committed directly to main:
 - 29 December 2026: where the time in the test queue goes, from systemd's log of 174 heavy commands between 11:00 and 15:55. Together they used about 53% of the processors. While it runs, a command uses only 2.9 of 16, because the end-to-end tests start only 4 threads (`in_parallel` in `crates/cli/tests/mc/run.rs`). Of 123 commands of more than a minute, half stayed below 1.5 GB, 90% below 3.7 GB, and 8 needed more than 4 GB. Linux also shows 20 to 40% waiting for the disk, but the disk is idle, so this is free time too.
 - 29 December 2026: **three proved rules together give a wrong program,** found by the review of the undefined values with rules that it wrote for this. No hand-written rule is affected. The proof gives an operand one value, but a rewrite that uses it twice lets the compiler calculate it with two different rules. [The fix](decisions.md#one-value-one-calculation) is decided.
 - 29 December 2026: Google's Lanai backend aligns a vector on the stack to 16 bytes, but the stack only to 8, and then calculates some addresses wrongly (`volatile_structs`). LLVM's issues with "Lanai" in the title have no report of it. Nothing was reported to LLVM.
+- 29 December 2026: LLVM's GlobalISel limits a variable index of a vector without a `freeze` (`clampVectorIndex`), and its older instruction selector has one. With our proofs, a program could then read or write outside of the vector: [Q124](questions.md#q124-reading-or-writing-outside-of-a-vector-because-of-an-undefined-index). Nothing was reported to LLVM.
 
 ## 7. Summaries
 
