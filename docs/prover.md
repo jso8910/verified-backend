@@ -44,6 +44,8 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 
 If a register operand and an instruction's implicit write can be the same register, the rule is unsupported ([Q50](questions.md)). No hand-written rule has this.
 
+A rule with more than one instruction that writes the stack pointer is unsupported too (provisional, [Q58](questions.md)). In between, it could be above data on the stack that is still in use. An interrupt could overwrite this data, which no comparison of the state before and after shows.
+
 ### Which registers a proof is about
 
 Every rule with more than one instruction is proved twice:

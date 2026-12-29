@@ -200,6 +200,23 @@ fn branches_with_a_symbol() {
     fails(riscv, rule, "the pattern has `l` twice");
 }
 
+/// In between, the stack pointer could be above data that is still in use.
+#[test]
+fn the_stack_pointer_moves_once() {
+    let twice = "select twice\n (add sp #c) -> sp\n ADDI rd=sp ra=sp imm=100\n \
+                 ADDI rd=sp ra=sp imm=c - 100";
+    let answer = answer(toymin(), twice);
+    let Ok(Answer::Unsupported(reason)) = &answer else {
+        panic!("{answer:?}");
+    };
+    assert!(reason.contains("more than one instruction"), "{reason}");
+    passes(
+        toymin(),
+        "select once\n (add sp #c) -> sp\n ADDI rd=$t ra=sp imm=100\n \
+         ADDI rd=sp ra=$t imm=c - 100",
+    );
+}
+
 #[test]
 fn flags_are_no_values() {
     for rule in [

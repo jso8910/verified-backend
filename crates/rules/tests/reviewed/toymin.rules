@@ -53,6 +53,13 @@ select rewrite_needed_condition_off_by_one
   if c + d <= 32 && c >= 0 && d >= 0
   SLLI rd=$dst ra=$a shamt=(c + d) & 31
 
+; unsupported: more than one instruction writes the stack pointer
+select sp_moves_the_wrong_way_first
+  (add sp #c) -> sp
+  if c >= -50 && c <= 50
+  ADDI rd=sp ra=sp imm=100
+  ADDI rd=sp ra=sp imm=c - 100
+
 ; proved
 select a_store_below_sp_before_it_moves
   (store32 (add sp #c) $v)

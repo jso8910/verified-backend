@@ -63,6 +63,7 @@ pub fn prove(
 ) -> Result<(), Failure> {
     let deadline = Instant::now().checked_add(limit);
     check_implicit_writes(model, rule, steps)?;
+    check_stack_pointer(model, steps)?;
     let registers = Registers::new(model, rule)?;
     let semantics = Semantics::new(model);
     let mut choices = vec![Choice::OneForEachValue];
@@ -104,6 +105,28 @@ fn check_implicit_writes(model: &TargetModel, rule: &Rule, steps: &[Step]) -> Re
                 )));
             }
         }
+    }
+    Ok(())
+}
+
+/// Between two instructions that write the stack pointer, it could be above data
+/// that is still in use. An interrupt there could overwrite this data.
+fn check_stack_pointer(model: &TargetModel, steps: &[Step]) -> Result<(), Failure> {
+    let sp = model.abi.registers.stack_pointer;
+    let writes = steps.iter().filter(|step| {
+        let mut implicit = model.instructions[step.form].implicit.iter();
+        let is_output = |operand: &Operand| {
+            matches!(operand, Operand::Register { output: Some(Place::Fixed(r)), .. } if *r == sp)
+        };
+        step.operands.iter().any(is_output)
+            || implicit.any(|(r, access)| *r == sp && access.write != Write::Never)
+    });
+    if writes.count() > 1 {
+        return Err(Failure::Unsupported(
+            "more than one instruction writes the stack pointer. In between, it can be above data \
+             that is still in use, and an interrupt could overwrite this data"
+                .into(),
+        ));
     }
     Ok(())
 }
