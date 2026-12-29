@@ -495,7 +495,7 @@ impl Function<'_> {
         self.line(&format!("{product} = mul i32 {}, {}", a.text, b.text));
         let text = format!("select i1 {condition}, i32 {product}, i32 {}", a.text);
         self.define(32, &text, |input| match bit.is[input] {
-            0 => evaluate("mul", 32, a.is[input], b.is[input]),
+            0 => evaluate("mul", 32, [a.is[input], b.is[input], 0]),
             _ => a.is[input],
         })
     }
