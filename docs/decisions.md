@@ -76,6 +76,11 @@ The list of what is missing (28 December 2026): [the work list's page](work-list
 - `vb generate` refuses rules that leave a required entry open. Missing optional entries are only shown.
 - **A required entry that the list could not decide is open** (29 December 2026). The list gives up after a fixed number of rewrites. The reason then shows the chain of rules where it gave up, so that an agent sees which rule it has to add or change. This also refuses rules that are right but need more rewrites.
 - `vb work-list ISA FILE` prints the list, and `--json` prints it for programs, with `serde` and `serde_json`.
+- **Rules for frames may need at most three new values at once** (29 December 2026). The compiler has three slots on the stack for the moments when no register is free, and stops with an error if a rule needs more.
+  - The list counts exactly how many new values are needed at the same time. If it is more than three, the entry is open, and the reason names the rule and the number.
+  - The number 3 is in one place in the code, and [the instructions for agents](harnesses.md) name this limit.
+  - If a run gives up on an entry because of this limit, the report says so. The designer then decides again whether the compiler gets as many slots as the rules need.
+  - It is built with the second part of the list, after [the check of the stack pointer](#the-stack-pointer-inside-a-rule).
 - **A copy that only one rule needs is no entry,** because programs in general do not need it. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and shows the reason at the end, also with `--json`. So the list never looks complete if `vb generate` would refuse the rules (29 December 2026). [The harnesses](#harnesses-for-the-llm) check this for every submission.
 - A rule that never applies because another one always wins is a warning, not an error. This check stays simple, because choosing by cost will replace the order of rules. A rule that can never apply because of its own condition or operands is still [refused by the prover](prover.md#answers-and-records).
 - A test for all eight ISAs shows that rules which cover only the required entries compile all test programs, so that the list and the C++ cannot drift apart.
@@ -269,7 +274,7 @@ Decided on 29 December 2026. Not built. The solver does not find out by itself t
 - **How it is proved** (changed on 29 December 2026, instead of long runs, other solvers or Lean). No new tool is needed:
   1. **Unsigned, with whole numbers.** The prover translates 32-bit expressions to whole numbers, which Z3 calls `Int`.
   2. **Signed, with 32 bits, from the unsigned fact.** One question for each of the four combinations of signs, with unknown values for the unsigned quotient and remainder. The questions use the definitions of signed division in `isa-spec`, and not Z3's own. `rems` needs these cases too.
-- **The translation to whole numbers** exists once, in `crates/prover`. It knows `+`, `-`, `*`, unsigned division and remainder, constants and comparisons. For values of one bit, it also knows AND, OR and NOT, because the assumptions of rules use them. For wider values it refuses these three.
+- **The translation to whole numbers** exists once, in `crates/prover`. It knows `+`, `-`, `*`, unsigned division and remainder, constants and comparisons. It also knows the lowest bits of a value, which every number in a rule needs, and zeros in front of a value (Q119). For values of one bit, it knows AND, OR and NOT, because the assumptions of rules use them. For wider values it refuses these three.
   - Every value lies between 0 and 2^32 - 1.
   - It is exact. Results wrap around, so a sum becomes `(x + y) mod 2^32`, and nothing assumes that there is no overflow.
   - Division by 0 gives what the specification says.
@@ -359,9 +364,24 @@ Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM'
 - **An undefined value becomes the constant 0.** Then one register holds one value, `freeze` is right, and no proof changes.
 - **When:** late enough that no later pass can make new undefined values that reach a rule or a `freeze`. If LLVM can still make them later, these are handled too, and a test finds any that are left.
 - **Tests on all ISAs:** `(a * b) xor x xor x` with a frozen undefined `x`, and the proved `select` rule that uses a value twice.
-- **The cost** in instructions and code size is measured. The designer hears about it if it is more than 0.1%.
+- **The cost** in instructions and code size is measured. The designer hears about it if it is more than 0.1%. The cost on OpenRISC, ARM and toyshort is accepted (29 December 2026): over all programs, at most 0.06% more instructions. Two single levels are at 0.11% and 0.12%, each because of one program that then has too few registers. If another ISA is above 0.1% over all programs, Claude asks again.
+- **Calculating a constant again,** instead of storing it on the stack, is a unit of its own beside phase B, and not urgent (29 December 2026). The generator does not tell LLVM today that this is possible.
+  - Claude first measures how much it brings on all programs, and tells the designer before building more than a small trial.
+  - LLVM may only calculate a constant again if the instructions change nothing else, such as flags.
 - **When the project moves to an LLVM version with the operation `FREEZE`,** check whether this is still needed.
 - **Order:** the prover may be merged first, because the mistake is not in the prover and main has it already. The fix comes directly afterwards, before anything but our own agents writes rules.
+
+### One value, one calculation
+
+Decided on 29 December 2026. Not built. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#2-the-prover) because of that.
+
+- **A value that the replacement uses more than once is calculated once into a register,** and all uses read this register. This holds always, and not only if the value can be undefined, because that is simpler and calculates nothing twice.
+- **`combine` rules get the same guarantee.** Different selection rules must not calculate a value again that is used twice. This is recorded for [step 6](next-steps.md#6-optimization-harness), because no code reads such rules yet.
+- **LLVM's own combining and legalizing are checked:** do they do this correctly together with our rules?
+- **[What is trusted](trust.md) names the guarantee:** every use of one value in a rule sees the same number.
+- **Tests:** the reviewer's three rules on all ISAs, which must fail without the fix, and such cases in [the random mixes of rules](#rules-together).
+- **The cost** in instructions and size is measured, and the designer hears it.
+- **When:** together with [the fix for undefined values](#undefined-values) or directly after it, before anybody but our own agents writes rules.
 
 ## Proof timeouts †
 
@@ -493,7 +513,7 @@ Decided on 29 December 2026. Not built.
 - **The argument** is in [what a proof depends on](trust.md#why-proved-rules-also-work-together). For each cause that can still break it, the page says what prevents it, what is only trusted, and whether the check would notice.
 - **The check** is a safety net that does not depend on the list of places that insert code, because people made that list. It is a pass of our backend at the very end of each compilation, as a fixed template, without a change to LLVM. It is always switched on. [Its design](#the-check-at-the-end-of-each-compilation) is decided.
 - **A test fails if a template inserts instructions in a place that is not on [the list](prover.md).**
-- **Then random mixes and hard conditions.** A hidden option of the compiler picks at random among all rules that fit, and others leave few registers, make frames larger or let jumps reach less far. The seed is saved with each failure, so that it can be repeated. The rules that no seed used are listed. The number of seeds is proposed after measuring.
+- **Then random mixes and hard conditions.** A hidden option of the compiler picks at random among all rules that fit, and others leave few registers, make frames larger or let jumps reach less far. The seed is saved with each failure, so that it can be repeated. The rules that no seed used are listed. The number of seeds is proposed after measuring. The mixes also have rewrites that use an operand twice, with operands that can be undefined.
 
 ### The check at the end of each compilation
 
@@ -566,6 +586,7 @@ Decided on 29 December 2026.
   - Before a merge or a phase, only a short version of each test runs, at most 30 minutes in total for each. This includes the random mixes of rules, Csmith and GCC's tests. Longer versions run in the background.
   - **Short versions of GCC's tests and TACLeBench** (not built). All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. [The large programs](#test-programs) of both also take turns at `-O2`. A test prints what it leaves out.
     - If the short version of GCC's tests takes more than 30 minutes on all eight ISAs, this limit stays. More of the largest programs take turns then, and Claude tells the designer which.
+    - **Seven programs take turns only on RV32IM, OpenRISC and ARM,** because they would make it 45 minutes: `20040811-1`, `pr43220`, `vla-dealloc-1`, `ammunition`, `mpeg2`, `pm` and `test3`. Each still runs at every level on one ISA, and the complete version runs them on all eight. This holds until the simulator is faster. Then Claude measures again, and they return to all eight ISAs if the short version stays below 30 minutes.
   - `scripts/e2e.sh ISA mc` runs the short versions, and a new stage `mc-all` the complete ones. The complete ones also run in the background after each larger change to the C++ templates, so that a mistake is not found only at the end of the phase.
   - Before a merge, only the tests run that the change can affect. If the generated compiler for an ISA is exactly the same as before, its end-to-end tests are not repeated. All tests on all ISAs run once at the end of phase A.
   - **End-to-end tests run on three ISAs before a merge, and on the other five directly after it:** OpenRISC, ARM and toyshort before. OpenRISC is big-endian and has a delay slot, and the other two are little-endian and have none. The others run on main while the next work goes on, so main can have a mistake on them for an hour or two. `cargo test` and everything that checks the prover still run before every merge.
@@ -575,7 +596,7 @@ Decided on 29 December 2026.
   - No test is removed without asking the designer.
 - **Shorter waiting for tests** (29 December 2026). No test is removed or weakened by this.
   - **Bundles:** reviewed branches that are ready at about the same time are joined, tested together once, and then merged. No branch waits more than 20 minutes for another one. If a bundle fails, the branch that causes it is found, and the others are merged without it. Changes to the prover stay in a bundle of their own.
-  - **A third place in `heavy.sh`,** only for commands that do not build LLVM, with 4 GB for all of their processes. A command that needs more goes to the normal places. If less than 4 GB of memory are free, the place is removed again. This replaces Claude's earlier answer that a third place does not work.
+  - **A third place in `heavy.sh`,** only for commands that do not build LLVM, with 4 GB for all of their processes. A command that needs more goes to the normal places. Such commands also take a normal place if nobody waits for it (chosen by Claude). If less than 4 GB of memory are free, the place is removed again. This replaces Claude's earlier answer that a third place does not work.
   - **Deliberate mistakes, changed rules and measurements run in the background,** unless a merge really needs their result. If several of them wait and a processor is free, Claude proposes how to run more than one.
   - **`cargo test` runs once on the joined version** if several agents wait for it on versions that will be joined anyway.
 - **A faster simulator,** beside phase B and before the benchmark of the harness (B6). It looks up each instruction and walks through its expressions again at every step. Claude measures where the time goes, and proposes how to make it faster. The slow version stays as the reference, and both must agree after every instruction in the tests.
