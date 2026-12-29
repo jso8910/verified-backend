@@ -113,7 +113,7 @@ Decided on 29 December 2026. Not built. An empty `asm("")` stops the compiler fr
 Decided on 29 December 2026. Not built, except for traps, fences and a few others on a branch.
 
 - **Mathematics functions become calls to the library function, as `pow` does today:** `modf` and `modff`, which stop every program that calls them today, and those that `-ffast-math` or `-fno-math-errno` turn into operations, such as `sin`, `exp`, `log` and `lround`. The same goes for `__builtin_powi`, `__builtin_frexp`, `fminimum`, `fmaximum` and `canonicalize`, if there is a library function with exactly the same meaning.
-- **A clear error for now:** those without such a function, division and conversion of `_BitInt` with more than 64 bits, `__fp16`, `__builtin_return_address`, `__builtin_frame_address`, `-fstack-protector`, `__clear_cache`, `__builtin_eh_return`, inline assembly with text, and `musttail`.
+- **A clear error for now:** those without such a function, division and conversion of `_BitInt` with more than 64 bits ([support comes after version 1](next-steps.md#after-version-1), and the error names the reason and the function), `__fp16`, `__builtin_return_address`, `__builtin_frame_address`, `-fstack-protector`, `__clear_cache`, `__builtin_eh_return`, inline assembly with text, and `musttail`.
 - **Everything else is a clear error too:** if no rule and no other way fits an operation, the error names the operation and the function, without a stack dump.
 - **Nothing is ignored or replaced silently if that could change what the program does or what the user asked for.** So `-fstack-protector` is an error and not ignored, and `fminimum` must not become `fmin`, which treats NaN differently.
 - **Tests:** for each refused feature, the compiler gives an error and writes no output file.
@@ -125,6 +125,7 @@ Decided on 29 December 2026. Not built. It comes after the known crashes are mer
 
 - **Integer calculations of GCC's vector extension are done element by element,** with the rules for normal integers. Comparisons and floating point with vectors stay clear errors.
 - **Tests:** each operation with 2, 3, 4 and 8 elements of 8, 16, 32 and 64 bits, compared with Clang on this computer. They include shifts, division and negative numbers.
+- **Small vectors as arguments and results of functions stay a clear error in version 1.** The error names the function, and says that passing vectors to functions is not supported yet. [After version 1](next-steps.md#after-version-1), they come third, because calculations with vectors are only half useful without them. If they are supported later, each ABI says how: passing the elements like separate arguments would contradict that of RISC-V.
 - **Another test:** LLVM does not turn normal loops into vectors on our ISAs at `-O2` and `-O3`. It does not do so today, and it could make programs slower.
 
 ## A run uses only its own rules
@@ -217,9 +218,22 @@ Decided on 29 December 2026. Only the changed rules are built, on the branch `pr
 - **A second mode always runs both,** to test the prover. It gets wrong rules, made from the hand-written ones with one small change each, such as another constant, another instruction or swapped operands. Some of these are still correct, which is fine.
 - **If random inputs find an example and the prover says "proved", the test fails.** Then Claude finds out which of the two is wrong, and tells the designer. This holds everywhere, not only in this test: work stops, because the prover may have a mistake.
 - **The random tester was corrected with the designer's approval,** after it contradicted the prover about two correct rules. It skips an input if a word near the code would overlap another word, or memory of the pattern, with other bytes. It says "applied to no input" only if that is true.
-- **Skipped inputs are counted.** If nearly all inputs of a rule are skipped, the tester says so instead of reporting a pass. The number for "nearly all" is proposed after measuring.
+- **Skipped inputs are counted.** If nearly all inputs of a rule are skipped, the tester says so instead of reporting a pass. That is the case with more than 1,000 skipped inputs for each one that passed. For comparison, the highest hand-written rule has 252. The message is clearly different from "wrong": the rule could hardly be tested. It shows both counts, and why inputs were skipped: the condition was false, or the result is not defined. In `vb check-rules` this is an error. In `vb prove` the solver still decides.
 - A small, fixed selection runs with the normal tests. All of them run whenever the prover, the solver or the model of the instructions changes, and once before the prover is merged.
 - The random tester and the prover share some code and the ISA specification. The documentation says that this test cannot find mistakes in those parts.
+
+### Random inputs for narrow conditions
+
+Decided on 29 December 2026. Not built. It comes after the merge of the prover, still in phase A.
+
+Random inputs rarely meet narrow conditions, and are skipped where the result is undefined. So they are weakest where the prover is most likely to have a mistake.
+
+1. **The random tester also tries the constants of the rule and its condition, and the numbers next to them,** such as 49, 50 and 51 for `c == 50`. Normal runs do this too. Then the skipped inputs of all hand-written rules are measured again.
+2. **The tests that compare the tester with the prover report how many inputs counted** for each rule that was proved. They list all rules with fewer than 100.
+3. **For those rules, the solver finds inputs** for which the condition is true and the result is defined, several different ones for each rule. The evaluator checks that they really meet the condition, and then checks the rule with them. This is only for the tests of the prover, not for normal runs, and has no limit of 1 second.
+4. **New wrong rules are made for this weakness:** a condition that is slightly too wide, such as `c <= 32` instead of `c < 32`, and results that are wrong only next to an undefined case.
+5. **Reviewers of the prover look at conditions and undefined results first.**
+6. [What a proof depends on](trust.md) lists the weakness until it is solved.
 
 ### A fact about division
 
@@ -255,9 +269,9 @@ Approved on 29 December 2026.
 - **An instruction says when it is not defined, with a reason, and a proof must show that this never happens.** This is the rule for division, for shifts, and for ARM's `ldm` and `stm` with write-back if the base is in the list, or if they run past the top of memory. The simulator stops at such a case.
   - On OpenRISC, the smallest number divided by -1 counts as undefined too.
   - On ARM, the case counts even if the condition of the instruction is false.
-  - Lanai's manual contradicts itself about shifts by a register. All amounts outside -31 to 31 count as undefined.
+  - Lanai's manual contradicts itself about shifts by a register. All amounts outside -31 to 31 count as undefined. This also counts if the condition of the instruction is false (29 December 2026).
 - **ARM's multiplications that set flags are refused in rules,** until [the new effect](#an-unknown-value-and-a-load-that-is-thrown-away) exists.
-- **Forbidden:** `l.jalr r9` on OpenRISC. On Lanai, a store that uses the PC, a load that also updates its result register as the base, a store that updates the register that it stores, and a load that updates the PC as its base. On ARM, a store of the PC.
+- **Forbidden:** `l.jalr r9` on OpenRISC. On Lanai, a store that uses the PC, a load that also updates its result register as the base, a load that updates its base and has the same register as its result and its second address register (29 December 2026), a store that updates the register that it stores, and a load that updates the PC as its base. On ARM, a store of the PC.
 - **`l.nop` with a number other than 0** is refused in rules, because a simulator can give the number a meaning.
 - **Lanai's shift rules limit the amount to 0 to 31 first,** which costs two instructions. `popc`, `leadz` and `trailz` that set flags are an undefined case for now.
 - **What this costs is measured:** how much slower the benchmarks get on Lanai and OpenRISC because of the limited shifts and because LLVM may not move such instructions. Not done yet.
@@ -286,8 +300,26 @@ Decided on 29 December 2026.
 Decided on 29 December 2026. Not built.
 
 - **Each instruction of ARM and RV32IM is compared with QEMU,** with random and special values, as for OpenRISC. This includes all jumps of ARM and all 47 instructions of RV32IM. Results are recorded, so that the normal tests do not need QEMU.
-- **Lanai has no emulator.** Clang's own Lanai backend, by Google, compiles test programs that our simulator runs. This is weaker, and no check of single instructions. [What a proof depends on](trust.md#how-well-each-isa-is-checked) says so.
+- **Lanai gets two checks:**
+  - Clang's own Lanai backend, by Google, compiles test programs that our simulator runs. This is weaker, and no check of single instructions.
+  - [TrueBit's interpreter](https://github.com/TrueBitProject/lanai) runs single instructions with random values (changed later on 29 December 2026, because "no emulator exists" was wrong). It has no license, so it only runs locally, and none of its code is copied into our repositories. [Attribution](attribution.md) names it with its revision and "no license". For every difference, the manual decides, and the difference is logged. A list names the instructions that it cannot check.
+  - [What a proof depends on](trust.md#how-well-each-isa-is-checked) says how far this goes.
+- **Undefined shifts in the programs from Google's Lanai backend** (29 December 2026): only in this check, such a shift writes a recognizable meaningless value, and the test prints how many programs did so. The simulator stays strict everywhere else.
+- **TrueBit's interpreter is locked in:** no network, a folder of its own, limits for memory and time, and no access to other files of the designer. Its code is read before it runs. If the safety check of Claude Code blocks it, nobody works around that: the designer gets the exact command.
+- **One more try with TrueBit's interpreter** (29 December 2026). Loads into `r0` and `r1`, and `subb` as the address of a load or store, may be left out, and are listed as not checked. If the safety check blocks it again, or the interpreter keeps crashing for other reasons, it is given up and removed. Then the programs from Google's backend are the independent check, [What a proof depends on](trust.md#how-well-each-isa-is-checked) lists the instructions that they never run, and an agent that did not write the specification compares those with the manual again.
+- **ARM forms that QEMU cannot compare,** or that behave differently there, are listed with the reason for each.
 - The official Sail model for RISC-V is not used.
+
+## Undefined values
+
+Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM's undefined values can differ between two uses, so a proved rule that uses a value twice can give a wrong program, and `freeze` is wrong too.
+
+- **An undefined value becomes the constant 0.** Then one register holds one value, `freeze` is right, and no proof changes.
+- **When:** late enough that no later pass can make new undefined values that reach a rule or a `freeze`. If LLVM can still make them later, these are handled too, and a test finds any that are left.
+- **Tests on all ISAs:** `(a * b) xor x xor x` with a frozen undefined `x`, and the proved `select` rule that uses a value twice.
+- **The cost** in instructions and code size is measured. The designer hears about it if it is more than 0.1%.
+- **When the project moves to an LLVM version with the operation `FREEZE`,** check whether this is still needed.
+- **Order:** the prover may be merged first, because the mistake is not in the prover and main has it already. The fix comes directly afterwards, before anything but our own agents writes rules.
 
 ## Proof timeouts †
 
@@ -578,7 +610,12 @@ Chosen by Claude, and open to change.
 
 Approved on 29 December 2026, and built:
 
-- **Vectors are aligned like their elements.** In C, this is only visible with GCC's vector extension. The designer approved it for a wrong reason, that no ABI says anything about vectors, so [whether it stays is open](questions.md#q77-the-alignment-of-vectors-again-the-reason-was-wrong). [Unsupported ISAs](unsupported.md#vectors-in-c) says what the ABIs define.
+- **Vectors are aligned like their elements, except on ARM** (changed on 29 December 2026). The exception is not built, because the trial found no way that meets all conditions here. It is [open again](questions.md#q86-the-alignment-of-vectors-on-arm-after-the-trial). This only concerns programs that use vector extensions of GCC or Clang.
+  - **ARM aligns a vector to its size, but at most to 8,** if a trial shows that this works. Its ABI says 8 for vectors of 8 and 16 bytes. It says nothing about smaller ones, and there GCC and Clang both use the size.
+  - RISC-V's ABI says the same as our rule. OpenRISC's says 8 for vectors of 8 bytes, but its stack is only aligned to 4, so this difference is documented. For Lanai, no ABI document is known.
+  - The value comes from the ABI description in `isa-spec`.
+  - If Clang and LLVM disagree about the size of some vectors, such as five `int`, these are a clear error. **The error only affects vectors that the program itself uses, never those that LLVM makes to copy structures in normal C.**
+  - The known crashes do not wait long for this. If the trial takes more than a day, Claude asks the designer.
 - **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
 Approved on 29 December 2026. Built on branches, not on main yet:
@@ -635,7 +672,7 @@ Decided on 29 December 2026. Not built. An agent that did not write the harness 
 - **Broken input:** huge, deeply nested or cut-off, or names that contain instructions for an LLM
 - **Access:** no key, or that of another run
 
-Limits for the size of a submission are proposed with the harness.
+Limits for the size of a submission are proposed with the harness. One exists already, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
 
 ## Test programs
 

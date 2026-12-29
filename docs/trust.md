@@ -30,8 +30,16 @@ They say what "correct" means. If one is wrong, the prover can prove a wrong rul
 | RV32IM | A second description, written from the manual inside the tests | Simulator and QEMU |
 | OpenRISC | QEMU, 1,387 cases, every instruction. Two flags differ, and there the manual counts. | Simulator and QEMU |
 | ARM7TDMI | **No permanent check.** A [trial with QEMU](decisions.md#independent-checks-of-the-isa-specifications) found no mistake, but did not cover jumps. | Simulator and QEMU, but only the instructions that programs contain |
-| Lanai | A second description, written from the manual inside the tests. Both could share a misunderstanding. **No independent check of single instructions exists,** because there is no emulator. | Simulator only, which uses the same specification |
+| Lanai | A second description, written from the manual inside the tests. Both could share a misunderstanding. **No independent check of single instructions exists.** [A comparison with an interpreter by other people](decisions.md#independent-checks-of-the-isa-specifications) is decided and not built. | Simulator only, which uses the same specification |
 | Toy ISAs | They are defined by their specification, so it cannot be wrong | Simulator |
+
+**ARM forms that are not checked independently.** These 13 forms, each also with a condition, so 26 in all, return from an exception. They write the PC and copy the saved status register (SPSR). ARM's manual calls them unpredictable in user mode (DDI 0100I, A2.5), and QEMU 11.2 refuses them there as illegal instructions:
+
+- `SUBS_I_PC`, `SUBS_IR_PC`, `SUBS_R_PC`, `SUBS_RRX_PC`, `SUBS_RSI_PC`
+- `MOVS_I_PC`, `MOVS_IR_PC`, `MOVS_R_PC`, `RRXS_PC`
+- `LSLS_I_PC`, `LSRS_I_PC`, `ASRS_I_PC`, `RORS_I_PC`
+
+**No rule can use them.** The specification marks them with an effect that it does not describe, so the rule check refuses them with this reason. On 29 December 2026, a rule with each of these forms was tried, and each was refused. The compiler does not use them outside of rules either. For 100 other forms that copy the SPSR, only the address of the jump was compared with QEMU, and not the flags. They have the same mark, and rules with them were tried and refused too.
 
 ## 2. The prover
 
@@ -57,6 +65,8 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 - It says nothing about sections 1 and 3.
 
 So even after a run without a missed mistake, the prover is well tested, and not certain to be right.
+
+**Known gap: undefined values.** A proof assumes that a value of the pattern is the same in every instruction of the rule. LLVM's `undef` can differ at each use, so a proved rule that uses such a value twice can give a wrong program. `freeze` is wrong for the same reason. Six cases are known, and all start as the operation `G_IMPLICIT_DEF`. No C program with a wrong result is known, but nobody has searched for one. LLVM has [the same bug](https://github.com/llvm/llvm-project/issues/60429). [The fix](decisions.md#undefined-values) is decided and not built.
 
 ## 3. What a proof assumes about the compiler
 
@@ -106,6 +116,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 - A rule whose result the compiler puts in the stack pointer can move it to a wrong address for a moment. [An exact check](decisions.md#the-stack-pointer-inside-a-rule) is decided and not built.
 - Generated targets still accept rules without a proof, with an option for tests.
 - Proofs are not stored yet. Later, each has a hash of what it depends on, and runs again if that changes.
+- Random inputs test the prover least where a mistake is most likely: at narrow conditions, and next to undefined results. [Better inputs](decisions.md#random-inputs-for-narrow-conditions) are decided and not built.
 - 371 automatically changed rules were still proved. An LLM looked at each one and found it harmless. No person has checked this list.
 - The specifications, the prover, the tests and the reviews were mostly written by LLMs, often the same model. The same misunderstanding could be in all of them. Checks against programs by other people count more for this reason.
 

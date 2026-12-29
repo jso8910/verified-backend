@@ -6,62 +6,43 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q76. When are "nearly all" inputs of a rule skipped?
+### Q85. Lanai's subtraction with carry
 
-[Decided](decisions.md#random-inputs-and-the-prover): if nearly all random inputs of a rule are skipped, the tester says so instead of reporting a pass. The number was to be proposed after measuring.
+Lanai's manual describes `subb` in two ways that differ by one:
 
-An input is skipped if the rule does not apply to it, or if C does not define the result. Each of the 581 hand-written rules got inputs until 1,000 had passed:
+- Section RI: "`subb(a,b) == a + ~b + `C''", where the quotation marks only fit if they enclose `C`. Our specification does this.
+- The assembler section: "RDEST <- SRC1 - SRC2 + C", which is one more.
 
-| Skipped inputs for each one that passed | Rules |
-|---|---|
-| 0 | 241 |
-| up to 3 | 171 |
-| 3 to 19 | 156 |
-| 19 to 99 | 12 |
-| 252 | 1 |
+[TrueBit's interpreter](https://github.com/TrueBitProject/lanai) has a third version, with the inverted `C`, and gives no source for it. I read both places in the manual.
 
-The highest one is `add_inverted` on ARM, because its constant must fit after all bits are inverted. A rule of the reviewer that only applies to the constant 50 skips 3,227.
+**Only the version of section RI makes sense for its purpose,** a subtraction of 64 bits in two steps: `sub.f` sets `C` if there is no borrow (section RI: "a + ~b + 1"), and `subb` must then subtract one more exactly if `C` is 0. The other two give wrong results there.
 
-Options:
+**No program checks this.** LLVM's Lanai backend has patterns for `subb` (`LanaiInstrInfo.td`), but the programs from it never run one. When I compiled a 64-bit subtraction with it, it used `sub.f`, `sult` and three `sub` instead.
 
-- **a. More than 1,000 skipped inputs for each one that passed (recommended).** This is 4 times above the highest hand-written rule, and 3 times below the example.
-- **b. 500.** Stricter, but only 2 times above `add_inverted`.
-- **c. 100.** `add_inverted` would then fail, although it passed for 1,000 inputs.
+No hand-written rule uses `subb`. The search or an LLM could use it for 64-bit subtractions, and nothing else would notice a mistake.
 
-In `vb check-rules`, such a rule is an error. In `vb prove`, the solver still decides, and the counts are shown with its answer.
-
-Blocks the merge of the prover.
-
-### Q77. The alignment of vectors, again: the reason was wrong
-
-[You approved](decisions.md#applying-rules-) that vectors are aligned like their elements (Q56). **The question gave you a wrong reason: "None of our ABIs says anything about vectors".** Three of the four real ones do. This only concerns programs that use GCC's vector extension:
-
-| ISA | What the ABI says | Clang and GCC here, for 8, 16 and 32 bytes of `int` | Our decision |
-|---|---|---|---|
-| RV32IM | [Like the elements](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/96c634b/riscv-cc.adoc) | Clang: 8, 16, 32 | 4, as the ABI says |
-| ARM | [8, for vectors of 8 and 16 bytes](https://github.com/ARM-software/abi-aa/blob/47ff1c9/aapcs32/aapcs32.rst) | Both: 8, 8, 8 | 4, **which differs** |
-| OpenRISC | [8, for vectors of 8 bytes](https://github.com/openrisc/doc) (table 17-2) | No compiler here to compare | 4, **which differs** |
-| Lanai | No ABI document is known | Clang: 8 and 16, 32 not tried | 4 |
-
-If the alignment differs, a structure or array that contains a vector can have another layout than in code from another compiler. Then the two cannot share it.
-
-For OpenRISC, the manual is not clear. Its stack is only aligned to 4, and the ABI also uses 4 for `long long`, because no 32-bit processor needs 8. It mentions a vector extension that may need more, which our version does not have.
-
-Options:
-
-- **a. Follow the ABI on ARM, and keep the rest (recommended).** ARM aligns vectors of 8 bytes and more to 8, which its stack allows. The other ISAs keep the alignment of the elements, OpenRISC with a note in the documentation. The value comes from the ABI description in `isa-spec`. It needs a trial, to see that LLVM's copies of structures still work.
-- **b. Also use 8 on OpenRISC.** This follows the table, but local vectors would then be an error, because the stack is only aligned to 4.
-- **c. Keep the decision for all ISAs,** with the right reason and a documented difference on ARM.
-
-Blocks the merge of the known crashes (#33), because the alignment is part of it.
-
-### Q78. Small vectors as arguments and results of functions
-
-Today this is a clear error, for example for `v f(v *a)` with a vector of two `int`. Four of GCC's tests need it. [Calculations with vectors](decisions.md#calculations-with-vectors) work without it, as long as no vector is passed to or returned from a function.
-
-- **a. Keep the error in version 1 (recommended).** It is rare in embedded C.
-- **b. Do what each ABI says.** RISC-V passes a vector like a structure, so up to 8 bytes in registers and larger ones by address. ARM uses two or four registers. OpenRISC and Lanai keep the error.
-
-Passing each element like an argument of its own is not an option, because it contradicts the ABI of RISC-V, for example for vectors of 16 bytes.
+- **a. Keep the version of section RI (recommended).** It is an exact formula, and the only one that fits the purpose. [What a proof depends on](trust.md#how-well-each-isa-is-checked) says that no program checks it.
+- **b. Refuse `subb` in rules,** because the manual contradicts itself. 64-bit subtractions then need a comparison instead, which is slower.
 
 Blocks nothing.
+
+### Q86. The alignment of vectors on ARM, after the trial
+
+[You decided](decisions.md#applying-rules-) that ARM aligns vectors to their size, but at most to 8, if a trial shows that it works. It does not work without breaking another condition: normal C must not get errors.
+
+- Today all vectors are aligned like their elements, with the setting `ve` in LLVM's data layout. Clang and LLVM must agree about it (`CodeGenModule.cpp`, line 481). So ARM cannot keep `ve` and also align vectors to their size.
+- Without `ve`, LLVM aligns every size of vector without an entry of its own to that size, rounded up to a power of 2 (`DataLayout.cpp`, line 943). There is no entry for all others.
+- LLVM turns the copy of a normal structure with a `volatile` member into a local vector with this alignment. I tried it with Clang 23.1.7 for ARMv4T at `-O2`: 9 `int` get an alignment of 64 bytes. Our compilers refuse this, because the stack is only aligned to 8.
+
+Options:
+
+- **a. Keep the alignment of the elements on ARM too, and document the difference from the ABI (recommended for version 1).** Only structures and arrays with vectors can have another layout than with GCC or Clang, and only if code from both shares them. Vectors cannot be passed to functions yet anyway.
+- **b. Follow the ABI, with one entry for each size up to 256 bytes.** Copies of larger structures with a `volatile` member then stop with an error, although they are normal C. Not tried.
+- **c. Like b, and a pass of ours lowers the alignment that LLVM chose.** It must tell it apart from one that the program asked for. The agent estimates 50 to 80 lines of C++. Not tried.
+- **d. Align the stack in functions that need it,** as LLVM's ARM backend does. This would also allow local variables with a larger alignment, such as `_Alignas(16)`, which are an error today. It is the most work, and not estimated.
+
+With a, c or d can come together with passing vectors to functions, after version 1.
+
+**With a, one more small question.** Clang and LLVM then agree about the size of all vectors except those of `_Bool`, which only Clang has. I checked 3 and 5 `int` and 7 `short` on RV32IM. For `_Bool`, the branch has a simple error at the place of the type, also if nothing uses it. You wanted such errors only for vectors that the program uses. That needs 60 to 70 more lines. I recommend the simple error, because normal C never contains such a type.
+
+Does not block the known crashes (#33): they are merged with the alignment of the elements, and the difference is documented.
