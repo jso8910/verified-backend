@@ -253,7 +253,7 @@ fn properties(
         // not, for example before a check of the divisor.
         (
             "hasSideEffects",
-            !model::does_only_its_effects(form) || has_list,
+            !model::does_only_its_effects(form.form, facts) || has_list,
         ),
         ("mayLoad", facts.memory.iter().any(|m| !m.write)),
         ("mayStore", facts.memory.iter().any(|m| m.write)),
@@ -308,9 +308,11 @@ pub(crate) fn let_in<'a>(
 
 #[cfg(test)]
 mod tests {
+    use isa_abi::Abi;
     use isa_spec::{
         instruction_semantics::{Effect, Register, fixed_register, read_register_field, xor_expr},
         isa_specification::{InstructionField, fields_differ},
+        machine::Machine,
         syntax::Operand,
     };
 
@@ -424,8 +426,17 @@ mod tests {
     /// LLVM must not run them where the program would not.
     #[test]
     fn undefined_cases_are_side_effects() {
-        let model = (isa_or1k::machine(), isa_or1k::abi::abi());
-        let model = TargetModel::derive(&model.0, &model.1).unwrap();
+        let flagged = with_side_effects(&isa_or1k::machine(), &isa_or1k::abi::abi());
+        assert_eq!(flagged, ["DIV", "DIVU"]);
+        // The second one always shifts by register 0, which is 0.
+        let flagged = with_side_effects(&isa_lanai::machine(), &isa_lanai::abi::abi());
+        let has = |name: &str| flagged.iter().any(|flagged| flagged == name);
+        assert!(has("LD_RRM_SH") && !has("LD_RRM_SH_ZERO"), "{flagged:?}");
+    }
+
+    /// The instructions with the flag `hasSideEffects`.
+    fn with_side_effects(machine: &Machine, abi: &Abi) -> Vec<String> {
+        let model = TargetModel::derive(machine, abi).unwrap();
         let text = described(&model).unwrap();
         let mut found = vec![];
         for (properties, name) in text
@@ -435,10 +446,10 @@ mod tests {
         {
             let before = properties.rsplit_once(';').unwrap().1;
             if before.contains("hasSideEffects = true") {
-                found.push(name.split(' ').next().unwrap());
+                found.push(name.split(' ').next().unwrap().into());
             }
         }
-        assert_eq!(found, ["DIV", "DIVU"]);
+        found
     }
 
     #[test]

@@ -14,7 +14,7 @@ For each assembly form, the model says:
 - which other form branches in exactly the opposite cases
 - which relocations fill its operands
 - which operands must be different registers
-- which effects the ISA specification does not describe, and when the manual does not define the instruction
+- which effects the ISA specification does not describe, and the cases in which the manual does not define the instruction, if they can happen
 
 It also names the instructions with a fixed role: do nothing, jump, call and return. These are called **idioms**.
 

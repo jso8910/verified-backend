@@ -16,7 +16,7 @@ use isa_abi::Abi;
 use isa_spec::{
     isa_specification::ArchitecturalRegister,
     machine::Machine,
-    syntax::{AsmForm, ResolvedForm, ResolvedSyntax},
+    syntax::{AsmForm, ResolvedSyntax},
 };
 
 use crate::{context::Context, form::Form, idioms::Search, instruction::Facts};
@@ -24,8 +24,8 @@ use crate::{context::Context, form::Form, idioms::Search, instruction::Facts};
 /// Whether the effects in the ISA specification are all that the instruction does,
 /// for all operands and states. If the manual leaves a case undefined, they may
 /// not be relied on there. See [`Undefined`](isa_spec::isa_specification::Undefined).
-pub fn does_only_its_effects(form: &ResolvedForm) -> bool {
-    form.form.side_effects.is_none() && form.encoding.undefined.is_empty()
+pub fn does_only_its_effects(form: &AsmForm, facts: &InstructionModel) -> bool {
+    form.side_effects.is_none() && facts.undefined.is_empty()
 }
 
 /// Refuses an instruction whose effects are not all in the ISA specification.
@@ -74,6 +74,9 @@ pub struct InstructionModel {
     /// Whether an effect reads the PC, unless an operand names it. What the
     /// instruction does then depends on its address.
     pub reads_pc: bool,
+    /// The reasons of the cases that the manual leaves undefined. Leaves out
+    /// those that cannot happen in this form, whatever its operands are.
+    pub undefined: Vec<String>,
     pub memory: Vec<MemoryModel>,
     /// How the instruction changes the PC. `None` if it always continues with
     /// the next instruction. Leaves out writes through an operand that names
