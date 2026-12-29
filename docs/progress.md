@@ -11,7 +11,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
 - **In progress:** wave 1, units 1 to 3, each with a subagent.
 - **Next:** review and merge them, then wave 2.
-- **Also to do before phase B:** propose a table of instruction costs for each ISA, and more test programs.
+- **Also to do before phase B:** propose a table of instruction costs for each ISA, and add test programs after an answer to [Q26](questions.md#q26-more-test-programs).
 
 ### Plan for phase A
 
@@ -41,6 +41,8 @@ All are in [questions](questions.md), with options, a recommendation and what th
 
 | Questions | Block |
 |---|---|
+| [Q26](questions.md#q26-more-test-programs), more test programs | The tool `compile` in phase B |
+| [Q27](questions.md#q27-prefetching), prefetching | Nothing |
 | [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
 
 ## 3. Instructions
@@ -208,7 +210,7 @@ None yet. Committed directly to main:
 
 ## 6. Problems
 
-None yet.
+- 29 December 2026, known bug: `pr58365.c` of GCC's torture tests, at `-O2` for RV32IM, fails an assertion in LLVM (`Res.getLLTTy(*getMRI()).isScalar() == ...`). It should compile, or be refused with an error that names the problem. Found with an older build while looking for [more test programs](questions.md#q26-more-test-programs). Not analyzed yet.
 
 ## 7. Summaries
 
