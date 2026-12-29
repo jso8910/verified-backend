@@ -8,7 +8,7 @@ use isa_spec::machine::Endianness;
 use model::TargetModel;
 
 use crate::{
-    run::{Test, c_files, compile_file, entries, host_output, in_parallel, run_all, stem},
+    run::{Excuse, Test, c_files, compile_file, entries, host_output, in_parallel, run_all, stem},
     tools::Tools,
 };
 
@@ -61,8 +61,8 @@ fn repository(name: &str) -> PathBuf {
 
 /// Programs that do not count, for one reason.
 struct Group {
-    /// The name of the list, and the reason.
-    why: String,
+    /// The name of the list with the reason, and how the programs fail.
+    excuse: Excuse,
     levels: Vec<&'static str>,
     /// Whether the compilation needs too much time or memory.
     slow: bool,
@@ -89,11 +89,16 @@ fn read_groups(
     for line in list.lines().filter(|line| !line.starts_with('#')) {
         if line.starts_with(' ') {
             let group = groups.last_mut().expect("a heading comes first");
+            let is_checked = !downloaded || !group.excuse.errors.is_empty();
+            assert!(is_checked, "no error is given for {line}");
             for name in line.split_whitespace() {
                 let is_right = present.contains(&name) == downloaded;
                 assert!(is_right, "{name} is there: {}", !downloaded);
                 group.programs.push(name.to_owned());
             }
+        } else if let Some(error) = line.strip_prefix("=> ") {
+            let group = groups.last_mut().expect("a heading comes first");
+            group.excuse.errors.push(error.to_owned());
         } else if !line.is_empty() {
             let conditions = line
                 .strip_prefix('(')
@@ -108,7 +113,10 @@ fn read_groups(
             let slow = others.contains(&"slow to compile");
             counts.push(!downloaded || others.into_iter().all(&applies));
             groups.push(Group {
-                why: format!("{kind}: {reason}"),
+                excuse: Excuse {
+                    why: format!("{kind}: {reason}"),
+                    errors: vec![],
+                },
                 levels: listed,
                 slow,
                 programs: vec![],
@@ -122,15 +130,15 @@ fn read_groups(
 
 #[test]
 fn lists_are_read() {
-    let list = "# a comment\n\nA reason: a (b)\n  one two\n  three\n\n\
-                (yes, -O1, -Os) Another\n  one\n\n(no) A third\n  four\n\n\
-                (slow to compile, yes, -O2) Slow\n  five\n\n\
+    let list = "# a comment\n\nA reason: a (b)\n=> x: y\n=> z\n  one two\n  three\n\n\
+                (yes, -O1, -Os) Another\n=> x\n  one\n\n(no) A third\n=> x\n  four\n\n\
+                (slow to compile, yes, -O2) Slow\n=> x\n  five\n\n\
                 (not downloaded) A fourth\n  six\n";
     let present = ["one", "two", "three", "four", "five"];
     let groups = read_groups("Left out", list, |c| c != "no", &present);
     let found = groups.iter().map(|group| {
         (
-            &*group.why,
+            &*group.excuse.why,
             group.levels.join(" "),
             group.programs.join(" "),
         )
@@ -149,6 +157,7 @@ fn lists_are_read() {
     assert_eq!(found.collect::<Vec<_>>(), expected);
     assert!(groups[1].has("one", "-O1") && !groups[1].has("one", "-O2"));
     assert!(!groups[1].has("two", "-O1"));
+    assert_eq!(groups[0].excuse.errors, ["x: y", "z"]);
     let slow: Vec<_> = groups.iter().map(|group| group.slow).collect();
     assert_eq!(slow, [false, false, true, false]);
 }
@@ -156,7 +165,13 @@ fn lists_are_read() {
 #[test]
 #[should_panic(expected = "six is there: false")]
 fn unknown_programs_are_errors() {
-    read_groups("Left out", "A reason\n  six\n", |_| true, &["one"]);
+    read_groups("Left out", "A reason\n=> x\n  six\n", |_| true, &["one"]);
+}
+
+#[test]
+#[should_panic(expected = "no error is given for   one")]
+fn errors_are_needed() {
+    read_groups("Left out", "A reason\n  one\n", |_| true, &["one"]);
 }
 
 #[test]
@@ -199,7 +214,7 @@ fn check(
     let groups: Vec<_> = lists.iter().flat_map(read).collect();
     for group in &groups {
         let (levels, names) = (group.levels.join(" "), group.programs.join(" "));
-        println!("{kind} at {levels}: {}: {names}", group.why);
+        println!("{kind} at {levels}: {}: {names}", group.excuse.why);
     }
     let group_of = |program: &Program, level| groups.iter().find(|g| g.has(&program.name, level));
     let expected = in_parallel(programs, |program| {
@@ -255,7 +270,7 @@ fn check(
             // Some programs define functions of the C library themselves. The
             // first definition wins, which is that of the program.
             options: &["--allow-multiple-definition"],
-            left_out: group.map(|group| group.why.clone()),
+            excuse: group.map(|group| group.excuse.clone()),
         }
     });
     run_all(isa, model, tools, kind, &tests);
@@ -353,6 +368,8 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
             });
         }
     }
+    // Otherwise a download that stopped early would pass.
+    assert_eq!(programs.len(), 1626, "some of GCC's tests are missing");
     let lists = [
         (
             LEFT_OUT,
@@ -366,9 +383,9 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
     check(isa, model, tools, "GCC", &lists, "", &programs);
 }
 
-/// Runs the programs of TACLeBench. Nearly all check their results themselves. For
-/// the others, a file in `tests/tacle-bench` prints the result, which is compared
-/// with that of this machine.
+/// Runs the programs of TACLeBench. Most check their results themselves. For the
+/// others, a file in `tests/tacle-bench` prints the result, which is compared with that
+/// of this machine, or checks it.
 pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
     let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/tacle-bench");
     let bench = repository("tacle-bench").join("bench");
@@ -394,6 +411,11 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
         }
     });
     let programs: Vec<_> = programs.collect();
+    assert_eq!(
+        programs.len(),
+        55,
+        "some of TACLeBench's programs are missing"
+    );
     let list = include_str!("../../../../tests/tacle-bench/left-out.txt");
     check(
         isa,

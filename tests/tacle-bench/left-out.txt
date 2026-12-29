@@ -9,7 +9,9 @@
   epic
 
 (big-endian) It reads the lower half of a number at the higher address. LLVM's own big-endian MIPS target fails too
+=> exit status 4294967295
   isqrt
 
 (big-endian) It reads and writes four bytes as one number. LLVM's own big-endian MIPS target fails too
+=> exit status 4294967295
   rijndael_dec rijndael_enc

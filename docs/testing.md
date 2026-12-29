@@ -42,32 +42,32 @@ A test is only useful if the expected result does not come from the code that it
 | Meanings of special integer operations | LLVM's own code for them, on ISAs without a rule. [Seven](work-list.md#the-catalogue) have none, and are compared with a separate calculation in Rust. |
 | C programs | The same program on the host |
 | Embench and GCC's torture tests | Each program checks its own result |
-| TACLeBench | The same, except that [two programs](../tests/tacle-bench) are compared with the host |
+| TACLeBench | The same, except that [eight programs](../tests/tacle-bench) are compared with the host, and two with published digests |
 
 ### Programs
 
 - **[C programs](../tests/c)**, one for each topic, at four optimization levels.
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
-- **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels.
+- **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Three set an optimization level themselves, which then replaces ours.
 - **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.
 
-`scripts/fetch-programs.sh` downloads the last three. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` compares with the host's.
+`scripts/fetch-programs.sh` downloads the last three. The tests fail if a program of the last two is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` compares with the host's.
 
 **Programs that do not count.** There are [two kinds](decisions.md#test-programs):
 
 - **Left out,** in a list for [GCC's tests](../tests/gcc-torture/left-out.txt) and one for [TACLeBench](../tests/tacle-bench/left-out.txt): the program itself cannot work, for example because only GCC does what it expects. "It fails" is not a reason.
 - **[Known failures](../tests/gcc-torture/known-failures.txt)** need something that [our compilers do not support yet](unsupported.md#c-features).
 
-The tests compile and run these programs too, print both lists with the reasons, and fail if a listed program works in the simulator. So the lists stay true. If a compilation is known to need far too much time or memory, the list says so, and the compiler gets only 5 seconds of processor time.
+The tests compile and run these programs too, and print both lists with the reasons. Each group in a list names texts of the expected error. A test fails if a listed program works in the simulator, or fails with another error. So the lists stay true, and a new mistake of ours cannot hide behind an old reason. If a compilation is known to need far too much time or memory, the list says so, and the compiler gets only 5 seconds of processor time.
 
 ### Short and complete versions
 
 On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take about 25 and 10 minutes:
 
 - **At `-O2`, all programs run on every ISA,** except for [8 large ones](../tests/tacle-bench/large.txt) of TACLeBench.
-- **At `-O0`, `-O1` and `-Os`, each program runs on only one of the ISAs,** and so do the large ones at `-O2`. A fixed rule chooses it from the numbers of the program, the level and the ISA, so every program still runs at every level somewhere. `is_in_short` in `crates/cli/tests/mc/suites.rs` is this rule, and `cargo test` checks it.
+- **At `-O0`, `-O1` and `-Os`, each program runs on only one of the ISAs,** and so do the large ones at `-O2`. A fixed rule chooses it from the numbers of the program, the level and the ISA, so together they cover every program at every level. `is_in_short` in `crates/cli/tests/mc/suites.rs` is this rule, and `cargo test` checks it.
 
-The test prints how many programs it leaves out, and the file that names them. It cannot find a mistake that shows only at `-O0`, `-O1` or `-Os` on one ISA, unless the program has its turn there. The complete version, `mc-all`, runs in the background after each larger change to the C++ templates, and once at the end of phase A.
+The test prints how many programs it leaves out, and the file that names them. It cannot find a mistake that shows only at `-O0`, `-O1` or `-Os` on one ISA, unless the program has its turn there. In 14 cases, the ISA whose turn it is has the program on a list for that ISA, so only the complete version, `mc-all`, runs it successfully at that level. `mc-all` runs in the background after each larger change to the C++ templates, and once at the end of phase A.
 
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 

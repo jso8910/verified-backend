@@ -304,6 +304,15 @@ impl Machine<'_> {
     }
 }
 
+/// Why a program does not count, and how it fails.
+#[derive(Clone, Default)]
+pub struct Excuse {
+    pub why: String,
+    /// The error must contain one of these. Otherwise the program fails for another
+    /// reason, which may be a mistake of ours.
+    pub errors: Vec<String>,
+}
+
 /// A program to run.
 pub struct Test {
     pub name: String,
@@ -312,9 +321,9 @@ pub struct Test {
     pub expected: Option<Result<Vec<u8>, String>>,
     /// For the linker.
     pub options: &'static [&'static str],
-    /// Why the program does not count. Then it must fail, so that the list of these
-    /// programs stays true.
-    pub left_out: Option<String>,
+    /// For a program that does not count. It must fail in the known way, so that the
+    /// list of these programs stays true.
+    pub excuse: Option<Excuse>,
 }
 
 impl Test {
@@ -338,22 +347,32 @@ impl Test {
 
     /// What to report about a result, if anything.
     fn problem<T>(&self, result: &Result<T, String>) -> Option<String> {
-        match (result, &self.left_out) {
+        match (result, &self.excuse) {
             (Err(error), None) => Some(error.clone()),
-            (Ok(_), Some(why)) => Some(format!("it works. {why}")),
-            _ => None,
+            (Ok(_), Some(excuse)) => Some(format!("it works. {}", excuse.why)),
+            (Err(error), Some(excuse)) => {
+                let is_known = excuse.errors.iter().any(|known| error.contains(known));
+                (!is_known).then(|| format!("another error than listed: {error}"))
+            }
+            (Ok(_), None) => None,
         }
     }
 }
 
 #[test]
 fn bad_results_are_problems() {
-    let test = |expected: Option<&[u8]>, left_out: bool| Test {
+    let excuse = Excuse {
+        why: "Left out: a reason".to_owned(),
+        errors: ["no such thing", "exit status 134"]
+            .map(String::from)
+            .to_vec(),
+    };
+    let test = |expected: Option<&[u8]>, is_listed: bool| Test {
         name: String::new(),
         objects: Ok(vec![]),
         expected: expected.map(|output| Ok(output.to_vec())),
         options: &[],
-        left_out: left_out.then(|| "Left out: a reason".to_owned()),
+        excuse: is_listed.then(|| excuse.clone()),
     };
     let problem = |test: Test, status: u32| {
         let exit = Exit {
@@ -376,8 +395,10 @@ fn bad_results_are_problems() {
     let mut unknown = test(Some(b""), false);
     unknown.expected = Some(Err("the host failed".to_owned()));
     assert_eq!(problem(unknown, 0), Some("the host failed".to_owned()));
-    // A listed program must fail.
+    // A listed program must fail in the known way.
     assert_eq!(problem(test(None, true), 134), None);
+    let other = Some("another error than listed: exit status 2".to_owned());
+    assert_eq!(problem(test(None, true), 2), other);
     let works = Some("it works. Left out: a reason".to_owned());
     assert_eq!(problem(test(None, true), 0), works);
 }
@@ -407,7 +428,7 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
         // machine by accident. Only the simulator decides.
         let tests: Vec<_> = match &machine {
             Machine::Simulator(_) => tests.iter().collect(),
-            Machine::Qemu(_) => tests.iter().filter(|t| t.left_out.is_none()).collect(),
+            Machine::Qemu(_) => tests.iter().filter(|t| t.excuse.is_none()).collect(),
         };
         let library = machine.library(isa, tools, &format!("{kind}-"));
         let place = match &machine {
@@ -416,7 +437,9 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
         };
         let found = in_parallel(&tests, |test| {
             let objects = test.objects.as_ref()?;
-            let program = try_link(tools, &test.name, objects, &library, test.options)?;
+            // Two sets can have a program with the same name, and run at the same time.
+            let name = format!("{kind}-{}", test.name);
+            let program = try_link(tools, &name, objects, &library, test.options)?;
             let start = Instant::now();
             let exit = machine.run(tools, &program)?;
             let seconds = start.elapsed().as_secs_f64();
@@ -435,10 +458,7 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             let problem = test.problem(result)?;
             Some(format!("{} in {place}: {problem}", test.name))
         }));
-        let should_run = tests
-            .iter()
-            .zip(&found)
-            .filter(|(t, _)| t.left_out.is_none());
+        let should_run = tests.iter().zip(&found).filter(|(t, _)| t.excuse.is_none());
         let good = should_run
             .clone()
             .filter(|(_, result)| result.is_ok())
@@ -519,7 +539,7 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) {
                 objects: object.map(|object| vec![object]),
                 expected: Some(expected.clone()),
                 options: &[],
-                left_out: None,
+                excuse: None,
             });
         }
     }
@@ -568,7 +588,7 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) {
                 objects: objects.map(|objects| [objects, common.clone()].concat()),
                 expected: Some(Ok(vec![])),
                 options: &[],
-                left_out: None,
+                excuse: None,
             });
         }
     }
