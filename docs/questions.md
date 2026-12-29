@@ -35,4 +35,19 @@ You decided that `-fexceptions` and the options for unwind tables get a warning,
 
 Blocks a small part of the clear errors.
 
-The next one is Q140.
+### Q140. What happens to `-fdenormal-fp-math`?
+
+You decided that it may be [ignored with a reason](decisions.md#c-features-that-have-no-effect), and to be asked again if one of these options can change the result of a correct program. The reason was that it only permits something. LLVM's documents disagree about that. The coordinator read both:
+
+- **Clang's manual:** the option selects "which denormal numbers the code is permitted to require". Then ignoring it is fine.
+- **LLVM's language reference:** with `positive-zero` or `preserve-sign`, "a floating-point operation must treat any input denormal value as zero". Our library functions keep denormal numbers, which are extremely small ones. So `x * 2.f` can give such a number where LLVM asks for 0.
+
+`-ffast-math` does not set this option for our targets (tried on RV32IM), so an error would not affect it.
+
+- **a. An error for every value except `ieee` (recommended).** That is the default, and what our compiler does.
+- **b. Ignore it, and document the difference.**
+- **c. A warning once per file.**
+
+Blocks a small part of the clear errors.
+
+The next one is Q141.

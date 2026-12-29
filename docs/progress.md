@@ -121,6 +121,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 |---|---|
 | [Q138](questions.md#q138-is-the-stack-pointer-aligned-in-functions-that-call-nothing), the alignment of the stack in small functions | The merge of 5 |
 | [Q139](questions.md#q139-when-does-a-file-really-need-unwinding), unwinding | A small part of 12 |
+| [Q140](questions.md#q140-what-happens-to--fdenormal-fp-math), an option for floating point | A small part of 12 |
 
 ## 3. Instructions
 
