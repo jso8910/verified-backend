@@ -92,6 +92,18 @@ impl Number {
             }
         })
     }
+
+    /// Whether it depends on a constant of the program.
+    pub(crate) fn has_constants(&self) -> bool {
+        match self {
+            Self::Literal(_) => false,
+            Self::Constant(_) => true,
+            Self::Negate(number) | Self::Not(number) | Self::Extend { number, .. } => {
+                number.has_constants()
+            }
+            Self::Binary(_, a, b) => a.has_constants() || b.has_constants(),
+        }
+    }
 }
 
 impl NumberOperator {

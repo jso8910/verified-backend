@@ -124,7 +124,8 @@ pub struct OperandModel {
     /// Indexes in `abi.elf.relocations` of those that patch exactly the bits
     /// of this operand. In a label they put the whole value. In an immediate it
     /// can be any part, such as the upper half, which the patches show, but not
-    /// bits below its [low zeros](isa_spec::syntax::Operand::low_zeros).
+    /// bits below its [low zeros](isa_spec::syntax::Operand::low_zeros). An
+    /// operand that always has the same value has none.
     pub relocations: Vec<usize>,
 }
 

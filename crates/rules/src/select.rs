@@ -6,7 +6,7 @@ use isa_spec::{
 use model::TargetModel;
 
 use crate::{
-    Action, Node, Operand, Rule, RuleSet,
+    Action, Node, Operand, Rule, RuleSet, Step,
     number::{Constants, Number},
     operation::{Binary, Comparison, OPERATIONS, Operation},
 };
@@ -65,6 +65,28 @@ pub fn allows(model: &TargetModel, form: usize, known: &[(usize, i64)]) -> Resul
     Ok(!form.distinct.iter().any(are_equal) && form.incomplete_patterns().iter().any(agrees))
 }
 
+/// Whether the instruction can hold its numbers. Without `constants`, only the
+/// numbers count that do not depend on them.
+pub fn holds_numbers(
+    model: &TargetModel,
+    step: &Step,
+    constants: Option<&Constants>,
+) -> Result<bool, String> {
+    let mut known = vec![];
+    for (index, operand) in step.operands.iter().enumerate() {
+        if let Operand::Number(number) | Operand::Named(number) = operand
+            && (constants.is_some() || !number.has_constants())
+        {
+            let constants = constants.unwrap_or(const { &Constants::new() });
+            match operand_value(model, step.form, index, operand, constants)? {
+                Some(value) => known.push((index, value)),
+                None => return Ok(false),
+            }
+        }
+    }
+    allows(model, step.form, &known)
+}
+
 impl Rule {
     /// Whether the condition holds and the instructions can hold the numbers.
     pub fn applies(&self, model: &TargetModel, constants: &Constants) -> Result<bool, String> {
@@ -74,16 +96,7 @@ impl Rule {
             return Ok(false);
         }
         for step in self.steps() {
-            let mut known = vec![];
-            for (index, operand) in step.operands.iter().enumerate() {
-                if let Operand::Number(_) | Operand::Named(_) = operand {
-                    match operand_value(model, step.form, index, operand, constants)? {
-                        Some(value) => known.push((index, value)),
-                        None => return Ok(false),
-                    }
-                }
-            }
-            if !allows(model, step.form, &known)? {
+            if !holds_numbers(model, step, Some(constants))? {
                 return Ok(false);
             }
         }

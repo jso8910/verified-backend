@@ -12,7 +12,7 @@ For each assembly form, the model says:
 - which memory it accesses, and how the address is calculated
 - how it changes the program counter, where it stores a return address, and how many delay slots it has
 - which other form branches in exactly the opposite cases
-- which relocations fill its operands
+- which relocations fill its operands. An operand that can only have one value has none.
 - which operands must be different registers
 - which effects the ISA specification does not describe, and the cases in which the manual does not define the instruction, if they can happen
 
