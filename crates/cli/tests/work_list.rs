@@ -229,7 +229,6 @@ const ONLY_ADDITIONS: &str = "\
 /// Once LLVM expands pseudo-instructions, fewer rules apply.
 #[test]
 fn entries_after_expansion() {
-    // This one changes `$t` after its first instruction, and flags are in use then.
     let late = "select add_late";
     let with_flags = "select copy_with_flags";
     let clean = CLEAN_COPIES;
@@ -239,6 +238,12 @@ fn entries_after_expansion() {
          CMP_I rn=$dst imm=0";
     let load = "select load32_offset\n (load32 (add $a #c))\n CMP_I rn=$a imm=0\n \
          LDR_I rd=$dst rn=$a offset=c";
+    // This one needs `$t` again after it has changed it. Flags are in use then, so
+    // it must be copied without changing them.
+    let reads_again = "select add_late\n (add $a #c)\n if c < -65536\n \
+         LDR_I_PCREL rd=$t offset=pool(c)\n CMP_R rn=$t rm=$t\n \
+         ADD_R_COND rd=$t -> $sum rn=$t rm=$a cond=eq\n ADD_R rd=$dst rn=$sum rm=$t";
+    let reads_again = format!("{reads_again}\n\n{adds}");
     check(
         "arm7tdmi",
         &[
@@ -246,9 +251,11 @@ fn entries_after_expansion() {
             (&and(&[late]), adds, &[]),
             // But nothing would expand the instructions of this one.
             (&and(&[late, with_flags]), adds, &["a copy of a register"]),
+            // `$t` and `$dst` of this one are one register, so nothing is copied.
+            (&clean, adds, &[]),
             (
-                &clean,
-                adds,
+                &and(&[late]),
+                &reads_again,
                 &[
                     "`add` at any distance from `sp`",
                     "`add` at any distance from `r11`",

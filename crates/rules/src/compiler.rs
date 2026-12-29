@@ -26,6 +26,7 @@ use crate::{
     number::{Calculated, Constants, Number, NumberOperator, Unknowns},
     operation::{Binary, Operation},
     paths::{Path, Solver, everything, name, unknowns},
+    pseudo::Pseudo,
     registers::{Overlap, Registers},
 };
 
@@ -188,8 +189,8 @@ struct Prepared<'a> {
     /// The pattern's operations that commute, by their address. The compiler
     /// numbers them in this order.
     commuting: Vec<*const Node>,
-    /// Whether its instructions stay together until LLVM expands them.
-    is_pseudo: bool,
+    /// If its instructions stay together until LLVM expands them.
+    pseudo: Option<Pseudo>,
     /// The last stage at which it applies.
     latest: Stage,
 }
@@ -267,6 +268,15 @@ struct Selector<'c> {
     answer: Answer,
 }
 
+fn value_in(slot: Option<Register>) -> Rc<Tree> {
+    Rc::new(Tree::Value(slot.expect("all slots are filled")))
+}
+
+fn changes_what_it_reads(prepared: &Prepared) -> String {
+    let name = &prepared.rule.name;
+    format!("`{name}` changes a register that it also reads")
+}
+
 impl<'a> Prepared<'a> {
     /// `passed` has the fixed registers that can be in use between the instructions
     /// of a rule after LLVM has expanded it.
@@ -285,7 +295,10 @@ impl<'a> Prepared<'a> {
         }
         let commutes = |node: &&Node| matches!(node, Node::Operation(o, _) if o.commutes());
         let commuting = open.into_iter().filter(commutes);
-        let is_pseudo = rule.is_pseudo(model);
+        let slots = rule.slots();
+        let registers = Registers::new(model, rule)?;
+        let pseudo = Pseudo::new(model, rule, &slots, &registers);
+        let told = pseudo.iter().flat_map(|pseudo| &pseudo.overlaps);
         let changes = rule.changes(model);
         let is_reserved = |register: &ArchitecturalRegister| {
             let role = model.abi.registers.get(*register);
@@ -293,8 +306,8 @@ impl<'a> Prepared<'a> {
         };
         let is_passed = |register| passed.contains(register);
         Ok(Self {
-            is_pseudo,
-            latest: if is_pseudo || changes.iter().any(is_reserved) {
+            overlaps: registers.overlaps().iter().chain(told).cloned().collect(),
+            latest: if pseudo.is_some() || changes.iter().any(is_reserved) {
                 Stage::BeforeExpansion
             } else if changes.iter().any(is_passed) {
                 Stage::DuringExpansion
@@ -304,8 +317,8 @@ impl<'a> Prepared<'a> {
                 Stage::InsideRule
             },
             rule,
-            slots: rule.slots(),
-            overlaps: Registers::new(model, rule)?.overlaps().to_vec(),
+            slots,
+            pseudo,
             commuting: commuting.map(|node| node as *const Node).collect(),
         })
     }
@@ -1187,9 +1200,8 @@ impl Selector<'_> {
     }
 
     /// `insert`: after register allocation, an operand that an instruction
-    /// changes is copied first. Inside a pseudo-instruction that happens when it is
-    /// expanded. If LLVM knows about the operand, the copy comes earlier and can be
-    /// any, but this asks for the same copy.
+    /// changes is copied first. For a pseudo-instruction, this happens when it is
+    /// inserted, and again for its own instructions when it is expanded.
     fn copy_changed(
         &mut self,
         prepared: &Prepared,
@@ -1203,6 +1215,26 @@ impl Selector<'_> {
         if !self.mode.is_allocated {
             return Ok(outcome);
         }
+        let mut slots = slots.to_vec();
+        if let Some(pseudo) = &prepared.pseudo {
+            let first = |operand| pseudo.operands.iter().position(|other| *other == operand);
+            for (slot, operand) in pseudo.operands.iter().enumerate() {
+                slots[slot] = slots[first(*operand).expect("it is there")];
+            }
+            for (index, out) in pseudo.outs.iter().enumerate() {
+                let to = slots[first(index).expect("every output has a slot")];
+                let Some(input) = out.tied_to.filter(|input| slots[*input] != to) else {
+                    continue;
+                };
+                if slots[..prepared.slots.inputs].contains(&to) {
+                    return Err(changes_what_it_reads(prepared));
+                }
+                let value = value_in(slots[input]);
+                outcome = self.then(outcome, |this, state| this.select(&value, to, state))?;
+                slots[input] = to;
+            }
+        }
+        let slots = &*slots;
         for (index, step) in prepared.rule.steps().iter().enumerate() {
             let stage = match index {
                 0 => Stage::DuringExpansion,
@@ -1229,13 +1261,10 @@ impl Selector<'_> {
                     _ => false,
                 };
                 if step.operands.iter().any(is_read) {
-                    return Err(format!(
-                        "`{}` changes a register that it also reads",
-                        prepared.rule.name
-                    ));
+                    return Err(changes_what_it_reads(prepared));
                 }
-                let value = Rc::new(Tree::Value(from.expect("all slots are filled")));
-                outcome = self.then(outcome, |this, state| match prepared.is_pseudo {
+                let value = value_in(from);
+                outcome = self.then(outcome, |this, state| match prepared.pseudo.is_some() {
                     true => this.copy_inside(&value, to, stage, state),
                     false => this.select(&value, to, state),
                 })?;
