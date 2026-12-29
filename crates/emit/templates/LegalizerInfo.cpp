@@ -344,7 +344,16 @@ void @ID@LegalizerInfo::splitLoad(GAnyLoad &MI,
   auto LoadPart = [&](Register Address, MachineMemOperand &MMO,
                       unsigned Shift) {
     unsigned Opcode = Shift == 0 ? unsigned(G_ZEXTLOAD) : MI.getOpcode();
-    auto Part = Builder.buildLoadInstr(Opcode, Whole, Address, MMO);
+    MachineInstrBuilder Part;
+    if (LLT PartTy = MMO.getMemoryType(); PartTy.getSizeInBits() <= 32) {
+      Part = Builder.buildLoadInstr(Opcode, Whole, Address, MMO);
+    } else {
+      // LLVM cannot split a load of several words that also extends.
+      auto Exact = Builder.buildLoad(PartTy, Address, MMO);
+      Part = Opcode == G_ZEXTLOAD   ? Builder.buildZExt(Whole, Exact)
+             : Opcode == G_SEXTLOAD ? Builder.buildSExt(Whole, Exact)
+                                    : Builder.buildAnyExt(Whole, Exact);
+    }
     if (Shift == 0)
       return Part.getReg(0);
     return Builder.buildShl(Whole, Part, Builder.buildConstant(s32, Shift))
@@ -375,6 +384,9 @@ void @ID@LegalizerInfo::splitStore(GStore &MI,
     if (Shift != 0)
       Part = Builder.buildLShr(Whole, Value, Builder.buildConstant(s32, Shift))
                  .getReg(0);
+    // LLVM cannot split a store of several words that also truncates.
+    if (LLT PartTy = MMO.getMemoryType(); PartTy.getSizeInBits() > 32)
+      Part = Builder.buildTrunc(PartTy, Part).getReg(0);
     Builder.buildStore(Part, Address, MMO);
   };
   StorePart(MI.getPointerReg(), *P.First, P.FirstShift);
