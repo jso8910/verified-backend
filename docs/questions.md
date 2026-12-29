@@ -159,7 +159,7 @@ Blocks nothing.
 - **b. Reserve `lr` on `toyshort`.** The smallest change, but it hides the problem.
 - **c. Change nothing.** `vb generate` then refuses `toyshort`, and its tests cannot run.
 - **Commit:** `cb6dee0`, with a test in `624dd4a`, on the branch `work-list`.
-- **To undo it:** revert `624dd4a`, then `cb6dee0`. The work list then refuses `toyshort` again.
+- **To undo it:** revert `624dd4a`, then `cb6dee0`. Each has one small conflict, and the text of [verified-backend #29](https://github.com/jso8910/verified-backend/pull/29) says how to solve it. The work list then refuses `toyshort` again. Because `scripts/e2e.sh` generates all ISAs together, no end-to-end test runs until `toyshort` is solved in another way, such as b. So choosing c also needs a decision about `toyshort`.
 
 ## Before the search of phase B
 
