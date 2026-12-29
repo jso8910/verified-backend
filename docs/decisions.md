@@ -307,6 +307,8 @@ Decided on 29 December 2026. Not built.
 - **Undefined shifts in the programs from Google's Lanai backend** (29 December 2026): only in this check, such a shift writes a recognizable meaningless value, and the test prints how many programs did so. The simulator stays strict everywhere else.
 - **TrueBit's interpreter is locked in:** no network, a folder of its own, limits for memory and time, and no access to other files of the designer. Its code is read before it runs. If the safety check of Claude Code blocks it, nobody works around that: the designer gets the exact command.
 - **One more try with TrueBit's interpreter** (29 December 2026). Loads into `r0` and `r1`, and `subb` as the address of a load or store, may be left out, and are listed as not checked. If the safety check blocks it again, or the interpreter keeps crashing for other reasons, it is given up and removed. Then the programs from Google's backend are the independent check, [What a proof depends on](trust.md#how-well-each-isa-is-checked) lists the instructions that they never run, and an agent that did not write the specification compares those with the manual again.
+- **A second run of the interpreter** (29 December 2026), with the corrected test, for the 65 forms that had no case. Same sandbox and same conditions.
+- **Lanai's `subb` is `a + ~b + C`,** as section RI of the manual says (29 December 2026). The assembler section says `a - b + C`, which is one more. LLVM's `LanaiInstrInfo.td` defines `sub.f` with the pattern `subc` and `subb` with `sube`. These are LLVM's two halves of a longer subtraction, linked by the carry flag, and that only works with the version of section RI. A test subtracts 64-bit numbers with both, with and without a borrow.
 - **ARM forms that QEMU cannot compare,** or that behave differently there, are listed with the reason for each.
 - The official Sail model for RISC-V is not used.
 
@@ -442,7 +444,7 @@ Decided on 29 December 2026. Not built.
 
 ### The check at the end of each compilation
 
-Decided on 29 December 2026. Not built. It comes after the prover is merged, as part of phase A.
+Decided on 29 December 2026. Not built. A trial, whether the marks survive, comes before phase B. The check itself is built beside phase B, and is [finished before the first full run](#order-of-the-work-and-long-tests).
 
 **When it runs:** as the last pass, after delay slots are filled. Only printing comes later. The window that it watches is small: LLVM's passes that change registers are already done when a rule is expanded. After that come the placement of blocks, words near the code, long jumps, conditional branches and delay slots.
 
@@ -498,6 +500,21 @@ Decided on 29 December 2026. Not built.
 - It also shows the ISA and the versions of the tool and of LLVM. Nothing is sent automatically.
 - The address is defined in one place. When Clang crashes, it names our repository too, through LLVM's build setting `BUG_REPORT_URL`.
 - [Unsupported features](#c-features-that-are-refused) get a normal error without this request, because they are not bugs.
+
+## Order of the work, and long tests
+
+Decided on 29 December 2026.
+
+- **What comes before phase B is a fixed list,** with the state of each item in [progress](progress.md#before-phase-b).
+- **New work goes beside phase B or later,** unless it could make a wrong rule count as proved, or phase B needs it. If something new seems to belong before phase B, Claude asks first, and says how much it delays the start.
+- **Long tests do not hold up phase B:**
+  - Before a merge or a phase, only a short version of each test runs, at most 30 minutes in total for each. This includes the random mixes of rules, Csmith and GCC's tests. Longer versions run in the background.
+  - Before a merge, only the tests run that the change can affect. If the generated compiler for an ISA is exactly the same as before, its end-to-end tests are not repeated. All tests on all ISAs run once at the end of phase A.
+  - In [the queue](testing.md#limits-for-memory-and-time), commands that a merge waits for go first, and background jobs last.
+  - If a background test finds a mistake later, it is fixed then. If the mistake could make a wrong rule count as proved, that comes before all other work.
+  - No test is removed without asking the designer.
+- **Before the first full run:** [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation).
+- **Before the first full run with an LLM:** the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
 
 ## The ISA that nobody used
 
@@ -611,11 +628,11 @@ Chosen by Claude, and open to change.
 Approved on 29 December 2026. Built on branches, not on main yet:
 
 - **The register for a copy of the stack pointer is chosen with the rules,** as for other operations. On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
-- **Vectors are aligned like their elements, except on ARM** (changed on 29 December 2026, the exception is not built). This only concerns programs that use vector extensions of GCC or Clang.
-  - **ARM aligns a vector to its size, but at most to 8,** if a trial shows that this works. Its ABI says 8 for vectors of 8 and 16 bytes. It says nothing about smaller ones, and there GCC and Clang both use the size.
+- **Vectors are aligned like their elements** (29 December 2026). This only concerns programs that use vector extensions of GCC or Clang.
+  - **ARM too, for version 1.** Its ABI says 8 for vectors of 8 and 16 bytes, and [the difference is documented](unsupported.md). A trial with ARM's own alignment failed: Clang and LLVM must agree about it for all sizes, and then LLVM asks for stack alignments that our compilers refuse, for copies of normal C structures with a `volatile` member.
   - RISC-V's ABI says the same as our rule. OpenRISC's says 8 for vectors of 8 bytes, but its stack is only aligned to 4, so this difference is documented. For Lanai, no ABI document is known.
   - The value comes from the ABI description in `isa-spec`.
-  - If Clang and LLVM disagree about the size of some vectors, such as five `int`, these are a clear error. **The error only affects vectors that the program itself uses, never those that LLVM makes to copy structures in normal C.**
+  - **Vectors of `_Bool` are a clear error,** also if nothing uses the type. Only Clang has them, and Clang and LLVM do not agree about their size.
   - The known crashes do not wait long for this. If the trial takes more than a day, Claude asks the designer.
 - **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
@@ -736,7 +753,7 @@ Reviewers still try subtle mistakes by hand, such as a forgotten case. Each one 
 
 Decided on 29 December 2026. Not run yet. All the files above are checked once with cargo-mutants, for at most 10 hours of running time.
 
-- **It starts as soon as the prover is final,** which means reviewed and with all fixes in. It blocks nothing: no merge, no other work, and not the end of phase A.
+- **It starts as soon as the prover is final,** which means reviewed and with all fixes in. It blocks nothing: no merge, no other work, and not the start of phase B. Only the first full run with an LLM waits for [its important part](#order-of-the-work-and-long-tests).
 - **Before it starts,** Claude lists the mistakes, times a few, and tells the designer how long all of them would take.
 - **It runs in the background,** with low priority, few jobs at once and the normal memory limits. It has a small fixed share of the computer, or is paused, so that it never blocks the queue for heavy jobs.
 - Mistakes that could make a wrong rule count as proved go first.

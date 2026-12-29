@@ -8,21 +8,52 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 *29 December 2026*
 
-- **Phase:** A, steps 1 to 3. All questions that block it are answered.
-- **The designer is back** since 09:10 on 29 December 2026, so the [special rules](#working-without-the-designer) have ended. New questions wait for an answer again. All provisional choices, Q38 to Q58, are approved, some with changes.
-- **After the crash at 10:02** on 29 December, all five interrupted agents continue since about 10:25, with `target/agent-tasks/after-the-crash.md`. They repeat every test that was stopped.
-- **Wave 1 is merged:** units 1, 2 and 3.
-- **In progress:** wave 2. After a merge, the other branches merge a local branch such as `joined-unit-8`, which has main's content and the history of the merged branch.
-  - Unit 8 is merged. A small second part, [verified-backend #31](https://github.com/jso8910/verified-backend/pull/31), corrects what `vb model` shows and one test, and is merged too. [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16), which closes four more gaps in the specifications, is merged as well. Its part here, on the branch `specification-gaps`, now pins that commit and repeats its tests. Then it is merged.
-  - Unit 9 has started early: the known crashes on the branch `known-crashes`, and GCC's tests and TACLeBench on `more-programs`.
-  - Unit 4, the prover, on the branch `prover`. `vb prove` works: with a limit of 60 seconds, it proves 578 of the 581 hand-written rules, and 576 with 5 seconds. None is wrong. `remu`, `rems` and `clmul` of OpenRISC are undecided. A fresh reviewer tried to break it at `c036a77`, with 181 rules by hand and 50,997 random ones, and found two holes ([Q53](decisions.md#details-of-proofs), [Q54](decisions.md#details-of-proofs)), and some gaps in the tests. The author has fixed them, and found and fixed a third false proof. The same reviewer checks that now, at `1cdd243`. All its tests pass: 216 normal ones on `7295846`, and `mc` on all eight ISAs. `6abfad5` after that changes only documents and comments. Before the merge, [random inputs come first](decisions.md#random-inputs-and-the-prover) on the branch `random-first`, and all automatically changed rules run once on the final code. The pull request is [verified-backend #30](https://github.com/jso8910/verified-backend/pull/30). The wrong rules and the programs of the review are in `target/agent-tasks/review-prover`.
-  - Unit 5, the work list, is finished: [verified-backend #29](https://github.com/jso8910/verified-backend/pull/29). `vb work-list` says for all constants and offsets what is missing, and `scripts/e2e.sh ISA required` tests a compiler with only the required rules. Both pass on all eight ISAs. It must follow the changes of the prover in `Rules.cpp` first, so its review comes after the merge of the prover.
-- **Next:** review and merge units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written, and one for unit 9, which has the work below for before phase B and the known crashes. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
-- **Also to do in phase A,** decided on 29 December 2026: after the merge of the prover, [large structures](decisions.md#large-structures-passed-by-value) in memory. Then the exact check of [the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) with its test for whole programs, [the cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, and [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation.
-- **Also to do before phase B:** build the [costs of instructions](decisions.md#costs-of-instructions), which are approved. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-).
-- **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
+- **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is, and no question is open.
+- **At most three agents write code,** and one reviews. The longest chain is 1, 2, 3, 5, 7, so that work goes first.
+- **The plan and the questions for phase B** are written while 15 and 16 run. Phase B starts only when the designer approves it.
+- After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
+
+### Before phase B
+
+[Decided](decisions.md#order-of-the-work-and-long-tests) on 29 December 2026. Nothing is added to this list without asking the designer.
+
+| | Work | State | Waits for |
+|---|---|---|---|
+| 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Reviewed.** Rules checked again for 3 of 8 ISAs | Its last checks |
+| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Reviewed,** no false proof left | 1, then the last tests |
+| 3 | [Undefined values](decisions.md#undefined-values) | Preparing: a list of LLVM's passes | 2 |
+| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Must follow the prover's changes, then review | 2 |
+| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | Not started | 3, 4 |
+| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
+| 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
+| 8 | Finding operations | Not started | 4 |
+| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved, nothing built | 4 |
+| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | Last changes, then review | – |
+| 11 | GCC's tests and TACLeBench | **Running:** no wrong result on ARM and Lanai, the others not finished | – |
+| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, [internal errors](decisions.md#internal-errors-of-the-compiler) and ignored prefetching | Not started | 10, 11 |
+| 13 | [Large structures](decisions.md#large-structures-passed-by-value) | Not started | 2, 10 |
+| 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
+| 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9, 13 |
+| 16 | [Csmith](decisions.md#test-programs) | Not started | 10, 12, 13 |
+
+Then all tests on all ISAs run once, and the phase gets its summary.
+
+### Beside phase B
+
+| Work | Must be finished | State |
+|---|---|---|
+| [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
+| [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
+| [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are in review, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). Lanai is running. |
+| [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
+| [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
+| [LLVM's wrong rule for saturating shifts](decisions.md#a-wrong-combining-rule-in-llvm) | Any time | Started on a branch, paused |
+| Longer versions of GCC's tests, random mixes and Csmith | Any time | |
+| [The cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation, and tests for seven mistakes in unit 1 | Any time | Not started |
 
 ### Plan for phase A
+
+This is the first plan, with the content of each unit. [The list above](#before-phase-b) has the current order.
 
 Each unit is one subagent and one pull request in each repository that it changes. Units in the same wave run at the same time.
 
@@ -50,10 +81,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Questions | Block |
-|---|---|
-| [Q85](questions.md#q85-lanais-subtraction-with-carry), Lanai's subtraction with carry | Nothing |
-| [Q86](questions.md#q86-the-alignment-of-vectors-on-arm-after-the-trial), the alignment of vectors on ARM | Nothing. isa-spec #17 waits for it |
+None.
 
 ## 3. Instructions
 
@@ -322,6 +350,9 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q82: [an undefined value becomes 0](decisions.md#undefined-values), directly after the merge of the prover
 - 29 December 2026, Q83 and Q84: [two more undefined or forbidden cases on Lanai](decisions.md#what-the-manuals-leave-open)
 - 29 December 2026: [one more try with TrueBit's interpreter](decisions.md#independent-checks-of-the-isa-specifications), and what happens if it fails
+- 29 December 2026: [the order of the work before and beside phase B, and rules for long tests](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026, Q85: [Lanai's `subb`](decisions.md#independent-checks-of-the-isa-specifications), and a second run of the interpreter
+- 29 December 2026, Q86: [vectors on ARM are aligned like their elements](decisions.md#applying-rules-), and vectors of `_Bool` are an error
 
 ## 5. Merged pull requests
 
@@ -415,7 +446,7 @@ Committed directly to main:
 
 - 29 December 2026: TrueBit's interpreter was compiled and run in the sandbox. Then the safety check of Claude Code blocked the next step, which leaves two kinds of cases out of the comparison and runs it again. There is no result yet. The designer has the exact command and decides.
 
-- 29 December 2026: TrueBit's interpreter ran 30,990 cases for 178 of Lanai's 243 forms, without a mistake in our specification. 2,267 results differ, all explained: five mistakes of the interpreter, `subb` ([Q85](questions.md#q85-lanais-subtraction-with-carry)), and the load that Q83 forbids. It refuses 43 forms. 65 forms, almost all jumps, had no case because of a mistake in our draft of the test. A second run needs the designer's permission. Nothing is recorded yet.
+- 29 December 2026: TrueBit's interpreter ran 30,990 cases for 178 of Lanai's 243 forms, without a mistake in our specification. 2,267 results differ, all explained: five mistakes of the interpreter, `subb` ([Q85](decisions.md#independent-checks-of-the-isa-specifications)), and the load that Q83 forbids. It refuses 43 forms. 65 forms, almost all jumps, had no case because of a mistake in our draft of the test. A second run needs the designer's permission. Nothing is recorded yet.
 - 29 December 2026: with undefined shifts allowed only there (Q81), 115 of 120 programs in `tests/c` and all 36 runs of Embench from Google's Lanai backend are right. The other five are the two known bugs of that backend. These programs run 89 of the 243 forms. 59 forms are covered by neither source.
 
 ## 7. Summaries
