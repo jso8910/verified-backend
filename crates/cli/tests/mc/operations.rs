@@ -13,7 +13,11 @@ use rules::{
     operation::{Binary, OPERATIONS, Operation, Ternary},
 };
 
-use crate::{codegen::assert_error, rules as rule_file, run, tools::Tools};
+use crate::{
+    codegen::{assert_clear_error, assert_error},
+    rules as rule_file, run,
+    tools::Tools,
+};
 
 /// Zero, distances up to 32 and more, and the limits of numbers.
 const SPECIAL: [u32; 16] = [
@@ -297,13 +301,10 @@ pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
     for (intrinsic, bits, opcode) in unsupported {
         let input = tools.write("fixed-point.ll", &function("f", intrinsic, bits, 15));
         let output = tools.path("fixed-point.o");
-        let message = format!("the fixed-point operation {opcode} is not supported");
+        let message = format!("a fixed-point operation is not supported ({opcode})");
         for level in ["-O0", "-O2"] {
             let arguments = [level, "-c", "-o", output.to_str().unwrap()];
-            let run = tools.clang(&arguments, &input);
-            assert_error(&run, &message);
-            let is_crash = run.errors.contains("submit a bug report");
-            assert!(!is_crash, "{}", run.errors);
+            assert_clear_error(&tools.clang(&arguments, &input), &message);
         }
     }
 

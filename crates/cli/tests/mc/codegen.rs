@@ -50,6 +50,13 @@ pub fn mir_reg_of(model: &TargetModel, register: ArchitecturalRegister) -> Strin
     mir_reg(role)
 }
 
+/// The same as [`assert_error`], and checks that LLVM does not call it a crash.
+pub fn assert_clear_error(run: &Run, expected: &str) {
+    assert_error(run, expected);
+    let is_crash = run.errors.contains("submit a bug report");
+    assert!(!is_crash, "{}", run.errors);
+}
+
 /// Checks that the tool failed with the message `expected`.
 pub fn assert_error(run: &Run, expected: &str) {
     assert!(
@@ -62,6 +69,133 @@ pub fn assert_error(run: &Run, expected: &str) {
         "expected {expected:?} in stderr:\n{}",
         run.errors
     );
+}
+
+/// Checks that operations without rules, which LLVM cannot write with others, are
+/// clear errors.
+fn check_operations(compile: &impl Fn(&[&str], &Path) -> Run, tools: &Tools) {
+    let trap = "void f(int x) {\n  if (x)\n    __builtin_trap();\n}\n";
+    let trap = tools.write("trap.c", trap);
+    // Only debug information says in which line it is.
+    for (options, place) in [([].as_slice(), "trap.c:1:6: "), (&["-g"], "trap.c:3:5: ")] {
+        let run = compile(options, &trap);
+        assert_clear_error(&run, "__builtin_trap is not supported (G_TRAP)");
+        assert!(run.errors.contains(place), "{}", run.errors);
+    }
+    let sanitizer = ["-fsanitize=signed-integer-overflow", "-fsanitize-trap=all"];
+    let long = "unsigned long long f(void)";
+    let fence = "a fence such as __atomic_thread_fence is not supported (G_FENCE)";
+    for (code, options, message) in [
+        (
+            "int f(int x) { return x + 1; }".to_owned(),
+            sanitizer.as_slice(),
+            "a trap of a sanitizer is not supported (G_UBSANTRAP)",
+        ),
+        (
+            "void f(void) { __atomic_thread_fence(5); }".to_owned(),
+            &[],
+            fence,
+        ),
+        (
+            "void f(void) { __atomic_signal_fence(5); }".to_owned(),
+            &[],
+            fence,
+        ),
+        (
+            "void f(void) { __sync_synchronize(); }".to_owned(),
+            &[],
+            fence,
+        ),
+        (
+            format!("{long} {{ return __builtin_readcyclecounter(); }}"),
+            &[],
+            "__builtin_readcyclecounter is not supported (G_READCYCLECOUNTER)",
+        ),
+        (
+            format!("{long} {{ return __builtin_readsteadycounter(); }}"),
+            &[],
+            "__builtin_readsteadycounter is not supported (G_READSTEADYCOUNTER)",
+        ),
+        (
+            "int f(void) { return __builtin_flt_rounds(); }".to_owned(),
+            &[],
+            "__builtin_flt_rounds is not supported (G_GET_ROUNDING)",
+        ),
+    ] {
+        let file = tools.write("operation.c", &code);
+        assert_clear_error(&compile(options, &file), message);
+    }
+
+    // In LLVM IR, because `long double` has 128 bits only on some targets.
+    let two = |operation: &str| format!("%r = {operation} fp128 %a, %b\n  store fp128 %r, ptr %p");
+    let call = |name: &str, arguments: &str| {
+        format!("%r = call fp128 @llvm.{name}.f128({arguments})\n  store fp128 %r, ptr %p")
+    };
+    let one = |name: &str| call(name, "fp128 %a");
+    let both = |name: &str| call(name, "fp128 %a, fp128 %b");
+    let mut operations = vec![
+        ("G_FADD", two("fadd")),
+        ("G_FSUB", two("fsub")),
+        ("G_FMUL", two("fmul")),
+        ("G_FDIV", two("fdiv")),
+        ("G_FREM", two("frem")),
+        ("G_FMA", call("fma", "fp128 %a, fp128 %b, fp128 %a")),
+        ("G_FSQRT", one("sqrt")),
+        ("G_FMAXNUM", both("maxnum")),
+        ("G_FMINNUM", both("minnum")),
+        ("G_FMAXIMUMNUM", both("maximumnum")),
+        ("G_FMINIMUMNUM", both("minimumnum")),
+        ("G_FCEIL", one("ceil")),
+        ("G_FFLOOR", one("floor")),
+        ("G_FRINT", one("rint")),
+        ("G_FNEARBYINT", one("nearbyint")),
+        ("G_INTRINSIC_TRUNC", one("trunc")),
+        ("G_FPOW", both("pow")),
+        ("G_INTRINSIC_ROUND", one("round")),
+        ("G_INTRINSIC_ROUNDEVEN", one("roundeven")),
+        (
+            "G_FNEG",
+            "%r = fneg fp128 %a\n  store fp128 %r, ptr %p".to_owned(),
+        ),
+        ("G_FABS", one("fabs")),
+        (
+            "G_FCONSTANT",
+            "store fp128 0xL00000000000000003FFF000000000000, ptr %p".to_owned(),
+        ),
+        (
+            "G_FCMP",
+            "%c = fcmp olt fp128 %a, %b\n  store i1 %c, ptr %p".to_owned(),
+        ),
+    ];
+    for (opcode, instruction, other) in [
+        ("G_FPTRUNC", "fptrunc", "double"),
+        ("G_FPTOSI", "fptosi", "i32"),
+        ("G_FPTOUI", "fptoui", "i64"),
+    ] {
+        let code = format!("%r = {instruction} fp128 %a to {other}\n  store {other} %r, ptr %p");
+        operations.push((opcode, code));
+    }
+    for (opcode, instruction, other) in [
+        ("G_FPEXT", "fpext", "float"),
+        ("G_SITOFP", "sitofp", "i32"),
+        ("G_UITOFP", "uitofp", "i64"),
+    ] {
+        let code = format!(
+            "%x = load {other}, ptr %q\n  \
+             %r = {instruction} {other} %x to fp128\n  store fp128 %r, ptr %p"
+        );
+        operations.push((opcode, code));
+    }
+    for (opcode, operation) in operations {
+        let code = format!(
+            "define void @f(ptr %p, ptr %q) {{\n  %a = load fp128, ptr %p\n  \
+             %b = load fp128, ptr %q\n  {operation}\n  ret void\n}}\n"
+        );
+        let file = tools.write("long-double.ll", &code);
+        let what = "a calculation with 128-bit floating point";
+        let message = format!("{what} is not supported ({opcode})");
+        assert_clear_error(&compile(&[], &file), &message);
+    }
 }
 
 /// Checks that nothing unsupported is ignored without a message.
@@ -81,6 +215,8 @@ pub fn check_unsupported(tools: &Tools) {
     let variable = tools.write("thread-local.ll", "@x = thread_local global i32 0\n");
     let message = "thread-local variables are not supported: x";
     assert_error(&tools.llc(&["-o", "-"], &variable), message);
+
+    check_operations(&compile, tools);
 
     let plain = tools.write("plain.c", "extern int x;\nint f(void) { return x; }");
     compile(&[], &plain).succeeded();

@@ -56,6 +56,14 @@ Generated targets use only GlobalISel, because its last pass can be replaced alo
 |---|---|
 | Combining rules of the ISA's own | Slower code in some cases. The LLM [will supply them](decisions.md#combining-). |
 | A model of the CPU's timing | LLVM cannot order instructions for speed. |
+| Stopping the program with `__builtin_trap` | An error that names it, as for all operations up to 128-bit floating point |
+| Traps of sanitizers, with `-fsanitize-trap` | An error |
+| Fences, such as `__atomic_thread_fence`, `__atomic_signal_fence` and `__sync_synchronize` | An error |
+| `__builtin_readcyclecounter` | An error |
+| `__builtin_readsteadycounter` | An error |
+| `__builtin_flt_rounds`, the current rounding mode | An error |
+| Most [fixed-point operations](work-list.md#the-catalogue) | An error |
+| Calculations, comparisons and conversions with 128-bit floating point, which some ABIs use for `long double` | An error |
 | Inline assembly | An error |
 | `musttail` calls | An error. Other tail calls become normal calls. |
 | Stack objects with more alignment than the stack has | An error |
