@@ -716,6 +716,14 @@ fn registers_that_must_differ() {
     // Nothing can keep two operands apart that are only read.
     let (mut machine, abi) = toymin();
     require_different(&mut machine, "add", ["ra", "rb"]);
+    // The work list says so before anyone writes a rule with it.
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let list = WorkList::new(&model, &RuleSet::parse(&model, "").unwrap()).unwrap();
+    let [add] = &list.instructions[..] else {
+        panic!("{:?}", list.instructions);
+    };
+    assert_eq!((add.name.as_str(), add.is_usable), ("ADD", false));
+    assert!(add.reason.contains("for `ra` and `rb`"), "{}", add.reason);
     fails(
         (machine, abi),
         "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b",
