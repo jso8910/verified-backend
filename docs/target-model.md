@@ -100,7 +100,7 @@ Not described:
 
 ### Accesses that a specification leaves out
 
-`isa-spec` describes a load as the value of a register write. Registers such as RISC-V's `x0`, or Lanai's `r1` with the value -1, never change. Then there is no write, and `LW rd=zero` then loads nothing in the specification. But RISC-V's manual says that it "must still raise any exceptions and cause any other side effects". A proof would not notice such a load. So `accesses.rs` refuses every access that a register's number switches off, in all sequences and in the check of rules (provisional, Q53 in the [open questions](questions.md)). An access that depends on a flag, or on the list of registers of ARM's `ldm`, is different. There the manual itself says that nothing is accessed.
+`isa-spec` describes a load as the value of a register write. Registers such as RISC-V's `x0`, or Lanai's `r1` with the value -1, never change. Then there is no write, and `LW rd=zero` then loads nothing in the specification. But RISC-V's manual says that it "must still raise any exceptions and cause any other side effects". A proof would not notice such a load. So `accesses.rs` refuses every access that a register's number switches off, in all sequences and in the check of rules ([decision](decisions.md#details-of-proofs)). An access that depends on a flag, or on the list of registers of ARM's `ldm`, is different. There the manual itself says that nothing is accessed.
 
 Other things can also disappear for some operands. They are harmless, or still count:
 

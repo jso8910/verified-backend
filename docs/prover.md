@@ -4,7 +4,7 @@
 
 Not built: stored proofs, and with them `vb generate` without `--allow-unproved`, `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-).
 
-The design is [decided](decisions.md#prover). The parts marked with a question below are provisional.
+The design is [decided](decisions.md#prover), also in its [details](decisions.md#details-of-proofs).
 
 ## What it does
 
@@ -17,9 +17,9 @@ For a `select` rule: take any registers that LLVM may choose, any values in them
 - reads only memory that the pattern reads, because another address could be invalid or `volatile`, and
 - consists of valid instructions, each with operands that fit.
 
-If the instructions are undefined for a state in which the behavior of the pattern is defined, the rule is wrong, also if nothing uses the result ([Q47](questions.md)).
+If the instructions are undefined for a state in which the behavior of the pattern is defined, the rule is wrong, also if nothing uses the result ([decision](decisions.md#what-the-manuals-leave-open)).
 
-For a `rewrite` rule: whenever the pattern has a defined result, the replacement has one too, and the values are equal. Whenever the behavior of the pattern is defined, so is that of the replacement. It loads and stores exactly the same bytes ([Q49](questions.md)). This needs no ISA, except for whether accesses must be aligned.
+For a `rewrite` rule: whenever the pattern has a defined result, the replacement has one too, and the values are equal. Whenever the behavior of the pattern is defined, so is that of the replacement. It loads and stores exactly the same bytes. This needs no ISA, except for whether accesses must be aligned.
 
 ## How it works
 
@@ -39,12 +39,12 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 2. The result, the store or the branch is that of the pattern.
 3. Every register of the ISA keeps its value, except those that the rule may change. The proof goes through all of them, flags included, by their numbers. The PC afterwards is the address of the next instruction, or the label of a branch.
 4. Memory at one unknown address, so at every address, holds what the pattern leaves there.
-5. The instructions load and store exactly what the pattern does, each access once and with the same size ([Q49](questions.md)).
+5. The instructions load and store exactly what the pattern does, each access once and with the same size. This is a [known limit](#known-limits).
 6. The pattern has a result for some input. Otherwise the rule can never apply.
 
-If a register operand and an instruction's implicit write can be the same register, the rule is unsupported ([Q50](questions.md)). No hand-written rule has this.
+If a register operand and an instruction's implicit write can be the same register, the rule is unsupported. This is a [known limit](#known-limits) too.
 
-A rule with more than one instruction that writes the stack pointer is unsupported too (provisional, [Q58](questions.md)). In between, it could be above data on the stack that is still in use. An interrupt could overwrite this data, which no comparison of the state before and after shows.
+A rule with more than one instruction that writes the stack pointer is unsupported too. In between, it could be above data on the stack that is still in use. An interrupt could overwrite this data, which no comparison of the state before and after shows. No hand-written rule names the stack pointer in two instructions. **This check has a gap:** it misses a result that the compiler puts in the stack pointer, such as `$dst` of `add_late` on ARM. An exact check without this gap is [decided](decisions.md#the-stack-pointer-inside-a-rule), and not built.
 
 ### Which registers a proof is about
 
@@ -74,7 +74,7 @@ Nothing is assumed about the values in registers. Even the alignment of the stac
 
 ### What the compiler relies on besides the proofs
 
-Two rules that are each proved can still give a wrong program together. For example, ARM's `select` rule compares, and then multiplies if the numbers were equal. The compiler may have to copy a register between these two instructions. A copy with `adds` is correct alone, but it destroys the flags of the comparison (provisional, [Q54](questions.md)).
+Two rules that are each proved can still give a wrong program together. For example, ARM's `select` rule compares, and then multiplies if the numbers were equal. The compiler may have to copy a register between these two instructions. A copy with `adds` is correct alone, but it destroys the flags of the comparison. So such code [must change nothing that is in use](decisions.md#details-of-proofs).
 
 These facts about LLVM's order of passes matter here:
 
@@ -102,7 +102,7 @@ We made this list by looking for every use of `RuleSelector` and `BuildMI` in th
 
 ### Undefined results
 
-[How they spread](decisions.md#prover) is defined exactly, and `tree.rs` is the only code for it. If the operand of a division is undefined, the pattern counts as defined whenever some value would make it so, and the replacement only if all values do ([Q51](questions.md)).
+[How they spread](decisions.md#prover) is defined exactly, and `tree.rs` is the only code for it. If the operand of a division is undefined, the pattern counts as defined whenever some value would make it so, and the replacement only if all values do ([decision](decisions.md#details-of-proofs)).
 
 ### Symbols and jumps
 
@@ -124,7 +124,7 @@ Z3 can take hours to compare two products. Before it gets a claim, `crates/model
 | Words near the code | The proof may assume that the word holds the value. `WordPlacement.cpp` is trusted to put it there. |
 | Delay slots | The proof is about the instructions of the rule alone, as if a no-operation was in the slot. The pass that fills them is trusted. |
 | Fixed facts | Registers such as RISC-V's `x0` have a known value, which the ABI states. |
-| Loads into registers that never change | The ISA specifications leave out such a load, but a processor may still make it. Rules with one are [refused](target-model.md#accesses-that-a-specification-leaves-out) (provisional, Q53 in the [open questions](questions.md)). |
+| Loads into registers that never change | The ISA specifications leave out such a load, but a processor may still make it. Rules with one are [refused](target-model.md#accesses-that-a-specification-leaves-out) ([decision](decisions.md#details-of-proofs)). |
 | Undefined results | Division by zero, shifts by 32 or more, and unaligned accesses. A rule may do anything there, but only if the *pattern* is undefined. If only the result of the pattern is undefined, the rule may give any result, but must not do anything else. [How undefined results spread](decisions.md#prover) is defined exactly. |
 
 ### Answers and records
@@ -137,6 +137,17 @@ An attempt has one of four answers, and only the first one lets a rule be used:
 - **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
 
 A rule that can never apply, because its condition is never true or no operand can hold its numbers, would be proved without saying anything. It is refused as an error.
+
+### Known limits
+
+The prover refuses these rules although they can be correct:
+
+- **A rule cannot split a memory access,** or join two. It must make exactly the accesses of its pattern, each once and with the same size. Two loads of a byte instead of one load of 16 bits would be wrong for `volatile`, and a rule cannot tell whether an access is `volatile`. An ISA without an instruction for some size needs the legalizer to split the access before rules apply.
+- **An instruction that also writes a fixed register which LLVM uses for values is unsupported,** unless the rule names that register with `-> register`. An example is `mul` of x86, which always writes the upper half of the product to `edx`. `Rules.cpp` does not check whether such a register is in use. It affects no hand-written rule. When an ISA needs such an instruction, `Rules.cpp` has to learn this check first.
+
+Both are [decided](decisions.md#details-of-proofs).
+
+### Stored proofs
 
 **Not built:** The result is stored with a hash of everything that it depends on: the rule, the ISA specification, the ABI, the meanings of operations and the version of the prover. If one of them changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-). [Where the proofs are](decisions.md#prover) is decided.
 
@@ -164,20 +175,20 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
 
-On 29 December 2026, 575 of the 578 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction, and the third is long. On a busy computer, the median time of a proof was 0.3 seconds, and the slowest took 6.4.
+On 29 December 2026, 578 of the 581 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. On a very busy computer, the median time of a proof was 0.4 seconds, and the slowest took 6.6. With a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 
 | ISA | Proved | Unknown |
 |---|---|---|
-| ARM7TDMI | 88 | 0 |
+| ARM7TDMI | 90 | 0 |
 | Lanai | 89 | 0 |
 | OpenRISC | 110 | 3 |
 | RV32IM | 65 | 0 |
 | toyflags | 50 | 0 |
 | toymin | 46 | 0 |
 | toymixed | 71 | 0 |
-| toyshort | 56 | 0 |
+| toyshort | 57 | 0 |
 
-The same day, all 13955 changed rules of the eight ISAs were tried, with 5 to 20 seconds for each:
+The same day, all 13955 changed rules of the eight ISAs were tried, with 5 to 20 seconds for each. This was before the fixes for the review and with 578 hand-written rules. It was not repeated since:
 
 | Answer | Changed rules |
 |---|---|
