@@ -541,7 +541,7 @@ And at about 16:45:
 >
 > Quality, tests and reviews stay as they are.
 
-And at about 17:00:
+And at about 16:50:
 
 > Most of phase B hardly needs LLVM builds or the queue. So use the waiting time of phase A:
 >
@@ -825,6 +825,7 @@ Committed directly to main:
 - 29 December 2026: **three proved rules together give a wrong program,** found by the review of the undefined values with rules that it wrote for this. No hand-written rule is affected. The proof gives an operand one value, but a rewrite that uses it twice lets the compiler calculate it with two different rules. [The fix](decisions.md#one-value-one-calculation) is decided.
 - 29 December 2026: Google's Lanai backend aligns a vector on the stack to 16 bytes, but the stack only to 8, and then calculates some addresses wrongly (`volatile_structs`). LLVM's issues with "Lanai" in the title have no report of it. Nothing was reported to LLVM.
 - 29 December 2026: LLVM's GlobalISel limits a variable index of a vector without a `freeze` (`clampVectorIndex`), and its older instruction selector has one. With our proofs, a program could then read or write outside of the vector: [the fix](decisions.md#an-undefined-index-of-a-vector). Nothing was reported to LLVM.
+- 29 December 2026: **the reviewer of #36 showed the wrong program for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector).** With 57 proved rules that it wrote for this, LLVM IR for RV32IM reads and writes at unmapped addresses. With a `freeze` on the index, 2,160 calls gave no wrong result, and neither did 7,680 calls of functions with many other operations. Not covered: other ISAs, division, floating point, fixed point, saturating shifts and unusual widths.
 
 ## 7. Summaries
 
