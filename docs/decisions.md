@@ -591,7 +591,7 @@ Decided on 29 December 2026, after an agent compared the assembly of about 780 s
 
 ### Line numbers and debug information
 
-Decided on 29 December 2026. Not built. With only the required rules, `-g` changed the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: `generateCopiesIfRequired` in `CSEMIRBuilder.cpp` treats an equal instruction differently if there is a line number, in LLVM 23.1.7 and in main on that day.
+Decided on 29 December 2026. Built, except that errors of later passes name the file. With only the required rules, `-g` changed the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: `generateCopiesIfRequired` in `CSEMIRBuilder.cpp` treats an equal instruction differently if there is a line number, in LLVM 23.1.7 and in main on that day.
 
 - **Our compiler removes the line numbers before instruction selection,** and not only the descriptions of variables. Then no later pass can be influenced, and `llvm/fixed.patch` does not change.
 - **Everything that can be found before that is checked before it,** so that these errors keep their line. Lines of errors in inline assembly stay too. Errors of later passes name the operation, the function and, if it is known, the file.

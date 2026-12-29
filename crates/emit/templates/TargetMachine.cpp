@@ -12,7 +12,7 @@
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
-#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/DebugInfo.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/PassRegistry.h"
@@ -48,16 +48,17 @@ using namespace llvm;
 
 namespace {
 
-/// Leaves out what `-g` says about variables. Debug information is not
-/// supported, and passes could otherwise make other code because of it. The
-/// lines of the source stay, for error messages.
+/// Leaves out what `-g` adds, also the lines of the source. Debug information is
+/// not supported, and later passes could make other code because of it: LLVM's
+/// `CSEMIRBuilder::generateCopiesIfRequired` does if an instruction has a line.
+/// Errors that need the line must come before this. Those about inline assembly
+/// have it in `!srcloc`, which stays.
 class @ID@IRTranslator : public IRTranslator {
 public:
   using IRTranslator::IRTranslator;
 
   bool runOnMachineFunction(MachineFunction &MF) override {
-    for (Instruction &I : instructions(MF.getFunction()))
-      I.dropDbgRecords();
+    stripDebugInfo(MF.getFunction());
     return IRTranslator::runOnMachineFunction(MF);
   }
 };
