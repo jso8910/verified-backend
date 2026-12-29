@@ -67,6 +67,16 @@ When should the exact check be built?
 
 Blocks the exact check, and with d also the merge of the prover.
 
+### Q69. Calculations with vectors in C
+
+[Decided](decisions.md#version-1): version 1 has no vectors. Normal C still needs to copy them, because LLVM makes such copies by itself, and that is being fixed with the known crashes. GCC's vector extension can also calculate with them, as in `a + b` for two vectors of four `int`. 23 of GCC's test programs use vectors, and `pr23135`, which used up the memory, is one of them. It is not counted yet how many of them calculate.
+
+- **a. Integer calculations are done element by element, with the rules for normal integers (recommended).** It needs no vector instructions, no patch and no new rules, only about one line in the compiler for each group of operations. Comparisons and floating point with vectors stay clear errors.
+- **b. Everything, also comparisons and floating point.** More work, and more to test.
+- **c. All calculations stay a clear error.** The programs that need them stay on the list of known failures.
+
+Blocks only these test programs.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions

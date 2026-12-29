@@ -56,6 +56,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q68](questions.md#q68-the-stack-pointer-as-an-ordinary-result): the stack pointer as an ordinary result | The exact check of the stack pointer |
 | [Q64](questions.md#q64-helping-the-solver-with-remainders): helping the solver with remainders | Proofs of `remu` and `rems` on OpenRISC |
 | [Q66](questions.md#q66-c-features-that-stop-the-compiler): C features that stop the compiler | The fix of `modf` |
+| [Q69](questions.md#q69-calculations-with-vectors-in-c): calculations with vectors in C | Some of GCC's test programs |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
