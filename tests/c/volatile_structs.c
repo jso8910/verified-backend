@@ -13,7 +13,11 @@ typedef struct { THREE(uint16_t) } halves_3;
 typedef struct { FIVE(uint16_t) } halves_5;
 typedef struct { uint32_t a; volatile uint32_t b; } words_2;
 typedef struct { uint32_t a, b; volatile uint32_t c; uint32_t d; } words_4;
+typedef struct { THREE(uint32_t) } words_3;
 typedef struct { FIVE(uint32_t) } words_5;
+typedef struct { FIVE(uint32_t) uint32_t f; } words_6;
+typedef struct { FIVE(uint32_t) uint32_t f, g; } words_7;
+typedef struct { FIVE(uint32_t) uint32_t f, g, h, i; } words_9;
 typedef struct { THREE(uint64_t) } longs_3;
 typedef struct { FIVE(float) } floats_5;
 typedef struct { THREE(double) } doubles_3;
@@ -26,7 +30,8 @@ typedef struct { _Alignas(4) uint8_t a; uint8_t b; volatile uint8_t c; uint8_t d
 
 #define ALL(F)                                                                 \
     F(bytes_3) F(bytes_5) F(halves_3) F(halves_5) F(words_2) F(words_4)        \
-    F(words_5) F(longs_3) F(floats_5) F(doubles_3) F(pointers_3)               \
+    F(words_3) F(words_5) F(words_6) F(words_7) F(words_9)                     \
+    F(longs_3) F(floats_5) F(doubles_3) F(pointers_3)                          \
     F(packed_halves_5) F(packed_words_5) F(packed_longs_3)                     \
     F(packed_pointers_3) F(aligned_bytes_4)
 

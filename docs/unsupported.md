@@ -66,9 +66,10 @@ The generator refuses an ISA in either of these cases:
 Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for every target:
 
 - Vectors can be copied, and their elements read and written.
-- Calculations with vectors are errors. So are functions that get or return a vector in registers. The error names the operation, and the function.
-- Vectors of `_Bool`, which only Clang has, are errors too. In memory, eight of their elements share a byte.
-- A vector is aligned like its elements. [Whether this stays is open](questions.md#q77-the-alignment-of-vectors-again-the-reason-was-wrong), because it differs from two ABIs:
+- Calculations with vectors are errors, which name the operation and the function.
+- Functions cannot get or return vectors in registers yet. The error names the function. Large vectors, which go through memory, work.
+- Vectors of `_Bool`, which only Clang has, are errors too. In memory, eight of their elements share a byte. If their number is no multiple of 8, Clang itself can stop with an assertion, because it and LLVM disagree about the size.
+- A vector is aligned like its elements. This differs from two ABIs. [Whether ARM should follow its ABI is open](questions.md#q86-the-alignment-of-vectors-on-arm-after-the-trial), because a trial showed that normal C can then get errors:
 
 | ISA | Alignment of vectors in the ABI | Ours |
 |---|---|---|
