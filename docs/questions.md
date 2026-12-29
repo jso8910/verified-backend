@@ -4,23 +4,6 @@ Only the designer answers these. The most urgent come first. Answer in the chat,
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## For phase C, the optimization harness
-
-### Q29. Benchmarks for a kind of application
-
-If more programs are added, the user of the tool could choose which ones count, depending on what the backend is for, such as signal processing or interpreters. How?
-
-- **a. Named profiles (recommended).** A file lists the programs, and each one has one or more kinds. A run names a profile, such as `general` or `signal-processing`, which gives each kind a weight in the geometric mean. `general` is the default and uses everything. All test programs must still pass in every profile, so a profile changes only what is optimized.
-- **b. The user lists single programs.** More freedom, but runs are harder to compare, and it is easy to choose too few.
-
-Recommended for both:
-
-- Each profile keeps a hidden half. A group that is hidden in one profile is hidden in all, so that no run can learn from it.
-- The final report also shows the result for `general`, so that everybody sees what the special profile costs other programs.
-- The list of programs is such a file from the start, in phase B. The profiles come when there are enough programs for them.
-
-Blocks nothing now. The profiles need an answer before they are built.
-
 ## For the first runs, step 5
 
 ### Q18. Models and repetitions

@@ -372,7 +372,14 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
   - It is made once, for all ISAs and runs, after programs were left out that execute too few instructions or are too slow. Claude measures first, then proposes both limits.
 - **The geometric mean** first combines the programs inside each group, then the groups. It is shown for all groups, and also separately for integer and floating-point groups, because the latter mostly run the same library functions.
 - **The programs in `tests/c`** do not count in the mean. They test correctness, and agents can still see their numbers.
-- **Is the benchmark representative?** The compiler gets optimized for it, so it matters a lot. Claude evaluates whether these programs are like the ones that the compiler will compile, before the first full run of the optimization harness, and proposes more if they are not. More programs can be added later too. The designer's idea for then: a setting chooses the programs by the kind of application that the backend is for. [How](questions.md#q29-benchmarks-for-a-kind-of-application) is open.
+- **Is the benchmark representative?** The compiler gets optimized for it, so it matters a lot. Claude evaluates whether these programs are like the ones that the compiler will compile, before the first full run of the optimization harness, and proposes more if they are not. More programs can be added later too. Until this is done, the programs are good enough for development, but not for general claims. Every report says so, and the [README](../README.md) says it first.
+- **Named profiles** choose what the optimization is for (decided on 29 December 2026, to be built later, when there are enough programs):
+  - A file lists the programs, each with one or more kinds of application. This file exists from the start, in phase B.
+  - A run names a profile, such as `general` or `signal-processing`, which gives each kind a weight in the geometric mean. `general` is the default and uses everything.
+  - All test programs must pass in every profile, so a profile changes only what is optimized.
+  - Each profile keeps a hidden half. A group that is hidden in one profile is hidden in all.
+  - The final report also shows the result for `general`.
+  - Different kinds of embedded work come first. Servers and inference are ideas for the future, because version 1 has no floating-point or vector instructions.
 
 ## Development †
 

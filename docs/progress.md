@@ -43,7 +43,6 @@ All are in [questions](questions.md), with options, a recommendation and what th
 
 | Questions | Block |
 |---|---|
-| [Q29](questions.md#q29-benchmarks-for-a-kind-of-application), benchmarks for a kind of application | Nothing yet |
 | [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
 | [Q30](questions.md#q30-two-inputs-that-must-differ), two inputs that must differ | Nothing |
 
@@ -181,6 +180,7 @@ Summaries:
 - **28 December 2026, on open questions.** In the designer's words: "let me know at any point if there are any other questions which need to be dealt with later, because i want to avoid the run stopping overnight. you can ask them nonblocking (perhaps open up a file with them so i can easily see them) and ill respond. try to surface questions early if possible". So open questions now have their home in [questions](questions.md), not in the "Open" section of decisions.md, and include those of later phases.
 - **29 December 2026, on answered questions.** "once you document the responses to the questions and if the questions are fully resolved, make sure to remove them from questions.md!"
 - **29 December 2026, on test programs.** "we need more test programs than just embench. start looking for a larger and more comprehensive testsuite which would work with our setup"
+- **29 December 2026, on claims.** The benchmarks are good enough for development, "but not yet for general claims. but this should certainly be flagged in advance of any writeup or report." This applies to every summary of this work too.
 
 ## 4. Decisions
 
@@ -206,6 +206,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q26: [test programs](decisions.md#test-programs)
 - 29 December 2026, Q27: [prefetching is ignored](decisions.md#applying-rules-)
 - 29 December 2026, Q28: [groups of programs and the hidden half](decisions.md#test-programs), and evaluating whether the benchmark is representative
+- 29 December 2026, Q29: [named profiles](decisions.md#test-programs), and [an experiment with two of them](next-steps.md#future-experiments)
 
 ## 5. Merged pull requests
 
