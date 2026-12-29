@@ -20,7 +20,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | | Work | State | Waits for |
 |---|---|---|---|
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
-| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Reviewed,** no false proof left. Main is merged into it, and its last tests are running | – |
+| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Reviewed,** also its last merge with main. `cargo test` passes, and the proofs of all rules are running | – |
 | 3 | [Undefined values](decisions.md#undefined-values) | Preparing: a list of LLVM's passes | 2 |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Must follow the prover's changes, then review | 2 |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | Not started | 3, 4 |
@@ -81,7 +81,9 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None.
+| Question | Blocks |
+|---|---|
+| [Q90](questions.md#q90-the-cost-of-an-instruction-that-the-processor-does-not-have), the cost of `l.adrp` | The merge of the cost tables in the specifications |
 
 ## 3. Instructions
 
