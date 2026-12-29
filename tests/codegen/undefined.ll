@@ -91,6 +91,9 @@ define i32 @frozen_shift(i32 %a, i32 %b, i32 %t) {
   ret i32 %two
 }
 
+; Here, an instruction calculates %shifted when the program runs, so no value is
+; undefined in the machine code. This test also passes without the replacement
+; of undefined values by 0. It shows that a copy is enough for `freeze` of poison.
 define i32 @frozen_shift_by_operand(i32 %a, i32 %b, i32 %t) {
   %shifted = shl i32 %a, %t
   %x = freeze i32 %shifted
@@ -336,6 +339,9 @@ define i32 @select_shifted(i32 %a, i32 %b, i32 %t) {
   ret i32 %x
 }
 
+; Here, an instruction calculates %shifted when the program runs, so no value is
+; undefined in the machine code. This test also passes without the replacement
+; of undefined values by 0. It shows that a rule may read such a value twice.
 define i32 @select_shifted_by_operand(i32 %a, i32 %b, i32 %t) {
   %far = or i32 %b, 32
   %shifted = shl i32 %b, %far
