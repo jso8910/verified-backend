@@ -81,9 +81,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Questions | Block |
-|---|---|
-| [Q87](questions.md#q87-short-versions-of-gccs-tests-and-taclebench), short versions of GCC's tests and TACLeBench | Only these |
+None.
 
 ## 3. Instructions
 
@@ -355,6 +353,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [the order of the work before and beside phase B, and rules for long tests](decisions.md#order-of-the-work-and-long-tests)
 - 29 December 2026, Q85: [Lanai's `subb`](decisions.md#independent-checks-of-the-isa-specifications), and a second run of the interpreter
 - 29 December 2026, Q86: [vectors on ARM are aligned like their elements](decisions.md#applying-rules-), and vectors of `_Bool` are an error
+- 29 December 2026, Q87: [short and complete versions of GCC's tests and TACLeBench](decisions.md#order-of-the-work-and-long-tests)
 
 ## 5. Merged pull requests
 
@@ -454,6 +453,8 @@ Committed directly to main:
 
 - 29 December 2026: Claude Code's safety check blocked the second run of TrueBit's interpreter before it started. It is given up for good, as decided. The draft and the downloaded copy are removed. The first run compared 135 of Lanai's 243 forms, and showed no mistake of ours. Of all forms, the programs from Google's backend never run 154. 81 are covered by neither. The ten forms of `subb` come on top, because the interpreter calculates them differently.
 - 29 December 2026: GCC's tests and TACLeBench ran completely on seven ISAs, without a wrong result of our compiler. They found six kinds of errors while compiling, one mistake in our simulator and three in our test scripts. Seven to twelve programs need more steps than allowed on Lanai and the toy ISAs, above all `ammunition` and `pm`.
+
+- 29 December 2026: the review of isa-spec #18 found that two of ARM's forms, `LDR_RRX_PC_COND` and `LDR_RRX_PRE_PC_COND`, were never executed in the comparison with QEMU, because their condition was false in every recorded run. So 887 forms were compared, and not 889. The test must notice this from now on.
 
 ## 7. Summaries
 
