@@ -6,25 +6,26 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q112. Does the work list show a copy that only one rule needs?
+### Q117. What does the work list say about an entry that it could not decide?
 
-Some rules pass a value in a fixed register, and the compiler may then have to insert a copy. If the ISA has no rule for a copy that changes nothing else, `vb check-rules` and `vb generate` refuse the rule set, with the reason. The work list does not show this today, so it can look complete for a rule set that `vb generate` refuses. You decided that what copies need becomes required entries. But this copy is only needed if a certain rule exists, and not by programs in general.
+The list follows the compiler step by step, and gives up after 20 nested or 40 followed rewrites (`crates/rules/src/compiler.rs` on the branch). It then shows a warning, but still says `covered`. The page says that covered means "the compiler can always do it". The review of #29 found this with rules that take 1000 away from a large constant again and again. I checked the code, but did not repeat the example.
 
-I checked in the code that `vb` can call this check for the work list too (`crates/cli/src/main.rs`). The rest comes from the agent that builds the list.
+- **a. A required entry that could not be decided is open, with this reason (recommended).** The list then never promises too much. `vb generate` also refuses rules that are right but need this many rewrites. None of the hand-written ones do.
+- **b. A state of its own, "not decided",** which `vb generate` accepts with a warning. Then a compiler can fail that the list let through.
+- **c. It stays,** and the page and `--json` say that such an entry is not certain.
 
-- **a. No entry, but `vb work-list` runs the same check and shows the reason at the end, also with `--json` (recommended).** Then the list never looks complete if `vb generate` would refuse the rules, and no code moves.
-- **b. A required entry that exists only if a rule needs it.** An agent of the harness could then be given this entry. But about 300 lines have to move from `crates/emit` to `crates/rules`, in a file that the stack pointer changes right now.
-- **c. Nothing changes,** and docs/work-list.md says that the other two commands check it.
+Blocks the merge of #29.
 
-Blocks only this detail of #29.
+### Q118. When is a crash with very many arguments fixed?
 
-### Q113. May a row in a table of costs name a single form of an instruction?
+Valid C stops the generated compilers with "Incomplete scavenging after 2nd pass" if a call puts very many arguments on the stack. The review of #29 found it, and #29 does not cause it. I repeated it with main's compiler: on toyshort, a call with 256 `int` arguments works and one with 257 fails. One program with 600 fails on RV32IM, and one with 8,300 on Lanai. The compiler reserves a few slots for moments when no register is free. They lie above the arguments, and then no load or store can reach them without a free register. No rule can solve this. The C standard only promises 127 arguments. The mistake stops the compiler, and gives no wrong program.
 
-You decided that a row names one or more instructions, and that all their assembly forms get its cost. The approved numbers need an exception: an ARM calculation costs 2 with a shift by a register, and 1 otherwise. In our specification, both are forms of the same instruction. Lanai's stores with a shift in the address need this too. The branch has it already: a row for `INSTRUCTION/FORM` counts before the row of its instruction. The reviewer noticed that this goes beyond the decision, and found all 1,276 costs right.
+It will matter more with [large structures](decisions.md#large-structures-passed-by-value), because an ABI can put a whole structure among the arguments.
 
-- **a. Yes (recommended).** The check that no form is left out stays the same.
-- **b. No.** The cost must then come from the fields of the instruction, which is harder to read, and may not be possible for every form.
+- **a. Together with large structures, beside phase B (recommended).** It would then be finished before the first full run with an LLM, as large structures must be. Until then, the documentation names the limit.
+- **b. Now, with the internal errors of phase A** (12). This makes phase A longer.
+- **c. Later than version 1,** as a documented limit.
 
-Blocks the merge of [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20).
+Blocks nothing now.
 
-The next one is Q114.
+The next one is Q119.

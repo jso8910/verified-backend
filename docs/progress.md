@@ -20,16 +20,16 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | | Work | State | Waits for |
 |---|---|---|---|
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
-| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** Lanai passed after the merge. The other ISAs run together with 10 | – |
+| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** ARM, OpenRISC, toyshort and Lanai pass on it. The other four run now, together with 10 and #34 | – |
 | 3 | [Undefined values](decisions.md#undefined-values) | **Being tested and read by a reviewer.** Without the fix, 16 of 29 test functions give a wrong result on each of OpenRISC, ARM and toyshort. The build with the fix runs. | – |
-| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built** on the merged prover, in review. Its tests wait in the queue. | – |
+| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built and reviewed.** The review found three points to correct before the merge, and Q117 | – |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | 3 for its merge. Its part for the work list waits for 4 |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
 | 8 | Finding operations | Not started | 4 |
-| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications is built, [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20), and reviewed: all costs are right, two small points to fix. The simulator gets the next free place for a writer | 4, only for its second part |
-| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Reviewed,** nothing left to fix. All eight ISAs run on it together with the prover, which also replaces the runs on main after #30 | – |
-| 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. **Reviewed:** four points are fixed, and the reviewer looks at them again. Its last tests wait for 10, and [a higher step limit](#6-problems) for numbers | 10 |
+| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications is built, [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20), and reviewed: all costs are right, and its author fixes two small points. Waits for its last tests. The simulator is being changed | 4, only for its second part |
+| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** The other five ISAs run now, together with [#34](https://github.com/jso8910/verified-backend/pull/34) | – |
+| 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. **Reviewed:** four points are fixed, and the reviewer looks at them again. Its last tests wait for 10, and [the list of large programs](decisions.md#test-programs) is being added | 10 |
 | 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10 | 10, 11 |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
 | 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
@@ -42,7 +42,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 |---|---|---|
 | [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
-| [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is reviewed, and its last tests come right after the merge of 10. A reader still has to compare 154 forms with the manual. |
+| [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is reviewed, joined with 10, and all eight ISAs run on it. A reader still has to compare 154 forms with the manual. |
 | [The fact about division](decisions.md#a-fact-about-division), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | The fact is built, [#35](https://github.com/jso8910/verified-backend/pull/35), and waits for its last tests and a review. `remu` and `rems` are proved. |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
@@ -85,7 +85,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 | Wave | Unit | Content | Needs |
 |---|---|---|---|
 | 1 | B1. Rules from a file | One pseudo-instruction for each description, and `llc` reads the rules for a trial from a file. A test compares its output with that of the final compiler. | 3, 4 |
-| 1 | B2. State of a run | Submitting, checking and removing rules, the log, stopping and continuing, `rules/ISA/RUN/`. All tools as plain functions, and the scripted client that plays an agent in `cargo test`. | 4, 7 |
+| 1 | B2. State of a run | Submitting one or more rules, with [the check of `vb generate`](decisions.md#harnesses-for-the-llm), checking and removing them, the log, stopping and continuing, `rules/ISA/RUN/`. All tools as plain functions, and the scripted client that plays an agent in `cargo test`. | 4, 7 |
 | 1 | B3. Search | Every instruction, every sequence of two, then three, and the constants in them. It also reads single instructions as larger patterns. Costs of sequences, and `search_sequence`. High effort, but it is not trusted. | 7, 8, 9 |
 | 2 | B4. Server and prompts | The MCP server over HTTP with a key for each run, progress messages, limits for the size of a submission, `vb prompt` and `prompts/selection/agent.md`. It also shows [the built-in facts](decisions.md#facts-and-the-proof-helper). | B2 |
 | 2 | B5. Runner | Starts the agents, counts weighted tokens, pauses at a rate limit, continues, gives an entry to a second agent, and stops at the budget. Small tests with Haiku 5.5 on toymin. | B2 |
@@ -116,8 +116,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q112](questions.md#q112-does-the-work-list-show-a-copy-that-only-one-rule-needs), a copy that only one rule needs | One detail of #29 |
-| [Q113](questions.md#q113-may-a-row-in-a-table-of-costs-name-a-single-form-of-an-instruction), rows for single forms | The merge of the cost tables in the specifications |
+| [Q117](questions.md#q117-what-does-the-work-list-say-about-an-entry-that-it-could-not-decide), entries that the work list cannot decide | The merge of #29 |
+| [Q118](questions.md#q118-when-is-a-crash-with-very-many-arguments-fixed), a crash with very many arguments | Nothing now |
 
 ## 3. Instructions
 
@@ -579,6 +579,10 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q108 to Q110: [size, several rules and constants when costs are compared](decisions.md#costs-before-the-proof)
 - 29 December 2026, Q111: [when the orchestrator is asked about scope](decisions.md#areas-of-the-optimization-harness), rules that belong together, and the restrictions on areas as a trial
 - 29 December 2026: [MicroBlaze still counts as unseen after the accident](decisions.md#log-of-exceptions), and searches leave its folder out
+- 29 December 2026, Q112: [a copy that only one rule needs](decisions.md#legalization) in the work list, and [the same check for every submission](decisions.md#harnesses-for-the-llm)
+- 29 December 2026, Q113: [a cost for a single form of an instruction](decisions.md#costs-of-instructions)
+- 29 December 2026, Q114 and Q115: [AND, OR and NOT as whole numbers](decisions.md#a-fact-about-division), and [the time for whole numbers](decisions.md#proof-timeouts-)
+- 29 December 2026, Q116: [large test programs](decisions.md#test-programs), and [what happens if the short version takes too long](decisions.md#order-of-the-work-and-long-tests)
 
 ## 5. Merged pull requests
 
@@ -603,6 +607,10 @@ Committed directly to main:
   - **Reviews:** several, by agents that tried to break it with rules of their own. [The problems](#6-problems) list what they found. The last one found no false proof, and its look at the merge with #32 found nothing to change.
   - **Tests on the merged code:** `cargo test` passes with 231 tests. 578 of 581 hand-written rules are proved, and `remu`, `rems` and `clmul` on OpenRISC are unknown. Of 14,402 changed rules, 480 are still proved and harmless, as an LLM agent read them, and no person. `mc` passes on ARM and OpenRISC, and two parts of it on toyshort.
   - **Known gaps:** [undefined values](trust.md#2-the-prover), and [the stack pointer inside a rule](decisions.md#the-stack-pointer-inside-a-rule).
+
+- 29 December 2026: [verified-backend #33](https://github.com/jso8910/verified-backend/pull/33), `ee5d313`. Valid C that stopped the generated compilers now compiles.
+  - **Review:** by an agent that wrote none of it, with nothing left to fix. It found [one more crash](#6-problems) that #33 did not cause, which goes into item 12 of [the list](#before-phase-b).
+  - **Tests on the code that was merged:** `cargo test` passes with 231 tests, and 25 long ones are not part of it. `mc` passes on OpenRISC, ARM and toyshort, 20 of 20 each. The other five ISAs run after the merge, together with #34, which changes the generated compiler only for Lanai.
 
 ## 6. Problems
 
@@ -726,6 +734,8 @@ Committed directly to main:
 - 29 December 2026: the review of #34 put 13 mistakes into Lanai's specification, one at a time. The programs from Google's backend noticed 9. Three of the others are in instructions that no program contains, and the fourth is the carry flag of shifts, although shifts run. So a form that ran is only checked as far as the program uses its results. The reader who compares 154 forms with the manual should also look at the flags of the other 89.
 - 29 December 2026: the fact about division is proved with the project's own code: 0.14 s for unsigned with whole numbers, and at most 0.07 s for each of the four signed cases. All four in one question take 9 to 12 s. 580 of 581 hand-written rules are proved with it, and only `clmul` stays unknown.
 - 29 December 2026: the test queue got long because too many commands claimed priority. Now only the units on the longest chain may do that.
+- 29 December 2026: a call with very many arguments stops the generated compilers, such as one with 257 on toyshort. [Q118](questions.md#q118-when-is-a-crash-with-very-many-arguments-fixed) has the details. The review of #29 found it.
+- 29 December 2026: #33 and #34 passed their tests alone, but one test failed on Lanai with both. #33 checks that `-g` does not change the object file, and #34 runs the same programs with the installed Clang, which does write debug information. The check now applies only to our own compiler.
 
 ## 7. Summaries
 
