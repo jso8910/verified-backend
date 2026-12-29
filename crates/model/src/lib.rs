@@ -12,6 +12,11 @@ mod limits;
 mod relocation;
 pub mod sequence;
 
+/// Combines one-bit expressions, and leaves out parts that are constant.
+pub mod conditions {
+    pub use crate::context::{all, any, both, either, negate};
+}
+
 use isa_abi::Abi;
 use isa_spec::{
     isa_specification::ArchitecturalRegister, machine::Machine, syntax::ResolvedSyntax,
