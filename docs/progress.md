@@ -20,7 +20,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | | Work | State | Waits for |
 |---|---|---|---|
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
-| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Reviewed,** also its last merge with main. `cargo test` passes, and the proofs of all rules are running | – |
+| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Reviewed,** also its last merge with main. `cargo test` passes on the final commit `04814ea`. Still running, and the merge waits for both: the proofs of all rules, and the full run of all changed rules | – |
 | 3 | [Undefined values](decisions.md#undefined-values) | Preparing: a list of LLVM's passes | 2 |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Must follow the prover's changes, then review | 2 |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | Not started | 3, 4 |
