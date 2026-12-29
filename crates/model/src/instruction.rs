@@ -481,7 +481,7 @@ pub(crate) fn aligned(context: &Context, address: Expr) -> Expr {
 }
 
 /// Whether an address is a multiple of `bytes`, which is a power of two.
-pub(crate) fn is_multiple(address: Expr, bytes: u32) -> Expr {
+pub fn is_multiple(address: Expr, bytes: u32) -> Expr {
     match bytes.trailing_zeros() as u16 {
         0 => bool_const(true),
         bits => equal(extract(address, bits - 1, 0), constant(0, bits)),

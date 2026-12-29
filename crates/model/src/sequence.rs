@@ -31,7 +31,7 @@ use isa_spec::{
 use crate::{
     TargetModel,
     context::{Context, all, any, both, constant_value, either, negate, number, same_number},
-    form::{Reached, Read, choose, encodable, fold, offset, reads, resolve, written_value},
+    form::{Reached, Read, choose, chosen, encodable, fold, offset, reads, resolve, written_value},
     instruction::is_multiple,
 };
 
@@ -55,15 +55,23 @@ impl<'a> Semantics<'a> {
         self.context.unknown(number, width)
     }
 
+    /// Whether the ISA has an encoding of a form with these raw operands, for some
+    /// choice of those that are `None`.
+    pub fn encodable(&self, form: usize, operands: &[Option<Expr>]) -> Expr {
+        encodable(&self.model.syntax.forms[form], operands)
+    }
+
     /// The empty sequence, in a state that nothing is known about.
     pub fn sequence(&self) -> Sequence<'_> {
         Sequence {
             semantics: self,
             length: 0,
+            start: read_register(number(self.context.machine.isa.pc), 32),
             size: 0,
             definitions: vec![],
-            given: 0,
+            given: None,
             names: HashMap::new(),
+            possible: bool_const(true),
             register_writes: vec![],
             memory_writes: vec![],
             memory_reads: vec![],
@@ -240,6 +248,8 @@ pub struct RegisterWrite {
     /// The register's number, which can depend on unknown operands.
     pub register: Expr,
     pub value: Expr,
+    /// Whether [`Sequence::place`] did this, just before the instruction.
+    is_placed: bool,
 }
 
 /// A store, wherever it goes. Stores to the stack are like all others.
@@ -283,6 +293,8 @@ pub enum RequirementKind {
     /// Every access that the instruction makes is aligned, if the machine needs
     /// that.
     Aligned,
+    /// No value is [placed](Sequence::place) in the PC before the instruction.
+    Placed,
 }
 
 /// Instructions that run one after another, and what they do.
@@ -300,18 +312,27 @@ pub enum RequirementKind {
 /// instruction reads that plus the machine's offset. Delay slots are not
 /// modelled. A jump writes the PC at once, so the instructions in its slots are
 /// not part of the sequence.
+///
+/// The instructions stand one after another in memory, unless
+/// [`Sequence::place`] says otherwise.
 #[derive(Clone)]
 pub struct Sequence<'s> {
     semantics: &'s Semantics<'s>,
     /// Number of instructions.
     length: usize,
-    /// Their size in bytes.
+    /// The address of the first instruction, or of the first one after
+    /// [`Self::place`].
+    start: Expr,
+    /// The size in bytes of the instructions from there on.
     size: i64,
     definitions: Vec<Definition>,
-    /// How many of them are from before the first instruction.
-    given: usize,
+    /// How many of them are from before the first instruction. `None` if there is
+    /// nothing after that yet.
+    given: Option<usize>,
     /// The name of each value that has one.
     names: HashMap<Expr, Expr>,
+    /// See [`Self::possible`].
+    possible: Expr,
     /// In the order in which they happen.
     register_writes: Vec<RegisterWrite>,
     memory_writes: Vec<MemoryWrite>,
@@ -322,10 +343,7 @@ pub struct Sequence<'s> {
 impl Sequence<'_> {
     /// Definitions that depend on no instruction.
     fn given(&self) -> &[Definition] {
-        match self.length {
-            0 => &self.definitions,
-            _ => &self.definitions[..self.given],
-        }
+        &self.definitions[..self.given.unwrap_or(self.definitions.len())]
     }
 
     /// A state before the sequence, with which the evaluator can calculate every
@@ -335,14 +353,16 @@ impl Sequence<'_> {
         Defined::new(state, &self.definitions, order)
     }
 
-    /// Every write to a register, in the order in which they happen.
+    /// Every write of an instruction to a register, in the order in which they
+    /// happen.
     pub fn register_writes(&mut self) -> Vec<RegisterWrite> {
         let writes = self.register_writes.clone().into_iter();
+        let writes = writes.filter(|write| !write.is_placed);
         let writes = writes.map(|write| RegisterWrite {
-            instruction: write.instruction,
             condition: self.result(write.condition),
             register: self.result(write.register),
             value: self.result(write.value),
+            ..write
         });
         writes.collect()
     }
@@ -390,8 +410,7 @@ impl Sequence<'_> {
     }
 
     fn end(&self) -> Expr {
-        let pc = self.semantics.context.machine.isa.pc;
-        offset(read_register(number(pc), 32), self.size)
+        offset(self.start.clone(), self.size)
     }
 
     /// The value of a register after the sequence. Its number can be unknown.
@@ -478,11 +497,7 @@ impl Sequence<'_> {
         if !widths.eq(operands.iter().map(Expr::expr_width)) {
             return Err(at("the operands do not have the widths of its fields"));
         }
-        let chosen = operands.iter().map(|operand| match operand {
-            Expr::Const { value, .. } => Some(*value as u64),
-            _ => None,
-        });
-        let chosen: Vec<_> = chosen.collect();
+        let chosen: Vec<_> = operands.iter().map(chosen).collect();
         let (effects, _) = resolve(context, syntax, &chosen)?
             .ok_or_else(|| at("the ISA does not allow these operands"))?;
         let reads = reads(context, &effects);
@@ -493,14 +508,15 @@ impl Sequence<'_> {
         };
         check_widths(context, operands_named, &effects, &reads).map_err(|e| at(&e))?;
 
-        if self.length == 0 {
-            self.given = self.definitions.len();
-        }
+        self.given.get_or_insert(self.definitions.len());
         self.require_that_the_last_one_continues();
         let instruction = self.length;
         let operands = operands.iter().map(|operand| self.name(operand.clone()));
         let operands: Vec<_> = operands.collect();
-        let encodable = encodable(syntax, &chosen, &operands);
+        let encodable = encodable(
+            syntax,
+            &operands.iter().cloned().map(Some).collect::<Vec<_>>(),
+        );
         self.require(instruction, RequirementKind::Encodable, encodable);
 
         // All reads are from the state before the instruction, so its own writes
@@ -544,6 +560,7 @@ impl Sequence<'_> {
                     condition,
                     register: part(register),
                     value: part(value),
+                    is_placed: false,
                 }),
                 Effect::WriteMemory {
                     address,
@@ -578,7 +595,66 @@ impl Sequence<'_> {
         Ok(())
     }
 
+    /// Lets a compiler insert other instructions before the next one, which is
+    /// then at `address`. They put each of `values` in the register with the
+    /// number in front of it, all at the same time. This includes values that are
+    /// there already.
+    ///
+    /// Two of the numbers can be the same, but the compiler never puts different
+    /// values into one register. [`Self::possible`] says so.
+    ///
+    /// What the inserted instructions do otherwise must not matter: to the
+    /// compiler, only the registers with these numbers are in use.
+    pub fn place(&mut self, address: &Expr, values: &[(Expr, Expr)]) -> Result<(), String> {
+        for (register, value) in values {
+            let mut nameable = self.semantics.context.nameable(register);
+            if value.expr_width() != Some(32) || !nameable.any(|r| r.width == 32) {
+                return Err(format!("{register:?} cannot hold the value"));
+            }
+        }
+        if address.expr_width() != Some(32) {
+            return Err("an address must have 32 bits".into());
+        }
+        self.given.get_or_insert(self.definitions.len());
+        self.require_that_the_last_one_continues();
+        let named = values.iter().map(|(register, value)| {
+            let [register, value] = [register, value].map(|part| self.name(part.clone()));
+            (register, value)
+        });
+        let named: Vec<_> = named.collect();
+        for (index, (a, first)) in named.iter().enumerate() {
+            for (b, second) in &named[index + 1..] {
+                let same_value = same_number(first, second);
+                let agree = either(negate(same_number(a, b)), same_value);
+                self.possible = both(self.possible.clone(), agree);
+            }
+        }
+        self.possible = self.name(self.possible.clone());
+        let pc = number(self.semantics.context.machine.isa.pc);
+        let is_pc = any(named.iter().map(|(register, _)| same_number(register, &pc)));
+        self.require(self.length, RequirementKind::Placed, negate(is_pc));
+        let writes = named.into_iter().map(|(register, value)| RegisterWrite {
+            instruction: self.length,
+            condition: bool_const(true),
+            register,
+            value,
+            is_placed: true,
+        });
+        self.register_writes.extend(writes);
+        self.start = self.name(address.clone());
+        self.size = 0;
+        Ok(())
+    }
+
+    /// Whether every register gets only one value in each [`Self::place`]. The
+    /// [requirements](Self::requirements) need to hold only if this is so, and the
+    /// same is true for whatever a caller concludes.
+    pub fn possible(&mut self) -> Expr {
+        self.result(self.possible.clone())
+    }
+
     fn require(&mut self, instruction: usize, kind: RequirementKind, holds: Expr) {
+        let holds = either(negate(self.possible.clone()), holds);
         if constant_value(&holds) != Some(BitWord::bool(true)) {
             let holds = self.result(holds);
             self.requirements.push(Requirement {
