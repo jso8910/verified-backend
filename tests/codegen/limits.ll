@@ -1,5 +1,9 @@
 ; Operations on undefined values whose result has a limit, whatever the values
 ; are, such as `umax(undef, a) >= a`. Each function returns 1 if it is kept.
+; This is an extra check beside `undefined.ll`: it also passes if a rewrite
+; calculates a value twice, and if indexes of vectors are not frozen. Without the
+; replacement of undefined values by 0, LLVM's own check refuses `usub_sat_32`
+; for RV32IM.
 
 define i32 @umax_8(i32 %a, i32 %b, i32 %t) {
   %z = trunc i32 %a to i8

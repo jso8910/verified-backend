@@ -520,14 +520,18 @@ define i32 @select_constant_by_parts(i32 %a, i32 %b, i32 %t) {
 ; the element. LLVM still accesses one, which must be in the vector. The rule
 ; `index_of_4` gives an index after the vector, if LLVM's limit allows it.
 
-; Reads through a copy of the vector on the stack.
+; Reads through a copy of the vector on the stack. The program uses some number
+; that it reads, so LLVM cannot leave the read out.
 define i32 @index_read(i32 %a, i32 %b, i32 %t) {
   %memory = alloca <4 x i32>
+  %kept = alloca i32
   store volatile <4 x i32> <i32 5, i32 6, i32 7, i32 8>, ptr %memory
   %vector = load volatile <4 x i32>, ptr %memory
   %moved = xor i32 %b, 340
   %index = shl i32 %moved, %t
   %element = extractelement <4 x i32> %vector, i32 %index
+  %frozen = freeze i32 %element
+  store volatile i32 %frozen, ptr %kept
   %far = icmp ugt i32 %t, 31
   %x = select i1 %far, i32 %a, i32 %element
   ret i32 %x
@@ -536,11 +540,14 @@ define i32 @index_read(i32 %a, i32 %b, i32 %t) {
 ; LLVM reads only the element here.
 define i32 @index_read_loaded(i32 %a, i32 %b, i32 %t) {
   %memory = alloca <4 x i32>
+  %kept = alloca i32
   store volatile <4 x i32> <i32 5, i32 6, i32 7, i32 8>, ptr %memory
   %vector = load <4 x i32>, ptr %memory
   %moved = xor i32 %b, 340
   %index = shl i32 %moved, %t
   %element = extractelement <4 x i32> %vector, i32 %index
+  %frozen = freeze i32 %element
+  store volatile i32 %frozen, ptr %kept
   %far = icmp ugt i32 %t, 31
   %x = select i1 %far, i32 %a, i32 %element
   ret i32 %x

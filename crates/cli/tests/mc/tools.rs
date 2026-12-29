@@ -276,6 +276,7 @@ pub fn undefined_values(printed: &str) -> Vec<&str> {
     let allocated = stage("# *** IR Dump After Fast Register Allocator ")
         + stage("# *** IR Dump After Virtual Register Rewriter ");
     let last = stage("# *** IR Dump Before ");
+    assert_ne!(selected, 0, "no function is printed");
     assert_eq!([selected; 2], [allocated, last], "a stage is missing");
     let is_undefined = |line: &&str| {
         let mut words = line.split_whitespace();

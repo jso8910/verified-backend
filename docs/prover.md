@@ -195,7 +195,7 @@ If a rule applied to none or nearly none of the inputs, that is an answer of its
 
 `changes` prints how often each pair of answers came, also "never applied" and "nearly all skipped". If the solver was too slow, its answer is "unknown", which never counts as agreement and has a line of its own.
 
-A fixed selection runs with the normal tests. Run all changes whenever the prover, the solver or the model of the instructions changes, one ISA at a time:
+A fixed selection runs with the normal tests. Four rules of `tests/unproved-rules` are left out: they are odd on purpose to test the compiler, and many of their changes are right too. Run all changes whenever the prover, the solver or the model of the instructions changes, one ISA at a time:
 
 `VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test changes ISA::all_changed_rules -- --ignored --nocapture`
 

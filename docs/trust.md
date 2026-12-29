@@ -137,7 +137,10 @@ Each proof is about one rule alone. Why is a whole function right then?
 
 **And a limit must hold for undefined operands too.** LLVM can access an element of a vector early whose index is undefined, such as `v[x << n]` for n = 40, and then not use it. It keeps the address inside the vector with `index & 3`, for example. A proof promises less: if an operand is undefined, a proved rule may give any number, also a large one. So [the index gets a `freeze`](instruction-selection.md#indexes-of-vectors).
 
-**Nobody has read all of LLVM's code for this.** The files for combining and legalizing in LLVM 23.1.7 have about 28,000 lines. We only searched them for `select`, `freeze`, shifts by a variable amount and calculated addresses, and read what we found. Other places could rely on more than our proofs promise.
+**Nobody has read all of LLVM's code for this,** so other places could rely on more than our proofs promise:
+
+- *Read:* the files for combining and legalizing in LLVM 23.1.7 have about 28,000 lines. We only searched them for `select`, `freeze`, shifts by a variable amount and calculated addresses, and read what we found. Nobody read the passes that change LLVM's IR before that with `-O2`.
+- *Tested:* 21,600 calls of random functions with 57 rules that give odd numbers for undefined operations had no wrong result. This ran only on RV32IM. The functions had no vectors, division, floating point, fixed point, saturating shifts, or unusual widths such as 24 and 48 bits, except stores of 24 bits.
 
 **It needs one thing:** each rule must run as it was proved. Four causes can break that:
 
