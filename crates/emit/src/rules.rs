@@ -2,10 +2,7 @@
 //! pseudo-instruction for each rule whose instructions must stay together.
 //!
 //! Without rules the tables are empty, and selecting an instruction fails.
-use std::{
-    cmp::Reverse,
-    collections::{BTreeMap, HashSet},
-};
+use std::collections::{BTreeMap, HashSet};
 
 use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet,
@@ -536,86 +533,9 @@ fn emit_rule_pseudo(
     ))
 }
 
-/// Priority key: smaller sorts first (higher priority).
-///
-/// Orders by consumed IR nodes (operations plus matched constant, literal, and
-/// symbol leaves outside `value`), then specificity (literals, fixed registers,
-/// fixed result register, repeated registers), then `select` before `rewrite`,
-/// then fewest bytes, then file order.
-fn priority_key(model: &TargetModel, rule: &Rule) -> (Reverse<usize>, Reverse<usize>, bool, usize) {
-    let mut pattern_size = 0usize;
-    let mut specificity = usize::from(rule.into.is_some());
-    let mut total_regs = 0usize;
-    let mut unique_regs = HashSet::new();
-
-    fn walk(
-        node: &Node,
-        under_value: bool,
-        pattern_size: &mut usize,
-        specificity: &mut usize,
-        total_regs: &mut usize,
-        unique_regs: &mut HashSet<String>,
-    ) {
-        match node {
-            Node::Operation(op, children) => {
-                *pattern_size += 1;
-                let child_under_value = *op == Operation::Value;
-                for child in children {
-                    walk(
-                        child,
-                        child_under_value,
-                        pattern_size,
-                        specificity,
-                        total_regs,
-                        unique_regs,
-                    );
-                }
-            }
-            Node::Register(name) => {
-                *total_regs += 1;
-                unique_regs.insert(name.clone());
-            }
-            Node::Fixed(_) => {
-                *specificity += 1;
-            }
-            Node::Constant(_) | Node::Symbol(_) => {
-                if !under_value {
-                    *pattern_size += 1;
-                }
-            }
-            Node::Number(_) => {
-                if !under_value {
-                    *pattern_size += 1;
-                }
-                *specificity += 1;
-            }
-            Node::Label(_) => {}
-        }
-    }
-
-    walk(
-        &rule.pattern,
-        false,
-        &mut pattern_size,
-        &mut specificity,
-        &mut total_regs,
-        &mut unique_regs,
-    );
-    specificity += total_regs - unique_regs.len();
-
-    let is_rewrite = matches!(rule.action, Action::Rewrite(_));
-    (
-        Reverse(pattern_size),
-        Reverse(specificity),
-        is_rewrite,
-        rule.bytes(model),
-    )
-}
-
 fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, String> {
     let mut arrays = Arrays::default();
-    let mut rules: Vec<&Rule> = rule_set.iter().flat_map(|set| &set.rules).collect();
-    rules.sort_by_cached_key(|rule| priority_key(model, rule));
+    let rules = rule_set.map_or(vec![], |set| set.by_priority(model));
     let mut rows = vec![];
     for rule in &rules {
         let row = emit_rule(model, rule, &mut arrays);

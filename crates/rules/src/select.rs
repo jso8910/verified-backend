@@ -1,4 +1,6 @@
 //! Which rule applies, and what no rule covers.
+use std::{cmp::Reverse, collections::HashSet};
+
 use isa_spec::{
     bit::{Bit, BitPattern},
     syntax::OperandKind,
@@ -66,6 +68,39 @@ pub fn allows(model: &TargetModel, form: usize, known: &[(usize, i64)]) -> Resul
 }
 
 impl Rule {
+    /// The compiler tries the rule with the least value first, and of equal ones
+    /// the first in the file.
+    ///
+    /// What counts is how many operations of the program the rule replaces, with
+    /// constants and symbols that are operands, then how special its operands
+    /// are, then that it is no rewrite, and then its size.
+    fn priority(&self, model: &TargetModel) -> impl Ord + use<> {
+        let mut replaced = self.pattern.size();
+        let mut special = usize::from(self.into.is_some());
+        let mut registers = HashSet::new();
+        // The only operand of `value` is what the operation is about.
+        if let Node::Operation(Operation::Value, _) = self.pattern {
+            replaced -= 1;
+        }
+        self.pattern.visit(&mut |node| match node {
+            Node::Number(_) => {
+                replaced += 1;
+                special += 1;
+            }
+            Node::Constant(_) | Node::Symbol(_) => replaced += 1,
+            Node::Fixed(_) => special += 1,
+            // The same register again.
+            Node::Register(name) => special += usize::from(!registers.insert(name.clone())),
+            Node::Operation(..) | Node::Label(_) => {}
+        });
+        (
+            Reverse(replaced),
+            Reverse(special),
+            matches!(self.action, Action::Rewrite(_)),
+            self.bytes(model),
+        )
+    }
+
     /// Whether the condition holds and the instructions can hold the numbers.
     pub fn applies(&self, model: &TargetModel, constants: &Constants) -> Result<bool, String> {
         if let Some(condition) = &self.condition
@@ -185,6 +220,13 @@ impl Need {
 }
 
 impl RuleSet {
+    /// The rules in the order in which the compiler tries them.
+    pub fn by_priority(&self, model: &TargetModel) -> Vec<&Rule> {
+        let mut rules: Vec<_> = self.rules.iter().collect();
+        rules.sort_by_cached_key(|rule| rule.priority(model));
+        rules
+    }
+
     /// What the rules must cover and do not, in words.
     ///
     /// Constants are covered if some rule applies to each of many numbers, so
