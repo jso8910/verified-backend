@@ -21,6 +21,11 @@ After the designer decides, record the decision in docs/decisions.md with its da
 This holds for every agent and subagent, so repeat it in the instructions of each one:
 
 - Do not read, search for or ask about its manual, specification, tests, results or other backends, and do not use what you know about it from your training. Do not open its folders.
+- **Every search must leave out `docs/unseen-isa`,** with every tool, until the tool does this by itself:
+  - `grep -r --exclude-dir=unseen-isa`
+  - `git grep PATTERN -- ':!docs/unseen-isa'`, and the same for `git log -p`, `git diff` and `git show`
+  - `find . -path ./docs/unseen-isa -prune -o ...`, and no `cat docs/**/*.md`
+  - `rg` leaves it out by itself, but not with `--no-ignore` or `-uu`
 - The author and the reviewer of the specification do not work on the tool, before or afterwards.
 - No details about it in commit messages, pull requests, [the progress log](docs/progress.md) or messages to other agents. Link to the file with the warning instead.
 - If you see something by accident, stop reading and report it at once. It goes in [the log of exceptions](docs/decisions.md#log-of-exceptions), and the designer hears about it.
