@@ -114,7 +114,7 @@ Blocks nothing.
 
 **Provisional since 29 December 2026.** It follows from [Q45](#q43-to-q46-what-the-specifications-forbid). In LLVM, a shift by 32 or more has an undefined result, but it may not do anything else, such as trap. The specification now says that nothing at all is defined about Lanai's shift instruction for such an amount. So the hand-written rules for `shl`, `shru` and `shrs` on Lanai will not be proved.
 
-- **a. Keep it strict (chosen).** The three rules limit the amount to 0 to 31 first. That costs two more instructions, because Lanai's `and` with a constant cannot do it in one.
+- **a. Keep it strict (chosen).** The three rules limit the amount to 0 to 31 first. That costs two more instructions, because Lanai's `and` with a constant cannot do it in one. The reviewer found a way for `shru` and `shrs` with only one more, but measured no gain in whole programs, so the simpler rules stay.
 - **b. A second, weaker kind of condition:** only the result is undefined. The shift then stays one instruction. This is the likely meaning of Lanai's manual, but the manual does not say it clearly.
 - **Found with it:** the simulator now stops if a program executes an undefined case. 28 of 116 runs of C programs on Lanai did, for example because LLVM makes a 64-bit shift from shifts whose result it then does not use. Real hardware may do what we assumed, but the manual does not promise it.
 - **Commit:** `0a6a97e` for the rules and `bb95a8b` for the simulator, on the branch `specification-reasons`.
@@ -127,7 +127,7 @@ Blocks nothing.
 - **a. Tell LLVM that these instructions have side effects (chosen).** LLVM should then not move, share or delete them. This makes the code slower where that would have helped. It affects OpenRISC's division and Lanai's shifts by a register. ARM's `ldm` and `stm` had this already.
 - **b. Let LLVM move them,** and list it as a known gap.
 - **Commit:** `7d79523` on the branch `specification-reasons`.
-- **To undo it:** remove one condition in `crates/emit/src/description.rs`.
+- **To undo it:** remove the condition in `crates/emit/src/description.rs` and the one in `crates/emit/src/rules.rs` by hand. A revert has conflicts.
 
 ### Q49 to Q51. What the prover refuses
 
@@ -158,8 +158,8 @@ Blocks nothing.
 - **a. Choose the register for such a copy with the rules (chosen),** as for other operations. LLVM then never uses `lr` there. The required entries "a copy of `sp`" and "a copy to `sp`" stay required, but ask only for registers that LLVM can still choose.
 - **b. Reserve `lr` on `toyshort`.** The smallest change, but it hides the problem.
 - **c. Change nothing.** `vb generate` then refuses `toyshort`, and its tests cannot run.
-- **Commit:** in a commit of its own on the branch `work-list`, named here when it exists.
-- **To undo it:** revert that commit.
+- **Commit:** `cb6dee0`, with a test in `624dd4a`, on the branch `work-list`.
+- **To undo it:** revert `624dd4a`, then `cb6dee0`. The work list then refuses `toyshort` again.
 
 ## Before the search of phase B
 
