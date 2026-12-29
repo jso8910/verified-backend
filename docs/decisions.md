@@ -579,7 +579,7 @@ Chosen by Claude, and open to change.
 Approved on 29 December 2026. Built on branches, not on main yet:
 
 - **The register for a copy of the stack pointer is chosen with the rules,** as for other operations. On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
-- **Vectors are aligned like their elements,** because none of our ABIs says anything about vectors. In C, this is only visible with GCC's vector extension.
+- **Vectors are aligned like their elements,** because none of our ABIs says anything about vectors. This reason is wrong, and [whether the decision stays is open](questions.md#q77-the-alignment-of-vectors-again-the-reason-was-wrong). In C, this is only visible with GCC's vector extension.
 - **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
 ## Harnesses for the LLM
@@ -632,7 +632,7 @@ Decided on 29 December 2026. Not built. An agent that did not write the harness 
 - **Broken input:** huge, deeply nested or cut-off, or names that contain instructions for an LLM
 - **Access:** no key, or that of another run
 
-Limits for the size of a submission are proposed with the harness.
+Limits for the size of a submission are proposed with the harness. One exists already, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
 
 ## Test programs
 
