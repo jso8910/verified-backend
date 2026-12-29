@@ -76,6 +76,11 @@ The list of what is missing (28 December 2026): [the work list's page](work-list
 - `vb generate` refuses rules that leave a required entry open. Missing optional entries are only shown.
 - **A required entry that the list could not decide is open** (29 December 2026). The list gives up after a fixed number of rewrites. The reason then shows the chain of rules where it gave up, so that an agent sees which rule it has to add or change. This also refuses rules that are right but need more rewrites.
 - `vb work-list ISA FILE` prints the list, and `--json` prints it for programs, with `serde` and `serde_json`.
+- **Rules for frames may need at most three new values at once** (29 December 2026). The compiler has three slots on the stack for the moments when no register is free, and stops with an error if a rule needs more.
+  - The list counts exactly how many new values are needed at the same time. If it is more than three, the entry is open, and the reason names the rule and the number.
+  - The number 3 is in one place in the code, and [the instructions for agents](harnesses.md) name this limit.
+  - If a run gives up on an entry because of this limit, the report says so. The designer then decides again whether the compiler gets as many slots as the rules need.
+  - It is built with the second part of the list, after [the check of the stack pointer](#the-stack-pointer-inside-a-rule).
 - **A copy that only one rule needs is no entry,** because programs in general do not need it. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and shows the reason at the end, also with `--json`. So the list never looks complete if `vb generate` would refuse the rules (29 December 2026). [The harnesses](#harnesses-for-the-llm) check this for every submission.
 - A rule that never applies because another one always wins is a warning, not an error. This check stays simple, because choosing by cost will replace the order of rules. A rule that can never apply because of its own condition or operands is still [refused by the prover](prover.md#answers-and-records).
 - A test for all eight ISAs shows that rules which cover only the required entries compile all test programs, so that the list and the C++ cannot drift apart.
