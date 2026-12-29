@@ -87,9 +87,10 @@ Blocks nothing.
 **Q44. `ldm` and `stm` with write-back, and the base register in the list.** The data sheet defines them, and the later manual calls most of them unpredictable. `isa-spec` cannot say "this register is not in that list".
 
 - **a. Add such a condition to `isa-spec`.** The exact solution, but it touches everything that unit 1 touched. Recommended for later, if a rule ever needs these instructions.
-- **b. Refuse them in rules, with this reason (chosen for now).**
+- **b. Refuse all of these instructions in rules, with this reason.**
 - **c. Allow them, as the data sheet does.**
-- **To undo it:** remove the reason from these forms.
+- **d. The same condition as in Q45, option d (chosen).** A proof must show that the base is not in the list. This is as strict as b if the base is unknown. If it is fixed, as when registers are pushed to the stack, the instruction stays usable.
+- **To undo it:** remove the condition from these forms.
 
 **Q45. Results that a manual calls undefined or meaningless.** The specifications give them a value today. ARM's `muls` leaves the carry flag as it was, but the manual says that it becomes meaningless. OpenRISC's `l.div` by 0 gives -1, and Lanai's shift by -32 a shift by 32, but the manuals define neither.
 
