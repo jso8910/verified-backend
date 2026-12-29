@@ -64,6 +64,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q54](questions.md#q54-copies-that-the-compiler-inserts-between-the-instructions-of-a-rule), provisional: copies that the compiler inserts | Nothing for now |
 | [Q55](questions.md#q55-four-more-gaps-in-the-specifications), provisional: four more gaps in the specifications | Nothing for now |
 | [Q56](questions.md#q56-the-alignment-of-vectors), provisional: the alignment of vectors | Nothing for now |
+| [Q57](questions.md#q57-the-alignment-that-llvm-prefers-for-parts-of-structures), provisional: the alignment that LLVM prefers | Nothing for now |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions

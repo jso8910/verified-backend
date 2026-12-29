@@ -205,6 +205,16 @@ Blocks nothing.
 - **Commit:** in a commit of its own on the branch `known-crashes`, named here when it exists.
 - **To undo it:** revert that commit.
 
+### Q57. The alignment that LLVM prefers for parts of structures
+
+**Provisional since 29 December 2026.** On ISAs whose stack is aligned to less than 8 bytes, today only OpenRISC, some valid C programs are refused with "a stack object needs more alignment than the stack has". LLVM splits a local structure into parts, and by default prefers 8 bytes for each, although the program does not ask for it. This error is older than the work on it.
+
+- **a. Tell LLVM to prefer the alignment of the stack (chosen),** if that is below 8. The required alignment, the layout of structures and calls stay the same.
+- **b. Leave the error, and list it as a gap.**
+- **c. Align the stack anew in such functions.** Much more work, and it touches the decision about that error.
+- **Commit:** in a commit of its own on the branch `known-crashes`, named here when it exists.
+- **To undo it:** revert that commit.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions
