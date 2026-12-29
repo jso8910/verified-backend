@@ -309,3 +309,12 @@ select branch_ltu
 select branch_geu
   (branch (geu $a $b) @l)
   BGEU rs1=$a rs2=$b target=@l
+
+; Reads `$b` twice, for the test of undefined values. The constant only keeps it
+; away from other code: it does not change the sign.
+select select_masked
+  (select (lts (xor $t 341) 0) $a $b)
+  SRAI rd=$mask rs1=$t shamt=31
+  XOR rd=$both rs1=$a rs2=$b
+  AND rd=$chosen rs1=$both rs2=$mask
+  XOR rd=$dst rs1=$chosen rs2=$b

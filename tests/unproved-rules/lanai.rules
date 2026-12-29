@@ -420,3 +420,12 @@ select select_ges
   (select (ges $a $b) $c $d)
   SUBS_R rs1=$a rs2=$b rd=r0
   SEL rs1=$c rs2=$d rd=$dst cond=ge
+
+; Reads `$b` twice, for the test of undefined values. The constant only keeps it
+; away from other code: it does not change the sign.
+select select_masked
+  (select (lts (xor $t 341) 0) $a $b)
+  SHA_RI rs1=$t imm=-31 rd=$mask
+  XOR_R rs1=$a rs2=$b rd=$both
+  AND_R rs1=$both rs2=$mask rd=$chosen
+  XOR_R rs1=$chosen rs2=$b rd=$dst

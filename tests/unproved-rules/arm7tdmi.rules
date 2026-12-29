@@ -435,3 +435,12 @@ select select_ges
   (select (ges $a $b) $c $d)
   CMP_R rn=$a rm=$b
   MOV_R_COND rd=$d -> $dst rm=$c cond=ge
+
+; Reads `$b` twice, for the test of undefined values. The constant only keeps it
+; away from other code: it does not change the sign.
+select select_masked
+  (select (lts (xor $t 341) 0) $a $b)
+  ASR_I rd=$mask rm=$t amount=31
+  EOR_R rd=$both rn=$a rm=$b
+  AND_R rd=$chosen rn=$both rm=$mask
+  EOR_R rd=$dst rn=$chosen rm=$b

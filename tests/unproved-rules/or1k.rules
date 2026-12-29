@@ -648,3 +648,12 @@ select select_ges
   (select (ges $a $b) $c $d)
   SFGES ra=$a rb=$b
   CMOV rd=$dst ra=$c rb=$d
+
+; Reads `$b` twice, for the test of undefined values. The constant only keeps it
+; away from other code: it does not change the sign.
+select select_masked
+  (select (lts (xor $t 341) 0) $a $b)
+  SRAI rd=$mask ra=$t shamt=31
+  XOR rd=$both ra=$a rb=$b
+  AND rd=$chosen ra=$both rb=$mask
+  XOR rd=$dst ra=$chosen rb=$b

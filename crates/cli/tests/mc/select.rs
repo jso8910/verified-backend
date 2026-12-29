@@ -12,7 +12,7 @@ use crate::{
     calls::{low_bits, words},
     codegen::fixture,
     frames, rules, run,
-    tools::{ElfFile, Tools},
+    tools::{ElfFile, Tools, undefined_values},
 };
 
 /// How many different arguments each function gets.
@@ -711,6 +711,63 @@ pub fn check_checks(isa: &str, model: &TargetModel, tools: &Tools) {
         let unlimited = without_limits(&selected.output);
         run_all(&format!("unlimited{level}.mir"), &unlimited, &start);
     }
+}
+
+/// Runs functions that use undefined values and still have a defined result. A
+/// proof gives such a value one register, and LLVM only does so if the value is
+/// not undefined for it.
+pub fn check_undefined(model: &TargetModel, tools: &Tools) {
+    let input = fixture("undefined.ll");
+    let source = fs::read_to_string(&input).unwrap();
+    let names = source.lines().filter_map(|line| {
+        let name = line.strip_prefix("define i32 @")?.split('(').next()?;
+        line.contains("i32 %t").then_some(name)
+    });
+    let names: Vec<_> = names.collect();
+    let library = run::library(tools, "undefined-", &[]);
+    let mut failures = vec![];
+    for level in ["-O0", "-O2"] {
+        let print = tools.print_stages();
+        let options = [level, "-o", "-", &print[0], &print[1]];
+        let printed = tools.llc(&options, &input);
+        printed.succeeded();
+        for line in undefined_values(&printed.errors) {
+            failures.push(format!("{level}: {}", line.trim()));
+        }
+
+        let arguments = [level, "-verify-machineinstrs"];
+        let name = format!("undefined{level}.ll");
+        let program = run::compile(model, tools, &name, &source, &arguments, &library);
+        let mut caller = program.caller();
+        for name in &names {
+            for [a, b] in [[7, 9], [0x8765_4321, 0x1234_5678], [u32::MAX, 0x8000_0001]] {
+                let expected = match *name {
+                    "select_i1" => a & 1,
+                    "select_i8" => a & 0xff,
+                    "select_i16" => a & 0xffff,
+                    "select_i64" | "select_half" => a.wrapping_sub(b),
+                    "frozen_loop" => a.wrapping_add(b.wrapping_mul(5)),
+                    "frozen_spilled" => a.wrapping_add(b.wrapping_mul(36)),
+                    "undefined_address" => a.wrapping_add(b),
+                    "undefined_argument" => a,
+                    name if name.starts_with("frozen") => a.wrapping_mul(b),
+                    name if name.starts_with("select_") => a,
+                    name => panic!("{name} has no expected result"),
+                };
+                // The others need a negative number, and it is too far for a shift.
+                let any = name.starts_with("frozen").then_some(40);
+                for t in any.into_iter().chain([u32::MAX, 1 << 31]) {
+                    let found = run::call(&program, &mut caller, name, &[a, b, t])[0];
+                    if found != expected {
+                        failures.push(format!(
+                            "{level}: {name}({a:#x}, {b:#x}, {t:#x}) = {found:#x}, not {expected:#x}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// Removes the limit of the distance from the four shifts of `checks.ll` for

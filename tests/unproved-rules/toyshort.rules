@@ -253,3 +253,12 @@ select branch_geu_constant
   (branch (geu $a #c) @l)
   CMPI rs=$a imm=c
   BCS target=@l
+
+; Reads `$b` twice, for the test of undefined values. The constant only keeps it
+; away from other code: it does not change the sign.
+select select_masked
+  (select (lts (xor $t 341) 0) $a $b)
+  SRAI rd=$t -> $mask shamt=31
+  XOR rd=$a -> $both rs=$b
+  AND rd=$both -> $chosen rs=$mask
+  XOR rd=$chosen -> $dst rs=$b
