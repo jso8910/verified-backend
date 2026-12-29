@@ -50,7 +50,12 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None.
+| Questions | Block |
+|---|---|
+| [Q81](questions.md#q81-programs-from-googles-lanai-backend-that-use-an-undefined-shift), undefined shifts in programs from Google's Lanai backend | Only this check |
+| [Q82](questions.md#q82-undefined-values-can-change-between-two-uses), undefined values can change between two uses | The merge of the prover |
+| [Q83](questions.md#q83-a-lanai-load-that-updates-its-base-and-loads-into-its-second-address-register), a Lanai load whose result is also its second address register | Nothing |
+| [Q84](questions.md#q84-a-lanai-shift-by-an-undefined-amount-whose-condition-is-false), a Lanai shift with a false condition | Nothing |
 
 ## 3. Instructions
 
@@ -238,6 +243,12 @@ Given on 29 December 2026:
 - **Links to files for the designer** are relative to the main checkout, and written while the coordinator works in it, because only short links open for them.
 - **Everything heavy has a limit** for memory and time, in the scripts and tests themselves. Only a few heavy jobs run at once, for all agents together.
 
+### Facts in questions
+
+Given on 29 December 2026, after [Q56](decisions.md#applying-rules-) was approved for a wrong reason:
+
+> From now on, facts in a question that my decision depends on must be checked first, with the source named, such as the section of the manual or the test that was run. If something is not checked, say so in the question.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -307,6 +318,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [better random inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions), after the merge of the prover and still in phase A
 - 29 December 2026, Q77: [ARM aligns vectors to their size, at most to 8](decisions.md#applying-rules-), if the trial works
 - 29 December 2026, Q78: [vectors as arguments and results](decisions.md#calculations-with-vectors) stay an error in version 1
+- 29 December 2026, Q79: [TrueBit's interpreter](decisions.md#independent-checks-of-the-isa-specifications) is a second check for Lanai, only locally
+- 29 December 2026, Q80: large `_BitInt` division stays an error, and is [on the list for later](next-steps.md#after-version-1)
 
 ## 5. Merged pull requests
 
@@ -384,6 +397,19 @@ Committed directly to main:
 - 29 December 2026: the change for Q56 on `known-crashes` had a bug of its own. Clang stores a vector of 3 elements as 4, but the object had room for only 3, so the store overwrote the next 4 bytes. Its author found it before the review. Main never had it. GCC's extension does not allow such vectors, only Clang's own.
 
 - 29 December 2026, review of the prover with the random tester (ff3a23e and 1cdd243): no false proof on random rules for all eight ISAs, and no contradiction for 1,796 proved rules with 4,000 inputs each. Two mistakes of the tester were already known (Q70). A long run continues correctly after it is killed. Not noticed by any test: `CanBorrow` in `Branches.cpp` always true, and `check_stack_pointer` without implicit writes of the stack pointer. The author looks at both. Mistakes put into the Rust code are still being tried.
+
+- 29 December 2026: the reasons in all questions since 28 December were checked, after Q56. Wrong: "no emulator for Lanai exists" (Q79 asks again), and the reason about `_BitInt` was incomplete (Q80). Wrong without an effect on a decision: "no ISA that we know forbids the same register in two inputs" (Q30), although ARM's `swp` does, which no rule may use anyway. "A real ISA like toyshort is Thumb-1" (Q52), although Thumb-1 can copy the stack pointer to `lr`. The table of costs said that a leading sign shortens all of ARM's multiplications, which is wrong for `umull` and `umlal`, and is corrected. Not read again: the restrictions from the manuals of ARM and Lanai, which name their pages and were reviewed, and the manual of the OR1200.
+
+- 29 December 2026: the costs of the OR1200 were checked against its manual again, as the designer asked. All are right. The newer manual also gives 32 cycles for a division, which came from another core before.
+
+- 29 December 2026: Q79 said that TrueBit's interpreter is wrong because shifts to the right never set the carry flag. That is right, and the coordinator had not looked into the manual: "Right shifts clear C" (section RR). Its real mistakes, from reading: `sel`, `subb`, flags of `and`, `or` and `xor`, `scc` with a false condition, and the addresses of two instructions.
+- 29 December 2026: auto mode refused to compile and run TrueBit's interpreter. It waits for the designer's permission, and nobody tries another way.
+- 29 December 2026: two likely bugs in Google's Lanai backend in LLVM, found by its programs. A store to a stack frame over 32 KB overwrites its own value (`LanaiRegisterInfo::eliminateFrameIndex`), and variable arguments that are small structures are read wrongly. A search in LLVM's issues found neither. They do not affect our compilers.
+
+- 29 December 2026: the reviewer of the prover found that LLVM's `undef` can have a different value at each use, so a proved rule that uses an input twice can give a wrong program. `freeze` is wrong for the same reason, also on main. Confirmed by the coordinator, see Q82.
+- 29 December 2026: a rule with each of the other 100 ARM forms that copy the SPSR was tried too. All are refused.
+
+- 29 December 2026: the last review of the prover (`random-first`, 15175fb) found no false proof, with 119 more rules at edges of their conditions. The random tester missed three wrong rules that the solver found. That is its known weakness with rare inputs. #30 waits for Q82 and for the complete tests after #32.
 
 ## 7. Summaries
 

@@ -113,7 +113,7 @@ Decided on 29 December 2026. Not built. An empty `asm("")` stops the compiler fr
 Decided on 29 December 2026. Not built, except for traps, fences and a few others on a branch.
 
 - **Mathematics functions become calls to the library function, as `pow` does today:** `modf` and `modff`, which stop every program that calls them today, and those that `-ffast-math` or `-fno-math-errno` turn into operations, such as `sin`, `exp`, `log` and `lround`. The same goes for `__builtin_powi`, `__builtin_frexp`, `fminimum`, `fmaximum` and `canonicalize`, if there is a library function with exactly the same meaning.
-- **A clear error for now:** those without such a function, division and conversion of `_BitInt` with more than 64 bits, `__fp16`, `__builtin_return_address`, `__builtin_frame_address`, `-fstack-protector`, `__clear_cache`, `__builtin_eh_return`, inline assembly with text, and `musttail`.
+- **A clear error for now:** those without such a function, division and conversion of `_BitInt` with more than 64 bits ([support comes after version 1](next-steps.md#after-version-1), and the error names the reason and the function), `__fp16`, `__builtin_return_address`, `__builtin_frame_address`, `-fstack-protector`, `__clear_cache`, `__builtin_eh_return`, inline assembly with text, and `musttail`.
 - **Everything else is a clear error too:** if no rule and no other way fits an operation, the error names the operation and the function, without a stack dump.
 - **Nothing is ignored or replaced silently if that could change what the program does or what the user asked for.** So `-fstack-protector` is an error and not ignored, and `fminimum` must not become `fmin`, which treats NaN differently.
 - **Tests:** for each refused feature, the compiler gives an error and writes no output file.
@@ -125,7 +125,7 @@ Decided on 29 December 2026. Not built. It comes after the known crashes are mer
 
 - **Integer calculations of GCC's vector extension are done element by element,** with the rules for normal integers. Comparisons and floating point with vectors stay clear errors.
 - **Tests:** each operation with 2, 3, 4 and 8 elements of 8, 16, 32 and 64 bits, compared with Clang on this computer. They include shifts, division and negative numbers.
-- **Small vectors as arguments and results of functions stay a clear error in version 1,** because they are rare in embedded C. If they are supported later, each ABI says how: passing the elements like separate arguments would contradict that of RISC-V.
+- **Small vectors as arguments and results of functions stay a clear error in version 1.** The error names the function, and says that passing vectors to functions is not supported yet. [After version 1](next-steps.md#after-version-1), they come third, because calculations with vectors are only half useful without them. If they are supported later, each ABI says how: passing the elements like separate arguments would contradict that of RISC-V.
 - **Another test:** LLVM does not turn normal loops into vectors on our ISAs at `-O2` and `-O3`. It does not do so today, and it could make programs slower.
 
 ## A run uses only its own rules
@@ -300,7 +300,11 @@ Decided on 29 December 2026.
 Decided on 29 December 2026. Not built.
 
 - **Each instruction of ARM and RV32IM is compared with QEMU,** with random and special values, as for OpenRISC. This includes all jumps of ARM and all 47 instructions of RV32IM. Results are recorded, so that the normal tests do not need QEMU.
-- **Lanai has no emulator.** Clang's own Lanai backend, by Google, compiles test programs that our simulator runs. This is weaker, and no check of single instructions. [What a proof depends on](trust.md#how-well-each-isa-is-checked) says so.
+- **Lanai gets two checks:**
+  - Clang's own Lanai backend, by Google, compiles test programs that our simulator runs. This is weaker, and no check of single instructions.
+  - [TrueBit's interpreter](https://github.com/TrueBitProject/lanai) runs single instructions with random values (changed later on 29 December 2026, because "no emulator exists" was wrong). It has no license, so it only runs locally, and none of its code is copied into our repositories. [Attribution](attribution.md) names it with its revision and "no license". For every difference, the manual decides, and the difference is logged. A list names the instructions that it cannot check.
+  - [What a proof depends on](trust.md#how-well-each-isa-is-checked) says how far this goes.
+- **ARM forms that QEMU cannot compare,** or that behave differently there, are listed with the reason for each.
 - The official Sail model for RISC-V is not used.
 
 ## Proof timeouts †
