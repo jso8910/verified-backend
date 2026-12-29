@@ -269,9 +269,9 @@ Approved on 29 December 2026.
 - **An instruction says when it is not defined, with a reason, and a proof must show that this never happens.** This is the rule for division, for shifts, and for ARM's `ldm` and `stm` with write-back if the base is in the list, or if they run past the top of memory. The simulator stops at such a case.
   - On OpenRISC, the smallest number divided by -1 counts as undefined too.
   - On ARM, the case counts even if the condition of the instruction is false.
-  - Lanai's manual contradicts itself about shifts by a register. All amounts outside -31 to 31 count as undefined.
+  - Lanai's manual contradicts itself about shifts by a register. All amounts outside -31 to 31 count as undefined. This also counts if the condition of the instruction is false (29 December 2026).
 - **ARM's multiplications that set flags are refused in rules,** until [the new effect](#an-unknown-value-and-a-load-that-is-thrown-away) exists.
-- **Forbidden:** `l.jalr r9` on OpenRISC. On Lanai, a store that uses the PC, a load that also updates its result register as the base, a store that updates the register that it stores, and a load that updates the PC as its base. On ARM, a store of the PC.
+- **Forbidden:** `l.jalr r9` on OpenRISC. On Lanai, a store that uses the PC, a load that also updates its result register as the base, a load that updates its base and has the same register as its result and its second address register (29 December 2026), a store that updates the register that it stores, and a load that updates the PC as its base. On ARM, a store of the PC.
 - **`l.nop` with a number other than 0** is refused in rules, because a simulator can give the number a meaning.
 - **Lanai's shift rules limit the amount to 0 to 31 first,** which costs two instructions. `popc`, `leadz` and `trailz` that set flags are an undefined case for now.
 - **What this costs is measured:** how much slower the benchmarks get on Lanai and OpenRISC because of the limited shifts and because LLVM may not move such instructions. Not done yet.
@@ -304,8 +304,21 @@ Decided on 29 December 2026. Not built.
   - Clang's own Lanai backend, by Google, compiles test programs that our simulator runs. This is weaker, and no check of single instructions.
   - [TrueBit's interpreter](https://github.com/TrueBitProject/lanai) runs single instructions with random values (changed later on 29 December 2026, because "no emulator exists" was wrong). It has no license, so it only runs locally, and none of its code is copied into our repositories. [Attribution](attribution.md) names it with its revision and "no license". For every difference, the manual decides, and the difference is logged. A list names the instructions that it cannot check.
   - [What a proof depends on](trust.md#how-well-each-isa-is-checked) says how far this goes.
+- **Undefined shifts in the programs from Google's Lanai backend** (29 December 2026): only in this check, such a shift writes a recognizable meaningless value, and the test prints how many programs did so. The simulator stays strict everywhere else.
+- **TrueBit's interpreter is locked in:** no network, a folder of its own, limits for memory and time, and no access to other files of the designer. Its code is read before it runs. If the safety check of Claude Code blocks it, nobody works around that: the designer gets the exact command.
 - **ARM forms that QEMU cannot compare,** or that behave differently there, are listed with the reason for each.
 - The official Sail model for RISC-V is not used.
+
+## Undefined values
+
+Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM's undefined values can differ between two uses, so a proved rule that uses a value twice can give a wrong program, and `freeze` is wrong too.
+
+- **An undefined value becomes the constant 0.** Then one register holds one value, `freeze` is right, and no proof changes.
+- **When:** late enough that no later pass can make new undefined values that reach a rule or a `freeze`. If LLVM can still make them later, these are handled too, and a test finds any that are left.
+- **Tests on all ISAs:** `(a * b) xor x xor x` with a frozen undefined `x`, and the proved `select` rule that uses a value twice.
+- **The cost** in instructions and code size is measured. The designer hears about it if it is more than 0.1%.
+- **When the project moves to an LLVM version with the operation `FREEZE`,** check whether this is still needed.
+- **Order:** the prover may be merged first, because the mistake is not in the prover and main has it already. The fix comes directly afterwards, before anything but our own agents writes rules.
 
 ## Proof timeouts †
 

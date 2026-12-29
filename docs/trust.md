@@ -68,7 +68,7 @@ The random tester and the evaluator of `isa-spec` are not on this list. A mistak
 
 So even after a run without a missed mistake, the prover is well tested, and not certain to be right.
 
-**Known gap: undefined values.** A proof assumes that a value of the pattern is the same in every instruction of the rule. LLVM's `undef` can differ at each use, so a proved rule that uses such a value twice can give a wrong program. [What to do is open](questions.md#q82-undefined-values-can-change-between-two-uses).
+**Known gap: undefined values.** A proof assumes that a value of the pattern is the same in every instruction of the rule. LLVM's `undef` can differ at each use, so a proved rule that uses such a value twice can give a wrong program. `freeze` is wrong for the same reason. Six cases are known, and all start as the operation `G_IMPLICIT_DEF`. No C program with a wrong result is known, but nobody has searched for one. LLVM has [the same bug](https://github.com/llvm/llvm-project/issues/60429). [The fix](decisions.md#undefined-values) is decided and not built.
 
 ## 3. What a proof assumes about the compiler
 

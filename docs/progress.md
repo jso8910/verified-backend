@@ -50,12 +50,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Questions | Block |
-|---|---|
-| [Q81](questions.md#q81-programs-from-googles-lanai-backend-that-use-an-undefined-shift), undefined shifts in programs from Google's Lanai backend | Only this check |
-| [Q82](questions.md#q82-undefined-values-can-change-between-two-uses), undefined values can change between two uses | The merge of the prover |
-| [Q83](questions.md#q83-a-lanai-load-that-updates-its-base-and-loads-into-its-second-address-register), a Lanai load whose result is also its second address register | Nothing |
-| [Q84](questions.md#q84-a-lanai-shift-by-an-undefined-amount-whose-condition-is-false), a Lanai shift with a false condition | Nothing |
+None.
 
 ## 3. Instructions
 
@@ -320,6 +315,9 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q78: [vectors as arguments and results](decisions.md#calculations-with-vectors) stay an error in version 1
 - 29 December 2026, Q79: [TrueBit's interpreter](decisions.md#independent-checks-of-the-isa-specifications) is a second check for Lanai, only locally
 - 29 December 2026, Q80: large `_BitInt` division stays an error, and is [on the list for later](next-steps.md#after-version-1)
+- 29 December 2026, Q81: [undefined shifts in programs from Google's backend](decisions.md#independent-checks-of-the-isa-specifications) write a meaningless value, only in this check. TrueBit's interpreter may run, locked in.
+- 29 December 2026, Q82: [an undefined value becomes 0](decisions.md#undefined-values), directly after the merge of the prover
+- 29 December 2026, Q83 and Q84: [two more undefined or forbidden cases on Lanai](decisions.md#what-the-manuals-leave-open)
 
 ## 5. Merged pull requests
 
