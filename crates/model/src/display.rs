@@ -83,8 +83,8 @@ impl TargetModel<'_> {
                 "  has an effect that the ISA does not describe: it {effect}"
             )?;
         }
-        for case in &resolved.encoding.undefined {
-            writeln!(f, "  the manual does not define it if {}", case.reason)?;
+        for reason in &model.undefined {
+            writeln!(f, "  the manual does not define it if {reason}")?;
         }
         for (operand, facts) in resolved.operands.iter().zip(&model.operands) {
             let mut parts = vec![];

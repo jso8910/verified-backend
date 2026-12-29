@@ -12,5 +12,6 @@ rules.workspace = true
 
 [dev-dependencies]
 isa-arm.workspace = true
+isa-lanai.workspace = true
 isa-or1k.workspace = true
 toy-isas.workspace = true
