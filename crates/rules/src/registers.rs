@@ -11,7 +11,9 @@
 //! reads and writes, and keeps the right value in each. So each instruction
 //! reads the same values as with a choice from here. What can be new is only
 //! which registers of one instruction are the same one. That matters only if the
-//! instruction does something else for equal registers than for equal values.
+//! instruction does something else for equal registers than for equal values. The
+//! random tester does not try this, but the prover does. It proves each rule a
+//! second time with new registers for every instruction.
 //!
 //! The operands and the result of the pattern can also be in some registers that
 //! LLVM does not allocate. See `can_be_given`.

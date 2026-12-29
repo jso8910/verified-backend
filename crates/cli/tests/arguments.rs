@@ -50,12 +50,54 @@ fn rejects_wrong_arguments() {
         (&["model"], "usage"),
         (&["generate", "directory"], "usage"),
         (&["build", "or1k"], "usage"),
+        // The time limit has no default yet.
+        (&["prove", "toymin", "file"], "usage"),
+        (
+            &["prove", "toymin", "file", "--seconds", "x"],
+            "whole seconds",
+        ),
+        (
+            &["prove", "toymin", "no file", "--seconds", "1"],
+            "cannot read",
+        ),
         (&[], "usage"),
     ] {
         let output = vb(arguments);
         assert!(!output.status.success() && output.stdout.is_empty());
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(message), "{error}");
+    }
+}
+
+/// Only a file whose rules are all proved is a success, however many others are.
+#[test]
+fn prints_an_answer_for_every_rule() {
+    let sum = "select sum\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
+    let wrong = "select wrong\n (sub $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
+    let never = "select never\n (add $a #c)\n when 0\n ADDI rd=$dst ra=$a imm=c\n";
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("answers.rules");
+    let prove = |text: String, seconds: &str| {
+        fs::write(&file, text).unwrap();
+        let output = vb(&[
+            "prove",
+            "toymin",
+            file.to_str().unwrap(),
+            "--seconds",
+            seconds,
+        ]);
+        let [text, error] = [output.stdout, output.stderr].map(|o| String::from_utf8(o).unwrap());
+        (output.status.success(), text, error)
+    };
+    let (is_success, text, _) = prove(sum.into(), "60");
+    assert!(is_success && text.contains("1 proved"), "{text}");
+    for (rule, seconds, answer, count) in [
+        (wrong, "60", "wrong: ", "1 wrong"),
+        (never, "60", "error: it can never apply", "1 errors"),
+        (sum, "0", "unknown: ", "2 unknown"),
+    ] {
+        let (is_success, text, error) = prove(format!("{sum}\n{rule}"), seconds);
+        assert!(!is_success && text.contains(answer), "{text}");
+        assert!(error.contains(count), "{error}");
     }
 }
 
