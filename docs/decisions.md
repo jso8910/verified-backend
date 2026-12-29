@@ -756,10 +756,10 @@ Chosen by Claude, and open to change.
 - Not supported, with an error: traps, fences and other rare intrinsics, and calculations with 128-bit floating point.
 - The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
 - `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.
+- **The register for a copy of the stack pointer is chosen with the rules,** as for other operations (29 December 2026). On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
 
 Approved on 29 December 2026. Built on branches, not on main yet:
 
-- **The register for a copy of the stack pointer is chosen with the rules,** as for other operations. On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
 - **Vectors are aligned like their elements** (29 December 2026). This only concerns programs that use vector extensions of GCC or Clang.
   - One setting in LLVM's data layout does this for all ISAs, so `isa-spec` needs no value for it.
   - **ARM too, for version 1.** Its ABI says 8 for vectors of 8 and 16 bytes, and [the difference is documented](unsupported.md). A trial with ARM's own alignment failed: Clang and LLVM must agree about it for all sizes, and then LLVM asks for stack alignments that our compilers refuse, for copies of normal C structures with a `volatile` member.
