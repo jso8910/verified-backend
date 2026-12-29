@@ -53,6 +53,8 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 | The target model, with the code for sequences, products and relocations, `crates/model` | It joins the effects of several instructions, says what each one changes, and notices an access to memory that a specification leaves out |
 | The question to the solver, `crates/prover` | That the claims together mean what "The claim" above says |
 | The translation to Z3, in `isa-spec` | |
+| The translation to whole numbers, in `crates/prover` (decided, not built) | Exactly the same value as with 32 bits, also when a result wraps around. It is right because [SMT-LIB](https://smt-lib.org/theories-FixedSizeBitVectors.shtml) defines these operations on bits by whole numbers. |
+| [Intermediate steps](harnesses.md#intermediate-steps) (decided, not built) | That the steps together prove exactly the claim of the rule |
 | Z3 | That "no counterexample exists" is true. Z3 gives no proof that another program checks. |
 | Rust's compiler, its libraries and the computer | |
 
