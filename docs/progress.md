@@ -52,13 +52,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Questions | Block |
 |---|---|
-| [Q59](questions.md#q59-which-reasons-may-leave-a-program-of-gccs-tests-out): reasons to leave out a program | The final list of GCC's tests |
-| [Q60](questions.md#q60-empty-inline-assembly): empty inline assembly | Nothing |
-| [Q61](questions.md#q61-the-licenses-of-susan-and-epic-in-taclebench): the licenses of `susan` and `epic` | Two programs of TACLeBench |
 | [Q65](questions.md#q65-the-step-limit-for-taclebench): the step limit for TACLeBench | One program at `-O0` |
-| [Q62](questions.md#q62-one-name-for-a-symbol-and-a-label-in-a-rule): one name for a symbol and a label | The merge of the prover |
 | [Q68](questions.md#q68-the-stack-pointer-as-an-ordinary-result): the stack pointer as an ordinary result | The exact check of the stack pointer |
-| [Q63](questions.md#q63-may-vb-prove-try-random-inputs-first): random inputs before the solver | Nothing |
 | [Q64](questions.md#q64-helping-the-solver-with-remainders): helping the solver with remainders | Proofs of `remu` and `rems` on OpenRISC |
 | [Q66](questions.md#q66-c-features-that-stop-the-compiler): C features that stop the compiler | The fix of `modf` |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
@@ -294,6 +289,10 @@ In the order in which the designer made them, since this work began:
   - Q41, Q42: [two groups of operations](decisions.md#legalization)
   - Q52, Q56, Q57: [copies of the stack pointer, and alignment](decisions.md#applying-rules-)
 - 29 December 2026, Q67: [large structures](decisions.md#large-structures-passed-by-value) are passed in memory, after the prover is merged
+- 29 December 2026, Q59 and Q61: [which programs are left out](decisions.md#test-programs), and why
+- 29 December 2026, Q60: [empty inline assembly](decisions.md#empty-inline-assembly) as a temporary workaround
+- 29 December 2026, Q62: [one name for a symbol and a label](decisions.md#details-of-proofs) is refused
+- 29 December 2026, Q63: [random inputs before the solver](decisions.md#random-inputs-and-the-prover), and a mode that always runs both
 
 ## 5. Merged pull requests
 

@@ -96,9 +96,17 @@ Approved on 29 December 2026:
 
 32-bit integer code. No floating-point instructions, vectors, exceptions or position-independent code. Relocatable object files are required and are a separate matter from position-independent code.
 
-C features included †: variadic functions, structure copies, `switch` tables, `volatile`, 64-bit integers split into 32-bit halves, and floating point through compiler-rt calls. Inline assembly and debug information come later. `-g` gives a warning, because the program is still correct without debug information.
+C features included †: variadic functions, structure copies, `switch` tables, `volatile`, 64-bit integers split into 32-bit halves, and floating point through compiler-rt calls. Inline assembly and debug information come later, except for [empty inline assembly](#empty-inline-assembly). `-g` gives a warning, because the program is still correct without debug information.
 
 Thread-local variables are not supported in version 1 (2026-12-28). They and position-independent code are errors, so that no program silently does something else.
+
+### Empty inline assembly
+
+Decided on 29 December 2026. Not built. An empty `asm("")` stops the compiler from optimizing across it, and creates no instruction. 60 of GCC's test programs use it.
+
+- It is supported now: without anything else, with a "memory" clobber, and with operands in a register, in memory, or in either.
+- Any other text is a clear error.
+- **This is a temporary workaround.** A clear note in the code and in the documentation says that it must be removed when real support for inline assembly is added.
 
 ## A run uses only its own rules
 
@@ -179,6 +187,18 @@ Approved on 29 December 2026. All of it is built on the branch `prover`, unless 
 - **Division if an operand is itself undefined:** each side gets its strict reading. In a pattern, only the result counts as undefined. In a replacement, the behavior does, if any value of the operand could cause it.
 - **A load into a register that is always 0 or another fixed value is refused in every rule,** with the reason. Later, [a new effect](#an-unknown-value-and-a-load-that-is-thrown-away) replaces this check, and its wrong rules stay as tests.
 - **Code that the compiler inserts after registers are chosen must change nothing that is in use:** copies, and what long jumps need. `vb generate` refuses rules that could need such a copy if the ISA has none, and says why. If a long jump finds flags in use and no rule that keeps them, the compiler stops with an error that names the function.
+
+- **A rule cannot use one name for a symbol and a label.** The rule check refuses it.
+
+### Random inputs and the prover
+
+Decided on 29 December 2026. Only the changed rules are built, on the branch `prover`.
+
+- **`vb prove` tries random inputs first,** with a fixed seed and a short time limit. If they show that the rule is wrong, the answer is that example, and the solver does not run. Random inputs can never make a rule count as proved.
+- **A second mode always runs both,** to test the prover. It gets wrong rules, made from the hand-written ones with one small change each, such as another constant, another instruction or swapped operands. Some of these are still correct, which is fine.
+- **If random inputs find an example and the prover says "proved", the test fails.** Then Claude finds out which of the two is wrong, and tells the designer. This holds everywhere, not only in this test: work stops, because the prover may have a mistake.
+- A small, fixed selection runs with the normal tests. All of them run whenever the prover, the solver or the model of the instructions changes, and once before the prover is merged.
+- The random tester and the prover share some code and the ISA specification. The documentation says that this test cannot find mistakes in those parts.
 
 ### The stack pointer inside a rule
 
@@ -479,7 +499,11 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 Decided on 29 December 2026. Not built. Besides [our own programs and Embench](testing.md#programs):
 
 - **[GCC's torture tests](https://github.com/llvm/llvm-test-suite)**, in LLVM's copy, test correctness. The same ones run on every ISA. A list names each test that is left out, with the reason.
+  - **Left out, with the exact cause for each:** programs that expect what only GCC promises, such as one of its optimizations or its types for bit-fields. Also programs that work with only one byte order, on the ISAs with the other one. This holds for TACLeBench too.
+  - **A separate list of known failures:** programs that need something that our compilers do not support yet, such as `setjmp`, with a link to [what is missing](llvm-differences.md#what-is-missing). So our own gaps stay visible.
 - **[TACLeBench](https://github.com/tacle/tacle-bench)** joins Embench as the benchmark. The documentation names its licenses, and its programs are not copied into this repository.
+  - `susan` and `epic` are left out, because their licenses allow only some uses, such as research.
+  - Before `susan` is removed, Claude finds out why its result on OpenRISC was different, by comparing with LLVM's own compiler for a big-endian CPU. If the mistake is ours, it is fixed, and a small test of our own shows it.
 - **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own in phase B. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
 - **Every program runs on all eight ISAs before it joins the benchmark.** Compiling is not enough. The time of each one is recorded. If a submission would take too long to measure, Claude proposes which programs to leave out.
 - **The hidden half** is chosen at random and written down before the first run. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](testing.md#benchmark-programs) are decided. Also:
