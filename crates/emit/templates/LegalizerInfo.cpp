@@ -38,6 +38,13 @@ bool needsSplit(const LegalityQuery &Query) {
            Query.MMODescrs[0].AlignInBits < Bits));
 }
 
+/// Whether an access of several words also extends or truncates. LLVM cannot
+/// split these.
+bool needsCast(const LegalityQuery &Query) {
+  uint64_t Bits = Query.MMODescrs[0].MemoryTy.getSizeInBits();
+  return Bits > 32 && Query.Types[0].getSizeInBits() != Bits;
+}
+
 bool hasVector(const LegalityQuery &Query) { return Query.Types[0].isVector(); }
 
 /// How an access is split. The first part is at the lower address.
@@ -72,8 +79,25 @@ LLT typeOfParts(LLT Ty) {
   return LLT::scalar(std::max<uint64_t>(32, PowerOf2Ceil(Ty.getSizeInBits())));
 }
 
+/// Extends after a load or truncates before a store, in a separate operation.
+void separateCast(GLoadStore &MI, MachineIRBuilder &Builder) {
+  MachineMemOperand &MMO = MI.getMMO();
+  LLT Ty = MMO.getMemoryType();
+  if (isa<GStore>(MI)) {
+    auto Value = Builder.buildTrunc(Ty, MI.getReg(0));
+    Builder.buildStore(Value, MI.getPointerReg(), MMO);
+    return;
+  }
+  auto Value = Builder.buildLoad(Ty, MI.getPointerReg(), MMO);
+  unsigned Cast = isa<GZExtLoad>(MI)   ? G_ZEXT
+                  : isa<GSExtLoad>(MI) ? G_SEXT
+                                       : G_ANYEXT;
+  Builder.buildInstr(Cast, {MI.getReg(0)}, {Value});
+}
+
 /// Accesses the elements of a vector one by one. They are in order in memory on
-/// every ISA. LLVM reverses them on big-endian ones.
+/// every ISA. LLVM 23 reverses them on big-endian ones, which its pull request
+/// 256195 has fixed since.
 void splitVector(GLoadStore &MI, MachineIRBuilder &Builder) {
   Register Vector = MI.getReg(0);
   LLT Ty = Builder.getMRI()->getType(Vector), Element = Ty.getElementType();
@@ -297,6 +321,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
 
   getActionDefinitionsBuilder({G_LOAD, G_STORE})
       .customIf(hasVector)
+      .customIf(needsCast)
       .customIf(needsSplit)
       .legalForTypesWithMemDesc({{s32, p0, s8, 8},
                                  {s32, p0, s16, 8},
@@ -306,6 +331,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
       .widenScalarToNextPow2(0)
       .clampScalar(0, s32, s32);
   getActionDefinitionsBuilder({G_SEXTLOAD, G_ZEXTLOAD})
+      .customIf(needsCast)
       .customIf(needsSplit)
       .legalForTypesWithMemDesc({{s32, p0, s8, 8}, {s32, p0, s16, 8}})
       .widenScalarToNextPow2(0)
@@ -373,9 +399,12 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
                                        MachineInstr &MI,
                                        LostDebugLocObserver &) const {
   MachineIRBuilder &Builder = Helper.MIRBuilder;
-  if (isa<GLoadStore>(MI) &&
-      Builder.getMRI()->getType(MI.getOperand(0).getReg()).isVector())
-    splitVector(cast<GLoadStore>(MI), Builder);
+  auto *Access = dyn_cast<GLoadStore>(&MI);
+  LLT Ty = Access ? Builder.getMRI()->getType(Access->getReg(0)) : LLT();
+  if (Access && Ty.isVector())
+    splitVector(*Access, Builder);
+  else if (Access && needsCast({MI.getOpcode(), {Ty}, {Access->getMMO()}}))
+    separateCast(*Access, Builder);
   else if (auto *Load = dyn_cast<GAnyLoad>(&MI))
     splitLoad(*Load, Builder);
   else if (auto *Store = dyn_cast<GStore>(&MI))
@@ -407,16 +436,7 @@ void @ID@LegalizerInfo::splitLoad(GAnyLoad &MI,
   auto LoadPart = [&](Register Address, MachineMemOperand &MMO,
                       unsigned Shift) {
     unsigned Opcode = Shift == 0 ? unsigned(G_ZEXTLOAD) : MI.getOpcode();
-    MachineInstrBuilder Part;
-    if (LLT PartTy = MMO.getMemoryType(); PartTy.getSizeInBits() <= 32) {
-      Part = Builder.buildLoadInstr(Opcode, Whole, Address, MMO);
-    } else {
-      // LLVM cannot split a load of several words that also extends.
-      auto Exact = Builder.buildLoad(PartTy, Address, MMO);
-      Part = Opcode == G_ZEXTLOAD   ? Builder.buildZExt(Whole, Exact)
-             : Opcode == G_SEXTLOAD ? Builder.buildSExt(Whole, Exact)
-                                    : Builder.buildAnyExt(Whole, Exact);
-    }
+    auto Part = Builder.buildLoadInstr(Opcode, Whole, Address, MMO);
     if (Shift == 0)
       return Part.getReg(0);
     return Builder.buildShl(Whole, Part, Builder.buildConstant(s32, Shift))
@@ -447,9 +467,6 @@ void @ID@LegalizerInfo::splitStore(GStore &MI,
     if (Shift != 0)
       Part = Builder.buildLShr(Whole, Value, Builder.buildConstant(s32, Shift))
                  .getReg(0);
-    // LLVM cannot split a store of several words that also truncates.
-    if (LLT PartTy = MMO.getMemoryType(); PartTy.getSizeInBits() > 32)
-      Part = Builder.buildTrunc(PartTy, Part).getReg(0);
     Builder.buildStore(Part, Address, MMO);
   };
   StorePart(MI.getPointerReg(), *P.First, P.FirstShift);

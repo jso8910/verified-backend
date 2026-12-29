@@ -91,37 +91,13 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     }
     // LLVM may choose the alignment of these, so it must choose one that the
     // stack has. Without `align`, it takes the alignment that it prefers.
-    let mut types = vec![
-        "i1",
-        "i8",
-        "i16",
-        "i24",
-        "i32",
-        "i48",
-        "i64",
-        "i96",
-        "i128",
-        "i256",
-        "half",
-        "float",
-        "double",
-        "ptr",
-        "[3 x i8]",
-        "{ i8 }",
-        "{ i16, i16 }",
-        "{ i64, i8 }",
-        "[2 x { double }]",
-        "<2 x i8>",
-        "<4 x i32>",
-        "<5 x i64>",
-        "<8 x double>",
-        "<4 x ptr>",
-        "{ i8, <4 x i32> }",
-    ];
-    if model.abi.data.long_double.size == 16 {
-        types.push("fp128");
-    }
-    for ty in types {
+    let types = "i1 | i8 | i16 | i24 | i32 | i48 | i64 | i96 | i128 | i256 | half | float \
+                 | double | ptr | [3 x i8] | { i8 } | { i16, i16 } | { i64, i8 } \
+                 | [2 x { double }] | <2 x i8> | <4 x i32> | <5 x i64> | <8 x double> \
+                 | <4 x ptr> | { i8, <4 x i32> }";
+    // C has this type only if `long double` is that large.
+    let long_double = (model.abi.data.long_double.size == 16).then_some("fp128");
+    for ty in types.split(" | ").chain(long_double) {
         let ir = format!(
             "declare void @g(ptr)\ndefine void @f() {{\n\
              %x = alloca {ty}\ncall void @g(ptr %x)\nret void\n}}\n"

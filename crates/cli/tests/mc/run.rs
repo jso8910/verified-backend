@@ -363,16 +363,12 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) {
         // `-g` must not change the program.
         let debug = compile_c(tools, &format!("debug{level}-"), &files, &[level, "-g"]);
         for (object, debug) in objects.iter().zip(debug) {
-            let (Ok(object), debug) = (object, debug.unwrap_or_else(|error| panic!("{error}")))
-            else {
-                continue;
-            };
-            let [object, with_debug] = [object, &debug].map(|path| fs::read(path).unwrap());
-            assert!(
-                object == with_debug,
-                "{} is another program",
-                debug.display()
-            );
+            // A program that does not compile fails below.
+            let Ok(object) = object else { continue };
+            let debug = debug.unwrap_or_else(|error| panic!("{error}"));
+            let name = debug.display();
+            let same = fs::read(object).unwrap() == fs::read(&debug).unwrap();
+            assert!(same, "{name} is another program");
         }
         for ((file, object), expected) in files.iter().zip(objects).zip(&expected) {
             tests.push(Test {
