@@ -75,6 +75,7 @@ The list of what is missing (28 December 2026): [the work list's page](work-list
 - What frames, spills and copies need becomes required entries. If a hand-written rule set fails a new required entry, the designer hears about it. The entry does not become optional to make it pass.
 - `vb generate` refuses rules that leave a required entry open. Missing optional entries are only shown.
 - `vb work-list ISA FILE` prints the list, and `--json` prints it for programs, with `serde` and `serde_json`.
+- **A copy that only one rule needs is no entry,** because programs in general do not need it. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and shows the reason at the end, also with `--json`. So the list never looks complete if `vb generate` would refuse the rules (29 December 2026). [The harnesses](#harnesses-for-the-llm) check this for every submission.
 - A rule that never applies because another one always wins is a warning, not an error. This check stays simple, because choosing by cost will replace the order of rules. A rule that can never apply because of its own condition or operands is still [refused by the prover](prover.md#answers-and-records).
 - A test for all eight ISAs shows that rules which cover only the required entries compile all test programs, so that the list and the C++ cannot drift apart.
 
@@ -267,7 +268,7 @@ Decided on 29 December 2026. Not built. The solver does not find out by itself t
 - **How it is proved** (changed on 29 December 2026, instead of long runs, other solvers or Lean). No new tool is needed:
   1. **Unsigned, with whole numbers.** The prover translates 32-bit expressions to whole numbers, which Z3 calls `Int`.
   2. **Signed, with 32 bits, from the unsigned fact.** One question for each of the four combinations of signs, with unknown values for the unsigned quotient and remainder. The questions use the definitions of signed division in `isa-spec`, and not Z3's own. `rems` needs these cases too.
-- **The translation to whole numbers** exists once, in `crates/prover`. It knows `+`, `-`, `*`, unsigned division and remainder, constants and comparisons.
+- **The translation to whole numbers** exists once, in `crates/prover`. It knows `+`, `-`, `*`, unsigned division and remainder, constants and comparisons. For values of one bit, it also knows AND, OR and NOT, because the assumptions of rules use them. For wider values it refuses these three.
   - Every value lies between 0 and 2^32 - 1.
   - It is exact. Results wrap around, so a sum becomes `(x + y) mod 2^32`, and nothing assumes that there is no overflow.
   - Division by 0 gives what the specification says.
@@ -371,6 +372,8 @@ The default timeout must be generous enough that ordinary rules do not hit it. C
 4. Test every input, when there are few enough for that to be complete.
 
 Other solvers are added when the first rule needs one: Bitwuzla first, then cvc5 (28 December 2026). Until then, a timeout goes from splitting into cases to testing every input.
+
+**Whole numbers get the same time limit again,** after bits have used it up. So every rule that bits can prove stays proved, and a rule can take twice the limit. The documentation of `--seconds` says so (29 December 2026).
 
 The tool does this by itself, so the search profits too. If somebody chose bits or whole numbers, it uses only that. The answer says which way worked, and how long each took. An example of a wrong rule from whole numbers is replayed with the evaluator, like every other one.
 
@@ -553,7 +556,8 @@ Decided on 29 December 2026.
 - **New work goes beside phase B or later,** unless it could make a wrong rule count as proved, or phase B needs it. If something new seems to belong before phase B, Claude asks first, and says how much it delays the start.
 - **Long tests do not hold up phase B:**
   - Before a merge or a phase, only a short version of each test runs, at most 30 minutes in total for each. This includes the random mixes of rules, Csmith and GCC's tests. Longer versions run in the background.
-  - **Short versions of GCC's tests and TACLeBench** (not built). All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. For TACLeBench, the largest programs also take turns at `-O2`. A test prints what it leaves out.
+  - **Short versions of GCC's tests and TACLeBench** (not built). All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. [The large programs](#test-programs) of both also take turns at `-O2`. A test prints what it leaves out.
+    - If the short version of GCC's tests takes more than 30 minutes on all eight ISAs, this limit stays. More of the largest programs take turns then, and Claude tells the designer which.
   - `scripts/e2e.sh ISA mc` runs the short versions, and a new stage `mc-all` the complete ones. The complete ones also run in the background after each larger change to the C++ templates, so that a mistake is not found only at the end of the phase.
   - Before a merge, only the tests run that the change can affect. If the generated compiler for an ISA is exactly the same as before, its end-to-end tests are not repeated. All tests on all ISAs run once at the end of phase A.
   - **End-to-end tests run on three ISAs before a merge, and on the other five directly after it:** OpenRISC, ARM and toyshort before. OpenRISC is big-endian and has a delay slot, and the other two are little-endian and have none. The others run on main while the next work goes on, so main can have a mistake on them for an hour or two. `cargo test` and everything that checks the prover still run before every merge.
@@ -736,7 +740,7 @@ Decided on 29 December 2026. Not built. The search of phase B needs it.
 - **Costs that the tables did not have:** 1 for `fence` and `fence.tso` (RV32IM), 1 for `l.nop` (OpenRISC), and 2 for Lanai's loads that write the PC. Also 1 for `l.adrp` (OpenRISC), with a comment that the OR1200 does not have this instruction.
 - **OpenRISC's table describes the OR1200 with rotations turned on** (`OR1200_IMPL_ALU_ROTATE`), which is not its default, and says so. [What a chip needs](unsupported.md#openrisc-chips-without-optional-instructions) is documented.
 - **A specification gives costs in a table of its own,** in a file beside the definitions of the instructions:
-  - A row names one or more instructions, and all their assembly forms get its cost: a number of cycles, which may depend on fields of the instruction. A row can add cycles that depend on values in registers, with a typical number for comparisons, and a cost for when the instruction has no effect.
+  - A row names one or more instructions, and all their assembly forms get its cost. A row can also name a single form, such as an ARM shift by a register, and then counts before the row of its instruction. A cost is a number of cycles, which may depend on fields of the instruction. A row can add cycles that depend on values in registers, with a typical number for comparisons, and a cost for when the instruction has no effect.
   - The tool refuses a table that leaves out an instruction or names one that does not exist.
 - **A table belongs to a processor, not to an ISA.** It carries the name of the processor, and one ISA can have several. Today each ISA has at most one, and it is the default. Choosing another one must not need changes to the definitions of the instructions. The form only has to allow this, and nothing more is built for it now.
 - **A check against a real processor:** if there are published numbers that the simulator's cycles can be compared with, for example for Ibex, Claude does that once and logs the difference. The simulator's result is never called a measurement of real hardware.
@@ -777,6 +781,7 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Two harnesses.** The selection harness makes a backend that works. The optimization harness makes it faster, with `combine` rules and with selection rules for larger patterns.
 - **A search runs first.** The tool looks for selection rules by itself, and proves them. The LLM gets what is left.
 - **Selection:** many agents at once, each with an entry of the work list. Their tools are `work_list`, `find_instructions`, `check`, `submit_rule`, `remove_rule`, `search_sequence`, `compile` and `report_problem`.
+- **The server runs the same check as `vb generate` for every submission,** in both harnesses. If a new rule would make `vb generate` refuse the rule set, the submission is refused with that reason. The agent can then add what is missing, such as a rule for a copy, in the same submission. So a submission can have several rules in the selection harness too (29 December 2026).
 - **Optimization:** an orchestrator with subagents. Every submitted change is benchmarked on many programs, with and without it, and the subagent that wrote it gets the result. It can add, replace or remove rules. A submission can have several rules, and changes nothing until an agent accepts it. Only one submission can be accepted at a time.
 - **Two ways to work at the same time** are built, so that they can be compared: each agent has its own rules (the default), or all share a message board. The [experiment](harnesses.md#experiment-areas-or-a-message-board) could be part of a paper.
 - **Two MCP servers**, one for each harness. The command that starts one names which.
@@ -932,7 +937,8 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
   - **Left out, with the exact cause for each:** programs that expect what only GCC promises, such as one of its optimizations or its types for bit-fields. Also programs that work with only one byte order, on the ISAs with the other one. This holds for TACLeBench too.
   - **A separate list of known failures:** programs that need something that our compilers do not support yet, such as `setjmp`, with a link to [what is missing](llvm-differences.md#what-is-missing). So our own gaps stay visible.
 - **[TACLeBench](https://github.com/tacle/tacle-bench)** joins Embench as the benchmark. The documentation names its licenses, and its programs are not copied into this repository.
-  - The simulator allows TACLeBench more instructions than other programs, because `ammunition` needs more than 500 million at `-O0`. Each program also has a time limit. Claude measures first, then proposes the number.
+  - **A list of large programs may run 4,000 million instructions and 45 minutes in the simulator.** All others keep 500 million, so that a program that hangs stops soon. The largest number so far is 2,434 million, for `test3` at `-O0` on toyshort. If an ISA needs more than about 3,000 million, Claude proposes a higher number.
+  - The list also has three of GCC's tests: `20040811-1`, `vla-dealloc-1` and `pr43220`.
   - `susan` and `epic` are left out, because their licenses allow only some uses, such as research.
   - `susan` gave another result on OpenRISC than on this computer. The cause is in the program and not in our compiler: it only knows the byte order if a macro is defined, which nothing does, and it converts numbers that do not fit their type.
 - **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own beside phase B (changed on 29 December 2026). It starts after the known crashes, the clear errors and the large structures are merged. The number of programs is proposed after measuring. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
