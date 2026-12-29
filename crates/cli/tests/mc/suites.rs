@@ -254,6 +254,20 @@ fn torture_options(file: &Path) -> Vec<String> {
     options
 }
 
+#[test]
+fn options_come_from_the_files() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("options.c");
+    let source = "/* { dg-options \"-fwrapv -fno-tree-bit-ccp\" } */\n\
+                  /* { dg-additional-options \"-DSIZE=4\" } */\n\
+                  /* { dg-additional-options \"-fpic\" { target fpic } } */\n\
+                  int main(void) { return 0; }\n";
+    fs::write(&file, source).unwrap();
+    let script = "set additional_flags \"-fno-builtin-abs -Wl,--defsym,x=1\"\nreturn 0\n";
+    fs::write(file.with_extension("x"), script).unwrap();
+    let expected = ["-fwrapv", "-DSIZE=4", "-fno-builtin-abs"];
+    assert_eq!(torture_options(&file), expected);
+}
+
 /// Runs GCC's torture tests, which call `abort` if a result is wrong.
 pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
     let root = repository("llvm-test-suite");
