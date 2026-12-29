@@ -137,16 +137,55 @@ bool eraseUnusedCopies(MachineInstr &MI) {
   return true;
 }
 
+/// The alignment of temporaries. LLVM's own functions use the size of the value,
+/// which can be more than the stack has.
+const Align SlotAlign(4);
+
+/// Writes a value to a temporary on the stack, and returns its address.
+Register writeToStack(Register Value, LegalizerHelper &Helper,
+                      MachinePointerInfo &Info) {
+  MachineIRBuilder &Builder = Helper.MIRBuilder;
+  TypeSize Size = Builder.getMRI()->getType(Value).getSizeInBytes();
+  Register Address =
+      Helper.createStackTemporary(Size, SlotAlign, Info).getReg(0);
+  Builder.buildStore(Value, Address, Info, SlotAlign);
+  return Address;
+}
+
 /// Writes the value to the stack and reads it back, which is what a bitcast
 /// means. LLVM's shorter way has the wrong order of elements on big-endian ISAs.
 void legalizeBitcast(MachineInstr &MI, LegalizerHelper &Helper) {
-  MachineIRBuilder &Builder = Helper.MIRBuilder;
-  Register To = MI.getOperand(0).getReg(), From = MI.getOperand(1).getReg();
-  TypeSize Size = Builder.getMRI()->getType(From).getSizeInBytes();
   MachinePointerInfo Info;
-  auto Address = Helper.createStackTemporary(Size, Align(4), Info);
-  Builder.buildStore(From, Address, Info, Align(4));
-  Builder.buildLoad(To, Address, Info, Align(4));
+  Register Address = writeToStack(MI.getOperand(1).getReg(), Helper, Info);
+  Helper.MIRBuilder.buildLoad(MI.getOperand(0), Address, Info, SlotAlign);
+}
+
+/// Reads or writes an element whose index is only known when the program runs.
+/// If the index is too large, LLVM's code takes another element.
+void legalizeVariableIndex(MachineInstr &MI, LegalizerHelper &Helper) {
+  MachineIRBuilder &Builder = Helper.MIRBuilder;
+  Register To = MI.getOperand(0).getReg(), Vector = MI.getOperand(1).getReg();
+  Register Index = MI.getOperand(MI.getNumOperands() - 1).getReg();
+  LLT Ty = Builder.getMRI()->getType(Vector);
+  Align ElementAlign =
+      commonAlignment(SlotAlign, Ty.getElementType().getSizeInBytes());
+  MachinePointerInfo Info;
+  Register Address = writeToStack(Vector, Helper, Info);
+  Register Element = Helper.getVectorElementPointer(Address, Ty, Index);
+  if (MI.getOpcode() == G_EXTRACT_VECTOR_ELT) {
+    Builder.buildLoad(To, Element, MachinePointerInfo(), ElementAlign);
+    return;
+  }
+  Builder.buildStore(MI.getOperand(2), Element, MachinePointerInfo(),
+                     ElementAlign);
+  Builder.buildLoad(To, Address, Info, SlotAlign);
+}
+
+bool hasConstantIndex(const MachineInstr &MI, const MachineRegisterInfo &MRI) {
+  Register Index = MI.getOperand(MI.getNumOperands() - 1).getReg();
+  auto Value = getIConstantVRegVal(Index, MRI);
+  return Value &&
+         Value->ult(MRI.getType(MI.getOperand(1).getReg()).getNumElements());
 }
 
 /// Reports an error about the program, and goes on without the value. LLVM's own
@@ -339,10 +378,10 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
       .lower();
   // LLVM copies some structures as vectors, also in plain C. These are the other
   // operations that this can cause. Calculations with vectors are errors.
-  getActionDefinitionsBuilder(G_BITCAST).custom();
   getActionDefinitionsBuilder(
-      {G_EXTRACT_VECTOR_ELT, G_INSERT_VECTOR_ELT, G_SHUFFLE_VECTOR})
-      .lower();
+      {G_BITCAST, G_EXTRACT_VECTOR_ELT, G_INSERT_VECTOR_ELT})
+      .custom();
+  getActionDefinitionsBuilder(G_SHUFFLE_VECTOR).lower();
   getActionDefinitionsBuilder({G_PTR_ADD, G_PTRMASK}).legalFor({{p0, s32}});
   getActionDefinitionsBuilder(G_PTRTOINT)
       .legalFor({{s32, p0}})
@@ -415,7 +454,13 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
     legalizeVAStart(MI, Builder);
   else if (MI.getOpcode() == G_BITCAST)
     legalizeBitcast(MI, Helper);
-  else if (MI.getOpcode() == G_PREFETCH)
+  else if (MI.getOpcode() == G_EXTRACT_VECTOR_ELT ||
+           MI.getOpcode() == G_INSERT_VECTOR_ELT) {
+    if (hasConstantIndex(MI, *Builder.getMRI()))
+      return Helper.lowerExtractInsertVectorElt(MI) ==
+             LegalizerHelper::Legalized;
+    legalizeVariableIndex(MI, Helper);
+  } else if (MI.getOpcode() == G_PREFETCH)
     ; // It is only a hint, and no rule can have it.
   else if (MI.getOpcode() == G_MERGE_VALUES) {
     if (!eraseUnusedCopies(MI))

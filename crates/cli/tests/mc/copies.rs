@@ -248,6 +248,25 @@ fn operations() -> Vec<Function> {
     let code = format!("%r = extractelement {ty} %v, i32 3\n");
     let body = [&*v, &code, &store("i32", "%r")].concat();
     add("extract", body, same(words(&[3])));
+    // An index that the compiler does not know. A vector of 40 bytes would need
+    // more alignment than any stack has if it were aligned to its size.
+    let index = "%index = select i1 %which, i32 4, i32 1\n";
+    let code = "%r = extractelement <5 x i64> %v, i32 %index\n";
+    let wide = "<5 x i64>";
+    let body = [&*load("v", wide, 0), index, code, &store("i64", "%r")].concat();
+    add("extract_variable", body, [bytes(8..16), bytes(32..40)]);
+    let code = "%r = insertelement <5 x i64> %v, i64 %new, i32 %index\n";
+    let value = load("new", "i64", 72);
+    let body = [
+        &*load("v", wide, 0),
+        &value,
+        index,
+        code,
+        &store(wide, "%r"),
+    ]
+    .concat();
+    let replaced = |from, to| [bytes(0..from), bytes(72..80), bytes(to..40)].concat();
+    add("insert_variable", body, [replaced(8, 16), replaced(32, 40)]);
     // Only the first element has a value.
     let code = format!("%r = insertelement {ty} poison, i32 %last, i32 0\n");
     let body = [&*last, &code, &result].concat();

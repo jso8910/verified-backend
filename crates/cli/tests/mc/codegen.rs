@@ -106,12 +106,25 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
         assert!(run.success, "{ty}: {}", run.errors);
     }
 
-    let vector = "typedef int four __attribute__((vector_size(16)));\n\
-                  void f(four *a, four *b) { *a = *a + *b; }";
-    let run = compile(&[], &tools.write("vector.c", vector));
-    assert_error(&run, "unable to legalize instruction: ");
-    assert_error(&run, " = G_ADD ");
-    assert_error(&run, "(in function: f)");
+    let four = "typedef int four __attribute__((vector_size(16)));";
+    for (name, function, message) in [
+        (
+            "sum",
+            "void f(four *a, four *b) { *a = *a + *b; }",
+            " = G_ADD ",
+        ),
+        ("argument", "void f(four a) {}", "unable to lower arguments"),
+        (
+            "result",
+            "four f(four *a) { return *a; }",
+            "instruction: ret",
+        ),
+    ] {
+        let source = tools.write(&format!("vector-{name}.c"), &format!("{four}\n{function}"));
+        let run = compile(&[], &source);
+        assert_error(&run, message);
+        assert_error(&run, "(in function: f)");
+    }
 
     let plain = tools.write("plain.c", "extern int x;\nint f(void) { return x; }");
     compile(&[], &plain).succeeded();
