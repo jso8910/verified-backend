@@ -125,7 +125,7 @@ The list names them for each ISA, with the reason:
 | Field | Meaning |
 |---|---|
 | `isa` | The name of the ISA |
-| `entries` | A list of entries, in the order of the text output |
+| `entries` | A list of all entries, also those that are covered |
 | `warnings` | A list of objects with `rule`, its name, and `text` |
 | `instructions` | A list of objects with `name`, `is_usable` and `reason`. Instructions that are not in it have nothing special. |
 
