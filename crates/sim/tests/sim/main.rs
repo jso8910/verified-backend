@@ -3,6 +3,7 @@ mod elf;
 use isa_abi::{Abi, registers::ReturnAddress};
 use isa_spec::{
     evaluator::Fault,
+    instruction_semantics::{constant, equal, immediate_field},
     isa_specification::fields_differ,
     machine::{Endianness, Machine},
 };
@@ -149,6 +150,29 @@ fn registers_that_must_differ() {
     let failure = run(&restricted, 1);
     assert!(matches!(failure.reason, Reason::Step(_)), "{failure}");
     assert_eq!((failure.instruction, failure.steps), (None, 0));
+}
+
+/// The specification calculates something, but the hardware may do anything.
+#[test]
+fn cases_that_the_manual_does_not_define() {
+    let mut machine = toymin::machine();
+    let mut instructions = machine.isa.instructions.iter_mut();
+    let add = instructions.find(|i| i.name == "addi").unwrap();
+    let is_five = equal(immediate_field("imm"), constant(5, 16));
+    *add = add.clone().undefined_if(is_five, "it adds 5");
+    let toy = Toy::new(machine);
+    let program = [
+        ZERO,
+        Inst("ADDI", &[Value(1), Value(13), Value(4)]),
+        Label("bad"),
+        Inst("ADDI", &[Value(1), Value(13), Value(5)]),
+        Inst("ADDI", &[Value(1), Value(13), Value(6)]),
+    ];
+    let failure = load(&toy, &toymin::abi(), &program).run(100).unwrap_err();
+    let expected = "the manual does not define the instruction if it adds 5
+  at 0x1008 <bad>: addi r1, r13, 5
+  after 2 steps";
+    assert_eq!(failure.to_string(), expected);
 }
 
 #[test]
