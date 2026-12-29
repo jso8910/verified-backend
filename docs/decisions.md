@@ -586,7 +586,7 @@ This is about the tool's code. [Changing correct rules automatically](prover.md#
 
 **Time:**
 
-- A run takes 10 to 20 minutes at most, also at the end of a phase. There are no overnight runs.
+- A run takes 10 to 20 minutes at most, also at the end of a phase. There are no overnight runs, with [one exception](#one-long-run).
 - Before the first run, Claude lists the mistakes and times a few, without running all of them. Then it proposes how many to run at once, without overloading the computer.
 - If they do not all fit, mistakes that could make a wrong rule count as proved always run. The others are divided into parts, and each run takes the next part. The report says what did not run.
 
@@ -604,6 +604,20 @@ This is about the tool's code. [Changing correct rules automatically](prover.md#
 - At the end of each phase, a list says how many mistakes each pattern skips.
 
 Reviewers still try subtle mistakes by hand, such as a forgotten case. Each one that the tests miss becomes a test.
+
+### One long run
+
+Decided on 29 December 2026, as an exception for one time. Not run yet. All the files above are checked once with cargo-mutants, for at most 10 hours of running time. The normal limit stays for all other runs.
+
+- **It starts as soon as the prover is final,** which means reviewed and with all fixes in. The merge does not wait for it, and other work continues.
+- **Before it starts,** Claude lists the mistakes, times a few, and tells the designer how long all of them would take.
+- **It runs in the background,** with low priority, few jobs at once and the normal memory limits. It has a small fixed share of the computer, or is paused, so that it never blocks the queue for heavy jobs.
+- Mistakes that could make a wrong rule count as proved go first.
+- Results are saved as they come, so that the run can continue after a crash.
+- A timeout does not count as caught. Those are repeated at the end, when the computer is less busy.
+- **The report** says how many were caught, missed, timed out and did not run. Tests are added for the missed ones that could make a wrong rule count as proved.
+
+The full run of [the changed rules](#random-inputs-and-the-prover) can run the same way, with a limit of 10 hours of its own.
 
 ## Development †
 

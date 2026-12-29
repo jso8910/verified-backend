@@ -293,6 +293,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q68: [the stack pointer as a result](decisions.md#the-stack-pointer-inside-a-rule), directly after the merge of the prover and before phase B
 - 29 December 2026, Q69: [calculations with vectors](decisions.md#calculations-with-vectors), after the known crashes
 - 29 December 2026, Q37: [costs of instructions](decisions.md#costs-of-instructions), with the exact cost of each multiplication in the simulator
+- 29 December 2026, an exception to Q33: [one long run](decisions.md#one-long-run) of cargo-mutants, of at most 10 hours, once the prover is final
 
 ## 5. Merged pull requests
 
