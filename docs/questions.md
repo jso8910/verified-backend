@@ -94,8 +94,9 @@ Blocks only these runs.
 
 | Feature | When a program reaches it | Recommended |
 |---|---|---|
-| Mathematics functions, such as `sin`, `exp`, `log` and `lround` | With `-ffast-math` or `-fno-math-errno` | A call to the library function, as `pow` does today |
-| `__builtin_powi`, `frexp`, `modf`, `fminimum`, `fmaximum`, `canonicalize` | Only with the builtin | The same where a library function exists, otherwise a clear error |
+| `modf` and `modff` | **In every normal program that calls them,** at every level | A call to the library function, as `pow` does today |
+| Other mathematics functions, such as `sin`, `exp`, `log` and `lround` | Only with `-ffast-math` or `-fno-math-errno` | The same |
+| `__builtin_powi`, `__builtin_frexp`, `fminimum`, `fmaximum`, `canonicalize` | Only with the builtin | The same where a library function exists, otherwise a clear error |
 | `_BitInt` with more than 64 bits: division, and conversion from and to floating point | Rare | A clear error. compiler-rt has no functions for this on 32-bit ISAs. |
 | `__fp16` | Rare | A clear error |
 | `__builtin_return_address`, `__builtin_frame_address` | Debugging, `-finstrument-functions`, six of GCC's tests | A clear error for now |
@@ -103,10 +104,10 @@ Blocks only these runs.
 | Inline assembly with text, `musttail` | Already [an error](llvm-differences.md#what-is-missing), but with a stack dump | A clear error |
 
 - **a. As in the table (recommended).**
-- **b. A clear error for all of them.** Less work, but normal programs with `-ffast-math` would not compile.
+- **b. A clear error for all of them.** Less work, but normal programs that call `modf`, or use `-ffast-math`, would not compile.
 - **c. Change some rows.** Say which.
 
-Blocks nothing. The list only has what somebody thought of, so there may be more.
+Blocks the fix of `modf`. The list only has what somebody thought of, so there may be more.
 
 ## Provisional choices to confirm
 

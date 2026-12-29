@@ -57,7 +57,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q62](questions.md#q62-one-name-for-a-symbol-and-a-label-in-a-rule): one name for a symbol and a label | The merge of the prover |
 | [Q63](questions.md#q63-may-vb-prove-try-random-inputs-first): random inputs before the solver | Nothing |
 | [Q64](questions.md#q64-helping-the-solver-with-remainders): helping the solver with remainders | Proofs of `remu` and `rems` on OpenRISC |
-| [Q66](questions.md#q66-c-features-that-stop-the-compiler): C features that stop the compiler | Nothing |
+| [Q66](questions.md#q66-c-features-that-stop-the-compiler): C features that stop the compiler | The fix of `modf` |
 | [Q38](questions.md#q38-how-the-prover-asks-about-a-sequence-of-instructions), provisional: how the prover asks about a sequence of instructions | Nothing for now |
 | [Q39](questions.md#q39-unaligned-accesses), provisional: unaligned accesses | Nothing for now |
 | [Q41](questions.md#q41-three-operations-that-llvm-never-makes), provisional: three operations that LLVM never makes | Nothing for now |
@@ -337,6 +337,7 @@ Committed directly to main:
 - 29 December 2026: `susan` from TACLeBench gave another result on OpenRISC than on this computer. The reason is unknown, and it is not run again before Q61 is answered.
 - 29 December 2026: 110 small C files on RV32IM and OpenRISC show that many rare C features end in a fatal error of LLVM with a stack dump instead of a clear message. None gives wrong code. What is decided is being fixed, and [Q66](questions.md#q66-c-features-that-stop-the-compiler) asks about the rest.
 - 29 December 2026: `cargo test` failed on the prover's branch at `1cdd243`, because one list of expected results did not have a new rule. Corrected in `7295846`. The author had run only some of the tests after adding the rule.
+- 29 December 2026: 120 small files with mathematics functions, on RV32IM and OpenRISC. Without special options, only `modf` and `modff` stop the compiler. It was only checked that the files compile. They are in `target/agent-tasks/unit-9b`, with the results.
 
 ## 7. Summaries
 
