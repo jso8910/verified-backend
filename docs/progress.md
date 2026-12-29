@@ -37,7 +37,7 @@ Each unit is one subagent and one pull request in each repository that it change
 | 3 | 6. Records and tests of the prover | 2 | verified-backend | Stored proofs, `vb generate` without `--allow-unproved`, automatic changes to correct rules, every input of a toy ISA, splitting into cases, measured times. High effort. |
 | 3 | 7. Finding operations | 3 | verified-backend | Compares every instruction form with every operation, and proves the matches |
 
-- [Deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests: [one full run](decisions.md#one-full-run) in the background once the prover is final, which the phase does not wait for, and at the end of the phase the code that changed since.
+- [Deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests: [one full run](decisions.md#one-full-run) in the background once the prover is final, which the phase does not wait for. After that, changed lines are checked before each merge.
 - Unit 7 finds only what one instruction does. Sequences belong to the search in step 4.
 - The default timeout is a question for later: the times of unit 6 come first, then a proposal.
 - Two things in existing code must not reach the prover. `Z3EquivalenceManager` ignores some writes to the stack, and the prover must report every write. The random tester skips inputs for which a replacement is undefined, and unit 4 fixes that.
@@ -293,7 +293,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q68: [the stack pointer as a result](decisions.md#the-stack-pointer-inside-a-rule), directly after the merge of the prover and before phase B
 - 29 December 2026, Q69: [calculations with vectors](decisions.md#calculations-with-vectors), after the known crashes
 - 29 December 2026, Q37: [costs of instructions](decisions.md#costs-of-instructions), with the exact cost of each multiplication in the simulator
-- 29 December 2026, the final version of Q33: [one full run](decisions.md#one-full-run) of cargo-mutants, of at most 10 hours, once the prover is final. After that, [only changed code](decisions.md#deliberate-mistakes-in-our-own-code)
+- 29 December 2026, the final version of Q33: [one full run](decisions.md#one-full-run) of cargo-mutants, of at most 10 hours, once the prover is final. After that, [only changed lines, before each merge](decisions.md#deliberate-mistakes-in-our-own-code), and no check at the end of a phase
 
 ## 5. Merged pull requests
 

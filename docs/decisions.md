@@ -580,17 +580,11 @@ This is about the tool's code. [Changing correct rules automatically](prover.md#
 
 **When:**
 
-- **After each change to one of these files,** only the changed code is checked, with `--in-diff`. This takes 10 to 20 minutes at most.
-- **At the end of each phase,** only the code that changed since its last check, also in 10 to 20 minutes at most.
-- **All the files once,** in [one full run](#one-full-run). Another one only if the designer asks for it. Claude suggests one if the prover was largely rewritten.
-- A list in the repository says what was checked at which commit, so that nothing is forgotten.
+- **Once, all the files,** in [one full run](#one-full-run) in the background. There is no other full run unless the designer asks for it.
+- **After that, only when code in one of these files changes.** Just the changed lines are checked, with `--in-diff`, before the change is merged. This takes 10 to 20 minutes at most. What does not fit runs in the background afterwards, and [the progress log](progress.md) says what is left.
+- There is no separate check at the end of a phase.
+- Mistakes that could make a wrong rule count as proved always go first.
 - The mistakes are made fresh from the current code in every run, and are not stored.
-
-**If the changes do not fit into 20 minutes:**
-
-- Mistakes that could make a wrong rule count as proved go first.
-- The rest runs in the background, and the next phase starts anyway. The report says what did not run yet.
-- If a background run later finds a mistake that no test catches and that could make a wrong rule count as proved, the missing test is added then, before other work on the prover.
 
 Before the first run, Claude lists the mistakes and times a few, without running all of them. Then it proposes how many to run at once, without overloading the computer.
 
@@ -598,7 +592,7 @@ Before the first run, Claude lists the mistakes and times a few, without running
 
 - For each file, a setting says which packages' tests run, because by default only those of the changed package do. Tests that need LLVM are left out.
 - Random tests use a fixed seed during these runs.
-- If a mistake that no test catches could make a wrong rule count as proved, the missing test is added before the phase ends, or as said above for a background run. Others go on a list.
+- If a mistake that no test catches could make a wrong rule count as proved, the missing test is added before the phase ends. If a background run finds it later, the test is added then, before other work on the prover. Others go on a list.
 - A timeout is listed separately and does not count as caught.
 
 **Mistakes that make no real difference:**
@@ -619,7 +613,7 @@ Decided on 29 December 2026. Not run yet. All the files above are checked once w
 - Mistakes that could make a wrong rule count as proved go first.
 - Results are saved as they come, so that the run can continue after a crash.
 - A timeout does not count as caught. Those are repeated at the end, when the computer is less busy.
-- **The report** says how many were caught, missed, timed out and did not run. Tests are added for the missed ones that could make a wrong rule count as proved.
+- **The report** says how many were caught, missed, timed out and did not run. Tests are added for the missed ones that could make a wrong rule count as proved. Then only the missed mistakes are repeated.
 
 The full run of [the changed rules](#random-inputs-and-the-prover) can run the same way, with a limit of 10 hours of its own.
 
