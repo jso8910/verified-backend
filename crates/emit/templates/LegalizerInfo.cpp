@@ -47,6 +47,16 @@ bool needsCast(const LegalityQuery &Query) {
 
 bool hasVector(const LegalityQuery &Query) { return Query.Types[0].isVector(); }
 
+/// Whether the instruction has a vector whose elements are smaller than a byte,
+/// such as Clang's vectors of `_Bool`. In memory, several share a byte, which
+/// the code for vectors in this file does not know.
+bool hasPackedVector(const MachineInstr &MI, const MachineRegisterInfo &MRI) {
+  return any_of(MI.operands(), [&](const MachineOperand &Operand) {
+    LLT Ty = Operand.isReg() ? MRI.getType(Operand.getReg()) : LLT();
+    return Ty.isVector() && !Ty.getElementType().isByteSized();
+  });
+}
+
 /// How an access is split. The first part is at the lower address.
 struct Parts {
   MachineMemOperand *First;
@@ -438,6 +448,8 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
                                        MachineInstr &MI,
                                        LostDebugLocObserver &) const {
   MachineIRBuilder &Builder = Helper.MIRBuilder;
+  if (hasPackedVector(MI, *Builder.getMRI()))
+    return false;
   auto *Access = dyn_cast<GLoadStore>(&MI);
   LLT Ty = Access ? Builder.getMRI()->getType(Access->getReg(0)) : LLT();
   if (Access && Ty.isVector())

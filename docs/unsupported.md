@@ -67,6 +67,7 @@ Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for ev
 
 - Vectors can be copied, and their elements read and written.
 - Calculations with vectors are errors. So are functions that get or return a vector in registers. The error names the operation, and the function.
+- Vectors of `_Bool`, which only Clang has, are errors too. In memory, eight of their elements share a byte.
 - A vector is aligned like its elements. [Whether this stays is open](questions.md#q77-the-alignment-of-vectors-again-the-reason-was-wrong), because it differs from two ABIs:
 
 | ISA | Alignment of vectors in the ABI | Ours |

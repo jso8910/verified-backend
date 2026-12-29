@@ -108,16 +108,25 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
 
     // Larger ones can be passed in memory, which works.
     let two = "typedef int two __attribute__((vector_size(8)));";
-    for (name, function, message) in [
+    let bits = "typedef _Bool bits __attribute__((ext_vector_type(8)));";
+    let sum = "void f(two *a, two *b) { *a = *a + *b; }";
+    let result = "two f(two *a) { return *a; }";
+    // Several elements share a byte.
+    let bit = "_Bool f(bits *a) { return (*a)[3]; }";
+    let variable = "_Bool f(bits *a, int i) { return (*a)[i]; }";
+    for (name, ty, function, message) in [
+        ("sum", two, sum, " = G_ADD "),
         (
-            "sum",
-            "void f(two *a, two *b) { *a = *a + *b; }",
-            " = G_ADD ",
+            "argument",
+            two,
+            "void f(two a) {}",
+            "unable to lower arguments",
         ),
-        ("argument", "void f(two a) {}", "unable to lower arguments"),
-        ("result", "two f(two *a) { return *a; }", "instruction: ret"),
+        ("result", two, result, "instruction: ret"),
+        ("bit", bits, bit, " = G_BITCAST "),
+        ("variable-bit", bits, variable, "unable to legalize"),
     ] {
-        let source = tools.write(&format!("vector-{name}.c"), &format!("{two}\n{function}"));
+        let source = tools.write(&format!("vector-{name}.c"), &format!("{ty}\n{function}"));
         let run = compile(&[], &source);
         assert_error(&run, message);
         assert_error(&run, "(in function: f)");
