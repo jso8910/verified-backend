@@ -7350,7 +7350,6 @@ STRH_R_PCREL_COND: 4 bytes
   may store 16 bits at another kind of address
 
 LDM: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
@@ -7371,7 +7370,6 @@ LDM: 4 bytes
   may load 32 bits at another kind of address
 
 LDM_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
@@ -7444,7 +7442,6 @@ LDM_WB_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
@@ -7465,7 +7462,6 @@ LDMIB: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
@@ -7538,7 +7534,6 @@ LDMIB_WB_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMDA: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
@@ -7559,7 +7554,6 @@ LDMDA: 4 bytes
   may load 32 bits at $rn
 
 LDMDA_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
@@ -7632,7 +7626,6 @@ LDMDA_WB_COND: 4 bytes
   may load 32 bits at $rn
 
 LDMDB: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
@@ -7653,7 +7646,6 @@ LDMDB: 4 bytes
   may load 32 bits at $rn - 4
 
 LDMDB_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
@@ -7726,7 +7718,6 @@ LDMDB_WB_COND: 4 bytes
   may load 32 bits at $rn - 4
 
 LDM_PC: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
@@ -7748,7 +7739,6 @@ LDM_PC: 4 bytes
   loads 32 bits at another kind of address
 
 LDM_PC_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
@@ -7824,7 +7814,6 @@ LDM_WB_PC_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB_PC: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
@@ -7846,7 +7835,6 @@ LDMIB_PC: 4 bytes
   loads 32 bits at another kind of address
 
 LDMIB_PC_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
@@ -7922,7 +7910,6 @@ LDMIB_WB_PC_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMDA_PC: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
@@ -7944,7 +7931,6 @@ LDMDA_PC: 4 bytes
   loads 32 bits at $rn
 
 LDMDA_PC_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
@@ -8020,7 +8006,6 @@ LDMDA_WB_PC_COND: 4 bytes
   may load 32 bits at $rn
 
 LDMDB_PC: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
@@ -8042,7 +8027,6 @@ LDMDB_PC: 4 bytes
   loads 32 bits at $rn - 4
 
 LDMDB_PC_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
@@ -8118,7 +8102,6 @@ LDMDB_WB_PC_COND: 4 bytes
   may load 32 bits at $rn - 4
 
 STM: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
@@ -8140,7 +8123,6 @@ STM: 4 bytes
   may store 32 bits at another kind of address
 
 STM_COND: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
@@ -8216,7 +8198,6 @@ STM_WB_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STMIB: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
@@ -8238,7 +8219,6 @@ STMIB: 4 bytes
   may store 32 bits at another kind of address
 
 STMIB_COND: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
@@ -8314,7 +8294,6 @@ STMIB_WB_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STMDA: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
@@ -8336,7 +8315,6 @@ STMDA: 4 bytes
   may store 32 bits at $rn
 
 STMDA_COND: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
@@ -8412,7 +8390,6 @@ STMDA_WB_COND: 4 bytes
   may store 32 bits at $rn
 
 STMDB: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
@@ -8434,7 +8411,6 @@ STMDB: 4 bytes
   may store 32 bits at $rn - 4
 
 STMDB_COND: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read

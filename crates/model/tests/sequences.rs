@@ -513,8 +513,12 @@ fn an_instruction_can_have_several_undefined_cases() {
         (is_low(loaded, 3), "the loaded word is one too small"),
         (is_low(field("rc"), 1), "rc is one too large"),
         (is_low(field("ra"), 2), "ra is in the middle"),
-        // This one never happens.
+        // These never happen. Only the solver sees it for the second one.
         (bool_const(false), "never"),
+        (
+            equal(field("ra"), add(field("ra"), constant(1, 32))),
+            "never",
+        ),
     ];
     let mut forms = target.machine.isa.instructions.iter_mut();
     let fussy = forms.find(|i| i.name == "fussy").unwrap();
@@ -524,6 +528,9 @@ fn an_instruction_can_have_several_undefined_cases() {
     }
     let model = TargetModel::derive(&target.machine, &target.abi).unwrap();
     let facts = &model.instructions[form_index(&model, "FUSSY")];
+    let reasons = cases.iter().map(|(_, reason)| *reason);
+    let possible: Vec<_> = reasons.filter(|reason| *reason != "never").collect();
+    assert_eq!(facts.undefined, possible);
     let accesses = facts
         .operands
         .iter()

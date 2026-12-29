@@ -14,7 +14,7 @@ For each assembly form, the model says:
 - which other form branches in exactly the opposite cases
 - which relocations fill its operands
 - which operands must be different registers
-- which effects the ISA specification does not describe, and when the manual does not define the instruction
+- which effects the ISA specification does not describe, and the cases in which the manual does not define the instruction, if they can happen
 
 It also names the instructions with a fixed role: do nothing, jump, call and return. These are called **idioms**.
 
@@ -69,7 +69,7 @@ The expressions are right only if these `requirements` hold:
 | `Continues` | An instruction that is not the last does not write the PC |
 | `DistinctWrites` | An instruction does not write one register or byte twice, for which the ISA has no meaning |
 | `Aligned` | Accesses are aligned, if the machine needs that |
-| `Defined` | The ISA's manual says what the instruction does, for its operands and the state before it. Each case that a manual leaves undefined is a requirement of its own, with the reason from the specification, such as "the divisor in rB is 0". It counts also if nothing uses the result. (Provisional, [Q44, Q45 and Q47](questions.md).) |
+| `Defined` | The ISA's manual says what the instruction does, for its operands and the state before it. Each case that a manual leaves undefined is a requirement of its own, with the reason from the specification, such as "the divisor in rB is 0". It counts also if nothing uses the result. ([Decision](decisions.md#what-the-manuals-leave-open).) |
 
 `Semantics::prove` is the way to prove anything about sequences. It takes the sequences, assumptions, a conclusion and a time limit for everything together. First it shows, under the assumptions, that every sequence meets its requirements, and then the conclusion.
 

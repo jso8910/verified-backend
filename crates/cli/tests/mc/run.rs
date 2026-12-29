@@ -3,7 +3,6 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -17,7 +16,7 @@ use sim::{Caller, Exit, Program};
 
 use crate::{
     codegen::return_mir,
-    tools::{ElfFile, Tools},
+    tools::{ElfFile, Tools, run_limited},
 };
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
@@ -253,9 +252,7 @@ impl Machine<'_> {
                 let mut permissions = fs::metadata(program).unwrap().permissions();
                 permissions.set_mode(0o755);
                 fs::set_permissions(program, permissions).unwrap();
-                let mut command = Command::new("timeout");
-                let run = command.args(["60", qemu.command]).arg(program).output();
-                let run = run.map_err(|error| error.to_string())?;
+                let run = run_limited(Path::new(qemu.command), [program], 60)?;
                 match run.status.code() {
                     Some(status) => Ok(Exit {
                         status: status as u32,
@@ -350,12 +347,14 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) {
     files.retain(|path| !path.ends_with("runtime.c"));
     let expected = in_parallel(&files, |file| {
         let program = tools.path(&format!("host-{}", stem(file)));
-        let mut clang = Command::new("clang");
-        clang.args(["-std=gnu17", "-DVB_HOST", "-O1", "-o"]);
-        clang.arg(&program).arg(file);
-        clang.arg(format!("{PROGRAMS}/runtime.c"));
-        assert!(clang.status().unwrap().success(), "{file:?}");
-        Command::new(program).output().unwrap().stdout
+        let options = ["-std=gnu17", "-DVB_HOST", "-O1", "-o"].map(PathBuf::from);
+        let runtime = PathBuf::from(format!("{PROGRAMS}/runtime.c"));
+        let files = [program.clone(), file.clone(), runtime];
+        let clang = run_limited(Path::new("clang"), options.iter().chain(&files), 120).unwrap();
+        let errors = String::from_utf8_lossy(&clang.stderr);
+        assert!(clang.status.success(), "{file:?}: {errors}");
+        let run = run_limited(&program, [""; 0], 60).unwrap();
+        run.stdout
     });
     let mut tests = vec![];
     for level in ["-O0", "-O1", "-O2", "-Os"] {
