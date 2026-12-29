@@ -48,4 +48,21 @@ Blocks the second part of the division work, and not [#35](https://github.com/js
 
 Blocks the same part as Q114.
 
-The next one is Q116.
+### Q116. How do programs run that need more than 500 million instructions?
+
+The simulator stops a program after 500 million instructions, so that a program that hangs because of a mistake ends soon. You decided that TACLeBench gets [a higher limit and a time limit](decisions.md#test-programs), and that Claude measures first. All numbers here come from the agent's runs on 29 December 2026. I checked only the calculations.
+
+Seven programs need more on toyshort, the ISA that needs the most so far: four of TACLeBench (`test3`, `ammunition`, `pm`, `mpeg2`) and three of GCC's (`20040811-1`, `vla-dealloc-1`, `pr43220`). All of them end with the right result, 19 combinations of program and level. The largest number is 2,434 million, for `test3` at `-O0`, in 12 minutes. ARM, RV32IM and OpenRISC need at most 825 million. Lanai is being measured, and toymin, toyflags and toymixed come later.
+
+- **a. A list of large programs gets 4,000 million instructions and 45 minutes (recommended).** All others keep 500 million.
+  - The three programs of GCC take turns at `-O2` in the short version, as the largest ones of TACLeBench do already. This changes your decision that all of GCC's tests run at `-O2` on every ISA.
+  - The complete version on toyshort takes about 40 minutes instead of 20, in the background. The short version there takes about 11 minutes on a busy computer.
+  - On all eight ISAs together, the short version of GCC's tests could take more than the 30 minutes that you allow. That is known only after the other ISAs are measured.
+- **b. The same limits, but the three programs of GCC still run at `-O2` on every ISA.** Nothing decided changes. GCC's tests then take 11 minutes or more on toyshort before each merge, and probably about as long on Lanai and the other toys.
+- **c. Keep 500 million for all, and list what is left out.** This costs no time, but the 19 combinations are never tested on toyshort. It also changes the decision about a higher limit.
+
+If another ISA needs more than about 3,000 million, I propose a higher number. The 45 minutes are for a busy computer: the slowest run did 1.8 million instructions a second, so 4,000 million would take 37 minutes.
+
+Blocks the last step of GCC's tests and TACLeBench (11).
+
+The next one is Q117.
