@@ -46,7 +46,6 @@ All are in [questions](questions.md), with options, a recommendation and what th
 
 | Questions | Block |
 |---|---|
-| [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
 | [Q30](questions.md#q30-two-inputs-that-must-differ), two inputs that must differ | Nothing |
 
 ## 3. Instructions
@@ -211,6 +210,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q28: [groups of programs and the hidden half](decisions.md#test-programs), and evaluating whether the benchmark is representative
 - 29 December 2026, Q29: [named profiles](decisions.md#test-programs), and [an experiment with two of them](next-steps.md#future-experiments)
 - 29 December 2026, Q31: [how a sequence of instructions becomes expressions](decisions.md#prover), and clear reasons for refused instructions
+- 29 December 2026, Q18: [the first full runs](next-steps.md#5-first-experiments), their stages, models, evaluation and costs, and [an experiment that starts with Haiku](next-steps.md#future-experiments)
 
 ## 5. Merged pull requests
 

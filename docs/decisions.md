@@ -340,7 +340,8 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Subagents** cannot start subagents. They can ask the orchestrator to divide their area, and keep notes that it can read. It must not tell one subagent about the experiments of another, except that an agent that takes over an area gets the notes about it.
 - **Each submitted idea has a note of its own**, which the submission names. If the idea becomes worthwhile after its author is gone, the agent that then has the area gets this note.
 - **Several rounds.** New agents start in each round. They know the rules, but not the notes or experiments of earlier rounds. The highest number of rounds is a setting.
-- **Compaction** of an agent's conversation starts at 150,000 tokens, until measurements show a better value.
+- **Compaction** of an agent's conversation starts at 150,000 tokens, until measurements show a better value. Haiku 5.5 needs [less than 100,000](next-steps.md#costs-of-the-models) (29 December 2026).
+- **The first full runs** have [stages, rules and an evaluation](next-steps.md#5-first-experiments), decided on 29 December 2026.
 - **The budget is a number of weighted tokens.** A rate limit pauses a run, which continues by itself after the limit resets.
 - **Trials read the rules from a file**, so that LLVM is not built again for each one.
 - **Prompts** are text files in `prompts/`.
