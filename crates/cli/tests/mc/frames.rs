@@ -973,7 +973,7 @@ fn check_large_frame(tester: &Tester, tools: &Tools) {
 }
 
 /// Copies of the stack pointer in registers that LLVM chooses.
-fn check_stack_pointer(tester: &Tester, tools: &Tools) {
+fn check_stack_pointer(isa: &str, tester: &Tester, tools: &Tools) {
     fn few(n: u32, seed: u32) -> u32 {
         (0..n).fold(seed, |seed, i| {
             let first = if i == 0 { 3 } else { 0 };
@@ -1006,6 +1006,7 @@ fn check_stack_pointer(tester: &Tester, tools: &Tools) {
         let output = tools.path(&format!("stack_pointer{level}.ll"));
         let options = ["-S", "-emit-llvm", level, "-o", output.to_str().unwrap()];
         tools.clang(&options, &source).succeeded();
+        check_copied_class(isa, tester.model, tools, &output);
         let ir = fs::read_to_string(&output).unwrap();
         for allocator in ALLOCATORS {
             let arguments = [allocator, &["-verify-machineinstrs"]].concat();
@@ -1026,6 +1027,46 @@ fn check_stack_pointer(tester: &Tester, tools: &Tools) {
             }
         }
     }
+}
+
+/// Rules may name the stack pointer, but no value that is copied to or from it may
+/// have a register class with it. LLVM could then use it for that value.
+fn check_copied_class(isa: &str, model: &TargetModel, tools: &Tools, input: &Path) {
+    let files = emit::emit(model, 0, Some(&rule_files::read(isa, model))).unwrap();
+    let mut classes = HashMap::new();
+    for definition in files["Target.td"].split("\ndef ").skip(1) {
+        if let Some((name, rest)) = definition.split_once(" : RegisterClass<") {
+            let (registers, _) = rest.split_once(")>").unwrap();
+            classes.insert(name.to_lowercase(), registers.to_lowercase());
+        }
+    }
+    let run = tools.llc(&["-stop-after=instruction-select", "-o", "-"], input);
+    run.succeeded();
+    let sp = mir_reg_of(model, model.abi.registers.stack_pointer);
+    let words = |line: &str| -> Vec<String> {
+        let words = line.split(|c: char| !(c.is_alphanumeric() || "%$_:".contains(c)));
+        words.map(String::from).collect()
+    };
+    let mut copies = 0;
+    // Each function has its own numbers.
+    for function in run.output.split("\n...\n") {
+        let with_sp = function.lines().map(words);
+        for words in with_sp.filter(|words| words.contains(&sp)) {
+            for value in words.iter().filter_map(|word| word.strip_prefix('%')) {
+                let id = value.split(':').next().unwrap();
+                let start = format!("- {{ id: {id}, class: ");
+                let Some((_, rest)) = function.split_once(&start) else {
+                    continue;
+                };
+                let class = &classes[rest.split(',').next().unwrap()];
+                let register = sp.trim_start_matches('$');
+                let has_sp = class.split([',', ' ']).any(|r| r.trim() == register);
+                assert!(!has_sp, "{isa}: {words:?}");
+                copies += 1;
+            }
+        }
+    }
+    assert!(copies >= 6, "{copies} copies");
 }
 
 fn check_alignment(tester: &Tester, tools: &Tools) {
@@ -1291,6 +1332,6 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_call_register(&tester, tools);
     check_delay_slots(&tester, tools, &mut rng);
     check_distinct(isa, model, tools);
-    check_stack_pointer(&tester, tools);
+    check_stack_pointer(isa, &tester, tools);
     check_large_frame(&tester, tools);
 }
