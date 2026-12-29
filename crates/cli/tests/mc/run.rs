@@ -466,8 +466,13 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
     let mut tests = vec![];
     for level in ["-O0", "-O1", "-O2", "-Os"] {
         let objects = compile_c(tools, &format!("program{level}-"), &files, &[level]);
-        // Debug information must not change the program.
-        for option in ["-g", "-gline-tables-only"] {
+        // Debug information must not change the program. Our compiler leaves it out,
+        // but the installed one writes it into the object file.
+        let options: &[&str] = match tools.installed_clang {
+            None => &["-g", "-gline-tables-only"],
+            Some(_) => &[],
+        };
+        for option in options {
             let debug = compile_c(tools, &format!("debug{level}-"), &files, &[level, option]);
             for (object, debug) in objects.iter().zip(debug) {
                 // A program that does not compile fails below.
