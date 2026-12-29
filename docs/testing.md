@@ -39,6 +39,7 @@ A test is only useful if the expected result does not come from the code that it
 | Meanings of special integer operations | LLVM's own code for them, on ISAs without a rule. [Seven](work-list.md#the-catalogue) have none, and are compared with a separate calculation in Rust. |
 | C programs | The same program on the host |
 | Embench | Each program checks its own result |
+| The specification of Lanai | [Programs from Google's backend](#lanai-programs-from-another-backend) |
 
 ### Programs
 
@@ -48,6 +49,16 @@ A test is only useful if the expected result does not come from the code that it
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 
 They run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
+
+### Lanai programs from another backend
+
+QEMU does not know Lanai. Clang has a backend for it by Google, which does not use our specification. The check `installed_clang` of `scripts/e2e.sh lanai mc` compiles the same programs with it, and runs them in our simulator. If one goes wrong, the specification, the simulator or Google's backend has a mistake. It needs a Clang with the target `lanai` in the `PATH`, such as the one of Arch Linux.
+
+- **It is no check of single instructions.** It prints the forms that ran, 89 of 243, and those that did not.
+- **Undefined shifts.** For shifts of 64 bits, Google's backend also shifts by amounts that the manual leaves undefined, and then does not use the result. The simulator stops at such a shift, as everywhere. Then only this check runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this: 32 of 156.
+- **Five programs fail because of mistakes in Clang,** and the check names them. It fails if one of them works, so that the list stays right.
+  - `varargs` at all four levels: a function with variable arguments gets a small `struct` itself, but `va_arg` expects a pointer to it. `LanaiABIInfo` in Clang classifies the argument, but inherits `EmitVAArg` from `DefaultABIInfo`.
+  - `long_branch` at `-O0`: with more than 32 KiB of local variables, `LanaiRegisterInfo::eliminateFrameIndex` puts the address of a variable in the register that holds the value to store.
 
 ### Benchmark programs
 

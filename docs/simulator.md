@@ -15,7 +15,7 @@ let call = program.call("add", &[2, 3], max_steps)?;
 ## How it works
 
 - **`Program::load`** checks the ELF file: 32 bits, the byte order of `machine.data_endianness`, the machine number of `abi.elf.machine`, type `ET_EXEC`, no overlapping `PT_LOAD` segments, and the symbols below. Bytes between `p_filesz` and `p_memsz` are 0.
-- **`Program::run`** starts at `e_entry` with the stack pointer at `vb_stack_top`. It runs until a 4-byte store to `vb_exit`, a fault, or `max_steps`.
+- **`Program::run`** starts at `e_entry` with the stack pointer as after a call, so that the entry point can be a compiled function: at `vb_stack_top`, or below it by the return address if the ABI passes that on the stack. It runs until a 4-byte store to `vb_exit`, a fault, or `max_steps`.
 - **Undefined cases.** Both stop with an error at an instruction that the ISA's manual does not define for these values, such as a division by 0 on OpenRISC. The specification calculates something there, but the hardware may do something else.
 - **`Program::call`** puts the arguments in the ABI's argument registers, and an unmapped address as the return address in its register or stack slot. It runs until the program counter has that address. Then it checks that the callee-saved registers, the stack pointer and the memory above the first stack pointer are unchanged.
 
@@ -27,7 +27,7 @@ The linker script defines three symbols outside all `PT_LOAD` segments:
 |---|---|
 | `vb_output` | A 1-byte store here appends the byte to `output`. |
 | `vb_exit` | A 4-byte store here ends `run` with that status. |
-| `vb_stack_top` | The first stack pointer. 1 MiB below it is the stack. |
+| `vb_stack_top` | The end of the stack, which has 1 MiB. |
 
 Loads from a device, stores of another size, and missing or overlapping symbols are errors.
 
@@ -37,7 +37,7 @@ Registers and stack memory start with random bytes, which are the same in every 
 
 ## What is trusted
 
-The simulator, the evaluator of `isa-spec` and the ISA specification. The generator uses the same specification, so the simulator finds mistakes in the generator, but not in the specification. QEMU can find both, for the ISAs that it has.
+The simulator, the evaluator of `isa-spec` and the ISA specification. The generator uses the same specification, so the simulator finds mistakes in the generator, but not in the specification. QEMU can find both, for the ISAs that it has. For Lanai, [programs from Google's backend](testing.md#lanai-programs-from-another-backend) can find some in the specification.
 
 ## How to test
 

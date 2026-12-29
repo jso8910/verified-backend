@@ -1,4 +1,6 @@
 //! Registers, memory and devices of a running program.
+use std::collections::HashSet;
+
 use isa_spec::{
     bit::Bit,
     evaluator::{Fault, ReadState, State as WriteState},
@@ -15,6 +17,7 @@ pub struct State<'a> {
     registers: Vec<Option<BitWord>>,
     regions: Vec<Region>,
     pub output: Vec<u8>,
+    pub executed: HashSet<u32>,
     /// Bytes stored to the exit device, in memory order.
     exit: Vec<u8>,
 }
@@ -40,6 +43,7 @@ impl<'a> State<'a> {
             registers,
             regions,
             output: vec![],
+            executed: HashSet::new(),
             exit: vec![],
         }
     }
