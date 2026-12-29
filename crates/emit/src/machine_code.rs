@@ -129,7 +129,7 @@ fn data_layout(abi: &Abi, order: Endianness) -> String {
         .map(|(name, layout, _)| format!("-{name}:{}", 8 * layout.align));
     // LLVM aligns parts of structures to 8 bytes on the stack, if it can choose.
     let stack = 8 * abi.stack_alignment;
-    let aggregates = match stack < 64 {
+    let aggregates = match stack < 1 {
         true => format!("-a:0:{stack}"),
         false => String::new(),
     };
