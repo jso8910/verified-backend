@@ -568,6 +568,21 @@ Decided on 29 December 2026. Not built.
 - If the search of phase B finds a rule that writes flags, it also looks for one of the same cost that does not.
 - Rules that write flags stay allowed.
 
+### C features that have no effect
+
+Decided on 29 December 2026, after an agent compared the assembly of about 780 small cases with and without a feature. Not built.
+
+- **An error for features that our backend can see, and that have no effect today:** `zero_call_used_regs`, `-mspeculative-load-hardening`, `-fsplit-stack`, `-fsanitize=safe-stack`, `-mregparm`, `-mstack-alignment`, `-mstackrealign`, the attribute `target("...")` and `-fms-hotpatch`. One larger example changed with `-mstackrealign`. The reason is found before the text of its error is written.
+- **A warning for `-funwind-tables`, `-fasynchronous-unwind-tables` and `-fexceptions`,** because some build systems always pass them, also for C.
+  - It says that no tables are made, and that `cleanup` does not run if something unwinds the stack. It appears once per file, and not once per function.
+  - A file that really needs unwinding, for example because it calls an unwind function of the compiler itself, stays an error.
+  - The documentation names this exception and its reason.
+- **Options that Clang drops before our code sees them,** such as `-pg` and `-fstack-check`, are only documented. This is an approved exception, because Clang does the same for every target, and an error would need a change of `llvm/fixed.patch`.
+- **What Clang ignores with a warning** is documented, such as `-fstack-clash-protection`, unknown attributes and other calling conventions. `interrupt` is named separately and clearly: the function would destroy registers of the program that it interrupts. The documentation recommends `-Werror=unknown-attributes` for such code, and a test shows that this option gives an error.
+- **These may be ignored, with a reason in the documentation:** `-mno-red-zone`, `-mstack-probe-size`, `-mno-stack-arg-probe`, `-mrecip`, `-fdenormal-fp-math`, `-mrelax-all`, `-fforce-dwarf-frame` without debug information, and hints for loops and prefetching. The reviewer checks each reason against the documentation of Clang and LLVM. If one of them can change the result of a correct program, the designer is asked again.
+- **Tests** fail if a new version of LLVM changes any of these behaviors.
+- The documentation says that the list was made by hand and may be incomplete.
+
 ### Internal errors of the compiler
 
 Decided on 29 December 2026. Not built.

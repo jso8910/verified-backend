@@ -116,9 +116,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q126](questions.md#q126-which-features-without-any-effect-become-an-error) to [Q129](questions.md#q129-may-these-be-ignored-with-a-reason-in-the-documentation), features and options without an effect | Parts of 12 |
+None now.
 
 ## 3. Instructions
 
@@ -665,6 +663,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q123: [rules for frames may need at most three new values at once](decisions.md#legalization)
 - 29 December 2026, Q124: [the index of a vector gets a `freeze`](decisions.md#an-undefined-index-of-a-vector) if it is not constant
 - 29 December 2026, Q125: [constants are left out](decisions.md#one-value-one-calculation) when a value is calculated only once
+- 29 December 2026, Q126 to Q129: [C features that have no effect](decisions.md#c-features-that-have-no-effect) become an error, a warning or a part of the documentation
 
 ## 5. Merged pull requests
 
