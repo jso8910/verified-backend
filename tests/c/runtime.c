@@ -31,12 +31,14 @@ void vb_finish(uint32_t status) {
 }
 #endif
 
-int main(void);
+/* Some programs read the arguments. The others ignore them. */
+int main(int argc, char **argv);
 
 /* Entry point: crates/sim or QEMU sets the stack pointer before. */
 __attribute__((section(".text._start"), noreturn))
 void _start(void) {
-    vb_finish((uint32_t)main());
+    static char *arguments[] = {"program", NULL};
+    vb_finish((uint32_t)main(1, arguments));
     for (;;) {
     }
 }
