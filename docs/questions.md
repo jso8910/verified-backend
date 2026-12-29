@@ -4,37 +4,86 @@ Only the designer answers these. The most urgent come first. Answer in the chat,
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## For phase A
+## Waiting for an answer
 
-### Q32. Details of unit 1
+### Q40. A combining rule of LLVM that is wrong
 
-The review of [registers that must differ](next-steps.md#1-operands-that-must-differ) found three choices that no decision covers. Recommended: keep all three.
+LLVM's rule `shift_of_shifted_logic_chain` moves two shifts through an `and`, `or` or `xor`. That is right for normal shifts, but LLVM also uses it for shifts that saturate (`G_USHLSAT`, `G_SSHLSAT`), where it is wrong. Tried on 29 December 2026 with RV32IM at `-O2`: for `x` = 2^30 and `y` = 2^31 + 1, `ushl.sat(ushl.sat(x, 1) ^ y, 1)` is 2. The compiler turns it into `ushl.sat(x, 2) ^ ushl.sat(y, 1)`, which is 0. No LLM or rule file is involved.
 
-1. **In `isa-spec`, the list of encodings of an instruction form can contain words that are not instructions**, because a bit pattern cannot say "these two registers differ". Whoever uses the list must also check the pairs that must differ. The alternative is to list every allowed combination, which gives hundreds of patterns for each multiplication.
-2. **After registers are allocated, `Rules.cpp` skips a rule whose registers would be equal, and tries the next one.** If no rule is left, that is an error. The alternative is to stop at the first one.
-3. **Two branches count as opposites only if the same pairs must differ in both.** Otherwise reversing a branch could make an instruction that does not exist.
+Plain C does not seem to reach it: no pass of LLVM that we use makes saturating shifts, and a C function that saturates by hand stayed as it was. Programs in LLVM IR that use them get wrong code.
 
-Blocks merging unit 1.
+[Decided](decisions.md#a-run-uses-only-its-own-rules): LLVM's own rules stay as they are. So nothing was changed.
 
-### Q33. How to make the deliberate mistakes
+- **a. Switch this rule off by name in every generated compiler (recommended).** It is one line in `Combiner.cpp`, and needs no patch. Normal shifts lose this simplification too, because it is one rule for all of them. An LLM or a rule of ours can add it again for normal shifts, with a proof. We would first measure what it costs.
+- **b. Leave it, and list it as a known problem.** This is what happens now.
+- **c. Refuse saturating shifts with an error**, so that no program gets wrong code. Then two operations of the catalogue go away.
 
-[A command puts mistakes into our own code](decisions.md#deliberate-mistakes-in-our-own-code), and the tests must catch them. Open is how.
+Should somebody also report it to LLVM? That would be public, so only the designer can decide it.
 
-- **a. [cargo-mutants](https://github.com/sourcefrog/cargo-mutants), only for the files that decide whether a rule is correct (recommended).** It makes many small changes by itself, such as another operator or a function that returns a fixed value, so it also finds places that nobody thought of. Those files are the solver function in `isa-spec`, the code for sequences and registers, the rule check, the random tester and the prover. It needs no change to our code. It builds and tests once for each mistake, so it runs at the end of each phase and not in `cargo test`. Changes that make no real difference have to be sorted out by hand, with a reason for each.
-- **b. Our own list of mistakes.** Faster and exact, and it can contain subtle ones, such as a forgotten case. But it only finds what someone thought of, and breaks when the code changes.
-- **c. Both.**
+Blocks nothing.
 
-With a, reviewers still try subtle mistakes by hand, as they do now, and each one that the tests miss becomes a test.
+## Provisional choices to confirm
 
-Blocks only this command, which would come at the end of phase A.
+### Q38. How the prover asks about a sequence of instructions
 
-## Later
+**Provisional since 29 December 2026.** The review of unit 2 found two ways to get a false proof by a small mistake of the caller: forgetting to show the conditions that a sequence needs, and asking with a wrong width.
 
-### Q30. Two inputs that must differ
+1. **One method asks a question about a sequence.** It passes the definitions itself, shows every condition first, and has an answer of its own for one that fails. The alternative is to leave this to each caller, with a comment.
+2. **Some unusual instructions are refused in a sequence:** accesses that are not 1, 2, 4, 8 or 16 bytes, registers used with another width than their own, and two writes of one instruction to the same place, also if both values are equal. No ISA here needs them. The alternative is to describe them too, which is more work.
 
-[Step 1](next-steps.md#1-operands-that-must-differ) keeps a result apart from an input, as ARM's multiplications need. An instruction could also forbid the same register in two operands that it only reads. LLVM cannot keep these apart by itself, because both may be the same value. No ISA that we know has such an instruction.
+3. **Details of the method:**
+   - A question may not assume anything about a value that an instruction calculates. The prover or the search may need that later, and it would then be added for that one case.
+   - The time limit is for the whole question, not for each condition.
+   - An example shows only what the failing part depends on, not the whole state.
 
-- **a. Refuse a rule that uses one, with a clear error (recommended)**, until an ISA needs more.
-- **b. The generator copies one of the two into a register of its own.** More code that no ISA tests today.
+- **Why:** where there was a choice, this is the strictest option, which refuses more.
+- **Commit:** `70c1b4f` and `47fdc4a` on the branch `one-claim`, not merged yet.
+- **To undo it:** remove the method and call the parts directly. For 2, extend `crates/model/src/sequence.rs`.
 
-Blocks nothing. The pull request for step 1 does a, until there is an answer.
+### Q39. Unaligned accesses
+
+**Provisional since 29 December 2026.** A rule may do anything where [the pattern is undefined](decisions.md#prover), and an unaligned load or store counts as undefined. That is right only if none reaches the rules. The legalizer splits them if the ISA has `strict_alignment`, as all eight ISAs do. For an ISA without it, such as some of the random test ISAs, LLVM keeps unaligned accesses. A wrong rule for them could then be proved.
+
+- **a. An unaligned access is undefined only if the ISA has `strict_alignment` (chosen).** Otherwise a rule must be right for unaligned addresses too, or it is refused.
+- **b. Always split unaligned accesses.** Slower code on such ISAs.
+- **c. Refuse such ISAs for now.** This would also refuse test ISAs that work today.
+
+- **Why:** a refuses more rules than today and is exact. c refuses even more, but would take away tests that exist.
+- **Commit:** part of unit 4, the prover. It will be named here.
+- **To undo it:** the condition is in one place, where the operations say when they are undefined.
+
+### Q41. Three operations that LLVM never makes
+
+**Provisional since 29 December 2026.** [The catalogue](decisions.md#legalization) has all operations "that LLVM can make". The review of unit 3 found that LLVM's own code never makes `G_CLMUL`, `G_ABDS` and `G_ABDU` from a program, so a rule that selects them has no effect today.
+
+- **a. Keep them, say so in the documentation, and never ask for them in a work list (chosen).** A `rewrite` or `combine` rule of ours could make them later.
+- **b. Remove them.**
+
+- **Why:** they cost nothing, and their meanings are tested.
+- **Commit:** `5f01a9f` on the branch `operation-catalogue`, not merged yet.
+- **To undo it:** remove three rows of `operation.rs` and of the table in `docs/rules.md`.
+
+### Q42. Bit fields outside their range
+
+**Provisional since 29 December 2026.** `bfxu` and `bfxs` take some bits out of a number. LLVM's documentation says which positions and widths are allowed, but not what happens with others. LLVM itself only makes constants inside the range, so nothing depends on this today.
+
+- **a. Outside the range, the result is undefined (chosen).** So a rule for `bfxu` may give any result there, but must not trap, and a rewrite must not use such a value.
+- **b. The behavior is undefined.** A rule for `bfxu` could then trap there.
+
+- **Why:** a is stricter for the rules that select these operations. LLVM's own code also treats them as operations without side effects.
+- **Commit:** on the branch `operation-catalogue`, since `2dc414f`.
+- **To undo it:** change the two operations in `Operation::definedness` and their rows in `docs/rules.md`.
+
+## Before the search of phase B
+
+### Q37. Costs of instructions
+
+[The proposed tables](instruction-costs.md) give each kind of instruction a cost, with the place in a manual. Until you approve them, every instruction costs 1, as decided, so nothing here is provisional.
+
+1. **Are the processors right?** Ibex for RV32IM, ARM7TDMI for ARM, OR1200 for OpenRISC, and LLVM's own timings for Lanai, which has no public ones.
+2. **ARM's multiplications depend on the size of a factor.** Recommended: count them as for a factor of 16 bits, so `mul` costs 3. The alternative is the slowest case, 5, which would replace more multiplications with shifts and additions.
+3. **May an instruction have a second cost, for when its condition is false?** A branch that is not taken costs 1 on Ibex and ARM, and a taken one 3. On ARM, a skipped conditional instruction costs 1.
+   - **a. Yes (recommended).** The simulator knows whether the condition was true, so the numbers of the benchmark become more exact. Comparing two sides of a rule uses the higher cost, because nobody knows the condition there.
+   - **b. No, one number for each instruction.** Simpler, but a loop's last branch and every skipped instruction count too much.
+
+Blocks the search and the costs in phase B. Phase A does not need it.

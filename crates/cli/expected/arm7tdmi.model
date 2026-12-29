@@ -9585,12 +9585,14 @@ MUL: 4 bytes
   $rd: names 0..15=r0..pc; written
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
+  $rd and $rm must be different registers
 
 MUL_COND: 4 bytes
   $rd: names 0..15=r0..pc; may be written
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $cond: no relocations
+  $rd and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -9600,6 +9602,7 @@ MULS: 4 bytes
   $rd: names 0..15=r0..pc; written
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
+  $rd and $rm must be different registers
   implicit cpsr_n: written
   implicit cpsr_z: written
 
@@ -9608,6 +9611,7 @@ MULS_COND: 4 bytes
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $cond: no relocations
+  $rd and $rm must be different registers
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
   implicit cpsr_c: read
@@ -9618,6 +9622,7 @@ MLA: 4 bytes
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $rn: names 0..15=r0..pc; read
+  $rd and $rm must be different registers
 
 MLA_COND: 4 bytes
   $rd: names 0..15=r0..pc; may be written
@@ -9625,6 +9630,7 @@ MLA_COND: 4 bytes
   $rs: names 0..15=r0..pc; read
   $rn: names 0..15=r0..pc; read
   $cond: no relocations
+  $rd and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -9635,6 +9641,7 @@ MLAS: 4 bytes
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $rn: names 0..15=r0..pc; read
+  $rd and $rm must be different registers
   implicit cpsr_n: written
   implicit cpsr_z: written
 
@@ -9644,6 +9651,7 @@ MLAS_COND: 4 bytes
   $rs: names 0..15=r0..pc; read
   $rn: names 0..15=r0..pc; read
   $cond: no relocations
+  $rd and $rm must be different registers
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
   implicit cpsr_c: read
@@ -9654,6 +9662,9 @@ UMULL: 4 bytes
   $rdhi: names 0..15=r0..pc; written
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
 
 UMULL_COND: 4 bytes
   $rdlo: names 0..15=r0..pc; may be written
@@ -9661,6 +9672,9 @@ UMULL_COND: 4 bytes
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $cond: no relocations
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -9671,6 +9685,9 @@ UMULLS: 4 bytes
   $rdhi: names 0..15=r0..pc; written
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: written
   implicit cpsr_z: written
 
@@ -9680,6 +9697,9 @@ UMULLS_COND: 4 bytes
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $cond: no relocations
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
   implicit cpsr_c: read
@@ -9690,6 +9710,9 @@ UMLAL: 4 bytes
   $rdhi: names 0..15=r0..pc; read and written
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
 
 UMLAL_COND: 4 bytes
   $rdlo: names 0..15=r0..pc; read, may be written
@@ -9697,6 +9720,9 @@ UMLAL_COND: 4 bytes
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $cond: no relocations
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -9707,6 +9733,9 @@ UMLALS: 4 bytes
   $rdhi: names 0..15=r0..pc; read and written
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: written
   implicit cpsr_z: written
 
@@ -9716,6 +9745,9 @@ UMLALS_COND: 4 bytes
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $cond: no relocations
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
   implicit cpsr_c: read
@@ -9726,6 +9758,9 @@ SMULL: 4 bytes
   $rdhi: names 0..15=r0..pc; written
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
 
 SMULL_COND: 4 bytes
   $rdlo: names 0..15=r0..pc; may be written
@@ -9733,6 +9768,9 @@ SMULL_COND: 4 bytes
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $cond: no relocations
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -9743,6 +9781,9 @@ SMULLS: 4 bytes
   $rdhi: names 0..15=r0..pc; written
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: written
   implicit cpsr_z: written
 
@@ -9752,6 +9793,9 @@ SMULLS_COND: 4 bytes
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $cond: no relocations
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
   implicit cpsr_c: read
@@ -9762,6 +9806,9 @@ SMLAL: 4 bytes
   $rdhi: names 0..15=r0..pc; read and written
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
 
 SMLAL_COND: 4 bytes
   $rdlo: names 0..15=r0..pc; read, may be written
@@ -9769,6 +9816,9 @@ SMLAL_COND: 4 bytes
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $cond: no relocations
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -9779,6 +9829,9 @@ SMLALS: 4 bytes
   $rdhi: names 0..15=r0..pc; read and written
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: written
   implicit cpsr_z: written
 
@@ -9788,6 +9841,9 @@ SMLALS_COND: 4 bytes
   $rm: names 0..15=r0..pc; read
   $rs: names 0..15=r0..pc; read
   $cond: no relocations
+  $rdlo and $rdhi must be different registers
+  $rdlo and $rm must be different registers
+  $rdhi and $rm must be different registers
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
   implicit cpsr_c: read

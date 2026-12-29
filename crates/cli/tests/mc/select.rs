@@ -1,14 +1,15 @@
 //! Compiles random functions, runs them in the simulator, and compares the
 //! results with the same calculations in Rust.
-use std::{fmt::Write, path::PathBuf};
+use std::{collections::HashSet, fmt::Write, path::PathBuf};
 
+use emit::names;
 use isa_spec::machine::Endianness;
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 use crate::{
     calls::{low_bits, words},
-    run,
+    frames, rules, run,
     tools::Tools,
 };
 
@@ -188,6 +189,9 @@ impl Function<'_> {
     }
 
     fn convert(&mut self, from: &Value, width: u32) -> Value {
+        if from.width == width {
+            return from.clone();
+        }
         let is_signed = self.rng.random();
         let operation = match (width < from.width, is_signed) {
             (true, _) => "trunc",
@@ -469,19 +473,75 @@ impl Function<'_> {
     }
 }
 
-/// A function with `steps` operations: its name and text, and results for each
-/// input.
+/// What a function calculates.
+#[derive(Clone, Copy)]
+enum Body {
+    /// So many operations of all kinds.
+    Mixed(usize),
+    /// So many multiplications and divisions, whose results are all needed at
+    /// the end. This leaves the register allocator few registers.
+    Products(usize),
+}
+
+impl Function<'_> {
+    /// Multiplies only for some inputs, and is one of the factors for others.
+    fn conditional_product(&mut self) -> Value {
+        let [a, b, on] = [(); 3].map(|()| self.value(32));
+        let text = format!("and i32 {}, 1", on.text);
+        let bit = self.define(32, &text, |input| on.is[input] & 1);
+        let [condition, product] = [(); 2].map(|()| self.name());
+        self.line(&format!("{condition} = icmp eq i32 {}, 0", bit.text));
+        // Nothing else may use the product, or a rule cannot include it.
+        self.line(&format!("{product} = mul i32 {}, {}", a.text, b.text));
+        let text = format!("select i1 {condition}, i32 {product}, i32 {}", a.text);
+        self.define(32, &text, |input| match bit.is[input] {
+            0 => evaluate("mul", 32, a.is[input], b.is[input]),
+            _ => a.is[input],
+        })
+    }
+
+    fn products(&mut self, count: usize) -> Value {
+        let mut products = vec![];
+        for _ in 0..count {
+            if self.rng.random_ratio(1, 5) {
+                products.push(self.conditional_product());
+                continue;
+            }
+            // Divisions by constants use the high half of a product.
+            let operation = *["mul", "mul", "udiv", "sdiv"].choose(self.rng).unwrap();
+            let width = *[32, 64].choose(self.rng).unwrap();
+            products.push(self.binary(operation, width));
+        }
+        let mut result = self.convert(&products[0], 64);
+        for product in &products[1..] {
+            let product = self.convert(product, 64);
+            let text = format!("xor i64 {}, {}", result.text, product.text);
+            let before = result.is;
+            result = self.define(64, &text, |input| before[input] ^ product.is[input]);
+        }
+        result
+    }
+}
+
+/// A function: its name and text, and results for each input. `number` is that
+/// of the first operation in a mixed one.
 fn function(
     function: &mut Function,
     name: &str,
     number: usize,
-    steps: usize,
+    body: Body,
 ) -> (String, Vec<Vec<u32>>) {
-    let mut result = function.step(number);
-    for _ in 1..steps {
-        let next = function.rng.random_range(0..1000);
-        result = function.step(next);
-    }
+    let mut result = match body {
+        Body::Mixed(steps) => {
+            let mut result = function.step(number);
+            for _ in 1..steps {
+                let next = function.rng.random_range(0..1000);
+                result = function.step(next);
+            }
+            result
+        }
+        Body::Products(count) => function.products(count),
+    };
     let width = if result.width > 32 { 64 } else { 32 };
     if result.width != width {
         result = function.convert(&result, width);
@@ -495,13 +555,18 @@ fn function(
     (text, results.to_vec())
 }
 
+/// Returns the file with the functions.
 fn check_functions(
     model: &TargetModel,
     tools: &Tools,
     library: &[PathBuf],
-    (steps, count): (usize, usize),
+    (body, count): (Body, usize),
     arguments: &[&str],
-) {
+) -> PathBuf {
+    let (steps, kind) = match body {
+        Body::Mixed(steps) => (steps, "operations"),
+        Body::Products(steps) => (steps, "products"),
+    };
     let mut rng = StdRng::seed_from_u64(steps as u64);
     let order = model.machine.data_endianness;
     let mut memory = vec![0; MEMORY];
@@ -533,11 +598,11 @@ fn check_functions(
             rng: &mut rng,
         };
         let name = format!("f{number}");
-        let (text, results) = function(&mut state, &name, number, steps);
+        let (text, results) = function(&mut state, &name, number, body);
         ir += &text;
         tests.push((name, text, inputs, results));
     }
-    let name = format!("select-{steps}{}.ll", arguments[0]);
+    let name = format!("select-{steps}-{kind}{}.ll", arguments.concat());
     let program = run::compile(model, tools, &name, &ir, arguments, library);
     let mut caller = program.caller();
     for (name, text, inputs, results) in &tests {
@@ -546,15 +611,48 @@ fn check_functions(
             assert_eq!(found[..expected.len()], expected[..], "{input:x?}\n{text}");
         }
     }
-    println!("{count} functions with {steps} operations give the right results {arguments:?}");
+    println!("{count} functions with {steps} {kind} give the right results {arguments:?}");
+    tools.path(&name)
 }
 
-pub fn check(model: &TargetModel, tools: &Tools) {
+pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let library = run::library(tools, "select-", &[]);
     for level in ["-O2", "-O0"] {
-        for size in [(1, 1000), (30, 100)] {
+        for body in [(Body::Mixed(1), 1000), (Body::Mixed(30), 100)] {
             let arguments = [level, "-verify-machineinstrs"];
-            check_functions(model, tools, &library, size, &arguments);
+            check_functions(model, tools, &library, body, &arguments);
         }
+    }
+    check_products(isa, model, tools, &library);
+}
+
+/// Multiplies with few free registers. The assembler and the encoder refuse
+/// equal registers where the ISA does, so LLVM chose none if this compiles.
+fn check_products(isa: &str, model: &TargetModel, tools: &Tools, library: &[PathBuf]) {
+    let roles = model.abi.registers.roles.iter();
+    let free = roles.filter(|role| model.is_allocatable(role.register));
+    let body = (Body::Products(2 * free.count()), 20);
+    let mut code = String::new();
+    let stop = format!("-stop-before={}-asm-printer", model.names.triple);
+    for allocator in frames::ALLOCATORS {
+        let arguments = [allocator, &["-verify-machineinstrs"]].concat();
+        let functions = check_functions(model, tools, library, body, &arguments);
+        let run = tools.llc(&[allocator, &[&*stop, "-o", "-"]].concat(), &functions);
+        run.succeeded();
+        code += &run.output;
+    }
+    // The test must reach the instructions that it is about.
+    let written: HashSet<_> = code.split_whitespace().collect();
+    let set = rules::read(isa, model);
+    // `frames` tests additions of constants.
+    let rules = set
+        .rules
+        .iter()
+        .filter(|rule| frames::offset_rule(rule).is_none());
+    let steps = rules.flat_map(|rule| rule.steps());
+    let forms = steps.map(|step| &model.syntax.forms[step.form]);
+    for form in forms.filter(|form| !form.distinct.is_empty()) {
+        let opcode = names::opcode(form.form);
+        assert!(written.contains(&*opcode), "LLVM never chose {opcode}");
     }
 }

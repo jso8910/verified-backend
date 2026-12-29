@@ -14,7 +14,7 @@ A rule goes through these steps:
 
 1. **Parsing** (`parse.rs`). An error names the line.
 2. **Checks** (`check.rs`) that hold whatever the rule calculates. For example, every name must be defined, and an instruction may not change a register that the rule does not mention, unless the ABI allows it.
-3. **The random tester** (`test.rs`), only in `vb check-rules`. For each rule it chooses registers as LLVM's allocator may, constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern, runs the instructions through the ISA specification, and compares the results and everything else that changed.
+3. **The random tester** (`test.rs`), only in `vb check-rules`. For each rule it chooses registers as LLVM's allocator or the generated compiler may, constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern, runs the instructions through the ISA specification, and compares the results and everything else that changed.
 4. **The proof.** [Not built](prover.md).
 5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules).
 
@@ -164,6 +164,7 @@ Numbers are 64 bits wide while they are calculated. Constants start sign-extende
 
 - **Ranges.** A rule applies only if every number fits its operand and the ISA allows the instruction. No condition is needed for that.
 - **Clobbers.** Registers and flags that an instruction changes besides its operands come from the ISA specification. A rule may read flags only after one of its own instructions wrote them.
+- **Registers that must differ.** Some instructions forbid the same register in two operands, such as the result and the first factor of ARM's `mul`. The ISA specification says so, and LLVM then chooses different registers. A rule is refused if it forces one register on both, which means the same `$name` or fixed register. In `rd=$a -> $dst rm=$a` only `$dst` counts for `rd`, because LLVM copies `$a` to another register first.
 - **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, also inside a rewrite. LLVM replaces multiplication, division and the special operations if no rule matches them for any operands. This happens before rules are applied, so a rewrite may only use an operation that has a rule.
 
 Refused with an error: instructions with effects that the ISA does not describe, jumps other than the last instruction of a `branch` rule, and writes to registers that a rule may not change.
@@ -180,4 +181,4 @@ The meanings of the operations, the ISA specification, and the code that turns r
 ## Known gaps
 
 - The random tester skips inputs for which a replacement has no defined result, so it accepts some wrong rewrites. [Details](prover.md#what-the-current-code-lacks).
-- ARMv4 forbids a multiplication whose result is in the register of its first factor. The ISA specification cannot say so yet, so the ARM file has no multiplication and programs call library functions. [Planned](next-steps.md#1-operands-that-must-differ).
+- A rule cannot use an instruction that needs two different registers for operands that it only reads. LLVM cannot guarantee this, because both can be the same value. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).

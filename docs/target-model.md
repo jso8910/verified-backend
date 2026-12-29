@@ -13,6 +13,7 @@ For each assembly form, the model says:
 - how it changes the program counter, where it stores a return address, and how many delay slots it has
 - which other form branches in exactly the opposite cases
 - which relocations fill its operands
+- which operands must be different registers
 
 It also names the instructions with a fixed role: do nothing, jump, call and return. These are called **idioms**.
 

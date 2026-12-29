@@ -37,7 +37,8 @@ pub fn operand_value(
 
 /// Whether the ISA allows a form with these values for some choice of the other
 /// operands. It can refuse a number that an operand has bits for: Lanai's load
-/// with an offset of 0 is another form.
+/// with an offset of 0 is another form. Registers that must differ count only if
+/// both are known.
 pub fn allows(model: &TargetModel, form: usize, known: &[(usize, i64)]) -> Result<bool, String> {
     let form = &model.syntax.forms[form];
     let mut mask = 0;
@@ -56,7 +57,12 @@ pub fn allows(model: &TargetModel, form: usize, known: &[(usize, i64)]) -> Resul
             _ => true,
         })
     };
-    Ok(form.encodings.iter().any(agrees))
+    let value = |operand: usize| known.iter().find(|(other, _)| *other == operand);
+    let are_equal = |[a, b]: &[usize; 2]| match (value(*a), value(*b)) {
+        (Some((_, a)), Some((_, b))) => a == b,
+        _ => false,
+    };
+    Ok(!form.distinct.iter().any(are_equal) && form.incomplete_patterns().iter().any(agrees))
 }
 
 impl Rule {

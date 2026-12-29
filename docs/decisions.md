@@ -84,6 +84,8 @@ The catalogue of operations (28 December 2026) has all 32-bit integer operations
 - Tests cover the special cases on purpose, such as counting the zeros of 0, rotating by 0 or by 32 and more, and the absolute value of the smallest number.
 - A test compares each meaning with LLVM's own expansion. If LLVM has none, it compares with a separate calculation in Rust, and [the work list's page](work-list.md) lists the operation as such.
 - An operation without a rule behaves exactly as before, on all eight ISAs.
+- Fixed-point operations such as `G_SMULFIX` are left out (29 December 2026). LLVM's documentation leaves their rounding open, so they have no single meaning, and plain C never makes them. Programs that use one must still compile with LLVM's own expansion, or give a clear error. A test shows which one happens.
+- The operations in rule files are those of LLVM's Generic Machine IR. Their short names are ours, and follow LLVM's with `s` or `u` at the end (29 December 2026). [The table](rules.md) shows LLVM's `G_` name next to each one, or what it corresponds to, and a test checks that it agrees with `operation.rs`. Agents get the table with the meanings, including when a result is undefined.
 
 ## Version 1
 
@@ -138,6 +140,13 @@ Decided on 28 December 2026. Not built. [Its page](prover.md) is approved. Also 
     - `.side_effects()` in `isa-spec` takes a short text, required for every marked instruction, such as "locks the memory bus between the load and the store".
     - The error gives that text. For example: "swp cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect."
     - The output of the work list names these instructions for each ISA with their reasons, so that a missing rule can be explained. LLM agents see the same text.
+- **How an undefined result spreads** (29 December 2026, not built). LLVM makes the same distinction between a result and behavior.
+  - **Only the result is undefined**, as for `ctlznz` of 0 or a shift by 32 or more. Every calculation that uses this value is undefined too, even if the value seems not to matter, as in `x & 0`. The only exception is a `select` that does not choose it. If the condition of a `select` is undefined, so is its result. So `select(a == 0, 32, ctlznz a)` is a correct rewrite of `ctlz`.
+  - An undefined value must never decide a branch, be an address or be stored to memory, unless the pattern is undefined for the same inputs. Such a rule is refused.
+  - **The behavior is undefined**, as for division by zero or an unaligned access. The instruction may trap, and `select` computes both values. So the rule is refused, also if the value is not chosen, unless the pattern is undefined for the same inputs.
+  - A rule that selects an operation whose result is undefined for some inputs may give any result there. It must not do anything else, such as trap or write to memory, because the instruction may run although nobody uses its result.
+  - The prover and the random tester use the same definition, from one place in the code.
+  - Each point is tested with a wrong rule that must be refused, and with rules like the one above that must be accepted.
 - **Facts that `Rules.cpp` uses and no rule mentions**, such as commuted operands, swapped and opposite comparisons and an offset of 0, are proved once for all ISAs, in a test. The C++ that uses them stays trusted.
 - **Proofs are stored in a file beside each rule file, in git.** `vb generate` compares hashes and does not prove again. `vb prove` can repeat all proofs, and a test does. The version of the prover in the hash is computed from the source code of the prover and what it uses.
 
@@ -263,7 +272,12 @@ Compiling a program needs the parts that the LLM will supply. Until the prover e
 - One text file for each target. A rule is a pattern of operations with a sequence of assembly forms, or a rewrite into other operations.
 - The tool derives immediate ranges and clobbered registers instead of asking for them.
 - Testing a rule on random inputs is a filter for mistakes. It never replaces the proof.
-- If an instruction forbids the same register in two operands, the ISA specification says so, not the rule. The tool tells LLVM's register allocator, and the prover uses the same fact. An instruction that breaks this is not an instruction: the assembler reports an error, the disassembler does not know it, and the simulator stops. Decided on 28 December 2026 with [the rest of the design](next-steps.md#1-operands-that-must-differ), and not built.
+- If an instruction forbids the same register in two operands, the ISA specification says so, not the rule. The tool tells LLVM's register allocator, and the prover uses the same fact. An instruction that breaks this is not an instruction: the assembler reports an error, the disassembler does not know it, and the simulator stops. Decided on 28 December 2026 with [the rest of the design](next-steps.md#1-operands-that-must-differ). Built, except for the test of the prover's condition and the output of the work list. Its details (29 December 2026):
+  - In `isa-spec`, one function answers "is this word this instruction form?". It checks the patterns and the pairs that must differ, and code uses it wherever it can. Code that needs the raw patterns gets them from a function whose name says that they are incomplete.
+  - A test shows that the prover's condition for a valid encoding includes the pairs, once units 1 and 2 are together.
+  - After registers are allocated, `Rules.cpp` skips a rule whose registers would be equal and tries the next one. If none is left, that is an error.
+  - Two branches count as opposites only if the same pairs must differ in both.
+  - A rule is refused if its instruction needs two different registers for operands that it only reads, because both may be the same value and LLVM cannot keep them apart. The error says this and names the two operands. The output of the work list shows these instructions for each ISA with this reason, like those with [effects that the ISA does not describe](#prover). If an ISA needs such an instruction for a required entry, the designer looks again at the alternative: the generator copies one of the two into a register of its own.
 
 ## Combining †
 
@@ -397,11 +411,38 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
 
 ## Deliberate mistakes in our own code
 
-Decided on 29 December 2026. Not built. A command puts mistakes into the tool's own code and expects the tests to catch each one. A mistake that no test catches shows a missing test, which is then added. [How the mistakes are made](questions.md#q33-how-to-make-the-deliberate-mistakes) is open.
+Decided on 29 December 2026. Not built. [cargo-mutants](https://github.com/sourcefrog/cargo-mutants) puts small mistakes into the tool's own code, and the tests must catch each one. A mistake that no test catches shows a missing test.
 
-This is about the tool's code. [Changing correct rules automatically](prover.md#how-to-test), which tests the prover, is separate.
+This is about the tool's code. [Changing correct rules automatically](prover.md#how-to-test), which tests the prover, is separate. There is no long stress test, such as hours of random inputs, only for its own sake.
 
-There is no long stress test, such as hours of random inputs, only for its own sake.
+**Which files:** only those that decide whether a rule is correct. These are the solver function in `isa-spec`, the code for sequences and registers, the rule check, the random tester and the prover.
+
+**When:**
+
+- After a change to one of these files, only the changed code is checked, with `--in-diff`.
+- At the end of each phase, all the files are checked, within the time limit.
+- The mistakes are made fresh from the current code in every run, and are not stored.
+
+**Time:**
+
+- A run takes 10 to 20 minutes at most, also at the end of a phase. There are no overnight runs.
+- Before the first run, Claude lists the mistakes and times a few, without running all of them. Then it proposes how many to run at once, without overloading the computer.
+- If they do not all fit, mistakes that could make a wrong rule count as proved always run. The others are divided into parts, and each run takes the next part. The report says what did not run.
+
+**Tests:**
+
+- For each file, a setting says which packages' tests run, because by default only those of the changed package do. Tests that need LLVM are left out.
+- Random tests use a fixed seed during these runs.
+- If a mistake that no test catches could make a wrong rule count as proved, the missing test is added before the phase ends. Others go on a list.
+- A timeout is listed separately and does not count as caught.
+
+**Mistakes that make no real difference:**
+
+- They are excluded in cargo-mutants' settings file, by a pattern with the function and the exact change, and a comment with the reason. There are no patterns for a whole file, and none for a whole function without the designer's approval.
+- When an excluded function changes, its exclusions are checked again.
+- At the end of each phase, a list says how many mistakes each pattern skips.
+
+Reviewers still try subtle mistakes by hand, such as a forgotten case. Each one that the tests miss becomes a test.
 
 ## Development †
 

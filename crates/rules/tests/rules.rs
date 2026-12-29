@@ -1,8 +1,15 @@
 //! Good rules pass and wrong ones are refused, with the reason.
+use std::sync::LazyLock;
+
 use isa_abi::Abi;
-use isa_spec::machine::Machine;
+use isa_spec::{isa_specification::fields_differ, machine::Machine};
 use model::TargetModel;
-use rules::{RuleSet, test::test};
+use rand::{SeedableRng, rngs::StdRng};
+use rules::{
+    RuleSet,
+    registers::{Assignment, Registers},
+    test::test,
+};
 
 const RUNS: usize = 1000;
 
@@ -20,24 +27,49 @@ fn toyshort() -> Toy {
     (toy_isas::toyshort::machine(), toy_isas::toyshort::abi())
 }
 
+/// Shared, because deriving this model takes seconds.
+fn arm() -> &'static TargetModel<'static> {
+    static MACHINE: LazyLock<Toy> = LazyLock::new(|| (isa_arm::machine(), isa_arm::abi::aapcs32()));
+    static MODEL: LazyLock<TargetModel> =
+        LazyLock::new(|| TargetModel::derive(&MACHINE.0, &MACHINE.1).unwrap());
+    &MODEL
+}
+
+/// A model, or what it can be derived from.
+trait Target {
+    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R;
+}
+
+impl Target for Toy {
+    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R {
+        work(&TargetModel::derive(&self.0, &self.1).expect("the toys are supported"))
+    }
+}
+
+impl Target for &TargetModel<'_> {
+    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R {
+        work(self)
+    }
+}
+
 /// Reads rules and tests each one.
-fn check((machine, abi): Toy, text: &str) -> Result<(), String> {
-    let model = TargetModel::derive(&machine, &abi).expect("the toys are supported");
-    let set = RuleSet::parse(&model, text)?;
-    set.rules
-        .iter()
-        .try_for_each(|rule| test(&model, rule, RUNS))
+fn check(target: impl Target, text: &str) -> Result<(), String> {
+    target.with(|model| {
+        let set = RuleSet::parse(model, text)?;
+        let mut rules = set.rules.iter();
+        rules.try_for_each(|rule| test(model, rule, RUNS))
+    })
 }
 
 #[track_caller]
-fn passes(toy: Toy, text: &str) {
-    assert_eq!(check(toy, text), Ok(()));
+fn passes(target: impl Target, text: &str) {
+    assert_eq!(check(target, text), Ok(()));
 }
 
 /// The error must contain `reason`.
 #[track_caller]
-fn fails(toy: Toy, text: &str, reason: &str) {
-    let error = check(toy, text).expect_err("the rule is wrong");
+fn fails(target: impl Target, text: &str, reason: &str) {
+    let error = check(target, text).expect_err("the rule is wrong");
     assert!(error.contains(reason), "{error}");
 }
 
@@ -559,10 +591,17 @@ fn effects_besides_the_result() {
 
 #[test]
 fn two_results_and_byte_loads_on_arm() {
-    let arm = || (isa_arm::machine(), isa_arm::abi::aapcs32());
     passes(
         arm(),
-        "select mulhu\n (mulhu $a $b)\n UMULL rdlo=$low rdhi=$dst rm=$a rs=$b",
+        "
+        select mul
+          (mul $a $b)
+          MUL rd=$dst rm=$a rs=$b
+
+        select mulhu
+          (mulhu $a $b)
+          UMULL rdlo=$low rdhi=$dst rm=$a rs=$b
+        ",
     );
     // `lsr` has no name for a distance of 0, and the field's value for 32 is 0.
     passes(
@@ -574,6 +613,172 @@ fn two_results_and_byte_loads_on_arm() {
         "select wrong\n (value #c)\n LDRB_I_PCREL rd=$dst offset=pool(c)",
         "is not the distance from the PC",
     );
+}
+
+/// Every way to put two operands that must differ into one register.
+#[test]
+fn registers_that_must_differ() {
+    let same = |operands: &str, register: &str| {
+        format!("operands {operands} must be different registers, but both use {register}")
+    };
+    let cases = [
+        // The same fixed register.
+        (
+            "(add sp #c) -> sp",
+            "MUL rd=sp rm=sp rs=sp",
+            same("`rd` and `rm`", "`sp`"),
+        ),
+        // The same value.
+        (
+            "(mulhu $a $b)",
+            "UMULL rdlo=$dst rdhi=$dst rm=$a rs=$b",
+            same("`rdlo` and `rdhi`", "`$dst`"),
+        ),
+        // The same result for an operand that is also read.
+        (
+            "(mulhu $a $b)",
+            "UMLAL rdlo=$a -> $dst rdhi=$b -> $dst rm=$a rs=$b",
+            same("`rdlo` and `rdhi`", "`$dst`"),
+        ),
+    ];
+    let model = arm();
+    for (pattern, steps, reason) in cases {
+        let rule = format!("select wrong\n {pattern}\n {steps}");
+        let error = RuleSet::parse(model, &rule).expect_err("no instruction does this");
+        assert!(error.contains(&reason), "{error}");
+    }
+
+    // An operand's old value can also be another operand. LLVM copies it first,
+    // so the registers still differ.
+    let rules = "
+        select conditional_product
+          (select (eq $a $b) (mul $c $d) $c)
+          CMP_R rn=$a rm=$b
+          MUL_COND rd=$c -> $dst rm=$c rs=$d cond=eq
+
+        select sum_of_products
+          (add (mulhu $a $b) $a)
+          MOV_I rd=$zero imm=0
+          UMLAL rdlo=$zero -> $low rdhi=$a -> $dst rm=$a rs=$b
+
+        select both_halves
+          (add (mulhu $a $b) (mul $c 0))
+          MOV_I rd=$zero imm=0
+          UMLAL rdlo=$zero -> $low rdhi=$zero -> $dst rm=$a rs=$b
+        ";
+    let set = RuleSet::parse(model, rules).unwrap();
+    for rule in &set.rules {
+        assert_eq!(test(model, rule, RUNS), Ok(()));
+    }
+
+    // Nothing can keep two operands apart that are only read.
+    let (mut machine, abi) = toymin();
+    require_different(&mut machine, "add", ["ra", "rb"]);
+    fails(
+        (machine, abi),
+        "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b",
+        "`ADD`: it needs two different registers for `ra` and `rb`, which it only reads. LLVM \
+         cannot guarantee this, because both can be the same value",
+    );
+}
+
+/// Changes an instruction so that two of its fields must differ.
+fn require_different(machine: &mut Machine, name: &str, fields: [&str; 2]) {
+    let mut instructions = machine.isa.instructions.iter_mut();
+    let instruction = instructions.find(|i| i.name == name).expect(name);
+    instruction.forms[0].when = fields_differ(fields);
+}
+
+/// The test never chooses registers for which there is no instruction, and
+/// still chooses the others.
+#[test]
+fn choices_keep_registers_different() {
+    let model = arm();
+    let text = "select mulhu\n (mulhu $a $b)\n UMULL rdlo=$low rdhi=$dst rm=$a rs=$b";
+    let set = RuleSet::parse(model, text).unwrap();
+    let registers = Registers::new(model, &set.rules[0]).unwrap();
+    let mut distinct = registers.distinct().to_vec();
+    distinct.iter_mut().for_each(|pair| pair.sort());
+    distinct.sort();
+    let expected = [["a", "dst"], ["a", "low"], ["dst", "low"]];
+    assert_eq!(distinct, expected);
+    let mut rng = StdRng::seed_from_u64(1);
+    let mut shares_second_factor = false;
+    for _ in 0..RUNS {
+        let choice = registers.assign(&mut rng).unwrap();
+        for [a, b] in registers.distinct() {
+            assert_ne!(choice[a], choice[b], "`${a}` and `${b}`");
+        }
+        shares_second_factor |= choice["dst"] == choice["b"];
+    }
+    assert!(shares_second_factor);
+}
+
+/// Whether the test ever chooses registers for which `is_wanted` holds.
+fn chooses(target: impl Target, text: &str, is_wanted: impl Fn(&Assignment) -> bool) -> bool {
+    target.with(|model| {
+        let set = RuleSet::parse(model, text).unwrap();
+        let registers = Registers::new(model, &set.rules[0]).unwrap();
+        let mut rng = StdRng::seed_from_u64(2);
+        (0..20 * RUNS).any(|_| is_wanted(&registers.assign(&mut rng).unwrap()))
+    })
+}
+
+/// A result can replace an operand that the instruction also reads for another
+/// one, if both are the same value.
+#[test]
+fn a_result_can_share_the_register_of_equal_operands() {
+    // LLVM compiles `add i32 %y, %y` to `add r0, r0`.
+    let add = "select add\n (add $a $b)\n ADD rd=$a -> $dst rs=$b";
+    assert!(chooses(toyshort(), add, |r| r["a"] == r["b"] && r["a"] == r["dst"]));
+    // The copy of `$a` would overwrite another value.
+    assert!(!chooses(toyshort(), add, |r| r["a"] != r["b"] && r["b"] == r["dst"]));
+    // They must differ, so LLVM copies the operand.
+    let (mut machine, abi) = toyshort();
+    require_different(&mut machine, "add", ["rd", "rs"]);
+    assert!(!chooses((machine, abi), add, |r| r["b"] == r["dst"]));
+}
+
+/// LLVM can copy the old values of two results in either order.
+#[test]
+fn a_result_can_take_the_register_of_another_old_value() {
+    let rule = "select sum\n (add (mulhu $a $b) $c)\n MOV_I rd=$zero imm=0\n \
+                UMLAL rdlo=$zero -> $low rdhi=$c -> $dst rm=$a rs=$b";
+    let crossed = |r: &Assignment| r["low"] == r["c"] && r["dst"] != r["c"];
+    assert!(chooses(arm(), rule, crossed));
+    passes(arm(), rule);
+    // Here the instruction also reads `$c` in a register of its own.
+    let rule = "select sum\n (add (mulhu $a $c) $c)\n MOV_I rd=$zero imm=0\n \
+                UMLAL rdlo=$zero -> $low rdhi=$c -> $dst rm=$a rs=$c";
+    assert!(!chooses(arm(), rule, |r| r["low"] == r["c"]));
+    passes(arm(), rule);
+}
+
+/// The generated compiler applies rules to the stack pointer, so the test must
+/// try it for the operands and the result, but not for other values.
+#[test]
+fn choices_include_the_stack_pointer() {
+    let sp = arm().machine.isa.sp.register;
+    let add = "select add\n (add $a #c)\n MOV_I rd=$t imm=c\n ADD_R rd=$dst rn=$t rm=$a";
+    assert!(chooses(arm(), add, |r| r["a"] == sp && r["dst"] == sp));
+    assert!(!chooses(arm(), add, |r| r["t"] == sp));
+    // `$t` is in the register of `$dst`, which is needed before the last use of
+    // `$a`.
+    let late = "select add_late\n (add $a #c)\n LDR_I_PCREL rd=$t offset=pool(c)\n \
+                CMP_R rn=$t rm=$t\n ADD_R_COND rd=$t -> $dst rn=$t rm=$a cond=eq";
+    assert!(chooses(arm(), late, |r| r["a"] == sp && r["dst"] != sp));
+    assert!(chooses(arm(), late, |r| r["a"] != sp && r["dst"] == sp));
+    passes(arm(), late);
+}
+
+/// A value and a fixed register can be two operands that must differ.
+#[test]
+fn choices_differ_from_fixed_registers() {
+    let sp = arm().machine.isa.sp.register;
+    let rule = |factors| format!("select mul\n (mul $a sp)\n MUL rd=$dst {factors}");
+    let is_sp = |r: &Assignment| r["dst"] == sp;
+    assert!(chooses(arm(), &rule("rm=$a rs=sp"), is_sp));
+    assert!(!chooses(arm(), &rule("rm=sp rs=$a"), is_sp));
 }
 
 /// A rule that never applies must not pass.

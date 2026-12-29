@@ -11,7 +11,7 @@ pub mod registers;
 pub mod select;
 pub mod test;
 
-pub use check::pool_address;
+pub use check::{pool_address, unequal_inputs};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
@@ -109,6 +109,17 @@ pub enum Place {
     /// between two instructions.
     Virtual(String),
     Fixed(ArchitecturalRegister),
+}
+
+impl Operand {
+    /// Where the register operand of an instruction is. If it is read and
+    /// written, its old value is copied there first.
+    pub fn register(&self) -> Option<&Place> {
+        match self {
+            Self::Register { input, output } => output.as_ref().or(input.as_ref()),
+            _ => None,
+        }
+    }
 }
 
 /// The name of the place for a pattern's value.

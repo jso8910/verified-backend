@@ -160,13 +160,55 @@ bool allows(const Rule &R, unsigned Slot, Register Reg) {
         zip_equal(forms()[Step.Form].Operands, Step.Operands), [&](auto Pair) {
           auto &[Operand, S] = Pair;
           bool Uses = S.Kind == StepOperand::Register &&
-                      ((!S.InputIsFixed && S.Input == Slot) ||
-                       (!S.OutputIsFixed && S.Output == Slot));
+                      ((!S.Input.IsFixed && S.Input.Index == Slot) ||
+                       (!S.Output.IsFixed && S.Output.Index == Slot));
           return !Uses || any_of(Operand.Registers, [&](FormRegister Allowed) {
                    return Allowed.Register == Reg.id();
                  });
         });
   });
+}
+
+/// The register of a place, given the one in each slot. None if there is no place
+/// or the slot has no register yet.
+Register registerOf(RulePlace Place, ArrayRef<Register> Slots) {
+  if (Place.IsFixed)
+    return Register(Place.Index);
+  return Place.Index == NoSlot ? Register() : Slots[Place.Index];
+}
+
+/// Whether operands that must be different registers are. Slots without a
+/// register do not count.
+bool keepsDistinct(const Rule &R, ArrayRef<Register> Slots) {
+  return all_of(R.Steps, [&](const RuleStep &Step) {
+    const Form &F = forms()[Step.Form];
+    auto RegisterOf = [&](unsigned Operand) {
+      const StepOperand &S = Step.Operands[Operand];
+      return registerOf(F.Operands[Operand].Result >= 0 ? S.Output : S.Input,
+                        Slots);
+    };
+    return none_of(F.Distinct, [&](std::pair<uint8_t, uint8_t> Pair) {
+      Register First = RegisterOf(Pair.first);
+      return First && First == RegisterOf(Pair.second);
+    });
+  });
+}
+
+/// Whether no instruction of the rule overwrites a value that is still needed.
+/// Slots without a register do not count.
+bool keepsValues(const Rule &R, ArrayRef<Register> Slots) {
+  return none_of(R.Overlaps, [&](const RuleOverlap &Overlap) {
+    Register Written = registerOf(Overlap.Written, Slots);
+    return Written && Written == registerOf(Overlap.Other, Slots) &&
+           Written != registerOf(Overlap.Copied, Slots);
+  });
+}
+
+/// Whether the rule is right with these registers. LLVM's register allocator
+/// ensures this for the registers that it chooses, so it matters only if a
+/// register is chosen already, as in all code inserted after it.
+bool keepsApart(const Rule &R, ArrayRef<Register> Slots) {
+  return keepsDistinct(R, Slots) && keepsValues(R, Slots);
 }
 
 bool isTarget(const SelectNode &N) {
@@ -468,19 +510,24 @@ bool RuleSelector::applyRules(Node N, Register Result) {
         continue;
       if (R.IsRewrite)
         return select(replacement(R, 0, M), Result);
-      auto NeedsCopy = [&](auto Value) {
-        Register Reg = Value.value()->Reg;
-        return !Reg || !allows(R, Value.index(), Reg);
-      };
+      // Those that are known already. Other values are copied or calculated.
+      SmallVector<Register, 8> Slots(R.NumSlots);
+      for (auto [Slot, Value] : enumerate(M.Values))
+        if (Value->Reg && allows(R, Slot, Value->Reg))
+          Slots[Slot] = Value->Reg;
       bool HasNoRegister = !MakesRegisters && Free.empty();
       if ((IsCopying || HasNoRegister) &&
-          any_of(enumerate(M.Values), NeedsCopy))
+          is_contained(ArrayRef(Slots).take_front(M.Values.size()), Register()))
+        continue;
+      if (R.ResultSlot != NoSlot)
+        Slots[R.ResultSlot] = Result;
+      if (!keepsApart(R, Slots))
         continue;
       unsigned NumOwnSlots =
           R.NumSlots - R.NumPatternRegisters - (R.ResultSlot != NoSlot);
       if (HasNoRegister && NumOwnSlots > 0)
         continue;
-      return IsTrial || emit(R, M, Result);
+      return IsTrial || emit(R, M, Slots);
     } while (Swaps);
   }
   return false;
@@ -495,7 +542,7 @@ bool RuleSelector::fits(Node N, Register Result) {
   return Fits;
 }
 
-Register RuleSelector::newRegister(const Rule *R, unsigned Slot) {
+Register RuleSelector::newRegister() {
   if (MakesRegisters) {
     MachineFunction &MF = *MBB.getParent();
     if (MF.getProperties().hasNoVRegs())
@@ -504,35 +551,42 @@ Register RuleSelector::newRegister(const Rule *R, unsigned Slot) {
                             MF.getName());
     return MF.getRegInfo().createVirtualRegister(&GPRRegClass);
   }
-  auto *Found = find_if(
-      Free, [&](Register Reg) { return !R || allows(*R, Slot, Reg); });
-  if (Found == Free.end())
+  if (Free.empty())
     return Register();
-  Register Reg = *Found;
-  Free.erase(Found);
+  Register Reg = Free.front();
+  Free.erase(Free.begin());
   return Reg;
 }
 
-/// A register with the value of N that the rule can use in this slot, or none if
-/// no rule fits.
-Register RuleSelector::registerFor(const Rule &R, unsigned Slot, Node N) {
-  if (N->Reg && allows(R, Slot, N->Reg))
-    return N->Reg;
-  Register Reg = newRegister(&R, Slot);
-  return Reg && select(N->Reg ? value(N->Reg) : N, Reg) ? Reg : Register();
+bool RuleSelector::fillSlot(const Rule &R, unsigned Slot,
+                            MutableArrayRef<Register> Slots) {
+  if (MakesRegisters) {
+    Slots[Slot] = newRegister();
+    return true;
+  }
+  auto *Found = find_if(Free, [&](Register Reg) {
+    Slots[Slot] = Reg;
+    // A free register is not one of the operands, but it can be the result's,
+    // or a second one that a condition of the rule excludes.
+    return allows(R, Slot, Reg) && keepsApart(R, Slots);
+  });
+  if (Found == Free.end())
+    return false;
+  Free.erase(Found);
+  return true;
 }
 
-bool RuleSelector::emit(const Rule &R, const Match &M, Register Result) {
-  SmallVector<Register, 8> Slots;
-  for (auto [Slot, Value] : enumerate(M.Values)) {
-    Slots.push_back(registerFor(R, Slot, Value));
-    if (!Slots.back())
+bool RuleSelector::emit(const Rule &R, const Match &M,
+                        MutableArrayRef<Register> Slots) {
+  for (unsigned Slot = 0; Slot < R.NumSlots; ++Slot) {
+    if (Slots[Slot])
+      continue;
+    if (!fillSlot(R, Slot, Slots))
       return false;
-  }
-  while (Slots.size() < R.NumSlots) {
-    unsigned Slot = Slots.size();
-    Slots.push_back(Slot == R.ResultSlot ? Result : newRegister(&R, Slot));
-    if (!Slots.back())
+    if (Slot >= M.Values.size())
+      continue;
+    Node N = M.Values[Slot];
+    if (!select(N->Reg ? value(N->Reg) : N, Slots[Slot]))
       return false;
   }
   if (!R.PseudoOpcode) {
@@ -570,13 +624,11 @@ void RuleSelector::emitSteps(const Rule &R, ArrayRef<Register> Slots,
     for (auto [Operand, S] : zip_equal(F.Operands, Step.Operands)) {
       if (S.Kind == StepOperand::Register) {
         if (Operand.Result >= 0)
-          Operands[Operand.Result] = MachineOperand::CreateReg(
-              S.OutputIsFixed ? Register(S.Output) : Slots[S.Output],
-              /*isDef=*/true);
+          Operands[Operand.Result] =
+              MachineOperand::CreateReg(registerOf(S.Output, Slots), /*isDef=*/true);
         if (Operand.Input >= 0)
-          Operands[Operand.Input] = MachineOperand::CreateReg(
-              S.InputIsFixed ? Register(S.Input) : Slots[S.Input],
-              /*isDef=*/false);
+          Operands[Operand.Input] =
+              MachineOperand::CreateReg(registerOf(S.Input, Slots), /*isDef=*/false);
         continue;
       }
       MachineOperand &Result = Operands[Operand.Input];
@@ -588,18 +640,18 @@ void RuleSelector::emitSteps(const Rule &R, ArrayRef<Register> Slots,
         Result.setImm(valueOf(Operand, S, M.Constants).value());
         break;
       case StepOperand::Symbol:
-        Result = *M.Symbols[S.Input]->Target;
+        Result = *M.Symbols[S.Input.Index]->Target;
         Result.setTargetFlags(S.Specifier);
         break;
       case StepOperand::Label:
-        Result = *M.Labels[S.Input]->Target;
+        Result = *M.Labels[S.Input.Index]->Target;
         break;
       // @ID@WordPlacement replaces the value of a word by its place.
       case StepOperand::PoolNumber:
         Result.setImm(int32_t(evaluate(S.Expr, M.Constants).value()));
         break;
       case StepOperand::PoolSymbol:
-        Result = *M.Symbols[S.Input]->Target;
+        Result = *M.Symbols[S.Input.Index]->Target;
         break;
       }
     }
@@ -685,9 +737,14 @@ unsigned RuleSelector::oppositeBranch(unsigned Opcode,
     for (unsigned I = 0; Fits && I < FirstConstant; ++I)
       Fits = Desc.getOperandConstraint(I, MCOI::TIED_TO) ==
              TII.get(Opcode).getOperandConstraint(I, MCOI::TIED_TO);
-    for (auto [Slot, Operand] : enumerate(Other.PseudoOperands))
-      Fits = Fits && allows(Other, Slot, Operands[Operand].getReg());
-    if (Fits)
+    SmallVector<Register, 8> Slots;
+    for (auto [Slot, Operand] : enumerate(Other.PseudoOperands)) {
+      Slots.push_back(Operands[Operand].getReg());
+      Fits = Fits && allows(Other, Slot, Slots.back());
+    }
+    // The registers were chosen for the conditions of R, and the instructions of
+    // Other can have others.
+    if (Fits && keepsApart(Other, Slots))
       return Other.PseudoOpcode;
   }
   return 0;
