@@ -506,7 +506,7 @@ Decided on 29 December 2026. Not built.
 Decided on 29 December 2026.
 
 - **What comes before phase B is a fixed list,** with the state of each item in [progress](progress.md#before-phase-b).
-  - [Large structures](#large-structures-passed-by-value) and [Csmith](#test-programs) moved beside phase B later on the same day. Neither can make a wrong rule count as proved, but a mistake that Csmith would find comes to light later.
+  - [Large structures](#large-structures-passed-by-value) and [Csmith](#test-programs) moved beside phase B later on the same day. Neither can make a wrong rule count as proved, but a mistake that Csmith would find comes to light later. Both must be finished before the first full run with an LLM.
   - The plan and the questions for phase B are written now, and no longer while the last tests of phase A run.
 - **New work goes beside phase B or later,** unless it could make a wrong rule count as proved, or phase B needs it. If something new seems to belong before phase B, Claude asks first, and says how much it delays the start.
 - **Long tests do not hold up phase B:**
@@ -514,12 +514,14 @@ Decided on 29 December 2026.
   - **Short versions of GCC's tests and TACLeBench** (not built). All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. For TACLeBench, the largest programs also take turns at `-O2`. A test prints what it leaves out.
   - `scripts/e2e.sh ISA mc` runs the short versions, and a new stage `mc-all` the complete ones. The complete ones also run in the background after each larger change to the C++ templates, so that a mistake is not found only at the end of the phase.
   - Before a merge, only the tests run that the change can affect. If the generated compiler for an ISA is exactly the same as before, its end-to-end tests are not repeated. All tests on all ISAs run once at the end of phase A.
-  - **End-to-end tests run on three ISAs before a merge, and on the other five directly after it:** RV32IM, ARM and toyshort before, because they are very different from each other. The others run on main while the next work goes on, so main can have a mistake on them for an hour or two. `cargo test` and everything that checks the prover still run before every merge.
+  - **End-to-end tests run on three ISAs before a merge, and on the other five directly after it:** OpenRISC, ARM and toyshort before. OpenRISC is big-endian and has a delay slot, and the other two are little-endian and have none. The others run on main while the next work goes on, so main can have a mistake on them for an hour or two. `cargo test` and everything that checks the prover still run before every merge.
+  - **If a run after a merge fails, fixing it comes first.** Nothing else that changes the C++ templates is merged before that.
   - In [the queue](testing.md#limits-for-memory-and-time), commands that a merge waits for go first, and background jobs last.
   - If a background test finds a mistake later, it is fixed then. If the mistake could make a wrong rule count as proved, that comes before all other work.
   - No test is removed without asking the designer.
 - **Before the first full run:** [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation).
-- **Before the first full run with an LLM:** the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
+- **[Undefined values](#undefined-values) are merged before [the check of the stack pointer](#the-stack-pointer-inside-a-rule)** (chosen by Claude, as the designer asked). They change hardly anything in the prover, so the other order would repeat its tests once more. The branch of the stack pointer then merges main, and repeats the tests of the prover before its own merge.
+- **Before the first full run with an LLM:** [large structures](#large-structures-passed-by-value), [Csmith](#test-programs), and the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
 
 ## The ISA that nobody used
 

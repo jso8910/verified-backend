@@ -9,7 +9,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is, and section 2 has the open questions.
-- **At most three agents write code,** and two review. The longest chain is 2, 5, 7, so that work goes first. 3 runs beside it, with another agent.
+- **At most three agents write code,** and two review. The longest chain is 2, 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
 - **The plan and the questions for phase B** are being written now. Phase B starts only when the designer approves it.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -23,7 +23,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Reviewed,** also its last merge with main. `cargo test` passes on the final commit `04814ea`. Still running, and the merge waits for both: the proofs of all rules, and the full run of all changed rules | – |
 | 3 | [Undefined values](decisions.md#undefined-values) | Preparing: a list of LLVM's passes. By the agent of 10 | 2 |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Must follow the prover's changes, then review | 2 |
-| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | Not started | 2. Its part for the work list waits for 4 |
+| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | Not started | 2, and 3 for its merge. Its part for the work list waits for 4 |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
 | 8 | Finding operations | Not started | 4 |
@@ -46,8 +46,8 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
 | [LLVM's wrong rule for saturating shifts](decisions.md#a-wrong-combining-rule-in-llvm) | Any time | Started on a branch, paused |
-| 13. [Large structures](decisions.md#large-structures-passed-by-value) | Any time after 10 | Not started |
-| 16. [Csmith](decisions.md#test-programs) | Any time after 12 and 13 | Not started |
+| 13. [Large structures](decisions.md#large-structures-passed-by-value) | After 10, before the first full run with an LLM | Not started |
+| 16. [Csmith](decisions.md#test-programs) | After 12 and 13, before the first full run with an LLM | Not started |
 | Longer versions of GCC's tests, random mixes and Csmith | Any time | |
 | [The cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation, and tests for seven mistakes in unit 1 | Any time | Not started |
 
@@ -280,6 +280,16 @@ Given on 29 December 2026, after [Q56](decisions.md#applying-rules-) was approve
 ### A shorter way to phase B
 
 Given on 29 December 2026, as approval of the coordinator's proposal: a second reviewer, [end-to-end tests on three ISAs before a merge and on five after it](decisions.md#order-of-the-work-and-long-tests), large structures and Csmith beside phase B, and the plan with the questions for phase B now. This changes the limit of one reviewer in the prompt above.
+
+The designer's corrections on the same day:
+
+> One correction to the tests before a merge: use OpenRISC, ARM and toyshort, not RV32IM. RV32IM, ARM and toyshort are all little-endian and have no delay slot, so mistakes with big-endian or delay slots would only show up after the merge. RV32IM runs directly after the merge with the other four.
+>
+> If a run after a merge fails, fixing it comes before merging anything else that changes the C++ templates.
+>
+> Undefined values and the stack pointer check: decide now which one merges first. The other one then merges main and repeats the tests of the prover before its own merge.
+>
+> Csmith and large structures must be finished before the first full run with an LLM.
 
 ## 4. Decisions
 
