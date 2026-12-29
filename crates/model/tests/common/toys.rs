@@ -538,6 +538,97 @@ pub fn slots2() -> Target {
     target
 }
 
+/// General registers and a flag whose numbers all have five bits. The operands
+/// can name only the general registers.
+pub fn shared_numbers() -> Target {
+    let register = |identifier| ArchitecturalRegister {
+        identifier,
+        identifier_width: 5,
+        width: if identifier < Z { 32 } else { 1 },
+    };
+    let read = |identifier| {
+        let ArchitecturalRegister { width, .. } = register(identifier);
+        read_fixed_register(Register(identifier), 5, width.into())
+    };
+    let write_if = |guard, identifier, value| {
+        Effect::write_register_if(guard, fixed_register(Register(identifier), 5), value)
+    };
+    let write = |identifier, value| write_if(bool_const(true), identifier, value);
+    let (a, b) = (|| field("ra"), || field("rb"));
+    let there = || add(read(PC), signed("target", 2));
+    // The highest bit of each register operand is 0.
+    let low = |mut toy: Toy| {
+        let operands = toy.1.operands.iter();
+        let registers = operands.filter(|o| o.kind == OperandKind::Register);
+        toy.0.forms[0].when = and(registers.map(|o| field_in(&o.name, ["0xxxx"])));
+        toy
+    };
+    let toys = vec![
+        low(toy(
+            "add",
+            "00000 %rd:5 %ra:5 %rb:5 000000000000",
+            vec![
+                set("rd", add(a(), b())),
+                write(Z, equal(add(a(), b()), c32(0))),
+            ],
+        )),
+        low(toy(
+            "choose",
+            "00001 %rd:5 %ra:5 %rb:5 000000000000",
+            vec![set("rd", select(read(Z), a(), b()))],
+        )),
+        low(toy(
+            "load",
+            "00010 %rd:5 %ra:5 00000000000000000",
+            vec![Effect::write_register_if(
+                read(Z),
+                register_field("rd"),
+                read_memory(a(), 32),
+            )],
+        )),
+        low(toy(
+            "store",
+            "00011 %ra:5 %rb:5 00000000000000000",
+            vec![Effect::write_memory(a(), b(), 32)],
+        )),
+        toy("nothing", "00100 000000000000000000000000000", vec![]),
+        toy("jump", "00101 target:27", vec![write(PC, there())]).with(label("target", 0, 2)),
+        toy(
+            "call",
+            "00110 target:27",
+            vec![write(LINK, add(read(PC), c32(4))), write(PC, there())],
+        )
+        .with(label("target", 0, 2)),
+        low(toy(
+            "branch",
+            "00111 %ra:5 %rb:5 target:17",
+            vec![write_if(and_expr(equal(a(), b()), read(Z)), PC, there())],
+        )
+        .with(label("target", 0, 2))),
+        low(toy(
+            "jump_register",
+            "01000 %ra:5 0000000000000000000000",
+            vec![write(PC, a())],
+        )),
+    ];
+    let mut target = target("shared", toys, vec![]);
+    let isa = &mut target.machine.isa;
+    isa.registers = (0..=Z).map(register).collect();
+    isa.pc = register(PC);
+    isa.sp.register = register(SP);
+    let registers = &mut target.abi.registers;
+    registers.roles.retain(|role| role.register.identifier <= Z);
+    for role in &mut registers.roles {
+        role.register = register(role.register.identifier);
+    }
+    registers.stack_pointer = register(SP);
+    registers.return_address = ReturnAddress::Register(register(LINK));
+    registers.frame_pointer = register(11);
+    target.abi.call.arguments = (0..4).map(register).collect();
+    target.abi.call.results = (0..2).map(register).collect();
+    target
+}
+
 /// Three-operand calculations and jumps through `%r`, without memory access.
 /// Tests of refusals change one thing about it.
 pub fn plain() -> Vec<Toy> {

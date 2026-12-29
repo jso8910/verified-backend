@@ -8,18 +8,14 @@ use std::{
     time::Duration,
 };
 
-use common::{
-    Checker, TestState,
-    toys::{SP, Target, field, fixed, slots2, stack16, toy},
-};
+use common::{Checker, TestState, decoded, form_index, toys::*};
 use isa_abi::Abi;
 use isa_spec::{
-    bit::BitPattern,
     claim::{Answer, Claim, Defined},
     evaluator::{EvalError, Fault, PreparedInstruction, ReadState, evaluate_with_endianness},
     instruction_semantics::*,
-    isa_specification::{ArchitecturalRegister, DecodeMatch, DecodedInstruction},
-    machine::{Endianness, Machine, word_to_bits},
+    isa_specification::{ArchitecturalRegister, DecodedInstruction},
+    machine::{Endianness, Machine},
     semantic_matching::BitWord,
     syntax::OperandKind,
 };
@@ -30,6 +26,7 @@ use model::{
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 const THREADS: usize = 4;
+const LIMIT: Duration = Duration::from_secs(20);
 /// Numbers of the unknown values that are not operands.
 const REGISTER: u16 = 1000;
 const ADDRESS: u16 = 1001;
@@ -142,23 +139,7 @@ impl<'m> Tester<'m> {
 
     /// The instruction, if these operands encode one.
     fn decoded(&self, step: &Step) -> Option<DecodedInstruction> {
-        let form = &self.model.syntax.forms[step.form];
-        let fixed = form.pattern.bits.iter();
-        let fixed = fixed.fold(0, |bits: u64, bit| {
-            bits << 1 | u64::from(*bit == isa_spec::bit::Bit::High)
-        });
-        let operands = form.operands.iter().zip(&step.raw);
-        let word = operands.fold(fixed, |word, (operand, raw)| word | operand.insert(*raw));
-        let bits = word_to_bits(word.into(), form.pattern.len());
-        let pattern = BitPattern::new(bits.clone());
-        let mut encodings = form.encodings.iter();
-        encodings.any(|e| e.covers(&pattern)).then(|| {
-            let found = DecodeMatch {
-                instruction: form.instruction,
-                form: form.encoding,
-            };
-            found.decode(&bits)
-        })
+        decoded(&self.model.syntax.forms[step.form], &step.raw)
     }
 
     /// Random operands, often with registers that are used before. Small numbers
@@ -298,10 +279,10 @@ impl<'m> Tester<'m> {
             .registers
             .iter()
             .chain([&isa.pc])
-            .map(|r| (*r, sequence.register(&number(*r), r.width.into())))
+            .map(|r| (*r, sequence.register(&number(*r), r.width.into()).unwrap()))
             .collect();
-        let selected = sequence.register(&register, 32);
-        let [byte, word] = [1, 4].map(|bytes| sequence.memory(&address, bytes));
+        let selected = sequence.register(&register, 32).unwrap();
+        let [byte, word] = [1, 4].map(|bytes| sequence.memory(&address, bytes).unwrap());
         before.set(&register, isa.sp.register.identifier.into());
         before.set(&address, 0);
 
@@ -493,10 +474,13 @@ fn check(machine: Machine, abi: Abi, runs: usize) -> Seen {
     let has = |kind| seen.broken.contains(&kind);
     assert!(has(RequirementKind::Continues), "{seen:?}");
     assert_eq!(machine.strict_alignment, has(RequirementKind::Aligned));
-    let mut forms = model.instructions.iter();
-    if forms.any(|form| form.memory.iter().any(|access| access.write)) {
+    let accesses = model.instructions.iter().flat_map(|form| &form.memory);
+    if accesses.clone().any(|access| access.write) {
         assert!(seen.loads_after_stores > 20, "{seen:?}");
-        assert!(seen.partly_after_stores > 5, "{seen:?}");
+        // Aligned accesses of one size are the same or do not overlap.
+        let sizes: HashSet<_> = accesses.map(|access| access.bytes).collect();
+        let can_overlap = !machine.strict_alignment || sizes.len() > 1;
+        assert!(!can_overlap || seen.partly_after_stores > 5, "{seen:?}");
     }
     // One aligned access cannot wrap around.
     assert!(machine.strict_alignment || seen.wrapped > 5, "{seen:?}");
@@ -571,24 +555,100 @@ fn toys_with_rare_features() {
     }
 }
 
-/// Two stores in one instruction, the second only in some states. They can
+/// `stack16` with one more instruction, which has 20 bits for its fields.
+fn with_extra(name: &str, fields: &str, last: &str, effects: Vec<Effect>) -> Target {
+    let mut target = stack16();
+    let fields = format!("{fields} 0000 0010 {last} 0111");
+    target.replace(&[], [toy(name, &fields, effects)]);
+    target
+}
+
+/// Three stores in one instruction, the second only in some states. Any two can
 /// overlap, for which the ISA has no meaning.
 #[test]
 fn stores_of_one_instruction_can_clash() {
     for order in [Endianness::Little, Endianness::Big] {
-        let mut target = stack16();
-        target.machine.data_endianness = order;
         let is_enabled = unsigned_less_than(field("rs"), fixed(SP));
         let half = extract(field("rs"), 15, 0);
         let effects = vec![
             Effect::write_memory(field("ra"), field("rs"), 32),
             Effect::write_memory_if(is_enabled, field("rb"), half, 16),
+            Effect::write_memory(field("rc"), extract(field("rs"), 7, 0), 8),
         ];
-        let fields = "%ra:4 %rb:4 0000 0000 0000 0010 %rs:4 0111";
-        target.replace(&[], [toy("store_twice", fields, effects)]);
+        let mut target = with_extra("store_three", "%ra:4 %rb:4 %rc:4 0000", "%rs:4", effects);
+        target.machine.data_endianness = order;
         let seen = check(target.machine, target.abi, 100);
         assert!(seen.broken.contains(&RequirementKind::DistinctWrites));
     }
+}
+
+/// Three destinations in one instruction. Any two can be the same register.
+#[test]
+fn register_writes_of_one_instruction_can_clash() {
+    let effects = vec![
+        set("ra", field("rs")),
+        set("rb", add(field("rs"), constant(1, 32))),
+        Effect::write_register_if(read_flag(C), register_field("rc"), field("ra")),
+    ];
+    let target = with_extra("set_three", "%ra:4 %rb:4 %rc:4 0000", "%rs:4", effects);
+    let seen = check(target.machine, target.abi, 100);
+    assert!(seen.broken.contains(&RequirementKind::DistinctWrites));
+}
+
+/// A load happens only if the conditions of all arms around it say so.
+#[test]
+fn loads_in_nested_arms_are_conditional() {
+    let load = |name| read_memory(field(name), 32);
+    let inner = select(read_flag(C), load("ra"), load("rb"));
+    let is_small = unsigned_less_than(field("rc"), fixed(SP));
+    let effects = vec![set("rd", select(is_small, inner, field("rc")))];
+    let target = with_extra("load_one", "%ra:4 %rb:4 %rc:4 0000", "%rd:4", effects);
+    check(target.machine, target.abi, 100);
+}
+
+/// The evaluator loads both sides of an `And`, also if an operand is 0 and the
+/// result does not depend on the load.
+#[test]
+fn an_operand_cannot_hide_a_load() {
+    let on = || equal(extract(immediate_field("on"), 0, 0), constant(1, 1));
+    let load = |name| equal(read_memory(field(name), 32), constant(0, 32));
+    let effects = vec![
+        set_flag(Z, and_expr(on(), load("ra"))),
+        set_flag(C, or_expr(on(), load("rb"))),
+        // An encoding without `on` does not have this effect at all.
+        Effect::write_register_if(
+            and_expr(on(), load("rc")),
+            register_field("rd"),
+            constant(1, 32),
+        ),
+    ];
+    let mut target = with_extra("probe", "on:4 %ra:4 %rb:4 %rc:4", "%rd:4", effects);
+    target.machine.strict_alignment = true;
+    let Target { machine, abi } = target;
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    for (on, loads) in [
+        (constant(0, 4), 2),
+        (constant(1, 4), 3),
+        (semantics.unknown(0, 4), 3),
+    ] {
+        let mut sequence = semantics.sequence();
+        let registers = [1, 2, 3, 4].map(|number| constant(number, 4));
+        let operands = [&[on.clone()], &registers[..]].concat();
+        push(&model, &mut sequence, "PROBE", &operands);
+        assert_eq!(sequence.memory_reads().len(), loads, "{on:?}");
+        let kinds: Vec<_> = sequence.requirements().iter().map(|r| r.kind).collect();
+        assert_eq!(kinds, [RequirementKind::Aligned], "{on:?}");
+    }
+    check(machine, abi, 100);
+}
+
+/// The flag's number has as many bits as those of the general registers. No
+/// operand can name it.
+#[test]
+fn a_flag_can_be_numbered_like_a_register() {
+    let Target { machine, abi } = shared_numbers();
+    check(machine, abi, 200);
 }
 
 /// Whatever the state before has in them, and also if an instruction names one
@@ -608,9 +668,9 @@ fn hard_wired_registers_keep_their_value() {
         &[written, other.clone(), other],
     );
     let is_zero = |value| equal(value, constant(0, 32));
-    let fixed = is_zero(sequence.register(&zero, 32));
+    let fixed = is_zero(sequence.register(&zero, 32).unwrap());
     assert_eq!(ask(&model, &sequence, &[], &fixed), Answer::AlwaysTrue);
-    let unknown = is_zero(sequence.register(&read, 32));
+    let unknown = is_zero(sequence.register(&read, 32).unwrap());
     let answer = ask(&model, &sequence, &[equal(read, zero)], &unknown);
     assert_eq!(answer, Answer::AlwaysTrue);
     assert!(is_refuted(&ask(&model, &sequence, &[], &unknown)));
@@ -618,9 +678,7 @@ fn hard_wired_registers_keep_their_value() {
 
 /// Adds an instruction by the name of its form, with raw operands.
 fn push(model: &TargetModel, sequence: &mut Sequence, name: &str, operands: &[Expr]) {
-    let mut forms = model.syntax.forms.iter();
-    let form = forms.position(|form| form.form.name == name).unwrap();
-    sequence.push(form, operands).unwrap();
+    sequence.push(form_index(model, name), operands).unwrap();
 }
 
 /// Asks whether a claim holds if the sequence meets its requirements.
@@ -633,7 +691,7 @@ fn ask(model: &TargetModel, sequence: &Sequence, assumed: &[Expr], conclusion: &
         conclusion,
         data_endianness: model.machine.data_endianness,
     };
-    claim.check(Duration::from_secs(20)).unwrap()
+    claim.check(LIMIT).unwrap()
 }
 
 fn is_refuted(answer: &Answer) -> bool {
@@ -654,7 +712,7 @@ fn a_load_gets_what_a_store_left() {
         let mut sequence = semantics.sequence();
         let [stored, base, loaded, offset] =
             [(0, 5), (1, 5), (2, 5), (3, 12)].map(|(n, width)| semantics.unknown(n, width));
-        let word = sequence.register(&stored, 32);
+        let word = sequence.register(&stored, 32).unwrap();
         let zero = |width| constant(0, width);
         // The two ISAs write their operands in different orders.
         let (store, load_operands) = match machine.data_endianness {
@@ -670,7 +728,7 @@ fn a_load_gets_what_a_store_left() {
         push(&model, &mut sequence, "SW", &store);
         push(&model, &mut sequence, load, &load_operands);
         let byte = zero_extend(extract(word, low + 7, low), 32);
-        let result = sequence.register(&loaded, 32);
+        let result = sequence.register(&loaded, 32).unwrap();
         let is_byte = equal(result, byte);
         // Register 0 is hard-wired only in RISC-V.
         let is_zero = equal(loaded, zero(5));
@@ -715,7 +773,7 @@ fn stores_can_overlap_in_part() {
             &[register(9), none(), register(6)],
         );
         let [first, a, second, b, loaded] =
-            [5, 6, 7, 8, 9].map(|number| sequence.register(&register(number), 32));
+            [5, 6, 7, 8, 9].map(|number| sequence.register(&register(number), 32).unwrap());
         let is_first = equal(loaded.clone(), first);
         let differ = not_expr(equal(a.clone(), b.clone()));
         let answer = ask(&model, &sequence, &[differ], &is_first);
@@ -745,10 +803,10 @@ fn stores_to_the_stack_count() {
     assert_eq!(sequence.memory_writes().len(), 1);
     let address = semantics.unknown(0, 32);
     let before = read_memory(address.clone(), 8);
-    let unchanged = equal(sequence.memory(&address, 1), before);
+    let unchanged = equal(sequence.memory(&address, 1).unwrap(), before);
     assert!(is_refuted(&ask(&model, &sequence, &[], &unchanged)));
     // It changes nothing else.
-    let start = sub(sequence.register(&sp, 32), constant(4, 32));
+    let start = sub(sequence.register(&sp, 32).unwrap(), constant(4, 32));
     let outside = not_expr(unsigned_less_than(sub(address, start), constant(4, 32)));
     let answer = ask(&model, &sequence, &[outside], &unchanged);
     assert_eq!(answer, Answer::AlwaysTrue);
@@ -779,7 +837,7 @@ fn the_pc_moves_on() {
     );
     let is_pc = equal(source, register(15));
     for (number, distance) in [(0, 8), (1, 12)] {
-        let value = sequence.register(&register(number), 32);
+        let value = sequence.register(&register(number), 32).unwrap();
         let address = equal(value, add(start.clone(), constant(distance, 32)));
         let answer = ask(&model, &sequence, std::slice::from_ref(&is_pc), &address);
         assert_eq!(answer, Answer::AlwaysTrue);
@@ -803,7 +861,7 @@ fn long_sequences_stay_small() {
         push(&model, &mut sequence, "ADD", &operands);
     }
     // 100 times a multiplication by 2, or register 0.
-    let value = sequence.register(&unknown, 32);
+    let value = sequence.register(&unknown, 32).unwrap();
     let is_zero = equal(value, constant(0, 32));
     assert_eq!(ask(&model, &sequence, &[], &is_zero), Answer::AlwaysTrue);
     // Every store can be the one that the last load reads.
@@ -817,7 +875,7 @@ fn long_sequences_stay_small() {
         "LW",
         &[register(31), constant(0, 12), register(20)],
     );
-    let [loaded, stored] = [31, 19].map(|number| sequence.register(&register(number), 32));
+    let [loaded, stored] = [31, 19].map(|number| sequence.register(&register(number), 32).unwrap());
     let same = equal(loaded, stored);
     assert_eq!(ask(&model, &sequence, &[], &same), Answer::AlwaysTrue);
     let size: usize = sequence.definitions().iter().map(|d| parts(&d.value)).sum();
@@ -849,10 +907,7 @@ fn a_refused_instruction_changes_nothing() {
         .position(|form| form.form.side_effects)
         .unwrap();
     refuse(&sequence, with_effects, &[], "does not describe");
-    let copy = forms
-        .iter()
-        .position(|form| form.form.name == "MOV_R")
-        .unwrap();
+    let copy = form_index(&model, "MOV_R");
     refuse(&sequence, copy, &[constant(0, 4)], "widths of its fields");
     refuse(
         &sequence,
@@ -870,4 +925,100 @@ fn a_refused_instruction_changes_nothing() {
     sequence
         .push(copy, &[constant(0, 4), constant(0, 4)])
         .unwrap();
+}
+
+/// Nothing would have written such a register or address, so it would seem to
+/// keep its value.
+#[test]
+fn a_state_with_a_wrong_width_is_an_error() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let [a, b, c] = [5, 6, 7].map(|number| constant(number, 5));
+    push(&model, &mut sequence, "ADD", &[a.clone(), b.clone(), c]);
+    push(
+        &model,
+        &mut sequence,
+        "SW",
+        &[a.clone(), constant(0, 12), b],
+    );
+    for (selector, width) in [
+        (a.clone(), 16),
+        (a.clone(), 1),
+        (constant(5, 8), 32),
+        (semantics.unknown(0, 8), 32),
+        (semantics.unknown(1, 32), 32),
+        (semantics.unknown(2, 5), 16),
+    ] {
+        let error = sequence.register(&selector, width).unwrap_err();
+        assert!(error.contains("names no register"), "{error}");
+    }
+    for (width, bytes, message) in [
+        (8, 1, "32 bits"),
+        (16, 1, "32 bits"),
+        (64, 1, "32 bits"),
+        (32, 0, "0 bits at once"),
+        (32, 3, "24 bits at once"),
+        (32, 32, "256 bits at once"),
+        (32, u16::MAX, "bits at once"),
+    ] {
+        let address = semantics.unknown(width, width);
+        let error = sequence.memory(&address, bytes).unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
+    let anywhere = semantics.unknown(3, 32);
+    let anything = semantics.unknown(4, 5);
+    let changes = [
+        equal(sequence.register(&a, 32).unwrap(), read_register(a, 32)),
+        equal(
+            sequence.register(&anything, 32).unwrap(),
+            read_register(anything, 32),
+        ),
+        equal(
+            sequence.memory(&anywhere, 1).unwrap(),
+            read_memory(anywhere, 8),
+        ),
+    ];
+    for is_kept in changes {
+        assert!(is_refuted(&ask(&model, &sequence, &[], &is_kept)));
+    }
+}
+
+/// `x5` after an addition and after a subtraction are different values, also if
+/// one sequence began as a copy of the other.
+#[test]
+fn values_of_two_sequences_have_different_names() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let [first, second] = [(); 2].map(|()| Semantics::new(&model));
+    let registers = [5, 6, 7].map(|number| constant(number, 5));
+    let start = first.sequence();
+    let mut longer = first.sequence();
+    push(&model, &mut longer, "MUL", &registers);
+    for (a, b) in [
+        (start.clone(), first.sequence()),
+        (start, second.sequence()),
+        (longer.clone(), longer),
+    ] {
+        let after = |mut sequence: Sequence, name| {
+            push(&model, &mut sequence, name, &registers);
+            let value = sequence.register(&registers[0], 32).unwrap();
+            (value, sequence.definitions().to_vec())
+        };
+        let (add, mut definitions) = after(a.clone(), "ADD");
+        let (also_add, more) = after(b.clone(), "ADD");
+        let (sub, most) = after(b, "SUB");
+        definitions.extend([more, most].concat());
+        let ask = |conclusion| Claim {
+            definitions: &definitions,
+            assumptions: &[],
+            conclusion,
+            data_endianness: machine.data_endianness,
+        };
+        let same = equal(add.clone(), also_add);
+        assert_eq!(ask(&same).check(LIMIT), Ok(Answer::AlwaysTrue));
+        let same = equal(add, sub);
+        assert!(is_refuted(&ask(&same).check(LIMIT).unwrap()));
+    }
 }

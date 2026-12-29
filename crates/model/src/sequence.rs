@@ -14,7 +14,9 @@ use isa_spec::{
         Effect, Expr, bool_const, concat, constant, extract, read_memory, read_register, sub,
         unsigned_less_than,
     },
+    isa_specification::ArchitecturalRegister,
     semantic_matching::BitWord,
+    syntax::OperandKind,
 };
 
 use crate::{
@@ -180,19 +182,33 @@ impl Sequence<'_> {
     }
 
     /// The value of a register after the sequence. Its number can be unknown.
-    pub fn register(&mut self, selector: &Expr, width: u16) -> Expr {
+    /// Then the value is right only for numbers of registers with this width, and
+    /// says nothing about others, such as flags.
+    ///
+    /// Fails if the selector can name no register with this width. Nothing would
+    /// have written that, so it would seem to keep its value.
+    pub fn register(&mut self, selector: &Expr, width: u16) -> Result<Expr, String> {
+        let mut nameable = self.semantics.context.nameable(selector);
+        if !nameable.any(|register| u16::from(register.width) == width) {
+            return Err(format!("{selector:?} names no register with {width} bits"));
+        }
         let selector = self.name(selector.clone());
         let value = self.read(&selector, width, self.next_address());
         let context = &self.semantics.context;
         let value = context.unless_constant(selector, value, width, |_| true);
-        self.name(value)
+        Ok(self.name(value))
     }
 
     /// `bytes` bytes of memory after the sequence, as a load would read them.
-    pub fn memory(&mut self, address: &Expr, bytes: u16) -> Expr {
+    ///
+    /// Fails if a load could not read them, for example because the address does
+    /// not have 32 bits. No store has another kind of address, so memory would
+    /// seem to keep its value there.
+    pub fn memory(&mut self, address: &Expr, bytes: u16) -> Result<Expr, String> {
+        check_access(address, bytes.saturating_mul(8))?;
         let address = self.name(address.clone());
         let value = self.load(&address, bytes);
-        self.name(value)
+        Ok(self.name(value))
     }
 
     /// The same value in a short form. Without a name, an expression that uses a
@@ -210,7 +226,7 @@ impl Sequence<'_> {
             return name.clone();
         }
         let width = value.expr_width().expect("the evaluator has checked it");
-        let name = self.semantics.context.name(self.definitions.len());
+        let name = self.semantics.context.new_name();
         let read = Definition::read(name, width);
         self.names.insert(value.clone(), read.clone());
         self.definitions.push(Definition { name, value });
@@ -245,7 +261,12 @@ impl Sequence<'_> {
         let (effects, _) = resolve(context, syntax, &chosen)?
             .ok_or_else(|| at("the ISA does not allow these operands"))?;
         let reads = reads(context, &effects);
-        check_widths(context, &effects, &reads).map_err(|e| at(&e))?;
+        let operands_named = |index: usize| {
+            let kind = &syntax.operands[index].operand.kind;
+            let registers = &model.instructions[form].operands[index].registers;
+            (*kind == OperandKind::Register).then_some(&registers[..])
+        };
+        check_widths(context, operands_named, &effects, &reads).map_err(|e| at(&e))?;
 
         self.require_that_the_last_one_continues();
         let instruction = self.length;
@@ -476,38 +497,136 @@ fn distinct(registers: &[RegisterWrite], memory: &[MemoryWrite]) -> Expr {
     negate(any(clashes))
 }
 
+/// Refuses an access that no expression describes: the address must have 32
+/// bits, and the number of bytes must be 1, 2, 4, 8 or 16.
+fn check_access(address: &Expr, width: u16) -> Result<(), String> {
+    match address.expr_width() {
+        _ if width % 8 != 0 || !(width / 8).is_power_of_two() || width > 128 => {
+            Err(format!("it accesses {width} bits at once"))
+        }
+        Some(32) => Ok(()),
+        _ => Err("its addresses do not have 32 bits".to_owned()),
+    }
+}
+
 /// Refuses what the expressions could not describe. Z3 would take a register
-/// that is accessed with another width for a different one.
-fn check_widths(context: &Context, effects: &[Effect], reads: &[Reached]) -> Result<(), String> {
+/// that is accessed with another width for a different one. `named` has the
+/// registers that a register operand can name.
+fn check_widths<'r>(
+    context: &Context,
+    named: impl Fn(usize) -> Option<&'r [(i64, ArchitecturalRegister)]>,
+    effects: &[Effect],
+    reads: &[Reached],
+) -> Result<(), String> {
     let check_register = |selector: &Expr, width: Option<u16>| {
-        let same = context.registers.iter().filter(|register| {
-            let register = number(**register);
-            constant_value(&same_number(selector, &register)) != Some(BitWord::bool(false))
-        });
-        let widths: Vec<_> = same.map(|r| Some(u16::from(r.width))).collect();
-        match !widths.is_empty() && widths.iter().all(|known| *known == width) {
+        // An operand that some encoding has never names the others, and every
+        // claim about the sequence requires such an encoding.
+        let by_operand = match Vec::from_iter(context.operands_in(selector))[..] {
+            [index] => named(index),
+            _ => None,
+        };
+        let registers: Vec<_> = match by_operand {
+            Some(named) => named.iter().map(|(_, register)| *register).collect(),
+            None => context.nameable(selector).collect(),
+        };
+        let mut widths = registers.iter().map(|r| Some(u16::from(r.width)));
+        match !registers.is_empty() && widths.all(|known| known == width) {
             true => Ok(()),
             false => Err("it uses a register with a width that is not its own".to_owned()),
         }
-    };
-    let check_memory = |address: &Expr, width: u16| match address.expr_width() {
-        _ if !(width / 8).is_power_of_two() => Err(format!("it accesses {width} bits at once")),
-        Some(32) => Ok(()),
-        _ => Err("its addresses do not have 32 bits".to_owned()),
     };
     for effect in effects {
         match effect {
             Effect::WriteRegister {
                 register, value, ..
             } => check_register(register, value.expr_width())?,
-            Effect::WriteMemory { address, width, .. } => check_memory(address, *width)?,
+            Effect::WriteMemory { address, width, .. } => check_access(address, *width)?,
         }
     }
     for reached in reads {
         match &reached.read {
             Read::Register { selector, width } => check_register(selector, Some(*width))?,
-            Read::Memory { address, width } => check_memory(address, *width)?,
+            Read::Memory { address, width } => check_access(address, *width)?,
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use isa_spec::instruction_semantics::{add, zero_extend};
+
+    use super::*;
+
+    /// RV32IM has no such instruction, so the effects are made up. The flag is
+    /// numbered like the general registers, and the operand cannot name it.
+    #[test]
+    fn accesses_that_no_expression_describes_are_refused() {
+        let (mut machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let register = |identifier, identifier_width, width| ArchitecturalRegister {
+            identifier,
+            identifier_width,
+            width,
+        };
+        let flag = register(31, 5, 1);
+        let isa = &mut machine.isa;
+        isa.registers.retain(|r| *r != register(31, 5, 32));
+        isa.registers.push(flag);
+        let context = Context::new(&machine, &abi);
+        let named = [(1, register(1, 5, 32)), (2, register(2, 5, 32))];
+        let with_flag = [(1, register(1, 5, 32)), (31, flag)];
+        let [operand, other, anything] = [0, 1, 2].map(|index| context.operand(index, 5));
+        let x1 = constant(1, 5);
+        let read = |selector: &Expr, width| read_register(selector.clone(), width);
+        let word = || read(&x1, 32);
+        let half = || constant(0, 16);
+        let store = |address, value, width| Effect::write_memory(address, value, width);
+        let set = |selector: &Expr, value| Effect::write_register(selector.clone(), value);
+        let load = |address, width| {
+            let loaded = read_memory(address, width);
+            set(
+                &x1,
+                if width < 32 {
+                    zero_extend(loaded, 32)
+                } else {
+                    loaded
+                },
+            )
+        };
+        let good = [
+            set(&x1, word()),
+            set(&operand, read(&operand, 32)),
+            set(&number(flag), read(&number(flag), 1)),
+            store(word(), word(), 32),
+            load(add(word(), word()), 16),
+        ];
+        let register_width = "width that is not its own";
+        let bad = [
+            (set(&x1, half()), register_width),
+            (set(&x1, zero_extend(read(&x1, 16), 32)), register_width),
+            (set(&operand, half()), register_width),
+            // It can name the flag too, or anything.
+            (set(&other, word()), register_width),
+            (set(&anything, word()), register_width),
+            (set(&number(flag), word()), register_width),
+            // No register has this number.
+            (set(&constant(1, 6), word()), register_width),
+            (store(half(), word(), 32), "do not have 32 bits"),
+            (load(half(), 16), "do not have 32 bits"),
+            (store(word(), constant(0, 24), 24), "24 bits at once"),
+            (load(word(), 24), "24 bits at once"),
+        ];
+        let check = |effect| {
+            let effects = [effect];
+            let named = |index| [Some(&named[..]), Some(&with_flag[..]), None][index];
+            check_widths(&context, named, &effects, &reads(&context, &effects))
+        };
+        for effect in good {
+            assert_eq!(check(effect.clone()), Ok(()), "{effect:?}");
+        }
+        for (effect, message) in bad {
+            let error = check(effect.clone()).unwrap_err();
+            assert!(error.contains(message), "{error} for {effect:?}");
+        }
+    }
 }

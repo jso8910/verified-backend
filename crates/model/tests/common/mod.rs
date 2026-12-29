@@ -17,12 +17,13 @@ use isa_abi::{
     registers::{Preservation, ReturnAddress},
 };
 use isa_spec::{
+    bit::{Bit, BitPattern},
     effect_analysis::{Accesses, KnownAccesses, analyze},
     evaluator::{Fault, PreparedInstruction, ReadState, WriteSet},
     isa_specification::{ArchitecturalRegister, DecodeMatch, DecodedInstruction},
     machine::{Machine, word_to_bits},
     semantic_matching::BitWord,
-    syntax::OperandKind,
+    syntax::{OperandKind, ResolvedForm},
 };
 use model::{Access, Address, Base, Destination, Idiom, IdiomOperand, TargetModel, Write};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -226,12 +227,9 @@ impl<'m> Checker<'m> {
 
     fn decoded(&self, form: usize, operands: &[i64]) -> DecodedInstruction {
         let form = &self.model.syntax.forms[form];
-        let bits = form.encode(operands).unwrap();
-        let found = DecodeMatch {
-            instruction: form.instruction,
-            form: form.encoding,
-        };
-        found.decode(&word_to_bits(bits.into(), form.pattern.len()))
+        let raw = form.operands.iter().zip(operands);
+        let raw = raw.map(|(operand, value)| operand.encode(*value).unwrap());
+        decoded(form, &raw.collect::<Vec<_>>()).unwrap()
     }
 
     /// The registers that an operand names with this value.
@@ -847,11 +845,34 @@ impl<'m> Checker<'m> {
     }
 }
 
-/// The facts about a form, by name.
-pub fn form<'m>(model: &'m TargetModel, name: &str) -> &'m model::InstructionModel {
+/// The instruction with these raw operands, if they encode one.
+pub fn decoded(form: &ResolvedForm, raw: &[u64]) -> Option<DecodedInstruction> {
+    let fixed = form.pattern.bits.iter();
+    let fixed = fixed.fold(0, |bits: u64, bit| bits << 1 | u64::from(*bit == Bit::High));
+    let operands = form.operands.iter().zip(raw);
+    let word = operands.fold(fixed, |word, (operand, raw)| word | operand.insert(*raw));
+    let bits = word_to_bits(word.into(), form.pattern.len());
+    let pattern = BitPattern::new(bits.clone());
+    let mut encodings = form.encodings.iter();
+    encodings.any(|e| e.covers(&pattern)).then(|| {
+        let found = DecodeMatch {
+            instruction: form.instruction,
+            form: form.encoding,
+        };
+        found.decode(&bits)
+    })
+}
+
+/// Index of a form, by name.
+pub fn form_index(model: &TargetModel, name: &str) -> usize {
     let mut forms = model.syntax.forms.iter();
     let index = forms.position(|f| f.form.name == name);
-    &model.instructions[index.unwrap_or_else(|| panic!("no form {name}"))]
+    index.unwrap_or_else(|| panic!("no form {name}"))
+}
+
+/// The facts about a form, by name.
+pub fn form<'m>(model: &'m TargetModel, name: &str) -> &'m model::InstructionModel {
+    &model.instructions[form_index(model, name)]
 }
 
 /// The name of a transfer's inverse.
@@ -862,8 +883,7 @@ pub fn inverse<'m>(model: &'m TargetModel, name: &str) -> Option<&'m str> {
 
 /// Names of a form's relocations, for the operand with this name.
 pub fn relocations<'m>(model: &'m TargetModel, name: &str, operand: &str) -> Vec<&'m str> {
-    let index = model.syntax.forms.iter().position(|f| f.form.name == name);
-    let index = index.expect("a known form");
+    let index = form_index(model, name);
     let mut operands = model.syntax.forms[index].operands.iter();
     let operand = operands.position(|o| o.operand.name == operand).unwrap();
     let relocations = &model.instructions[index].operands[operand].relocations;

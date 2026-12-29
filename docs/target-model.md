@@ -45,11 +45,11 @@ let after = sequence.register(&register, 32);
 ```
 
 - **Operands** are the raw bits of their fields: constants, unknown values, or other expressions. Two operands can be the same unknown value, or two that may be equal.
-- **The state before** is unknown. The state after is given by `register` and `memory`, for any register number and any address, also unknown ones. The [ABI](decisions.md#inputs) says which registers are hard-wired.
+- **The state before** is unknown. The state after is given by `register` and `memory`, for any register number and any address, also unknown ones. An unknown number stands only for registers with the width that was asked for, so it says nothing about flags. A width or an address that no register or load has is an error. The [ABI](decisions.md#inputs) says which registers are hard-wired.
 - **Every access is listed**: `register_writes`, `memory_writes` and `memory_reads`, each with the condition under which it happens. Stores to the stack are like all others, and a jump is a write to the PC.
 - **A load after stores** takes each byte from the last store that covers it, else from the state before. Addresses may overlap in part and wrap around.
 - **The PC** is the address of each instruction, plus the offset with which the ISA reads it.
-- **Large values have names** (`definitions`), so expressions stay small in long sequences. A claim about them needs the definitions.
+- **Large values have names** (`definitions`), so expressions stay small in long sequences. A claim about them needs the definitions. No two values have the same name, so a claim can be about several sequences.
 
 The expressions are right only if the `requirements` hold. Whoever makes a claim about a sequence must also show these:
 
@@ -60,7 +60,11 @@ The expressions are right only if the `requirements` hold. Whoever makes a claim
 | `DistinctWrites` | An instruction does not write one register or byte twice, for which the ISA has no meaning |
 | `Aligned` | Accesses are aligned, if the machine needs that |
 
-Not described: delay slots, since a jump writes the PC at once. Instructions with effects that the ISA does not describe are errors.
+Not described:
+
+- delay slots, since a jump writes the PC at once
+- a sequence that overwrites its own instructions, since they are fixed when the sequence is made
+- instructions with effects that the ISA does not describe, or with [accesses of other sizes](unsupported.md#in-sequences-of-instructions). These are errors.
 
 ## What is trusted
 

@@ -17,7 +17,8 @@ use isa_spec::{
 };
 
 use crate::context::{
-    Context, Sample, all, any, both, constant_value, either, mix, negate, number, same_number,
+    Context, Sample, all, any, both, conjuncts, constant_value, either, is_bool, mix, negate,
+    number, same_number, visit,
 };
 
 /// Enough to refute most false claims without the solver.
@@ -406,7 +407,12 @@ pub(crate) fn reads(context: &Context, effects: &[Effect]) -> Vec<Reached> {
                 effect: index,
             });
         };
-        reads_in(context, guard, &mut vec![], &mut add);
+        // An encoding for which a part of the guard is false does not have this
+        // effect, so it does not load the other parts.
+        let mut decided = vec![];
+        conjuncts(guard, &mut decided);
+        decided.retain(|part| !context.reads_state(part));
+        reads_in(context, guard, &mut decided, &mut add);
         for part in parts {
             reads_in(context, part, &mut vec![guard.clone()], &mut add);
         }
@@ -739,7 +745,9 @@ impl Resolver<'_> {
     fn effect(&mut self, effect: &Effect) -> Result<Option<Effect>, String> {
         let (Effect::WriteRegister { guard, .. } | Effect::WriteMemory { guard, .. }) = effect;
         let guard = self.resolve(guard)?;
-        if constant_value(&guard) == Some(BitWord::bool(false)) {
+        let mut parts = vec![];
+        conjuncts(&guard, &mut parts);
+        if parts.iter().any(|part| is_bool(part, false)) {
             return Ok(None);
         }
         Ok(Some(match effect {
@@ -878,6 +886,9 @@ impl Resolver<'_> {
 /// Evaluates an operator with constant operands, drops neutral conditions, and
 /// drops comparisons of one bit with a constant. Equal conditions then look
 /// the same, and most claims need no solver.
+///
+/// Never drops a load. The evaluator makes it even if the result does not
+/// depend on it.
 pub(crate) fn fold(expr: Expr) -> Result<Expr, String> {
     let mut constant_children = true;
     expr.visit_children(|child| constant_children &= matches!(child, Expr::Const { .. }));
@@ -886,8 +897,12 @@ pub(crate) fn fold(expr: Expr) -> Result<Expr, String> {
         return Ok(constant(value.value, value.width));
     }
     Ok(match expr {
-        Expr::And(a, b) if a.expr_width() == Some(1) => both(*a, *b),
-        Expr::Or(a, b) if a.expr_width() == Some(1) => either(*a, *b),
+        Expr::And(a, b) if a.expr_width() == Some(1) && !hides_a_load(&a, &b, false) => {
+            both(*a, *b)
+        }
+        Expr::Or(a, b) if a.expr_width() == Some(1) && !hides_a_load(&a, &b, true) => {
+            either(*a, *b)
+        }
         Expr::Not(a) if a.expr_width() == Some(1) => negate(*a),
         Expr::Equal(a, b) if a.expr_width() == Some(1) => {
             match (constant_value(&a), constant_value(&b)) {
@@ -904,9 +919,90 @@ pub(crate) fn fold(expr: Expr) -> Result<Expr, String> {
     })
 }
 
+/// Whether one side decides the result by having this value, and the other side
+/// loads.
+fn hides_a_load(a: &Expr, b: &Expr, deciding: bool) -> bool {
+    let loads = |expr| {
+        let mut found = false;
+        visit(expr, &mut |part| {
+            found |= matches!(part, Expr::ReadMemory { .. })
+        });
+        found
+    };
+    is_bool(a, deciding) && loads(b) || is_bool(b, deciding) && loads(a)
+}
+
 fn is_bit(expr: Expr, value: BitWord) -> Expr {
     match value.value {
         0 => negate(expr),
         _ => expr,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TargetModel;
+
+    /// Random encodings of three operands with two free bits each, which often
+    /// depend on each other. The answer must agree with looking at every
+    /// encoding, for all values and whichever operands are constant.
+    #[test]
+    fn encodable_agrees_with_the_list_of_encodings() {
+        const BITS: usize = 2;
+        let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let context = Context::new(&machine, &abi);
+        let mut forms = model.syntax.forms.iter();
+        let add = forms.find(|form| form.form.name == "ADD").unwrap();
+        let word = |bits: &[Bit]| {
+            let ones = bits.iter().map(|bit| u64::from(*bit == Bit::High));
+            ones.fold(0, |word, bit| word << 1 | bit)
+        };
+        let mut answers = [0; 2];
+        for seed in 0..300 {
+            let mut form = add.clone();
+            let encoding = |number: u64| {
+                let mut pattern = form.pattern.clone();
+                let last = pattern.len() - 1;
+                let bits = form.operands.iter().flat_map(|o| o.bits.iter().enumerate());
+                for (place, (index, bit)) in bits.enumerate() {
+                    pattern.bits[last - bit] = match mix(seed, number * 100 + place as u64) >> 62 {
+                        _ if index >= BITS => Bit::Low,
+                        0 => Bit::Low,
+                        1 => Bit::High,
+                        _ => continue,
+                    };
+                }
+                pattern
+            };
+            form.encodings = (0..1 + seed % 4).map(encoding).collect();
+            for constants in 0..8 {
+                for values in 0..64 {
+                    let values = [0, 1, 2].map(|i| values >> (i * BITS) & 3);
+                    let is_constant = |i: usize| constants >> i & 1 == 1;
+                    let chosen = [0, 1, 2].map(|i| is_constant(i).then_some(values[i]));
+                    let raw = [0, 1, 2].map(|i| match chosen[i] {
+                        Some(raw) => constant(raw.into(), 5),
+                        None => context.operand(i, 5),
+                    });
+                    let operands = values.map(|value| BitWord::new(value.into(), 5));
+                    let sample = Sample {
+                        seed: 0,
+                        operands: operands.to_vec(),
+                    };
+                    let answer = context.evaluate(&encodable(&form, &chosen, &raw), &sample);
+                    let operands = form.operands.iter().zip(values);
+                    let bits = operands.fold(word(&form.pattern.bits), |bits, (operand, value)| {
+                        bits | operand.insert(value)
+                    });
+                    let bits = BitPattern::new(word_to_bits(bits.into(), 32));
+                    let expected = form.encodings.iter().any(|e| e.covers(&bits));
+                    assert_eq!(answer, Ok(BitWord::bool(expected)), "{chosen:?} {values:?}");
+                    answers[usize::from(expected)] += 1;
+                }
+            }
+        }
+        assert!(answers.iter().all(|count| *count > 1000), "{answers:?}");
     }
 }
