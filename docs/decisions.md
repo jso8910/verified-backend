@@ -85,7 +85,7 @@ The catalogue of operations (28 December 2026) has all 32-bit integer operations
 - A test compares each meaning with LLVM's own expansion. If LLVM has none, it compares with a separate calculation in Rust, and [the work list's page](work-list.md) lists the operation as such.
 - An operation without a rule behaves exactly as before, on all eight ISAs.
 - Fixed-point operations such as `G_SMULFIX` are left out (29 December 2026). LLVM's documentation leaves their rounding open, so they have no single meaning, and plain C never makes them. Programs that use one must still compile with LLVM's own expansion, or give a clear error. A test shows which one happens.
-- The names in rule files follow LLVM's, with `s` or `u` at the end (29 December 2026). Agents get the table with the meanings, including when a result is undefined.
+- The operations in rule files are those of LLVM's Generic Machine IR. Their short names are ours, and follow LLVM's with `s` or `u` at the end (29 December 2026). [The table](rules.md) shows LLVM's `G_` name next to each one, or what it corresponds to, and a test checks that it agrees with `operation.rs`. Agents get the table with the meanings, including when a result is undefined.
 
 ## Version 1
 
@@ -277,6 +277,7 @@ Compiling a program needs the parts that the LLM will supply. Until the prover e
   - A test shows that the prover's condition for a valid encoding includes the pairs, once units 1 and 2 are together.
   - After registers are allocated, `Rules.cpp` skips a rule whose registers would be equal and tries the next one. If none is left, that is an error.
   - Two branches count as opposites only if the same pairs must differ in both.
+  - A rule is refused if its instruction needs two different registers for operands that it only reads, because both may be the same value and LLVM cannot keep them apart. The error says this and names the two operands. The output of the work list shows these instructions for each ISA with this reason, like those with [effects that the ISA does not describe](#prover). If an ISA needs such an instruction for a required entry, the designer looks again at the alternative: the generator copies one of the two into a register of its own.
 
 ## Combining †
 

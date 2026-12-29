@@ -12,7 +12,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **In progress:** wave 1.
   - Unit 1 is reviewed, and its author fixes what the review found: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25).
   - Unit 2 is built and in review: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist. A test must show this.
-  - Unit 3 is built, and its review comes next: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27). Its author adds a test for programs with fixed-point operations. It conflicts with unit 1 in four files. Unit 1 is merged first, then unit 3 takes over main and runs its tests again.
+  - Unit 3 is built, and its review comes next: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27). Its author adds a test for programs with fixed-point operations, and a table with LLVM's name of each operation. It conflicts with unit 1 in four files. Unit 1 is merged first, then unit 3 takes over main and runs its tests again.
 - **Next:** review and merge them, then wave 2.
 - **Also to do before phase B:** propose a table of instruction costs for each ISA. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
@@ -43,11 +43,9 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 ## 2. Open questions
 
-All are in [questions](questions.md), with options, a recommendation and what they block.
+New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Questions | Block |
-|---|---|
-| [Q30](questions.md#q30-two-inputs-that-must-differ), two inputs that must differ | Nothing |
+None at the moment (29 December 2026).
 
 ## 3. Instructions
 
@@ -219,6 +217,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q33: [how the deliberate mistakes are made](decisions.md#deliberate-mistakes-in-our-own-code), with cargo-mutants and a time limit
 - 29 December 2026, Q34 and Q36: [fixed-point operations are left out, and the names of the new operations stay](decisions.md#legalization)
 - 29 December 2026, Q35: [how an undefined result spreads](decisions.md#prover)
+- 29 December 2026, Q30: [two operands that are only read and must differ](decisions.md#rule-files-) are refused with a clear reason
+- 29 December 2026: [the table of operations shows LLVM's names](decisions.md#legalization), and a test checks it
 
 ## 5. Merged pull requests
 
