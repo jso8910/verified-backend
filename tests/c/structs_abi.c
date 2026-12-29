@@ -83,6 +83,21 @@ static VB_NOINLINE mix4_t f_mix4(uint8_t tag, mix4_t m) {
     return m;
 }
 
+/* LLVM splits x into parts, because a copy ends in the middle of a member. It
+   chooses the alignment of the part that stays on the stack. Without
+   __builtin_, the copy would be a call in a freestanding program. */
+typedef struct { uint16_t a, b, c, d, e, f, g; } halves_t;
+static halves_t saved = {1, 2, 3, 4, 5, 6, 7};
+
+static VB_NOINLINE uint32_t copy_part(halves_t *p, int n) {
+    halves_t x = *p, y = {0};
+    __builtin_memcpy(&x, p + 1, 7);
+    for (int i = 0; i < n; i++)
+        p[i] = x;
+    saved = y;
+    return x.a;
+}
+
 int main(void) {
     uint32_t seed = vb_u32(0x13572468u);
     uint32_t h = 0u;
@@ -111,6 +126,17 @@ int main(void) {
     vb_hash_u32(&h, vb_f32_bits(m4.x));
     vb_hash_u64(&h, vb_f64_bits(m4.y));
     vb_hash_u32(&h, m4.z);
+
+    halves_t parts[3] = {{11, 12, 13, 14, 15, 16, 17}, {21, 22, 23, 24, 25, 26, 27}};
+    vb_hash_u32(&h, copy_part(vb_ptr(parts), vb_i32(3)));
+    for (int i = 0; i < 3; i++) {
+        /* One byte of d is copied, so its value depends on the byte order. */
+        vb_hash_u32(&h, parts[i].a);
+        vb_hash_u32(&h, parts[i].c);
+        vb_hash_u32(&h, parts[i].e);
+        vb_hash_u32(&h, parts[i].g);
+    }
+    vb_hash_u32(&h, saved.g);
 
     vb_hex32_nl(h);
     return 0;

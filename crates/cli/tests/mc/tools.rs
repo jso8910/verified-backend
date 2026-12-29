@@ -5,20 +5,34 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::atomic::AtomicUsize,
 };
 
 use isa_abi::Abi;
 use isa_spec::{
     bit::BitPattern,
-    machine::word_to_bits,
+    machine::{Machine, word_to_bits},
     syntax::{AsmInstruction, OperandNames, Token},
 };
 use model::TargetModel;
 use object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile32};
 
+/// This computer's Clang, with a backend of its own for the ISA.
+pub struct InstalledClang {
+    pub target: &'static str,
+    /// The ISA with a meaning for undefined cases that its programs rely on.
+    pub machine: Machine,
+    /// How many programs needed it.
+    pub undefined: AtomicUsize,
+    /// Programs that it compiles wrongly.
+    pub mistakes: &'static [&'static str],
+}
+
 pub struct Tools {
     /// Where the tools are.
     bin: PathBuf,
+    /// If it compiles the C programs, instead of the Clang in `bin`.
+    pub installed_clang: Option<InstalledClang>,
     /// For temporary files.
     directory: PathBuf,
     triple: String,
@@ -106,10 +120,22 @@ impl Tools {
         let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&model.names.id);
         fs::create_dir_all(&directory).unwrap();
         Self {
+            installed_clang: None,
             bin: path("VB_BIN"),
             directory,
             triple: format!("{}-unknown-elf", model.names.triple),
             abi,
+        }
+    }
+
+    /// The same tools, but with another Clang.
+    pub fn with_installed_clang(self, clang: InstalledClang) -> Self {
+        let directory = self.directory.join("installed-clang");
+        fs::create_dir_all(&directory).unwrap();
+        Self {
+            installed_clang: Some(clang),
+            directory,
+            ..self
         }
     }
 
@@ -125,10 +151,14 @@ impl Tools {
     }
 
     pub fn run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Run {
+        Self::run_at(&self.bin.join(tool), arguments, files)
+    }
+
+    fn run_at(tool: &Path, arguments: &[&str], files: &[&Path]) -> Run {
         let arguments = arguments.iter().map(OsStr::new);
         let arguments = arguments.chain(files.iter().map(|file| file.as_os_str()));
-        let output = run_limited(&self.bin.join(tool), arguments, 120);
-        let output = output.unwrap_or_else(|error| panic!("{tool}: {error}"));
+        let output = run_limited(tool, arguments, 120);
+        let output = output.unwrap_or_else(|error| panic!("{error}"));
         let text = |bytes| String::from_utf8(bytes).unwrap();
         let run = Run {
             success: output.status.success(),
@@ -141,7 +171,7 @@ impl Tools {
         let crashed = output.status.code().is_none() && !is_verifier;
         assert!(
             !crashed,
-            "{tool} {files:?}: {}: {}",
+            "{tool:?} {files:?}: {}: {}",
             output.status, run.errors
         );
         run
@@ -154,9 +184,13 @@ impl Tools {
     }
 
     pub fn clang(&self, arguments: &[&str], file: &Path) -> Run {
-        let triple = format!("--target={}", self.triple);
-        let arguments = [&[triple.as_str()], arguments].concat();
-        self.run("clang", &arguments, &[file])
+        let (clang, target) = match &self.installed_clang {
+            Some(clang) => (PathBuf::from("clang"), clang.target),
+            None => (self.bin.join("clang"), &*self.triple),
+        };
+        let target = format!("--target={target}");
+        let arguments = [&[target.as_str()], arguments].concat();
+        Self::run_at(&clang, &arguments, &[file])
     }
 
     pub fn llc(&self, arguments: &[&str], file: &Path) -> Run {
@@ -174,8 +208,20 @@ impl Tools {
     }
 }
 
+/// Changes the ISA that an ELF file names.
+pub fn set_machine_number(file: &Path, number: u16) {
+    let mut elf = fs::read(file).unwrap();
+    let number = match elf[5] {
+        1 => number.to_le_bytes(),
+        _ => number.to_be_bytes(),
+    };
+    elf[18..20].copy_from_slice(&number);
+    fs::write(file, elf).unwrap();
+}
+
 pub struct ElfFile {
     pub text: Vec<u8>,
+    pub text_address: u32,
     pub flags: u32,
     /// How many relocations `.text` has.
     pub relocations: usize,
@@ -202,6 +248,7 @@ impl ElfFile {
             .collect();
         Self {
             text: text.data().unwrap().to_vec(),
+            text_address: text.address() as u32,
             flags: elf.elf_header().e_flags.get(elf.endian()).0,
             relocations: text.relocations().count(),
             machine,

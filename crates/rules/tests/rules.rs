@@ -5,6 +5,7 @@ mod common;
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use isa_spec::{
+    bit::Bit,
     evaluator::State,
     isa_specification::fields_differ,
     machine::Machine,
@@ -674,6 +675,43 @@ fn no_rule_has_a_list_of_registers() {
     assert_eq!(lists, 48);
 }
 
+/// They return from an exception, so QEMU's user mode checks them only partly or
+/// not at all (docs/trust.md). The forms are found by what they encode, not by
+/// their mark.
+#[test]
+fn no_arm_form_that_copies_the_saved_status_can_be_used() {
+    let mut count = 0;
+    for form in &arm().syntax.forms {
+        let form = &form.form;
+        let mut fixed = form.fixed.iter();
+        let sets_flags =
+            fixed.any(|(field, bits)| field == "set_flags" && bits.bits == [Bit::High]);
+        if !form.name.contains("_PC") || !sets_flags {
+            continue;
+        }
+        count += 1;
+        let mut instruction = form.name.clone();
+        for operand in &form.operands {
+            let value = match &operand.kind {
+                OperandKind::Register => "$a".into(),
+                OperandKind::Names(names) => format!("{:?}", names[0].1),
+                _ => "4".to_string(),
+            };
+            instruction += &format!(" {}={value}", operand.name);
+        }
+        fails(
+            arm(),
+            &format!("select wrong\n (add $a $b)\n {instruction}"),
+            &format!(
+                "`{}` cannot be used in a rule. It has an effect that the ISA specification does \
+                 not describe: it copies the saved program status register (SPSR) to the CPSR",
+                form.name
+            ),
+        );
+    }
+    assert_eq!(count, 126);
+}
+
 /// Rounding the address down changes nothing if it is aligned. The compiler keeps
 /// other accesses if the machine allows them.
 #[test]
@@ -795,6 +833,24 @@ fn registers_that_must_differ() {
         let error = RuleSet::parse(model, &rule).expect_err("no instruction does this");
         assert!(error.contains(&reason), "{error}");
     }
+
+    // On Lanai, a load that updates its base must not load its index.
+    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
+    for form in ["LD_RRM_POST", "LD_RRM_PRE", "ULDB_RRM_POST"] {
+        fails(
+            lanai(),
+            &format!("select wrong\n (add $a sp) -> sp\n {form} rs1=$a -> $t op=add rs2=sp rd=sp"),
+            &same("`rs2` and `rd`", "`sp`"),
+        );
+    }
+    // Nothing needs `$s` after the load, but LLVM must not load into its register.
+    passes(
+        lanai(),
+        "select load32
+          (load32 $a)
+          SLI rd=$s imm=4
+          LD_RRM_SH_POST rs1=$a -> $t op=sh rs2=$s rd=$dst",
+    );
 
     // An operand's old value can also be another operand. LLVM copies it first,
     // so the registers still differ.

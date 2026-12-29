@@ -4,7 +4,7 @@
 //!
 //! - `vb_output`: a 1-byte store here appends to the output.
 //! - `vb_exit`: a 4-byte store here ends the program with that status.
-//! - `vb_stack_top`: the first stack pointer. 1 MiB below it is the stack.
+//! - `vb_stack_top`: the end of the stack, which has 1 MiB.
 //!
 //! The simulator uses the same specification as the generator, so it finds
 //! mistakes of the generator but not of the specification.
@@ -12,7 +12,11 @@ mod interrupts;
 mod load;
 mod state;
 
-use std::{collections::HashMap, fmt};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
 use isa_abi::{
     Abi,
@@ -79,6 +83,8 @@ pub struct Exit {
     pub status: u32,
     pub output: Vec<u8>,
     pub steps: u64,
+    /// The addresses of all instructions that ran.
+    pub executed: HashSet<u32>,
 }
 
 /// A function that returned and kept what the ABI says it must.
@@ -88,6 +94,8 @@ pub struct Call {
     pub results: Vec<u32>,
     pub output: Vec<u8>,
     pub steps: u64,
+    /// The address and the size in bytes of each load and store, in order.
+    pub accesses: Vec<(u32, u16)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,7 +180,10 @@ impl Program {
     fn run_to_exit(&self, max_steps: u64, are_interrupts: bool) -> Result<Exit, Failure> {
         let mut state = State::new(self);
         state.set(self.machine.isa.pc, self.entry);
-        state.set(self.abi.registers.stack_pointer, self.stack_top);
+        // As after a call, so that the entry point can be a compiled function.
+        let registers = &self.abi.registers;
+        let sp = self.stack_top - registers.return_address.pushed_bytes();
+        state.set(registers.stack_pointer, sp);
         self.set_constants(&mut state);
         let interrupts = are_interrupts.then(|| Interrupts::new(self, &state));
         let mut runner = self.runner();
@@ -181,6 +192,7 @@ impl Program {
             status: status.expect("only an exit stops the program"),
             output: state.output,
             steps,
+            executed: state.executed,
         })
     }
 
@@ -224,6 +236,7 @@ impl Program {
     ) -> Result<Call, Failure> {
         let registers = &self.abi.registers;
         let mut state = State::new(self);
+        state.accesses = Some(RefCell::default());
         assert!(arguments.len() <= self.abi.call.arguments.len());
         for (&register, &value) in self.abi.call.arguments.iter().zip(arguments) {
             state.set(register, value);
@@ -276,8 +289,14 @@ impl Program {
             return fail(Reason::Stack(address));
         }
         let results = self.abi.call.results.iter();
+        let results = results.map(|&register| state.get(register)).collect();
+        let accesses = state.accesses.expect("they are wanted").into_inner();
         Ok(Call {
-            results: results.map(|&register| state.get(register)).collect(),
+            results,
+            accesses: accesses
+                .into_iter()
+                .map(|(_, a, bytes)| (a, bytes))
+                .collect(),
             output: state.output,
             steps,
         })
@@ -303,10 +322,14 @@ impl Program {
             if steps == max_steps {
                 break;
             }
+            state.step = steps;
             let pc = state.get(self.machine.isa.pc);
             let reason = match runner.step(state) {
                 // The hardware may do something else than the specification.
-                Ok(step) => step.undefined.map(Reason::Undefined),
+                Ok(step) => {
+                    state.executed.insert(pc);
+                    step.undefined.map(Reason::Undefined)
+                }
                 Err(error) => Some(self.reason(error)),
             };
             let interrupted = || interrupts.as_mut()?.step(self, state).err();

@@ -1,5 +1,7 @@
 mod elf;
 
+use std::collections::HashSet;
+
 use isa_abi::{Abi, registers::ReturnAddress};
 use isa_spec::{
     evaluator::Fault,
@@ -351,6 +353,10 @@ fn calls_must_follow_the_abi() {
         Inst("ADDI", &[Value(1), Value(1), Value(1)]),
         Inst("JR", &[Value(15)]),
         Inst("SB", &[Value(1), Value(5), Value(14)]),
+        Label("keeps_stack"),
+        Inst("LBU", &[Value(1), Value(5), Value(14)]),
+        Inst("JR", &[Value(15)]),
+        Inst("SB", &[Value(1), Value(5), Value(14)]),
         Label("exits"),
         ZERO,
         Inst("SW", &[Value(0), Value(at(EXIT)), Value(13)]),
@@ -363,11 +369,19 @@ fn calls_must_follow_the_abi() {
     let sum = call("sum", &[40, 2]).unwrap();
     assert_eq!((sum.results[0], sum.steps), (42, 7));
 
+    // Also a load and a store of the same byte.
+    let place = STACK_TOP - 256 + 5;
+    assert_eq!(
+        call("keeps_stack", &[]).unwrap().accesses,
+        [(place, 1), (place, 1)]
+    );
+    // It saves a register and restores it.
+    assert_eq!(sum.accesses, [(STACK_TOP - 260, 4); 2]);
+
     let reason = |name| call(name, &[9]).unwrap_err().reason;
     assert_eq!(reason("saved_register"), Reason::Register("r7".into()));
     assert_eq!(reason("stack_pointer"), Reason::Register("r14".into()));
-    let changed = STACK_TOP - 256 + 5;
-    assert_eq!(reason("callers_stack"), Reason::Stack(changed));
+    assert_eq!(reason("callers_stack"), Reason::Stack(place));
     assert_eq!(reason("exits"), Reason::Exited(9));
 }
 
@@ -393,6 +407,25 @@ fn return_addresses_can_be_on_the_stack() {
         let failure = call(offset, pop).unwrap_err();
         assert_eq!(failure.reason, Reason::Register("r14".into()));
     }
+}
+
+/// The entry point can be a compiled function, which expects the stack pointer
+/// that a call leaves.
+#[test]
+fn a_program_starts_as_after_a_call() {
+    let toy = Toy::new(toymin::machine());
+    let exit = |return_address| {
+        let mut abi = toymin::abi();
+        abi.registers.return_address = return_address;
+        let store = Inst("SW", &[Value(14), Value(at(EXIT)), Value(13)]);
+        let program = [ZERO, store, Inst("NOP", &[])];
+        load(&toy, &abi, &program).run(3).unwrap()
+    };
+    let pushed = exit(ReturnAddress::Stack { offset: 0 });
+    assert_eq!(pushed.status, STACK_TOP - 4);
+    let below = exit(ReturnAddress::Stack { offset: -4 });
+    assert_eq!(below.status, STACK_TOP);
+    assert_eq!(below.executed, HashSet::from([CODE, CODE + 4]));
 }
 
 #[test]

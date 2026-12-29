@@ -59,7 +59,7 @@ Source: ARM7TDMI Technical Reference Manual, ARM DDI 0210C, Table 6-23 on pages 
 
 ### OpenRISC
 
-The OR1200, the original open core.
+The OR1200, the original open core, with rotations turned on (`OR1200_IMPL_ALU_ROTATE`). That is not its default, but [our rules need them](unsupported.md#openrisc-chips-without-optional-instructions).
 
 | Instructions | Cost | In the manual |
 |---|---|---|
@@ -70,6 +70,7 @@ The OR1200, the original open core.
 | Stores | 1 | 1, if the cache has the data |
 | Jumps and branches | 1 | "Others: 1". The delay slot counts on its own. |
 | `l.nop` | 1 | "Others: 1" |
+| `l.adrp` | 1, like other calculations | The OR1200 does not have it |
 
 Source: OpenRISC 1200 IP Core Specification (preliminary draft) in [openrisc/or1200](https://github.com/openrisc/or1200), revision `83ac6b4`, `doc/openrisc1200_spec.pdf` (version 0.13), Table 3.2 on page 16, and sections 3.2.4 and 3.3.1 for loads and stores. All numbers were checked against it on 29 December 2026. A multiplication can also take 32 cycles if the core is built with the serial multiplier. The default is the parallel one (`rtl/verilog/or1200_defines.v`).
 
