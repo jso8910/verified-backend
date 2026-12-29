@@ -203,10 +203,24 @@ Both harnesses have `report_problem` (decided on 28 December 2026). A report has
 
 #### Intermediate steps
 
-Decided. If a proof times out, the LLM can split it. The tool proves each part, so a wrong split does no harm. There are two kinds:
+Decided on 29 December 2026. An agent can prove a rule in steps, from its first submission on. The tool proves each step, so a wrong one does no harm.
 
-- **A step in between.** Instead of "A equals C", prove "A equals B" and "B equals C".
-- **Cases.** Prove the rule for constants below 0, then for the others. The tool also proves that the cases cover everything.
+| Kind | What the agent gives | What the tool does |
+|---|---|---|
+| A step in between | An expression B | Proves "A equals B" and "B equals C" instead of "A equals C" |
+| Cases | Conditions, such as constants below 0 and the others | Proves the rule for each, and that the cases cover everything |
+| Helper fact | A statement with variables, and a condition if needed | Proves it for all values first. A later step names it and says which values to put in. The tool then assumes "if the condition holds, the fact holds", so a forgotten condition does no harm. A fact can only use facts that were proved before it. |
+| Unknown value | A part of the expression, and facts about it | Replaces the part everywhere by a value about which only these facts are known. If the proof succeeds, it holds for the real value too. If not, the answer is "unknown" and never "wrong", because the example may be impossible. |
+| Induction | A fact, one variable and its largest value | Proves the fact for 0, and from n to n + 1 below the largest value, with all other variables fixed. No rule is known that needs it, so it is built last and stays small. |
+
+- **Bits or whole numbers:** the agent can choose for each step, and [the tool translates](decisions.md#a-fact-about-division). For this, the translation also learns shifts by constants, masks of the lowest bits, cutting out and extending bits, choices, and signed comparisons. If whole numbers are not possible, the answer names the operation that prevents it, so that the agent can move it into a step of its own.
+- **The agent never writes a question for the solver, and never the final claim.** The tool builds the claim from the rule, and checks that the steps together prove exactly this.
+- **The answer names the step that failed, and why.**
+- **Limits** for the number of steps, their size, the time of each and the total time are settings. Claude proposes values after measuring.
+- **Tests without an LLM:**
+  - The scripted client proves `remu` and `rems` with the built-in fact about division switched off, and the upper half of a 32-bit multiplication from four 16-bit ones.
+  - Attacks: a wrong fact, facts that use each other in a circle, a fact whose condition is false, cases with a gap, an induction with a wrong start or step, steps that prove another rule, and an unknown value that hides a real mistake.
+- **Afterwards,** Claude proposes a small run with a cheap model and a fixed budget: does an agent find the proof of `remu` without the built-in fact, and without the tool trying whole numbers?
 
 #### Rules for the tool
 
@@ -266,6 +280,7 @@ The instructions for the agents are text files in `prompts/`, so that people can
 | `prompts/selection/agent.md` | An agent of the selection harness | 4 |
 | `prompts/optimization/orchestrator.md` | The orchestrator | 6 |
 | `prompts/optimization/agent.md` | A subagent of the optimization harness | 6 |
+| `prompts/proofs.md` | Tips for proofs, for the agents of both harnesses, with a short example for each kind of step. The [draft](progress.md#division-and-intermediate-steps) is the designer's. Tips that turn out wrong in tests are corrected or removed. | 4 |
 
 No instructions for an LLM are anywhere else, except the descriptions of the tools, which the MCP server sends. `vb prompt` prints everything that an agent gets for a given ISA and entry, with these descriptions, and each run logs it.
 
