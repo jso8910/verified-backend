@@ -31,8 +31,13 @@ Blocks nothing.
 1. **One method asks a question about a sequence.** It passes the definitions itself, shows every condition first, and has an answer of its own for one that fails. The alternative is to leave this to each caller, with a comment.
 2. **Some unusual instructions are refused in a sequence:** accesses that are not 1, 2, 4, 8 or 16 bytes, registers used with another width than their own, and two writes of one instruction to the same place, also if both values are equal. No ISA here needs them. The alternative is to describe them too, which is more work.
 
-- **Why:** both are the strictest option, which refuses more.
-- **Commit:** being written, on the branch `one-claim`. It will be named here.
+3. **Details of the method:**
+   - A question may not assume anything about a value that an instruction calculates. The prover or the search may need that later, and it would then be added for that one case.
+   - The time limit is for the whole question, not for each condition.
+   - An example shows only what the failing part depends on, not the whole state.
+
+- **Why:** where there was a choice, this is the strictest option, which refuses more.
+- **Commit:** `70c1b4f` and `47fdc4a` on the branch `one-claim`, not merged yet.
 - **To undo it:** remove the method and call the parts directly. For 2, extend `crates/model/src/sequence.rs`.
 
 ### Q39. Unaligned accesses
