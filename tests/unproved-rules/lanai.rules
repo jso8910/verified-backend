@@ -122,6 +122,28 @@ rewrite sext16
   (sext16 $a)
   (shrs (shl $a 16) 16)
 
+; Special integer operations
+
+select ctpop
+  (ctpop $a)
+  POPC rs1=$a rd=$dst
+
+select ctlz
+  (ctlz $a)
+  LEADZ rs1=$a rd=$dst
+
+select ctlznz
+  (ctlznz $a)
+  LEADZ rs1=$a rd=$dst
+
+select cttz
+  (cttz $a)
+  TRAILZ rs1=$a rd=$dst
+
+select cttznz
+  (cttznz $a)
+  TRAILZ rs1=$a rd=$dst
+
 ; Memory
 
 select load8u

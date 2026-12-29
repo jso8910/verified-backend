@@ -20,6 +20,7 @@ use crate::tools::{ElfFile, Run, Tools, decode};
 
 pub fn check(model: &TargetModel, machine_number: u16, tools: &Tools) {
     check_unreachable(model, machine_number, tools);
+    check_unused(tools);
     check_regbankselect(tools);
     check_registers(model, tools);
     check_asm_printer(model, tools);
@@ -279,6 +280,14 @@ fn check_unreachable(model: &TargetModel, machine_number: u16, tools: &Tools) {
             "missing symbol `empty`: {:?}",
             elf.symbols
         );
+    }
+}
+
+/// Checks that the legalizer accepts large values that nothing uses.
+fn check_unused(tools: &Tools) {
+    for level in ["-O0", "-O2"] {
+        let arguments = [level, "-verify-machineinstrs", "-o", "-"];
+        tools.llc(&arguments, &fixture("unused.ll")).succeeded();
     }
 }
 
