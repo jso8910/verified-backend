@@ -4,18 +4,6 @@ Only the designer answers these. The most urgent come first. Answer in the chat,
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## For phase A
-
-### Q31. How a sequence of instructions becomes expressions
-
-Unit 2 built the code that turns the instructions of a rule into expressions for the prover. It made three choices to confirm. Recommended: keep all three.
-
-1. **A value that is used several times gets a name**, and the solver receives the list of names with their definitions. This keeps large expressions fast. The alternative is to let expressions in `isa-spec` share their parts directly, which is a large change there.
-2. **An instruction with effects that the ISA does not describe is refused.** [Rules](rules.md#what-the-tool-works-out-itself) already say so. Ignoring such effects would make proofs wrong.
-3. **Only the last instruction may jump.** Rules already say this too. So a rule cannot jump over some of its own instructions. That could be useful on an ISA without conditional instructions, for example for a minimum, and would need more work in the prover. It can be added later.
-
-Blocks merging unit 2, and then the prover.
-
 ## For the first runs, step 5
 
 ### Q18. Models and repetitions
