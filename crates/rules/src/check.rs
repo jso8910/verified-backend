@@ -292,7 +292,7 @@ fn check_distinct(model: &TargetModel, step: &Step) -> Result<(), String> {
 pub fn unusable(model: &TargetModel, form: usize) -> Option<String> {
     let resolved = &model.syntax.forms[form];
     let mut pairs = resolved.distinct.iter();
-    let effect = model::undescribed_effect(&resolved.form).map(|effect| format!("it has {effect}"));
+    let effect = model::undescribed_effect(resolved.form).map(|effect| format!("it has {effect}"));
     effect.or_else(|| pairs.find_map(|pair| unequal_inputs(model, form, *pair)))
 }
 
