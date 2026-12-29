@@ -11,9 +11,9 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
 - **The designer is away.** [Special rules](#working-without-the-designer) hold until the next message, which gets a short summary first.
 - **In progress:** wave 1.
-  - Unit 1: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13) is merged. [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25) gets one last fix, for a rule that is applied to the stack pointer, and is merged after that is checked.
-  - Unit 2 is fixed after its review. It has taken over unit 1, with the test that the check of encodings includes the pairs. A second review is running: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist. A test must show this.
-  - Unit 3 is built. It is reviewed and fixed, and waits for unit 1: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27). Programs with fixed-point operations now compile (32-bit multiplications) or give a clear error (all others), and a tested table has LLVM's name of each operation. It conflicts with unit 1 in four files. Unit 1 is merged first, then unit 3 takes over main and runs its tests again.
+  - Unit 1: its part of `isa-spec` is merged. [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25) is finished, and its last version is being reviewed.
+  - Unit 2: its part of `isa-spec` is merged. The author of [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26) closes one last hole: `prove` must notice if a sequence is missing from its list.
+  - Unit 3: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27) is reviewed and fixed, has taken over unit 1, and runs all tests again.
   - Unit 8 of wave 2 has started early, because it mostly changes `isa-spec`.
 - **Next:** review and merge them, then the rest of wave 2.
 - **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
@@ -275,6 +275,7 @@ In the order in which the designer made them, since this work began:
 ## 5. Merged pull requests
 
 - 29 December 2026: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), `ca62e8b`. An instruction form can require that two register fields differ, and ARM's multiplications do. One function says whether a word is a given form.
+- 29 December 2026: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), `bb1bd45`. One function asks Z3 whether an expression is always true under assumptions, with a complete example if not. In the second review, 10,046 proofs about sequences of instructions held in 3.4 million concrete runs.
 
 Committed directly to main:
 
@@ -295,6 +296,7 @@ Committed directly to main:
   - Counting zeros or ones and reversing bytes or bits of a 48-bit number cannot be legalized.
 - 29 December 2026: the second review of unit 1 found an older bug that gives silently wrong code. After registers are allocated, `Rules.cpp` applied a rule to the stack pointer without checking that the result may share a register with an operand. A correct rule for adding a large constant then destroyed the stack pointer. No rule file has such a rule, but a run could find one, and the prover would accept it. Being fixed in unit 1, with that rule as a test.
 - 29 December 2026: the specifications define some results that a manual calls undefined or meaningless, such as the carry flag after ARM's `muls`, or `l.div` by 0 on OpenRISC. A rule that relies on them would be proved, but wrong on real hardware. No hand-written rule is known to do so. Unit 8 fixes this, with [provisional choices](questions.md#q43-to-q46-what-the-specifications-forbid).
+- 29 December 2026: with unit 1, deriving ARM's target model takes about 30% longer, 13.3 s instead of 9.9 s of CPU time. The reviewer looks for a simple reason.
 
 ## 7. Summaries
 
