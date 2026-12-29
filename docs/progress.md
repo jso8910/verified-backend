@@ -27,7 +27,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
 | 8 | Finding operations | Not started | 4 |
-| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications and the simulator starts after Q88 and Q89 | 4, only for its second part |
+| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications and the simulator is being built | 4, only for its second part |
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Built,** with ignored prefetching. Its last tests are running, then review | – |
 | 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. The last tests and the review wait for 10, and [a higher step limit](#6-problems) for numbers | 10 |
 | 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started | 10, 11 |
@@ -81,10 +81,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Questions | Block |
-|---|---|
-| [Q88](questions.md#q88-three-costs-that-the-approved-tables-leave-out), three missing costs | The tables of RV32IM, OpenRISC and Lanai |
-| [Q89](questions.md#q89-how-a-specification-gives-costs-and-arms-average-factors), the form of the tables, and ARM's averages | The costs of instructions, item 9 |
+None.
 
 ## 3. Instructions
 
@@ -357,6 +354,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q85: [Lanai's `subb`](decisions.md#independent-checks-of-the-isa-specifications), and a second run of the interpreter
 - 29 December 2026, Q86: [vectors on ARM are aligned like their elements](decisions.md#applying-rules-), and vectors of `_Bool` are an error
 - 29 December 2026, Q87: [short and complete versions of GCC's tests and TACLeBench](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026, Q88 and Q89: [three missing costs, the form of the tables, and tables that belong to a processor](decisions.md#costs-of-instructions), which adds to Q37
 
 ## 5. Merged pull requests
 

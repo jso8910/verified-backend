@@ -608,7 +608,13 @@ Decided on 29 December 2026. Not built. The search of phase B needs it.
   - When the simulator measures a program, it knows the factors, and uses the exact cost of each multiplication.
   - A comparison of two sides of a rule uses the average cost in the visible benchmark programs, rounded. If the factor is a constant in the rule, its real size counts.
   - Until this is measured, a factor counts as 16 bits.
+  - There is one average for each of `mul`, `mla`, `umull`, `umlal`, `smull` and `smlal`. They are numbers in ARM's table, with the date and the programs in the comment, and change only if somebody measures again. So the costs of rules stay the same during a run.
 - **An instruction can have a second cost, for when its condition is false,** such as a branch that is not taken. The simulator uses the right one. A comparison of two sides of a rule uses the higher one, because nobody knows the condition there.
+- **Three costs that the tables did not have:** 1 for `fence` and `fence.tso` (RV32IM), 1 for `l.nop` (OpenRISC), and 2 for Lanai's loads that write the PC.
+- **A specification gives costs in a table of its own,** in a file beside the definitions of the instructions:
+  - A row names one or more instructions, and all their assembly forms get its cost: a number of cycles, which may depend on fields of the instruction. A row can add cycles that depend on values in registers, with a typical number for comparisons, and a cost for when the instruction has no effect.
+  - The tool refuses a table that leaves out an instruction or names one that does not exist.
+- **A table belongs to a processor, not to an ISA.** It carries the name of the processor, and one ISA can have several. Today each ISA has at most one, and it is the default. Choosing another one must not need changes to the definitions of the instructions. The form only has to allow this, and nothing more is built for it now.
 - **A check against a real processor:** if there are published numbers that the simulator's cycles can be compared with, for example for Ibex, Claude does that once and logs the difference. The simulator's result is never called a measurement of real hardware.
 
 ## Applying rules †
