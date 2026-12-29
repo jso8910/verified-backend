@@ -9,14 +9,29 @@
 #   need more, Linux ends one of them, and nothing outside.
 # - Each process alone gets at most 4 GB of data.
 #
+# With VB_FIRST=1, for a command that a merge waits for: it goes before all others
+# that wait. It does not stop one that already runs.
+#
+# With VB_BACKGROUND=1, for a run of many hours: it does not wait for the others
+# and takes none of their places. It gets at most 4 processors, only what others
+# leave of them, and less memory. Only one such command runs at once.
+#
 # A command that is already inside such a command starts at once. The long
 # stages of e2e.sh and build-llvm.sh use this script themselves.
 #
 # VB_SLOTS   how many run at once. It must be the same everywhere. Default: 2
-# VB_MEMORY  the memory for one of them. Default: 8G
+# VB_MEMORY  the memory for one of them. Default: 8G, in the background 6G
 # VB_ROOT    where the files are that count them, as in build-llvm.sh
 set -euo pipefail
-: "${VB_SLOTS:=2}" "${VB_MEMORY:=8G}"
+if [[ -n ${VB_BACKGROUND-} ]]; then
+    VB_SLOTS=1 queue=background-queue place=background priority=19
+    share=(-p CPUQuota=400% -p CPUWeight=idle)
+    : "${VB_MEMORY:=6G}"
+else
+    queue=queue place=slot priority=10 share=()
+    [[ -z ${VB_FIRST-} ]] || queue=first-queue
+    : "${VB_SLOTS:=2}" "${VB_MEMORY:=8G}"
+fi
 : "${VB_ROOT:=$HOME/Research/compiler/llvm-verified-backend}"
 
 [[ $# -gt 0 ]] || {
@@ -30,29 +45,38 @@ export VB_HEAVY=1
 # So nothing has to be cleaned up. Only the first in the queue looks for a free
 # slot, and Linux gives the queue to those who wait for it in their order.
 mkdir -p "$VB_ROOT/build"
-exec 7>"$VB_ROOT/build/queue"
+exec 7>"$VB_ROOT/build/$queue"
 flock --nonblock 7 || {
     echo "waiting for other heavy commands" >&2
     flock 7
 }
 while true; do
+    # Whoever goes first keeps this lock while waiting, so the others take no slot.
+    if [[ $queue == queue ]]; then
+        exec 9>"$VB_ROOT/build/first-queue"
+        flock --nonblock 9 || {
+            sleep 0.5
+            continue
+        }
+    fi
     for ((slot = 1; slot <= VB_SLOTS; slot++)); do
-        exec 8>"$VB_ROOT/build/slot-$slot"
+        exec 8>"$VB_ROOT/build/$place-$slot"
         if flock --nonblock 8; then
             break 2
         fi
     done
+    exec 9>&-
     sleep 0.5
 done
-exec 7>&-
+exec 7>&- 9>&-
 
 ulimit -c 0
 # Only the soft limit, so that a script can lift it where that makes no sense.
 ulimit -S -d $((4 * 1024 * 1024))
 group=(systemd-run --user --scope --quiet --expand-environment=no
-    -p "MemoryMax=$VB_MEMORY" -p MemorySwapMax=1G -p OOMPolicy=continue)
+    -p "MemoryMax=$VB_MEMORY" -p MemorySwapMax=1G -p OOMPolicy=continue "${share[@]}")
 if ! "${group[@]}" true 2>/dev/null; then
     echo "no systemd: only each process has a memory limit, not all together" >&2
     group=()
 fi
-exec nice -n 10 "${group[@]}" "$@"
+exec nice -n "$priority" "${group[@]}" "$@"
