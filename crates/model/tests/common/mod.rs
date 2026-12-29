@@ -39,7 +39,7 @@ pub struct TestState<'a> {
 }
 
 impl<'a> TestState<'a> {
-    fn new(machine: &'a Machine, rng: &mut StdRng) -> Self {
+    pub fn new(machine: &'a Machine, rng: &mut StdRng) -> Self {
         let isa = &machine.isa;
         let shared = rng.random();
         let mut registers = BTreeMap::new();
@@ -63,12 +63,25 @@ impl<'a> TestState<'a> {
         state
     }
 
-    fn set_own_address(&mut self, address: u32) {
+    pub fn set(&mut self, register: ArchitecturalRegister, value: u32) {
+        self.registers.insert(register.identifier, value);
+    }
+
+    /// The addresses that were loaded since the last call.
+    pub fn take_loads(&self) -> BTreeSet<u32> {
+        self.loads.take()
+    }
+
+    pub fn stored(&self) -> &BTreeMap<u32, u8> {
+        &self.stored
+    }
+
+    pub fn set_own_address(&mut self, address: u32) {
         let value = address.wrapping_add(self.machine.pc_read_offset);
         self.registers.insert(self.machine.isa.pc.identifier, value);
     }
 
-    fn own_address(&self) -> u32 {
+    pub fn own_address(&self) -> u32 {
         self.get(self.machine.isa.pc)
             .wrapping_sub(self.machine.pc_read_offset)
     }
@@ -77,7 +90,7 @@ impl<'a> TestState<'a> {
         self.registers[&register.identifier]
     }
 
-    fn word(&self, address: u32) -> u32 {
+    pub fn word(&self, address: u32) -> u32 {
         let bytes = (0..4).map(|i| self.byte(address.wrapping_add(i)));
         let bytes: Vec<u8> = bytes.collect();
         let bytes = bytes.try_into().unwrap();
@@ -87,7 +100,7 @@ impl<'a> TestState<'a> {
         }
     }
 
-    fn byte(&self, address: u32) -> u8 {
+    pub fn byte(&self, address: u32) -> u8 {
         let random = || {
             let mut rng = StdRng::seed_from_u64(self.memory ^ u64::from(address));
             // Often zero, so that a loaded target is often aligned.
@@ -96,7 +109,7 @@ impl<'a> TestState<'a> {
         self.stored.get(&address).copied().unwrap_or_else(random)
     }
 
-    fn commit(&mut self, writes: &WriteSet) {
+    pub fn commit(&mut self, writes: &WriteSet) {
         for (selector, value) in writes.registers() {
             self.registers
                 .insert(selector.value as u8, value.value as u32);
@@ -158,7 +171,7 @@ enum Place {
 
 pub struct Checker<'m> {
     pub model: &'m TargetModel<'m>,
-    rng: StdRng,
+    pub rng: StdRng,
 }
 
 impl<'m> Checker<'m> {
@@ -173,12 +186,12 @@ impl<'m> Checker<'m> {
         self.model.machine
     }
 
-    fn is_constant(&self, register: ArchitecturalRegister) -> bool {
+    pub fn is_constant(&self, register: ArchitecturalRegister) -> bool {
         self.model.abi.registers.constant(register).is_some()
     }
 
     /// Operand values that the form can encode, often extreme or equal.
-    fn operands(&mut self, form: usize) -> Vec<i64> {
+    pub fn operands(&mut self, form: usize) -> Vec<i64> {
         let forms = &self.model.syntax.forms;
         let registers = &self.model.abi.registers;
         let mut special = vec![registers.stack_pointer, self.machine().isa.pc];

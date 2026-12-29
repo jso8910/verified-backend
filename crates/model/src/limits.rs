@@ -11,7 +11,7 @@ use isa_spec::{
 
 use crate::{
     Write,
-    form::{Form, Named, Read},
+    form::{Form, Named, Read, reads_in},
     instruction::Facts,
 };
 
@@ -110,7 +110,7 @@ fn combines(form: &Form) -> bool {
     let isa = &form.context.machine.isa;
     form.register_writes().any(|(_, register, value)| {
         let mut sources = vec![];
-        form.reads_in(value, &mut vec![], &mut |read, _| {
+        reads_in(form.context, value, &mut vec![], &mut |read, _| {
             if let Read::Register {
                 selector,
                 width: 32,

@@ -7,8 +7,8 @@ use isa_spec::{
     evaluator::{PreparedInstruction, evaluate},
     instruction_semantics::{
         Effect, Expr, OperandRef, RegisterRef, ValueName, add, and_expr, bool_const, concat,
-        constant, equal, extract, mul, or_expr, rotate_right, select, sign_extend, sub,
-        zero_extend,
+        constant, equal, extract, mul, or_expr, read_register, rotate_right, select, sign_extend,
+        sub, zero_extend,
     },
     isa_specification::{ArchitecturalRegister, DecodeMatch, DecodedInstruction},
     machine::word_to_bits,
@@ -17,7 +17,7 @@ use isa_spec::{
 };
 
 use crate::context::{
-    Context, Sample, all, any, both, constant_value, either, mix, negate, number, same_register,
+    Context, Sample, all, any, both, constant_value, either, mix, negate, number, same_number,
 };
 
 /// Enough to refute most false claims without the solver.
@@ -125,101 +125,16 @@ impl<'a> Form<'a> {
         Ok(!self.implies(conditions, &never())?)
     }
 
-    pub fn reads(&self) -> Vec<Reached> {
-        let mut reads = vec![];
-        for (index, effect) in self.effects.iter().enumerate() {
-            let (guard, parts) = match effect {
-                Effect::WriteRegister {
-                    guard,
-                    register,
-                    value,
-                } => (guard, [register, value]),
-                Effect::WriteMemory {
-                    guard,
-                    address,
-                    value,
-                    ..
-                } => (guard, [address, value]),
-            };
-            let mut add = |read, path: &[Expr]| {
-                reads.push(Reached {
-                    read,
-                    path: path.to_vec(),
-                    effect: index,
-                });
-            };
-            self.reads_in(guard, &mut vec![], &mut add);
-            for part in parts {
-                self.reads_in(part, &mut vec![guard.clone()], &mut add);
-            }
-        }
-        reads
-    }
-
-    /// Calls `found` with each register and memory read in `expr`, and with the
-    /// conditions for reaching it.
-    pub fn reads_in(
-        &self,
-        expr: &Expr,
-        path: &mut Vec<Expr>,
-        found: &mut impl FnMut(Read, &[Expr]),
-    ) {
-        match expr {
-            Expr::Select {
-                condition,
-                when_true,
-                when_false,
-            } => {
-                self.reads_in(condition, path, found);
-                let condition = (**condition).clone();
-                for (condition, arm) in [
-                    (condition.clone(), when_true),
-                    (negate(condition), when_false),
-                ] {
-                    path.push(condition);
-                    self.reads_in(arm, path, found);
-                    path.pop();
-                }
-                return;
-            }
-            // An operand is part of the instruction, not of the state.
-            Expr::ReadRegister { .. } if !self.context.reads_state(expr) => {}
-            Expr::ReadRegister { register, width } => found(
-                Read::Register {
-                    selector: (**register).clone(),
-                    width: *width,
-                },
-                path,
-            ),
-            Expr::ReadMemory { address, width } => found(
-                Read::Memory {
-                    address: (**address).clone(),
-                    width: *width,
-                },
-                path,
-            ),
-            _ => {}
-        }
-        expr.visit_children(|child| self.reads_in(child, path, found));
-    }
-
     /// Register writes as guard, register number and value.
     pub fn register_writes(&self) -> impl Iterator<Item = (&Expr, &Expr, &Expr)> {
-        self.effects.iter().filter_map(|effect| match effect {
-            Effect::WriteRegister {
-                guard,
-                register,
-                value,
-            } => Some((guard, register, value)),
-            Effect::WriteMemory { .. } => None,
-        })
+        register_writes(&self.effects)
     }
 
     /// Finds what every register operand names, from its use as a register
     /// number. An operand that is never used as one names itself.
     fn name_registers(&mut self) -> Result<(), String> {
         let mut numbers: Vec<Expr> = self.register_writes().map(|(_, r, _)| r.clone()).collect();
-        for Reached { read, .. } in self.reads() {
+        for Reached { read, .. } in reads(self.context, &self.effects) {
             if let Read::Register { selector, .. } = read {
                 numbers.push(selector);
             }
@@ -248,7 +163,7 @@ impl<'a> Form<'a> {
                 ));
             }
             match &selectors[index] {
-                Some(known) if !self.implies(&[], &same_register(known, &number))? => {
+                Some(known) if !self.implies(&[], &same_number(known, &number))? => {
                     return Err(format!("operand `{name}` stands for several registers"));
                 }
                 _ => selectors[index] = Some(number),
@@ -344,7 +259,7 @@ impl<'a> Form<'a> {
     pub fn writes(&self, selector: &Expr) -> Expr {
         any(self
             .register_writes()
-            .map(|(guard, written, _)| both(guard.clone(), same_register(written, selector))))
+            .map(|(guard, written, _)| both(guard.clone(), same_number(written, selector))))
     }
 
     /// The address of the instruction itself.
@@ -435,7 +350,8 @@ impl<'a> Form<'a> {
                         value,
                     } => {
                         let width = value.expr_width().ok_or("a value has no width")?;
-                        let after = written_value(to, register, width);
+                        let old = read_register(register.clone(), width);
+                        let after = written_value(register_writes(to), register, width, old);
                         (guard, equal(value.clone(), after))
                     }
                     Effect::WriteMemory {
@@ -455,6 +371,96 @@ impl<'a> Form<'a> {
     }
 }
 
+fn register_writes(effects: &[Effect]) -> impl Iterator<Item = (&Expr, &Expr, &Expr)> {
+    effects.iter().filter_map(|effect| match effect {
+        Effect::WriteRegister {
+            guard,
+            register,
+            value,
+        } => Some((guard, register, value)),
+        Effect::WriteMemory { .. } => None,
+    })
+}
+
+/// Every read of the state in `effects`.
+pub(crate) fn reads(context: &Context, effects: &[Effect]) -> Vec<Reached> {
+    let mut reads = vec![];
+    for (index, effect) in effects.iter().enumerate() {
+        let (guard, parts) = match effect {
+            Effect::WriteRegister {
+                guard,
+                register,
+                value,
+            } => (guard, [register, value]),
+            Effect::WriteMemory {
+                guard,
+                address,
+                value,
+                ..
+            } => (guard, [address, value]),
+        };
+        let mut add = |read, path: &[Expr]| {
+            reads.push(Reached {
+                read,
+                path: path.to_vec(),
+                effect: index,
+            });
+        };
+        reads_in(context, guard, &mut vec![], &mut add);
+        for part in parts {
+            reads_in(context, part, &mut vec![guard.clone()], &mut add);
+        }
+    }
+    reads
+}
+
+/// Calls `found` with each register and memory read in `expr`, and with the
+/// conditions for reaching it.
+pub(crate) fn reads_in(
+    context: &Context,
+    expr: &Expr,
+    path: &mut Vec<Expr>,
+    found: &mut impl FnMut(Read, &[Expr]),
+) {
+    match expr {
+        Expr::Select {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            reads_in(context, condition, path, found);
+            let condition = (**condition).clone();
+            for (condition, arm) in [
+                (condition.clone(), when_true),
+                (negate(condition), when_false),
+            ] {
+                path.push(condition);
+                reads_in(context, arm, path, found);
+                path.pop();
+            }
+            return;
+        }
+        // An operand is part of the instruction, not of the state.
+        Expr::ReadRegister { .. } if !context.reads_state(expr) => {}
+        Expr::ReadRegister { register, width } => found(
+            Read::Register {
+                selector: (**register).clone(),
+                width: *width,
+            },
+            path,
+        ),
+        Expr::ReadMemory { address, width } => found(
+            Read::Memory {
+                address: (**address).clone(),
+                width: *width,
+            },
+            path,
+        ),
+        _ => {}
+    }
+    expr.visit_children(|child| reads_in(context, child, path, found));
+}
+
 /// `value + distance` in 32 bits.
 pub(crate) fn offset(value: Expr, distance: i64) -> Expr {
     match distance {
@@ -463,27 +469,32 @@ pub(crate) fn offset(value: Expr, distance: i64) -> Expr {
     }
 }
 
-/// Value of a register after `effects`. If they do not write it, that is the
-/// old value.
-fn written_value(effects: &[Effect], register: &Expr, width: u16) -> Expr {
-    let old = Expr::ReadRegister {
-        register: Box::new(register.clone()),
-        width,
-    };
-    effects.iter().fold(old, |old, effect| match effect {
-        Effect::WriteRegister {
-            guard,
-            register: written,
-            value,
-        } if value.expr_width() == Some(width) => {
-            let here = both(guard.clone(), same_register(written, register));
-            match constant_value(&here) {
-                Some(BitWord { value: 0, .. }) => old,
-                _ => select(here, value.clone(), old),
+/// Value of a register after `writes`, which have a guard, a register number and
+/// a value each. The last one counts. Without any, that is `old`.
+pub(crate) fn written_value<'e>(
+    writes: impl IntoIterator<Item = (&'e Expr, &'e Expr, &'e Expr)>,
+    register: &Expr,
+    width: u16,
+    old: Expr,
+) -> Expr {
+    writes
+        .into_iter()
+        .fold(old, |old, (guard, written, value)| {
+            if value.expr_width() != Some(width) {
+                return old;
             }
-        }
-        _ => old,
-    })
+            let here = both(guard.clone(), same_number(written, register));
+            choose(here, value.clone(), old)
+        })
+}
+
+/// A `Select`, unless the condition is known.
+pub(crate) fn choose(condition: Expr, when_true: Expr, when_false: Expr) -> Expr {
+    match constant_value(&condition) {
+        Some(BitWord { value: 0, .. }) => when_false,
+        Some(_) => when_true,
+        None => select(condition, when_true, when_false),
+    }
 }
 
 /// Whether the only memory write in `effects` is this one.
@@ -526,18 +537,68 @@ fn required(pattern: &BitPattern) -> (u64, u64) {
 }
 
 /// Raw values of an operand that some encoding has. Checking each operand on
-/// its own can only allow more.
+/// its own can only allow more than [`encodable`].
 fn allowed(context: &Context, syntax: &ResolvedForm, index: usize) -> Expr {
     let width = syntax.operands[index].bits.len();
-    let raw = context.operand(index, width);
     let encodings = syntax.encodings.iter();
-    let patterns: HashSet<_> = encodings.map(|e| pattern(syntax, e, index)).collect();
+    let patterns = encodings.map(|e| pattern(syntax, e, index)).collect();
+    matches_any(&context.operand(index, width), &patterns)
+}
+
+/// Whether the form has an encoding with these raw operands together, of which
+/// `chosen` has the constant ones.
+pub(crate) fn encodable(syntax: &ResolvedForm, chosen: &[Option<u64>], raw: &[Expr]) -> Expr {
+    let encodings = syntax.encodings.iter();
+    let encodings: Vec<_> = encodings.filter(|e| fits(syntax, e, chosen)).collect();
+    if encodings.is_empty() {
+        return never();
+    }
+    // The patterns of several operands side by side, as if they were one.
+    let together = |operands: &[usize]| -> HashSet<BitPattern> {
+        let patterns = encodings.iter().map(|encoding| {
+            let bits = operands
+                .iter()
+                .flat_map(|&i| pattern(syntax, encoding, i).bits);
+            BitPattern::new(bits.collect())
+        });
+        patterns.collect()
+    };
+    let mut related: Vec<usize> = (0..raw.len()).filter(|&i| chosen[i].is_none()).collect();
+    let mut conditions = vec![];
+    // Most operands do not depend on others: each of their patterns occurs with
+    // each pattern of the others. Asking about them alone needs far fewer cases.
+    for index in related.clone() {
+        let others: Vec<_> = related.iter().copied().filter(|i| *i != index).collect();
+        let alone = together(&[index]);
+        if alone.len() * together(&others).len() == together(&related).len() {
+            conditions.push(matches_any(&raw[index], &alone));
+            related = others;
+        }
+    }
+    if !related.is_empty() {
+        let whole = concat(related.iter().map(|&i| raw[i].clone()));
+        conditions.push(matches_any(&whole, &together(&related)));
+    }
+    all(conditions)
+}
+
+/// Whether an encoding has the chosen raw operands.
+fn fits(syntax: &ResolvedForm, encoding: &BitPattern, chosen: &[Option<u64>]) -> bool {
+    chosen.iter().enumerate().all(|(i, raw)| {
+        let (mask, value) = required(&pattern(syntax, encoding, i));
+        raw.is_none_or(|raw| raw & mask == value)
+    })
+}
+
+/// Whether the bits of `raw` match one of the patterns.
+fn matches_any(raw: &Expr, patterns: &HashSet<BitPattern>) -> Expr {
+    let width = raw.expr_width().expect("an operand has a width").into();
     let refused = patterns
         .iter()
         .fold(HashSet::from([BitPattern::variable(width)]), |rest, p| {
             rest.iter().flat_map(|r| r.cube_subtract(p)).collect()
         });
-    let matches = |patterns: HashSet<BitPattern>| {
+    let matches = |patterns: &HashSet<BitPattern>| {
         // Sorted, so that the solver always gets the same question.
         let patterns: BTreeSet<_> = patterns.iter().map(required).collect();
         any(patterns.into_iter().map(|(mask, value)| {
@@ -552,7 +613,7 @@ fn allowed(context: &Context, syntax: &ResolvedForm, index: usize) -> Expr {
     };
     // The solver is slow with many cases, and often few values are refused.
     if refused.len() <= patterns.len() {
-        negate(matches(refused))
+        negate(matches(&refused))
     } else {
         matches(patterns)
     }
@@ -570,13 +631,8 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
         .chain(registers.constants.iter().map(|(r, _)| *r))
         .map(|r| u64::from(r.identifier));
     let numbers = Vec::from_iter(numbers);
-    let fits = |&encoding: &&BitPattern| {
-        chosen.iter().enumerate().all(|(i, raw)| {
-            let (mask, value) = required(&pattern(syntax, encoding, i));
-            raw.is_none_or(|raw| raw & mask == value)
-        })
-    };
-    let encodings: Vec<_> = syntax.encodings.iter().filter(fits).collect();
+    let encodings = syntax.encodings.iter();
+    let encodings: Vec<_> = encodings.filter(|e| fits(syntax, e, chosen)).collect();
     if encodings.is_empty() {
         return vec![];
     }
@@ -644,8 +700,9 @@ fn prepared(
 
 type Resolved = (Vec<Effect>, Vec<Sample>);
 
-/// Effects and samples of a form with some raw operand values chosen.
-fn resolve(
+/// Effects and samples of a form with some raw operand values chosen. `None` if
+/// the ISA does not allow them together.
+pub(crate) fn resolve(
     context: &Context,
     syntax: &ResolvedForm,
     chosen: &[Option<u64>],
@@ -821,7 +878,7 @@ impl Resolver<'_> {
 /// Evaluates an operator with constant operands, drops neutral conditions, and
 /// drops comparisons of one bit with a constant. Equal conditions then look
 /// the same, and most claims need no solver.
-fn fold(expr: Expr) -> Result<Expr, String> {
+pub(crate) fn fold(expr: Expr) -> Result<Expr, String> {
     let mut constant_children = true;
     expr.visit_children(|child| constant_children &= matches!(child, Expr::Const { .. }));
     if constant_children && !matches!(expr, Expr::ReadMemory { .. }) {

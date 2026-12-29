@@ -11,21 +11,17 @@ use std::{
 
 use isa_abi::Abi;
 use isa_spec::{
-    decoded_program::Program,
+    claim::{Answer, Claim},
     evaluator::{Fault, ReadState, evaluate_with_endianness},
     instruction_semantics::{
-        Effect, Expr, and_expr, bool_const, constant, equal, not_expr, or_expr, read_register,
-        select,
+        Expr, and_expr, bool_const, constant, equal, not_expr, or_expr, read_register, select,
     },
-    isa_specification::{
-        ArchitecturalRegister, DecodedInstruction, ISA, Instruction, InstructionForm,
-    },
+    isa_specification::ArchitecturalRegister,
     machine::Machine,
-    semantic_matching::{BitWord, Equivalence, Z3EquivalenceManager},
+    semantic_matching::BitWord,
 };
 
 /// Bounds one solver query. Exceeding it is an error, never an answer.
-/// `Z3EquivalenceManager` stops after five seconds in any case.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Context<'a> {
@@ -36,6 +32,10 @@ pub(crate) struct Context<'a> {
     /// Identifier width of the virtual registers that hold operands. Those of
     /// the ISA's registers are smaller.
     operand_width: u16,
+    /// Those of the virtual registers that hold [unknown values](Self::unknown).
+    unknown_width: u16,
+    /// Those of the [names for values](Self::name) that a sequence calculates.
+    name_width: u16,
     timeout: Duration,
     proved: RefCell<HashMap<Expr, bool>>,
 }
@@ -147,9 +147,9 @@ pub(crate) fn negate(expr: Expr) -> Expr {
     }
 }
 
-/// Whether two register numbers name the same register. Numbers of different
-/// widths never do.
-pub(crate) fn same_register(a: &Expr, b: &Expr) -> Expr {
+/// Whether two numbers, of registers or addresses, are the same. Those of
+/// different widths never are.
+pub(crate) fn same_number(a: &Expr, b: &Expr) -> Expr {
     if a == b {
         return bool_const(true);
     }
@@ -197,7 +197,11 @@ impl<'a> Context<'a> {
         let widths = registers.iter().map(|r| u16::from(r.identifier_width));
         // Holds any operand's index and the number 255.
         let operand_width = widths.fold(8, u16::max) + 1;
+        // Each kind has its own width, so that no number stands for two things.
+        let unknown_width = operand_width + 16;
         Self {
+            unknown_width,
+            name_width: unknown_width + 1,
             machine,
             abi,
             operand_width,
@@ -221,8 +225,18 @@ impl<'a> Context<'a> {
         read_register(constant(index as u128, self.operand_width), width as u16)
     }
 
+    /// A value that nothing is known about, the same one for the same number.
+    pub fn unknown(&self, number: u16, width: u16) -> Expr {
+        read_register(constant(number.into(), self.unknown_width), width)
+    }
+
+    /// The name of the definition with this number.
+    pub fn name(&self, number: usize) -> BitWord {
+        BitWord::new(number as u128, self.name_width)
+    }
+
     /// The operand whose raw bits `expr` reads directly.
-    fn as_operand(&self, expr: &Expr) -> Option<usize> {
+    pub fn as_operand(&self, expr: &Expr) -> Option<usize> {
         let Expr::ReadRegister { register, .. } = expr else {
             return None;
         };
@@ -250,7 +264,7 @@ impl<'a> Context<'a> {
     /// Whether the ABI gives the register a hard-wired value.
     pub fn is_constant_register(&self, selector: &Expr) -> Expr {
         let constants = self.abi.registers.constants.iter();
-        any(constants.map(|(register, _)| same_register(selector, &number(*register))))
+        any(constants.map(|(register, _)| same_number(selector, &number(*register))))
     }
 
     /// The value of a register. The ABI says which ones are hard-wired.
@@ -262,9 +276,20 @@ impl<'a> Context<'a> {
     /// `possible` refuses the condition that the selector names them.
     pub fn read_if(&self, selector: Expr, width: u16, possible: impl Fn(&Expr) -> bool) -> Expr {
         let read = read_register(selector.clone(), width);
+        self.unless_constant(selector, read, width, possible)
+    }
+
+    /// `read`, or the value of the hard-wired register that `selector` names.
+    pub fn unless_constant(
+        &self,
+        selector: Expr,
+        read: Expr,
+        width: u16,
+        possible: impl Fn(&Expr) -> bool,
+    ) -> Expr {
         let constants = self.abi.registers.constants.iter().rev();
         constants.fold(read, |read, (register, value)| {
-            let named = same_register(&selector, &number(*register));
+            let named = same_number(&selector, &number(*register));
             let value = || constant(u128::from(*value) & ((1 << width) - 1), width);
             match constant_value(&named) {
                 Some(BitWord { value: 0, .. }) => read,
@@ -327,107 +352,33 @@ impl<'a> Context<'a> {
         let allowed = all(allowed.iter().cloned());
         // Most claims hold without the limits on operands, which are the slow
         // part. If that is false or undecided, ask with them.
-        Ok(self.valid(claim.clone()) == Ok(true) || self.valid(either(negate(allowed), claim))?)
+        if self.valid(claim.clone())? == Some(true) {
+            return Ok(true);
+        }
+        let limited = self.valid(either(negate(allowed), claim))?;
+        limited.ok_or_else(|| "Z3 did not decide a claim in time".into())
     }
 
-    /// Asks Z3 whether a one-bit expression is always 1.
-    fn valid(&self, claim: Expr) -> Result<bool, String> {
+    /// Asks Z3 whether a one-bit expression is always 1. `None` if it does not
+    /// answer in time.
+    fn valid(&self, claim: Expr) -> Result<Option<bool>, String> {
         if let Some(&known) = self.proved.borrow().get(&claim) {
-            return Ok(known);
+            return Ok(Some(known));
         }
-        // Two programs, which store the claim and 1.
-        let result = ArchitecturalRegister {
-            identifier: u8::MAX,
-            identifier_width: self.operand_width as u8,
-            width: 1,
+        let question = Claim {
+            definitions: &[],
+            assumptions: &[],
+            conclusion: &claim,
+            data_endianness: self.machine.data_endianness,
         };
-        let mut steps = Steps {
-            first_width: self.operand_width + 1,
-            effects: vec![],
-            known: HashMap::new(),
-        };
-        let value = steps.split(claim.clone());
-        let mut effects = steps.effects;
-        effects.push(Effect::write_register(number(result), value));
-        effects.push(Effect::write_register(number(result), bool_const(true)));
-        let instructions = effects.into_iter().enumerate();
-        let isa = ISA {
-            registers: vec![],
-            instructions: instructions
-                .map(|(i, effect)| Instruction::new(i.to_string(), 0).effect(effect))
-                .collect(),
-            ..self.machine.isa
-        };
-        let run = |instructions: &[Instruction]| {
-            let decoded = instructions.iter().map(|instruction| DecodedInstruction {
-                name: instruction.name.clone(),
-                form: InstructionForm::new("base"),
-                bits: vec![],
-                fields: vec![],
-            });
-            Program::from_instructions(decoded.collect())
-        };
-        let (one, claimed) = isa
-            .instructions
-            .split_last()
-            .expect("there are two or more");
-        let answer = Z3EquivalenceManager::from_instructions_with_live_out_registers(
-            &run(claimed),
-            &run(std::slice::from_ref(one)),
-            &isa,
-            vec![result],
-        )
-        .with_data_endianness(self.machine.data_endianness)
-        .try_compare(self.timeout);
-        let known = match answer {
-            Some(Equivalence::Equal) => true,
-            Some(Equivalence::Unequal(_)) => false,
-            None => return Err("Z3 did not decide a claim in time".into()),
+        let known = match question.check(self.timeout).map_err(|e| e.to_string())? {
+            Answer::AlwaysTrue => true,
+            Answer::Counterexample(_) => false,
+            Answer::Unknown(_) => return Ok(None),
+            Answer::Contradiction => unreachable!("there are no assumptions"),
         };
         self.proved.borrow_mut().insert(claim, known);
-        Ok(known)
-    }
-}
-
-/// Calculates an expression in steps, each of which fills one more virtual
-/// register. The checker rewrites every expression before it asks Z3, in a time
-/// that is exponential in the depth of its operators.
-struct Steps {
-    /// Identifier widths from here on belong to no other register.
-    first_width: u16,
-    effects: Vec<Effect>,
-    known: HashMap<Expr, Expr>,
-}
-
-impl Steps {
-    fn split(&mut self, expr: Expr) -> Expr {
-        let expr = expr.map_children(|child| self.split(child));
-        let is_step = matches!(
-            expr,
-            Expr::Select { .. }
-                | Expr::And(..)
-                | Expr::Or(..)
-                | Expr::Xor(..)
-                | Expr::Add(..)
-                | Expr::Sub(..)
-                | Expr::Mul(..)
-        );
-        let (true, Some(width)) = (is_step, expr.expr_width()) else {
-            return expr;
-        };
-        if let Some(step) = self.known.get(&expr) {
-            return step.clone();
-        }
-        // The checker has an array for each identifier width, so many widths
-        // keep the arrays small.
-        let index = self.effects.len() as u16;
-        let widths = 128 - self.first_width;
-        let step = constant((index / widths).into(), self.first_width + index % widths);
-        self.effects
-            .push(Effect::write_register(step.clone(), expr.clone()));
-        let step = read_register(step, width);
-        self.known.insert(expr, step.clone());
-        step
+        Ok(Some(known))
     }
 }
 

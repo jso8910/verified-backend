@@ -1,6 +1,11 @@
 # Prover
 
-**State: not built.** It is [step 2](next-steps.md). Nothing here is built, except where the text says so. The design is [decided](decisions.md#prover).
+**State: not built, except for its base.** It is [step 2](next-steps.md). These parts exist, and nothing uses them for rules yet:
+
+- [`isa_spec::claim`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md) asks Z3 whether an expression is always true, under assumptions and within a time limit.
+- [`model::sequence`](target-model.md#sequences-of-instructions) turns a sequence of instructions into expressions.
+
+The design is [decided](decisions.md#prover).
 
 ## What it does
 
@@ -33,8 +38,8 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 
 ### What the current code lacks
 
-- `Z3EquivalenceManager` in `isa-spec` compares two programs with fixed encodings. A rule has unknown operands, and its left side is not a program. `crates/model/src/context.rs` already proves claims for all operand values, by treating an operand as a virtual register. Both will use [one function in `isa-spec`](decisions.md#prover).
-- `Z3EquivalenceManager` stops after five seconds, whatever limit it is given. The prover needs a [longer limit](decisions.md#proof-timeouts-), so the new function takes the limit as an argument.
+- Nothing turns a rule into claims: its pattern, its condition, the choices of registers, relocations and what may change. The two parts above know nothing about rules.
+- Nothing shows that the [requirements](target-model.md#sequences-of-instructions) of a sequence hold, for example that its accesses are aligned. The prover must show them, not assume them.
 - **The random tester misses a kind of mistake.** It skips inputs for which the *replacement* has no defined result, although they are mistakes. It accepts `(shl $a $b)` to `(shl (shl $a 1) (sub $b 1))`, which is wrong for `$b` = 0. The tester should report this too.
 
 ### Answers and records

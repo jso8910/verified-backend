@@ -121,7 +121,7 @@ Decided on 29 December 2026:
 
 ## Prover
 
-Decided on 28 December 2026. Not built. [Its page](prover.md) is approved. Also decided:
+Decided on 28 December 2026. Only its base is built. [Its page](prover.md) is approved. Also decided:
 
 - **A proof assumes three things that other code does** (29 December 2026): words near the code are in place, delay slots do nothing, and the linker reports addresses that do not fit. That code is [trusted](prover.md#what-is-trusted) and tested.
 - **Every write counts, also to the stack.** `Z3EquivalenceManager` ignores some writes to the stack. The prover must not.

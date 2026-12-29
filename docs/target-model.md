@@ -18,6 +18,8 @@ It also names the instructions with a fixed role: do nothing, jump, call and ret
 
 `vb model ISA` prints all of this.
 
+It also turns a sequence of instructions into expressions. The [prover](prover.md) needs this, and later the search for rules.
+
 ## How it works
 
 An ISA specification describes an instruction's effects as expressions over the bits of its encoding. The model needs facts that hold for every encoding of a form.
@@ -28,17 +30,49 @@ An ISA specification describes an instruction's effects as expressions over the 
 4. **Find opposite branches.** Two forms are opposites if Z3 shows that, for the same operands and state, exactly one of them jumps and everything else is the same.
 5. **Search for the idioms** (`idioms.rs`). The code tries forms with simple operand values, and compares the effects with those that the role requires, for all states. Forms that reach furthest come first, then simple ones. A call can take several instructions.
 
-A query that Z3 does not answer within five seconds is an error, never a guess.
+Every query goes to [one function in `isa-spec`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md). A query that Z3 does not answer within five seconds is an error, never a guess. So is a counterexample that the evaluator does not confirm.
+
+### Sequences of instructions
+
+`model::sequence` is the only code that says what several instructions do together. It uses the resolved effects of step 2.
+
+```rust
+let semantics = Semantics::new(&model);
+let mut sequence = semantics.sequence();
+let register = semantics.unknown(0, 5);
+sequence.push(form, &[register.clone(), constant(3, 5), constant(8, 12)])?;
+let after = sequence.register(&register, 32);
+```
+
+- **Operands** are the raw bits of their fields: constants, unknown values, or other expressions. Two operands can be the same unknown value, or two that may be equal.
+- **The state before** is unknown. The state after is given by `register` and `memory`, for any register number and any address, also unknown ones. The [ABI](decisions.md#inputs) says which registers are hard-wired.
+- **Every access is listed**: `register_writes`, `memory_writes` and `memory_reads`, each with the condition under which it happens. Stores to the stack are like all others, and a jump is a write to the PC.
+- **A load after stores** takes each byte from the last store that covers it, else from the state before. Addresses may overlap in part and wrap around.
+- **The PC** is the address of each instruction, plus the offset with which the ISA reads it.
+- **Large values have names** (`definitions`), so expressions stay small in long sequences. A claim about them needs the definitions.
+
+The expressions are right only if the `requirements` hold. Whoever makes a claim about a sequence must also show these:
+
+| Requirement | Meaning |
+|---|---|
+| `Encodable` | The ISA has an instruction with these operands |
+| `Continues` | An instruction that is not the last does not write the PC |
+| `DistinctWrites` | An instruction does not write one register or byte twice, for which the ISA has no meaning |
+| `Aligned` | Accesses are aligned, if the machine needs that |
+
+Not described: delay slots, since a jump writes the PC at once. Instructions with effects that the ISA does not describe are errors.
 
 ## What is trusted
 
 - The ISA specification, the syntax table and the ABI
 - Z3, and the expressions and evaluator of `isa-spec`
 - The Rust code that turns answers into the model. It is tested, not proved.
+- The code for sequences. It is tested against the evaluator, not proved.
 
 ## How to test
 
 | Test | What it checks |
 |---|---|
 | `cargo test -p model` | Compares every fact with runs of single instructions, on RV32IM, OpenRISC, Lanai, ARM and small test ISAs. The comparison shares no code with the derivation. Also tests opposite branches, and that unsupported ISAs are refused with the right error. |
+| `cargo test -p model --test sequences` | Runs random sequences of one to five instructions on all eight ISAs and two test ISAs, with random states, equal registers and overlapping addresses. The evaluator and the expressions must agree on every read, write and requirement, and on all registers and the memory around every store. Every form that a sequence can have is used. Also asks Z3 about a few sequences with unknown registers and addresses. |
 | `scripts/e2e.sh ISA model` | Compares the printed model with the expected one in `crates/cli/expected`. After an intended change, read the difference and add `--update`. |
