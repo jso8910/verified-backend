@@ -50,6 +50,9 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Questions | Block |
 |---|---|
+| [Q59](questions.md#q59-which-reasons-may-leave-a-program-of-gccs-tests-out): reasons to leave out a program | The final list of GCC's tests |
+| [Q60](questions.md#q60-empty-inline-assembly): empty inline assembly | Nothing |
+| [Q61](questions.md#q61-the-license-of-susan-in-taclebench): the license of `susan` | One program of TACLeBench |
 | [Q38](questions.md#q38-how-the-prover-asks-about-a-sequence-of-instructions), provisional: how the prover asks about a sequence of instructions | Nothing for now |
 | [Q39](questions.md#q39-unaligned-accesses), provisional: unaligned accesses | Nothing for now |
 | [Q41](questions.md#q41-three-operations-that-llvm-never-makes), provisional: three operations that LLVM never makes | Nothing for now |
@@ -321,6 +324,7 @@ Committed directly to main:
 - 29 December 2026: **the first version of the prover accepted a wrong rule**, found by its review before it was merged. A load into a register that is always 0 was not noticed, because `isa-spec` says that it reads nothing. The random tester missed it too. See [Q53](questions.md#q53-loads-into-a-register-that-is-always-0).
 - 29 December 2026: **two proved rules could give a wrong program together**, found by the same review and confirmed on ARM. A copy that `Rules.cpp` inserts between two instructions of a rule could destroy the flags. So the prover relied on something that nothing guaranteed. See [Q54](questions.md#q54-copies-that-the-compiler-inserts-between-the-instructions-of-a-rule).
 - 29 December 2026: if a rule for copies is missing, the generated compiler calls itself without end instead of giving an error. `vb generate` refuses such rules, so this should not happen. The review of unit 5 checks it.
+- 29 December 2026: first run of GCC's tests, 1,626 programs at four levels on RV32IM and OpenRISC. No wrong result points to our compiler. New: `__builtin_mul_overflow` with 64 bits and some stores of more than 64 bits stop the compiler with "unable to legalize instruction". Our start-up code passes no `argc`. All three are being fixed.
 
 ## 7. Summaries
 

@@ -6,7 +6,37 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-None, except for the provisional choices below and [Q37](#before-the-search-of-phase-b), which is needed before phase B.
+[Q37](#before-the-search-of-phase-b) and the provisional choices below wait too.
+
+### Q59. Which reasons may leave a program of GCC's tests out?
+
+[Decided](decisions.md#test-programs): a list names each program that is left out, with the reason. The first run on RV32IM and OpenRISC found programs for which no agreed reason fits:
+
+1. **The program expects something that only GCC promises:** an optimization of GCC, or its types for bit-fields. Clang on a normal computer fails too.
+2. **The program needs something that our compilers do not support yet,** such as `setjmp` (20 programs), `long double` with 128 bits (35) or inline assembly (62, see Q60).
+
+- **a. The first kind is left out, with the exact cause for each program. The second kind goes on a separate list of known failures, with a link to [what is not supported](unsupported.md) (recommended).** So every gap of ours stays visible.
+- **b. Both kinds are left out with their reason.** Simpler, but our own gaps look like problems of the programs.
+
+Blocks only the final list.
+
+### Q60. Empty inline assembly
+
+[Decided](decisions.md#version-1): inline assembly comes later. 62 programs of GCC's tests use it. Those that were looked at nearly all have only an empty `asm("")`, which tells the compiler not to optimize across it. It creates no instruction.
+
+- **a. Support only empty inline assembly now (recommended).** Most of the 62 programs would run, and benchmarks often use it too. Any other text stays a clear error.
+- **b. Leave it for later,** together with all inline assembly.
+
+Blocks nothing. The exact number of such programs is being counted.
+
+### Q61. The license of `susan` in TACLeBench
+
+Its license says "for research purposes only", and that it must not be sold or passed on without its header. We would only download and compile it, and [not copy it into this repository](decisions.md#test-programs).
+
+- **a. Use it as a test and in the benchmark.** This fits if the project stays research.
+- **b. Leave it out (recommended).** It is one of many programs, and then nobody has to ask what counts as research if the tool is used commercially one day.
+
+Until there is an answer, it is not compiled.
 
 ## Provisional choices to confirm
 
