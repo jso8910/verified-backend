@@ -196,7 +196,7 @@ Decided on 28 December 2026. Only its base is built. [Its page](prover.md) is ap
 
 ### Details of proofs
 
-Approved on 29 December 2026. All of it is built on the branch `prover`, unless it says otherwise.
+Approved on 29 December 2026. All of it is built, unless it says otherwise.
 
 - **One method asks a question about a sequence of instructions.** It passes the definitions itself, shows every condition first, and has an answer of its own for one that fails. The time limit is for the whole question. An example shows only what the failing part depends on.
 - **A question assumes nothing about a value that an instruction calculates.** There is one exception: two values in the same register count as equal. It is only used after all conditions are shown.
@@ -212,7 +212,7 @@ Approved on 29 December 2026. All of it is built on the branch `prover`, unless 
 
 ### Random inputs and the prover
 
-Decided on 29 December 2026. Only the changed rules are built, on the branch `prover`.
+Decided on 29 December 2026. Only the changed rules are built.
 
 - **`vb prove` tries random inputs first,** with a fixed seed and a short time limit. If they show that the rule is wrong, the answer is that example, and the solver does not run. Random inputs can never make a rule count as proved.
 - **A second mode always runs both,** to test the prover. It gets wrong rules, made from the hand-written ones with one small change each, such as another constant, another instruction or swapped operands. Some of these are still correct, which is fine.
