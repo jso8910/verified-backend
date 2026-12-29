@@ -1,0 +1,69 @@
+# Prover
+
+**State: not built.** It is [step 2](next-steps.md). Nothing here is built, except where the text says so. What is not marked as decided, here or in [decisions](decisions.md), is Claude's proposal, and an open question until the designer approves it.
+
+## What it does
+
+It decides whether a rule may be used. The input is a rule, the ISA specification and the ABI. The answer is a proof, a counterexample, or the reason why there is neither.
+
+For a `select` rule: take any registers that LLVM may choose, any values in them, any memory, and any constants and addresses to which the rule applies. If the pattern has a defined result, then running the instructions
+
+- gives the pattern's value in `$dst`, or stores the same bytes, or branches in exactly the same cases and to the same label,
+- changes nothing else, except registers and flags that the generator tells LLVM about,
+- reads only memory that the pattern reads, because another address could be invalid or `volatile`, and
+- consists of valid instructions, each with operands that fit.
+
+For a `rewrite` rule: whenever the pattern has a defined result, every operation of the replacement has one too, and the values are equal. This needs no ISA.
+
+## How it works
+
+Both sides of a rule are expressions of `isa-spec`: the instructions have them in the ISA specification, and the operations in `crates/rules/src/operation.rs`. Z3 decides whether they are equal for all inputs.
+
+### What needs care
+
+| Subject | Why |
+|---|---|
+| Shared registers | `$a`, `$b` and `$dst` may be the same register or not. The rule must hold for every choice that LLVM can make. `registers.rs` already works out these choices for the tester. |
+| Constants | They are unknown in the proof, limited by the rule's condition and by what the operands can hold. One proof then covers all of them. |
+| Addresses of symbols | Unknown too. The proof uses the relocation's formula, so it also shows that `%hi` and `%lo` fit together. A value out of range is an error in the linker, not a wrong program. |
+| Words near the code | The proof may assume that the word holds the value. `WordPlacement.cpp` is trusted to put it there. |
+| Delay slots | The proof assumes a no-operation in them. The pass that fills them is trusted. |
+| Fixed facts | Registers such as RISC-V's `x0` have a known value, and the stack pointer is aligned. The proof may use only facts that the ABI states. |
+| Undefined results | Division by zero, shifts by 32 or more, and unaligned accesses. A rule may do anything there, but only if the *pattern* is undefined. |
+
+### What the current code lacks
+
+- `Z3EquivalenceManager` in `isa-spec` compares two programs with fixed encodings. A rule has unknown operands, and its left side is not a program. `crates/model/src/context.rs` already proves claims for all operand values, by treating an operand as a virtual register. The prover should share that code, not copy it.
+- `Z3EquivalenceManager` stops after five seconds, whatever limit it is given. The prover needs a [longer limit](decisions.md#proof-timeouts-), so this must become an argument.
+- **The random tester misses a kind of mistake.** It skips inputs for which the *replacement* has no defined result, although they are mistakes. It accepts `(shl $a $b)` to `(shl (shl $a 1) (sub $b 1))`, which is wrong for `$b` = 0. The tester should report this too.
+
+### Answers and records
+
+A proof has one of four answers, and only the first one lets a rule be used:
+
+- **Proved.**
+- **Wrong**, with a counterexample: registers, constants, memory, and what each side gave. The tool runs the counterexample in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
+- **Unknown**, because of a timeout. The [steps for timeouts](decisions.md#proof-timeouts-) come next.
+- **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
+
+A rule that can never apply, because its condition is never true or no operand can hold its numbers, would be proved without saying anything. It is refused as an error.
+
+The result is stored with a hash of everything that it depends on: the rule, the ISA specification, the ABI, the meanings of operations and the version of the prover. If one of them changes, the proof runs again. `vb generate` accepts only rules with a valid proof, and `--allow-unproved` stays for tests. Proved rules go in `rules/`, apart from the hand-written ones.
+
+## What is trusted
+
+A proof is about one rule, not about the backend. These parts are only tested:
+
+- the ISA specification, the ABI and the meanings of operations
+- `Rules.cpp`, which matches rules, and the Rust code that writes its tables. It also uses commuted operands, swapped and opposite comparisons, and offsets of 0, which no rule mentions. These few facts could be proved once for all ISAs.
+- frames, calls, branches and all other templates
+- LLVM itself, Z3 and the prover's own code
+
+## How to test
+
+A prover that accepts a wrong rule is worse than none, so most tests use wrong rules:
+
+- Change correct rules automatically: another instruction, swapped operands, a constant off by one, a missing or weaker condition, a wrong relocation, a needed register overwritten. Every change must be refused, or shown to be harmless by hand.
+- One hand-written wrong rule for each row of the table above.
+- For a toy ISA with few and narrow registers, try every input, and compare the answer with the prover's.
+- The random tester must never find a mistake in a proved rule.

@@ -1,10 +1,26 @@
 # Rule files
 
+**State: built**, in `crates/rules`, except for `combine` rules and proofs.
+
+## What it does
+
 A rule says how a target carries out an operation. The LLM will submit rules in this form, and each one must be proved before it is used. The files in [tests/unproved-rules](../tests/unproved-rules) are hand-written stand-ins for tests and are **not proved**.
 
-`vb check-rules ISA FILE` runs every rule on random inputs through the ISA specification, and lists operations that no rule covers. That finds mistakes. It proves nothing.
+`crates/rules` reads rule files, refuses rules that cannot become code, tests rules on random inputs, and lists [what is missing](work-list.md).
 
-## Example
+## How it works
+
+A rule goes through these steps:
+
+1. **Parsing** (`parse.rs`). An error names the line.
+2. **Checks** (`check.rs`) that hold whatever the rule calculates. For example, every name must be defined, and an instruction may not change a register that the rule does not mention, unless the ABI allows it.
+3. **The random tester** (`test.rs`), only in `vb check-rules`. For each rule it chooses registers as LLVM's allocator may, constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern, runs the instructions through the ISA specification, and compares the results and everything else that changed.
+4. **The proof.** [Not built](prover.md).
+5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules).
+
+What an operation means is in `operation.rs`, as expressions of `isa-spec`. So both sides of a rule are in the same language.
+
+### Example
 
 ```
 ; Small constants fit one instruction.
@@ -24,7 +40,7 @@ rewrite sext8
 
 `combine`, for improvements such as a multiplication that becomes a shift, is planned and [not built](decisions.md#combining-).
 
-## Patterns
+### Patterns
 
 | Text | Matches |
 |---|---|
@@ -37,7 +53,7 @@ rewrite sext8
 
 A rewrite can calculate constants, as in `#(c + 1)`.
 
-## Instructions
+### Instructions
 
 `FORM operand=value ...` names an assembly form and every operand of it, in any order.
 
@@ -53,7 +69,7 @@ A rewrite can calculate constants, as in `#(c + 1)`.
 
 Numbers are 64 bits wide while they are calculated. Constants start sign-extended. An operand receives the result modulo 2^32.
 
-## What the tool works out itself
+### What the tool works out itself
 
 - **Ranges.** A rule applies only if every number fits its operand and the ISA allows the instruction. No condition is needed for that.
 - **Clobbers.** Registers and flags that an instruction changes besides its operands come from the ISA specification. A rule may read flags only after one of its own instructions wrote them.
@@ -61,6 +77,16 @@ Numbers are 64 bits wide while they are calculated. Constants start sign-extende
 
 Refused with an error: instructions with effects that the ISA does not describe, jumps other than the last instruction of a `branch` rule, and writes to registers that a rule may not change.
 
+## What is trusted
+
+The meanings of the operations, the ISA specification, and the code that turns rules into tables. The random tester finds mistakes but proves nothing. A rule that passes is still unproved.
+
+## How to test
+
+- `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason.
+- `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists operations that no rule covers.
+
 ## Known gaps
 
+- The random tester skips inputs for which a replacement has no defined result, so it accepts some wrong rewrites. [Details](prover.md#what-the-current-code-lacks).
 - ARMv4 forbids a multiplication whose result is in the register of its first factor. The ISA specification cannot say so yet, so the ARM file has no multiplication and programs call library functions. [Planned](next-steps.md#1-operands-that-must-differ).

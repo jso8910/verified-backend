@@ -221,7 +221,7 @@ Combining replaces operations by better ones before instructions are chosen. For
 
 For example, `(mul $a 5)` to `(add (shl $a 2) $a)` on ARM: with a selection rule for a shift and an addition in one instruction, the right side costs 1. It is accepted if a multiplication costs more than that, and waits otherwise.
 
-The compiler also compares costs, because a rule can be good alone and bad in some places. [Next steps](next-steps.md#costs) has examples.
+The compiler also compares costs, because a rule can be good alone and bad in some places. [Costs](harnesses.md#costs) has examples.
 
 - Before it applies a `combine` rule of the LLM, it compares the cost of the whole expression around it.
 - It chooses the selection rules that write an expression with the lowest cost. Today it prefers the rule that covers most operations.
@@ -243,13 +243,13 @@ Chosen by Claude, and open to change.
 
 ## Harnesses for the LLM
 
-Decided on 28 December 2026, and not built. [Next steps](next-steps.md#4-selection-harness) has the details.
+Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the details.
 
 - **Two harnesses.** The selection harness makes a backend that works. The optimization harness makes it faster, with `combine` rules and with selection rules for larger patterns.
 - **A search runs first.** The tool looks for selection rules by itself, and proves them. The LLM gets what is left.
 - **Selection:** many agents at once, each with an entry of the work list. Their tools are `work_list`, `find_instructions`, `check`, `submit_rule`, `remove_rule`, `search_sequence`, `compile` and `report_problem`.
 - **Optimization:** an orchestrator with subagents. Every submitted change is benchmarked on many programs, with and without it, and the subagent that wrote it gets the result. It can add, replace or remove rules. A submission can have several rules, and changes nothing until an agent accepts it. Only one submission can be accepted at a time.
-- **Two ways to work at the same time** are built, so that they can be compared: each agent has its own rules (the default), or all share a message board. The [experiment](next-steps.md#experiment-areas-or-a-message-board) could be part of a paper.
+- **Two ways to work at the same time** are built, so that they can be compared: each agent has its own rules (the default), or all share a message board. The [experiment](harnesses.md#experiment-areas-or-a-message-board) could be part of a paper.
 - **Two MCP servers**, one for each harness. The command that starts one names which.
 - **The list of operations depends on the ISA**, instead of one list for all. The tool finds it from the ISA specification, without an LLM.
 - **Subagents** cannot start subagents. They can ask the orchestrator to divide their area, and keep notes that it can read. It must not tell one subagent about the experiments of another, except that an agent that takes over an area gets the notes about it.
@@ -269,7 +269,7 @@ Claude and agy workers implement separate units, at most three at once. Each uni
 
 ## Open
 
-[Next steps](next-steps.md) has proposals for these.
+[Harnesses](harnesses.md) has proposals for these.
 
 - Does our own loop that calls an LLM's API replace Claude Code for measurements?
 

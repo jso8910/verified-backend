@@ -4,7 +4,7 @@
 
 **This rule comes before all others in this file. Breaking it is worse than leaving work unfinished.** Read [docs/decisions.md](docs/decisions.md) before you start. Only the designer's explicit approval allows an exception to these:
 
-1. **NEVER settle an open question.** A proposal in [docs/next-steps.md](docs/next-steps.md) is an open question too, until the designer approves it.
+1. **NEVER settle an open question.** A proposal in any document, such as [docs/harnesses.md](docs/harnesses.md) or [docs/prover.md](docs/prover.md), is an open question too, until the designer approves it.
 2. **ALWAYS treat a new design decision as an open question.** If the work needs a decision that [docs/decisions.md](docs/decisions.md) does not cover, it is an open question, even if nobody listed it. So rule 1 applies: ask, and do not decide it yourself.
 3. **NEVER change an existing design decision**, not even a small part of one, and not even if it is marked as chosen by Claude or open to change.
 
@@ -17,7 +17,7 @@ After the designer decides, record the decision in docs/decisions.md with its da
 ## Rules
 
 - The rule-writing LLM submits data through the tool: rules, instruction sequences and choices from fixed lists. It never writes C++, TableGen or Rust, and never edits files. This limit does not apply to agents developing the tool itself.
-- Never start a full run of an LLM harness unless the designer tells you to start that run. Then run it yourself, and analyse all of its output. Otherwise, test with the scripted client, and with [small runs](docs/next-steps.md#tests-with-an-llm) that have a small fixed budget.
+- Never start a full run of an LLM harness unless the designer tells you to start that run. Then run it yourself, and analyse all of its output. Otherwise, test with the scripted client, and with [small runs](docs/harnesses.md#how-to-test) that have a small fixed budget.
 - Keep the instructions for rule-writing LLMs in `prompts/`, never in Rust code. Keep [the overview of what an LLM does](docs/deterministic-or-llm.md) current.
 - Nothing the rule-writing LLM submits is used until its proof succeeds. A timeout is not a proof.
 - Keep the checker, generators and templates independent of any one ISA. Take register names, widths and conventions from the ISA specification and ABI.
@@ -26,5 +26,6 @@ After the designer decides, record the decision in docs/decisions.md with its da
 - Keep the codebase clean. Do not copy code, or write a second function that does nearly what an existing one does. Search for an existing helper first, then extend it, or move the shared part to one place. This applies to generated C++ templates, test helpers and scripts too. Near-duplicates are almost always fixable, so treat them as a defect in review.
 - Write the tool in Rust. Pin `isa-spec` and LLVM to exact revisions.
 - Comment non-obvious logic, invariants and correctness assumptions. Keep documentation clear, concise and current, in the same change as the behavior.
+- Every part of the project has a document in docs/, listed in [docs/architecture.md](docs/architecture.md), with the sections "What it does", "How it works", "What is trusted" and "How to test". Add or update it in the same change as the code. When a planned part is built, describe what exists, and update its state.
 - Keep [docs/attribution.md](docs/attribution.md) current for every new source, idea, dependency or borrowed code. Never invent missing credits.
 - Run `cargo fmt --check` and `cargo test` before handing off, and report what actually ran.
