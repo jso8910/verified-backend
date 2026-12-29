@@ -1,6 +1,6 @@
 # Instruction costs
 
-**State: a proposal, not approved and not built.** Until the designer approves these numbers, [every instruction costs 1](decisions.md#combining-). Approval is question [Q37](questions.md#q37-costs-of-instructions).
+**State: approved on 29 December 2026, and not built.** Until it is built, every instruction costs 1. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
 
 ## What it does
 
@@ -11,7 +11,7 @@ Gives each kind of instruction a cost, so that the tool can compare two ways to 
 A cost is the number of clock cycles by which the instruction makes the program longer, on one published processor for each ISA. All tables assume:
 
 - Memory answers without waiting, and a cache always has the data.
-- Every number is the same for all operand values. Where the real time depends on them, the table says which case was chosen.
+- Every number is the same for all operand values, except for ARM's multiplications and for instructions with a condition. Where the real time of another one depends on its operands, the table says which case was chosen.
 - A no-operation in a delay slot is an instruction of its own, so the branch does not include it.
 - Another processor with the same ISA can have very different numbers.
 
@@ -52,7 +52,7 @@ The ARM7TDMI. The manual counts sequential (S), non-sequential (N) and internal 
 | Any other instruction that writes the PC | 2 more | + S + N |
 | Any instruction whose condition is false | 1 | S |
 
-`m` depends on the last factor: 1 if it fits in 8 bits, 2 for 16, 3 for 24, and otherwise 4. A leading sign counts like leading zeros. The table uses m = 2, because small factors are common in programs. That is an assumption and not a measurement. With m = 4, each multiplication costs 2 more.
+`m` depends on the last factor: 1 if it fits in 8 bits, 2 for 16, 3 for 24, and otherwise 4. A leading sign counts like leading zeros. The table shows m = 2, which is used until the real sizes are measured. [After that](decisions.md#costs-of-instructions), the simulator uses the exact m, and a comparison of two sides of a rule the average.
 
 Source: ARM7TDMI Technical Reference Manual, ARM DDI 0210C, Table 6-23 on pages 6-28 and 6-29. `bx` is from section 6.4.
 
@@ -95,4 +95,4 @@ The numbers decide which correct code is preferred. A wrong number can make prog
 
 ## How to test
 
-Not built. The tool must refuse a table that leaves out an instruction form or names one that does not exist, and a test must show that the default is 1.
+Not built. If there are published numbers of cycles for a real processor, such as Ibex, the simulator's cycles are compared with them once, and the difference is logged. The tool must refuse a table that leaves out an instruction form or names one that does not exist, and a test must show that the default is 1.

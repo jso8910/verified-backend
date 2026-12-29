@@ -108,6 +108,25 @@ Decided on 29 December 2026. Not built. An empty `asm("")` stops the compiler fr
 - Any other text is a clear error.
 - **This is a temporary workaround.** A clear note in the code and in the documentation says that it must be removed when real support for inline assembly is added.
 
+### C features that are refused
+
+Decided on 29 December 2026. Not built, except for traps, fences and a few others on a branch.
+
+- **Mathematics functions become calls to the library function, as `pow` does today:** `modf` and `modff`, which stop every program that calls them today, and those that `-ffast-math` or `-fno-math-errno` turn into operations, such as `sin`, `exp`, `log` and `lround`. The same goes for `__builtin_powi`, `__builtin_frexp`, `fminimum`, `fmaximum` and `canonicalize`, if there is a library function with exactly the same meaning.
+- **A clear error for now:** those without such a function, division and conversion of `_BitInt` with more than 64 bits, `__fp16`, `__builtin_return_address`, `__builtin_frame_address`, `-fstack-protector`, `__clear_cache`, `__builtin_eh_return`, inline assembly with text, and `musttail`.
+- **Everything else is a clear error too:** if no rule and no other way fits an operation, the error names the operation and the function, without a stack dump.
+- **Nothing is ignored or replaced silently if that could change what the program does or what the user asked for.** So `-fstack-protector` is an error and not ignored, and `fminimum` must not become `fmin`, which treats NaN differently.
+- **Tests:** for each refused feature, the compiler gives an error and writes no output file.
+- [Unsupported](unsupported.md) lists every refused feature. [After version 1](next-steps.md#after-version-1), inline assembly with text comes first, then `__builtin_return_address` and `__builtin_frame_address`.
+
+### Calculations with vectors
+
+Decided on 29 December 2026. Not built. It comes after the known crashes are merged, and is not urgent.
+
+- **Integer calculations of GCC's vector extension are done element by element,** with the rules for normal integers. Comparisons and floating point with vectors stay clear errors.
+- **Tests:** each operation with 2, 3, 4 and 8 elements of 8, 16, 32 and 64 bits, compared with Clang on this computer. They include shifts, division and negative numbers.
+- **Another test:** LLVM does not turn normal loops into vectors on our ISAs at `-O2` and `-O3`. It does not do so today, and it could make programs slower.
+
 ## A run uses only its own rules
 
 Decided on 28 December 2026. Not built. A run for an ISA is the whole process: first the search and the selection harness, which produce a working backend, then the optimization harness, which improves it. A real run may use only rules that it generated itself. Every time that somebody generates a backend is a new run (29 December 2026).
@@ -200,12 +219,29 @@ Decided on 29 December 2026. Only the changed rules are built, on the branch `pr
 - A small, fixed selection runs with the normal tests. All of them run whenever the prover, the solver or the model of the instructions changes, and once before the prover is merged.
 - The random tester and the prover share some code and the ISA specification. The documentation says that this test cannot find mistakes in those parts.
 
+### A fact about division
+
+Decided on 29 December 2026. Not built. The solver does not find out by itself that `a = (a / b) * b + a % b`, so OpenRISC's `remu` and `rems` stay unknown.
+
+- **The prover may use this fact,** for signed and unsigned division, and not for division by 0. It is proved first, for 32 bits, and never only trusted. Until then, the two rules stay unknown.
+- **It has to be proved only once,** and not in every run. The attempts, in this order:
+  1. Z3 with a limit of a few hours, in the background
+  2. another solver, such as Bitwuzla or cvc5
+  3. a proof assistant such as Lean, which can prove it with mathematics instead of bits
+- Claude tells the designer before a new tool becomes a dependency.
+- **The formula is in one place,** which the prover and the proof both use. A comment there says what it is for, which file proves it, with which solver and version, and how to repeat the proof.
+- **A normal test fails if the formula has changed since it was proved.** The proof itself does not run with the normal tests.
+
 ### The stack pointer inside a rule
 
 Decided on 29 December 2026. Not built. An interrupt can come after every instruction and use the memory below the stack pointer.
 
 - **After every instruction of a rule, the stack pointer must be between its first and its last value, and aligned as the ABI requires.** Too high would expose data that is still needed. Far too low, an interrupt would write to memory outside the stack.
-- Until this is built, a rule may write the stack pointer only once.
+- **This holds for every register that the compiler can choose,** also if a rule only writes `$dst` and the compiler puts that in the stack pointer. A rule that is wrong only then stays, but the compiler never puts its result in the stack pointer. `vb generate` gets this from the prover.
+- **The work list** counts only rules that may be used for the stack pointer in its entries for moving it. Otherwise an ISA could look complete without a safe way to do it.
+- **When:** directly after the merge of the prover, and finished before the search and the harness of phase B, so before anything but the tool's developers writes rules.
+- Until this is built, a rule that names the stack pointer may write it only once. The gap is documented: the check misses a result that the compiler puts there.
+- **A permanent test** is the ARM rule from the review, which moves the stack pointer 1024 bytes too high for a moment. It is accepted for ordinary values, and never used for the stack pointer, also with interrupts at `-O0` and `-O2`.
 - Tests: rules that go too high, too low, and to an unaligned value.
 - **Whole programs are tested too.** An option of the simulator acts like an interrupt: at random moments, with a fixed seed, it overwrites the memory below the stack pointer. If an ABI protects an area there, that area is left alone. All C programs run with it on all eight ISAs. This also covers the code for stack frames, which no proof covers.
 
@@ -432,6 +468,18 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 - Before it applies a `combine` rule of the LLM, it compares the cost of the whole expression around it.
 - It chooses the selection rules that write an expression with the lowest cost. Today it prefers the rule that covers most operations.
 
+### Costs of instructions
+
+Decided on 29 December 2026. Not built. The search of phase B needs it.
+
+- **[The tables](instruction-costs.md) are approved,** with these processors: Ibex for RV32IM, ARM7TDMI for ARM, OR1200 for OpenRISC, and LLVM's own timings for Lanai.
+- **The size of the factors of ARM's multiplications is not guessed:**
+  - When the simulator measures a program, it knows the factors, and uses the exact cost of each multiplication.
+  - A comparison of two sides of a rule uses the average cost in the visible benchmark programs, rounded. If the factor is a constant in the rule, its real size counts.
+  - Until this is measured, a factor counts as 16 bits.
+- **An instruction can have a second cost, for when its condition is false,** such as a branch that is not taken. The simulator uses the right one. A comparison of two sides of a rule uses the higher one, because nobody knows the condition there.
+- **A check against a real processor:** if there are published numbers that the simulator's cycles can be compared with, for example for Ibex, Claude does that once and logs the difference. The simulator's result is never called a measurement of real hardware.
+
 ## Applying rules †
 
 Chosen by Claude, and open to change.
@@ -505,8 +553,9 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
   - **Left out, with the exact cause for each:** programs that expect what only GCC promises, such as one of its optimizations or its types for bit-fields. Also programs that work with only one byte order, on the ISAs with the other one. This holds for TACLeBench too.
   - **A separate list of known failures:** programs that need something that our compilers do not support yet, such as `setjmp`, with a link to [what is missing](llvm-differences.md#what-is-missing). So our own gaps stay visible.
 - **[TACLeBench](https://github.com/tacle/tacle-bench)** joins Embench as the benchmark. The documentation names its licenses, and its programs are not copied into this repository.
+  - The simulator allows TACLeBench more instructions than other programs, because `ammunition` needs more than 500 million at `-O0`. Each program also has a time limit. Claude measures first, then proposes the number.
   - `susan` and `epic` are left out, because their licenses allow only some uses, such as research.
-  - Before `susan` is removed, Claude finds out why its result on OpenRISC was different, by comparing with LLVM's own compiler for a big-endian CPU. If the mistake is ours, it is fixed, and a small test of our own shows it.
+  - `susan` gave another result on OpenRISC than on this computer. The cause is in the program and not in our compiler: it only knows the byte order if a macro is defined, which nothing does, and it converts numbers that do not fit their type.
 - **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own in phase B. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
 - **Every program runs on all eight ISAs before it joins the benchmark.** Compiling is not enough. The time of each one is recorded. If a submission would take too long to measure, Claude proposes which programs to leave out.
 - **The hidden half** is chosen at random and written down before the first run. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](testing.md#benchmark-programs) are decided. Also:
