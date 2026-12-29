@@ -10,6 +10,7 @@ mod form;
 mod idioms;
 mod instruction;
 mod limits;
+pub mod meaning;
 mod products;
 mod relocation;
 pub mod sequence;

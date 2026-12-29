@@ -1,0 +1,460 @@
+//! Calculates the text that [`model::meaning`] shows, and compares the result with a run
+//! of the instruction.
+//!
+//! This reads only the text and [`NOTATION`](model::meaning::NOTATION), so a mistake in
+//! the text cannot hide in code that both sides use.
+mod common;
+
+use std::collections::BTreeMap;
+
+use isa_abi::Abi;
+use isa_spec::{
+    evaluator::PreparedInstruction,
+    isa_specification::ArchitecturalRegister,
+    machine::Machine,
+    syntax::{OperandKind, ResolvedOperand},
+};
+
+use common::{Checker, TestState, toys};
+use model::{TargetModel, meaning::meaning};
+
+#[derive(Clone, Copy)]
+struct Reader<'a> {
+    rest: &'a str,
+}
+
+/// What the text needs to know.
+struct Values<'a> {
+    names: BTreeMap<String, i64>,
+    register: &'a dyn Fn(&str) -> Option<ArchitecturalRegister>,
+    state: &'a TestState<'a>,
+}
+
+impl<'a> Reader<'a> {
+    fn eats(&mut self, token: &str) -> bool {
+        let rest = self.rest.trim_start().strip_prefix(token);
+        self.rest = rest.unwrap_or(self.rest);
+        rest.is_some()
+    }
+
+    fn word(&mut self) -> &'a str {
+        let rest = self.rest.trim_start();
+        let is_part = |c: char| c.is_ascii_alphanumeric() || "_$.".contains(c);
+        let end = rest.find(|c| !is_part(c)).unwrap_or(rest.len());
+        assert!(end > 0, "expected a word: {rest}");
+        self.rest = &rest[end..];
+        &rest[..end]
+    }
+
+    /// Operators from the loosest to the tightest.
+    fn binary(&mut self, level: usize, values: &Values) -> i64 {
+        const LEVELS: [&[&str]; 8] = [
+            &["||"],
+            &["&&"],
+            &["==", "!=", "<=", ">=", "<", ">"],
+            &["|", "^"],
+            &["&"],
+            &["<<", ">>"],
+            &["+", "-"],
+            &["*"],
+        ];
+        let Some(operators) = LEVELS.get(level) else {
+            return self.unary(values);
+        };
+        let mut a = self.binary(level + 1, values);
+        loop {
+            let rest = self.rest.trim_start();
+            let is_other = |operator: &str| {
+                matches!(operator, "|" | "&" | "<" | ">") && {
+                    let next = rest[1..].chars().next().unwrap_or(' ');
+                    next == operator.chars().next().unwrap() || next == '='
+                }
+            };
+            let found = operators
+                .iter()
+                .find(|o| rest.starts_with(**o) && !is_other(o));
+            let Some(operator) = found else {
+                return a;
+            };
+            assert!(self.eats(operator));
+            let b = self.binary(level + 1, values);
+            a = match *operator {
+                "||" => (a != 0 || b != 0).into(),
+                "&&" => (a != 0 && b != 0).into(),
+                "==" => (a == b).into(),
+                "!=" => (a != b).into(),
+                "<=" => (a <= b).into(),
+                ">=" => (a >= b).into(),
+                "<" => (a < b).into(),
+                ">" => (a > b).into(),
+                "|" => a | b,
+                "^" => a ^ b,
+                "&" => a & b,
+                "<<" if (0..64).contains(&b) => a << b,
+                "<<" => 0,
+                ">>" if (0..64).contains(&b) => a >> b,
+                ">>" => a >> 63,
+                "+" => a.wrapping_add(b),
+                "-" => a.wrapping_sub(b),
+                _ => a.wrapping_mul(b),
+            };
+        }
+    }
+
+    fn unary(&mut self, values: &Values) -> i64 {
+        if self.eats("~") {
+            return !self.unary(values);
+        }
+        if self.eats("-") {
+            return self.unary(values).wrapping_neg();
+        }
+        if self.eats("(") {
+            let value = self.binary(0, values);
+            assert!(self.eats(")"));
+            return value;
+        }
+        let word = self.word();
+        if let Some(digits) = word.strip_prefix("0x") {
+            return u64::from_str_radix(digits, 16).unwrap() as i64;
+        }
+        if word.starts_with(|c: char| c.is_ascii_digit()) {
+            return word.parse().unwrap();
+        }
+        if !self.eats("(") {
+            return *values
+                .names
+                .get(word)
+                .unwrap_or_else(|| panic!("no value for {word}"));
+        }
+        if word == "is" {
+            let a = (values.register)(self.word());
+            assert!(self.eats(","));
+            let b = (values.register)(self.word());
+            assert!(self.eats(")"));
+            return (a.unwrap() == b.unwrap()).into();
+        }
+        let mut arguments = vec![self.binary(0, values)];
+        while self.eats(",") {
+            arguments.push(self.binary(0, values));
+        }
+        assert!(self.eats(")"), "{}", self.rest);
+        let bits = |value: i64, bits: i64| {
+            assert!((1..64).contains(&bits), "{bits}");
+            value as u64 & ((1 << bits) - 1)
+        };
+        let [a, b, c] = std::array::from_fn(|index| arguments.get(index).copied().unwrap_or(0));
+        let count = match word {
+            "select" => 3,
+            "ctpop" | "load8" | "load16" | "load32" => 1,
+            _ => 2,
+        };
+        assert_eq!(arguments.len(), count, "{word}");
+        let [x, y] = [a as u32, b as u32];
+        let load = |bytes: u32| match values.state.word(x) {
+            word if values.state.is_big_endian() => word >> (32 - 8 * bytes),
+            word if bytes == 4 => word,
+            word => word & ((1 << (8 * bytes)) - 1),
+        };
+        match word {
+            "zext" => bits(a, b) as i64,
+            "sext" => (bits(a, b) as i64) << (64 - b) >> (64 - b),
+            "select" if a != 0 => b,
+            "select" => c,
+            "rotr" => x.rotate_right(y % 32) as i32 as i64,
+            "divu" => x.checked_div(y).unwrap_or(u32::MAX) as i32 as i64,
+            "remu" => x.checked_rem(y).unwrap_or(x) as i32 as i64,
+            "ctpop" => a.count_ones().into(),
+            "load8" => load(1).into(),
+            "load16" => load(2).into(),
+            "load32" => load(4) as i32 as i64,
+            _ => panic!("no operation is called {word}"),
+        }
+    }
+}
+
+/// Registers with their new values, and bytes of memory with theirs.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Changes {
+    registers: BTreeMap<u8, u32>,
+    memory: BTreeMap<u32, u8>,
+}
+
+struct Shown<'m> {
+    model: &'m TargetModel<'m>,
+    form: usize,
+    operands: &'m [i64],
+}
+
+impl Shown<'_> {
+    fn register(&self, name: &str) -> Option<ArchitecturalRegister> {
+        let machine = self.model.machine;
+        if name == "pc" {
+            return Some(machine.isa.pc);
+        }
+        let Some(operand) = name.strip_prefix('$') else {
+            return Some(self.model.abi.registers.named(name)?.register);
+        };
+        let operands = &self.model.syntax.forms[self.form].operands;
+        let index = operands.iter().position(|o| o.operand.name == operand)?;
+        let facts = &self.model.instructions[self.form].operands[index];
+        facts
+            .registers
+            .iter()
+            .find(|(number, _)| *number == self.operands[index])
+            .map(|(_, r)| *r)
+    }
+
+    fn run(&self, effects: &[String], state: &TestState) -> Changes {
+        let mut names = BTreeMap::new();
+        let read = |register: ArchitecturalRegister| {
+            let constant = self.model.abi.registers.constant(register);
+            constant.unwrap_or_else(|| state.get(register)) as i32 as i64
+        };
+        for role in &self.model.abi.registers.roles {
+            names.insert(role.name.clone(), read(role.register));
+        }
+        let syntax = &self.model.syntax.forms[self.form];
+        for (resolved, value) in syntax.operands.iter().zip(self.operands) {
+            let name = &resolved.operand.name;
+            if resolved.operand.kind != OperandKind::Register {
+                names.insert(name.clone(), *value);
+            } else if let Some(register) = self.register(&format!("${name}")) {
+                names.insert(format!("${name}"), read(register));
+            }
+        }
+        names.insert("pc".into(), state.own_address() as i32 as i64);
+        let values = Values {
+            names,
+            register: &|name| self.register(name),
+            state,
+        };
+        let mut changes = Changes::default();
+        for effect in effects {
+            let mut reader = Reader { rest: effect };
+            if reader.eats("if ") {
+                let holds = reader.binary(0, &values) != 0;
+                assert!(reader.eats(":"), "{effect}");
+                if !holds {
+                    continue;
+                }
+            }
+            let word = reader.word();
+            if let Some(bits) = word.strip_prefix("store") {
+                assert!(reader.eats("("), "{effect}");
+                let address = reader.binary(0, &values) as u32;
+                assert!(reader.eats(","), "{effect}");
+                let value = reader.binary(0, &values) as u32;
+                assert!(reader.eats(")"), "{effect}");
+                let bytes = bits.parse::<u32>().unwrap() / 8;
+                for index in 0..bytes {
+                    let place = if state.is_big_endian() {
+                        bytes - 1 - index
+                    } else {
+                        index
+                    };
+                    let byte = (value >> (8 * place)) as u8;
+                    changes.memory.insert(address.wrapping_add(index), byte);
+                }
+            } else {
+                assert!(reader.eats("="), "{effect}");
+                let value = reader.binary(0, &values);
+                let register = self.register(word).unwrap_or_else(|| panic!("{word}?"));
+                let mask = u32::MAX >> (32 - register.width);
+                changes
+                    .registers
+                    .insert(register.identifier, value as u32 & mask);
+            }
+            assert_eq!(reader.rest.trim(), "", "{effect}");
+        }
+        changes
+    }
+}
+
+/// The ends that the text gives can be encoded, and nothing outside of them.
+fn check_numbers(operand: &ResolvedOperand, text: &str) {
+    let Some((before, ends)) = text.split_once("from ") else {
+        return;
+    };
+    let ends = ends.split(';').next().unwrap();
+    let ends = ends.split_once(" to ").unwrap();
+    let every = before
+        .split_once("every ")
+        .map(|(_, rest)| rest.split_once("th").unwrap().0);
+    let step: i64 = every.map_or(1, |step| step.parse().unwrap());
+    let read = |text: &str| {
+        let (sign, digits) = text
+            .strip_prefix('-')
+            .map_or((1, text), |digits| (-1, digits));
+        let hex = digits
+            .strip_prefix("0x")
+            .map(|hex| i64::from_str_radix(hex, 16));
+        sign * hex.unwrap_or_else(|| digits.parse()).unwrap()
+    };
+    let (low, high) = (read(ends.0), read(ends.1));
+    for (value, is_allowed) in [
+        (low, true),
+        (low + step, true),
+        (high, true),
+        (low - step, false),
+        (high + step, false),
+        (low + 1, step == 1),
+    ] {
+        assert_eq!(operand.encode(value).is_ok(), is_allowed, "{text}: {value}");
+    }
+}
+
+const RUNS: usize = 300;
+
+/// Compares all forms. Returns the ones that are not shown completely, and why.
+fn check(machine: &Machine, abi: &Abi) -> BTreeMap<String, Vec<String>> {
+    let model = TargetModel::derive(machine, abi).unwrap();
+    let mut checker = Checker::new(&model);
+    let mut missing = BTreeMap::new();
+    for form in 0..model.syntax.forms.len() {
+        let name = &model.syntax.forms[form].form.name;
+        let meaning = meaning(&model, form).unwrap_or_else(|error| panic!("{name}: {error}"));
+        for (resolved, text) in model.syntax.forms[form]
+            .operands
+            .iter()
+            .zip(&meaning.operands)
+        {
+            check_numbers(resolved, text);
+        }
+        let cannot_show =
+            |line: &&String| line.starts_with("the new value") || line.starts_with("a store: ");
+        let gaps: Vec<_> = meaning
+            .missing
+            .iter()
+            .filter(cannot_show)
+            .cloned()
+            .collect();
+        let mut compared = 0;
+        for _ in 0..RUNS {
+            let operands = checker.operands(form);
+            let decoded = checker.decoded(form, &operands);
+            let prepared = PreparedInstruction::for_machine(&decoded, machine).unwrap();
+            let state = TestState::close(&model, 4, &mut checker.rng);
+            let Ok(writes) = prepared.writes(&state) else {
+                continue;
+            };
+            if writes.undefined().is_some() {
+                assert!(
+                    meaning
+                        .missing
+                        .iter()
+                        .any(|line| line.starts_with("the manual"))
+                );
+                continue;
+            }
+            let constant = |number: u8| {
+                let registers = &abi.registers;
+                registers
+                    .constants
+                    .iter()
+                    .any(|(r, _)| r.identifier == number)
+            };
+            let registers = writes.registers().iter();
+            let registers =
+                registers.map(|(number, value)| (number.value as u8, value.value as u32));
+            let mut expected = Changes {
+                registers: registers.filter(|(number, _)| !constant(*number)).collect(),
+                memory: writes
+                    .memory()
+                    .iter()
+                    .map(|(a, byte)| (*a as u32, *byte))
+                    .collect(),
+            };
+            let shown = Shown {
+                model: &model,
+                form,
+                operands: &operands,
+            };
+            let mut given = shown.run(&meaning.effects, &state);
+            given.registers.retain(|number, _| !constant(*number));
+            // Only what the text calls missing may be missing, and the rest is right.
+            let is_missing = |target: &str| gaps.iter().any(|gap| gap.starts_with(target));
+            let targets: Vec<_> = gaps
+                .iter()
+                .filter_map(|gap| gap.split('`').nth(1))
+                .collect();
+            let named: Vec<_> = targets
+                .iter()
+                .filter_map(|name| shown.register(name))
+                .collect();
+            expected.registers.retain(|number, _| {
+                given.registers.contains_key(number)
+                    || !named.iter().any(|register| register.identifier == *number)
+            });
+            if is_missing("a store: ") {
+                let stored = &given.memory;
+                expected
+                    .memory
+                    .retain(|address, _| stored.contains_key(address));
+            }
+            assert_eq!(
+                given, expected,
+                "{} {name} {operands:?}: {:#?}",
+                machine.name, meaning.effects
+            );
+            compared += 1;
+        }
+        assert!(compared > RUNS / 100, "{} {name}: {compared}", machine.name);
+        if !gaps.is_empty() {
+            missing.insert(name.clone(), gaps);
+        }
+    }
+    missing
+}
+
+fn check_all(targets: Vec<(Machine, Abi)>) -> Vec<String> {
+    let mut all = vec![];
+    for (machine, abi) in &targets {
+        for (form, gaps) in check(machine, abi) {
+            all.push(format!("{} {form}: {}", machine.name, gaps.join(", ")));
+        }
+    }
+    all
+}
+
+#[test]
+fn shows_what_real_instructions_do() {
+    let missing = check_all(vec![
+        (isa_arm::machine(), isa_arm::abi::aapcs32()),
+        (isa_lanai::machine(), isa_lanai::abi::abi()),
+        (isa_or1k::machine(), isa_or1k::abi::abi()),
+        (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+    ]);
+    // Whether the loaded register is also the base has no notation.
+    let reason = "the new value of `$rn`: it depends on which register `$rn` is";
+    let is_known = |gap: &String| gap.starts_with("arm7tdmi LDM") && gap.ends_with(reason);
+    assert!(missing.iter().all(is_known), "{missing:#?}");
+    assert_eq!(missing.len(), 16);
+}
+
+#[test]
+fn finds_the_operations() {
+    let (machine, abi) = (isa_or1k::machine(), isa_or1k::abi::abi());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let operations = |name: &str| {
+        let mut forms = model.syntax.forms.iter();
+        let form = forms.position(|form| form.form.name == name).unwrap();
+        Vec::from_iter(meaning(&model, form).unwrap().operations)
+    };
+    // Not the ones for flags, addresses and the next instruction.
+    assert_eq!(operations("ADD"), ["+"]);
+    assert_eq!(operations("LBZ"), ["load8"]);
+    assert_eq!(operations("LBS"), ["load8", "sext"]);
+    assert_eq!(operations("SW"), ["store32"]);
+    assert_eq!(operations("BF"), ["jump"]);
+    // These do nothing else.
+    assert_eq!(operations("SFEQ"), ["=="]);
+}
+
+#[test]
+fn shows_what_toy_instructions_do() {
+    let mut targets = toy_isas::all();
+    let others = [toys::stack16(), toys::slots2()];
+    targets.extend(others.map(|target| (target.machine, target.abi)));
+    let missing = check_all(targets);
+    assert_eq!(missing, Vec::<String>::new());
+}
