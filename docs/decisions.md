@@ -332,7 +332,7 @@ Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM'
 
 The default timeout must be generous enough that ordinary rules do not hit it. Choose it from measured proof times. When a proof does time out, try in order:
 
-1. Prove it with [whole numbers](#a-fact-about-division) instead of bits, if the translation knows every operation of the claim (29 December 2026).
+1. Prove it with [whole numbers](#a-fact-about-division) instead of bits, if the translation knows every operation of the claim (29 December 2026). [Built](prover.md#bits-first-then-whole-numbers).
 2. Split the proof into cases.
 3. Run other solvers beside Z3.
 4. Test every input, when there are few enough for that to be complete.

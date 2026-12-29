@@ -1,0 +1,205 @@
+//! How the solver sees the numbers of a rule, and how long it may take.
+//!
+//! It gets bits first. If their time is over, [whole numbers](crate::whole) get
+//! the same time again, for the questions that bits left open.
+use std::{
+    cell::RefCell,
+    fmt,
+    time::{Duration, Instant},
+};
+
+use isa_spec::claim::{Answer, Claim};
+
+use crate::whole::{self, Refusal};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Bits,
+    /// Knows only some operations, but the laws of arithmetic.
+    WholeNumbers,
+}
+
+/// How long the solver took with each method. `None` if it was not used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Times {
+    pub bits: Option<Duration>,
+    pub whole_numbers: Option<Duration>,
+}
+
+/// What worked, and how long each took. Nothing if the solver was not needed.
+impl fmt::Display for Times {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let bits = self.bits.unwrap_or_default().as_secs_f64();
+        let whole = self.whole_numbers.unwrap_or_default().as_secs_f64();
+        match (self.bits, self.whole_numbers) {
+            (None, None) => Ok(()),
+            (Some(_), None) => write!(f, " with bits in {bits:.2} s"),
+            (None, Some(_)) => write!(f, " with whole numbers in {whole:.2} s"),
+            (Some(_), Some(_)) => {
+                write!(
+                    f,
+                    " with whole numbers in {whole:.2} s, after {bits:.2} s with bits"
+                )
+            }
+        }
+    }
+}
+
+/// The time for one rule.
+pub struct Budget {
+    /// For each method.
+    pub limit: Duration,
+    /// `None` if nobody chose one.
+    method: Option<Method>,
+    times: RefCell<Times>,
+    /// An operation that whole numbers do not know.
+    refused: RefCell<Option<String>>,
+}
+
+impl Budget {
+    pub fn new(method: Option<Method>, limit: Duration) -> Self {
+        Self {
+            limit,
+            method,
+            times: RefCell::default(),
+            refused: RefCell::default(),
+        }
+    }
+
+    pub fn times(&self) -> Times {
+        *self.times.borrow()
+    }
+
+    /// The reason why there is no answer, with an operation that kept whole numbers
+    /// from helping.
+    pub fn explain(&self, reason: String) -> String {
+        match &*self.refused.borrow() {
+            None => reason,
+            Some(operation) if self.method == Some(Method::WholeNumbers) => {
+                format!("whole numbers do not know `{operation}`")
+            }
+            Some(operation) => format!("{reason}. Whole numbers do not know `{operation}`"),
+        }
+    }
+
+    /// Runs `work`, which gets the time that is left for bits, and may call
+    /// [`Self::whole_numbers`]. That does not count for bits.
+    pub fn bits<R>(&self, work: impl FnOnce(Duration) -> R) -> R {
+        if self.method == Some(Method::WholeNumbers) {
+            // Without time, bits leave every question open.
+            return work(Duration::ZERO);
+        }
+        let used = self.times.borrow().bits.unwrap_or_default();
+        let whole_before = self.times.borrow().whole_numbers.unwrap_or_default();
+        let start = Instant::now();
+        let result = work(self.limit.saturating_sub(used));
+        let mut times = self.times.borrow_mut();
+        let whole = times.whole_numbers.unwrap_or_default() - whole_before;
+        times.bits = Some(used + start.elapsed().saturating_sub(whole));
+        result
+    }
+
+    /// The answer to a question that bits left open. `None` if this method is not
+    /// allowed, or does not know an operation of the question.
+    pub fn whole_numbers(&self, claim: &Claim) -> Result<Option<Answer>, String> {
+        if self.method == Some(Method::Bits) {
+            return Ok(None);
+        }
+        let used = self.times.borrow().whole_numbers.unwrap_or_default();
+        let start = Instant::now();
+        let answer = match whole::check(claim, self.limit.saturating_sub(used)) {
+            Ok(answer) => answer,
+            Err(Refusal::Operation(operation)) => {
+                self.refused.borrow_mut().get_or_insert(operation);
+                return Ok(None);
+            }
+            Err(Refusal::Error(error)) => return Err(error.to_string()),
+        };
+        self.times.borrow_mut().whole_numbers = Some(used + start.elapsed());
+        Ok(Some(answer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use isa_spec::{
+        claim::{Reason, Unknown},
+        instruction_semantics::{
+            Expr, and_expr, constant, equal, mul, not_expr, read_register, unsigned_less_than,
+        },
+        machine::Endianness,
+    };
+
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(500);
+
+    /// Asks as `Semantics::prove_with` does: bits first, and what they leave open is
+    /// for whole numbers.
+    fn ask(budget: &Budget, assumptions: &[Expr], conclusion: &Expr) -> Answer {
+        let claim = Claim {
+            definitions: &[],
+            assumptions,
+            conclusion,
+            data_endianness: Endianness::Little,
+        };
+        budget.bits(|left| match claim.check(left).unwrap() {
+            Answer::Unknown(reason) => {
+                let answer = budget.whole_numbers(&claim).unwrap();
+                answer.unwrap_or(Answer::Unknown(reason))
+            }
+            answer => answer,
+        })
+    }
+
+    /// The factors of a large prime, which neither method finds in this time.
+    #[test]
+    fn each_method_has_its_own_time() {
+        let [a, b] = [1, 2].map(|number| read_register(constant(number, 8), 64));
+        let small = [&a, &b].map(|x| unsigned_less_than(x.clone(), constant(1 << 31, 64)));
+        let prime = constant((1 << 61) - 1, 64);
+        let no_factors = not_expr(equal(mul(a.clone(), b.clone()), prime));
+        let budget = Budget::new(None, LIMIT);
+        for _ in 0..2 {
+            // The second question gets nothing, because the first used up all.
+            let answer = ask(&budget, &small, &no_factors);
+            assert!(
+                matches!(
+                    answer,
+                    Answer::Unknown(Unknown::Conclusion(Reason::TimeLimit(_)))
+                ),
+                "{answer:?}"
+            );
+            let times = budget.times();
+            for time in [times.bits, times.whole_numbers].map(Option::unwrap) {
+                assert!(time > LIMIT / 2 && time < LIMIT * 3 / 2, "{times:?}");
+            }
+        }
+        assert_eq!(budget.explain("late".into()), "late");
+        let anded = equal(and_expr(a, b.clone()), b);
+        ask(&budget, &small, &anded);
+        let reason = "late. Whole numbers do not know `And`";
+        assert_eq!(budget.explain("late".into()), reason);
+    }
+
+    #[test]
+    fn times_are_shown() {
+        let [bits, whole_numbers] = [1500, 20].map(|ms| Some(Duration::from_millis(ms)));
+        for (bits, whole_numbers, text) in [
+            (None, None, ""),
+            (bits, None, " with bits in 1.50 s"),
+            (None, whole_numbers, " with whole numbers in 0.02 s"),
+            (
+                bits,
+                whole_numbers,
+                " with whole numbers in 0.02 s, after 1.50 s with bits",
+            ),
+        ] {
+            let times = Times {
+                bits,
+                whole_numbers,
+            };
+            assert_eq!(times.to_string(), text);
+        }
+    }
+}

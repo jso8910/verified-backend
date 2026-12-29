@@ -108,7 +108,7 @@ impl Numbers {
         if width != 1 {
             return Err(ambiguous(format!("a condition has {width} bits: {expr:?}")));
         }
-        Ok(value.eq(Int::from_u64(1)))
+        Ok(is_one(&value))
     }
 
     fn translate(&mut self, expr: &Expr) -> Result<Number, Refusal> {
@@ -148,13 +148,17 @@ impl Numbers {
                 let value = is_zero(&b).ite(&a, &a.modulo(&b));
                 Ok(Number { value, width })
             }
+            // Only for conditions. With more bits, whole numbers have no such
+            // operation.
+            Expr::And(a, b) => self.logic(expr, a, b, |both| Bool::and(both)),
+            Expr::Or(a, b) => self.logic(expr, a, b, |both| Bool::or(both)),
+            Expr::Not(a) => match self.translate(a)? {
+                Number { value, width: 1 } => Ok(truth(&is_one(&value).not())),
+                _ => Err(unknown(expr)),
+            },
             Expr::Equal(a, b) => self.comparison(expr, a, b, |a, b| a.eq(b)),
             Expr::UnsignedLessThan(a, b) => self.comparison(expr, a, b, |a, b| a.lt(b)),
-            _ => {
-                let text = format!("{expr:?}");
-                let name = text.split(|c: char| !c.is_alphanumeric()).next();
-                Err(Refusal::Operation(name.unwrap_or_default().into()))
-            }
+            _ => Err(unknown(expr)),
         }
     }
 
@@ -211,9 +215,41 @@ impl Numbers {
         compare: impl Fn(&Int, &Int) -> Bool,
     ) -> Result<Number, Refusal> {
         let (a, b, _) = self.pair(expr, a, b)?;
-        let value = compare(&a, &b).ite(&Int::from_u64(1), &Int::from_u64(0));
-        Ok(Number { value, width: 1 })
+        Ok(truth(&compare(&a, &b)))
     }
+
+    /// An operation on two conditions.
+    fn logic(
+        &mut self,
+        expr: &Expr,
+        a: &Expr,
+        b: &Expr,
+        join: impl Fn(&[Bool]) -> Bool,
+    ) -> Result<Number, Refusal> {
+        match self.pair(expr, a, b)? {
+            (a, b, 1) => Ok(truth(&join(&[is_one(&a), is_one(&b)]))),
+            _ => Err(unknown(expr)),
+        }
+    }
+}
+
+/// A condition as a value of one bit.
+fn truth(condition: &Bool) -> Number {
+    Number {
+        value: condition.ite(&Int::from_u64(1), &Int::from_u64(0)),
+        width: 1,
+    }
+}
+
+/// An operation that has no translation here.
+fn unknown(expr: &Expr) -> Refusal {
+    let text = format!("{expr:?}");
+    let name = text.split(|c: char| !c.is_alphanumeric()).next();
+    Refusal::Operation(name.unwrap_or_default().into())
+}
+
+fn is_one(value: &Int) -> Bool {
+    value.eq(Int::from_u64(1))
 }
 
 fn is_zero(value: &Int) -> Bool {
@@ -352,6 +388,8 @@ mod tests {
         equal,
         unsigned_less_than,
     ];
+    /// Only for one bit.
+    const LOGIC: [Operation; 3] = [and_expr, or_expr, |a, _| not_expr(a)];
 
     fn claim<'c>(
         definitions: &'c [Definition],
@@ -406,6 +444,11 @@ mod tests {
                         compare(operation, a, b, width);
                     }
                 }
+            }
+        }
+        for operation in LOGIC {
+            for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                compare(operation, a, b, 1);
             }
         }
     }
@@ -532,8 +575,11 @@ mod tests {
         }
         let (operations, inner) = match width {
             2 => (&OPERATIONS[..5], 2),
-            // Results of comparisons can be compared again.
-            _ if depth > 1 && random.random() => (&OPERATIONS[5..], 1),
+            // Conditions can be joined, or compared again.
+            _ if depth > 1 && random.random() => match random.random() {
+                true => (&LOGIC[..], 1),
+                false => (&OPERATIONS[5..], 1),
+            },
             _ => (&OPERATIONS[5..], 2),
         };
         let operation = operations.choose(random).unwrap();
@@ -624,6 +670,7 @@ mod tests {
         let flags = flags.map(|(name, flag)| (name, flag(a.clone(), b.clone(), bit(), 8)));
         let others = [
             ("Not", not_expr(a.clone())),
+            ("Xor", xor_expr(bit(), bit())),
             ("Extract", extract(a.clone(), 3, 0)),
             ("Concat", concat([a.clone(), b.clone()])),
             ("ZeroExtend", zero_extend(a.clone(), 16)),

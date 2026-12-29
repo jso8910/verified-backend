@@ -2,7 +2,8 @@
 //! `vb model <isa>` prints what the generators know about a target.
 //! `vb check-rules <isa> <file>` tests hand-written rules on random inputs.
 //! `vb prove <isa> <file> --seconds <limit>` decides for each rule whether it is
-//! correct for all inputs. The limit is for one rule.
+//! correct for all inputs. The limit is for the solver and one rule. After bits have
+//! used it up, whole numbers get it again, so a rule can take twice as long.
 //! `vb generate <directory> [--rules <directory> --allow-unproved] <isa>...` writes
 //! LLVM targets. Only with rules can they compile programs.
 use std::{
@@ -140,7 +141,7 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
     let mut counts = [0; 5];
     for rule in &set.rules {
         let start = Instant::now();
-        let answer = prover::decide(model, rule, limit);
+        let answer = prover::decide(model, rule, None, limit);
         // The solver may know that a rule is right that random inputs hardly tested.
         let untested = match &answer {
             Ok(Decision {
@@ -151,11 +152,13 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
             }
             _ => String::new(),
         };
-        let (kind, answer) = match answer.map(|decision| decision.answer) {
-            Ok(Answer::Proved) => (0, "proved".into()),
-            Ok(Answer::Wrong(example)) => (1, format!("wrong: {example}")),
-            Ok(Answer::Unknown(reason)) => (2, format!("unknown: {reason}")),
-            Ok(Answer::Unsupported(reason)) => (3, format!("unsupported: {reason}")),
+        let (kind, answer) = match answer {
+            Ok(Decision { answer, times, .. }) => match answer {
+                Answer::Proved => (0, format!("proved{times}")),
+                Answer::Wrong(example) => (1, format!("wrong{times}: {example}")),
+                Answer::Unknown(reason) => (2, format!("unknown{times}: {reason}")),
+                Answer::Unsupported(reason) => (3, format!("unsupported: {reason}")),
+            },
             Err(error) => (4, format!("error: {error}")),
         };
         counts[kind] += 1;

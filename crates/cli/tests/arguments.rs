@@ -100,6 +100,17 @@ fn prints_an_answer_for_every_rule() {
         assert!(!is_success && text.contains(answer), "{text}{error}");
         assert!(error.contains(count), "{error}");
     }
+
+    // Bits are not enough for the second. Each answer says what was, and the times.
+    let quotient = "rewrite quotient\n (divu $a $b)\n (divu (sub $a (remu $a $b)) $b)";
+    let (is_success, text, _) = prove(format!("{sum}\n{quotient}"), "1");
+    assert!(is_success, "{text}");
+    let lines: Vec<_> = text.lines().collect();
+    assert!(lines[0].contains(": proved with bits in "), "{text}");
+    assert!(
+        lines[1].contains(": proved with whole numbers in ") && lines[1].ends_with(" s with bits"),
+        "{text}"
+    );
 }
 
 /// A rule that applies to nearly none of the random inputs is no pass, and only the
@@ -128,7 +139,8 @@ fn shows_rules_that_were_hardly_tested() {
         let text = String::from_utf8(proved.stdout).unwrap();
         assert!(proved.status.success(), "{text}");
         assert!(
-            text.contains(&format!(": proved\n  random inputs: {hidden}")),
+            text.contains(": proved with bits in ")
+                && text.contains(&format!(" s\n  random inputs: {hidden}")),
             "{text}"
         );
         assert!(

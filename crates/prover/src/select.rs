@@ -15,10 +15,7 @@
 //! The second way includes registers that the first one rules out, such as one
 //! for two equal values, and the first one mistakes that the second one hides,
 //! such as a value that is overwritten too early.
-use std::{
-    collections::{BTreeMap, HashMap},
-    time::{Duration, Instant},
-};
+use std::collections::{BTreeMap, HashMap};
 
 use isa_abi::elf::Formula;
 use isa_spec::{
@@ -44,6 +41,7 @@ use rules::{
 };
 
 use crate::{
+    method::Budget,
     question::{Calculate, Failure, Guarded, Question, chosen_register, implies, same_accesses},
     rewrite::stores,
 };
@@ -59,9 +57,8 @@ pub fn prove(
     model: &TargetModel,
     rule: &Rule,
     steps: &[Step],
-    limit: Duration,
+    budget: &Budget,
 ) -> Result<(), Failure> {
-    let deadline = Instant::now().checked_add(limit);
     check_implicit_writes(model, rule, steps)?;
     check_stack_pointer(model, steps)?;
     let registers = Registers::new(model, rule)?;
@@ -81,7 +78,7 @@ pub fn prove(
             held: vec![],
             instructions: vec![],
         };
-        run.prove(deadline)?;
+        run.prove(budget)?;
     }
     Ok(())
 }
@@ -156,7 +153,7 @@ struct Run<'r> {
 }
 
 impl Run<'_> {
-    fn prove(mut self, deadline: Option<Instant>) -> Result<(), Failure> {
+    fn prove(mut self, budget: &Budget) -> Result<(), Failure> {
         self.choose_registers()?;
         for index in 0..self.steps.len() {
             let instruction = self.instruction(index)?;
@@ -194,7 +191,7 @@ impl Run<'_> {
         parts.push(self.keeps_memory(&mut after, &stores)?);
         let has_result = pattern.has_result;
         self.question
-            .show(Some(after), parts, &has_result, deadline, |calculate| {
+            .show(Some(after), parts, &has_result, budget, |calculate| {
                 let mut case = self.question.case(calculate)?;
                 case.is_split = self.choice == Choice::NewForEachInstruction;
                 let placements = self.instructions.iter();

@@ -1,9 +1,6 @@
 //! What both kinds of rules have in common: unknown inputs, assumptions, and the
 //! way from an answer of the solver to an answer about the rule.
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::collections::HashMap;
 
 use isa_spec::{
     claim::Example,
@@ -17,7 +14,7 @@ use model::{
     conditions::{all, any, both, choose, either, negate},
     lost_access,
     places::{is_multiple, number, same_number},
-    sequence::{Requirement, RequirementKind, Semantics, Sequence, Verdict},
+    sequence::{Requirement, RequirementKind, Semantics, Sequence, Verdict, with_limit},
 };
 use rules::{
     Action, Node, Rule,
@@ -27,7 +24,10 @@ use rules::{
     tree::{Access, Side, Source, Tree, describe},
 };
 
-use crate::division::{self, Fact};
+use crate::{
+    division::{self, Fact},
+    method::Budget,
+};
 
 /// Why a rule is not proved.
 pub enum Failure {
@@ -177,25 +177,26 @@ impl<'q> Question<'q> {
         after: Option<Sequence>,
         mut parts: Vec<Expr>,
         has_result: &Expr,
-        deadline: Option<Instant>,
+        budget: &Budget,
         case: impl Fn(Calculate) -> Result<Case, String>,
     ) -> Result<(), Failure> {
         parts.push(self.are_valid.clone());
         let sequences: Vec<_> = [&self.before].into_iter().chain(&after).collect();
         let ask = |conclusion: &Expr| {
-            let left = deadline.map_or(Duration::MAX, |deadline| {
-                deadline.saturating_duration_since(Instant::now())
+            let verdict = budget.bits(|left| {
+                self.semantics.prove_with(
+                    &sequences,
+                    &self.assumptions,
+                    &self.facts,
+                    conclusion,
+                    left,
+                    &|claim| budget.whole_numbers(claim),
+                )
             });
-            let verdict = self.semantics.prove_with_facts(
-                &sequences,
-                &self.assumptions,
-                &self.facts,
-                conclusion,
-                left,
-            );
             verdict.map_err(Failure::Error)
         };
         let unknown = |requirement: Option<(usize, Requirement)>, reason| {
+            let reason = with_limit(reason, budget.limit);
             Failure::Unknown(match requirement {
                 Some((
                     _,

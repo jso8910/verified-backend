@@ -10,7 +10,7 @@ use isa_spec::instruction_semantics::{
     read_fixed_register, read_memory, read_register_field, register_field, select, sub,
 };
 use model::TargetModel;
-use prover::{Answer, NEVER, contradiction, decide, prove};
+use prover::{Answer, Method, NEVER, contradiction, decide, prove, prove_with};
 use rules::{
     RuleSet,
     operation::{OPERATIONS, Operation},
@@ -833,6 +833,52 @@ fn a_timeout_is_not_a_proof() {
     });
 }
 
+/// Whole numbers get what bits leave open, and nothing else.
+#[test]
+fn whole_numbers_come_after_bits() {
+    let limit = Duration::from_secs(2);
+    let ask = |rule: &str, method| {
+        toymin().with(|model| {
+            let set = RuleSet::parse(model, rule).unwrap();
+            prove_with(model, &set.rules[0], method, limit).unwrap()
+        })
+    };
+    let rewrite = |pattern: &str, replacement: &str| {
+        format!("rewrite rule\n (divu {pattern})\n ({replacement})")
+    };
+    let [bits, whole] = [Method::Bits, Method::WholeNumbers].map(Some);
+
+    let right = rewrite("$a $b", "divu (sub $a (remu $a $b)) $b");
+    let (answer, times) = ask(&right, None);
+    assert_eq!(answer, Answer::Proved);
+    assert!(times.bits.unwrap() > limit / 2 && times.whole_numbers.is_some());
+    let (answer, times) = ask(&right, bits);
+    assert!(matches!(answer, Answer::Unknown(_)), "{answer:?}");
+    assert_eq!(times.whole_numbers, None);
+    let (answer, times) = ask(&right, whole);
+    assert_eq!((answer, times.bits), (Answer::Proved, None));
+
+    // Bits need no help here.
+    let (answer, times) = ask("rewrite easy\n (add $a $b)\n (add $b $a)", None);
+    assert_eq!((answer, times.whole_numbers), (Answer::Proved, None));
+
+    // The second and third are only wrong if a product wraps around.
+    for (pattern, replacement) in [
+        ("$a $b", "divu (add $a (remu $a $b)) $b"),
+        ("(mul $a $b) $b", "sub (add $a $b) $b"),
+        ("(divu $a $b) $c", "divu $a (mul $b $c)"),
+    ] {
+        let (answer, _) = ask(&rewrite(pattern, replacement), whole);
+        is_wrong(Ok(answer), &["$a = 0x", "$b = 0x"]);
+    }
+
+    // The answer names an operation that is missing, and bits do not step in.
+    let (answer, times) = ask("rewrite and\n (and $a $b)\n (and $b $a)", whole);
+    let reason = "whole numbers do not know `And`";
+    assert_eq!(answer, Answer::Unknown(reason.into()));
+    assert_eq!(times, Default::default());
+}
+
 /// A counterexample names every input and what each side gave.
 #[test]
 fn counterexamples_are_complete() {
@@ -991,7 +1037,7 @@ fn random_inputs_come_first() {
             assert_eq!(tested, test(model, rule, RUNS));
             let hurried = test_within(model, rule, RUNS, Duration::ZERO);
             assert_eq!(hurried, Err(Failure::Timeout(Inputs::default())));
-            let decision = decide(model, rule, limit).unwrap();
+            let decision = decide(model, rule, None, limit).unwrap();
             // The second is over early on a busy computer.
             if let Ok(_) | Err(Failure::Example(_)) = decision.tested {
                 assert_eq!(decision.tested, tested);

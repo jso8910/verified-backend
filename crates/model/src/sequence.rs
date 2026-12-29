@@ -146,22 +146,36 @@ impl<'a> Semantics<'a> {
         conclusion: &Expr,
         limit: Duration,
     ) -> Result<Verdict, String> {
-        self.prove_with_facts(sequences, assumptions, &[], conclusion, limit)
+        let nothing_more = |_: &Claim| Ok(None);
+        self.prove_with(
+            sequences,
+            assumptions,
+            &[],
+            conclusion,
+            limit,
+            &nothing_more,
+        )
     }
 
-    /// Like [`Self::prove`], with facts about products, quotients and remainders
-    /// that the solver does not find by itself.
+    /// Like [`Self::prove`], with help for the solver.
     ///
+    /// `facts` are about products, quotients and remainders. The solver does not find
+    /// them by itself.
     /// Each fact must be true in every state, whatever the assumptions are, and the
     /// caller must have a proof of it. Nothing here checks that. Like an assumption,
     /// it must not be about a value that an instruction calculates.
-    pub fn prove_with_facts(
+    ///
+    /// `otherwise` gets each question that is still open when the time is over. It
+    /// must answer exactly this question, or say `None`. So its time comes on top of
+    /// `limit`.
+    pub fn prove_with(
         &self,
         sequences: &[&Sequence],
         assumptions: &[Expr],
         facts: &[Expr],
         conclusion: &Expr,
         limit: Duration,
+        otherwise: &dyn Fn(&Claim) -> Result<Option<Answer>, String>,
     ) -> Result<Verdict, String> {
         let deadline = Instant::now().checked_add(limit);
         let mut sources = sequences.iter();
@@ -282,6 +296,21 @@ impl<'a> Semantics<'a> {
                     }
                 }
             };
+            let answer = match answer {
+                Answer::Unknown(
+                    Unknown::Conclusion(Reason::TimeLimit(_))
+                    | Unknown::Assumptions(Reason::TimeLimit(_)),
+                ) => {
+                    let claim = Claim {
+                        definitions: &needed(&[part])?,
+                        assumptions,
+                        conclusion: part,
+                        data_endianness: self.model.machine.data_endianness,
+                    };
+                    otherwise(&claim)?.unwrap_or(answer)
+                }
+                answer => answer,
+            };
             let requirement = requirement.map(|(index, requirement)| (index, requirement.clone()));
             return Ok(match (answer, requirement) {
                 (Answer::AlwaysTrue, _) => continue,
@@ -295,14 +324,7 @@ impl<'a> Semantics<'a> {
                     }
                 }
                 (Answer::Unknown(reason), requirement) => {
-                    let whole = |reason| match reason {
-                        Reason::TimeLimit(_) => Reason::TimeLimit(limit),
-                        Reason::Solver(_) => reason,
-                    };
-                    let reason = match reason {
-                        Unknown::Conclusion(reason) => Unknown::Conclusion(whole(reason)),
-                        Unknown::Assumptions(reason) => Unknown::Assumptions(whole(reason)),
-                    };
+                    let reason = with_limit(reason, limit);
                     Verdict::Unknown {
                         requirement,
                         reason,
@@ -923,6 +945,18 @@ impl Sequence<'_> {
                 choose(here, byte, before)
             })
         })
+    }
+}
+
+/// The reason with the whole limit, and not only what one question got of it.
+pub fn with_limit(reason: Unknown, limit: Duration) -> Unknown {
+    let whole = |reason| match reason {
+        Reason::TimeLimit(_) => Reason::TimeLimit(limit),
+        Reason::Solver(_) => reason,
+    };
+    match reason {
+        Unknown::Conclusion(reason) => Unknown::Conclusion(whole(reason)),
+        Unknown::Assumptions(reason) => Unknown::Assumptions(whole(reason)),
     }
 }
 

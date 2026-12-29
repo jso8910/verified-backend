@@ -14,6 +14,7 @@
 //! added with [`question::Question::assume`], beside a comment that says why it
 //! always holds.
 mod division;
+mod method;
 mod question;
 mod rewrite;
 mod select;
@@ -27,7 +28,10 @@ use rules::{
     test::{self, test_within},
 };
 
+use method::Budget;
 use question::Failure;
+
+pub use method::{Method, Times};
 
 /// What is known about a rule. Only one of these lets it be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +54,8 @@ pub const NEVER: &str = "it can never apply";
 pub struct Decision {
     pub tested: Result<test::Inputs, test::Failure>,
     pub answer: Answer,
+    /// Of the solver.
+    pub times: Times,
 }
 
 /// How many random inputs a rule gets before the solver.
@@ -58,14 +64,28 @@ const RUNS: usize = 1000;
 const RANDOM_LIMIT: Duration = Duration::from_secs(1);
 
 /// Decides about one rule. The solver only runs if random inputs show nothing
-/// wrong, and has about `limit` for its part.
+/// wrong. `method` and `limit` are those of [`prove_with`].
 ///
 /// Random inputs never make a rule count as proved.
-pub fn decide(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Decision, String> {
+pub fn decide(
+    model: &TargetModel,
+    rule: &Rule,
+    method: Option<Method>,
+    limit: Duration,
+) -> Result<Decision, String> {
     check(model, rule)?;
     let tested = test_within(model, rule, RUNS, RANDOM_LIMIT);
-    let answer = combine(&tested, || prove(model, rule, limit))?;
-    Ok(Decision { tested, answer })
+    let mut times = Times::default();
+    let answer = combine(&tested, || {
+        let (answer, used) = prove_with(model, rule, method, limit)?;
+        times = used;
+        Ok(answer)
+    })?;
+    Ok(Decision {
+        tested,
+        answer,
+        times,
+    })
 }
 
 /// The answer after random inputs. Asks the solver if they show nothing wrong. Both
@@ -120,23 +140,40 @@ pub fn contradiction(
     }
 }
 
-/// Decides about one rule with the solver alone, in about `limit` at most.
+/// Decides about one rule with the solver alone. See [`prove_with`], without a
+/// chosen method.
+pub fn prove(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Answer, String> {
+    prove_with(model, rule, None, limit).map(|(answer, _)| answer)
+}
+
+/// Decides about one rule with the solver alone, and says how long that took.
+///
+/// Without a chosen method, the solver gets bits. If they need more than `limit`,
+/// whole numbers get up to `limit` again for what is still open. A chosen method
+/// is the only one.
 ///
 /// An error means that there is no answer: the rule can never apply, it is not a
 /// rule at all, or the prover itself has a mistake.
-pub fn prove(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Answer, String> {
+pub fn prove_with(
+    model: &TargetModel,
+    rule: &Rule,
+    method: Option<Method>,
+    limit: Duration,
+) -> Result<(Answer, Times), String> {
     check(model, rule)?;
+    let budget = Budget::new(method, limit);
     let answer = match &rule.action {
-        Action::Select(steps) => select::prove(model, rule, steps, limit),
-        Action::Rewrite(replacement) => rewrite::prove(model, rule, replacement, limit),
+        Action::Select(steps) => select::prove(model, rule, steps, &budget),
+        Action::Rewrite(replacement) => rewrite::prove(model, rule, replacement, &budget),
     };
-    match answer {
-        Ok(()) => Ok(Answer::Proved),
-        Err(Failure::Wrong(example)) => Ok(Answer::Wrong(example)),
-        Err(Failure::Unknown(reason)) => Ok(Answer::Unknown(reason)),
-        Err(Failure::Unsupported(reason)) => Ok(Answer::Unsupported(reason)),
-        Err(Failure::Error(error)) => Err(error),
-    }
+    let answer = match answer {
+        Ok(()) => Answer::Proved,
+        Err(Failure::Wrong(example)) => Answer::Wrong(example),
+        Err(Failure::Unknown(reason)) => Answer::Unknown(budget.explain(reason)),
+        Err(Failure::Unsupported(reason)) => Answer::Unsupported(reason),
+        Err(Failure::Error(error)) => return Err(error),
+    };
+    Ok((answer, budget.times()))
 }
 
 #[cfg(test)]

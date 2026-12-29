@@ -2,12 +2,12 @@
 //! runs of the real instructions.
 mod common;
 
-use std::{collections::HashMap, thread, time::Duration};
+use std::{cell::Cell, collections::HashMap, thread, time::Duration};
 
 use common::{Before, Checker, Step, TestState, form_index, toys::*};
 use isa_abi::Abi;
 use isa_spec::{
-    claim::{Reason, Unknown},
+    claim::{Answer, Claim, Reason, Unknown},
     evaluator::{ReadState, evaluate_with_endianness},
     instruction_semantics::*,
     machine::{Endianness, Machine},
@@ -554,7 +554,15 @@ fn a_fact_relates_products() {
     let fact = [about(unsigned_divide(a.clone(), b.clone()))];
     let ask = |assumptions: &[Expr], facts: &[Expr], conclusion: &Expr| {
         let limit = Duration::from_secs(5);
-        semantics.prove_with_facts(&[&sequence], assumptions, facts, conclusion, limit)
+        let nothing_more = |_: &Claim| Ok(None);
+        semantics.prove_with(
+            &[&sequence],
+            assumptions,
+            facts,
+            conclusion,
+            limit,
+            &nothing_more,
+        )
     };
     let is_a = |value: &Expr| equal(value.clone(), a.clone());
     let is_divisor = |value| equal(b.clone(), constant(value, 32));
@@ -574,6 +582,56 @@ fn a_fact_relates_products() {
     // Like an assumption, a fact cannot be about what an instruction calculates.
     let error = ask(&[], &[about(quotient)], &is_a(&sum)).unwrap_err();
     assert!(error.contains("that an instruction calculates"), "{error}");
+}
+
+/// Without any time, every question is for the other solver. If that one is Z3 with
+/// bits again, the verdict must be the same.
+#[test]
+fn another_solver_gets_the_same_questions() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let start = value(&mut sequence, &x(6));
+    push(&model, &mut sequence, "SW", &[x(6), constant(0, 12), x(6)]);
+    push(&model, &mut sequence, "LW", &[x(7), constant(0, 12), x(6)]);
+    push(&model, &mut sequence, "MUL", &[x(8), x(6), x(7)]);
+    let product = value(&mut sequence, &x(8));
+    let square = equal(product.clone(), mul(start.clone(), start.clone()));
+    let is_zero = equal(product, constant(0, 32));
+    let aligned = is_aligned(start.clone());
+    let impossible = [aligned.clone(), equal(start, constant(1, 32))];
+
+    let mut counts = vec![];
+    for (assumptions, conclusion) in [
+        (&impossible[..1], square.clone()),
+        (&impossible[..1], and_expr(square.clone(), is_zero)),
+        (&[], square.clone()),
+        (&impossible, square.clone()),
+    ] {
+        let expected = prove(&semantics, &[&sequence], assumptions, &conclusion);
+        let count = Cell::new(0);
+        let ask = |answer: &dyn Fn(&Claim) -> Option<Answer>| {
+            let answer = |claim: &Claim| {
+                count.set(count.get() + 1);
+                Ok(answer(claim))
+            };
+            let zero = Duration::ZERO;
+            let sequences = [&sequence];
+            semantics.prove_with(&sequences, assumptions, &[], &conclusion, zero, &answer)
+        };
+        let verdict = ask(&|claim| Some(claim.check(LIMIT).unwrap())).unwrap();
+        // The examples can differ.
+        let kind = std::mem::discriminant;
+        assert_eq!(kind(&verdict), kind(&expected), "{verdict:?} {expected:?}");
+        counts.push(count.take());
+        // One open question is enough for no proof.
+        let verdict = ask(&|_| None).unwrap();
+        assert!(matches!(verdict, Verdict::Unknown { .. }), "{verdict:?}");
+        assert_eq!(count.get(), 1);
+    }
+    // Two requirements, and then each part of the conclusion, until one fails.
+    assert_eq!(counts, [3, 4, 1, 1]);
 }
 
 /// Requirements of a sequence that is not in the list are not shown. This must
