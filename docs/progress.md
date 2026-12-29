@@ -50,9 +50,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Questions | Block |
-|---|---|
-| [Q75](questions.md#q75-the-design-of-the-check-at-the-end-of-each-compilation), the design of a check at the end of each compilation | Only this check |
+None.
 
 ## 3. Instructions
 
@@ -303,6 +301,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q74: [attacks on the harness](decisions.md#attacks-on-the-harness) before its first full run
 - 29 December 2026: [rules that change less](decisions.md#rules-that-change-less) are preferred
 - 29 December 2026: [a measurement after step 6](next-steps.md#7-is-a-peephole-step-worth-it) shows whether peephole rules are worth it
+- 29 December 2026, Q75: [the check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) is always switched on, if it costs at most 2%
+- 29 December 2026: four agents may write code until one of them finishes, then three again
 
 ## 5. Merged pull requests
 

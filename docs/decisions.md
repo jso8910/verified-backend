@@ -404,9 +404,42 @@ Decided on 29 December 2026. Not built.
 **Random tests are not the answer to whether proved rules work together.** They only look for mistakes in the C++ code. The answer is an argument and a check:
 
 - **The argument** is in [what a proof depends on](trust.md#why-proved-rules-also-work-together). For each cause that can still break it, the page says what prevents it, what is only trusted, and whether the check would notice.
-- **The check** is a safety net that does not depend on the list of places that insert code, because people made that list. It is a pass of our backend at the very end of each compilation, as a fixed template, without a change to LLVM. It is wanted in principle, and [its design is an open question](questions.md#q75-the-design-of-the-check-at-the-end-of-each-compilation).
+- **The check** is a safety net that does not depend on the list of places that insert code, because people made that list. It is a pass of our backend at the very end of each compilation, as a fixed template, without a change to LLVM. It is always switched on. [Its design](#the-check-at-the-end-of-each-compilation) is decided.
 - **A test fails if a template inserts instructions in a place that is not on [the list](prover.md).**
 - **Then random mixes and hard conditions.** A hidden option of the compiler picks at random among all rules that fit, and others leave few registers, make frames larger or let jumps reach less far. The seed is saved with each failure, so that it can be repeated. The rules that no seed used are listed. The number of seeds is proposed after measuring.
+
+### The check at the end of each compilation
+
+Decided on 29 December 2026. Not built. It comes after the prover is merged, as part of phase A.
+
+**When it runs:** as the last pass, after delay slots are filled. Only printing comes later. The window that it watches is small: LLVM's passes that change registers are already done when a rule is expanded. After that come the placement of blocks, words near the code, long jumps, conditional branches and delay slots.
+
+**What it needs:** when `Rules.cpp` writes the instructions of a rule after register allocation, it marks each one with the rule, a number for this use of it, and its position. The table of the rule says which instruction passes which value to which.
+
+**What it checks:**
+
+1. **Values inside a rule.** For each value that an instruction reads, it finds the last instruction that wrote this register or flag, on every path. It must be the one that the rule names. If the value comes from before the rule, nothing may have written it since the rule began. This also finds two values in one register that must be apart.
+2. **Code that our backend adds late,** such as copies, stack frames and long jumps. It works out itself which registers and flags are still needed, from the end of the function backwards. An added instruction may change only its result and what nobody needs.
+3. **All instructions of a rule are there, in their order,** and nothing between them stores to memory.
+
+It takes what each instruction reads and writes from tables that come from the ISA specification, and not from LLVM's descriptions.
+
+**What it cannot see:**
+
+- a rule that was used in the wrong place or with a wrong constant
+- a mistake in the ISA specification or in the table of a rule, because it uses both
+- rules that do not stay together, and everything before registers are allocated
+- whether two addresses are the same
+- mistakes while printing, and in the assembler and linker
+
+**Always switched on,** if it costs at most 2% of `llc`'s time. If it is more, the designer decides again. Only this protects users, because our tests cannot contain their programs. The cost is also given as a share of the whole time of `clang -O2`. An estimate is 1 to 2% of `llc`'s time, because passes that go through every instruction once need about that much.
+
+**If a mark is lost,** the check cannot say anything about this rule. That is an internal error too, so that the safety net has no holes that nobody sees. The marks must survive when LLVM copies or moves an instruction, which needs a trial first. If they do not, it becomes a question again.
+
+**Before it is switched on:**
+
+- Deliberate mistakes test the check itself. One of them is [the original mistake](#details-of-proofs): a copy that changes flags is put back in the middle of a rule, and the check must find it.
+- It runs on all test programs without a false alarm.
 
 ### Rules that change less
 

@@ -81,7 +81,7 @@ Each proof is about one rule alone. Why is a whole function right then?
 
 **It needs one thing:** each rule must run as it was proved. Four causes can break that:
 
-| Cause | What prevents it | What is only trusted | Would [the check](questions.md#q75-the-design-of-the-check-at-the-end-of-each-compilation) notice? |
+| Cause | What prevents it | What is only trusted | Would [the check](decisions.md#the-check-at-the-end-of-each-compilation) notice? |
 |---|---|---|---|
 | **a. Something is inserted, moved or replaced in the middle of a rule** | If instructions pass flags or fixed registers, they stay one instruction until all of LLVM's passes that change registers are done. After that, only a few passes run. Other rules are proved for this case: each instruction gets new registers, and only the values stay. | LLVM, and [the list of places](prover.md) where our C++ inserts code | Yes, for rules that stay together. No for others. |
 | **b. The registers are not what the proof assumed** | LLVM gets the classes and restrictions of each operand. `Rules.cpp` checks again after registers are allocated. | LLVM's register allocation | Yes, for rules that stay together, also for two values in one register. No for others. |
