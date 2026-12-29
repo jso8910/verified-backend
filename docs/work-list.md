@@ -63,14 +63,18 @@ Plain C has no fixed-point numbers, but Clang's `-ffixed-point` and LLVM IR do. 
 
 ### What the first version checks
 
-It goes through the 24 entries of phase 1. An entry is covered if a rule for its operation applies to any operands. A `rewrite` counts only if everything in its replacement is covered too, and a rewrite into itself never counts. For an operation with a number in a replacement, such as a rotation by 8, a rule for this number is enough. For constants, it tries many numbers. `vb check-rules` prints what is missing, and `vb generate` refuses such a rule file.
+It goes through the 24 entries of phase 1. An entry is covered if a rule for its operation applies to any operands. If there are rewrites of the operation, everything in the replacement of each one must be covered too, also for a rewrite only for some operands: the compiler tries no other rule after a rewrite. So one bad rewrite makes the operation count as missing, even if another rule covers it. For an operation with a number in a replacement, such as a rotation by 8, a rule for this number is enough. For constants, it tries many numbers, and follows rewrites into other constants.
+
+This is stricter than necessary: a rewrite that leads back to its own operation is always refused, even if its condition makes that end. An example is an addition of a large constant that becomes two additions of small ones.
+
+`vb check-rules` prints what is missing, and `vb generate` refuses such a rule file.
 
 It lacks:
 
 - **All constants and offsets.** It tries many numbers, so it can miss one that no rule covers. Z3 can decide this for all of them.
 - **What frames, spills and copies need.** For example, a copy must not need a third register. Today such a gap appears only when LLVM compiles a program.
 - **Rules that are never used**, because another rule always wins or because LLVM never makes such a pattern. These are not wrong, but they are wasted work, and nothing reports them.
-- **Rewrites only for some operands**, such as an addition of a large constant. The compiler tries no other rule after one of them, so an operation in its replacement without a rule is an error while compiling. Only rewrites that another replacement uses are checked.
+- **Comparisons that are rewritten into each other forever.** RV32IM's rules rewrite `(eq $a $b)` into `(eq (xor $a $b) 0)`, which ends because a better rule takes a comparison with 0. Without that rule, the compiler would never finish. The other operations in such a replacement are checked.
 - **What is only slow.** An operation with a fallback, such as a multiplication that calls a library function, is optional. The list should show it if the ISA might do better. It also does not say that a rule only for some operands, such as rotation by a constant, has no effect without one for all.
 - **A form that a program can read**, with the pattern that a rule needs for each entry.
 

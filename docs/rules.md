@@ -62,7 +62,7 @@ All values have 32 bits, because LLVM has already split or extended the others. 
 - **Result**: the result has no meaning, and neither has anything calculated from it, except by a `select` that does not choose it. The operation does nothing else. A rule for it may give any result there too, but must not trap or write to memory.
 - **Behavior**: the program must never do this, and an instruction may trap.
 
-[Decisions](decisions.md) says how a rewrite must treat both.
+[Decisions](decisions.md) says how a rewrite must treat both. For `bfxu` and `bfxs`, LLVM's documentation gives the allowed range, but not what happens outside it, and LLVM only makes constants inside. That only the result is undefined there is our choice, which the designer has not confirmed yet.
 
 [The work list](work-list.md#the-catalogue) says which operations need a rule, and what LLVM does without one for the others.
 

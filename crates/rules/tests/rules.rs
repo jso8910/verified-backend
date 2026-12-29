@@ -443,6 +443,98 @@ fn rewrites_of_optional_operations_need_rules() {
     for rule in refused {
         assert_eq!(missing(&format!("{rule}\n{swap}")), ["`bswap`"], "{rule}");
     }
+    // The compiler calculates with signed constants, and does not use a rule for
+    // a fixed register for another result.
+    let last = "rewrite bswap\n (bswap $a)\n (rotr $a 0xffffffff)\n";
+    let below = |sign: &str| constant.replace("#c)\n", &format!("#c)\n if c {sign} 0\n"));
+    assert_eq!(missing(&format!("{}\n{last}", below("<"))), [""; 0]);
+    assert_eq!(missing(&format!("{}\n{last}", below(">"))), ["`bswap`"]);
+    let select = |into: &str, result: &str| {
+        let rule = format!("select rotr\n (rotr $a #c){into}\n ADDI rd={result} ra=$a imm=0\n");
+        missing(&format!("{rule}\n{last}"))
+    };
+    assert_eq!(select("", "$dst"), [""; 0]);
+    assert_eq!(select(" -> sp", "sp"), ["`bswap`"]);
+
+    // The compiler tries no other rule after a rewrite, so one that does not work
+    // spoils an operation with a rule for any operands.
+    let rotr_8 = "rewrite rotr_8\n (rotr $a 8)\n (rotl $a 24)\n";
+    let found = missing(&[general, rotr_8, swap].join("\n"));
+    assert_eq!(found, ["`rotr`", "`bswap`"]);
+    let rotl_a = "rewrite rotl_a\n (rotl $a $b)\n (fshl $a $a $b)\n";
+    let rotl_b = "rewrite rotl_b\n (rotl $a $b)\n \
+        (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))\n";
+    assert_eq!(missing(rotl_b), [""; 0]);
+    assert_eq!(missing(&[rotl_a, rotl_b].join("\n")), ["`rotl`"]);
+    let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n (sub (rotl $a 0) #(-c))\n";
+    assert!(missing(add).contains(&"`add`".into()));
+    // This one would end, but nothing checks that.
+    let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n \
+        (add (add $a 100000) #(c - 100000))\n";
+    assert!(missing(add).contains(&"`add`".into()));
+}
+
+/// The same for constants, symbols, comparisons and branches.
+#[test]
+fn other_rewrites_need_rules() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let basic = include_str!("../../../tests/unproved-rules/toymin.rules");
+    let missing = |rule: &str| {
+        let set = RuleSet::parse(&model, &format!("{basic}\n{rule}\n")).unwrap();
+        set.missing(&model).unwrap()
+    };
+    let contains = |rule: &str, name: &str| {
+        let found = missing(rule);
+        assert!(
+            found.iter().any(|n| n.starts_with(name)),
+            "{rule}: {found:?}"
+        );
+    };
+    // A constant from two others. Only one of them has a rule for its operation.
+    let halves = "rewrite halves\n (value #c)\n if (c & 0xffff) != 0 && c > 0xffff\n ";
+    let good = format!("{halves}(or #(c & 0xffff0000) #(c & 0xffff))\n");
+    assert_eq!(missing(&good), [""; 0]);
+    contains(
+        &format!("{halves}(rotl #(c & 0xffff0000) #(c & 0xffff))\n"),
+        "a constant",
+    );
+    // Into itself, and into one that leads back.
+    contains(
+        "rewrite same\n (value #c)\n if c > 0xffff\n (or #c 0)\n",
+        "the constant",
+    );
+    contains(
+        "rewrite pair\n (value #c)\n if c > 0xffff\n (xor #(c ^ 1) 1)\n",
+        "the constant",
+    );
+
+    contains(
+        "rewrite bad_symbol\n (value @s)\n (rotl @s 0)\n",
+        "the address of a symbol",
+    );
+    contains(
+        "rewrite bad_ltu\n (ltu $a $b)\n (ltu (rotl $a 0) $b)\n",
+        "`ltu`",
+    );
+    contains(
+        "rewrite bad_select\n (select (ltu $a $b) $c $d)\n (select (ltu $a $b) (rotl $c 0) $d)\n",
+        "`select`",
+    );
+    let branch = "rewrite other_branch\n (branch (ltu $a #c) @l)\n ";
+    assert_eq!(
+        missing(&format!("{branch}(branch (ne (ltu $a #c) 0) @l)\n")),
+        [""; 0]
+    );
+    contains(
+        &format!("{branch}(branch (ne (rotl $a #c) 0) @l)\n"),
+        "a branch on `ltu`",
+    );
+    // The compiler can swap the operands, so this never ends.
+    contains(
+        &format!("{branch}(branch (gtu #c $a) @l)\n"),
+        "a branch on `ltu`",
+    );
 }
 
 #[test]

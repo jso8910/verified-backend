@@ -404,8 +404,8 @@ impl Operation {
         Ok(is_defined.then_some(value))
     }
 
-    /// When C and LLVM give the operation a result. A rule may do anything in
-    /// other cases.
+    /// When C and LLVM define the operation. `definedness` says what a rule may do
+    /// in other cases.
     pub fn is_defined(self, operands: &[Expr]) -> Expr {
         let condition = self.definedness(operands);
         condition.map_or(bool_const(true), |(is_defined, _)| is_defined)
@@ -439,6 +439,9 @@ impl Operation {
                 (not_expr(is(0, 0)), Undefined::Result)
             }
             Self::Ternary(Ternary::ExtractUnsigned | Ternary::ExtractSigned) => {
+                // LLVM's documentation gives this range, but not what happens
+                // outside it. LLVM only makes constants inside, and treats the
+                // operations as free of side effects (provisional, Q42).
                 // If the sum overflows, it is less than `lsb`.
                 let end = add(operand(1), operand(2));
                 let is_defined = and_expr(

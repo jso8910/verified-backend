@@ -309,16 +309,20 @@ pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
 
     // An unsigned number can be only a fraction.
     let multiplications = [
-        ("smul.fix", true, [0, 1, 15, 16, 31].as_slice()),
-        ("umul.fix", false, &[0, 1, 15, 16, 31, 32]),
+        ("smul.fix", true, 32, [0, 1, 15, 16, 31].as_slice()),
+        ("umul.fix", false, 32, &[0, 1, 15, 16, 31, 32]),
+        ("smul.fix", true, 8, &[0, 1, 4, 7]),
+        ("umul.fix", false, 8, &[0, 1, 4, 7, 8]),
+        ("smul.fix", true, 16, &[0, 1, 8, 15]),
+        ("umul.fix", false, 16, &[0, 1, 8, 15, 16]),
     ];
     let mut functions = vec![];
     let mut code = String::new();
-    for (intrinsic, is_signed, scales) in multiplications {
+    for (intrinsic, is_signed, bits, scales) in multiplications {
         for scale in scales {
             let name = format!("f{}", functions.len());
-            code += &function(&name, intrinsic, 32, *scale);
-            functions.push((name, is_signed, *scale));
+            code += &function(&name, intrinsic, bits, *scale);
+            functions.push((name, is_signed, 32 - bits, *scale));
         }
     }
     let mut rng = StdRng::seed_from_u64(17);
@@ -328,12 +332,12 @@ pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
         let arguments = [level, "-verify-machineinstrs"];
         let program = run::compile(model, tools, &name, &code, &arguments, &library);
         let mut caller = program.caller();
-        for (name, is_signed, scale) in &functions {
+        for (name, is_signed, unused, scale) in &functions {
             let mut inputs: Vec<[u32; 2]> = vec![];
             for a in SPECIAL {
                 inputs.extend(SPECIAL.map(|b| [a, b]));
             }
-            for _ in 0..500 {
+            for _ in 0..1000 {
                 // Numbers of all sizes, because large ones often overflow.
                 inputs.push([0; 2].map(|_| rng.random::<u32>() >> rng.random_range(0..32)));
                 inputs
@@ -342,8 +346,8 @@ pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
             let mut defined = 0;
             for input in inputs {
                 let value = |word: u32| match is_signed {
-                    true => i128::from(word as i32),
-                    false => i128::from(word),
+                    true => i128::from((word as i32) << unused >> unused),
+                    false => i128::from(word << unused >> unused),
                 };
                 let product = value(input[0]) * value(input[1]);
                 let below = product >> scale;

@@ -184,16 +184,25 @@ impl RuleSet {
     /// Constants are covered if some rule applies to each of many numbers, so
     /// this can miss one.
     pub fn missing(&self, model: &TargetModel) -> Result<Vec<String>, String> {
+        let coverage = Coverage {
+            rules: &self.rules,
+            model,
+            missing_constant: self.missing_constant(model)?,
+        };
         let mut missing = vec![];
         for need in Need::all() {
             // The legalizer keeps an operation that a rule answers, also if that is
             // a rewrite into operations without rules.
             let has_rule = self.rules.iter().any(|rule| rule.answers(need));
-            let is_optional = need.has_branch() || (need.is_replaced() && !has_rule);
-            if is_optional || self.covers(model, need, &mut vec![])? {
+            let is_covered = if need.has_branch() {
+                coverage.rewrites_work(need, &mut vec![])?
+            } else {
+                (need.is_replaced() && !has_rule) || coverage.covers(need, &mut vec![])?
+            };
+            if is_covered {
                 continue;
             }
-            missing.push(match (need, self.constant_missing(model)?) {
+            missing.push(match (need, coverage.missing_constant) {
                 (Need::Constant, Some(word)) => format!("the constant {word:#x}"),
                 _ => need.name(),
             });
@@ -201,101 +210,8 @@ impl RuleSet {
         Ok(missing)
     }
 
-    fn covers(
-        &self,
-        model: &TargetModel,
-        need: Need,
-        open: &mut Vec<Need>,
-    ) -> Result<bool, String> {
-        // A rewrite into itself never ends.
-        if open.contains(&need) {
-            return Ok(false);
-        }
-        open.push(need);
-        let mut covered = false;
-        for rule in &self.rules {
-            covered |= rule.answers(need)
-                && match &rule.action {
-                    Action::Select(_) => true,
-                    Action::Rewrite(node) => self.covers_node(model, node, open)?,
-                };
-        }
-        if need == Need::Constant {
-            covered = self.constant_missing(model)?.is_none();
-        }
-        open.pop();
-        Ok(covered)
-    }
-
-    /// Whether rules cover everything in a replacement.
-    fn covers_node(
-        &self,
-        model: &TargetModel,
-        node: &Node,
-        open: &mut Vec<Need>,
-    ) -> Result<bool, String> {
-        let need = match node {
-            Node::Operation(operation, operands) => {
-                for operand in operands {
-                    if !self.covers_node(model, operand, open)? {
-                        return Ok(false);
-                    }
-                }
-                match (operation, &operands[..]) {
-                    (Operation::Value, _) => return Ok(true),
-                    (Operation::Branch, [Node::Operation(Operation::Compare(c), _), ..]) => {
-                        Need::Branch(*c)
-                    }
-                    _ => Need::Operation(*operation),
-                }
-            }
-            Node::Constant(_) | Node::Number(_) => Need::Constant,
-            Node::Symbol(_) => Need::Symbol,
-            Node::Register(_) | Node::Fixed(_) | Node::Label(_) => return Ok(true),
-        };
-        Ok(need.has_branch()
-            || self.covers(model, need, open)?
-            || self.covers_numbers(model, node, open)?)
-    }
-
-    /// Whether a rule applies to an operation with exactly these numbers, such as
-    /// a rotation by 8. Its operands must be covered.
-    fn covers_numbers(
-        &self,
-        model: &TargetModel,
-        node: &Node,
-        open: &mut Vec<Need>,
-    ) -> Result<bool, String> {
-        let Node::Operation(operation, operands) = node else {
-            return Ok(false);
-        };
-        let need = Need::Operation(*operation);
-        if open.contains(&need) {
-            return Ok(false);
-        }
-        open.push(need);
-        let mut applies = false;
-        let mut all_work = true;
-        for rule in &self.rules {
-            let Node::Operation(found, _) = &rule.pattern else {
-                continue;
-            };
-            if found != operation {
-                continue;
-            }
-            applies |= rule.applies_to(model, operands)?;
-            // The compiler does not try another rule after a rewrite. This does not
-            // work out which rule it tries first, so all rewrites must work.
-            if let Action::Rewrite(node) = &rule.action {
-                all_work &= self.covers_node(model, node, open)?;
-            }
-        }
-        open.pop();
-        Ok(applies && all_work)
-    }
-
-    /// A constant to which no rule applies, if one is found.
-    pub fn constant_missing(&self, model: &TargetModel) -> Result<Option<u32>, String> {
+    /// A constant that no rule can make, if one is found.
+    fn missing_constant(&self, model: &TargetModel) -> Result<Option<u32>, String> {
         let edges = (0..32).flat_map(|bit| {
             let power = 1u32 << bit;
             [power, power - 1, power.wrapping_neg(), !power, power | 1]
@@ -303,39 +219,146 @@ impl RuleSet {
         let mut rng = rand::SeedableRng::seed_from_u64(1);
         let random = (0..20_000).map(|_| crate::test::random_word(&mut rng));
         for word in edges.chain(random) {
-            let mut found = false;
-            for rule in &self.rules {
-                let Node::Operation(Operation::Value, operands) = &rule.pattern else {
-                    continue;
-                };
-                let constant = i64::from(word as i32);
-                found |= match &operands[0] {
-                    Node::Constant(name) => {
-                        let constants = Constants::from([(name.clone(), constant)]);
-                        rule.applies(model, &constants)?
-                    }
-                    Node::Number(number) => number.evaluate(&Constants::new())? == constant,
-                    _ => false,
-                };
-                if found {
-                    break;
-                }
-            }
-            if !found {
+            if !self.makes(model, word, &mut vec![])? {
                 return Ok(Some(word));
             }
         }
         Ok(None)
     }
+
+    /// Whether some rule makes this constant, and every rewrite of it leads to
+    /// constants that rules make. `open` has those that led here.
+    fn makes(&self, model: &TargetModel, word: u32, open: &mut Vec<u32>) -> Result<bool, String> {
+        // More steps than this are no sensible way to make a constant.
+        if open.contains(&word) || open.len() > 8 {
+            return Ok(false);
+        }
+        open.push(word);
+        let operands = [Node::Number(Number::Literal((word as i32).into()))];
+        let mut is_made = false;
+        let mut all_work = true;
+        for rule in &self.rules {
+            if !rule.is_for(Need::Constant) {
+                continue;
+            }
+            let Some(constants) = rule.matches(model, &operands)? else {
+                continue;
+            };
+            is_made = true;
+            if let Action::Rewrite(node) = &rule.action {
+                let mut numbers = vec![];
+                node.visit(&mut |node| match node {
+                    Node::Number(number) => numbers.push(number.clone()),
+                    Node::Constant(name) => numbers.push(Number::Constant(name.clone())),
+                    _ => {}
+                });
+                for number in numbers {
+                    all_work &= self.makes(model, number.evaluate(&constants)? as u32, open)?;
+                }
+            }
+        }
+        open.pop();
+        Ok(is_made && all_work)
+    }
+}
+
+/// Finds out what rules cover. `open` has the needs whose rewrites led to a
+/// question, because a rewrite into itself never ends.
+struct Coverage<'a> {
+    rules: &'a [Rule],
+    model: &'a TargetModel<'a>,
+    missing_constant: Option<u32>,
+}
+
+impl Coverage<'_> {
+    fn covers(&self, need: Need, open: &mut Vec<Need>) -> Result<bool, String> {
+        let has_rule = match need {
+            Need::Constant => self.missing_constant.is_none(),
+            _ => self.rules.iter().any(|rule| rule.answers(need)),
+        };
+        Ok(has_rule && self.rewrites_work(need, open)?)
+    }
+
+    /// Whether rules cover the replacement of every rewrite that can answer this
+    /// need, also of those only for some operands. The compiler does not try
+    /// another rule after a rewrite, and this does not work out which one it
+    /// tries first. It also refuses a rewrite that leads back to its own
+    /// operation, even if its condition makes that end.
+    fn rewrites_work(&self, need: Need, open: &mut Vec<Need>) -> Result<bool, String> {
+        if open.contains(&need) {
+            return Ok(false);
+        }
+        open.push(need);
+        let mut all_work = true;
+        for rule in self.rules.iter().filter(|rule| rule.is_for(need)) {
+            if let Action::Rewrite(node) = &rule.action {
+                all_work &= match need {
+                    // `RuleSet::makes` follows the numbers.
+                    Need::Constant => self.covers_operations(node, open)?,
+                    _ => self.covers_node(node, open)?,
+                };
+            }
+        }
+        open.pop();
+        Ok(all_work)
+    }
+
+    /// Whether rules cover the operations in a replacement, for any operands.
+    fn covers_operations(&self, node: &Node, open: &mut Vec<Need>) -> Result<bool, String> {
+        let Node::Operation(operation, operands) = node else {
+            return Ok(true);
+        };
+        for operand in operands {
+            if !self.covers_operations(operand, open)? {
+                return Ok(false);
+            }
+        }
+        let need = Need::Operation(*operation);
+        Ok(*operation == Operation::Value || need.has_branch() || self.covers(need, open)?)
+    }
+
+    /// Whether rules cover everything in a replacement.
+    fn covers_node(&self, node: &Node, open: &mut Vec<Need>) -> Result<bool, String> {
+        let (need, operands) = match node {
+            Node::Operation(operation, operands) => {
+                for operand in operands {
+                    if !self.covers_node(operand, open)? {
+                        return Ok(false);
+                    }
+                }
+                let need = match (operation, &operands[..]) {
+                    (Operation::Value, _) => return Ok(true),
+                    (Operation::Branch, [Node::Operation(Operation::Compare(c), _), ..]) => {
+                        Need::Branch(*c)
+                    }
+                    _ => Need::Operation(*operation),
+                };
+                (need, &operands[..])
+            }
+            Node::Constant(_) | Node::Number(_) => (Need::Constant, &[][..]),
+            Node::Symbol(_) => (Need::Symbol, &[][..]),
+            Node::Register(_) | Node::Fixed(_) | Node::Label(_) => return Ok(true),
+        };
+        if need.has_branch() || self.covers(need, open)? {
+            return Ok(true);
+        }
+        // Perhaps a rule applies to exactly these numbers, such as a rotation by 8.
+        for rule in self.rules.iter().filter(|rule| rule.is_for(need)) {
+            if matches!(need, Need::Operation(_)) && rule.matches(self.model, operands)?.is_some() {
+                return self.rewrites_work(need, open);
+            }
+        }
+        Ok(false)
+    }
 }
 
 impl Rule {
-    /// Whether it applies to its operation with these operands, for any values of
-    /// those that are not numbers. It can miss a case, such as a number that the
-    /// replacement calculates.
-    fn applies_to(&self, model: &TargetModel, operands: &[Node]) -> Result<bool, String> {
+    /// The constants if it applies to its operation with these operands, for any
+    /// values of those that are not numbers. It can miss a case, such as a number
+    /// that a replacement calculates.
+    fn matches(&self, model: &TargetModel, operands: &[Node]) -> Result<Option<Constants>, String> {
         let Node::Operation(_, patterns) = &self.pattern else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut constants = Constants::new();
         let mut names = vec![];
@@ -350,22 +373,28 @@ impl Rule {
                     let number = i64::from(*number as i32);
                     constants.insert(name.clone(), number).is_none()
                 }
+                (Node::Number(wanted), Node::Number(Number::Literal(number))) => {
+                    wanted.evaluate(&Constants::new())? as u32 == *number as u32
+                }
                 _ => false,
             };
             if !fits {
-                return Ok(false);
+                return Ok(None);
             }
         }
-        Ok(self.into.is_none() && self.applies(model, &constants)?)
+        let applies = self.into.is_none() && self.applies(model, &constants)?;
+        Ok(applies.then_some(constants))
     }
 
-    fn answers(&self, need: Need) -> bool {
+    /// Whether it is about what a need asks for, perhaps only for some operands.
+    fn is_for(&self, need: Need) -> bool {
         let Node::Operation(operation, operands) = &self.pattern else {
             return false;
         };
         match (need, operation, &operands[..]) {
-            (Need::Symbol, Operation::Value, [Node::Symbol(_)]) => self.condition.is_none(),
-            (Need::Operation(wanted), found, _) => wanted == *found && self.is_general(),
+            (Need::Symbol, Operation::Value, [Node::Symbol(_)]) => true,
+            (Need::Constant, Operation::Value, [Node::Constant(_) | Node::Number(_)]) => true,
+            (Need::Operation(wanted), found, _) => wanted == *found,
             // The operands can change places, and so can the two targets.
             (
                 Need::Branch(wanted),
@@ -374,9 +403,20 @@ impl Rule {
             ) => {
                 let opposite = found.opposite();
                 let same = [*found, found.swapped(), opposite, opposite.swapped()];
-                same.contains(&wanted) && self.is_general()
+                same.contains(&wanted)
             }
             _ => false,
         }
+    }
+
+    /// Whether it answers a need for any operands. For constants,
+    /// `RuleSet::missing_constant` finds this out.
+    fn answers(&self, need: Need) -> bool {
+        let is_enough = match need {
+            Need::Constant => false,
+            Need::Symbol => self.condition.is_none() && self.into.is_none(),
+            Need::Operation(_) | Need::Branch(_) => self.is_general(),
+        };
+        is_enough && self.is_for(need)
     }
 }
