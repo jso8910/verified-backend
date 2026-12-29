@@ -58,6 +58,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q43 to Q46](questions.md#q43-to-q46-what-the-specifications-forbid), provisional: what the specifications forbid | Nothing for now |
 | [Q47](questions.md#q47-lanais-shifts-by-a-register-for-amounts-of-32-or-more), provisional: Lanai's shifts by 32 or more | Proofs of three hand-written Lanai rules |
 | [Q48](questions.md#q48-may-llvm-move-an-instruction-that-has-undefined-cases), provisional: may LLVM move an instruction that has undefined cases | Nothing for now |
+| [Q49 to Q51](questions.md#q49-to-q51-what-the-prover-refuses), provisional: what the prover refuses | Nothing for now |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
