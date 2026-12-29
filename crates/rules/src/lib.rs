@@ -4,14 +4,16 @@
 //! rules are stand-ins: [`test`] runs each one on random inputs, which finds
 //! mistakes but proves nothing. `docs/rules.md` describes the file format.
 mod check;
+pub mod fits;
 pub mod number;
 pub mod operation;
 mod parse;
 pub mod registers;
 pub mod select;
 pub mod test;
+pub mod tree;
 
-pub use check::{pool_address, unequal_inputs};
+pub use check::{check, name as register_name, pool_address, unequal_inputs};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
@@ -130,7 +132,7 @@ impl RuleSet {
     pub fn parse(model: &TargetModel, text: &str) -> Result<Self, String> {
         let mut rules: Vec<Rule> = vec![];
         for (line, rule) in parse::rules(model, text)? {
-            check::check(model, &rule).map_err(|e| format!("line {line}: {}: {e}", rule.name))?;
+            check(model, &rule).map_err(|e| format!("line {line}: {}: {e}", rule.name))?;
             if rules.iter().any(|other| other.name == rule.name) {
                 return Err(format!("line {line}: two rules are named {}", rule.name));
             }
@@ -159,6 +161,17 @@ impl Node {
 }
 
 impl Rule {
+    /// The label of a branch.
+    pub fn label(&self) -> Option<&str> {
+        match &self.pattern {
+            Node::Operation(_, operands) => operands.iter().find_map(|operand| match operand {
+                Node::Label(name) => Some(name.as_str()),
+                _ => None,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn steps(&self) -> &[Step] {
         match &self.action {
             Action::Select(steps) => steps,

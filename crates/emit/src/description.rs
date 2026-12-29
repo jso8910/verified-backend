@@ -122,7 +122,7 @@ pub(crate) struct Classes {
 }
 
 impl Classes {
-    fn new(model: &TargetModel) -> Self {
+    pub(crate) fn new(model: &TargetModel) -> Self {
         let mut classes = Self {
             sets: vec![members(model, |register| model.is_allocatable(register))],
         };

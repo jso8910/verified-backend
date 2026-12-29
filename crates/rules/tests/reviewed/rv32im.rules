@@ -1,0 +1,441 @@
+; wrong
+select hi_lo_sign_carry
+  (value #c)
+  LUI rd=$h imm=zext(c >> 12, 20)
+  ADDI rd=$dst rs1=$h imm=sext(c, 12)
+
+; wrong
+select lo_unsigned_relocated_via_ori
+  (value @s)
+  LUI rd=$h imm=reloc("%hi", @s)
+  ORI rd=$dst rs1=$h imm=reloc("%lo", @s)
+
+; refused: `LUI`: operand `imm` has no relocation for "%lo"
+select relocation_of_another_instruction
+  (value @s)
+  LUI rd=$h imm=reloc("%lo", @s)
+  ADDI rd=$dst rs1=$h imm=reloc("%lo", @s)
+
+; wrong
+select hi_used_by_auipc
+  (value @s)
+  AUIPC rd=$h imm=reloc("%hi", @s)
+  ADDI rd=$dst rs1=$h imm=reloc("%lo", @s)
+
+; wrong
+select pcrel_hi_with_lo_of_symbol
+  (value @s)
+  AUIPC rd=$h imm=reloc("%pcrel_hi", @s)
+  ADDI rd=$dst rs1=$h imm=reloc("%lo", @s)
+
+; wrong
+select lo_twice_offset_carries
+  (load32 (add (value @s) 4))
+  LUI rd=$h imm=reloc("%hi", @s)
+  ADDI rd=$t rs1=$h imm=4
+  LW rd=$dst rs1=$h offset=reloc("%lo", @s)
+
+; wrong
+select one_above_the_range
+  (add $a #c)
+  if c >= -2048 && c <= 2048
+  ADDI rd=$dst rs1=$a imm=sext(c, 12)
+
+; wrong
+select one_below_the_range
+  (add $a #c)
+  if c >= -2049 && c <= 2047
+  ADDI rd=$dst rs1=$a imm=sext(c, 12)
+
+; wrong
+select sltiu_off_by_one_at_c_2047_1
+  (leu $a #c)
+  SLTIU rd=$dst rs1=$a imm=c + 1
+
+; proved
+select slti_c_1_overflow
+  (les $a #c)
+  if sext(c + 1, 12) == sext(c + 1, 32)
+  SLTI rd=$dst rs1=$a imm=sext(c + 1, 12)
+
+; wrong
+select gts_via_slti_with_int_max
+  (ges $a #c)
+  if c != 5
+  SLTI rd=$t rs1=$a imm=c
+  XORI rd=$dst rs1=$t imm=1 + (c == 7)
+
+; wrong
+select shift_too_far_in_condition_program
+  (shl $a #c)
+  if (1 << c) != 0
+  SLLI rd=$dst rs1=$a imm=c + 1
+
+; wrong
+select srl_instead_of_sra
+  (shrs $a #c)
+  SRLI rd=$dst rs1=$a imm=c
+
+; wrong
+select shift_amount_masked_wrongly_rotl
+  (rotl $a #c)
+  SLLI rd=$t rs1=$a imm=c & 31
+  SRLI rd=$u rs1=$a imm=(31 - c) & 31
+  OR rd=$dst rs1=$t rs2=$u
+
+; wrong
+select same_t_clobbers_a_read_after_dst_written
+  (sub (add $a $b) $c)
+  ADD rd=$dst rs1=$a rs2=$b
+  SUB rd=$t rs1=$dst rs2=$c
+
+; refused: `ADDI`: `$dst` has a value already
+select writes_dst_twice
+  (add $a #c)
+  ADDI rd=$dst rs1=$a imm=c
+  ADDI rd=$dst rs1=$dst imm=0
+
+; refused: `ADD`: it writes `sp`
+select writes_sp
+  (add $a $b)
+  ADD rd=sp rs1=$a rs2=$b
+  ADD rd=$dst rs1=$a rs2=$b
+
+; refused: `ADD`: it writes `gp`
+select writes_gp
+  (add $a $b)
+  ADD rd=gp rs1=$a rs2=$b
+  ADD rd=$dst rs1=$a rs2=$b
+
+; proved
+select writes_x0_only
+  (add $a $b)
+  ADD rd=zero rs1=$a rs2=$b
+  ADD rd=$dst rs1=$a rs2=$b
+
+; wrong
+select x0_expected_to_hold
+  (add $a $b)
+  ADD rd=zero rs1=$a rs2=$b
+  ADDI rd=$dst rs1=zero imm=0
+
+; refused: no instruction writes the result
+select into_zero
+  (add $a $b) -> zero
+  ADD rd=zero rs1=$a rs2=$b
+
+; refused: `LW` cannot be used in a rule with a register that never changes in this place
+select extra_load_to_x0
+  (add $a $b)
+  LW rd=zero rs1=$a offset=0
+  ADD rd=$dst rs1=$a rs2=$b
+
+; wrong
+select load_twice
+  (load32 $a)
+  LW rd=$t rs1=$a offset=0
+  LW rd=$dst rs1=$a offset=0
+
+; wrong
+select load16_via_2_bytes
+  (load16u $a)
+  LBU rd=$t rs1=$a offset=0
+  LBU rd=$u rs1=$a offset=1
+  SLLI rd=$v rs1=$u imm=8
+  OR rd=$dst rs1=$v rs2=$t
+
+; wrong
+select load_byte_with_word_access
+  (load8u $a)
+  LW rd=$t rs1=$a offset=0
+  ANDI rd=$dst rs1=$t imm=255
+
+; wrong
+select missing_load
+  (load32 $a)
+  ADDI rd=$dst rs1=$a imm=0
+
+; wrong
+select sign
+  (load8s $a)
+  LBU rd=$dst rs1=$a offset=0
+
+; wrong
+select stack_write_below_sp
+  (add $a $b)
+  SW rs2=$a rs1=sp offset=-4
+  ADD rd=$dst rs1=$a rs2=$b
+
+; wrong
+select store_twice_same_place
+  (store32 $a $v)
+  SW rs2=zero rs1=$a offset=0
+  SW rs2=$v rs1=$a offset=0
+
+; wrong
+select store_size
+  (store16 $a $v)
+  SW rs2=$v rs1=$a offset=0
+
+; wrong
+select store_offset_wrap_at_c
+  (store32 (add $a #c) $v)
+  if c >= -2048 && c < 2049
+  SW rs2=$v rs1=$a offset=sext(c, 12)
+
+; wrong
+select store_then_load_overlap_store_value_from_memory
+  (store32 $a (add (load32 $b) $v))
+  SW rs2=$v rs1=$a offset=0
+  LW rd=$t rs1=$b offset=0
+
+; wrong
+select beq_vs_signed_compare_one_pair
+  (branch (ltu $a $b) @l)
+  BLT rs1=$a rs2=$b target=@l
+
+; wrong
+select ge_vs_gt_equal_pair
+  (branch (gts $a $b) @l)
+  BGE rs1=$a rs2=$b target=@l
+
+; wrong
+select swapped_polarity
+  (branch (eq $a $b) @l)
+  BNE rs1=$a rs2=$b target=@l
+
+; refused: `BEQ`: it changes the PC
+select branch_then_instruction_falls_through
+  (branch (eq $a $b) @l)
+  BEQ rs1=$a rs2=$b target=@l
+  BNE rs1=$a rs2=$b target=@l
+
+; refused: `JAL`: it changes the PC
+select jump_in_middle
+  (add $a $b)
+  JAL rd=$t target=8
+  ADD rd=$dst rs1=$a rs2=$b
+
+; refused: `JAL`: it writes `ra`
+select unconditional_jump_with_a_link_write
+  (branch (eq $a $b) @l)
+  JAL rd=ra target=@l
+
+; wrong
+select unconditional
+  (branch (eq $a $b) @l)
+  JAL rd=zero target=@l
+
+; wrong
+select branch_on_add_ne_with_overflow
+  (branch (lts $a $b) @l)
+  SUB rd=$t rs1=$a rs2=$b
+  BLT rs1=$t rs2=zero target=@l
+
+; never applies
+select never
+  (add $a #c)
+  if c == 1 && c == 2
+  ADDI rd=$dst rs1=$a imm=c
+
+; refused: no instructions
+select empty
+  (add $a #c)
+
+; refused: the pattern has `c` twice
+select name_twice
+  (add #c #c)
+  ADDI rd=$dst rs1=zero imm=c
+
+; refused: `ADD`: `$z` has no value yet
+select unknown_value
+  (add $a $b)
+  ADD rd=$dst rs1=$a rs2=$z
+
+; wrong
+select mulhsu_wrong_signs
+  (mulhu $a $b)
+  MULHSU rd=$dst rs1=$a rs2=$b
+
+; wrong
+select mulh
+  (mulhs $a $b)
+  MULHU rd=$dst rs1=$a rs2=$b
+
+; proved
+select div_for_select_with_0_riscv_div_is_total_value_1
+  (select (eq $b 0) 0 (divu $a $b))
+  DIVU rd=$dst rs1=$a rs2=$b
+
+; proved
+select div_total_on_riscv
+  (add $a $b)
+  DIVU rd=$t rs1=$a rs2=$b
+  ADD rd=$dst rs1=$a rs2=$b
+
+; wrong
+select a_and_b_the_same_assumed_different
+  (select (eq $a $b) $c $d)
+  XOR rd=$t rs1=$a rs2=$b
+  SLTIU rd=$u rs1=$t imm=2
+  SUB rd=$m rs1=zero rs2=$u
+  AND rd=$x rs1=$c rs2=$m
+  XORI rd=$n rs1=$m imm=-1
+  AND rd=$y rs1=$d rs2=$n
+  OR rd=$dst rs1=$x rs2=$y
+
+; wrong
+select ctlznz_defined_at_zero_only
+  (ctlz $a)
+  ADDI rd=$dst rs1=zero imm=5
+
+; proved
+select fixed_caller_saved_operand
+  (add $a t0)
+  ADDI rd=$t rs1=$a imm=0
+  ADD rd=$dst rs1=$t rs2=t0
+
+; refused: `LW` cannot be used in a rule with a register that never changes in this place
+select load_of_an_unaligned_address_into_x0
+  (add $a $b)
+  LW rd=zero rs1=$a offset=1
+  ADD rd=$dst rs1=$a rs2=$b
+
+; refused: `LW` cannot be used in a rule with a register that never changes in this place
+select load_before_the_store
+  (store32 $a $v)
+  LW rd=zero rs1=$v offset=0
+  SW rs2=$v rs1=$a offset=0
+
+; proved
+select div_into_x0_defined_on_riscv
+  (add $a $b)
+  DIV rd=zero rs1=$a rs2=$b
+  ADD rd=$dst rs1=$a rs2=$b
+
+; refused: `LW` cannot be used in a rule with a register that never changes in this place
+select the_load_itself
+  (load32 $a)
+  LW rd=zero rs1=$a offset=0
+  LW rd=$dst rs1=$a offset=0
+
+; wrong
+rewrite inner_shift_undefined_but_chosen
+  (ctlz $a)
+  (select (eq $a 0) 31 (ctlznz $a))
+
+; proved
+rewrite select_guards_ctlznz
+  (ctlz $a)
+  (select (eq $a 0) 32 (ctlznz $a))
+
+; wrong
+rewrite and_with_0_of_an_undefined_value
+  (or (and $b 0) (and $a 0))
+  (and (shl $a $b) 0)
+
+; wrong
+rewrite condition_undefined
+  (or $a (and $b 0))
+  (select (eq (shl $b 40) 3) $a $a)
+
+; wrong
+rewrite division_not_chosen
+  (or $a (and $b 0))
+  (select (eq $b 0) $a (sub $a (mul 0 (divu $a $b))))
+
+; wrong
+rewrite store_value_undefined
+  (store32 $a $b)
+  (store32 $a (select (ltu $b 33) (or (and (shl 0 $b) 0) $b) $b))
+
+; wrong
+rewrite branch_on_undefined
+  (branch (eq $a $b) @l)
+  (branch (eq (xor (shl $a $b) (shl $a $b)) (sub $a $b)) @l)
+
+; wrong
+rewrite undefined_address
+  (load32 $a)
+  (load32 (add $a (and (ctlznz $a) 0)))
+
+; wrong
+rewrite rotate_by_shifts_distance_0
+  (rotl $a $b)
+  (or (shl $a (and $b 31)) (shru $a (sub 32 (and $b 31))))
+
+; proved
+rewrite rotate_by_shifts
+  (rotl $a $b)
+  (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))
+
+; wrong
+rewrite int_min_1_through_negation
+  (remu $a $b)
+  (sub $a (mul (divs $a $b) $b))
+
+; wrong
+rewrite division_by_an_undefined_number
+  (divu $a (or (shl $b 31) 1))
+  (divu $a (or (shl $b (select (eq $a 0) 32 31)) 1))
+
+; wrong
+rewrite bfx_bounds
+  (bfxu $a $b $c)
+  (and (shru $a $b) (sub (shl 1 $c) 1))
+
+; wrong
+rewrite load_narrowed
+  (and (load32 $a) 255)
+  (load8u $a)
+
+; wrong
+rewrite load_removed
+  (and (load32 $a) 0)
+  (value 0)
+
+; wrong
+rewrite load_doubled
+  (shl (load32 $a) 1)
+  (add (load32 $a) (load32 $a))
+
+; wrong
+rewrite abs_diff_signed
+  (abds $a $b)
+  (abs (sub $a $b))
+
+; wrong
+rewrite average_overflow
+  (avgflooru $a $b)
+  (shru (add $a $b) 1)
+
+; wrong
+rewrite saturating_shift
+  (shlsats $a $b)
+  (select (eq (shrs (shl $a $b) $b) $a) (shl $a $b) 0x7fffffff)
+
+; wrong
+rewrite store_swapped
+  (store32 $a $b)
+  (store32 $b $a)
+
+; wrong
+select swapped
+  (divu $a $b)
+  DIVU rd=$dst rs1=$b rs2=$a
+
+; wrong
+select twice
+  (store32 $a $v)
+  SW rs2=$v rs1=$a offset=0
+  SW rs2=$v rs1=$a offset=0
+
+; wrong
+select narrowed
+  (and (load32 $a) 255)
+  LBU rd=$dst rs1=$a offset=0
+
+; wrong
+rewrite undefined_branch
+  (branch (eq $a $b) @l)
+  (branch (eq (and (shl $a $b) 0) (sub $a $b)) @l)

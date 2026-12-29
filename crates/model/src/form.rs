@@ -1,6 +1,6 @@
 //! One assembly form with its effects resolved: fixed fields are constants, and
 //! operand fields are parts of virtual registers (see [`crate::context`]).
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use isa_spec::{
     bit::{Bit, BitPattern},
@@ -493,7 +493,7 @@ pub(crate) fn reads_in(
 }
 
 /// `value + distance` in 32 bits.
-pub(crate) fn offset(value: Expr, distance: i64) -> Expr {
+pub fn offset(value: Expr, distance: i64) -> Expr {
     match distance {
         0 => value,
         _ => add(value, constant(distance as u32 as u128, 32)),
@@ -520,7 +520,7 @@ pub(crate) fn written_value<'e>(
 }
 
 /// A `Select`, unless the condition is known.
-pub(crate) fn choose(condition: Expr, when_true: Expr, when_false: Expr) -> Expr {
+pub fn choose(condition: Expr, when_true: Expr, when_false: Expr) -> Expr {
     match constant_value(&condition) {
         Some(BitWord { value: 0, .. }) => when_false,
         Some(_) => when_true,
@@ -588,24 +588,92 @@ pub(crate) fn has_one_value(syntax: &ResolvedForm, index: usize) -> bool {
     patterns.len() == 1 && patterns.iter().all(|p| p.bits.iter().all(Bit::is_concrete))
 }
 
-/// Whether the form has an encoding with these raw operands together, of which
-/// `chosen` has the constant ones.
+/// Whether the form has an encoding with these raw operands together, for some
+/// choice of those that are not given.
 ///
 /// This says what [`ResolvedForm::is_encoding`] says of a word, but unknown
 /// operands need an expression. So it uses the patterns and adds what they lack.
-pub(crate) fn encodable(syntax: &ResolvedForm, chosen: &[Option<u64>], raw: &[Expr]) -> Expr {
-    matches_form(syntax, syntax.incomplete_patterns(), chosen, raw)
+pub(crate) fn encodable(syntax: &ResolvedForm, raw: &[Option<Expr>]) -> Expr {
+    matches_form(syntax, syntax.incomplete_patterns(), raw)
+}
+
+/// [`encodable`], but the linker has filled the operands in `linked`. It changes
+/// only bits. So they can also have a value that the form leaves out because
+/// the assembler writes it in another way, if the ISA has the same instruction
+/// with it. For example, LLVM never writes Lanai's `or` with a high half of 0,
+/// but the linker can put this 0 there.
+pub(crate) fn encodable_after_linking(
+    context: &Context,
+    syntax: &ResolvedForm,
+    raw: &[Expr],
+    linked: &[usize],
+) -> Expr {
+    let mut patterns = syntax.incomplete_patterns().to_vec();
+    for &index in linked {
+        for value in left_out(context, syntax, index) {
+            let others = patterns.iter().cloned();
+            let others = others.map(|pattern| with_operand(syntax, pattern, index, value));
+            let others: Vec<_> = others.collect();
+            patterns.extend(others);
+        }
+    }
+    let raw: Vec<_> = raw.iter().cloned().map(Some).collect();
+    matches_form(syntax, &patterns, &raw)
+}
+
+/// Raw values of an operand that the ISA allows and the form does not. Only those
+/// are found that are one value for the whole operand.
+///
+/// The ISA's conditions are about one field each, or say that two registers differ,
+/// which [`matches_form`] adds. So one instruction with the value shows that it is
+/// allowed with everything else that the form allows.
+fn left_out(context: &Context, syntax: &ResolvedForm, index: usize) -> Vec<u64> {
+    let fields = &syntax.operands[index].operand.fields;
+    let except = syntax.form.except.iter();
+    let values = except.filter(|(field, value)| {
+        fields[..] == [field.clone()] && value.bits.iter().all(Bit::is_concrete)
+    });
+    let values = values.map(|(_, value)| value.to_int() as u64);
+    let is_allowed = |value: &u64| {
+        let samples = samples(context, syntax, &vec![None; syntax.operands.len()]);
+        samples.into_iter().any(|mut sample| {
+            let raw = &mut sample.operands[index];
+            *raw = BitWord::new((*value).into(), raw.width);
+            let bits = word_to_bits(word(syntax, &sample).into(), syntax.pattern.len());
+            let found = context.machine.isa.decode(&bits);
+            found.is_some_and(|found| {
+                found.name == syntax.instruction.name && found.form == *syntax.encoding
+            })
+        })
+    };
+    values.filter(is_allowed).collect()
+}
+
+/// The pattern with one value for an operand.
+fn with_operand(
+    syntax: &ResolvedForm,
+    mut encoding: BitPattern,
+    index: usize,
+    value: u64,
+) -> BitPattern {
+    let last = encoding.len() - 1;
+    for (place, bit) in syntax.operands[index].bits.iter().enumerate() {
+        encoding.bits[last - bit] = match value >> place & 1 {
+            0 => Bit::Low,
+            _ => Bit::High,
+        };
+    }
+    encoding
 }
 
 /// [`encodable`], if `patterns` are the incomplete ones of the form.
-fn matches_form(
-    syntax: &ResolvedForm,
-    patterns: &[BitPattern],
-    chosen: &[Option<u64>],
-    raw: &[Expr],
-) -> Expr {
+fn matches_form(syntax: &ResolvedForm, patterns: &[BitPattern], raw: &[Option<Expr>]) -> Expr {
+    let chosen: Vec<_> = raw
+        .iter()
+        .map(|raw| raw.as_ref().and_then(chosen))
+        .collect();
     let encodings = patterns.iter();
-    let encodings: Vec<_> = encodings.filter(|e| fits(syntax, e, chosen)).collect();
+    let encodings: Vec<_> = encodings.filter(|e| fits(syntax, e, &chosen)).collect();
     if encodings.is_empty() {
         return never();
     }
@@ -619,7 +687,13 @@ fn matches_form(
         });
         patterns.collect()
     };
-    let mut related: Vec<usize> = (0..raw.len()).filter(|&i| chosen[i].is_none()).collect();
+    let unknown = raw.iter().zip(&chosen).enumerate();
+    let unknown = unknown.filter_map(|(index, (raw, chosen))| match chosen {
+        Some(_) => None,
+        None => Some((index, raw.as_ref()?)),
+    });
+    let unknown: BTreeMap<usize, &Expr> = unknown.collect();
+    let mut related: Vec<usize> = unknown.keys().copied().collect();
     let mut conditions = vec![];
     // Most operands do not depend on others: each of their patterns occurs with
     // each pattern of the others. Asking about them alone needs far fewer cases.
@@ -627,18 +701,26 @@ fn matches_form(
         let others: Vec<_> = related.iter().copied().filter(|i| *i != index).collect();
         let alone = together(&[index]);
         if alone.len() * together(&others).len() == together(&related).len() {
-            conditions.push(matches_any(&raw[index], &alone));
+            conditions.push(matches_any(unknown[&index], &alone));
             related = others;
         }
     }
     if !related.is_empty() {
-        let whole = concat(related.iter().map(|&i| raw[i].clone()));
+        let whole = concat(related.iter().map(|i| unknown[i].clone()));
         conditions.push(matches_any(&whole, &together(&related)));
     }
     // The patterns also match two equal registers where the ISA forbids them.
     let distinct = syntax.distinct.iter();
-    conditions.extend(distinct.map(|&[a, b]| negate(same_number(&raw[a], &raw[b]))));
+    conditions.extend(distinct.filter_map(|&[a, b]| {
+        let (a, b) = (raw[a].as_ref()?, raw[b].as_ref()?);
+        Some(negate(same_number(a, b)))
+    }));
     all(conditions)
+}
+
+/// The raw bits of an operand, if they are constant.
+pub(crate) fn chosen(raw: &Expr) -> Option<u64> {
+    constant_value(raw).map(|raw| raw.value as u64)
 }
 
 /// Whether an incomplete pattern has the chosen raw operands.
@@ -652,13 +734,16 @@ fn fits(syntax: &ResolvedForm, encoding: &BitPattern, chosen: &[Option<u64>]) ->
 /// Whether the bits of `raw` match one of the patterns.
 fn matches_any(raw: &Expr, patterns: &HashSet<BitPattern>) -> Expr {
     let width = raw.expr_width().expect("an operand has a width").into();
-    let refused = patterns
-        .iter()
+    // Sorted, because how many patterns are left depends on the order, and the
+    // solver must always get the same question.
+    let mut sorted: Vec<_> = patterns.iter().collect();
+    sorted.sort_by_cached_key(|pattern| required(pattern));
+    let refused = sorted
+        .into_iter()
         .fold(HashSet::from([BitPattern::variable(width)]), |rest, p| {
             rest.iter().flat_map(|r| r.cube_subtract(p)).collect()
         });
     let matches = |patterns: &HashSet<BitPattern>| {
-        // Sorted, so that the solver always gets the same question.
         let patterns: BTreeSet<_> = patterns.iter().map(required).collect();
         any(patterns.into_iter().map(|(mask, value)| {
             let constant = |value: u64| constant(value.into(), width as u16);
@@ -792,13 +877,7 @@ pub(crate) fn resolve(
     if samples.is_empty() {
         return Ok(None);
     }
-    let mut resolver = Resolver {
-        context,
-        syntax,
-        chosen,
-        known: vec![],
-        active: vec![],
-    };
+    let mut resolver = Resolver::new(context, syntax, chosen);
     let mut effects = vec![];
     for effect in &syntax.instruction.effects {
         effects.extend(resolver.effect(effect)?);
@@ -820,7 +899,7 @@ pub(crate) fn resolve(
     }))
 }
 
-struct Resolver<'a> {
+pub(crate) struct Resolver<'a> {
     context: &'a Context<'a>,
     syntax: &'a ResolvedForm<'a>,
     chosen: &'a [Option<u64>],
@@ -830,7 +909,21 @@ struct Resolver<'a> {
     active: Vec<ValueName>,
 }
 
-impl Resolver<'_> {
+impl<'a> Resolver<'a> {
+    pub fn new(
+        context: &'a Context<'a>,
+        syntax: &'a ResolvedForm<'a>,
+        chosen: &'a [Option<u64>],
+    ) -> Self {
+        Self {
+            context,
+            syntax,
+            chosen,
+            known: vec![],
+            active: vec![],
+        }
+    }
+
     fn effect(&mut self, effect: &Effect) -> Result<Option<Effect>, String> {
         let (Effect::WriteRegister { guard, .. } | Effect::WriteMemory { guard, .. }) = effect;
         let guard = self.resolve(guard)?;
@@ -864,7 +957,7 @@ impl Resolver<'_> {
     }
 
     /// Replaces fields and derived values, and folds what becomes constant.
-    fn resolve(&mut self, expr: &Expr) -> Result<Expr, String> {
+    pub fn resolve(&mut self, expr: &Expr) -> Result<Expr, String> {
         match expr {
             Expr::Operand(
                 OperandRef::ImmediateField(name)
@@ -1087,18 +1180,38 @@ mod tests {
                         seed: 0,
                         operands: operands.to_vec(),
                     };
-                    let answer =
-                        context.evaluate(&matches_form(&form, &patterns, &chosen, &raw), &sample);
-                    let operands = form.operands.iter().zip(values);
-                    let bits = operands.fold(word(&form.pattern.bits), |bits, (operand, value)| {
-                        bits | operand.insert(value)
-                    });
-                    let bits = BitPattern::new(word_to_bits(bits.into(), 32));
-                    let differ = |&[a, b]: &[usize; 2]| values[a] != values[b];
-                    let expected = patterns.iter().any(|e| e.covers(&bits))
-                        && form.distinct.iter().all(differ);
+                    let is_encoding = |values: [u64; 3], hidden: Option<usize>| {
+                        let operands = form.operands.iter().zip(values);
+                        let bits = operands
+                            .fold(word(&form.pattern.bits), |bits, (operand, value)| {
+                                bits | operand.insert(value)
+                            });
+                        let bits = BitPattern::new(word_to_bits(bits.into(), 32));
+                        let mut pairs = form.distinct.iter();
+                        patterns.iter().any(|e| e.covers(&bits))
+                            && pairs.all(|&[a, b]| {
+                                [Some(a), Some(b)].contains(&hidden) || values[a] != values[b]
+                            })
+                    };
+                    let shown = |hidden: Option<usize>| {
+                        let shown = |i| (Some(i) != hidden).then(|| raw[i].clone());
+                        let condition = matches_form(&form, &patterns, &[0, 1, 2].map(shown));
+                        context.evaluate(&condition, &sample)
+                    };
+                    let expected = is_encoding(values, None);
+                    let answer = shown(None);
                     assert_eq!(answer, Ok(BitWord::bool(expected)), "{chosen:?} {values:?}");
                     answers[usize::from(expected)] += 1;
+
+                    // Some choice of an operand that is not given.
+                    let hidden = (seed % 3) as usize;
+                    let expected = (0..1 << BITS).any(|value| {
+                        let mut values = values;
+                        values[hidden] = value;
+                        is_encoding(values, Some(hidden))
+                    });
+                    let answer = shown(Some(hidden));
+                    assert_eq!(answer, Ok(BitWord::bool(expected)), "{chosen:?} {values:?}");
                 }
             }
         }

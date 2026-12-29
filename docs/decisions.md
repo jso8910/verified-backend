@@ -196,7 +196,7 @@ Decided on 28 December 2026. Only its base is built. [Its page](prover.md) is ap
 
 ### Details of proofs
 
-Approved on 29 December 2026. All of it is built on the branch `prover`, unless it says otherwise.
+Approved on 29 December 2026. All of it is built, unless it says otherwise.
 
 - **One method asks a question about a sequence of instructions.** It passes the definitions itself, shows every condition first, and has an answer of its own for one that fails. The time limit is for the whole question. An example shows only what the failing part depends on.
 - **A question assumes nothing about a value that an instruction calculates.** There is one exception: two values in the same register count as equal. It is only used after all conditions are shown.
@@ -212,7 +212,7 @@ Approved on 29 December 2026. All of it is built on the branch `prover`, unless 
 
 ### Random inputs and the prover
 
-Decided on 29 December 2026. Only the changed rules are built, on the branch `prover`.
+Decided on 29 December 2026. Only the changed rules are built.
 
 - **`vb prove` tries random inputs first,** with a fixed seed and a short time limit. If they show that the rule is wrong, the answer is that example, and the solver does not run. Random inputs can never make a rule count as proved.
 - **A second mode always runs both,** to test the prover. It gets wrong rules, made from the hand-written ones with one small change each, such as another constant, another instruction or swapped operands. Some of these are still correct, which is fine.
@@ -239,14 +239,19 @@ Random inputs rarely meet narrow conditions, and are skipped where the result is
 
 Decided on 29 December 2026. Not built. The solver does not find out by itself that `a = (a / b) * b + a % b`, so OpenRISC's `remu` and `rems` stay unknown.
 
-- **The prover may use this fact,** for signed and unsigned division, and not for division by 0. It is proved first, for 32 bits, and never only trusted. Until then, the two rules stay unknown.
-- **It has to be proved only once,** and not in every run. The attempts, in this order:
-  1. Z3 with a limit of a few hours, in the background
-  2. another solver, such as Bitwuzla or cvc5
-  3. a proof assistant such as Lean, which can prove it with mathematics instead of bits
-- Claude tells the designer before a new tool becomes a dependency.
-- **The formula is in one place,** which the prover and the proof both use. A comment there says what it is for, which file proves it, with which solver and version, and how to repeat the proof.
-- **A normal test fails if the formula has changed since it was proved.** The proof itself does not run with the normal tests.
+- **The prover may use this fact,** for signed and unsigned division, and not for division by 0. It is proved for 32 bits, and never only trusted. Until then, the two rules stay unknown.
+- **How it is proved** (changed on 29 December 2026, instead of long runs, other solvers or Lean). No new tool is needed:
+  1. **Unsigned, with whole numbers.** The prover translates 32-bit expressions to whole numbers, which Z3 calls `Int`.
+  2. **Signed, with 32 bits, from the unsigned fact.** One question for each of the four combinations of signs, with unknown values for the unsigned quotient and remainder. The questions use the definitions of signed division in `isa-spec`, and not Z3's own. `rems` needs these cases too.
+- **The translation to whole numbers** exists once, in `crates/prover`. It knows `+`, `-`, `*`, unsigned division and remainder, constants and comparisons.
+  - Every value lies between 0 and 2^32 - 1.
+  - It is exact. Results wrap around, so a sum becomes `(x + y) mod 2^32`, and nothing assumes that there is no overflow.
+  - Division by 0 gives what the specification says.
+  - It refuses an operation that it does not know, and never approximates one.
+- **The proofs run with the normal tests,** because each takes less than a second. The formula is in one place, which the prover and the proof both use.
+- **Tests of the translation,** because a mistake in it could prove a wrong rule: all pairs of values with small widths against the evaluator, random and extreme values with 32 bits, facts that are true only without wrapping around, such as `a + 1 > a`, and deliberate mistakes, such as a missing `mod`.
+- `remu` and `rems` must then be proved, and wrong versions of them still refused.
+- **When:** right after the merge of the prover, as a pull request of its own that does not hold up the longest chain of phase A.
 
 ### The stack pointer inside a rule
 
@@ -327,12 +332,16 @@ Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM'
 
 The default timeout must be generous enough that ordinary rules do not hit it. Choose it from measured proof times. When a proof does time out, try in order:
 
-1. Split the proof into cases.
-2. Run other solvers beside Z3.
-3. Test every input, when there are few enough for that to be complete.
-4. Have the LLM submit intermediate steps, each proved separately.
+1. Prove it with [whole numbers](#a-fact-about-division) instead of bits, if the translation knows every operation of the claim (29 December 2026).
+2. Split the proof into cases.
+3. Run other solvers beside Z3.
+4. Test every input, when there are few enough for that to be complete.
 
 Other solvers are added when the first rule needs one: Bitwuzla first, then cvc5 (28 December 2026). Until then, a timeout goes from splitting into cases to testing every input.
+
+The tool does this by itself, so the search profits too. If somebody chose bits or whole numbers, it uses only that. The answer says which way worked, and how long each took. An example of a wrong rule from whole numbers is replayed with the evaluator, like every other one.
+
+An LLM can also submit [intermediate steps](#harnesses-for-the-llm), each proved separately, and from its first submission on.
 
 If all fail, reject the rule and record it as unproved, which is different from wrong. Never accept a rule on partial testing. Avoid relying on long overnight runs.
 
@@ -506,17 +515,22 @@ Decided on 29 December 2026. Not built.
 Decided on 29 December 2026.
 
 - **What comes before phase B is a fixed list,** with the state of each item in [progress](progress.md#before-phase-b).
+  - [Large structures](#large-structures-passed-by-value) and [Csmith](#test-programs) moved beside phase B later on the same day. Neither can make a wrong rule count as proved, but a mistake that Csmith would find comes to light later. Both must be finished before the first full run with an LLM.
+  - The plan and the questions for phase B are written now, and no longer while the last tests of phase A run.
 - **New work goes beside phase B or later,** unless it could make a wrong rule count as proved, or phase B needs it. If something new seems to belong before phase B, Claude asks first, and says how much it delays the start.
 - **Long tests do not hold up phase B:**
   - Before a merge or a phase, only a short version of each test runs, at most 30 minutes in total for each. This includes the random mixes of rules, Csmith and GCC's tests. Longer versions run in the background.
   - **Short versions of GCC's tests and TACLeBench** (not built). All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. For TACLeBench, the largest programs also take turns at `-O2`. A test prints what it leaves out.
   - `scripts/e2e.sh ISA mc` runs the short versions, and a new stage `mc-all` the complete ones. The complete ones also run in the background after each larger change to the C++ templates, so that a mistake is not found only at the end of the phase.
   - Before a merge, only the tests run that the change can affect. If the generated compiler for an ISA is exactly the same as before, its end-to-end tests are not repeated. All tests on all ISAs run once at the end of phase A.
+  - **End-to-end tests run on three ISAs before a merge, and on the other five directly after it:** OpenRISC, ARM and toyshort before. OpenRISC is big-endian and has a delay slot, and the other two are little-endian and have none. The others run on main while the next work goes on, so main can have a mistake on them for an hour or two. `cargo test` and everything that checks the prover still run before every merge.
+  - **If a run after a merge fails, fixing it comes first.** Nothing else that changes the C++ templates is merged before that.
   - In [the queue](testing.md#limits-for-memory-and-time), commands that a merge waits for go first, and background jobs last.
   - If a background test finds a mistake later, it is fixed then. If the mistake could make a wrong rule count as proved, that comes before all other work.
   - No test is removed without asking the designer.
 - **Before the first full run:** [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation).
-- **Before the first full run with an LLM:** the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
+- **[Undefined values](#undefined-values) are merged before [the check of the stack pointer](#the-stack-pointer-inside-a-rule)** (chosen by Claude, as the designer asked). They change hardly anything in the prover, so the other order would repeat its tests once more. The branch of the stack pointer then merges main, and repeats the tests of the prover before its own merge.
+- **Before the first full run with an LLM:** [large structures](#large-structures-passed-by-value), [Csmith](#test-programs), and the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
 
 ## The ISA that nobody used
 
@@ -665,7 +679,12 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Agents can report** problems with the specification, the rule format and the harness, and general complaints such as missing information or ideas for improvements. They keep working. At the end of each run, the orchestrator groups duplicates and summarizes the reports.
 - **Full runs with LLMs** are started by the agent that develops the tool, but only when the designer tells it to. It then analyses all output. Tests use a scripted client, and a few small runs with a cheap model.
 - **Claude Code runs the agents**, also for measurements. Another harness can be considered later, but is not required.
-- **If a proof times out**, the LLM can suggest intermediate steps, each proved separately.
+- **An LLM can submit [intermediate steps](harnesses.md#intermediate-steps),** each proved separately, from its first submission on and not only after a timeout (changed on 29 December 2026).
+  - There are five kinds: a step in between, cases, helper facts, unknown values, and induction. For each step, the agent can choose bits or whole numbers.
+  - The agent never writes a question for the solver, and never the final claim. The tool builds the claim from the rule, and checks that the steps together prove exactly this.
+  - The rule counts as proved only if every step is. The stored proof has the steps and facts, so that it can be repeated.
+  - Facts belong to the run that proved them. Agents see each other's facts exactly when they may see each other's rules. [The fact about division](#a-fact-about-division) is part of the prover, so every run may use it.
+  - All of this is finished before the first full run with an LLM.
 
 Decided on 29 December 2026, with approval of [the design of both harnesses](harnesses.md):
 
@@ -706,7 +725,7 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
   - The simulator allows TACLeBench more instructions than other programs, because `ammunition` needs more than 500 million at `-O0`. Each program also has a time limit. Claude measures first, then proposes the number.
   - `susan` and `epic` are left out, because their licenses allow only some uses, such as research.
   - `susan` gave another result on OpenRISC than on this computer. The cause is in the program and not in our compiler: it only knows the byte order if a macro is defined, which nothing does, and it converts numbers that do not fit their type.
-- **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own at the end of phase A (changed on 29 December 2026, before that phase B). It starts after the known crashes, the clear errors and the large structures are merged. The number of programs is proposed after measuring. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
+- **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own beside phase B (changed on 29 December 2026). It starts after the known crashes, the clear errors and the large structures are merged. The number of programs is proposed after measuring. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
 - **Every program runs on all eight ISAs before it joins the benchmark.** Compiling is not enough. The time of each one is recorded. If a submission would take too long to measure, Claude proposes which programs to leave out.
 - **The hidden half** is chosen at random and written down before the first run. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](testing.md#benchmark-programs) are decided. Also:
   - Each group is marked as mostly integer or mostly floating point, by measuring how much of its time is spent in the floating-point library functions.

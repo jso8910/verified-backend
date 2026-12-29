@@ -14,6 +14,11 @@ namespace @ID@ {
 /// The most bytes that a jump to any place takes, through a register.
 constexpr unsigned LongJumpSize = 64;
 
+/// The registers whose value something from I on needs, after register
+/// allocation. In FrameLowering.cpp.
+LiveRegUnits liveRegisters(MachineBasicBlock &MBB,
+                           MachineBasicBlock::iterator I);
+
 /// The allocatable registers whose value nothing from I on needs, after register
 /// allocation. In FrameLowering.cpp.
 SmallVector<Register, 32> freeRegisters(MachineBasicBlock &MBB,

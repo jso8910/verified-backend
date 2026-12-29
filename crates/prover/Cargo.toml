@@ -1,0 +1,23 @@
+[package]
+name = "prover"
+description = "Decides whether a rule is correct for all inputs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+isa-abi.workspace = true
+isa-spec.workspace = true
+model.workspace = true
+rules.workspace = true
+
+[dev-dependencies]
+isa-arm.workspace = true
+isa-lanai.workspace = true
+isa-or1k.workspace = true
+isa-riscv.workspace = true
+toy-isas.workspace = true

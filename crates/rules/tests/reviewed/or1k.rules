@@ -1,0 +1,127 @@
+; wrong
+select division_undefined
+  (add $a $b)
+  DIVU rd=$t ra=$a rb=$b
+  ADD rd=$dst ra=$a rb=$b
+
+; wrong
+select flag_unknown_before
+  (select (eq $a $b) $c $d)
+  SFEQ ra=$a rb=$b
+  CMOV rd=$dst ra=$d rb=$c
+
+; refused: `CMOV`: it reads `sr_f`
+select cmov_without_compare
+  (select (eq $a $b) $c $d)
+  CMOV rd=$dst ra=$c rb=$d
+
+; wrong
+select hi_addi_carry
+  (value @s)
+  MOVHI rd=$h imm=reloc("hi", @s)
+  ADDI rd=$dst ra=$h imm=reloc("lo", @s)
+
+; wrong
+select offset_carry_load_via_lo_sign
+  (value #c)
+  MOVHI rd=$h imm=c >> 16 & 0xffff
+  ADDI rd=$dst ra=$h imm=sext(c, 16)
+
+; refused: `ADDI`: `r0` has no known value
+select r0_read
+  (value #c)
+  ADDI rd=$dst ra=r0 imm=c
+
+; refused: `ADD`: it writes `r0`
+select r0_written
+  (add $a $b)
+  ADD rd=r0 ra=$a rb=$b
+  ADD rd=$dst ra=$a rb=$b
+
+; unsupported: `JAL` writes r9 without an operand for it
+select jal_writes_r9_as_branch
+  (branch (eq $a $b) @l)
+  SFEQ ra=$a rb=$b
+  JAL target=@l
+
+; wrong
+select bf_bnf_swapped
+  (branch (ltu $a $b) @l)
+  SFLTU ra=$a rb=$b
+  BNF target=@l
+
+; wrong
+select ror_on_rotl
+  (rotl $a $b)
+  ROR rd=$dst ra=$a rb=$b
+
+; wrong
+select signed_imm_in_sfltui
+  (ltu $a #c)
+  if c >= 0 && c <= 0x8000
+  MOVHI rd=$z imm=0
+  ORI rd=$o ra=$z imm=1
+  SFLTUI ra=$a imm=sext(c, 16)
+  CMOV rd=$dst ra=$o rb=$z
+
+; proved
+select select_negated_for_one_value
+  (select (lts $a #c) $x $y)
+  SFLESI ra=$a imm=c - 1
+  CMOV rd=$dst ra=$x rb=$y
+
+; wrong
+select ff1_numbering
+  (cttz $a)
+  FF1 rd=$t ra=$a
+  ADDI rd=$dst ra=$t imm=-1
+
+; proved
+select highest_bit
+  (ctlz $a)
+  FL1 rd=$t ra=$a
+  MOVHI rd=$z imm=0
+  ORI rd=$k ra=$z imm=32
+  SUB rd=$dst ra=$k rb=$t
+
+; wrong
+select addc_uses_carry_of_the_first
+  (add (add $a $b) 1)
+  ADD rd=$t ra=$a rb=$b
+  ADDC rd=$dst ra=$t rb=$b
+
+; wrong
+select store_low_byte_wrong_half_big_endian
+  (store8 $a $v)
+  SRLI rd=$t ra=$v shamt=8
+  SB rb=$t ra=$a offset=0
+
+; wrong
+select big_endian_halves
+  (load16u (add $a 2))
+  LHZ rd=$dst ra=$a offset=0
+
+; wrong
+select branch_taken_when_result_undefined_decides
+  (branch (eq (shl $a $b) 0) @l)
+  SLL rd=$t ra=$a rb=$b
+  SFEQI ra=$t imm=1
+  BF target=@l
+
+; wrong
+select or1k_sb_order_store16_by_two_bytes
+  (store16 $a $v)
+  SRLI rd=$t ra=$v shamt=8
+  SB rb=$t ra=$a offset=0
+  SB rb=$v ra=$a offset=1
+
+; wrong
+select store_word_then_restore_a_byte
+  (store8 $a $v)
+  SW rb=$v ra=$a offset=0
+
+; wrong
+select copies_in_wrong_register_at_tail_fp_as_result
+  (sub $a $b)
+  ADD rd=$t ra=$a rb=$b
+  SUB rd=$dst ra=$t rb=$b

@@ -399,21 +399,29 @@ impl Operation {
         let Meaning::Value(meaning) = self.meaning(&operands) else {
             return Err(format!("`{}` has no value", self.name()));
         };
-        let is_defined = evaluate(&self.is_defined(&operands))?.value != 0;
+        // It reads no memory, so alignment does not matter.
+        let is_defined = evaluate(&self.is_defined(&operands, true))?.value != 0;
         let value = evaluate(&meaning)?.value as u32;
         Ok(is_defined.then_some(value))
     }
 
     /// When C and LLVM define the operation. `definedness` says what a rule may do
     /// in other cases.
-    pub fn is_defined(self, operands: &[Expr]) -> Expr {
-        let condition = self.definedness(operands);
+    pub fn is_defined(self, operands: &[Expr], strict_alignment: bool) -> Expr {
+        let condition = self.definedness(operands, strict_alignment);
         condition.map_or(bool_const(true), |(is_defined, _)| is_defined)
     }
 
     /// When the operation is defined, and what is undefined otherwise. Returns
     /// nothing if it is always defined.
-    pub fn definedness(self, operands: &[Expr]) -> Option<(Expr, Undefined)> {
+    ///
+    /// `strict_alignment` is that of the machine. Without it, the legalizer keeps
+    /// unaligned accesses, so rules must be right for them.
+    pub fn definedness(
+        self,
+        operands: &[Expr],
+        strict_alignment: bool,
+    ) -> Option<(Expr, Undefined)> {
         let operand = |i: usize| operands[i].clone();
         let is = |i: usize, value: u32| equal(operand(i), constant(value.into(), 32));
         Some(match self {
@@ -451,8 +459,8 @@ impl Operation {
                 );
                 (is_defined, Undefined::Result)
             }
-            Self::Load { bits, .. } | Self::Store(bits) if bits > 8 => {
-                // Every access is aligned. The legalizer splits others.
+            Self::Load { bits, .. } | Self::Store(bits) if bits > 8 && strict_alignment => {
+                // The legalizer has split all others.
                 let zeros = bits.ilog2() as u16 - 3;
                 let is_defined = equal(extract(operand(0), zeros - 1, 0), constant(0, zeros));
                 (is_defined, Undefined::Behavior)

@@ -50,12 +50,91 @@ fn rejects_wrong_arguments() {
         (&["model"], "usage"),
         (&["generate", "directory"], "usage"),
         (&["build", "or1k"], "usage"),
+        // The time limit has no default yet.
+        (&["prove", "toymin", "file"], "usage"),
+        (
+            &["prove", "toymin", "file", "--seconds", "x"],
+            "whole seconds",
+        ),
+        (
+            &["prove", "toymin", "no file", "--seconds", "1"],
+            "cannot read",
+        ),
         (&[], "usage"),
     ] {
         let output = vb(arguments);
         assert!(!output.status.success() && output.stdout.is_empty());
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(message), "{error}");
+    }
+}
+
+/// Only a file whose rules are all proved is a success, however many others are.
+#[test]
+fn prints_an_answer_for_every_rule() {
+    let sum = "select sum\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
+    let wrong = "select wrong\n (sub $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
+    let never = "select never\n (add $a #c)\n if c < 0 && c > 0\n ADDI rd=$dst ra=$a imm=c\n";
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("answers.rules");
+    let prove = |text: String, seconds: &str| {
+        fs::write(&file, text).unwrap();
+        let output = vb(&[
+            "prove",
+            "toymin",
+            file.to_str().unwrap(),
+            "--seconds",
+            seconds,
+        ]);
+        let [text, error] = [output.stdout, output.stderr].map(|o| String::from_utf8(o).unwrap());
+        (output.status.success(), text, error)
+    };
+    let (is_success, text, _) = prove(sum.into(), "60");
+    assert!(is_success && text.contains("1 proved"), "{text}");
+    for (rule, seconds, answer, count) in [
+        (wrong, "60", "wrong: ", "1 wrong"),
+        (never, "60", "error: it can never apply", "1 errors"),
+        // Random inputs show the mistake without the solver, but prove nothing.
+        (wrong, "0", "wrong: ", "0 proved, 1 wrong, 1 unknown"),
+    ] {
+        let (is_success, text, error) = prove(format!("{sum}\n{rule}"), seconds);
+        assert!(!is_success && text.contains(answer), "{text}{error}");
+        assert!(error.contains(count), "{error}");
+    }
+}
+
+/// A rule that applies to nearly none of the random inputs is no pass, and only the
+/// solver says whether it is right.
+#[test]
+fn shows_rules_that_were_hardly_tested() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hardly-tested.rules");
+    let file = file.to_str().unwrap();
+    let few = "it could hardly be tested, because nearly all random inputs were skipped: ";
+    for (condition, hidden) in [
+        ("c == 50", few),
+        (
+            "c == 1234",
+            "it could not be tested, because it applied to none of the random inputs: 0 passed, ",
+        ),
+    ] {
+        let rule =
+            format!("select rare\n (add $a #c)\n if {condition}\n ADDI rd=$dst rs1=$a imm=c\n");
+        fs::write(file, rule).unwrap();
+        let checked = vb(&["check-rules", "rv32im", file]);
+        let error = String::from_utf8(checked.stderr).unwrap();
+        assert!(!checked.status.success(), "{error}");
+        assert!(error.contains(&format!("rare: {hidden}")), "{error}");
+
+        let proved = vb(&["prove", "rv32im", file, "--seconds", "60"]);
+        let text = String::from_utf8(proved.stdout).unwrap();
+        assert!(proved.status.success(), "{text}");
+        assert!(
+            text.contains(&format!(": proved\n  random inputs: {hidden}")),
+            "{text}"
+        );
+        assert!(
+            text.contains("passed, ") && text.contains("skipped: the condition is false"),
+            "{text}"
+        );
     }
 }
 
@@ -72,6 +151,10 @@ fn stand_in_rules_are_complete() {
             scope.spawn(move || {
                 let output = vb(&["check-rules", isa.to_str().unwrap(), file.to_str().unwrap()]);
                 assert!(output.status.success(), "{output:?}");
+                let text = String::from_utf8(output.stdout).unwrap();
+                assert!(text.contains("\nMost inputs skipped: "), "{text}");
+                let most = "skipped: add_inverted, 1000 passed, ";
+                assert_eq!(text.contains(most), isa == "arm7tdmi", "{text}");
             });
         }
     });
