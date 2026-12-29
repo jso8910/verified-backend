@@ -1,6 +1,7 @@
 /* Clang and LLVM must place vectors in structures and arrays in the same way.
    Clang calculates the offsets here, and LLVM places the bytes of the variables.
-   Vectors are an extension of GCC, but LLVM also uses them for plain C. */
+   Vectors are an extension of GCC, but LLVM also uses them for plain C. Only
+   Clang accepts a size that is not a power of 2. */
 #include "runtime.h"
 
 #define VECTOR(name, element, count)                                           \
@@ -21,6 +22,10 @@
     static VB_NOINLINE const element *second_##name(const in_##name *all,      \
                                                     uint32_t i) {              \
         return (const element *)&all[i].many[1];                               \
+    }                                                                          \
+    static VB_NOINLINE void put_##name(in_##name *to, const name *from) {      \
+        to->one = *from;                                                       \
+        to->many[1] = *from;                                                   \
     }                                                                          \
     static uint32_t test_##name(void) {                                        \
         uint32_t wrong = 0;                                                    \
@@ -43,6 +48,15 @@
                      start + second;                                           \
             memcpy(&after, start + offsetof(in_##name, after), sizeof after);  \
             wrong += after != base + 9;                                        \
+            put_##name(&variable_##name[i], &variable_##name[i].many[0]);      \
+            memcpy(found, start + offsetof(in_##name, one), sizeof found);     \
+            wrong += found[0] != base + 5 || found[1] != base + 6;             \
+            memcpy(found, start + second, sizeof found);                       \
+            wrong += found[0] != base + 5 || found[1] != base + 6;             \
+            /* The bytes that follow are the same. */                          \
+            wrong += start[offsetof(in_##name, between)] != base + 4;          \
+            memcpy(&after, start + offsetof(in_##name, after), sizeof after);  \
+            wrong += after != base + 9;                                        \
         }                                                                      \
         return wrong;                                                          \
     }
@@ -58,6 +72,8 @@
 
 #define ALL(F)                                                                 \
     F(bytes_2, uint8_t, 2) F(bytes_4, uint8_t, 4) F(bytes_16, uint8_t, 16)     \
+    F(bytes_3, uint8_t, 3) F(words_3, uint32_t, 3) F(words_5, uint32_t, 5)     \
+    F(longs_3, uint64_t, 3)                                                    \
     F(halves_2, uint16_t, 2) F(halves_8, uint16_t, 8)                          \
     F(words_2, uint32_t, 2) F(words_4, uint32_t, 4) F(words_8, uint32_t, 8)    \
     F(longs_2, uint64_t, 2) F(longs_4, uint64_t, 4)                            \

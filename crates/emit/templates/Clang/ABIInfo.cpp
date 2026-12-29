@@ -49,6 +49,14 @@ class @ID@ABIInfo final : public ABIInfo {
 public:
   explicit @ID@ABIInfo(CodeGenTypes &CGT) : ABIInfo(CGT) {}
 
+  /// Clang would store a vector with 3 elements as one with 4. Here nothing has
+  /// to follow it in memory, because vectors are aligned like their elements.
+  llvm::FixedVectorType *
+  getOptimalVectorMemoryType(llvm::FixedVectorType *Ty,
+                             const LangOptions &) const override {
+    return Ty;
+  }
+
   void computeInfo(CGFunctionInfo &FI) const override {
     if (!getCXXABI().classifyReturnType(FI))
       FI.getReturnInfo() = classifyReturnType(FI.getReturnType());
