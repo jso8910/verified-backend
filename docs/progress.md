@@ -29,7 +29,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 8 | Finding operations | Not started | 4 |
 | 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications and the simulator is being built | 4, only for its second part |
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Built,** with ignored prefetching. Its last tests are running, then review | – |
-| 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. The last tests and the review wait for 10, and [a higher step limit](#6-problems) for numbers | 10 |
+| 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. **Reviewed:** four points to fix, because some wrong results could go unnoticed. Its last tests wait for 10, and [a higher step limit](#6-problems) for numbers | 10 |
 | 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started | 10, 11 |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
 | 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
@@ -532,6 +532,12 @@ Committed directly to main:
   | toymixed | 1203 | 154 | 1002 | 0 | 2 | 45 |
 
   On the same commit, 578 of the 581 hand-written rules are proved. `remu`, `rems` and `clmul` on OpenRISC are unknown.
+
+- 29 December 2026, a correction to the complete runs of GCC's tests and TACLeBench: a review showed that they say less than the entry above claims.
+  - **Six TACLeBench programs return "correct" although their calculation is broken or missing:** `gsm_enc`, `gsm_dec`, `sha`, `md5`, `petrinet` and `insertsort`. So their runs show only that they do not crash. They get checks of their own.
+  - **A listed failure was accepted whatever the error was,** also a wrong result or a crash. The lists now have to name the expected error. The reviewer compiled the 148 listed programs for OpenRISC and Lanai, and most errors fit their reasons.
+  - **Of the ten programs that wait for #33, three need something else too:** `pr65369`, `pr79737-1` and `pr79737-2`. `20010518-2` on OpenRISC waits for it in addition.
+  - Two tests could overwrite each other's program file, such as `statemate` of TACLeBench and Embench. Nobody saw this happen.
 
 ## 7. Summaries
 
