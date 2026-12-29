@@ -631,11 +631,10 @@ Approved on 29 December 2026. Built on branches, not on main yet:
 
 - **The register for a copy of the stack pointer is chosen with the rules,** as for other operations. On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
 - **Vectors are aligned like their elements** (29 December 2026). This only concerns programs that use vector extensions of GCC or Clang.
+  - One setting in LLVM's data layout does this for all ISAs, so `isa-spec` needs no value for it.
   - **ARM too, for version 1.** Its ABI says 8 for vectors of 8 and 16 bytes, and [the difference is documented](unsupported.md). A trial with ARM's own alignment failed: Clang and LLVM must agree about it for all sizes, and then LLVM asks for stack alignments that our compilers refuse, for copies of normal C structures with a `volatile` member.
   - RISC-V's ABI says the same as our rule. OpenRISC's says 8 for vectors of 8 bytes, but its stack is only aligned to 4, so this difference is documented. For Lanai, no ABI document is known.
-  - The value comes from the ABI description in `isa-spec`.
   - **Vectors of `_Bool` are a clear error,** also if nothing uses the type. Only Clang has them, and Clang and LLVM do not agree about their size.
-  - The known crashes do not wait long for this. If the trial takes more than a day, Claude asks the designer.
 - **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
 ## Harnesses for the LLM

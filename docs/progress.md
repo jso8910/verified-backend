@@ -28,9 +28,9 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
 | 8 | Finding operations | Not started | 4 |
 | 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved, nothing built | 4 |
-| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | Last changes, then review | – |
+| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Built,** with ignored prefetching. Its last tests are running, then review | – |
 | 11 | GCC's tests and TACLeBench | **Nearly done:** no wrong result on seven ISAs, toymixed is running | – |
-| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, [internal errors](decisions.md#internal-errors-of-the-compiler) and ignored prefetching | Not started | 10, 11 |
+| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started | 10, 11 |
 | 13 | [Large structures](decisions.md#large-structures-passed-by-value) | Not started | 2, 10 |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
 | 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9, 13 |
