@@ -9,6 +9,7 @@ use isa_spec::{
     isa_specification::fields_differ,
     machine::Machine,
     semantic_matching::{BitWord, MachineState},
+    syntax::OperandKind,
 };
 use model::TargetModel;
 use prover::Answer;
@@ -649,6 +650,28 @@ fn effects_that_the_isa_does_not_describe() {
         "keeps the memory accesses before and after it in order, as other harts see them, except \
          that a load may still come before an earlier store",
     );
+}
+
+/// The only undefined cases of ARM are those of `ldm` and `stm`. If rules can use
+/// lists of registers one day, they need rules that meet these cases, for the
+/// random tester and the prover.
+#[test]
+fn no_rule_has_a_list_of_registers() {
+    let model = arm();
+    let mut lists = 0;
+    for (form, facts) in model.syntax.forms.iter().zip(&model.instructions) {
+        let name = &form.form.name;
+        let mut operands = form.operands.iter().map(|operand| &operand.operand);
+        match operands.find(|operand| operand.kind == OperandKind::RegisterList) {
+            Some(list) => {
+                lists += 1;
+                let rule = format!("select load\n (load32 $a)\n {name} {}=1", list.name);
+                fails(model, &rule, "rules cannot use register lists");
+            }
+            None => assert!(facts.undefined.is_empty(), "{name} has undefined cases"),
+        }
+    }
+    assert_eq!(lists, 48);
 }
 
 /// Rounding the address down changes nothing if it is aligned. The compiler keeps

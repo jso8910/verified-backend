@@ -6,10 +6,10 @@ use std::{collections::BTreeMap, time::Duration};
 
 use isa_abi::elf::{Range, Relocation};
 use isa_spec::instruction_semantics::{
-    Effect, Expr, OperandRef, Register, add, constant, equal, extract, fixed_register, not_expr,
-    read_fixed_register, read_memory, read_register_field, register_field, select, sub,
+    Effect, Expr, OperandRef, Register, add, and_expr, constant, equal, extract, fixed_register,
+    not_expr, read_fixed_register, read_memory, read_register_field, register_field, select, sub,
 };
-use model::TargetModel;
+use model::{Base, TargetModel};
 use prover::{Answer, NEVER, contradiction, decide, prove};
 use rules::{
     RuleSet,
@@ -266,6 +266,39 @@ fn words_near_the_code() {
          LW rd=$u imm=0 rb=$a",
         "instead of",
     );
+}
+
+/// The rule check relies on the model's list of accesses. If that misses one, the
+/// prover still finds it.
+#[test]
+fn only_the_word_near_the_code_is_no_access() {
+    let (mut machine, abi) = toyshort();
+    let sp = machine.isa.sp.register;
+    let mut registers = machine.isa.registers.iter();
+    let flag = registers.find(|register| register.width == 1).unwrap();
+    let [sp, flag] = [sp, *flag].map(|r| (r.identifier.into(), r.identifier_width.into()));
+    // Aligned, so that nothing else is wrong.
+    let address = and_expr(
+        read_fixed_register(Register(sp.0), sp.1, 32),
+        constant(0xffff_fffc, 32),
+    );
+    let loaded = read_memory(address, 32);
+    let effect = Effect::write_register(
+        fixed_register(Register(flag.0), flag.1),
+        extract(loaded, 0, 0),
+    );
+    instruction(&mut machine, "ldpc").effects.push(effect);
+    let mut model = TargetModel::derive(&machine, &abi).unwrap();
+    let mut forms = model.syntax.forms.iter();
+    let ldpc = forms.position(|form| form.form.name == "LDPC").unwrap();
+    let rule = "select constant\n (value #c)\n LDPC rd=$dst target=pool(c)";
+    let refused = RuleSet::parse(&model, rule).unwrap_err();
+    assert!(refused.contains("not the distance"), "{refused}");
+    let listed = &mut model.instructions[ldpc].memory;
+    let pc = Base::Fixed(machine.isa.pc);
+    listed.retain(|access| access.address.as_ref().is_some_and(|a| a.base == pc));
+    assert_eq!(listed.len(), 1);
+    is_wrong(answer_in(&model, rule), &["unmapped"]);
 }
 
 /// A branch that is not taken continues after its delay slot.
@@ -833,6 +866,25 @@ fn loads_that_a_specification_leaves_out() {
         riscv(),
         &add("ADD rd=zero rs1=$a rs2=$b", "ADD rd=$dst rs1=$a rs2=$b"),
     );
+}
+
+/// The compiler can choose the register for which this instruction does not load.
+/// The rule check cannot see that, because the rule does not name it.
+#[test]
+fn loads_that_some_registers_leave_out() {
+    let (mut machine, abi) = toymin();
+    let effects = &mut instruction(&mut machine, "lw").effects;
+    let [Effect::WriteRegister { guard, .. }] = &mut effects[..] else {
+        panic!("{effects:?}");
+    };
+    *guard = not_expr(equal(number_of("rd"), constant(3, 4)));
+    let rule = |rd: &str| format!("select load\n (load32 $a)\n LW rd={rd} imm=0 ra=$a");
+    passes(toymin(), &rule("$dst"));
+    let answer = answer((machine, abi), &rule("$a -> $dst"));
+    let Ok(Answer::Unsupported(reason)) = &answer else {
+        panic!("{answer:?}");
+    };
+    assert!(reason.contains("leaves the access out"), "{reason}");
 }
 
 /// Random inputs answer first, but never say that a rule is right.
