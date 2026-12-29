@@ -66,6 +66,7 @@ checks! {
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.model, t.tools);
     special_operations: |t| operations::check(t.isa, t.model, t.tools);
+    saturating_shifts: |t| operations::check_saturating_shifts(t.model, t.tools);
     fixed_point: |t| operations::check_fixed_point(t.model, t.tools);
     round_trips: |t| forms::check(t.model, t.tools);
     objects: |t| forms::check_object(t.model, t.machine_number, t.tools);

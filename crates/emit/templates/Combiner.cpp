@@ -50,6 +50,8 @@ public:
   bool tryCombineAll(MachineInstr &I) const override;
 
 private:
+  bool tryCombineAllImpl(MachineInstr &I) const;
+
 #define GET_GICOMBINER_CLASS_MEMBERS
 #include "@ID@Gen@STAGE@Combiner.inc"
 #undef GET_GICOMBINER_CLASS_MEMBERS
@@ -71,6 +73,16 @@ private:
 #include "@ID@Gen@STAGE@Combiner.inc"
 #undef GET_GICOMBINER_CONSTRUCTOR_INITS
 {
+}
+
+/// Only because of a bug in LLVM 23: its rule shift_of_shifted_logic_chain is
+/// wrong for shifts that saturate. LLVM fixed it in pull request 241191, so this
+/// function can go away with a version that has the fix.
+bool @ID@@STAGE@CombinerImpl::tryCombineAll(MachineInstr &I) const {
+  if (I.getOpcode() == TargetOpcode::G_USHLSAT ||
+      I.getOpcode() == TargetOpcode::G_SSHLSAT)
+    return false;
+  return tryCombineAllImpl(I);
 }
 
 class @ID@@STAGE@Combiner : public MachineFunctionPass {

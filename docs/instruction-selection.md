@@ -82,8 +82,9 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops at an instruction that the manual does not define. Lanai's rules limit the amount of a shift, so one that LLVM moves is still defined. So the test removes this limit after selection and runs the loops again. Then only the [flag](#instructions-with-undefined-cases) keeps them right. On OpenRISC, the test cannot notice a missing flag: the division also writes a flag of the processor, so MachineCSE does not move it. |
 | `codegen_scaffolding` | Among other things, that MachineCSE moves every calculation with two operands before a check, except those with undefined cases and those that write another register, such as flags |
 | `special_operations` | [Special integer operations](work-list.md#the-catalogue), such as counting zeros, with special and random operands. The meanings in `crates/rules` give the expected results. An operation must stay after the legalizer exactly if there is a rule. For OpenRISC and Lanai, C code must use the instructions of the rules. |
+| `saturating_shifts` | Two saturating shifts with an `and`, `or` or `xor` in between, for which [LLVM has a wrong combining rule](work-list.md#the-catalogue) |
 | `fixed_point` | Fixed-point operations, which have no rules: [two give the right results, and the others are errors](work-list.md#the-catalogue) |
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
-| `combining` | Operations that LLVM's combining rules should replace |
+| `combining` | Operations that LLVM's combining rules should replace, such as two normal shifts with an `xor` in between |
 | `unsupported_features` | That unsupported code is an error |
 | `c_programs`, `embench` | Whole programs. See [testing](testing.md). |

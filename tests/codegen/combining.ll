@@ -3,6 +3,14 @@ define i32 @shift(i32 %a) {
   ret i32 %b
 }
 
+; One value is shifted twice.
+define i32 @shifts_around_xor(i32 %a, i32 %b) {
+  %c = shl i32 %a, 3
+  %d = xor i32 %c, %b
+  %e = shl i32 %d, 4
+  ret i32 %e
+}
+
 define i32 @sign(ptr %p) {
   %a = load i16, ptr %p
   %b = sext i16 %a to i32

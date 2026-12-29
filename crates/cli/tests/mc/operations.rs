@@ -273,6 +273,68 @@ fn check_instructions(isa: &str, tools: &Tools) {
     }
 }
 
+/// Runs two saturating shifts with an `and`, `or` or `xor` in between. LLVM 23 has
+/// a wrong combining rule for them, which Combiner.cpp avoids.
+pub fn check_saturating_shifts(model: &TargetModel, tools: &Tools) {
+    let unsigned = |a: u32, amount: u32| u32::try_from(u64::from(a) << amount).unwrap_or(u32::MAX);
+    let signed = |a: u32, amount: u32| {
+        let wide = i64::from(a as i32) << amount;
+        wide.clamp(i32::MIN.into(), i32::MAX.into()) as u32
+    };
+    let shifts: [(&str, &dyn Fn(u32, u32) -> u32); 2] = [("ushl", &unsigned), ("sshl", &signed)];
+    let logic: [(&str, fn(u32, u32) -> u32); 3] = [
+        ("and", |a, b| a & b),
+        ("or", |a, b| a | b),
+        ("xor", |a, b| a ^ b),
+    ];
+    let amounts = [(1, 1), (2, 5), (15, 16)];
+    let mut code = String::new();
+    let mut functions = vec![];
+    for (shift, shifted) in shifts {
+        for (operation, combined) in logic {
+            for (first, second) in amounts {
+                let name = format!("{shift}_{operation}_{first}_{second}");
+                writeln!(
+                    code,
+                    "define i32 @{name}(i32 %x, i32 %y) {{\n  \
+                     %a = call i32 @llvm.{shift}.sat.i32(i32 %x, i32 {first})\n  \
+                     %b = {operation} i32 %a, %y\n  \
+                     %c = call i32 @llvm.{shift}.sat.i32(i32 %b, i32 {second})\n  \
+                     ret i32 %c\n}}"
+                )
+                .unwrap();
+                let expected = move |x, y| shifted(combined(shifted(x, first), y), second);
+                functions.push((name, expected));
+            }
+        }
+    }
+    let mut rng = StdRng::seed_from_u64(18);
+    let library = run::library(tools, "saturating-shifts-", &[]);
+    for level in ["-O0", "-O2"] {
+        let name = format!("saturating-shifts{level}.ll");
+        let arguments = [level, "-verify-machineinstrs"];
+        let program = run::compile(model, tools, &name, &code, &arguments, &library);
+        let mut caller = program.caller();
+        let mut call = |name: &str, x, y| run::call(&program, &mut caller, name, &[x, y])[0];
+        // LLVM's rule gives 0 for both.
+        assert_eq!(call("ushl_xor_1_1", 1 << 30, (1 << 31) + 1), 2);
+        assert_eq!(call("sshl_xor_1_1", 1 << 30, (1 << 31) - 2), 2);
+        for (name, expected) in &functions {
+            let mut inputs: Vec<[u32; 2]> = vec![];
+            for x in SPECIAL {
+                inputs.extend(SPECIAL.map(|y| [x, y]));
+            }
+            // Small numbers too, because large ones nearly always saturate.
+            for _ in 0..200 {
+                inputs.push([0; 2].map(|_| rng.random::<u32>() >> rng.random_range(0..32)));
+            }
+            for [x, y] in inputs {
+                assert_eq!(call(name, x, y), expected(x, y), "{name}: {x:#x}, {y:#x}");
+            }
+        }
+    }
+}
+
 /// Checks LLVM's operations on fixed-point numbers, which rules do not have. LLVM
 /// can write the two plain multiplications with others, up to 32 bits. The rest must be an error
 /// about the program, not one that looks like a crash of the compiler.

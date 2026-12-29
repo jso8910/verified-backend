@@ -113,6 +113,8 @@ pub fn check_combining(model: &TargetModel, tools: &Tools) {
         before.contains("G_SHL") && !before.contains("G_MUL"),
         "{before}"
     );
+    // The two shifts around an `xor`, by 3 and by 4.
+    assert!(before.contains("G_CONSTANT i32 7"), "{before}");
     assert!(before.contains("G_SEXTLOAD"), "{before}");
     let little = model.machine.data_endianness == Endianness::Little;
     assert_eq!(before.contains("(load (s8)"), little, "{before}");
