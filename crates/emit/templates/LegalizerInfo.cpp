@@ -26,6 +26,7 @@ const LLT s8 = LLT::scalar(8);
 const LLT s16 = LLT::scalar(16);
 const LLT s32 = LLT::scalar(32);
 const LLT s64 = LLT::scalar(64);
+const LLT s128 = LLT::scalar(128);
 const LLT p0 = LLT::pointer(0, 32);
 
 /// Whether an access must become two, because of its size or alignment. Larger
@@ -100,15 +101,40 @@ void lowerSignedHighProduct(MachineInstr &MI, MachineIRBuilder &Builder) {
   Builder.buildSub(Result, Rest, IfNegative(B, A));
 }
 
-/// Reports an error about the program, and goes on without the value. LLVM's own
-/// error would look like a crash of Clang.
+/// Operations that are always errors, and what a C program uses to get them. No
+/// rule says how to do them.
+const std::pair<unsigned, StringLiteral> Unsupported[] = {
+    {G_TRAP, "__builtin_trap"},
+    {G_UBSANTRAP, "a trap of a sanitizer"},
+    {G_FENCE, "a fence such as __atomic_thread_fence"},
+    {G_READCYCLECOUNTER, "__builtin_readcyclecounter"},
+    {G_READSTEADYCOUNTER, "__builtin_readsteadycounter"},
+    {G_GET_ROUNDING, "__builtin_flt_rounds"},
+    {G_SMULFIXSAT, "a fixed-point operation"},
+    {G_UMULFIXSAT, "a fixed-point operation"},
+    {G_SDIVFIX, "a fixed-point operation"},
+    {G_UDIVFIX, "a fixed-point operation"},
+    {G_SDIVFIXSAT, "a fixed-point operation"},
+    {G_UDIVFIXSAT, "a fixed-point operation"},
+};
+
+/// Reports an error about the program, and goes on without the operation. LLVM's
+/// own error would look like a crash of Clang.
 void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   const Function &F = Builder.getMF().getFunction();
-  StringRef Name = Builder.getTII().getName(MI.getOpcode());
+  unsigned Opcode = MI.getOpcode();
+  StringRef Name = Builder.getTII().getName(Opcode);
+  // These two are only errors for some sizes, like the calculations.
+  bool IsFixedPoint = Opcode == G_SMULFIX || Opcode == G_UMULFIX;
+  StringRef What = IsFixedPoint ? "a fixed-point operation"
+                                : "a calculation with 128-bit floating point";
+  for (const auto &[Other, Description] : Unsupported)
+    if (Other == Opcode)
+      What = Description;
   F.getContext().diagnose(DiagnosticInfoUnsupported(
-      F, "the fixed-point operation " + Name + " is not supported",
-      MI.getDebugLoc()));
-  Builder.buildUndef(MI.getOperand(0).getReg());
+      F, What + " is not supported (" + Name + ")", MI.getDebugLoc()));
+  for (const MachineOperand &Result : MI.defs())
+    Builder.buildUndef(Result.getReg());
 }
 
 } // namespace
@@ -261,14 +287,13 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   for (unsigned Opcode : {G_UAVGFLOOR, G_UAVGCEIL, G_SAVGFLOOR, G_SAVGCEIL,
                           G_CLMUL, G_SBFX, G_UBFX})
     DefinitionsOf(Opcode);
+  for (const auto &[Opcode, Description] : Unsupported)
+    getActionDefinitionsBuilder(Opcode).custom();
   // Rules have no fixed-point operations. LLVM can write only two with others,
   // and only up to 32 bits, because it needs a product of twice the size.
   getActionDefinitionsBuilder({G_SMULFIX, G_UMULFIX})
       .customIf(LegalityPredicates::scalarWiderThan(0, 32))
       .lower();
-  getActionDefinitionsBuilder({G_SMULFIXSAT, G_UMULFIXSAT, G_SDIVFIX, G_UDIVFIX,
-                               G_SDIVFIXSAT, G_UDIVFIXSAT})
-      .custom();
 
   getActionDefinitionsBuilder({G_LOAD, G_STORE})
       .customIf(needsSplit)
@@ -306,27 +331,39 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   getActionDefinitionsBuilder(G_BRJT).customFor({{p0, s32}});
 
   // Library calls with 128-bit numbers are not supported, because LLVM does not
-  // pass them by pointer.
+  // pass them by pointer. They are errors.
+  auto Is128Bit = [](unsigned TypeIndex) {
+    return LegalityPredicates::typeIs(TypeIndex, s128);
+  };
   getActionDefinitionsBuilder(
       {G_FADD,       G_FSUB,          G_FMUL,          G_FDIV,
        G_FREM,       G_FMA,           G_FSQRT,         G_FMAXNUM,
        G_FMINNUM,    G_FMAXIMUMNUM,   G_FMINIMUMNUM,   G_FCEIL,
        G_FFLOOR,     G_FRINT,         G_FNEARBYINT,    G_INTRINSIC_TRUNC,
        G_FPOW,       G_INTRINSIC_ROUND, G_INTRINSIC_ROUNDEVEN})
-      .libcallFor({s32, s64});
+      .libcallFor({s32, s64})
+      .customIf(Is128Bit(0));
   getActionDefinitionsBuilder({G_FNEG, G_FABS, G_FCONSTANT})
-      .lowerFor({s32, s64});
+      .lowerFor({s32, s64})
+      .customIf(Is128Bit(0));
   getActionDefinitionsBuilder({G_FCOPYSIGN, G_IS_FPCLASS, G_FMAD}).lower();
-  getActionDefinitionsBuilder(G_FPTRUNC).libcallFor({{s32, s64}});
-  getActionDefinitionsBuilder(G_FPEXT).libcallFor({{s64, s32}});
+  getActionDefinitionsBuilder(G_FPTRUNC)
+      .libcallFor({{s32, s64}})
+      .customIf(Is128Bit(1));
+  getActionDefinitionsBuilder(G_FPEXT)
+      .libcallFor({{s64, s32}})
+      .customIf(Is128Bit(0));
   getActionDefinitionsBuilder(G_FCMP)
+      .customIf(Is128Bit(1))
       .clampScalar(0, s32, s32)
       .libcallFor({{s32, s32}, {s32, s64}});
   getActionDefinitionsBuilder({G_FPTOSI, G_FPTOUI})
+      .customIf(Is128Bit(1))
       .widenScalarToNextPow2(0)
       .minScalar(0, s32)
       .libcallFor({{s32, s32}, {s64, s32}, {s32, s64}, {s64, s64}});
   getActionDefinitionsBuilder({G_SITOFP, G_UITOFP})
+      .customIf(Is128Bit(0))
       .widenScalarToNextPow2(1)
       .minScalar(1, s32)
       .libcallFor({{s32, s32}, {s64, s32}, {s32, s64}, {s64, s64}});
