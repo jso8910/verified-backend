@@ -96,6 +96,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 | 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client. It also groups [proofs that stayed unknown or needed the helper](decisions.md#facts-and-the-proof-helper), and entries that were given up because of [the limit for frames](decisions.md#legalization). | B2, B5 |
 | 3 | B9. Intermediate steps | [Five kinds of steps](harnesses.md#intermediate-steps) that an agent can use, each proved separately, and `prompts/proofs.md`. High effort. Must be finished before the first full run with an LLM (decided). | B2, and the translation to whole numbers |
 | After B9 | B11. Proof helper | [A second agent for slow proofs](decisions.md#facts-and-the-proof-helper), tested with the scripted client and an attack. The first full run does not wait for it. | B5, B9 |
+| 3 | B12. The rest of `check` | [Comparing instructions with instructions, and running them on given values](decisions.md#details-of-the-selection-harness). Must be finished before the first full run, and before the small tests that compare how well agents work. | B2, 5 |
 | Before the specification of MicroBlaze | B10. Protection of the unseen ISA | [What the tool prints about it, its folders, and the test for the warning](decisions.md#the-warning), tested with a toy ISA that is marked as unseen | – |
 
 The numbers without a B are the pieces in [the list for phase A](#before-phase-b).
@@ -116,9 +117,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q130](questions.md#q130-for-which-entries-is-a-rule) to [Q137](questions.md#q137-when-are-two-missing-parts-of-check-built), details of the selection harness | Parts of B2 |
+None now.
 
 ## 3. Instructions
 
@@ -666,6 +665,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q124: [the index of a vector gets a `freeze`](decisions.md#an-undefined-index-of-a-vector) if it is not constant
 - 29 December 2026, Q125: [constants are left out](decisions.md#one-value-one-calculation) when a value is calculated only once
 - 29 December 2026, Q126 to Q129: [C features that have no effect](decisions.md#c-features-that-have-no-effect) become an error, a warning or a part of the documentation
+- 29 December 2026, Q130 to Q137: [details of the selection harness](decisions.md#details-of-the-selection-harness)
 
 ## 5. Merged pull requests
 

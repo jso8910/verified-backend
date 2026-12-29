@@ -893,6 +893,32 @@ Decided on 29 December 2026, with approval of [the plan for phase B](progress.md
 - **Conversations with Haiku end at 90,000 tokens,** and a new agent continues with the same entry. Before the runner replaces an agent, for example at 80,000 tokens, it asks for a short note about what the agent was trying and why. The new agent gets this note, besides the earlier attempts and counterexamples. The tokens count towards the same limit. All models have this rule with a number of their own. For the others, Claude Code's own compaction at 150,000 does the work.
 - **All runs that are compared with each other use one version of Claude Code.** The runner starts a fixed version, and refuses to continue an experiment with another one.
 
+### Details of the selection harness
+
+Decided on 29 December 2026. Not built.
+
+- **A rule is for all entries with its outermost operation.** For a branch or a `select`, the kind of comparison counts too. An agent may add, replace or remove a rule if at least one of its own entries is among them, and no covered entry is opened or broken.
+- **A replacement names the exact rule that it replaces.** If another agent changed it in the meantime, the server refuses, and shows the new version.
+- **A submission may contain a rule for another agent's entry** if it would be refused without this rule, and not with it. The server checks this without an LLM. It holds only for adding, never for replacing or removing. The answer tells the agent which entry it also filled, and the log records it. Afterwards, the rule belongs to its own entry.
+- **The groups of entries** for one agent. After the search, Claude checks whether they are about equally large, and proposes how to split one that is much larger.
+
+  | Group | Entries |
+  |---|---|
+  | Constants and addresses | Constants, the address of a symbol, and of a far jump |
+  | Loads and stores | All of them, also those that frames need, and the return address |
+  | Comparisons and branches | Branches, comparisons as values, `select` |
+  | Frames and copies | Copies, adding to `sp`, and adding any distance to `sp` or the frame pointer |
+  | Arithmetic | `add`, `sub`, `and`, `or`, `xor`, shifts, `sext8`, `sext16`, multiplications, divisions, remainders |
+  | The rest | All other optional operations |
+
+- **The order in the file:** a new rule goes to the end, and a replacement takes the place of the rule that it replaces.
+- **When a run continues, its rules are proved again,** until [proofs are stored](#stored-proofs). If the time runs out for one, the tool tries again automatically, one rule at a time, with a limit up to four times as long. If that fails too, the run does not continue, the error names the rule, and nothing changes. **If the solver finds a counterexample, that is a serious mistake:** the tool never tries again, it stops, and the designer hears about it.
+- **The end of a run:** all proofs are repeated first, with the same retries.
+  - If one still fails, nothing is written to `rules/`. The run and its log stay complete, and ending it can be repeated later.
+  - Otherwise, the rules go to `rules/ISA/RUN/ISA.rules`, and the run accepts no more changes. This also happens if required entries are missing. Then the folder clearly says so and lists them.
+- **`find_instructions` shows the meaning in the notation of our rule files,** such as `$rd = $ra + sext(imm)`. If the notation cannot show something exactly, the answer says what is missing. At most 20 matches have their full meaning, and the others only their names. This number is a setting. A test compares the shown meaning with the simulator, for instructions of every ISA.
+- **Two parts of `check` are a unit of their own:** comparing instructions with instructions, and running them on given values with each step shown. It comes after [the check of the stack pointer](#the-stack-pointer-inside-a-rule), and before the first full run. That also means before the small tests that compare how well agents work, because they would otherwise work without these helpers.
+
 ### Facts and the proof helper
 
 Decided on 29 December 2026. Not built. A fact is a statement about arithmetic that [a proof in steps](harnesses.md#intermediate-steps) can use. It contains no instructions of an ISA.
