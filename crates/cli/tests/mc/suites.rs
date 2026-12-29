@@ -147,9 +147,14 @@ fn check(
     lists: &[(&str, &str)],
     programs: &[Program],
 ) {
+    let call = &model.abi.call;
+    let by_reference = call.by_reference_above.is_some()
+        || call.aggregates_by_reference
+        || call.spilled_aggregates_by_reference;
     let applies = |condition: &str| match condition {
         "big-endian" => model.machine.data_endianness == Endianness::Big,
         "128-bit long double" => model.abi.data.long_double.size == 16,
+        "structures passed directly" => !by_reference,
         _ => panic!("unknown condition {condition}"),
     };
     let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();

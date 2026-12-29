@@ -2,10 +2,10 @@
 # yet. docs/unsupported.md#c-features says what happens instead. The test compiles and
 # runs them too, and fails if one of them works. left-out.txt explains the format.
 
-(-O1, -O2, -Os) A structure of 128 KB is passed by value, which needs more memory than the limit. docs/decisions.md#large-structures-passed-by-value will solve it
-  pr23135
+(structures passed directly, -O1, -O2, -Os) It passes a structure of 256 KB by value, which needs more memory than the limit. docs/decisions.md#large-structures-passed-by-value will solve it
+  pr28982b
 
-(-O0) A structure of 128 KB is passed by value, and the program calculates with vectors of integers
+It calculates with vectors of integers. It also passes a structure of 128 KB by value, which needs more memory than the limit if the ABI passes structures directly. docs/decisions.md#large-structures-passed-by-value will solve this part
   pr23135
 
 It calculates with vectors of integers. docs/decisions.md#calculations-with-vectors will solve it
