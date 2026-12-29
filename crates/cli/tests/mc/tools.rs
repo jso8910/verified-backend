@@ -79,7 +79,14 @@ impl Tools {
         path
     }
 
+    /// Panics if the tool crashes.
     pub fn run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Run {
+        let run = self.try_run(tool, arguments, files);
+        run.unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Returns an error if the tool crashes.
+    pub fn try_run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
         let mut command = Command::new(self.bin.join(tool));
         let output = command.args(arguments).args(files).output();
         let output = output.unwrap_or_else(|error| panic!("{tool}: {error}"));
@@ -93,8 +100,10 @@ impl Tools {
         // signal on purpose.
         let is_verifier = run.errors.contains("*** Bad machine code");
         let crashed = output.status.code().is_none() && !is_verifier;
-        assert!(!crashed, "{tool}: {}", run.errors);
-        run
+        match crashed {
+            true => Err(format!("{tool} crashed: {}", run.errors)),
+            false => Ok(run),
+        }
     }
 
     pub fn llvm_mc(&self, arguments: &[&str], file: &Path) -> Run {
