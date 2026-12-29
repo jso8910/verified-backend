@@ -12,6 +12,7 @@ mod load;
 mod state;
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     fmt,
 };
@@ -94,6 +95,8 @@ pub struct Call {
     pub steps: u64,
     /// Like [`Exit::cycles`].
     pub cycles: u64,
+    /// The address and the size in bytes of each load and store, in order.
+    pub accesses: Vec<(u32, u16)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,6 +214,7 @@ impl Program {
     ) -> Result<Call, Failure> {
         let registers = &self.abi.registers;
         let mut state = State::new(self);
+        state.accesses = Some(RefCell::default());
         assert!(arguments.len() <= self.abi.call.arguments.len());
         for (&register, &value) in self.abi.call.arguments.iter().zip(arguments) {
             state.set(register, value);
@@ -261,8 +265,14 @@ impl Program {
             return fail(Reason::Stack(address));
         }
         let results = self.abi.call.results.iter();
+        let results = results.map(|&register| state.get(register)).collect();
+        let accesses = state.accesses.expect("they are wanted").into_inner();
         Ok(Call {
-            results: results.map(|&register| state.get(register)).collect(),
+            results,
+            accesses: accesses
+                .into_iter()
+                .map(|(_, a, bytes)| (a, bytes))
+                .collect(),
             output: state.output,
             steps,
             cycles: state.cycles,
@@ -288,6 +298,7 @@ impl Program {
             if steps == max_steps {
                 break;
             }
+            state.step = steps;
             let pc = state.get(self.machine.isa.pc);
             let reason = match runner.step(state) {
                 // The hardware may do something else than the specification.

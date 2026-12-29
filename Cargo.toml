@@ -18,13 +18,13 @@ rand = "0.10.2"
 rules = { path = "crates/rules" }
 sim = { path = "crates/sim" }
 toy-isas = { path = "crates/toy-isas" }
-isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "6d5d235985e056a04be3cb6eab79d2eb6379db24" }
-isa-arm = { git = "https://github.com/jso8910/isa-spec", rev = "6d5d235985e056a04be3cb6eab79d2eb6379db24" }
-isa-lanai = { git = "https://github.com/jso8910/isa-spec", rev = "6d5d235985e056a04be3cb6eab79d2eb6379db24" }
-isa-or1k = { git = "https://github.com/jso8910/isa-spec", rev = "6d5d235985e056a04be3cb6eab79d2eb6379db24" }
-isa-riscv = { git = "https://github.com/jso8910/isa-spec", rev = "6d5d235985e056a04be3cb6eab79d2eb6379db24" }
-isa-spec = { git = "https://github.com/jso8910/isa-spec", rev = "6d5d235985e056a04be3cb6eab79d2eb6379db24" }
-isa-testing = { git = "https://github.com/jso8910/isa-spec", rev = "6d5d235985e056a04be3cb6eab79d2eb6379db24" }
+isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "3dca181577637a99fdbbdc65271a8c3b89e2371d" }
+isa-arm = { git = "https://github.com/jso8910/isa-spec", rev = "3dca181577637a99fdbbdc65271a8c3b89e2371d" }
+isa-lanai = { git = "https://github.com/jso8910/isa-spec", rev = "3dca181577637a99fdbbdc65271a8c3b89e2371d" }
+isa-or1k = { git = "https://github.com/jso8910/isa-spec", rev = "3dca181577637a99fdbbdc65271a8c3b89e2371d" }
+isa-riscv = { git = "https://github.com/jso8910/isa-spec", rev = "3dca181577637a99fdbbdc65271a8c3b89e2371d" }
+isa-spec = { git = "https://github.com/jso8910/isa-spec", rev = "3dca181577637a99fdbbdc65271a8c3b89e2371d" }
+isa-testing = { git = "https://github.com/jso8910/isa-spec", rev = "3dca181577637a99fdbbdc65271a8c3b89e2371d" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

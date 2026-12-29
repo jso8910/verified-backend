@@ -1,5 +1,8 @@
 //! Registers, memory and devices of a running program.
-use std::collections::HashSet;
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashSet},
+};
 
 use isa_spec::{
     bit::Bit,
@@ -21,6 +24,11 @@ pub struct State<'a> {
     pub cycles: u64,
     /// Bytes stored to the exit device, in memory order.
     exit: Vec<u8>,
+    /// How many instructions ran before this one.
+    pub step: u64,
+    /// The step, address and size of each load and store, if they are wanted. It
+    /// is a set because a specification can name the same load twice.
+    pub accesses: Option<RefCell<BTreeSet<(u64, u32, u16)>>>,
 }
 
 impl<'a> State<'a> {
@@ -47,6 +55,8 @@ impl<'a> State<'a> {
             executed: HashSet::new(),
             cycles: 0,
             exit: vec![],
+            step: 0,
+            accesses: None,
         }
     }
 
@@ -121,7 +131,14 @@ impl ReadState for State<'_> {
                 .region(address)
                 .is_some_and(|(region, offset)| offset + usize::from(bytes) <= region.data.len()),
         };
-        if fits { Ok(()) } else { Err(Fault::Unmapped) }
+        if !fits {
+            return Err(Fault::Unmapped);
+        }
+        if let Some(accesses) = &self.accesses {
+            let access = (self.step, address as u32, bytes);
+            accesses.borrow_mut().insert(access);
+        }
+        Ok(())
     }
 }
 

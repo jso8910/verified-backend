@@ -71,6 +71,8 @@ Each stage starts only when the designer says so, after seeing the results of th
 
 No LLM can remember a backend for the toy ISAs, because they were invented for this project. Their hand-written rules are public, though, and later models could have seen them.
 
+**Proposal, not decided yet: a second unseen ISA,** besides MicroBlaze (29 December 2026). An agent that never worked on the tool invents it, after the tool is frozen for the final runs. Then neither the tool nor the models can know it. It must be as difficult as a real one, and use only what the tool claims to support. Claude asks the designer about it with the plan for the final runs.
+
 ### Rules for all runs
 
 - The LLM must not see the hand-written rules of the ISA that it works on, and [a run uses only its own rules](decisions.md#a-run-uses-only-its-own-rules).
@@ -129,7 +131,9 @@ Decided on 29 December 2026. This work comes after phase A. It needs no knowledg
 
 [Its design](harnesses.md#optimization-harness) includes the [experiment](harnesses.md#experiment-areas-or-a-message-board) that compares two ways for agents to work at the same time.
 
-**Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a proved rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
+[Areas are checked](decisions.md#areas-of-the-optimization-harness), by the server and by the orchestrator, and [attacks](decisions.md#attacks-on-the-harness) test that.
+
+**Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
 
 ## 7. Is a peephole step worth it?
 

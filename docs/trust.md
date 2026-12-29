@@ -29,7 +29,7 @@ They say what "correct" means. If one is wrong, the prover can prove a wrong rul
 |---|---|---|
 | RV32IM | QEMU, all 47 instructions, no difference. Also a second description, written from the manual inside the tests. | Simulator and QEMU |
 | OpenRISC | QEMU, 1,387 cases, every instruction. Two flags differ, and there the manual counts. | Simulator and QEMU |
-| ARM7TDMI | QEMU, 889 of 915 forms, with all jumps, no difference. The other 26 are listed below. | Simulator and QEMU |
+| ARM7TDMI | QEMU, 889 of 915 forms, with all jumps, no difference. But for 100 of them, only the address of the jump was compared. The other 26 are listed below. | Simulator and QEMU |
 | Lanai | A second description, written from the manual inside the tests. Both could share a misunderstanding. **No test compares single instructions with an independent program.** [That was done once](#lanai-forms-that-are-not-checked-independently). | Simulator, which uses the same specification. It also runs [programs from Google's backend](testing.md#lanai-programs-from-another-backend), which does not use it. They contain 89 of the 243 forms. |
 | Toy ISAs | They are defined by their specification, so it cannot be wrong | Simulator |
 
@@ -46,6 +46,8 @@ The [comparison with QEMU](https://github.com/jso8910/isa-spec/blob/main/docs/ev
 #### Lanai forms that are not checked independently
 
 The programs from Google's backend never run these 154 of the 243 forms. An agent that did not write the specification compares them with the manual again. **This is not done yet.**
+
+**The other 89 are not all checked in full.** A form that ran is only checked as far as the program uses its results. For example, a wrong carry flag of `SHS_RI` or `SHAS_RI` is not noticed.
 
 | Kind | Number | Forms |
 |---|---|---|
