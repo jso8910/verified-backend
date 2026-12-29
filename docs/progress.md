@@ -114,7 +114,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None now.
+| Question | Blocks |
+|---|---|
+| [Q119](questions.md#q119-may-the-translation-to-whole-numbers-also-know-the-lowest-bits-of-a-value-and-zeros-in-front), two more operations as whole numbers | A part of the second pull request for division |
 
 ## 3. Instructions
 
