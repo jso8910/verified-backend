@@ -3,7 +3,8 @@
 LLVM, Clang and LLD have closed lists of targets. `fixed.patch` opens them once, for every ISA: it adds 16 placeholder architectures and reads the rest from a directory of generated files. It applies to LLVM 23.1.7 and has LLVM's license, Apache-2.0 with LLVM exceptions.
 
 ```sh
-scripts/build-llvm.sh --targets DIR NAME clang lld llvm-mc   # apply the patch and build
+scripts/fetch-llvm.sh                                        # download LLVM to $VB_ROOT
+scripts/build-llvm.sh --targets DIR NAME clang lld llvm-mc   # do that if needed, apply the patch and build
 scripts/check-llvm-patch.sh NAME                             # test the patch
 ```
 
@@ -94,4 +95,4 @@ scripts/check-llvm-patch.sh NAME
 
 All worktrees share that source. `patch-llvm.sh` stops if it contains anything except the current patch, and says how to discard it.
 
-To move to a new LLVM version: check out the new tag in `$VB_ROOT`, change `revision` in `scripts/patch-llvm.sh`, run `git apply --3way` with the patch, resolve conflicts, and save. Then look for compiler warnings about `vb0` in a `switch`: they mark new places that list every architecture. Search also for `Triple::lanai` and `Triple::xtensa`, because a `switch` with a default gives no warning.
+To move to a new LLVM version: check out the new tag in `$VB_ROOT`, change [`revision`](revision), run `git apply --3way` with the patch, resolve conflicts, and save. Then look for compiler warnings about `vb0` in a `switch`: they mark new places that list every architecture. Search also for `Triple::lanai` and `Triple::xtensa`, because a `switch` with a default gives no warning.

@@ -1,5 +1,6 @@
 #!/bin/sh
 # Applies llvm/fixed.patch to the shared LLVM source, unless it is applied.
+# Downloads the source first if it is not there.
 #
 # Usage: scripts/patch-llvm.sh          apply
 #        scripts/patch-llvm.sh --save   write the source's changes to the patch
@@ -10,15 +11,13 @@
 # VB_ROOT  where LLVM lives
 set -eu
 : "${VB_ROOT:=$HOME/Research/compiler/llvm-verified-backend}"
-revision=6532c21545b74e8dbc62183785d397da73e2442e
-patch=$(dirname "$(realpath "$0")")/../llvm/fixed.patch
+export VB_ROOT
+here=$(dirname "$(realpath "$0")")
+patch=$here/../llvm/fixed.patch
 # The only directories that the build uses and the patch may change.
 parts="llvm clang lld cmake"
 
-if [ "$(git -C "$VB_ROOT" rev-parse HEAD)" != "$revision" ]; then
-    echo "$VB_ROOT is not at LLVM revision $revision" >&2
-    exit 1
-fi
+"$here/fetch-llvm.sh"
 
 # Work on a copy of the index, so the source's own index never changes. The
 # copy keeps file times, which saves reading every file again.
