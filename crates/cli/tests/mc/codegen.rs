@@ -106,30 +106,38 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
         assert!(run.success, "{ty}: {}", run.errors);
     }
 
-    // Larger ones can be passed in memory, which works.
     let two = "typedef int two __attribute__((vector_size(8)));";
     let bits = "typedef _Bool bits __attribute__((ext_vector_type(8)));";
-    let sum = "void f(two *a, two *b) { *a = *a + *b; }";
-    let result = "two f(two *a) { return *a; }";
+    // Larger ones can be passed in memory, which works.
+    let call = "passing vectors to functions is not supported yet, in function f";
+    let result = "two g(void);\nvoid f(two *a) { *a = g(); }";
     // Several elements share a byte.
-    let bit = "_Bool f(bits *a) { return (*a)[3]; }";
+    let bit = ["unable to legalize", "(in function: f)"];
     let variable = "_Bool f(bits *a, int i) { return (*a)[i]; }";
-    for (name, ty, function, message) in [
-        ("sum", two, sum, " = G_ADD "),
+    for (name, ty, function, messages) in [
         (
-            "argument",
+            "sum",
             two,
-            "void f(two a) {}",
-            "unable to lower arguments",
+            "void f(two *a, two *b) { *a = *a + *b; }",
+            [" = G_ADD ", "(in function: f)"],
         ),
-        ("result", two, result, "instruction: ret"),
-        ("bit", bits, bit, " = G_BITCAST "),
-        ("variable-bit", bits, variable, "unable to legalize"),
+        ("argument", two, "void f(two a) {}", [call; 2]),
+        ("result", two, "two f(two *a) { return *a; }", [call; 2]),
+        (
+            "call",
+            two,
+            "void g(two);\nvoid f(two *a) { g(*a); }",
+            [call; 2],
+        ),
+        ("call-result", two, result, [call; 2]),
+        ("bit", bits, "_Bool f(bits *a) { return (*a)[3]; }", bit),
+        ("variable-bit", bits, variable, bit),
     ] {
         let source = tools.write(&format!("vector-{name}.c"), &format!("{ty}\n{function}"));
         let run = compile(&[], &source);
-        assert_error(&run, message);
-        assert_error(&run, "(in function: f)");
+        for message in messages {
+            assert_error(&run, message);
+        }
     }
 
     let plain = tools.write("plain.c", "extern int x;\nint f(void) { return x; }");
