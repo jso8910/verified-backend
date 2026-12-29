@@ -50,19 +50,13 @@ impl Group {
 
 /// Reads a list like `tests/gcc-torture/left-out.txt`, which explains the format.
 /// Skips groups whose condition is not true for the target.
-fn read_groups(list: &str, model: &TargetModel, programs: &[Program]) -> Vec<Group> {
-    let applies = |condition: &str| match condition {
-        "big-endian" => model.machine.data_endianness == Endianness::Big,
-        "128-bit long double" => model.abi.data.long_double.size == 16,
-        _ => panic!("unknown condition {condition}"),
-    };
+fn read_groups(list: &str, applies: impl Fn(&str) -> bool, known: &[&str]) -> Vec<Group> {
     let mut groups: Vec<(Group, bool)> = vec![];
     for line in list.lines().filter(|line| !line.starts_with('#')) {
         if line.starts_with(' ') {
             let (group, _) = groups.last_mut().expect("a heading comes first");
             for name in line.split_whitespace() {
-                let known = programs.iter().any(|program| program.name == name);
-                assert!(known, "there is no program {name}");
+                assert!(known.contains(&name), "there is no program {name}");
                 group.programs.push(name.to_owned());
             }
         } else if let Some((heading, reason)) = line.split_once(": ") {
@@ -84,13 +78,52 @@ fn read_groups(list: &str, model: &TargetModel, programs: &[Program]) -> Vec<Gro
                 levels: listed,
                 programs: vec![],
             };
-            groups.push((group, others.into_iter().all(applies)));
+            groups.push((group, others.into_iter().all(&applies)));
         } else {
             assert!(line.is_empty(), "{line}");
         }
     }
     let groups = groups.into_iter().filter(|(_, applies)| *applies);
     groups.map(|(group, _)| group).collect()
+}
+
+#[test]
+fn lists_are_read() {
+    let list = "# Left out: a comment\n\nLeft out: a: b (c)\n  one two\n  three\n\n\
+                Waiting for Q1 (yes, -O1, -Os): d\n  one\n\nLeft out (no): e\n  four\n";
+    let known = ["one", "two", "three", "four", "five"];
+    let groups = read_groups(list, |condition| condition == "yes", &known);
+    let found = groups.iter().map(|group| {
+        let LeftOut {
+            group: name,
+            reason,
+        } = &group.why;
+        (
+            &**name,
+            &**reason,
+            group.levels.join(" "),
+            group.programs.join(" "),
+        )
+    });
+    let all = LEVELS.join(" ");
+    let expected = [
+        ("Left out", "a: b (c)", all, "one two three".to_owned()),
+        (
+            "Waiting for Q1",
+            "d",
+            "-O1 -Os".to_owned(),
+            "one".to_owned(),
+        ),
+    ];
+    assert_eq!(found.collect::<Vec<_>>(), expected);
+    assert!(groups[1].has("one", "-O1") && !groups[1].has("one", "-O2"));
+    assert!(!groups[1].has("two", "-O1"));
+}
+
+#[test]
+#[should_panic(expected = "there is no program six")]
+fn unknown_programs_are_errors() {
+    read_groups("Left out: a\n  six\n", |_| true, &["one"]);
 }
 
 /// Compiles programs at all levels and runs them.
@@ -102,7 +135,13 @@ fn check(
     list: &str,
     programs: &[Program],
 ) {
-    let groups = read_groups(list, model, programs);
+    let applies = |condition: &str| match condition {
+        "big-endian" => model.machine.data_endianness == Endianness::Big,
+        "128-bit long double" => model.abi.data.long_double.size == 16,
+        _ => panic!("unknown condition {condition}"),
+    };
+    let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
+    let groups = read_groups(list, applies, &names);
     for Group {
         why,
         levels,

@@ -318,6 +318,68 @@ pub struct Test {
     pub left_out: Option<LeftOut>,
 }
 
+impl Test {
+    /// Checks how the program ended.
+    fn check(&self, exit: &Exit) -> Result<(), String> {
+        if exit.status != 0 {
+            return Err(format!("exit status {}", exit.status));
+        }
+        if let Some(expected) = &self.expected
+            && *expected != exit.output
+        {
+            let texts = [&exit.output, expected].map(|text| String::from_utf8_lossy(text));
+            let mut lines = texts[0].lines().zip(texts[1].lines());
+            let different = lines.find(|(a, b)| a != b);
+            return Err(format!("wrong output: {different:?}"));
+        }
+        Ok(())
+    }
+
+    /// What to report about a result, if anything.
+    fn problem<T>(&self, result: &Result<T, String>) -> Option<String> {
+        match (result, &self.left_out) {
+            (Err(error), None) => Some(error.clone()),
+            (Ok(_), Some(why)) => Some(format!("it works. {}: {}", why.group, why.reason)),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn bad_results_are_problems() {
+    let test = |expected: Option<&[u8]>, left_out: bool| Test {
+        name: String::new(),
+        objects: Ok(vec![]),
+        expected: expected.map(Vec::from),
+        options: &[],
+        left_out: left_out.then(|| LeftOut {
+            group: "Left out".to_owned(),
+            reason: "a reason".to_owned(),
+        }),
+    };
+    let problem = |test: Test, status: u32| {
+        let exit = Exit {
+            status,
+            output: b"1\n2\n".to_vec(),
+            steps: 0,
+        };
+        test.problem(&test.check(&exit))
+    };
+    assert_eq!(problem(test(None, false), 0), None);
+    assert_eq!(problem(test(Some(b"1\n2\n"), false), 0), None);
+    let status = Some("exit status 134".to_owned());
+    assert_eq!(problem(test(None, false), 134), status);
+    assert_eq!(problem(test(Some(b"1\n2\n"), false), 134), status);
+    for wrong in [b"1\n3\n".as_slice(), b"1\n", b"1\n2\n3\n", b""] {
+        let found = problem(test(Some(wrong), false), 0).unwrap();
+        assert!(found.starts_with("wrong output"), "{found}");
+    }
+    // A listed program must fail.
+    assert_eq!(problem(test(None, true), 134), None);
+    let works = Some("it works. Left out: a reason".to_owned());
+    assert_eq!(problem(test(None, true), 0), works);
+}
+
 /// Why a program does not count. It must fail, so that the list stays true.
 #[derive(Clone)]
 pub struct LeftOut {
@@ -364,17 +426,7 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             let start = Instant::now();
             let exit = machine.run(tools, &program)?;
             let seconds = start.elapsed().as_secs_f64();
-            if exit.status != 0 {
-                return Err(format!("exit status {}", exit.status));
-            }
-            if let Some(expected) = &test.expected
-                && *expected != exit.output
-            {
-                let texts = [&exit.output, expected].map(|text| String::from_utf8_lossy(text));
-                let mut lines = texts[0].lines().zip(texts[1].lines());
-                let different = lines.find(|(a, b)| a != b);
-                return Err(format!("wrong output: {different:?}"));
-            }
+            test.check(&exit)?;
             Ok((exit.steps, ElfFile::read(&program).text.len(), seconds))
         });
         if let Machine::Simulator(_) = machine {
@@ -386,11 +438,7 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             tools.write(&format!("{kind}.quality"), &quality.collect::<String>());
         }
         problems.extend(tests.iter().zip(&found).filter_map(|(test, result)| {
-            let problem = match (result, &test.left_out) {
-                (Err(error), None) => error.clone(),
-                (Ok(_), Some(why)) => format!("it works. {}: {}", why.group, why.reason),
-                _ => return None,
-            };
+            let problem = test.problem(result)?;
             Some(format!("{} in {place}: {problem}", test.name))
         }));
         let should_run = tests
