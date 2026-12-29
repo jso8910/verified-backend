@@ -273,7 +273,15 @@ fn changed_rules_of_toymin() {
 #[test]
 fn changed_rules_of_toyshort() {
     let proved = still_proved(toyshort(), rules_of!("toyshort"), 1);
-    assert_eq!(proved, EXTENSIONS);
+    let harmless = [
+        // The comparison is only there to change the flags. Without it, this is
+        // the rule `symbol`.
+        "symbol_with_flags: 1 CMP: left out",
+        EXTENSIONS[0],
+        EXTENSIONS[1],
+        EXTENSIONS[2],
+    ];
+    assert_eq!(proved, harmless);
 }
 
 #[test]
