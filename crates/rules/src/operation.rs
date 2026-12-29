@@ -441,7 +441,8 @@ impl Operation {
             Self::Ternary(Ternary::ExtractUnsigned | Ternary::ExtractSigned) => {
                 // LLVM's documentation gives this range, but not what happens
                 // outside it. LLVM only makes constants inside, and treats the
-                // operations as free of side effects (provisional, Q42).
+                // operations as free of side effects. Decided in "Legalization" in
+                // docs/decisions.md.
                 // If the sum overflows, it is less than `lsb`.
                 let end = add(operand(1), operand(2));
                 let is_defined = and_expr(
