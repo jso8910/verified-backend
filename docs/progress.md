@@ -11,11 +11,11 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
 - **The designer is away.** [Special rules](#working-without-the-designer) hold until the next message, which gets a short summary first.
 - **Wave 1 is merged:** units 1, 2 and 3.
-- **In progress:** wave 2. Unit 8 merges `main` itself. The other two merge the local branch `joined-wave-1` (`87f6b23`), which has main's content and the history of the merged branches.
-  - Unit 4, the prover, on the branch `prover`. `vb prove` works: with a limit of 60 seconds, it proves 575 of the 578 hand-written rules. None is wrong. `remu`, `rems` and `clmul` of OpenRISC are undecided. More wrong rules, documentation and the full tests are still missing.
-  - Unit 5, the work list, on the branch `work-list`, is built and takes over unit 8. Its new stage `scripts/e2e.sh ISA required` tests a compiler that has only the required rules.
-  - Unit 8, on the branch `specification-reasons`: its part of `isa-spec` is merged. [verified-backend #28](https://github.com/jso8910/verified-backend/pull/28) is being reviewed, and the complete `mc` runs are not finished.
-- **Next:** review and merge wave 2: unit 8 first, then units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written, and one for unit 9, which has the work below for before phase B and the known crashes. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
+- **In progress:** wave 2. After a merge, the other branches merge a local branch such as `joined-unit-8`, which has main's content and the history of the merged branch.
+  - Unit 8 is merged. A small second part, `undefined-cases-2`, corrects what `vb model` shows and one test.
+  - Unit 4, the prover, on the branch `prover`. `vb prove` works: with a limit of 60 seconds, it proves 575 of the 578 hand-written rules. None is wrong. `remu`, `rems` and `clmul` of OpenRISC are undecided. A fresh reviewer tries to break it at `c036a77`, while the author finishes tests and documentation.
+  - Unit 5, the work list, on the branch `work-list`, is built. Its pull request comes next. Its new stage `scripts/e2e.sh ISA required` tests a compiler that has only the required rules.
+- **Next:** review and merge units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written, and one for unit 9, which has the work below for before phase B and the known crashes. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 - **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-).
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
 
@@ -284,6 +284,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27), `3a2bd80`. LLVM's special integer operations in rules, with their exact meaning and when they are undefined, and a stricter check for missing rules. `mc` passed twice on all eight ISAs. The coordinator checked its last fix, a fresh reviewer everything before it.
 - 29 December 2026: [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26), `8822ba6`. `crates/model` turns a sequence of instructions into expressions, and `prove` answers a claim about it. Two reviews and a short check of the last fix. 151 tests passed on the merged version, and `mc` 18 of 18 on all eight ISAs.
 - 29 December 2026: [isa-spec #15](https://github.com/jso8910/isa-spec/pull/15), `0eb0f44`. The specifications forbid what the manuals forbid, and say when a result is not defined, with [provisional choices](questions.md#q43-to-q46-what-the-specifications-forbid). Two reviews. The reviewer's own definition of ARM agrees for all words that it covers, and for 5.2 million `ldm` and `stm`. The manual of RV32IM was not compared again.
+- 29 December 2026: [verified-backend #28](https://github.com/jso8910/verified-backend/pull/28), `addfbf2`. A claim about instructions fails if a case can happen that the manual does not define, and names the reason. The simulator stops at such a case, and LLVM may not move these instructions ([Q47](questions.md#q47-lanais-shifts-by-a-register-for-amounts-of-32-or-more), [Q48](questions.md#q48-may-llvm-move-an-instruction-that-has-undefined-cases)). One review, which found nothing to fix. 159 tests passed, and `mc` 19 of 19 on all eight ISAs.
 
 Committed directly to main:
 

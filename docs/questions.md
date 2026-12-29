@@ -76,7 +76,7 @@ Blocks nothing.
 
 ### Q43 to Q46. What the specifications forbid
 
-**Provisional since 29 December 2026.** Unit 8 read the manuals and found cases that the specifications allow or define, although a manual does not. A later search tries every instruction, so it could use them, and a proof would then be about something that the hardware does not promise. In all four, the strictest option was chosen, because this decides what counts as valid. Each one gets a commit of its own on the branches `specification-reasons`, named here when it exists.
+**Provisional since 29 December 2026.** Unit 8 read the manuals and found cases that the specifications allow or define, although a manual does not. A later search tries every instruction, so it could use them, and a proof would then be about something that the hardware does not promise. In all four, the strictest option was chosen, because this decides what counts as valid. All are merged: `0eb0f44` in `isa-spec`, `addfbf2` here. The text of [isa-spec #15](https://github.com/jso8910/isa-spec/pull/15) lists the commit of each choice, and how to undo it.
 
 **Q43. Which ARM manual counts?** The ARM7TDMI data sheet is silent about some cases, or defines them, while ARM's later Architecture Reference Manual (DDI 0100I) calls them unpredictable. Examples are `swp` with equal registers, and loads that write back the address into the register that they load.
 
@@ -117,7 +117,7 @@ Blocks nothing.
 - **a. Keep it strict (chosen).** The three rules limit the amount to 0 to 31 first. That costs two more instructions, because Lanai's `and` with a constant cannot do it in one. The reviewer found a way for `shru` and `shrs` with only one more, but measured no gain in whole programs, so the simpler rules stay.
 - **b. A second, weaker kind of condition:** only the result is undefined. The shift then stays one instruction. This is the likely meaning of Lanai's manual, but the manual does not say it clearly.
 - **Found with it:** the simulator now stops if a program executes an undefined case. 28 of 116 runs of C programs on Lanai did, for example because LLVM makes a 64-bit shift from shifts whose result it then does not use. Real hardware may do what we assumed, but the manual does not promise it.
-- **Commit:** `0a6a97e` for the rules and `bb95a8b` for the simulator, on the branch `specification-reasons`.
+- **Commit:** `0a6a97e` for the rules and `bb95a8b` for the simulator, on the branch `specification-reasons`, on main as part of `addfbf2`.
 - **To undo it:** revert `0a6a97e`, and add option b to `isa-spec`.
 
 ### Q48. May LLVM move an instruction that has undefined cases?
@@ -126,7 +126,7 @@ Blocks nothing.
 
 - **a. Tell LLVM that these instructions have side effects (chosen).** LLVM should then not move, share or delete them. This makes the code slower where that would have helped. It affects OpenRISC's division and Lanai's shifts by a register. ARM's `ldm` and `stm` had this already.
 - **b. Let LLVM move them,** and list it as a known gap.
-- **Commit:** `7d79523` on the branch `specification-reasons`.
+- **Commit:** `7d79523` on the branch `specification-reasons`, on main as part of `addfbf2`.
 - **To undo it:** remove the condition in `crates/emit/src/description.rs` and the one in `crates/emit/src/rules.rs` by hand. A revert has conflicts.
 
 ### Q49 to Q51. What the prover refuses
