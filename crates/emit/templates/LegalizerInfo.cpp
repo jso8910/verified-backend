@@ -85,6 +85,21 @@ bool eraseUnusedCopies(MachineInstr &MI) {
   return true;
 }
 
+/// Writes the upper half of a signed product with that of an unsigned one. A
+/// negative operand counts there as 2^n more than it is, which adds the other
+/// operand to the upper half.
+void lowerSignedHighProduct(MachineInstr &MI, MachineIRBuilder &Builder) {
+  auto [Result, A, B] = MI.getFirst3Regs();
+  LLT Ty = Builder.getMRI()->getType(Result);
+  auto SignBit = Builder.buildConstant(s32, Ty.getSizeInBits() - 1);
+  auto IfNegative = [&](Register Sign, Register Value) {
+    return Builder.buildAnd(Ty, Builder.buildAShr(Ty, Sign, SignBit), Value);
+  };
+  auto Product = Builder.buildInstr(G_UMULH, {Ty}, {A, B});
+  auto Rest = Builder.buildSub(Ty, Product, IfNegative(A, B));
+  Builder.buildSub(Result, Rest, IfNegative(B, A));
+}
+
 /// Reports an error about the program, and goes on without the value. LLVM's own
 /// error would look like a crash of Clang.
 void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
@@ -165,13 +180,19 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
       .libcallFor(!HasMul || !HasMulhu, {s64})
       .widenScalarToNextPow2(0)
       .clampScalar(0, s32, HasMul && HasMulhu ? s32 : s64);
-  // LLVM writes these as a product of twice the size.
-  getActionDefinitionsBuilder(G_UMULH).legalFor(HasMulhu, {s32}).lowerIf(
-      LegalityPredicates::scalarNarrowerThan(0, 33));
+  // LLVM writes these as a product of twice the size, up to 32 bits. It splits
+  // only larger ones without a sign.
+  getActionDefinitionsBuilder(G_UMULH)
+      .legalFor(HasMulhu, {s32})
+      .lowerIf(LegalityPredicates::scalarNarrowerThan(0, 33))
+      .maxScalar(0, s32);
   getActionDefinitionsBuilder(G_SMULH)
       .legalFor(Has({RuleOp::Mulhs}), {s32})
-      .lowerIf(LegalityPredicates::scalarNarrowerThan(0, 33));
-  getActionDefinitionsBuilder({G_UMULO, G_SMULO}).minScalar(0, s32).lower();
+      .lowerIf(LegalityPredicates::scalarNarrowerThan(0, 33))
+      .custom();
+  getActionDefinitionsBuilder({G_UMULO, G_SMULO})
+      .widenScalarToNextPow2(0, 32)
+      .lower();
   for (auto [Opcode, Op] :
        {std::pair(G_UDIV, RuleOp::Divu), std::pair(G_SDIV, RuleOp::Divs)})
     getActionDefinitionsBuilder(Opcode)
@@ -325,6 +346,8 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
     legalizeJumpTable(MI, Builder);
   else if (MI.getOpcode() == G_VASTART)
     legalizeVAStart(MI, Builder);
+  else if (MI.getOpcode() == G_SMULH)
+    lowerSignedHighProduct(MI, Builder);
   else if (MI.getOpcode() == G_MERGE_VALUES) {
     if (!eraseUnusedCopies(MI))
       return false;
