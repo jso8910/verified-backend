@@ -9,8 +9,9 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
-- **In progress:** wave 1, units 1 to 3, each with a subagent.
+- **In progress:** wave 1. Unit 1 is built and in review ([isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25)). Units 2 and 3 are being built.
 - **Next:** review and merge them, then wave 2.
+- **After unit 1:** ARM has more instructions that forbid equal registers, such as `swp` and loads that write back the address. The specification still allows these. They must be added before the search of phase B, which tries every instruction.
 - **Also to do before phase B:** propose a table of instruction costs for each ISA. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
 
@@ -44,6 +45,7 @@ All are in [questions](questions.md), with options, a recommendation and what th
 |---|---|
 | [Q29](questions.md#q29-benchmarks-for-a-kind-of-application), benchmarks for a kind of application | Nothing yet |
 | [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
+| [Q30](questions.md#q30-two-inputs-that-must-differ), two inputs that must differ | Nothing |
 
 ## 3. Instructions
 
@@ -214,6 +216,7 @@ None yet. Committed directly to main:
 ## 6. Problems
 
 - 29 December 2026, known bug: `pr58365.c` of GCC's torture tests, at `-O2` for RV32IM, fails an assertion in LLVM (`Res.getLLTTy(*getMRI()).isScalar() == ...`). It should compile, or be refused with an error that names the problem. Found with an older build while looking for [more test programs](decisions.md#test-programs). Not analyzed yet.
+- 29 December 2026: the tests `fixups`, `objects` and `other_assembler` wrote the same temporary files at the same time, and failed at random. Unit 1 found and fixed it. Work without that fix can still hit it.
 
 ## 7. Summaries
 

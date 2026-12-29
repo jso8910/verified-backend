@@ -31,3 +31,14 @@ Put off by the designer on 29 December 2026: "let's worry about those experiment
 - Recommended weights, in proportion to prices: input 1, writing to the cache 1.25, reading from it 0.1, output 5. The current prices are checked first.
 
 Blocks only step 5. Asked again with the proposal of the runs.
+
+## Later
+
+### Q30. Two inputs that must differ
+
+[Step 1](next-steps.md#1-operands-that-must-differ) keeps a result apart from an input, as ARM's multiplications need. An instruction could also forbid the same register in two operands that it only reads. LLVM cannot keep these apart by itself, because both may be the same value. No ISA that we know has such an instruction.
+
+- **a. Refuse a rule that uses one, with a clear error (recommended)**, until an ISA needs more.
+- **b. The generator copies one of the two into a register of its own.** More code that no ISA tests today.
+
+Blocks nothing. The pull request for step 1 does a, until there is an answer.
