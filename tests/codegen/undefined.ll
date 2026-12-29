@@ -442,3 +442,24 @@ join:
   %x = select i1 %negative, i32 %a, i32 %either
   ret i32 %x
 }
+
+; On ARM and toymixed, the register of the last operand becomes the result's.
+define i32 @select_tied(i32 %a, i32 %b, i32 %t) {
+  %chosen = icmp ne i32 %t, 0
+  %x = select i1 %chosen, i32 %a, i32 undef
+  ret i32 %x
+}
+
+define i32 @select_tied_phi(i32 %a, i32 %b, i32 %t) {
+  %odd = trunc i32 %b to i1
+  br i1 %odd, label %left, label %right
+left:
+  br label %join
+right:
+  br label %join
+join:
+  %either = phi i32 [ undef, %left ], [ poison, %right ]
+  %chosen = icmp ne i32 %t, 0
+  %x = select i1 %chosen, i32 %a, i32 %either
+  ret i32 %x
+}
