@@ -82,6 +82,13 @@ pub fn check_unsupported(tools: &Tools) {
     let message = "thread-local variables are not supported: x";
     assert_error(&tools.llc(&["-o", "-"], &variable), message);
 
+    let vector = "typedef int four __attribute__((vector_size(16)));\n\
+                  void f(four *a, four *b) { *a = *a + *b; }";
+    let run = compile(&[], &tools.write("vector.c", vector));
+    assert_error(&run, "unable to legalize instruction: ");
+    assert_error(&run, " = G_ADD ");
+    assert_error(&run, "(in function: f)");
+
     let plain = tools.write("plain.c", "extern int x;\nint f(void) { return x; }");
     compile(&[], &plain).succeeded();
     for option in ["-fPIC", "-fPIE"] {

@@ -25,6 +25,8 @@ After it, every value has 32 bits, and every operation either has a rule or can 
 
 Loads and stores that are too large or not aligned enough are split by our own code, because LLVM's version refuses or miscompiles big-endian ones.
 
+**Vectors.** LLVM copies some structures as one vector, also in plain C. An example is a structure of five `int` with a `volatile` member. Our code loads and stores each element on its own, so a `volatile` member is accessed once and with its own size, if it is aligned and has at most 4 bytes. The other operations that such copies need are choosing between two vectors, moving elements and changing the type. They work on elements too. Calculations with vectors do not come from plain C. They are errors that name the operation and the function.
+
 **Hints and debug information.** A prefetch disappears, but its operands are still calculated. With `-g`, the descriptions of variables disappear before the first pass, so the code is the same as without it.
 
 ### Applying rules
@@ -84,6 +86,7 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `codegen_scaffolding` | Among other things, that MachineCSE moves every calculation with two operands before a check, except those with undefined cases and those that write another register, such as flags |
 | `special_operations` | [Special integer operations](work-list.md#the-catalogue), such as counting zeros, with special and random operands. The meanings in `crates/rules` give the expected results. An operation must stay after the legalizer exactly if there is a rule. For OpenRISC and Lanai, C code must use the instructions of the rules. |
 | `fixed_point` | Fixed-point operations, which have no rules: [two give the right results, and the others are errors](work-list.md#the-catalogue) |
+| `vector_copies` | Loads and stores of vectors with every type of element, 2 to 5 elements, and more or less alignment than an element needs. Each byte must arrive, no other may change, and each must be accessed once, in the largest pieces that are allowed. Also the other operations on vectors that work. |
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
 | `combining` | Operations that LLVM's combining rules should replace |
 | `unsupported_features` | That unsupported code is an error |

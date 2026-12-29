@@ -38,6 +38,8 @@ bool needsSplit(const LegalityQuery &Query) {
            Query.MMODescrs[0].AlignInBits < Bits));
 }
 
+bool hasVector(const LegalityQuery &Query) { return Query.Types[0].isVector(); }
+
 /// How an access is split. The first part is at the lower address.
 struct Parts {
   MachineMemOperand *First;
@@ -70,6 +72,32 @@ LLT typeOfParts(LLT Ty) {
   return LLT::scalar(std::max<uint64_t>(32, PowerOf2Ceil(Ty.getSizeInBits())));
 }
 
+/// Accesses the elements of a vector one by one. They are in order in memory on
+/// every ISA. LLVM reverses them on big-endian ones.
+void splitVector(GLoadStore &MI, MachineIRBuilder &Builder) {
+  Register Vector = MI.getReg(0);
+  LLT Ty = Builder.getMRI()->getType(Vector), Element = Ty.getElementType();
+  uint64_t Size = Element.getSizeInBytes();
+  bool IsStore = isa<GStore>(MI);
+  MachineInstrBuilder Stored;
+  if (IsStore)
+    Stored = Builder.buildUnmerge(Element, Vector);
+  SmallVector<Register, 8> Loaded;
+  for (unsigned Index = 0; Index < Ty.getNumElements(); ++Index) {
+    MachineMemOperand *Part = Builder.getMF().getMachineMemOperand(
+        &MI.getMMO(), Index * Size, Size);
+    Register Address;
+    Builder.materializeObjectPtrOffset(Address, MI.getPointerReg(), s32,
+                                       Index * Size);
+    if (IsStore)
+      Builder.buildStore(Stored.getReg(Index), Address, *Part);
+    else
+      Loaded.push_back(Builder.buildLoad(Element, Address, *Part).getReg(0));
+  }
+  if (!IsStore)
+    Builder.buildBuildVector(Vector, Loaded);
+}
+
 /// Erases the copies of a result if nothing else uses it.
 bool eraseUnusedCopies(MachineInstr &MI) {
   const MachineRegisterInfo &MRI = MI.getMF()->getRegInfo();
@@ -83,6 +111,18 @@ bool eraseUnusedCopies(MachineInstr &MI) {
   for (MachineInstr *Copy : Copies)
     Copy->eraseFromParent();
   return true;
+}
+
+/// Writes the value to the stack and reads it back, which is what a bitcast
+/// means. LLVM's shorter way has the wrong order of elements on big-endian ISAs.
+void legalizeBitcast(MachineInstr &MI, LegalizerHelper &Helper) {
+  MachineIRBuilder &Builder = Helper.MIRBuilder;
+  Register To = MI.getOperand(0).getReg(), From = MI.getOperand(1).getReg();
+  TypeSize Size = Builder.getMRI()->getType(From).getSizeInBytes();
+  MachinePointerInfo Info;
+  auto Address = Helper.createStackTemporary(Size, Align(4), Info);
+  Builder.buildStore(From, Address, Info, Align(4));
+  Builder.buildLoad(To, Address, Info, Align(4));
 }
 
 /// Reports an error about the program, and goes on without the value. LLVM's own
@@ -134,6 +174,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   getActionDefinitionsBuilder({G_CONSTANT, G_IMPLICIT_DEF, G_FREEZE,
                                G_CONSTANT_FOLD_BARRIER, G_PHI})
       .legalFor({s32, p0})
+      .scalarize(0)
       .widenScalarToNextPow2(0)
       .clampScalar(0, s32, s32);
 
@@ -153,6 +194,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
       .clampScalar(0, s32, s32);
   getActionDefinitionsBuilder(G_SELECT)
       .legalFor({{s32, s32}, {p0, s32}})
+      .scalarize(0)
       .widenScalarToNextPow2(0)
       .clampScalar(0, s32, s32)
       .clampScalar(1, s32, s32);
@@ -254,6 +296,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
       .custom();
 
   getActionDefinitionsBuilder({G_LOAD, G_STORE})
+      .customIf(hasVector)
       .customIf(needsSplit)
       .legalForTypesWithMemDesc({{s32, p0, s8, 8},
                                  {s32, p0, s16, 8},
@@ -268,12 +311,20 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
       .widenScalarToNextPow2(0)
       .clampScalar(0, s32, s32)
       .lower();
+  // LLVM copies some structures as vectors, also in plain C. These are the other
+  // operations that this can cause. Calculations with vectors are errors.
+  getActionDefinitionsBuilder(G_BITCAST).custom();
+  getActionDefinitionsBuilder(
+      {G_EXTRACT_VECTOR_ELT, G_INSERT_VECTOR_ELT, G_SHUFFLE_VECTOR})
+      .lower();
   getActionDefinitionsBuilder({G_PTR_ADD, G_PTRMASK}).legalFor({{p0, s32}});
   getActionDefinitionsBuilder(G_PTRTOINT)
       .legalFor({{s32, p0}})
+      .scalarize(0)
       .clampScalar(0, s32, s32);
   getActionDefinitionsBuilder(G_INTTOPTR)
       .legalFor({{p0, s32}})
+      .scalarize(0)
       .clampScalar(1, s32, s32);
   getActionDefinitionsBuilder({G_GLOBAL_VALUE, G_BLOCK_ADDR, G_JUMP_TABLE,
                                G_CONSTANT_POOL, G_FRAME_INDEX, G_BRINDIRECT})
@@ -322,7 +373,10 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
                                        MachineInstr &MI,
                                        LostDebugLocObserver &) const {
   MachineIRBuilder &Builder = Helper.MIRBuilder;
-  if (auto *Load = dyn_cast<GAnyLoad>(&MI))
+  if (isa<GLoadStore>(MI) &&
+      Builder.getMRI()->getType(MI.getOperand(0).getReg()).isVector())
+    splitVector(cast<GLoadStore>(MI), Builder);
+  else if (auto *Load = dyn_cast<GAnyLoad>(&MI))
     splitLoad(*Load, Builder);
   else if (auto *Store = dyn_cast<GStore>(&MI))
     splitStore(*Store, Builder);
@@ -330,6 +384,8 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
     legalizeJumpTable(MI, Builder);
   else if (MI.getOpcode() == G_VASTART)
     legalizeVAStart(MI, Builder);
+  else if (MI.getOpcode() == G_BITCAST)
+    legalizeBitcast(MI, Helper);
   else if (MI.getOpcode() == G_PREFETCH)
     ; // It is only a hint, and no rule can have it.
   else if (MI.getOpcode() == G_MERGE_VALUES) {

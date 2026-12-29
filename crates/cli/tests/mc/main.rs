@@ -13,6 +13,7 @@ mod rules;
 mod run;
 mod select;
 mod tools;
+mod vectors;
 
 use anyhow::Result;
 use cli::with_model;
@@ -67,6 +68,7 @@ checks! {
     checks_before_operations: |t| select::check_checks(t.model, t.tools);
     special_operations: |t| operations::check(t.isa, t.model, t.tools);
     fixed_point: |t| operations::check_fixed_point(t.model, t.tools);
+    vector_copies: |t| vectors::check(t.model, t.tools);
     round_trips: |t| forms::check(t.model, t.tools);
     objects: |t| forms::check_object(t.model, t.machine_number, t.tools);
     fixups: |t| relocations::check(t.model, t.machine_number, t.tools);

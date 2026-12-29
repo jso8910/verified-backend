@@ -61,6 +61,15 @@ The generator refuses an ISA in either of these cases:
 | One instruction each must do nothing, jump to a label, jump to a register and return, without other effects | The generators use them, and no rule supplies them |
 | A call must be one instruction, or up to three: save the return address in a register, push it if the ABI wants it on the stack, and jump | The generators do not search for other sequences. A call through a register is optional. |
 
+## Vectors in C
+
+Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for every target. It is not part of any ABI here:
+
+- Vectors can be copied. Calculations with them are errors.
+- Another compiler may pass vectors to functions in another way. So code from two compilers should not share them.
+
+This does not affect C without the extension.
+
 ## In sequences of instructions
 
 An ISA can have these instructions, but [a sequence](target-model.md#sequences-of-instructions), and so a rule, cannot use them:
