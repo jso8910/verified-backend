@@ -237,7 +237,7 @@ Decided on 29 December 2026. Not built. The solver does not find out by itself t
 Decided on 29 December 2026. Not built. An interrupt can come after every instruction and use the memory below the stack pointer.
 
 - **After every instruction of a rule, the stack pointer must be between its first and its last value, and aligned as the ABI requires.** Too high would expose data that is still needed. Far too low, an interrupt would write to memory outside the stack.
-- **This holds for every register that the compiler can choose,** also if a rule only writes `$dst` and the compiler puts that in the stack pointer. A rule that is wrong only then stays, but the compiler never puts its result in the stack pointer. `vb generate` gets this from the prover.
+- **This holds for every register that the compiler can choose,** also if a rule only writes `$dst` and the compiler puts that in the stack pointer. A copy that the compiler inserts itself counts too. A rule that is wrong only then stays, but the compiler never puts its result in the stack pointer. `vb generate` gets this from the prover.
 - **The work list** counts only rules that may be used for the stack pointer in its entries for moving it. Otherwise an ISA could look complete without a safe way to do it.
 - **When:** directly after the merge of the prover, and finished before the search and the harness of phase B, so before anything but the tool's developers writes rules.
 - Until this is built, a rule that names the stack pointer may write it only once. The gap is documented: the check misses a result that the compiler puts there.
