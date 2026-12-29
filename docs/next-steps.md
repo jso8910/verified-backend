@@ -282,7 +282,7 @@ An orchestrator and subagents, both LLMs (decided on 28 December 2026). There is
 
 Submitting and accepting are separate (decided on 28 December 2026):
 
-1. A subagent submits a change: one or more rules to add, replace or remove together. It gets a number.
+1. A subagent submits a change: one or more rules to add, replace or remove together, and the name of the [note](#notes) that explains the idea. It gets a number.
 2. The prover checks the rules, and the tool compares the [costs](#costs) of both sides.
 3. The tool compiles and runs many programs with and without the change, and reports executed instructions and size for each program. No LLM can forget this, and it costs no tokens.
 4. The subagent submits other versions, then accepts the best one by its number. Only this changes the rules.
@@ -291,13 +291,29 @@ It can accept only one submission, so what it accepts is always exactly what was
 
 Subagents do not start subagents (decided on 28 December 2026). If an area is too large, a subagent tells the orchestrator, which divides it. Then one agent knows all areas, and the budget has one owner.
 
-**Notes.** Each subagent can write notes about its experiments. The server stores them by name, not by path, so they outlast the subagent's context and a restart. The orchestrator can read the notes of all, and a subagent only its own. An agent that takes over an area gets the notes about it (decided on 28 December 2026).
-
-**Several rounds** (decided on 28 December 2026). When all agents of a round are finished, new ones start, with new areas. They know the rules that exist, but neither notes nor experiments of earlier rounds, so they look at the rules with fresh eyes. It ends after a number of rounds that can be set, when the [budget](#budget-rate-limits-and-context) is used up, or when a round improves the programs by less than a limit. Several agents in the same area at once are possible as a setting, but they get in each other's way, and all start from the same rules. A later round starts from better ones.
+**Several rounds** (decided on 28 December 2026). When all agents of a round are finished, new ones start, with new areas. They know the rules that exist, but neither [notes](#notes) nor experiments of earlier rounds, so they look at the rules with fresh eyes. It ends after a number of rounds that can be set, when the [budget](#budget-rate-limits-and-context) is used up, or when a round improves the programs by less than a limit. Several agents in the same area at once are possible as a setting, but they get in each other's way, and all start from the same rules. A later round starts from better ones.
 
 New agents will repeat old attempts. The server remembers every proof and measurement. If the rules and their basis are the same, it answers at once, which reveals nothing that the agent did not think of itself.
 
 **The orchestrator does not pass on experiments.** Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write the final report. Accepted rules are visible to everybody, because all measurements start from them.
+
+### Notes
+
+Each subagent can write notes about its experiments. The server stores them by name, not by path, so they outlast the subagent's context and a restart. There are two kinds (decided on 28 December 2026):
+
+- **Running notes**, one or more: what the subagent tried, found and plans.
+- **One note for each submitted idea.** It explains the idea: why it should work, when it helps, and what is known to go wrong. A submission names this note, and is refused without it. Several versions of the same idea can share one.
+
+| Who | Reads |
+|---|---|
+| The subagent | Its own notes |
+| The orchestrator | All notes |
+| An agent that takes over an area in the same round | All notes about the area |
+| An agent of a later round | No notes, except the note of an idea that is handed to it |
+
+An idea is handed over if its rule waited because of its [cost](#costs), became worthwhile, and its author is gone. The agent that now has the area gets the submission with its results and its note. So the note must make sense alone, and should not describe other experiments, which the new agent is not supposed to know.
+
+Proposal: the server keeps a copy of the note as it was when the idea was submitted, so that it always fits the rules that were measured.
 
 ### Costs
 
@@ -309,7 +325,7 @@ A `combine` rule must make the program cheaper (decided on 28 December 2026):
 So the answer depends on the selection rules, and changes with them. A proof does not, so it is never repeated for this reason:
 
 - **A proved rule that costs too much is kept, not thrown away.** It waits.
-- **When selection rules change,** the server computes the costs of all `combine` rules again. If a waiting rule became good, the orchestrator and the agent that now has its area hear about it, and it can be measured and accepted. If an accepted rule is no longer cheaper, the server switches it off and says so. That happens too when nothing is removed, because a new selection rule can make the left side cheaper.
+- **When selection rules change,** the server computes the costs of all `combine` rules again. If a waiting rule became good, the orchestrator and its author hear about it, and it can be measured and accepted. If the author is gone, the agent that now has the area gets the idea with its [note](#notes). If an accepted rule is no longer cheaper, the server switches it off and says so. That happens too when nothing is removed, because a new selection rule can make the left side cheaper.
 - **Agents must not guess.** Their instructions say: submit every rule that could be cheaper with some set of selection rules, even if it is not with the current ones. Only then does the server know it. Agents use their own idea of costs only to choose what to try.
 
 **This no longer guarantees that combining ends.** Take an ISA where a shift costs 2, an addition 1, and an instruction that shifts and adds 1. Both rules make their left side cheaper:
@@ -371,7 +387,7 @@ Those of the selection harness, with these differences:
 - `submit_change` replaces `submit_rule` and `remove_rule`, so that removing a rule is measured too.
 - `list_rules` shows the rules in the agent's area, with their costs and how often the benchmark uses them. It can also show the other rules, which the agent cannot change.
 - `accept` applies one submission to the rules, by its number.
-- `write_notes` and `read_notes` keep notes about experiments.
+- `write_notes` and `read_notes` keep [notes](#notes) about experiments and ideas.
 - `ask_orchestrator` asks for a smaller area.
 - `post` and `read_board` exist only with the message board.
 
