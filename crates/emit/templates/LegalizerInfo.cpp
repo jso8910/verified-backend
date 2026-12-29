@@ -315,9 +315,10 @@ void @ID@LegalizerInfo::splitStore(GStore &MI,
 void @ID@LegalizerInfo::legalizeJumpTable(MachineInstr &MI,
                                           MachineIRBuilder &Builder) const {
   MachineFunction &MF = Builder.getMF();
-  const MachineJumpTableInfo &Tables = *MF.getJumpTableInfo();
-  if (Tables.getEntryKind() != MachineJumpTableInfo::EK_BlockAddress)
-    reportFatalUsageError("position-independent code is not supported");
+  // The target machine refuses position-independent code, which has others.
+  assert(MF.getJumpTableInfo()->getEntryKind() ==
+             MachineJumpTableInfo::EK_BlockAddress &&
+         "unknown kind of jump table");
   // Each entry is the address of a block.
   auto Distance = Builder.buildShl(s32, MI.getOperand(2),
                                    Builder.buildConstant(s32, 2));

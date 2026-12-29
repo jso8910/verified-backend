@@ -15,6 +15,7 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/PassRegistry.h"
 #include "llvm/Support/Compiler.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/TargetOptions.h"
 
 using namespace llvm;
@@ -31,6 +32,8 @@ using namespace llvm;
           getEffectiveCodeModel(CM, CodeModel::Small), OL),
       TLOF(std::make_unique<TargetLoweringObjectFileELF>()),
       Subtarget(TT, CPU, FS, *this) {
+  if (getRelocationModel() != Reloc::Static)
+    reportFatalUsageError("position-independent code is not supported");
   initAsmInfo();
   setGlobalISel(true);
   setFastISel(false);

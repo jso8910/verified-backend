@@ -43,6 +43,7 @@ public:
     Int64Type = SignedLongLong;
     MaxAtomicPromoteWidth = 0;
     MaxAtomicInlineWidth = 0;
+    TLSSupported = false;
   }
 
   void getTargetDefines(const LangOptions &,

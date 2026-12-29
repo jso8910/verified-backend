@@ -74,7 +74,9 @@ The tool, not the LLM, finds what needs legalizing. It lists every required oper
 
 32-bit integer code. No floating-point instructions, vectors, exceptions or position-independent code. Relocatable object files are required and are a separate matter from position-independent code.
 
-C features included †: variadic functions, structure copies, `switch` tables, `volatile`, 64-bit integers split into 32-bit halves, and floating point through compiler-rt calls. Inline assembly and debug information come later.
+C features included †: variadic functions, structure copies, `switch` tables, `volatile`, 64-bit integers split into 32-bit halves, and floating point through compiler-rt calls. Inline assembly and debug information come later. `-g` gives a warning, because the program is still correct without debug information.
+
+Thread-local variables are not supported in version 1 (2026-12-28). They and position-independent code are errors, so that no program silently does something else.
 
 ## Proof timeouts †
 
