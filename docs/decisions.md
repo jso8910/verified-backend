@@ -244,6 +244,12 @@ Chosen by Claude, and open to change.
 
 The last run of [step 5](next-steps.md#5-first-experiments) uses MicroBlaze. The designer left the choice to Claude on 28 December 2026. More ISAs can follow. A subagent writes its specification from the manual during phase B, in `isa-spec`. The coordinator learns only whether its tests pass, and the tool is not changed because of it.
 
+**Compared with GCC** (29 December 2026). After the runs, the benchmark programs are also compared with GCC's MicroBlaze backend: executed instructions in our simulator, and code size.
+
+- Both use the same C library, and the same floating-point library functions where possible. The report lists the differences, also in the options for the processor, such as whether it has a multiplier.
+- GCC optimizes in many places that this project does not touch. So this shows the distance to a mature compiler, not the quality of single rules.
+- It is prepared in phase B. Before the runs, only the subagent that writes the specification may see GCC's output. No LLM in a run ever sees it.
+
 ## Stand-in rules †
 
 Once they are proved, they move to `tests/hand-written-rules` with their proofs (decided on 28 December 2026), and are still [never used for a real backend](#a-run-uses-only-its-own-rules). If a rule in a file cannot be proved, that file still needs `--allow-unproved`, and the documents list the rule and the reason.

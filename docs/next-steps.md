@@ -66,7 +66,7 @@ Each stage starts only when the designer says so, after seeing the results of th
 2. **`toymin` once with Haiku 5.5**, to test the harness.
 3. **Haiku 5.5, Sonnet 5.6 and Opus 5.6, three times each, on two ISAs:** the one with the most entries left, and a toy ISA with enough entries left. Not RV32IM: the search probably solves most of it, and all models know LLVM's backend for it.
 4. **The model that the designer chooses after stage 3, three times on each of the other ISAs.** Compare RV32IM also with LLVM's own backend.
-5. **The same model, three times on [MicroBlaze](decisions.md#the-isa-that-nobody-used)**, which nobody used while building the tool. This is the real test of the goal. The tool does not change because of the results.
+5. **The same model, three times on [MicroBlaze](decisions.md#the-isa-that-nobody-used)**, which nobody used while building the tool. This is the real test of the goal. The tool does not change because of the results. Compare the benchmark programs also with [GCC's backend](decisions.md#the-isa-that-nobody-used).
 
 No LLM can remember a backend for the toy ISAs, because they were invented for this project. Their hand-written rules are public, though, and later models could have seen them.
 
