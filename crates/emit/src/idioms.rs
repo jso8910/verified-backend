@@ -184,6 +184,15 @@ fn definition(
             let named = facts.operands[index].registers.iter().map(|(_, r)| *r);
             let mut named: Vec<_> = named.filter(|r| model.is_allocatable(*r)).collect();
             named.retain(|register| !sequence.defs.contains(register));
+            for pair in &model.syntax.forms[idiom.form].distinct {
+                let other = match *pair {
+                    [a, b] if a == index => b,
+                    [a, b] if b == index => a,
+                    _ => continue,
+                };
+                let other = register(model, idiom, other)?;
+                named.retain(|register| Some(*register) != other);
+            }
             if named.is_empty() {
                 return Err("no allocatable register can have the address".into());
             }

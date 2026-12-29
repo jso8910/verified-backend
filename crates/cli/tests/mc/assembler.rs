@@ -414,7 +414,7 @@ fn check_symbols(model: &TargetModel, tools: &Tools) {
     assemble(tools, "others", &good.others).succeeded();
     let (object, others) = (tools.path("symbols.o"), tools.path("others.o"));
     assert_eq!(ElfFile::read(&object).relocations, relocations);
-    let linked = tools.path("linked");
+    let linked = tools.path("symbols.linked");
     tools
         .link(TEXT, &[], &[&object, &others], &linked)
         .succeeded();

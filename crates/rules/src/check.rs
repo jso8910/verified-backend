@@ -145,10 +145,7 @@ fn check_steps(
             fixed.insert(*register);
         }
     });
-    let name = |register: ArchitecturalRegister| {
-        let role = model.abi.registers.get(register);
-        role.map_or("the PC".into(), |role| format!("`{}`", role.name))
-    };
+    let name = |register| name(model, register);
     let mut has_result = false;
     for (index, step) in steps.iter().enumerate() {
         let form = &model.syntax.forms[step.form];
@@ -185,6 +182,7 @@ fn check_steps(
                 _ => {}
             }
         }
+        check_distinct(model, step).or_else(error)?;
         for (register, access) in &facts.implicit {
             if access.read && !readable(&fixed, *register) {
                 return error(format!(
@@ -259,6 +257,60 @@ fn check_steps(
         });
     }
     Ok(())
+}
+
+/// Refuses to put two operands that must differ into one register.
+fn check_distinct(model: &TargetModel, step: &Step) -> Result<(), String> {
+    let form = &model.syntax.forms[step.form];
+    for pair in &form.distinct {
+        // The old value of an operand that is read and written does not count. If
+        // it is also the other operand, LLVM copies it to another register.
+        let operands = pair.map(|operand| &step.operands[operand]);
+        let places = operands.map(Operand::register);
+        let names = pair.map(|operand| format!("`{}`", form.operands[operand].operand.name));
+        let names = names.join(" and ");
+        if let [Some(ours), Some(theirs)] = places
+            && ours == theirs
+        {
+            let shared = match ours {
+                Place::Virtual(name) => format!("`${name}`"),
+                Place::Fixed(register) => name(model, *register),
+            };
+            return Err(format!(
+                "operands {names} must be different registers, but both use {shared}"
+            ));
+        }
+        let is_virtual = |place: &Option<&Place>| matches!(place, Some(Place::Virtual(_)));
+        if let Some(reason) = unequal_inputs(model, step.form, *pair)
+            && places.iter().any(is_virtual)
+        {
+            return Err(reason);
+        }
+    }
+    Ok(())
+}
+
+/// Why no rule can use a form with this pair of operands that must differ, if
+/// the instruction only reads both. LLVM can keep a result apart from an operand,
+/// but two operands can be the same value, as in `x * x`.
+pub fn unequal_inputs(model: &TargetModel, form: usize, pair: [usize; 2]) -> Option<String> {
+    let operands = &model.instructions[form].operands;
+    let is_written = |operand: usize| operands[operand].access.write != Write::Never;
+    if pair.into_iter().any(is_written) {
+        return None;
+    }
+    let form = &model.syntax.forms[form];
+    let [a, b] = pair.map(|operand| &form.operands[operand].operand.name);
+    Some(format!(
+        "it needs two different registers for `{a}` and `{b}`, which it only reads. LLVM cannot \
+         guarantee this, because both can be the same value"
+    ))
+}
+
+/// The name of a register in an error message.
+fn name(model: &TargetModel, register: ArchitecturalRegister) -> String {
+    let role = model.abi.registers.get(register);
+    role.map_or("the PC".into(), |role| format!("`{}`", role.name))
 }
 
 /// Symbols need a relocation, and pools a PC-relative load.

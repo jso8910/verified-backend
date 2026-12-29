@@ -3,6 +3,7 @@ mod elf;
 use isa_abi::{Abi, registers::ReturnAddress};
 use isa_spec::{
     evaluator::Fault,
+    isa_specification::fields_differ,
     machine::{Endianness, Machine},
 };
 use sim::{Device, Failure, Program, Reason};
@@ -126,6 +127,28 @@ fn faults_are_reported() {
     // The program continues after its last instruction.
     let failure = run(Inst("NOP", &[]));
     assert_eq!(failure.reason, memory(CODE + 8, Fault::Unmapped));
+}
+
+/// The same word runs if the ISA does not forbid it.
+#[test]
+fn registers_that_must_differ() {
+    let free = Toy::new(toymin::machine());
+    let mut machine = toymin::machine();
+    let mut instructions = machine.isa.instructions.iter_mut();
+    let add = instructions.find(|i| i.name == "add").unwrap();
+    add.forms[0].when = fields_differ(["rd", "ra"]);
+    let restricted = Toy::new(machine);
+    let run = |toy, ra| {
+        let word = free.word("ADD", &[1, ra, 2]) as u32;
+        let program = load(toy, &toymin::abi(), &[Word32(word)]);
+        program.run(1).unwrap_err()
+    };
+    for (toy, ra) in [(&free, 1), (&restricted, 2)] {
+        assert_eq!(run(toy, ra).reason, Reason::StepLimit);
+    }
+    let failure = run(&restricted, 1);
+    assert!(matches!(failure.reason, Reason::Step(_)), "{failure}");
+    assert_eq!((failure.instruction, failure.steps), (None, 0));
 }
 
 #[test]

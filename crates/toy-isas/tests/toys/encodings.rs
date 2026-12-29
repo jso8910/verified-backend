@@ -7,11 +7,10 @@ use isa_abi::{
     elf::{ByteOrder, Formula},
 };
 use isa_spec::{
-    bit::{Bit, BitPattern},
     machine::{Endianness, Machine},
     syntax::{Operand, OperandKind, OperandNames},
 };
-use rand::{RngExt, SeedableRng, rngs::StdRng};
+use isa_testing::random_words;
 use toy_isas::{all, random, toyflags, toymin, toymixed, toyshort};
 
 use crate::Toy;
@@ -256,44 +255,35 @@ fn check_relocation(
     }
 }
 
-fn round_trip(toy: &Toy, rng: &mut StdRng) {
+fn round_trip(toy: &Toy) {
     let names = OperandNames {
         register: &|number| Some(format!("r{number}")),
         target: &|distance| distance.to_string(),
     };
     let mut printed = HashMap::new();
-    for (index, form) in toy.syntax.forms.iter().enumerate() {
-        for _ in 0..8 {
-            let pattern = &form.encodings[rng.random_range(0..form.encodings.len())];
-            let bits = pattern.bits.iter().map(|bit| match bit.is_concrete() {
-                true => *bit,
-                false => [Bit::Low, Bit::High][rng.random_range(0..2)],
-            });
-            let word = BitPattern::new(bits.collect()).to_int() as u64;
-            let context = format!("{} {} {word:#x}", toy.machine.name, form.form.name);
-            let decoded = toy.syntax.decode(word, form.instruction.width);
-            let decoded = decoded.unwrap_or_else(|e| panic!("{context}: {e}"));
-            assert_eq!(decoded.form, index, "{context}");
-            assert_eq!(toy.syntax.encode(&decoded), Ok(word), "{context}");
-            let text = toy.syntax.format(&decoded, &names).expect(&context);
-            // Different instructions must not look the same.
-            let previous = printed.insert(text, word);
-            assert!(previous.is_none_or(|other| other == word), "{context}");
-        }
-    }
+    random_words(&toy.syntax, 8, |index, word| {
+        let form = &toy.syntax.forms[index];
+        let context = format!("{} {} {word:#x}", toy.machine.name, form.form.name);
+        let decoded = toy.syntax.decode(word, form.instruction.width);
+        let decoded = decoded.unwrap_or_else(|e| panic!("{context}: {e}"));
+        assert_eq!(decoded.form, index, "{context}");
+        assert_eq!(toy.syntax.encode(&decoded), Ok(word), "{context}");
+        let text = toy.syntax.format(&decoded, &names).expect(&context);
+        // Different instructions must not look the same.
+        let previous = printed.insert(text, word);
+        assert!(previous.is_none_or(|other| other == word), "{context}");
+    });
 }
 
 #[test]
 fn toys_round_trip() {
-    let mut rng = StdRng::seed_from_u64(1);
     for (machine, _) in all() {
-        round_trip(&Toy::new(machine), &mut rng);
+        round_trip(&Toy::new(machine));
     }
 }
 
 #[test]
 fn random_isas_round_trip() {
-    let mut rng = StdRng::seed_from_u64(2);
     for seed in 0..200 {
         let machine = random::machine(seed);
         machine
@@ -301,7 +291,7 @@ fn random_isas_round_trip() {
             .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         let again = format!("{:?}", random::machine(seed));
         assert_eq!(format!("{machine:?}"), again, "seed {seed}");
-        round_trip(&Toy::new(machine), &mut rng);
+        round_trip(&Toy::new(machine));
     }
 }
 

@@ -23,7 +23,7 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 
 | Subject | Why |
 |---|---|
-| Shared registers | `$a`, `$b` and `$dst` may be the same register or not. The rule must hold for every choice that LLVM can make. `registers.rs` already works out these choices for the tester. |
+| Shared registers | `$a`, `$b` and `$dst` may be the same register or not. The rule must hold for every choice that LLVM can make. `registers.rs` already works out these choices for the tester. `Registers::distinct` lists the pairs that are never the same register, because an instruction forbids it, and `Registers::overlaps` those that would overwrite a value too early. The operands and the result can also be the stack pointer. |
 | Constants | They are unknown in the proof, limited by the rule's condition and by what the operands can hold. One proof then covers all of them. |
 | Addresses of symbols | Unknown too. The proof uses the relocation's formula, so it also shows that `%hi` and `%lo` fit together. A value out of range is an error in the linker, not a wrong program. |
 | Words near the code | The proof may assume that the word holds the value. `WordPlacement.cpp` is trusted to put it there. |

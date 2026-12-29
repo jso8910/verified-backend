@@ -58,7 +58,7 @@ class @ID@AsmParser : public MCTargetAsmParser {
   unsigned ErrorToken;
   std::string ErrorMessage;
 
-  std::nullopt_t fail(unsigned Token, const char *Message);
+  std::nullopt_t fail(unsigned Token, StringRef Message);
 
   bool skip(StringRef Text, Cursor &At) const;
   std::optional<int64_t> matchRegister(const FormOperand &Operand, Cursor &At);
@@ -113,10 +113,10 @@ static bool isWord(char C) { return isAlnum(C) || C == '_' || C == '.'; }
 
 /// Records why a form does not fit. Reports the mistake that comes last,
 /// because the forms that failed earlier are less likely to be the wanted one.
-std::nullopt_t @ID@AsmParser::fail(unsigned Token, const char *Message) {
+std::nullopt_t @ID@AsmParser::fail(unsigned Token, StringRef Message) {
   if (Token > ErrorToken) {
     ErrorToken = Token;
-    ErrorMessage = Message;
+    ErrorMessage = Message.str();
   } else if (Token == ErrorToken && ErrorMessage != Message) {
     ErrorMessage = "invalid operand";
   }
@@ -394,6 +394,8 @@ void @ID@AsmParser::finish(const Form &F, const FormAlias *Alias,
       Bits |= Operand.insert(*Operand.encode(*Operand.valueOf(Value)));
     }
   }
+  if (auto Problem = F.equalRegisters(Bits))
+    return void(fail(Tokens.size(), *Problem));
   // Whether a symbol gives an allowed instruction is known only when linking.
   if (!HasSymbol && !F.allows(Bits))
     return void(fail(Tokens.size(), "the ISA does not allow these operands together"));

@@ -6,15 +6,21 @@ use std::{
     fmt::Write,
 };
 
+use emit::names;
 use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::machine::Endianness;
 use model::{Base, IdiomOperand, TargetModel};
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+use rules::{
+    Node, Rule,
+    operation::{Binary, Operation},
+};
 use sim::Program;
 
 use crate::{
     branches::reach,
     codegen::{assert_error, format_mir, mir_reg_of, return_mir},
+    rules as rule_files,
     run::{call, compile},
     tools::Tools,
 };
@@ -775,6 +781,9 @@ const FROM_FRAMES: [&str; 3] = [
     "-verify-machineinstrs",
 ];
 
+/// Arguments that select LLVM's greedy, basic and fast register allocators.
+pub const ALLOCATORS: [&[&str]; 3] = [&["-O2"], &["-O2", "-regalloc=basic"], &["-O0"]];
+
 /// Whether a function has a frame pointer, and a variable-size object.
 const POINTERS: [(bool, bool); 3] = [(false, false), (true, false), (false, true)];
 
@@ -935,6 +944,30 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     run("greedy.mir", &shapes, &greedy);
     let fast = ["-O0", "-start-before=regallocfast", verify];
     run("fast.mir", &shapes, &fast);
+}
+
+/// A frame from LLVM IR, with each register allocator. Rules for large constants
+/// must work for the stack pointer, which is the operand and the result.
+fn check_large_frame(tester: &Tester, tools: &Tools) {
+    let ir = "
+        define i32 @large(i32 %a, i32 %b) {
+          %array = alloca [25001 x i32]
+          %last = getelementptr [25001 x i32], ptr %array, i32 0, i32 25000
+          store volatile i32 %a, ptr %array
+          store volatile i32 %b, ptr %last
+          %x = load volatile i32, ptr %array
+          %y = load volatile i32, ptr %last
+          %difference = sub i32 %x, %y
+          ret i32 %difference
+        }
+        ";
+    for allocator in ALLOCATORS {
+        let arguments = [allocator, &["-verify-machineinstrs"]].concat();
+        let program = compile(tester.model, tools, "large.ll", ir, &arguments, &[]);
+        // This also checks that the stack pointer is restored.
+        let results = call(&program, &mut program.caller(), "large", &[50, 8]);
+        assert_eq!(results[0], 42, "{allocator:?}");
+    }
 }
 
 fn check_alignment(tester: &Tester, tools: &Tools) {
@@ -1129,7 +1162,67 @@ fn check_call_register(tester: &Tester, tools: &Tools) {
     );
 }
 
-pub fn check(model: &TargetModel, tools: &Tools) {
+/// The name of the constant if the rule adds one to a register.
+pub fn offset_rule(rule: &Rule) -> Option<&str> {
+    match &rule.pattern {
+        Node::Operation(Operation::Binary(Binary::Add), operands) => match &operands[..] {
+            [Node::Register(_), Node::Constant(name)] => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Stack addresses at offsets whose rule needs registers that differ. LLVM looks
+/// for these registers after register allocation.
+fn check_distinct(isa: &str, model: &TargetModel, tools: &Tools) {
+    let set = rule_files::read(isa, model);
+    let result = mir_reg_of(model, model.abi.call.results[0]);
+    for rule in &set.rules {
+        let steps = rule.steps().iter();
+        let forms = steps.map(|step| &model.syntax.forms[step.form]);
+        let forms = forms.filter(|form| !form.distinct.is_empty());
+        let opcodes: Vec<_> = forms.map(|form| names::opcode(form.form)).collect();
+        let Some(name) = offset_rule(rule).filter(|_| !opcodes.is_empty()) else {
+            continue;
+        };
+        let mut likely = (1..1 << 16).flat_map(|number| [number, -number]);
+        let applies = |number: &i32| {
+            let constants = [(name.to_owned(), i64::from(*number))].into();
+            rule.applies(model, &constants).unwrap()
+        };
+        let constant = likely.find(applies).expect("the rule applies to a number");
+        // The object is a few bytes from the stack or frame pointer.
+        let addresses: String = (-64..=64)
+            .map(|step| {
+                let offset = constant + step;
+                format!("    {result} = P_FRAME_ADDR %stack.0, {offset}\n")
+            })
+            .collect();
+        let return_mir = return_mir(model);
+        let mir = format!(
+            "name: address\nstack:\n  - {{ id: 0, size: 4, alignment: 4 }}\n\
+             body: |\n  bb.0:\n{addresses}    {return_mir}, implicit {result}\n...\n"
+        );
+        let mir = mir.replace("RETURN,", "RETURN");
+        let path = tools.write("distinct.mir", &mir);
+        let stop = format!("-stop-before={}-asm-printer", model.names.triple);
+        let arguments = [&FROM_FRAMES[..], &[&stop, "-o", "-"]].concat();
+        let run = tools.llc(&arguments, &path);
+        run.succeeded();
+        for opcode in &opcodes {
+            assert!(run.output.contains(opcode), "no {opcode} in {}", run.output);
+        }
+        // The encoder refuses equal registers.
+        let object = tools.path("distinct.o");
+        let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
+        let arguments = [&FROM_FRAMES[..], &output].concat();
+        tools.llc(&arguments, &path).succeeded();
+        println!("stack addresses keep registers of {} apart", rule.name);
+    }
+}
+
+pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let tester = Tester::new(model);
     let mut rng = StdRng::seed_from_u64(16);
     check_copies(&tester, tools);
@@ -1139,4 +1232,6 @@ pub fn check(model: &TargetModel, tools: &Tools) {
     check_long_jumps(&tester, tools);
     check_call_register(&tester, tools);
     check_delay_slots(&tester, tools, &mut rng);
+    check_distinct(isa, model, tools);
+    check_large_frame(&tester, tools);
 }

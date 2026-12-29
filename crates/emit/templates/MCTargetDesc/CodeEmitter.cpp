@@ -91,7 +91,9 @@ void @ID@CodeEmitter::encodeInstruction(const MCInst &MI,
     }
     Instruction = (Instruction & ~Fields) | Operand.insert(*Raw);
   }
-  if (!F->allows(Instruction, Unknown))
+  if (auto Problem = F->equalRegisters(Instruction, Unknown))
+    Ctx.reportError(MI.getLoc(), Twine(F->Name) + ": " + *Problem);
+  else if (!F->allows(Instruction, Unknown))
     Ctx.reportError(MI.getLoc(),
                     Twine("the operands of ") + F->Name + " have no encoding");
   uint8_t Encoded[MaxInstructionSize];

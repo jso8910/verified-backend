@@ -42,7 +42,7 @@ fn table(model: &TargetModel) -> Result<String, String> {
         }
         let operands = arrays.add("FormOperand", operands);
         let text = tokens(&mut arrays, &form.text);
-        let encodings = form.encodings.iter().map(|encoding| {
+        let encodings = form.incomplete_patterns().iter().map(|encoding| {
             let mask = bits(encoding, |bit| bit.is_concrete());
             format!(
                 "{{{mask:#x}, {:#x}}}",
@@ -50,9 +50,12 @@ fn table(model: &TargetModel) -> Result<String, String> {
             )
         });
         let encodings = arrays.add("FormPattern", encodings);
+        let distinct = form.distinct.iter().map(|[a, b]| format!("{{{a}, {b}}}"));
+        let distinct = arrays.add("std::pair<uint8_t, uint8_t>", distinct);
         writeln!(
             forms,
-            "    {{{}, {}, {}, {:#x}, {operands}, {text}, {encodings}}},",
+            "    {{{}, {}, {}, {:#x}, {operands}, {text}, {encodings}, \
+             {distinct}}},",
             names::opcode(form.form),
             names::string(&form.form.name),
             model.instructions[index].size,

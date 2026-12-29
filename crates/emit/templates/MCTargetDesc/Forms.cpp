@@ -39,10 +39,28 @@ const FormOperand *llvm::@ID@::wordOperand(const Form &F) {
   return Found == F.Operands.end() ? nullptr : Found;
 }
 
+std::optional<std::string> Form::equalRegisters(uint64_t Instruction,
+                                                uint64_t Unknown) const {
+  auto IsKnown = [&](const FormOperand &Operand) {
+    return (Operand.insert(~uint64_t(0)) & Unknown) == 0;
+  };
+  for (auto [First, Second] : Distinct) {
+    const FormOperand &A = Operands[First], &B = Operands[Second];
+    if (IsKnown(A) && IsKnown(B) &&
+        A.extract(Instruction) == B.extract(Instruction))
+      return std::string(A.Name) + " and " + B.Name +
+             " must be different registers";
+  }
+  return std::nullopt;
+}
+
 bool Form::allows(uint64_t Instruction, uint64_t Unknown) const {
-  return any_of(Encodings, [&](const FormPattern &Pattern) {
-    return ((Instruction ^ Pattern.Value) & Pattern.Mask & ~Unknown) == 0;
-  });
+  return any_of(Encodings,
+                [&](const FormPattern &Pattern) {
+                  return ((Instruction ^ Pattern.Value) & Pattern.Mask &
+                          ~Unknown) == 0;
+                }) &&
+         !equalRegisters(Instruction, Unknown);
 }
 
 uint64_t FormOperand::insert(uint64_t Raw) const {

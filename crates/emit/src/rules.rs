@@ -11,7 +11,7 @@ use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet,
     number::{Number, NumberOperator},
     operation::{OPERATIONS, Operation},
-    registers::Registers,
+    registers::{Overlap, Registers},
 };
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
@@ -19,7 +19,7 @@ use model::TargetModel;
 use crate::{
     Files,
     arrays::Arrays,
-    description::{Classes, let_in},
+    description::{Classes, constraint_list, early_clobber, let_in},
     forms, names,
     sequence::Sequence,
     template::template,
@@ -92,16 +92,18 @@ struct RuleLayout {
     pseudo_outs: Vec<PseudoOut>,
     /// Candidate registers for each pattern register, in ABI order.
     pattern_reg_classes: Vec<Vec<ArchitecturalRegister>>,
-    /// Last step index reading each pattern register, or `-1` if never read.
-    pattern_reg_last_use: Vec<isize>,
+    /// What must not share a register: what the instructions need, and what LLVM
+    /// is told about the pseudo-instruction.
+    overlaps: Vec<Overlap>,
 }
 
 struct PseudoOut {
     name: String,
-    is_result: bool,
     candidates: Vec<ArchitecturalRegister>,
-    first_def: isize,
-    replaces_input: Option<usize>,
+    /// The pattern register whose register the output takes over.
+    tied_to: Option<usize>,
+    /// Whether it needs another register than all other pattern registers.
+    is_early_clobber: bool,
 }
 
 impl RuleLayout {
@@ -154,10 +156,10 @@ impl RuleLayout {
         let mut slot_to_pseudo_op = vec![];
         let mut pseudo_outs = vec![];
         let mut pattern_reg_classes = vec![];
-        let mut pattern_reg_last_use = vec![-1isize; pattern_regs.len()];
+        let regs = Registers::new(model, rule)?;
+        let mut overlaps = regs.overlaps().to_vec();
 
         if needs_pseudo {
-            let regs = Registers::new(model, rule)?;
             let class_map: BTreeMap<&str, Vec<ArchitecturalRegister>> = regs
                 .classes()
                 .map(|(name, cands)| (name, cands.to_vec()))
@@ -165,6 +167,10 @@ impl RuleLayout {
             for name in &pattern_regs {
                 pattern_reg_classes.push(class_map[name.as_str()].clone());
             }
+
+            let slot = |name: &String| slot_index(&slots, name);
+            let distinct = regs.distinct().iter().map(|pair| pair.each_ref().map(slot));
+            let distinct: Vec<[usize; 2]> = distinct.collect();
 
             let num_steps = rule.steps().len() as isize;
             let mut def_step = vec![-1isize; slots.len()];
@@ -196,7 +202,6 @@ impl RuleLayout {
             if let Some(res) = result_slot {
                 last_use[res] = num_steps;
             }
-            pattern_reg_last_use.copy_from_slice(&last_use[..pattern_regs.len()]);
 
             // Group non-input slots (`$dst` and temporaries) so a temporary
             // tied to an output (`$t -> $out`) whose last use is that step
@@ -228,6 +233,17 @@ impl RuleLayout {
                     continue;
                 }
                 let old_rep = group_of[old];
+                // Another result of this instruction may have replaced `old`, or
+                // a value of the group must differ from this one.
+                let mut others = (0..slots.len()).filter(|&other| group_of[other] == old_rep);
+                let conflicts = others.any(|other| {
+                    def_step[other] == def_step[idx]
+                        || distinct.contains(&[idx, other])
+                        || distinct.contains(&[other, idx])
+                });
+                if conflicts {
+                    continue;
+                }
                 let merged: Vec<ArchitecturalRegister> = group_cands[old_rep]
                     .iter()
                     .copied()
@@ -268,7 +284,12 @@ impl RuleLayout {
             }
             debug_assert!(out_reps.len() <= num_non_inputs);
 
+            let slot_of = |place: &Place| match place {
+                Place::Virtual(name) => Some(slot_index(&slots, name)),
+                Place::Fixed(_) => None,
+            };
             let mut temp_num = 0usize;
+            let mut tied_inputs = vec![false; pattern_regs.len()];
             for &rep in &out_reps {
                 let is_result = Some(rep) == result_slot;
                 let name = if is_result {
@@ -278,14 +299,77 @@ impl RuleLayout {
                     temp_num += 1;
                     n
                 };
+                let is_ours = |slot: usize| group_of[slot] == rep;
+                let must_differ = |input: usize| {
+                    distinct
+                        .iter()
+                        .any(|pair| pair.contains(&input) && pair.iter().any(|s| is_ours(*s)))
+                };
+                let tied_to = group_replaces_input[rep].filter(|&k| {
+                    last_use[k] <= group_first_def[rep] && !tied_inputs[k] && !must_differ(k)
+                });
+                if let Some(k) = tied_to {
+                    tied_inputs[k] = true;
+                }
+                // LLVM gives tied operands one register, and other operands of
+                // the instruction another one. So a copy does no harm then.
+                let is_overwritten = |overlap: &Overlap| {
+                    let is_read = match &overlap.other {
+                        Place::Virtual(_) => slot_of(&overlap.other) < Some(pattern_regs.len()),
+                        Place::Fixed(register) => model.is_allocatable(*register),
+                    };
+                    slot_of(&overlap.written).is_some_and(is_ours)
+                        && is_read
+                        && (overlap.copied.is_none() || tied_to.is_none())
+                };
+                let is_early_clobber = !is_result
+                    || (0..pattern_regs.len()).any(must_differ)
+                    || regs.overlaps().iter().any(is_overwritten);
+
+                // Code that inserts the pseudo-instruction after register
+                // allocation must keep what LLVM's allocator would. Outputs have
+                // a register each, and a tied operand is copied to its output
+                // before the first instruction.
+                let place = |slot: usize| Place::Virtual(slots[slot].clone());
+                let copied = tied_to.filter(|_| !is_early_clobber).map(place);
+                let mut keep_apart = |other: Place, copied: &Option<Place>| {
+                    overlaps.push(Overlap {
+                        written: place(rep),
+                        other,
+                        copied: copied.clone(),
+                        is_replaced: false,
+                    });
+                };
+                for slot in (0..slots.len()).filter(|&slot| !is_ours(slot)) {
+                    if slot >= pattern_regs.len() {
+                        keep_apart(place(slot), &None);
+                    } else if Some(slot) != tied_to && (is_early_clobber || tied_to.is_some()) {
+                        keep_apart(place(slot), &copied);
+                    }
+                }
+                let tied_place = tied_to.map(place);
+                rule.pattern.visit(&mut |node| {
+                    if let Node::Fixed(register) = node
+                        && tied_place.is_some()
+                    {
+                        keep_apart(Place::Fixed(*register), &tied_place);
+                    }
+                });
                 pseudo_outs.push(PseudoOut {
                     name,
-                    is_result,
                     candidates: group_cands[rep].clone(),
-                    first_def: group_first_def[rep],
-                    replaces_input: group_replaces_input[rep],
+                    tied_to,
+                    is_early_clobber,
                 });
             }
+            // A shared operand keeps every value that it has.
+            debug_assert!(overlaps.iter().all(|overlap| {
+                let [written, other] = [&overlap.written, &overlap.other].map(slot_of);
+                written.is_none() || other.is_none() || {
+                    let [written, other] = [written, other].map(|slot| group_of[slot.unwrap()]);
+                    written != other
+                }
+            }));
 
             let num_outs = pseudo_outs.len();
             slot_to_pseudo_op = vec![NO_SLOT; slots.len()];
@@ -316,7 +400,7 @@ impl RuleLayout {
             slot_to_pseudo_op,
             pseudo_outs,
             pattern_reg_classes,
-            pattern_reg_last_use,
+            overlaps,
         })
     }
 
@@ -381,31 +465,15 @@ fn emit_rule_pseudo(
 ) -> Result<String, String> {
     let mut outs = vec![];
     let mut constraints = vec![];
-    let mut tied_inputs = vec![false; layout.pattern_regs.len()];
 
     for out in &layout.pseudo_outs {
         let class = classes.name(out.candidates.clone());
         outs.push(format!("{class}:${}", out.name));
 
-        let mut tied_to = None;
-        if let Some(k) = out.replaces_input
-            && layout.pattern_reg_last_use[k] <= out.first_def
-            && !tied_inputs[k]
-        {
-            tied_inputs[k] = true;
-            tied_to = Some(k);
+        if out.is_early_clobber {
+            constraints.push(early_clobber(&out.name));
         }
-
-        let needs_early_clobber = !out.is_result
-            || layout
-                .pattern_reg_last_use
-                .iter()
-                .enumerate()
-                .any(|(m, &last)| Some(m) != tied_to && last > out.first_def);
-        if needs_early_clobber {
-            constraints.push(format!("@earlyclobber ${}", out.name));
-        }
-        if let Some(k) = tied_to {
+        if let Some(k) = out.tied_to {
             constraints.push(format!("$r{k} = ${}", out.name));
         }
     }
@@ -459,13 +527,9 @@ fn emit_rule_pseudo(
     let list = |marker: &str, items: &[String]| {
         format!("({marker} {})", items.join(", ")).replace(" )", ")")
     };
-    let ties = if constraints.is_empty() {
-        String::new()
-    } else {
-        format!(", \"{}\"", constraints.join(", "))
-    };
+    let constraints = constraint_list(&constraints);
     Ok(format!(
-        "{properties}def {opcode} : VBPseudo<{}, {}, {}{ties}>;\n",
+        "{properties}def {opcode} : VBPseudo<{}, {}, {}{constraints}>;\n",
         rule.bytes(model),
         list("outs", &outs),
         list("ins", &ins),
@@ -634,9 +698,21 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
     };
     let pseudo_operands = layout.slot_to_pseudo_op.iter().map(ToString::to_string);
     let pseudo_operands = arrays.add("uint8_t", pseudo_operands);
+    let mut overlaps = vec![];
+    for overlap in &layout.overlaps {
+        let places = [
+            Some(&overlap.written),
+            Some(&overlap.other),
+            overlap.copied.as_ref(),
+        ];
+        let places = places.map(|place| emit_place(model, place, &layout));
+        let places = places.into_iter().collect::<Result<Vec<_>, _>>()?;
+        overlaps.push(format!("{{{}}}", places.join(", ")));
+    }
+    let overlaps = arrays.add("RuleOverlap", overlaps);
     Ok(format!(
         "{{{}, {pseudo}, {}, {into}, {}, {}, {}, {}, {}, {}, \
-         {pseudo_operands}, {pattern}, {condition}, {steps}, {replacement}}}",
+         {pseudo_operands}, {overlaps}, {pattern}, {condition}, {steps}, {replacement}}}",
         names::string(&rule.name),
         matches!(rule.action, Action::Rewrite(_)),
         layout.pattern_regs.len(),
@@ -648,6 +724,21 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
     ))
 }
 
+/// A `RulePlace`.
+fn emit_place(
+    model: &TargetModel,
+    place: Option<&Place>,
+    layout: &RuleLayout,
+) -> Result<String, String> {
+    Ok(match place {
+        None => format!("{{false, {NO_SLOT}}}"),
+        Some(Place::Virtual(name)) => format!("{{false, {}}}", layout.slot(name)),
+        Some(Place::Fixed(register)) => {
+            format!("{{true, {}}}", names::register_of(model, *register)?)
+        }
+    })
+}
+
 fn emit_step_operand(
     model: &TargetModel,
     operand: &Operand,
@@ -655,40 +746,27 @@ fn emit_step_operand(
     operators: &[&str],
     arrays: &mut Arrays,
 ) -> Result<String, String> {
-    let no_reg = || (false, u16::from(NO_SLOT));
-    let encode_place = |place: &Place| -> Result<(bool, String), String> {
-        match place {
-            Place::Virtual(name) => Ok((false, layout.slot(name).to_string())),
-            Place::Fixed(reg) => Ok((true, names::register_of(model, *reg)?)),
-        }
-    };
     Ok(match operand {
         Operand::Register { input, output } => {
-            let (in_fixed, in_val) = match input {
-                Some(p) => encode_place(p)?,
-                None => (no_reg().0, no_reg().1.to_string()),
-            };
-            let (out_fixed, out_val) = match output {
-                Some(p) => encode_place(p)?,
-                None => (no_reg().0, no_reg().1.to_string()),
-            };
+            let [input, output] =
+                [input, output].map(|place| emit_place(model, place.as_ref(), layout));
             format!(
-                "{{StepOperand::Register, {in_fixed}, {out_fixed}, 0, \
-                 {in_val}, {out_val}, {{}}}}"
+                "{{StepOperand::Register, 0, {}, {}, {{}}}}",
+                input?, output?
             )
         }
         Operand::Number(expr) => {
             let ops = emit_expr(expr, layout, arrays);
-            format!("{{StepOperand::Number, false, false, 0, 0, 0, {ops}}}")
+            format!("{{StepOperand::Number, 0, {{false, 0}}, {{false, 0}}, {ops}}}")
         }
         Operand::Named(expr) => {
             let ops = emit_expr(expr, layout, arrays);
-            format!("{{StepOperand::Named, false, false, 0, 0, 0, {ops}}}")
+            format!("{{StepOperand::Named, 0, {{false, 0}}, {{false, 0}}, {ops}}}")
         }
         Operand::Symbol { operator, symbol } => {
             if layout.labels.contains(symbol) {
                 let slot = layout.label_slot(symbol);
-                format!("{{StepOperand::Label, false, false, 0, {slot}, 0, {{}}}}")
+                format!("{{StepOperand::Label, 0, {{false, {slot}}}, {{false, 0}}, {{}}}}")
             } else {
                 let slot = layout.symbol_slot(symbol);
                 let specifier = match operator.as_deref() {
@@ -700,16 +778,18 @@ fn emit_step_operand(
                             .ok_or_else(|| format!("unknown relocation operator `{op}`"))?
                     }
                 };
-                format!("{{StepOperand::Symbol, false, false, {specifier}, {slot}, 0, {{}}}}")
+                format!(
+                    "{{StepOperand::Symbol, {specifier}, {{false, {slot}}}, {{false, 0}}, {{}}}}"
+                )
             }
         }
         Operand::Pool(PoolValue::Number(expr)) => {
             let ops = emit_expr(expr, layout, arrays);
-            format!("{{StepOperand::PoolNumber, false, false, 0, 0, 0, {ops}}}")
+            format!("{{StepOperand::PoolNumber, 0, {{false, 0}}, {{false, 0}}, {ops}}}")
         }
         Operand::Pool(PoolValue::Symbol(symbol)) => {
             let slot = layout.symbol_slot(symbol);
-            format!("{{StepOperand::PoolSymbol, false, false, 0, {slot}, 0, {{}}}}")
+            format!("{{StepOperand::PoolSymbol, 0, {{false, {slot}}}, {{false, 0}}, {{}}}}")
         }
     })
 }
@@ -844,6 +924,8 @@ fn operation_name(operation: Operation) -> String {
 
 #[cfg(test)]
 mod tests {
+    use isa_spec::isa_specification::Predicate;
+
     use super::*;
 
     /// The definitions in `Rules.td` for a toy ISA and rules.
@@ -861,8 +943,9 @@ mod tests {
         let rules = include_str!("../../../tests/unproved-rules/toyflags.rules");
         let expected = "let Defs = [R_FLAG_Z, R_FLAG_N, R_FLAG_C, R_FLAG_V], \
              isTerminator = true, isBranch = true in\n  \
-             def P_BRANCH_EQ : VBPseudo<8, (outs), (ins GPR:$r0, GPR:$r1, Label:$l0)>;";
-        let text = pseudos("toyflags", rules);
+             def P_BRANCH_EQ : VBPseudo<8, (outs), (ins C:$r0, C:$r1, Label:$l0)>;";
+        // C is the class of the registers that a rule can be given.
+        let text = pseudos("toyflags", rules).replace("Registers1", "C");
         assert!(text.contains(expected), "{text}");
         // These instructions pass values only in registers that LLVM chooses.
         assert!(!text.contains("P_CONSTANT"), "{text}");
@@ -887,7 +970,7 @@ mod tests {
         let cases = [
             (
                 "$c",
-                "(ins C:$r0, C:$r1, C:$r2, Label:$l0), \"@earlyclobber $t0, $r0 = $t0\">;",
+                "(ins C:$r0, C:$r1, C:$r2, Label:$l0), \"@earlyclobber $t0,$r0 = $t0\">;",
             ),
             (
                 "$a",
@@ -913,5 +996,186 @@ mod tests {
             text.contains("(outs Registers2:$t0, Registers2:$t1)"),
             "{text}"
         );
+    }
+
+    /// LLVM must keep results out of the registers of the operands that they must
+    /// differ from.
+    #[test]
+    fn keeps_registers_different() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        // The flags keep the instructions together.
+        let rules = "
+            select product
+              (mul $a $b)
+              MUL rd=$product rm=$a rs=$b
+              CMP_I rn=$product imm=0
+              MOV_I_COND rd=$product -> $dst imm=0 cond=eq
+
+            select sum
+              (add $a $b)
+              CMP_R rn=$a rm=$a
+              MOV_R rd=$t rm=$a
+              ADD_R_COND rd=$t -> $dst rn=$t rm=$b cond=eq
+              CMP_R rn=$t rm=$t
+
+            select conditional_product
+              (select (eq $a $b) (mul $c $d) $c)
+              CMP_R rn=$a rm=$b
+              MUL_COND rd=$c -> $dst rm=$c rs=$d cond=eq
+
+            select two_of_one
+              (select (eq $a $b) (mulhu $c $d) $c)
+              CMP_R rn=$a rm=$b
+              MOV_R rd=$t rm=$c
+              UMLAL_COND rdlo=$t -> $low rdhi=$t -> $dst rm=$c rs=$d cond=eq
+
+            select square
+              (mul $a $b)
+              CMP_R rn=$a rm=$b
+              MOV_R rd=$t rm=$a
+              MUL_COND rd=$t -> $dst rm=$t rs=$b cond=eq
+
+            select sum_or_sp
+              (select (eq $a $b) (add $a $b) sp)
+              CMP_R rn=$a rm=$b
+              ADD_R_COND rd=sp -> $dst rn=$a rm=$b cond=eq
+
+            select is_zero_high
+              (eq (mulhu $a $b) 0)
+              UMULL rdlo=$low rdhi=$high rm=$a rs=$b
+              CMP_I rn=$high imm=0
+              MOV_I rd=$zero imm=0
+              MOV_I_COND rd=$zero -> $dst imm=1 cond=eq
+            ";
+        let rules = RuleSet::parse(&model, rules).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        // C is the class of the registers that a rule can be given. Other
+        // values are only in allocatable ones, unless the result replaces them.
+        let pseudos = files.remove("Rules.td").unwrap();
+        let pseudos = pseudos.replace("Registers2", "C");
+        let target = files.remove("Target.td").unwrap();
+        let class = target.split("def Registers2 ").nth(1).unwrap();
+        assert!(class.split(';').next().unwrap().contains("R_SP"));
+        let expected = [
+            // Without the condition, the result could replace `$a`.
+            (
+                &pseudos,
+                "def P_PRODUCT : VBPseudo<12, (outs C:$dst), (ins C:$r0, C:$r1), \
+                 \"@earlyclobber $dst\">;",
+            ),
+            // The result starts as a copy of `$t`, which must not overwrite `$b`.
+            (
+                &pseudos,
+                "def P_SUM : VBPseudo<16, (outs C:$dst, C:$t0), \
+                 (ins C:$r0, C:$r1), \"@earlyclobber $dst,@earlyclobber $t0\">;",
+            ),
+            // The copy of `$c` must not overwrite `$d`, and the first factor needs
+            // a register of its own.
+            (
+                &pseudos,
+                "def P_CONDITIONAL_PRODUCT : VBPseudo<8, (outs C:$dst), \
+                 (ins C:$r0, C:$r1, C:$r2, C:$r3), \"@earlyclobber $dst\">;",
+            ),
+            // Two results that replace one value have a register each.
+            (
+                &pseudos,
+                "def P_TWO_OF_ONE : VBPseudo<12, (outs C:$dst, GPR:$t0), \
+                 (ins C:$r0, C:$r1, C:$r2, C:$r3), \
+                 \"@earlyclobber $dst,@earlyclobber $t0\">;",
+            ),
+            // `$dst` replaces `$t`, but must differ from it as a factor.
+            (
+                &pseudos,
+                "def P_SQUARE : VBPseudo<12, (outs C:$dst, C:$t0), \
+                 (ins C:$r0, C:$r1), \"@earlyclobber $dst,@earlyclobber $t0\">;",
+            ),
+            // The copy of the stack pointer must not overwrite `$a` or `$b`.
+            (
+                &pseudos,
+                "def P_SUM_OR_SP : VBPseudo<8, (outs C:$dst), \
+                 (ins C:$r0, C:$r1), \"@earlyclobber $dst\">;",
+            ),
+            // TableGen refuses a space after the comma.
+            (
+                &pseudos,
+                "def P_IS_ZERO_HIGH : VBPseudo<16, (outs C:$dst, GPR:$t0, GPR:$t1), \
+                 (ins C:$r0, C:$r1), \"@earlyclobber $t0,@earlyclobber $t1\">;",
+            ),
+            (
+                &target,
+                "(ins Registers1:$rm, Registers1:$rs), \
+                 \"@earlyclobber $rdlo,@earlyclobber $rdhi\">;",
+            ),
+            (
+                &target,
+                "Registers1:$rm, Registers1:$rs), \"@earlyclobber $rdlo,\
+                 @earlyclobber $rdhi,$old_rdlo = $rdlo,$old_rdhi = $rdhi\">;",
+            ),
+        ];
+        for (text, expected) in expected {
+            assert!(text.contains(expected), "no {expected} in {pseudos}");
+        }
+        // The second factor can be in the register of the result.
+        assert!(!target.contains("@earlyclobber $rs"));
+    }
+
+    /// Two results that replace one value have a register each, also if the
+    /// instruction could name one register for both.
+    #[test]
+    fn two_results_are_not_one() {
+        let (mut machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        for instruction in &mut machine.isa.instructions {
+            for form in &mut instruction.forms {
+                if let Predicate::And(conditions) = &mut form.when {
+                    conditions.retain(|c| !matches!(c, Predicate::FieldsDiffer { .. }));
+                }
+            }
+        }
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rule = "
+            select two_of_one
+              (select (eq $a $b) (mulhu $c $d) $c)
+              CMP_R rn=$a rm=$b
+              MOV_R rd=$t rm=$c
+              UMLAL_COND rdlo=$t -> $low rdhi=$t -> $dst rm=$c rs=$d cond=eq
+            ";
+        let rules = RuleSet::parse(&model, rule).unwrap();
+        assert!(
+            Registers::new(&model, &rules.rules[0])
+                .unwrap()
+                .distinct()
+                .is_empty()
+        );
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let text = files.remove("Rules.td").unwrap();
+        assert!(text.contains(":$dst, GPR:$t0), (ins"), "{text}");
+    }
+
+    /// `Rules.cpp` gets these facts also for rules without a pseudo-instruction.
+    #[test]
+    fn overwritten_values_are_in_the_table() {
+        let mut toys = toy_isas::all().into_iter();
+        let (machine, abi) = toys.find(|(machine, _)| machine.name == "toymin").unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rule = "
+            select early
+              (add $a $b)
+              ADD rd=$dst ra=$a rb=$b
+              SUB rd=$t ra=$a rb=$b
+            ";
+        let rules = RuleSet::parse(&model, rule).unwrap();
+        assert!(
+            !RuleLayout::analyze(&model, &rules.rules[0])
+                .unwrap()
+                .needs_pseudo
+        );
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let text = files.remove("Rules.inc").unwrap();
+        // $dst (slot 2) with $a and $b, and $t (slot 3) with $dst.
+        for (written, other) in [(2, 0), (2, 1), (3, 2)] {
+            let row = format!("{{{{false, {written}}}, {{false, {other}}}, {{false, 255}}}}");
+            assert!(text.contains(&row), "no {row} in {text}");
+        }
     }
 }

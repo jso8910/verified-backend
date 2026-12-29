@@ -5,7 +5,10 @@ use common::{
     Checker, form,
     toys::{self, *},
 };
-use isa_spec::{instruction_semantics::*, isa_specification::field_in};
+use isa_spec::{
+    instruction_semantics::*,
+    isa_specification::{field_in, fields_differ},
+};
 use model::{Destination, TargetModel};
 
 fn target_address() -> Expr {
@@ -233,4 +236,31 @@ fn delay_slots_must_match() {
         let transfer = form(&model, "ONE").transfer.as_ref().unwrap();
         assert_eq!(transfer.inverse.is_some(), expected);
     }
+}
+
+/// What branches do for equal registers has no part if there is no such
+/// instruction.
+#[test]
+fn registers_that_must_differ() {
+    let number = immediate_field;
+    let are_inverse = |restricted: [bool; 2]| {
+        let less = || unsigned_less_than(field("ra"), field("rb"));
+        let same_register = equal(number("ra"), number("rb"));
+        let neither = and_expr(not_expr(less()), not_expr(same_register));
+        let mut toys = [
+            branch("one", "00", FIELDS, when(less())),
+            branch("other", "01", FIELDS, when(neither)),
+        ];
+        for (toy, restricted) in toys.iter_mut().zip(restricted) {
+            if restricted {
+                toy.0.forms[0].when = fields_differ(["ra", "rb"]);
+            }
+        }
+        let [ours, theirs] = toys;
+        are_inverse(ours, theirs)
+    };
+    assert!(are_inverse([true, true]));
+    assert!(!are_inverse([false, false]));
+    // The inverse of a valid instruction must be valid too.
+    assert!(!are_inverse([true, false]));
 }

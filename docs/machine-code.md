@@ -8,12 +8,12 @@ It converts between instructions, assembly text and bytes, and writes and links 
 
 ## How it works
 
-**One table for all four directions.** `Forms.inc` describes every assembly form: its fixed bits, its operands with their fields, and its text. The encoder, the disassembler, the assembly printer and the assembly parser all read this table, so they cannot disagree about an instruction. It comes from the syntax table of the ISA specification.
+**One table for all four directions.** `Forms.inc` describes every assembly form: its fixed bits, its operands with their fields, and its text. The encoder, the disassembler, the assembly printer and the assembly parser all read this table, so they cannot disagree about an instruction. It comes from the syntax table of the ISA specification. It also lists the pairs of operands that must be different registers. The assembler and the encoder report an error that names them.
 
 | Part | How it works |
 |---|---|
 | Encoder, `CodeEmitter.cpp` | Puts each operand's bits in its fields. For a symbol, it leaves a note, called a fixup, with the relocation that fills these fields. |
-| Disassembler | Looks for the one form that allows the bits. ISAs with overlapping encodings are refused earlier. |
+| Disassembler | Looks for the one form that allows the bits, and whose registers differ where they must. ISAs with overlapping encodings are refused earlier. |
 | Printer, `InstPrinter.cpp` | Writes the form's text, or that of an alias that can spell the instruction. |
 | Parser, `AsmParser.cpp` | Tries the text of every form and alias. It takes the shortest instruction that fits the numbers, or for a symbol the one that reaches furthest. |
 
@@ -33,7 +33,7 @@ The syntax table of the ISA specification, the relocations of the ABI, and all o
 
 | Test | What it checks |
 |---|---|
-| `round_trips` | Random words are disassembled and encoded again. The syntax table gives the expected results. |
+| `round_trips` | Random words are disassembled and encoded again. Words with equal registers that must differ are refused. The syntax table gives the expected results. |
 | `objects` | Disassembles an object file, whose code ends in the middle of an instruction |
 | `fixups` | Links objects with random relocations. `isa-abi` gives the expected bytes. |
 | `distances` | Branches and loads close to the limit of their reach |

@@ -11,4 +11,5 @@ model.workspace = true
 rules.workspace = true
 
 [dev-dependencies]
+isa-arm.workspace = true
 toy-isas.workspace = true

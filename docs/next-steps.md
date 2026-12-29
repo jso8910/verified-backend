@@ -6,7 +6,7 @@ The deterministic parts are built and tested. What is missing is the part that g
 
 | Step | Result | Design | Needs |
 |---|---|---|---|
-| [1. Operands that must differ](#1-operands-that-must-differ) | ARM can multiply | Below | |
+| [1. Operands that must differ](#1-operands-that-must-differ) | ARM can multiply. Built | Below | |
 | [2. Prover](#2-prover) | Rules can be proved, and proved rules need no `--allow-unproved` | [Prover](prover.md) | 1 |
 | [3. Work list](#3-work-list) | The tool says exactly what the LLM still has to write | [Work list](work-list.md) | |
 | [4. Selection harness](#4-selection-harness) | LLMs can submit selection rules, and nothing else | [Harnesses](harnesses.md#selection-harness) | 2, 3 |
@@ -23,16 +23,14 @@ The deterministic parts are built and tested. What is missing is the part that g
 
 ## 1. Operands that must differ
 
-Some instructions forbid the same register in two places. On the ARM7TDMI, `mul` must not have `Rd` = `Rm`, and `RdHi`, `RdLo` and `Rm` of `mull` must all differ (manual 4.7.1 and 4.8.1). `isa-spec` cannot say this yet, and accepts such instructions as valid.
+**State: built.** Some instructions forbid the same register in two places. On the ARM7TDMI, `mul` must not have `Rd` = `Rm`, and `RdHi`, `RdLo` and `Rm` of `mull` must all differ (manual 4.7.1 and 4.8.1).
 
-This design is decided (28 December 2026). The restriction belongs to the instruction, so it goes in the ISA specification and [not in the rules](decisions.md#rule-files-).
+This design is decided (28 December 2026). The restriction belongs to the instruction, so it is in the ISA specification and [not in the rules](decisions.md#rule-files-).
 
-1. **`isa-spec`:** a condition that two fields differ, used by ARM's multiplications. Encodings that break it are not instructions.
-2. **Generator:** marks the result `@earlyclobber`. LLVM's register allocator then never gives it the register of an input. This is slightly stricter than ARM needs, and LLVM's ARM backend does the same. The generator sometimes reuses the register of an input for a result on purpose, and must not do that here.
-3. **Rule check:** refuses a rule that forces two such operands into one register, for example by naming the same fixed register for both.
-4. **Random tester and prover:** leave out assignments of registers that cannot happen.
-
-**Done when** the ARM rules have `mul`, `mulhu` and `mulhs`, all ARM checks pass, and a test shows that a rule which forces equal registers is refused.
+1. **`isa-spec`** has a condition that fields differ, `fields_differ`. An encoding that breaks it is not an instruction, so [the assembler and disassembler](machine-code.md#how-it-works) refuse it and the simulator stops.
+2. **The generator** marks the result `@earlyclobber`. LLVM's register allocator then never gives it the register of an input. This is slightly stricter than ARM needs, and LLVM's ARM backend does the same. The generator sometimes reuses the register of an input for a result on purpose, but not here.
+3. **The rule check** [refuses a rule](rules.md#what-the-tool-works-out-itself) that forces two such operands into one register.
+4. **The random tester** leaves out assignments of registers that cannot happen. `registers.rs` in `crates/rules` is the one place that decides this, and the prover must use it too.
 
 ## 2. Prover
 
@@ -124,9 +122,8 @@ To add an ISA today, someone has to write its specification in Rust, and add it 
 
 ## Smaller improvements
 
-These do not block anything above, except that step 1 needs the first:
+These do not block anything above:
 
-- The generator writes invalid TableGen if a rule has two results or temporary values that need `@earlyclobber`. TableGen refuses the space after the comma. No hand-written rule needs this yet.
 - Every function sets up a frame pointer, although most do not need one.
 - `loops_goto` at `-Os` became slower with the combiner on `toyshort` and `toyflags`, for unknown reasons.
 - Loads could be part of larger patterns, for ISAs with arithmetic on memory.

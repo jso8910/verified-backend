@@ -10,14 +10,19 @@ use crate::tools::Tools;
 
 const RANDOM_PER_RULE: usize = 200;
 
+/// The rules that the target was generated with.
+pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../tests/unproved-rules/{isa}.rules"));
+    let text =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    RuleSet::parse(model, &text).expect("valid rule file")
+}
+
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let unreachable_ll =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codegen/unreachable.ll");
-    let rules_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../../tests/unproved-rules/{isa}.rules"));
-    let text = fs::read_to_string(&rules_path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", rules_path.display()));
-    let set = RuleSet::parse(model, &text).expect("valid rule file");
+    let set = read(isa, model);
 
     let borders = border_constants();
     let mut rng = StdRng::seed_from_u64(15);

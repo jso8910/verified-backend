@@ -30,7 +30,7 @@ Loads and stores that are too large or not aligned enough are split by our own c
 `InstructionSelector.cpp` builds a small tree for each operation, with the operations that calculate its operands. `Rules.cpp` compares it with the patterns in `Rules.inc`, and inserts the instructions of the first rule that fits.
 
 - **Order.** The generator sorts the rules: the largest pattern first, then the most specific, then `select` before `rewrite`, then the fewest bytes, then the order in the file. Choosing by cost will [replace this](harnesses.md#costs).
-- **What fits.** The condition must hold, every number must fit its operand, and the ISA must allow the instruction with these numbers. The matcher also tries both orders of operands that commute, and swapped comparisons.
+- **What fits.** The condition must hold, every number must fit its operand, and the ISA must allow the instruction with these numbers. If registers are already known, as after register allocation, those that must differ must do so, and no instruction of the rule may overwrite a value that it still needs. Otherwise the next rule is tried. For example, a rule that writes its result before it last reads the operand cannot move the stack pointer directly. The matcher also tries both orders of operands that commute, and swapped comparisons.
 - **What has no register yet.** A constant that fits no rule is first put into a register. Values between the instructions of a rule get new virtual registers.
 - **What must stay together.** A branch, or a rule that passes a value in flags or a fixed register, becomes one pseudo-instruction. It is expanded after register allocation.
 - **What no rule covers.** A comparison or `select` without a rule becomes a branch. Otherwise the compiler reports an error. It never falls back to another way of selecting.
@@ -49,7 +49,7 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 
 | Test | What it checks |
 |---|---|
-| `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. |
+| `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. Some keep more products alive than there are registers, with three of LLVM's register allocators, and must reach every instruction of the rules whose registers must differ. |
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
 | `combining` | Operations that LLVM's combining rules should replace |
 | `unsupported_features` | That unsupported code is an error |
