@@ -157,7 +157,8 @@ Z3 sees a product of bits as a huge circuit, but knows the laws of arithmetic fo
 
 - **It is exact.** A value of 32 bits is a number from 0 to 2^32 - 1. Results wrap around, so a sum becomes `(x + y) mod 2^32`. Nothing assumes that there is no overflow. The same holds for other widths.
 - **It knows** `+`, `-`, `*`, unsigned division and remainder, constants, registers, `=` and unsigned `<`. A division by 0 gives what `isa-spec` says: all ones, and the dividend as the remainder.
-- **For values of one bit, it also knows AND, OR and NOT,** because conditions use them. With more bits, it refuses these three.
+- **It also knows the lowest bits of a value, and zeros in front of one.** Every number in a rule needs the first, and the result of a comparison the second. It refuses bits from the middle or the top.
+- **For values of one bit, it knows AND, OR and NOT,** because conditions use them. With more bits, it refuses these three.
 - **It refuses every other operation** and names it, also if the operation does not matter for the claim.
 - The evaluator replays every counterexample.
 
@@ -167,7 +168,7 @@ The solver gets every question with bits first. If their time is over, it gets t
 
 - **A proof of a rule has several questions.** Only those that bits left open go to whole numbers. Each method has one limit for all questions of a rule together.
 - It is the original claim, without [names for products](#products) and without [the fact about division](#the-fact-about-division).
-- If the translation does not know an operation of the claim, the rule stays unknown, and the answer names the operation. **This is so for every rule with a constant or the result of a comparison,** because their expressions cut out bits or put zeros in front. [Whether the translation learns this](questions.md) is open.
+- If the translation does not know an operation of the claim, the rule stays unknown, and the answer names the operation. Examples are the upper half of a product, and signed divisions, which choose between two values. So a division by a constant as a multiplication stays unknown.
 - A caller of `prove_with` or `decide` can choose one method. Then only that one is used. `vb prove` never does this.
 - The evaluator replays an example from whole numbers like every other one.
 
@@ -213,7 +214,7 @@ The prover refuses these rules although they can be correct:
 
 Both are [decided](decisions.md#details-of-proofs).
 
-Some correct rules stay unknown, because the first question, in which [products](#products) can have any value, is not asked if an assumption contains one. The fact about division does not help them:
+Some correct rules stay unknown, because the first question, in which [products](#products) can have any value, is not asked if an assumption contains one. The fact about division does not help them, and whole numbers do not know their operations:
 
 - a `select` rule in which one instruction passes a quotient or product to the next, such as `DIVU`, `MUL` and `SUB` for `remu`. The proof with [new registers for each instruction](#which-registers-a-proof-is-about) then assumes something about the register with the quotient. No hand-written rule does this: they rewrite the operation first.
 - a signed division of a signed quotient, as in `(rems (divs $a $b) $c)`. That the program never does what is undefined is then an assumption about the first quotient.
@@ -233,9 +234,9 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | Test | What it checks |
 |---|---|
 | `cargo test -p rules --test proofs` | At least one wrong rule for each row of [the table above](#what-needs-care), for each way in which an undefined result spreads, and for each kind of thing that a rule may not change. The random tester and the prover must agree about each. Also the facts that `Rules.cpp` uses and no rule mentions. |
-| `cargo test -p prover` | [The fact about division](#the-fact-about-division) is proved, and the same proofs find an example for each of nine wrong ones. [Whole numbers](#whole-numbers) give the value of the evaluator for every operation: all pairs of values up to 5 bits, and random and extreme ones with 32, 64, 127 and 128. AND, OR and NOT get all values of one bit. 1000 random claims with 2 bits get the answer that trying all states gives. Claims that are only true without wrapping around, such as `a < a + 1`, have an example. Every other operation is refused. If a claim is too hard for both, bits and whole numbers each get their own limit. |
+| `cargo test -p prover` | [The fact about division](#the-fact-about-division) is proved, and the same proofs find an example for each of nine wrong ones. [Whole numbers](#whole-numbers) give the value of the evaluator for every operation: all pairs of values up to 5 bits, and random and extreme ones with 32, 64, 127 and 128. The same holds for the lowest bits and zeros in front. AND, OR and NOT get all values of one bit. 1000 random claims with 2 bits get the answer that trying all states gives. Claims that are only true without wrapping around, such as `a < a + 1`, have an example. Every other operation is refused. If a claim is too hard for both, bits and whole numbers each get their own limit. |
 | `cargo test -p rules --test proofs remainders` | Rules like `remu` and `rems` are proved, and 46 wrong ones are not: another operand, another division, the other sign, a remainder with the sign of the divisor, a sum instead of a difference, and a divisor that can be 0. 8 of them are wrong for a single number, and there "unknown" is right too. |
-| `cargo test -p rules --test proofs whole_numbers` | A rule that bits cannot prove in time is proved with whole numbers. A chosen method is the only one. Whole numbers find an example for each of three wrong rules, two of which are only wrong if a product wraps around. |
+| `cargo test -p rules --test proofs whole_numbers` | A rule that bits cannot prove in time is proved with whole numbers. A chosen method is the only one. Whole numbers find an example for each of three wrong rules, two of which are only wrong if a product wraps around. Four rules, with numbers and with the result of a comparison, are proved, and a wrong version of each is not. |
 | `cargo test -p rules --test reviewed` | About 180 rules from a review, most of them wrong for few inputs, each with the right answer. The review was done by another agent (Claude), which also compared 50,997 random rules with a runner of its own. |
 | `cargo test -p rules --test rules` | The random tester's own tests. The prover gets the same rules, and must agree. |
 | `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. [Both the random tester and the solver](#comparing-random-inputs-with-the-solver) decide about each. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |

@@ -872,6 +872,34 @@ fn whole_numbers_come_after_bits() {
         is_wrong(Ok(answer), &["$a = 0x", "$b = 0x"]);
     }
 
+    // Also with numbers, and with the result of a comparison. No random inputs run
+    // here, so whole numbers alone find each mistake.
+    for (pattern, right, wrong) in [
+        (
+            "divu (divu $a $b) $c",
+            "divu (divu $a $c) $b",
+            "divu (divu $a $c) $c",
+        ),
+        ("divu (divu $a 100) 10", "divu $a 1000", "divu $a 1001"),
+        (
+            "divu (divu $a $b) 3",
+            "divu (divu $a 3) $b",
+            "divu (divu $a 4) $b",
+        ),
+        (
+            "ltu (remu $a $b) (divu (divu $a $b) $c)",
+            "ltu (remu $a $b) (divu (divu $a $c) $b)",
+            "ltu (divu (divu $a $c) $b) (remu $a $b)",
+        ),
+    ] {
+        let rule = |replacement| format!("rewrite rule\n ({pattern})\n ({replacement})");
+        assert_eq!(ask(&rule(right), None).0, Answer::Proved, "{pattern}");
+        for method in [None, whole] {
+            is_wrong(Ok(ask(&rule(wrong), method).0), &["$a = 0x"]);
+        }
+        assert_eq!(ask(&rule(right), whole).0, Answer::Proved, "{pattern}");
+    }
+
     // The answer names an operation that is missing, and bits do not step in.
     let (answer, times) = ask("rewrite and\n (and $a $b)\n (and $b $a)", whole);
     let reason = "whole numbers do not know `And`";

@@ -148,10 +148,36 @@ impl Numbers {
                 let value = is_zero(&b).ite(&a, &a.modulo(&b));
                 Ok(Number { value, width })
             }
+            // The lowest bits. Others would need a division too.
+            Expr::Extract {
+                value,
+                high,
+                low: 0,
+            } => {
+                let number = self.translate(value)?;
+                if *high >= number.width {
+                    let bits = number.width;
+                    return Err(ambiguous(format!("a value has {bits} bits: {expr:?}")));
+                }
+                let width = high + 1;
+                let value = number.value.modulo(power(width));
+                Ok(Number { value, width })
+            }
+            Expr::Extract { low, .. } => Err(Refusal::Operation(format!("Extract from bit {low}"))),
+            // More zeros in front do not change a number.
+            Expr::ZeroExtend { value, to_width } => {
+                check_width(*to_width)?;
+                let Number { value, width } = self.translate(value)?;
+                if *to_width < width {
+                    return Err(ambiguous(format!("a value has {width} bits: {expr:?}")));
+                }
+                let width = *to_width;
+                Ok(Number { value, width })
+            }
             // Only for conditions. With more bits, whole numbers have no such
             // operation.
-            Expr::And(a, b) => self.logic(expr, a, b, |both| Bool::and(both)),
-            Expr::Or(a, b) => self.logic(expr, a, b, |both| Bool::or(both)),
+            Expr::And(a, b) => self.logic(expr, a, b, Bool::and),
+            Expr::Or(a, b) => self.logic(expr, a, b, Bool::or),
             Expr::Not(a) => match self.translate(a)? {
                 Number { value, width: 1 } => Ok(truth(&is_one(&value).not())),
                 _ => Err(unknown(expr)),
@@ -224,7 +250,7 @@ impl Numbers {
         expr: &Expr,
         a: &Expr,
         b: &Expr,
-        join: impl Fn(&[Bool]) -> Bool,
+        join: fn(&[Bool]) -> Bool,
     ) -> Result<Number, Refusal> {
         match self.pair(expr, a, b)? {
             (a, b, 1) => Ok(truth(&join(&[is_one(&a), is_one(&b)]))),
@@ -390,6 +416,8 @@ mod tests {
     ];
     /// Only for one bit.
     const LOGIC: [Operation; 3] = [and_expr, or_expr, |a, _| not_expr(a)];
+    /// The lowest bit, and zeros in front.
+    const WIDTHS: [Operation; 2] = [|a, _| extract(a, 0, 0), |a, _| zero_extend(a, 40)];
 
     fn claim<'c>(
         definitions: &'c [Definition],
@@ -427,9 +455,12 @@ mod tests {
 
     /// Compares both values of an operation on two numbers.
     fn compare(operation: Operation, a: u128, b: u128, width: u16) {
-        let expr = operation(constant(a, width), constant(b, width));
-        let expected = evaluated(&expr);
-        let number = Numbers::default().translate(&expr).unwrap();
+        same_value(&operation(constant(a, width), constant(b, width)));
+    }
+
+    fn same_value(expr: &Expr) {
+        let expected = evaluated(expr);
+        let number = Numbers::default().translate(expr).unwrap();
         let value = number.value.simplify().to_string();
         assert_eq!(value, expected.value.to_string(), "{expr:?}");
         assert_eq!(number.width, expected.width, "{expr:?}");
@@ -449,6 +480,17 @@ mod tests {
         for operation in LOGIC {
             for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                 compare(operation, a, b, 1);
+            }
+        }
+        for width in 1..=5 {
+            for value in 0..1 << width {
+                let value = constant(value, width);
+                for high in 0..width {
+                    same_value(&extract(value.clone(), high, 0));
+                }
+                for to_width in width..=6 {
+                    same_value(&zero_extend(value.clone(), to_width));
+                }
             }
         }
     }
@@ -479,13 +521,24 @@ mod tests {
                 }
             }
         }
+        for width in [32, 64, 127, 128] {
+            for value in extreme(width) {
+                let value = constant(value, width);
+                for high in [0, 7, 30, 31, width - 2, width - 1] {
+                    same_value(&extract(value.clone(), high, 0));
+                }
+                for to_width in [width, 128] {
+                    same_value(&zero_extend(value.clone(), to_width));
+                }
+            }
+        }
     }
 
     /// The solver knows the result for registers too, and accepts no other.
     #[test]
     fn values_of_registers() {
         let mut random = StdRng::seed_from_u64(2);
-        for operation in OPERATIONS {
+        for operation in OPERATIONS.into_iter().chain(WIDTHS) {
             for width in [1, 3, 32] {
                 let values = extreme(width);
                 for _ in 0..15 {
@@ -546,6 +599,15 @@ mod tests {
                 mul(add(a.clone(), constant(1 << 31, 32)), two),
             )),
         ];
+        let long = [&a, &b].map(|value| zero_extend(value.clone(), 64));
+        let long_sum = add(long[0].clone(), long[1].clone());
+        let sum = add(a.clone(), b.clone());
+        let wrong = wrong.into_iter().chain([
+            // The low 8 bits are the whole number.
+            equal(zero_extend(extract(a.clone(), 7, 0), 32), a.clone()),
+            // 64 bits need no `mod` for this sum, and 32 do.
+            equal(zero_extend(sum.clone(), 64), long_sum.clone()),
+        ]);
         for conclusion in wrong {
             let answer = ask(std::slice::from_ref(&is_positive), &conclusion);
             let is_refuted = matches!(answer, Ok(Answer::Counterexample(_)));
@@ -556,6 +618,8 @@ mod tests {
             equal(add(sub(a.clone(), b.clone()), b.clone()), a.clone()),
             less(unsigned_remainder(a.clone(), b.clone()), b.clone()),
             not(less(a.clone(), unsigned_divide(a, b))),
+            equal(extract(long_sum.clone(), 31, 0), sum),
+            not(less(long_sum, long[0].clone())),
         ];
         for conclusion in right {
             let answer = ask(std::slice::from_ref(&is_positive), &conclusion);
@@ -572,6 +636,12 @@ mod tests {
                 2..4 => Definition::read(name(0), 2),
                 number => register(number, 2),
             };
+        }
+        if width == 1 && (depth == 0 || random.random_range(0..6) == 0) {
+            return extract(random_expr(random, 2, depth.saturating_sub(1)), 0, 0);
+        }
+        if width == 2 && random.random_range(0..6) == 0 {
+            return zero_extend(random_expr(random, 1, depth - 1), 2);
         }
         let (operations, inner) = match width {
             2 => (&OPERATIONS[..5], 2),
@@ -671,9 +741,9 @@ mod tests {
         let others = [
             ("Not", not_expr(a.clone())),
             ("Xor", xor_expr(bit(), bit())),
-            ("Extract", extract(a.clone(), 3, 0)),
+            ("Extract from bit 1", extract(a.clone(), 7, 1)),
+            ("Extract from bit 4", extract(a.clone(), 4, 4)),
             ("Concat", concat([a.clone(), b.clone()])),
-            ("ZeroExtend", zero_extend(a.clone(), 16)),
             ("SignExtend", sign_extend(a.clone(), 16)),
             ("CountOnes", Expr::CountOnes(a.clone().into())),
             ("Select", select(bit(), a.clone(), b.clone())),
@@ -715,6 +785,7 @@ mod tests {
         let read = |number| Definition::read(name(number), 8);
         let is_zero = |value| equal(value, constant(0, 8));
         let wide = register(0, 16);
+        let a_byte = register(0, 8);
         let cases = [
             // Operands or a condition with a wrong width
             (vec![], add(register(0, 8), register(1, 9))),
@@ -722,6 +793,9 @@ mod tests {
             (vec![], register(0, 8)),
             (vec![define(0, constant(0, 0))], holds.clone()),
             (vec![define(0, register(0, 129))], holds.clone()),
+            (vec![], is_zero(extract(register(0, 7), 7, 0))),
+            (vec![], is_zero(zero_extend(register(0, 9), 8))),
+            (vec![define(0, zero_extend(a_byte, 129))], holds.clone()),
             // One register with two widths
             (vec![define(0, wide)], is_zero(register(0, 8))),
             (vec![define(0, constant(0, 9))], is_zero(read(0))),
