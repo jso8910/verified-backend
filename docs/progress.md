@@ -12,7 +12,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **The designer is away.** [Special rules](#working-without-the-designer) hold until the next message, which gets a short summary first.
 - **Wave 1 is merged:** units 1, 2 and 3.
 - **In progress:** wave 2. Unit 8 merges `main` itself. The other two merge the local branch `joined-wave-1` (`87f6b23`), which has main's content and the history of the merged branches.
-  - Unit 4, the prover, on the branch `prover`.
+  - Unit 4, the prover, on the branch `prover`. `vb prove` works: with a limit of 60 seconds, it proves 575 of the 578 hand-written rules. None is wrong. `remu`, `rems` and `clmul` of OpenRISC are undecided. More wrong rules, documentation and the full tests are still missing.
   - Unit 5, the work list, on the branch `work-list`. Its `crates/rules/src/fits.rs` (`371c706`) is also used by unit 4.
   - Unit 8, on the branch `specification-reasons`: [isa-spec #15](https://github.com/jso8910/isa-spec/pull/15) is being reviewed. Its part here now adds undefined cases to `crates/model/src/sequence.rs`, which unit 4 needs.
 - **Next:** review and merge wave 2: unit 8 first, then units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written, and one for unit 9, which has the work below for before phase B and the known crashes. All task files are in `target/agent-tasks` of the main checkout, which is not in git.

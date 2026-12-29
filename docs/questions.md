@@ -131,7 +131,7 @@ Blocks nothing.
 
 ### Q49 to Q51. What the prover refuses
 
-**Provisional since 29 December 2026.** Unit 4 found three cases that the approved text does not settle. In all three, the strictest option was chosen. The commits are on the branch `prover`, named here when they exist.
+**Provisional since 29 December 2026.** Unit 4 found three cases that the approved text does not settle. In all three, the strictest option was chosen. The commits are on the branch `prover`: `41f968c` and `35f30d1` for Q49, `35f30d1` for Q50, and `bb2e473` for Q51. They also contain other work, so undo each one as described below.
 
 **Q49. How often may a rule read or write memory?** [The approved text](prover.md) says that a rule may only read memory that the pattern reads. It does not say whether it may read it twice, or in two halves.
 
@@ -143,7 +143,7 @@ Blocks nothing.
 
 - **a. Refuse such a rule as unsupported, and name the instruction and the register (chosen),** unless the rule names the register with `-> register`.
 - **b. Teach `Rules.cpp` to check it.** Useful if an ISA needs it.
-- **To undo it:** remove the check, after building b.
+- **To undo it:** remove the check, after building b. It affects none of the 578 hand-written rules.
 
 **Q51. Division if an operand is itself undefined,** such as `(divs a (shl b c))` for `c` of 32 or more. LLVM's reference says that the behavior is undefined if the divisor is. It says nothing about the other operand.
 
