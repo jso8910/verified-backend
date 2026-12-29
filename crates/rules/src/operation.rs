@@ -1,13 +1,19 @@
 //! The operations that rules translate, and what they mean.
 //!
-//! They are what is left of a C program after LLVM's legalizer has split 64-bit
+//! They are operations of LLVM's Generic Machine IR (gMIR),
+//! <https://llvm.org/docs/GlobalISel/GMIR.html>. GlobalISel uses it after LLVM IR
+//! and before instructions are selected. The short names, such as `ctlznz`, are
+//! ours, and `docs/rules.md` has a table of them all.
+//!
+//! What rules see is left of a C program after LLVM's legalizer has split 64-bit
 //! values and called library functions. Meanings are expressions of `isa-spec`,
 //! so the evaluator and the solver treat both sides of a rule alike.
 //!
-//! The list has every operation of LLVM's GlobalISel that calculates one 32-bit
-//! integer from 32-bit integers. docs/work-list.md says which ones are left out.
+//! The list has the operations of gMIR that calculate one 32-bit integer from
+//! 32-bit integers. docs/work-list.md says which ones are left out, and why.
 //! The meanings come from LLVM's documentation, in `llvm/docs`:
-//! `GlobalISel/GenericOpcode.rst` describes the `G_` operations, except funnel
+//! `GlobalISel/GenericOpcode.rst`, also at
+//! <https://llvm.org/docs/GlobalISel/GenericOpcode.html>, describes the `G_` operations, except funnel
 //! shifts, and `LangRef.md` the intrinsic functions that most of them come from,
 //! often in more detail. Comments in
 //! `llvm/include/llvm/CodeGen/ISDOpcodes.h` describe the same operations for

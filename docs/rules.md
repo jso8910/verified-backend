@@ -44,7 +44,7 @@ rewrite sext8
 
 | Text | Matches |
 |---|---|
-| `(add $a $b)` | An operation. The names are in `crates/rules/src/operation.rs` |
+| `(add $a $b)` | One of the [operations](#operations) |
 | `$a` | A value in a register. The same name twice means the same value |
 | `#c` | A constant |
 | `24` | This constant |
@@ -53,25 +53,89 @@ rewrite sext8
 
 A rewrite can calculate constants, as in `#(c + 1)`.
 
-### Special integer operations
+### Operations
 
-These have names after LLVM's operations. `u` or `s` at the end stands for unsigned or signed. [The work list](work-list.md#the-catalogue) says what LLVM does without a rule for them.
+The operations are those of LLVM's [Generic Machine IR](https://llvm.org/docs/GlobalISel/GMIR.html) (gMIR). GlobalISel translates LLVM IR into gMIR, and works on it until instructions are selected. LLVM documents most of these operations in [Generic Opcodes](https://llvm.org/docs/GlobalISel/GenericOpcode.html). The short names, such as `ctlznz`, are ours. At their end, `u` stands for unsigned and `s` for signed.
 
-| Names | Result |
-|---|---|
-| `rotl`, `rotr` | Rotation. The distance counts modulo 32. |
-| `(fshl $a $b $c)`, `fshr` | The upper half of `$a` and `$b` in a row, shifted left by `$c`, or the lower half, shifted right. The distance counts modulo 32. |
-| `mins`, `minu`, `maxs`, `maxu` | The smaller or larger number |
-| `abs`, `abds`, `abdu` | The absolute value, and that of the difference. For the smallest number, `abs` gives that number. |
-| `avgflooru`, `avgfloors`, `avgceilu`, `avgceils` | The average, rounded down or up. The sum cannot overflow. |
-| `addsatu`, `addsats`, `subsatu`, `subsats`, `shlsatu`, `shlsats` | The nearest number that 32 bits can hold. Shifts by 32 and more are undefined. |
-| `ctlz`, `cttz` | How many zeros come before the first one, from the top or from the bottom. 32 for 0. |
-| `ctlznz`, `cttznz` | The same, but undefined for 0 |
-| `ctls` | How many bits after the sign bit are equal to it |
-| `ctpop`, `bswap`, `bitreverse` | The number of ones, the bytes in the other order, the bits in the other order |
-| `cmps`, `cmpu` | -1, 0 or 1, for less, equal or greater |
-| `clmul` | The low half of a product that is added without carries |
-| `(bfxu $a $l $w)`, `bfxs` | `$w` bits of `$a` from bit `$l` up. Undefined unless `$w` is at least 1 and the bits exist. |
+All values have 32 bits, because LLVM has already split or extended the others. A result is defined for all operands unless the last column says otherwise. [The work list](work-list.md#the-catalogue) says which operations need a rule, and what LLVM does without one for the others.
+
+| Operation | In gMIR | Result | Undefined |
+|---|---|---|---|
+| `(value #c)` | `G_CONSTANT` for a number, `(value #c)`. `G_GLOBAL_VALUE`, `G_BLOCK_ADDR`, `G_JUMP_TABLE` or `G_CONSTANT_POOL` for an address, `(value @s)`. | The number or address, in a register | |
+| `(copy $a)` | None. Register copies: `COPY`, and generic operations that change no bits, such as `G_INTTOPTR` | `$a`, in another register | |
+| `(add $a $b)` | `G_ADD`. Also `G_PTR_ADD`, and the addresses of stack objects as `(add sp #c)`. | The sum modulo 2^32 | |
+| `(sub $a $b)` | `G_SUB` | The difference modulo 2^32 | |
+| `(mul $a $b)` | `G_MUL` | The lower 32 bits of the product | |
+| `(mulhu $a $b)` | `G_UMULH` | The upper 32 bits of the 64-bit product of unsigned numbers | |
+| `(mulhs $a $b)` | `G_SMULH` | The same for signed numbers | |
+| `(divu $a $b)` | `G_UDIV` | The quotient of unsigned numbers, rounded down | If `$b` is 0 |
+| `(divs $a $b)` | `G_SDIV` | The quotient of signed numbers, rounded toward 0 | If `$b` is 0, or if `$a` is `0x80000000` and `$b` is -1 |
+| `(remu $a $b)` | `G_UREM` | What the division `divu` leaves | If `$b` is 0 |
+| `(rems $a $b)` | `G_SREM` | What the division `divs` leaves. It is 0 or has the sign of `$a`. | If `$b` is 0, or if `$a` is `0x80000000` and `$b` is -1 |
+| `(and $a $b)` | `G_AND`. Also `G_PTRMASK`. | Bitwise and | |
+| `(or $a $b)` | `G_OR` | Bitwise or | |
+| `(xor $a $b)` | `G_XOR` | Bitwise exclusive or | |
+| `(shl $a $b)` | `G_SHL` | `$a` shifted left by `$b`, with zeros from the right | If `$b`, as an unsigned number, is 32 or more |
+| `(shru $a $b)` | `G_LSHR` | `$a` shifted right by `$b`, with zeros from the left | If `$b`, as an unsigned number, is 32 or more |
+| `(shrs $a $b)` | `G_ASHR` | `$a` shifted right by `$b`, with copies of the sign bit from the left | If `$b`, as an unsigned number, is 32 or more |
+| `(rotl $a $b)` | `G_ROTL` | `$a` rotated left by `$b` modulo 32 | |
+| `(rotr $a $b)` | `G_ROTR` | `$a` rotated right by `$b` modulo 32 | |
+| `(fshl $a $b $c)` | `G_FSHL` | The upper half of the 64-bit number with `$a` above `$b`, after a shift left by `$c` modulo 32. If that is 0, `$a`. | |
+| `(fshr $a $b $c)` | `G_FSHR` | The lower half of the same number, after a shift right by `$c` modulo 32. If that is 0, `$b`. | |
+| `(mins $a $b)` | `G_SMIN` | The smaller of two signed numbers | |
+| `(maxs $a $b)` | `G_SMAX` | The larger of two signed numbers | |
+| `(minu $a $b)` | `G_UMIN` | The smaller of two unsigned numbers | |
+| `(maxu $a $b)` | `G_UMAX` | The larger of two unsigned numbers | |
+| `(abs $a)` | `G_ABS` | The absolute value of a signed number. For the smallest one, `0x80000000`, that number itself. | |
+| `(abds $a $b)` | `G_ABDS` | The larger of two signed numbers minus the smaller one. The result is unsigned, so it can be 2^31 or more. | |
+| `(abdu $a $b)` | `G_ABDU` | The larger of two unsigned numbers minus the smaller one | |
+| `(avgflooru $a $b)` | `G_UAVGFLOOR` | The exact sum of unsigned numbers divided by 2, rounded down | |
+| `(avgceilu $a $b)` | `G_UAVGCEIL` | The same, rounded up | |
+| `(avgfloors $a $b)` | `G_SAVGFLOOR` | The exact sum of signed numbers divided by 2, rounded down, also if it is negative | |
+| `(avgceils $a $b)` | `G_SAVGCEIL` | The same, rounded up, also if it is negative | |
+| `(addsatu $a $b)` | `G_UADDSAT` | The exact sum of unsigned numbers, or `0xffffffff` if it is larger | |
+| `(addsats $a $b)` | `G_SADDSAT` | The exact sum of signed numbers, or the nearest signed number that 32 bits can hold | |
+| `(subsatu $a $b)` | `G_USUBSAT` | `$a` minus `$b` for unsigned numbers, or 0 if `$b` is larger | |
+| `(subsats $a $b)` | `G_SSUBSAT` | The exact difference of signed numbers, or the nearest signed number that 32 bits can hold | |
+| `(shlsatu $a $b)` | `G_USHLSAT` | `$a`, unsigned, times 2^`$b`, or `0xffffffff` if that is larger | If `$b`, as an unsigned number, is 32 or more |
+| `(shlsats $a $b)` | `G_SSHLSAT` | `$a`, signed, times 2^`$b`, or the nearest signed number that 32 bits can hold | If `$b`, as an unsigned number, is 32 or more |
+| `(ctlz $a)` | `G_CTLZ` | How many bits are above the highest bit that is 1. For 0, 32. | |
+| `(cttz $a)` | `G_CTTZ` | How many bits are below the lowest bit that is 1. For 0, 32. | |
+| `(ctlznz $a)` | `G_CTLZ_ZERO_POISON` | The same as `ctlz` | If `$a` is 0 |
+| `(cttznz $a)` | `G_CTTZ_ZERO_POISON` | The same as `cttz` | If `$a` is 0 |
+| `(ctls $a)` | `G_CTLS` | How many bits directly below the sign bit are equal to it, from 0 to 31. For 0 and -1, 31. | |
+| `(ctpop $a)` | `G_CTPOP` | How many bits are 1 | |
+| `(bswap $a)` | `G_BSWAP` | The four bytes in the opposite order | |
+| `(bitreverse $a)` | `G_BITREVERSE` | The 32 bits in the opposite order | |
+| `(cmps $a $b)` | `G_SCMP` | For signed numbers: -1 if `$a` is less than `$b`, 0 if they are equal, 1 if it is greater | |
+| `(cmpu $a $b)` | `G_UCMP` | The same for unsigned numbers. The result is still -1, 0 or 1. | |
+| `(clmul $a $b)` | `G_CLMUL` | The lower 32 bits of the product if its partial products are combined with exclusive or instead of addition | |
+| `(bfxu $a $l $w)` | `G_UBFX` | The `$w` bits of `$a` from bit `$l` up, extended with zeros | Unless `$l` < `$l + $w` <= 32, as unsigned numbers and without overflow in the sum. So `$w` is at least 1. |
+| `(bfxs $a $l $w)` | `G_SBFX` | The same bits, extended with copies of the highest one | Unless `$l` < `$l + $w` <= 32, as unsigned numbers and without overflow in the sum. So `$w` is at least 1. |
+| `(sext8 $a)` | `G_SEXT_INREG` with 8 bits | The lowest 8 bits, extended with copies of the highest one | |
+| `(sext16 $a)` | `G_SEXT_INREG` with 16 bits | The same for 16 bits | |
+| `(eq $a $b)` | `G_ICMP` with `eq` | 1 if the operands are equal, else 0 | |
+| `(ne $a $b)` | `G_ICMP` with `ne` | 1 if the operands are different, else 0 | |
+| `(ltu $a $b)` | `G_ICMP` with `ult` | 1 if `$a` < `$b`, unsigned, else 0 | |
+| `(leu $a $b)` | `G_ICMP` with `ule` | 1 if `$a` <= `$b`, unsigned, else 0 | |
+| `(gtu $a $b)` | `G_ICMP` with `ugt` | 1 if `$a` > `$b`, unsigned, else 0 | |
+| `(geu $a $b)` | `G_ICMP` with `uge` | 1 if `$a` >= `$b`, unsigned, else 0 | |
+| `(lts $a $b)` | `G_ICMP` with `slt` | 1 if `$a` < `$b`, signed, else 0 | |
+| `(les $a $b)` | `G_ICMP` with `sle` | 1 if `$a` <= `$b`, signed, else 0 | |
+| `(gts $a $b)` | `G_ICMP` with `sgt` | 1 if `$a` > `$b`, signed, else 0 | |
+| `(ges $a $b)` | `G_ICMP` with `sge` | 1 if `$a` >= `$b`, signed, else 0 | |
+| `(select $c $a $b)` | `G_SELECT`. `$c` must be a comparison. A condition of another kind is compared with 0, by `ne`. | `$a` if the comparison `$c` is true, else `$b` | |
+| `(load8u $a)` | `G_ZEXTLOAD` or `G_LOAD` of 8 bits | The 8 bits in memory at the address `$a`, extended with zeros | |
+| `(load8s $a)` | `G_SEXTLOAD` of 8 bits | The 8 bits in memory at the address `$a`, extended with copies of the highest bit | |
+| `(load16u $a)` | `G_ZEXTLOAD` or `G_LOAD` of 16 bits | The 16 bits in memory at the address `$a`, extended with zeros, in the byte order of the ISA | If the address is not a multiple of 2 |
+| `(load16s $a)` | `G_SEXTLOAD` of 16 bits | The 16 bits in memory at the address `$a`, extended with copies of the highest bit, in the byte order of the ISA | If the address is not a multiple of 2 |
+| `(load32 $a)` | `G_LOAD` of 32 bits | The 32 bits in memory at the address `$a`, in the byte order of the ISA | If the address is not a multiple of 4 |
+| `(store8 $a $b)` | `G_STORE` of 8 bits | No result. Writes the lowest 8 bits of `$b` to memory at the address `$a` | |
+| `(store16 $a $b)` | `G_STORE` of 16 bits | No result. Writes the lowest 16 bits of `$b` to memory at the address `$a`, in the byte order of the ISA | If the address is not a multiple of 2 |
+| `(store32 $a $b)` | `G_STORE` of 32 bits | No result. Writes `$b` to memory at the address `$a`, in the byte order of the ISA | If the address is not a multiple of 4 |
+| `(branch $c @l)` | `G_BRCOND`. `$c` must be a comparison, as for `select`. | No result. Jumps to `@l` if the comparison `$c` is true, else goes on with the next instruction | |
+
+The compiler also makes some of these operations itself. For example, stack frames use `add`, loads and stores, and `G_SEXT_INREG` with other sizes becomes `shl` and `shrs`.
 
 ### Instructions
 
@@ -103,7 +167,7 @@ The meanings of the operations, the ISA specification, and the code that turns r
 
 ## How to test
 
-- `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. This includes a wrong rule for each special operation, and the results of these operations for special operands.
+- `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code.
 - `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists operations that no rule covers.
 
 ## Known gaps

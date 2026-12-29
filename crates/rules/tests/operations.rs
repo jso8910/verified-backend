@@ -3,7 +3,7 @@
 //! that its documentation gives for special operands, and separate calculations
 //! for the operations that LLVM has no code for.
 use rand::{RngExt, SeedableRng, rngs::StdRng};
-use rules::operation::Operation;
+use rules::operation::{OPERATIONS, Operation};
 
 const MIN: u32 = 1 << 31;
 const MAX: u32 = MIN - 1;
@@ -200,4 +200,69 @@ fn operations_without_code_in_llvm() {
             );
         }
     }
+}
+
+/// The table in `docs/rules.md`, which rule writers get, has every operation once
+/// and in order, with the same operands and the same name in LLVM. It says
+/// "undefined" exactly for operations whose result can be undefined.
+#[test]
+fn documentation_agrees() {
+    let text = include_str!("../../../docs/rules.md");
+    let (_, rest) = text.split_once("\n### Operations\n").unwrap();
+    let (section, _) = rest.split_once("\n### ").unwrap();
+    let rows = section.lines().filter(|line| line.starts_with("| `"));
+    let rows: Vec<Vec<&str>> = rows
+        .map(|row| row.split('|').map(str::trim).collect())
+        .collect();
+    let names = |cell: &str| -> Vec<String> {
+        let quoted = cell.split('`').skip(1).step_by(2);
+        let generic = quoted.filter(|name| name.starts_with("G_"));
+        generic.map(str::to_string).collect()
+    };
+    let singles: Vec<_> = OPERATIONS.iter().filter_map(|(_, _, llvm)| *llvm).collect();
+    for (row, (name, operation, llvm)) in rows.iter().zip(OPERATIONS) {
+        let ["", pattern, generic, result, undefined, ""] = row[..] else {
+            panic!("{name}: a row has another number of cells: {row:?}");
+        };
+        let pattern = pattern.trim_matches(['`', '(', ')']);
+        let words: Vec<_> = pattern.split(' ').collect();
+        assert_eq!(words[0], name);
+        assert_eq!(words.len() - 1, operation.operands(), "{name}");
+        assert!(!result.is_empty(), "{name}");
+        let generic_names = names(generic);
+        match llvm {
+            // Only `add` and `and` stand for more than one.
+            Some(llvm) => {
+                let expected = format!("`{llvm}`");
+                let has_others = matches!(name, "add" | "and");
+                assert!(generic.starts_with(&expected), "{name}: {generic}");
+                assert_eq!(generic == expected, !has_others, "{name}: {generic}");
+            }
+            // The text says what it corresponds to.
+            None => {
+                let is_single = generic_names
+                    .iter()
+                    .any(|name| singles.contains(&name.as_str()));
+                assert!(!generic.is_empty() && !is_single, "{name}: {generic}");
+            }
+        }
+
+        let special = [0, 1, 2, 3, 31, 32, 33, MAX, MIN, ONES];
+        let operands = special.iter().flat_map(|a| {
+            let pairs = special.iter().flat_map(|b| special.map(|c| (*b, c)));
+            pairs.map(|(b, c)| [*a, b, c])
+        });
+        let can_be_undefined = match name {
+            "load16u" | "load16s" | "load32" | "store16" | "store32" => true,
+            "load8u" | "load8s" | "store8" | "branch" => false,
+            _ => operands.into_iter().any(|all| {
+                operation
+                    .calculate(&all[..operation.operands()])
+                    .unwrap()
+                    .is_none()
+            }),
+        };
+        assert_eq!(!undefined.is_empty(), can_be_undefined, "{name}");
+    }
+    assert_eq!(rows.len(), OPERATIONS.len());
 }
