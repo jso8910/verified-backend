@@ -37,7 +37,7 @@ Blocks nothing.
    - An example shows only what the failing part depends on, not the whole state.
 
 - **Why:** where there was a choice, this is the strictest option, which refuses more.
-- **Commit:** `70c1b4f`, `47fdc4a` and `3d20225` on the branch `one-claim`, not merged yet.
+- **Commit:** `70c1b4f`, `47fdc4a` and `3d20225` on the branch `one-claim`, on main as part of `8822ba6`.
 - **To undo it:** remove the method and call the parts directly. For 2, extend `crates/model/src/sequence.rs`.
 
 ### Q39. Unaligned accesses
