@@ -54,7 +54,19 @@ On a busy computer, the second can be over before all 1000 inputs. Then the same
 
 If a register operand and an instruction's implicit write can be the same register, the rule is unsupported. This is a [known limit](#known-limits) too.
 
-A rule with more than one instruction that writes the stack pointer is unsupported too. In between, it could be above data on the stack that is still in use. An interrupt could overwrite this data, which no comparison of the state before and after shows. No hand-written rule names the stack pointer in two instructions. **This check has a gap:** it looks only at registers that the rule names, and at implicit writes. If the compiler puts the result `$dst` in the stack pointer, a rule can still move it in several steps. An example is `add_late` on ARM. No proof notices this today. An exact check without this gap is [decided](decisions.md#the-stack-pointer-inside-a-rule), and not built.
+### The stack pointer between two instructions
+
+An interrupt can come after every instruction, and uses the memory below the stack pointer. So the values between the first and the last one matter too, and no comparison of the state before and after shows them. After each instruction, and after each copy that the compiler inserts before one, two things must hold:
+
+- **The stack pointer is between its first and its last value.** This compares signed distances from the first value, which is exact if the two are less than 2 GB apart.
+- **It is aligned to the one number that the ABI has for this.** For ARM, that is stricter than its ABI, which allows 4 bytes inside a function. The check assumes that the first and the last value are aligned.
+
+There are two questions about a rule, and the random tester and the solver answer both:
+
+1. **Is it correct?** A rule that names `sp` as its result must also meet the two points above. Otherwise it is wrong.
+2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. `vb generate` asks this itself, and writes the answer into the table of rules (`MovesSP`) and into the register classes. It stops with an error if there is no answer within 60 seconds. If the prover cannot describe the rule, the answer is no.
+
+The second question is only asked about rules that write the stack pointer more than once if their result is there. With one write, it never has another value than its first and its last one. `rules::stack_pointer` counts the writes, and has the only definition of the two points. Of the hand-written rules, 12 on ARM and 12 on toymixed must never move the stack pointer. A test has the list.
 
 ### Which registers a proof is about
 

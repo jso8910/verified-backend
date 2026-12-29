@@ -17,7 +17,7 @@ use rand::{SeedableRng, rngs::StdRng};
 use rules::{
     RuleSet,
     registers::{Assignment, Registers},
-    test::{Case, Failure, Placement, test},
+    test::{About, Case, Failure, Placement, test},
 };
 
 use common::{
@@ -988,6 +988,7 @@ fn words_near_the_code_are_apart() {
             pool: (index == 0).then_some(word),
         });
         let case = Case {
+            about: About::Rule,
             placements: placements.collect(),
             is_split: false,
             values: [("a".to_owned(), 0x1010)].into(),

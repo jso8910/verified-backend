@@ -167,6 +167,9 @@ struct Rule {
   /// 0 if the rule needs no pseudo-instruction.
   uint16_t PseudoOpcode;
   bool IsRewrite;
+  /// Whether the result can be in the stack pointer. If not, an interrupt between
+  /// the instructions could meet a wrong stack pointer.
+  bool MovesSP;
   /// The fixed register for the result, or no register.
   MCPhysReg Into;
   /// The other fixed registers that the instructions change, such as flags.

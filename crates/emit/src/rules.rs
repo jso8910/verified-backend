@@ -99,6 +99,8 @@ struct RuleLayout {
     /// What must not share a register: what the instructions need, and what LLVM
     /// is told about the pseudo-instruction.
     overlaps: Vec<Overlap>,
+    /// [`Rule::moves_sp`], which every rule needs here.
+    moves_sp: bool,
 }
 
 struct PseudoOut {
@@ -160,6 +162,8 @@ impl RuleLayout {
         let mut slot_to_pseudo_op = vec![];
         let mut pseudo_outs = vec![];
         let mut pattern_reg_classes = vec![];
+        let missing = "the prover has not said whether its result can be the stack pointer";
+        let moves_sp = rule.moves_sp.ok_or(missing)?;
         let regs = Registers::new(model, rule)?;
         let mut overlaps = regs.overlaps().to_vec();
 
@@ -405,6 +409,7 @@ impl RuleLayout {
             pseudo_outs,
             pattern_reg_classes,
             overlaps,
+            moves_sp,
         })
     }
 
@@ -873,6 +878,7 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
         Some(register) => names::register_of(model, register)?,
         None => "0".into(),
     };
+    let moves_sp = layout.moves_sp;
     let sequence = sequence(model, rule);
     let changed = changes(&sequence, rule).map(|register| names::register_of(model, register));
     let changed = arrays.add("MCPhysReg", changed.collect::<Result<Vec<_>, _>>()?);
@@ -891,7 +897,7 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
     }
     let overlaps = arrays.add("RuleOverlap", overlaps);
     Ok(format!(
-        "{{{}, {pseudo}, {}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
+        "{{{}, {pseudo}, {}, {moves_sp}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
          {pseudo_operands}, {overlaps}, {pattern}, {condition}, {steps}, {replacement}}}",
         names::string(&rule.name),
         matches!(rule.action, Action::Rewrite(_)),
@@ -1110,6 +1116,15 @@ mod tests {
 
     const COPY_ON_TOYSHORT: &str = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a\n";
 
+    /// Rules that may all write the stack pointer.
+    fn marked(model: &TargetModel, text: &str) -> RuleSet {
+        let mut set = RuleSet::parse(model, text).unwrap();
+        for rule in &mut set.rules {
+            rule.moves_sp = Some(true);
+        }
+        set
+    }
+
     /// The definitions in `Rules.td` for a toy ISA and rules.
     fn pseudos(isa: &str, rules: &str) -> String {
         try_pseudos(isa, rules).unwrap()
@@ -1119,9 +1134,39 @@ mod tests {
         let mut toys = toy_isas::all().into_iter();
         let (machine, abi) = toys.find(|(machine, _)| machine.name == isa).unwrap();
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let rules = RuleSet::parse(&model, rules).unwrap();
+        let rules = marked(&model, rules);
         let mut files = crate::emit(&model, abi.elf.machine, Some(&rules))?;
         Ok(files.remove("Rules.td").unwrap())
+    }
+
+    /// Every rule needs an answer of the prover about the stack pointer.
+    #[test]
+    fn rules_need_a_mark_for_the_stack_pointer() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let copy = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n";
+        let eq = "select is_equal\n (eq $a $b)\n CMP_R rn=$a rm=$b\n MOV_I rd=$zero imm=0\n \
+                  MOV_I_COND rd=$zero -> $dst imm=1 cond=eq\n";
+        let mut rules = marked(&model, &format!("{copy}{eq}"));
+        let mut result = |mark| {
+            rules.rules[1].moves_sp = mark;
+            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules))?;
+            let pseudos = files.remove("Rules.td").unwrap();
+            let class = pseudos.split("(outs ").nth(1).unwrap().split(':').next();
+            let class = format!("def {} ", class.unwrap());
+            let target = files.remove("Target.td").unwrap();
+            let class = target.split(&class).nth(1).unwrap().split(';').next();
+            // `Rules.cpp` reads the mark, and LLVM's other passes the class.
+            let table = files.remove("Rules.inc").unwrap();
+            let row = table.split("{\"is_equal\", ").nth(1).unwrap();
+            let mark = row.split(", ").nth(2).unwrap() == "true";
+            Ok::<_, String>((mark, class.unwrap().contains("R_SP")))
+        };
+        assert_eq!(result(Some(true)), Ok((true, true)));
+        assert_eq!(result(Some(false)), Ok((false, false)));
+        let missing = result(None).unwrap_err();
+        assert!(missing.contains("is_equal"), "{missing}");
+        assert!(missing.contains("the prover has not said"), "{missing}");
     }
 
     #[test]
@@ -1163,7 +1208,7 @@ mod tests {
               SFEQI ra=$t imm=0
               BF target=@l
             ";
-        let rules = RuleSet::parse(&model, rules).unwrap();
+        let rules = marked(&model, rules);
         let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
         let text = files.remove("Rules.td").unwrap();
         let (quotient, sum) = text.split_once("P_BRANCH_QUOTIENT").unwrap();
@@ -1289,7 +1334,7 @@ mod tests {
               MOV_I rd=$zero imm=0
               MOV_I_COND rd=$zero -> $dst imm=1 cond=eq
             ";
-        let rules = RuleSet::parse(&model, rules).unwrap();
+        let rules = marked(&model, rules);
         let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
         // C is the class of the registers that a rule can be given. Other
         // values are only in allocatable ones, unless the result replaces them.
@@ -1386,7 +1431,7 @@ mod tests {
               (copy $a)
               MOV_R rd=$dst rm=$a
             ";
-        let rules = RuleSet::parse(&model, rule).unwrap();
+        let rules = marked(&model, rule);
         assert!(
             Registers::new(&model, &rules.rules[0])
                 .unwrap()
@@ -1410,7 +1455,7 @@ mod tests {
               ADD rd=$dst ra=$a rb=$b
               SUB rd=$t ra=$a rb=$b
             ";
-        let rules = RuleSet::parse(&model, rule).unwrap();
+        let rules = marked(&model, rule);
         assert!(
             !RuleLayout::analyze(&model, &rules.rules[0])
                 .unwrap()

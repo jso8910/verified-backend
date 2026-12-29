@@ -1,0 +1,102 @@
+//! What a rule may do with the stack pointer.
+//!
+//! An interrupt can come after every instruction, and overwrites the memory below
+//! the stack pointer. So after each instruction it must be between its first and
+//! its last value, and aligned. If it is too high, an interrupt destroys data that
+//! is still in use. If it is far too low, an interrupt writes outside the stack.
+//!
+//! A rule that names the stack pointer as its result is wrong otherwise. If the
+//! result is `$dst`, the rule stays, but [`Rule::moves_sp`] tells the compiler never
+//! to put it there. The random tester and the prover use the same definition from
+//! here.
+use isa_spec::instruction_semantics::{Expr, constant, signed_less_than, sub};
+use model::{
+    TargetModel, Write,
+    conditions::{all, both, either, negate},
+    places::is_multiple,
+};
+
+use crate::{
+    Operand, Place, Rule, Step,
+    registers::{Registers, replaced},
+};
+
+/// Whether each value of the stack pointer is safe, from the one before the rule to
+/// the one after it. The first and the last one must be aligned already, or this
+/// says nothing about the others.
+///
+/// "Between" means the signed distance from the first value. That is exact if the
+/// first and the last value are less than 2 GB apart. Comparing addresses instead
+/// would go wrong where an addition passes the end of the address space.
+pub fn is_safe(model: &TargetModel, values: &[Expr]) -> Expr {
+    let [first, steps @ .., last] = values else {
+        return all([]);
+    };
+    let distance = |value: &Expr| sub(value.clone(), first.clone());
+    let zero = || constant(0, 32);
+    let not_above = |a: Expr, b: Expr| negate(signed_less_than(b, a));
+    let is_between = |value: &Expr| {
+        let (own, end) = (distance(value), distance(last));
+        either(
+            both(
+                not_above(zero(), own.clone()),
+                not_above(own.clone(), end.clone()),
+            ),
+            both(not_above(end, own.clone()), not_above(own, zero())),
+        )
+    };
+    let safe = steps
+        .iter()
+        .map(|value| both(is_between(value), is_aligned(model, value)));
+    let is_usable = both(is_aligned(model, first), is_aligned(model, last));
+    either(negate(is_usable), all(safe))
+}
+
+pub fn is_aligned(model: &TargetModel, value: &Expr) -> Expr {
+    is_multiple(value.clone(), model.abi.stack_alignment)
+}
+
+/// Whether only a test or a proof can say if the result may be in the stack pointer:
+/// it can be there, and gets there in more than one step. If [`Rule::moves_sp`] has
+/// the answer already, this follows it.
+pub fn is_open(model: &TargetModel, rule: &Rule) -> Result<bool, String> {
+    let sp = model.abi.registers.stack_pointer;
+    Ok(writes(model, rule) > 1
+        && match rule.into {
+            Some(register) => register == sp,
+            None => Registers::new(model, rule)?.result_can_be(sp),
+        })
+}
+
+/// How often the stack pointer gets a value if the result is there: from the
+/// instructions, and from the copies that the compiler inserts before them. With
+/// only one, it never has another value than its first and its last one.
+pub fn writes(model: &TargetModel, rule: &Rule) -> usize {
+    let sp = model.abi.registers.stack_pointer;
+    let places = replaced(rule, rule.result());
+    let is_there = |place: &Place| places.contains(place) || *place == Place::Fixed(sp);
+    let outputs = |step: &Step| {
+        let operands = step.operands.clone().into_iter();
+        operands.filter_map(|operand| match operand {
+            Operand::Register {
+                input,
+                output: Some(output),
+            } => Some((input, output)),
+            _ => None,
+        })
+    };
+    let steps = rule.steps().iter();
+    let written: Vec<_> = steps.clone().flat_map(outputs).map(|(_, o)| o).collect();
+    let writes = steps.clone().filter(|step| {
+        let mut implicit = model.instructions[step.form].implicit.iter();
+        outputs(step).any(|(_, output)| is_there(&output))
+            || implicit.any(|(r, access)| *r == sp && access.write != Write::Never)
+    });
+    // If an instruction of the rule calculates the old value, it can do so in the
+    // same register, and it is counted already.
+    let copies = steps.flat_map(outputs).filter(|(input, output)| {
+        let is_copied = |input: &Place| *input != Place::Fixed(sp) && !written.contains(input);
+        is_there(output) && input.as_ref().is_some_and(|i| i != output && is_copied(i))
+    });
+    writes.count() + copies.count()
+}

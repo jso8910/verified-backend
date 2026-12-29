@@ -126,7 +126,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
-- A rule can move the stack pointer in several steps if the compiler puts its result `$dst` there. In between, it can be above data that is still in use, and an interrupt could overwrite this data. The prover refuses such steps only if the rule names the stack pointer. [An exact check](decisions.md#the-stack-pointer-inside-a-rule) is decided and not built.
+- [The check of the stack pointer](prover.md#the-stack-pointer-between-two-instructions) is only about steps inside one rule. It compares signed distances, which is exact if the first and the last value are less than 2 GB apart, and it assumes that both are aligned. That the code for stack frames never exposes data in use is not proved.
 - Generated targets still accept rules without a proof, with an option for tests.
 - Proofs are not stored yet. Later, each has a hash of what it depends on, and runs again if that changes.
 - Random inputs test the prover least where a mistake is most likely: at narrow conditions, and next to undefined results. [Better inputs](decisions.md#random-inputs-for-narrow-conditions) are decided and not built.

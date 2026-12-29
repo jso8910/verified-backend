@@ -27,12 +27,13 @@ use model::{TargetModel, Write};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
-    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step,
+    Action, Node, Operand, Place, PoolValue, Rule, Step,
     check::pool_address,
     number::{Constants, Number},
     operation::Meaning,
     registers::{Assignment, Registers},
     select::{allows, operand_value},
+    stack_pointer::{is_aligned, is_safe},
     tree::{Access, Side, Source, describe},
 };
 
@@ -111,6 +112,28 @@ impl Display for Failure {
     }
 }
 
+/// What is asked about a rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum About {
+    /// Whether it does what the pattern does. If it names the stack pointer as its
+    /// result, this includes the other question.
+    Rule,
+    /// Whether the compiler may put its result in the stack pointer. See
+    /// [`crate::stack_pointer`].
+    StackPointer,
+}
+
+impl About {
+    /// The choices of registers that the question is about.
+    pub fn registers(self, model: &TargetModel, rule: &Rule) -> Result<Registers, String> {
+        let registers = Registers::new(model, rule)?;
+        Ok(match self {
+            Self::Rule => registers,
+            Self::StackPointer => registers.with_result_in(model.abi.registers.stack_pointer),
+        })
+    }
+}
+
 /// Why a run gave no result.
 enum Stop {
     /// The rule does not apply to these inputs.
@@ -131,19 +154,21 @@ impl From<String> for Stop {
 /// Runs a rule until it has passed for `runs` inputs. The error describes the first
 /// difference, or why there were not enough inputs.
 pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<Inputs, Failure> {
-    test_within(model, rule, runs, Duration::MAX)
+    test_within(model, rule, About::Rule, runs, Duration::MAX)
 }
 
-/// Like [`test`], but stops after about `limit`. The inputs are the same ones every
-/// time, but how many of them there is time for depends on the computer.
+/// Like [`test`], for either question, but stops after about `limit`. The inputs are
+/// the same ones every time, but how many of them there is time for depends on the
+/// computer.
 pub fn test_within(
     model: &TargetModel,
     rule: &Rule,
+    about: About,
     runs: usize,
     limit: Duration,
 ) -> Result<Inputs, Failure> {
     let start = Instant::now();
-    let registers = Registers::new(model, rule).map_err(Failure::Error)?;
+    let registers = about.registers(model, rule).map_err(Failure::Error)?;
     let decoder = model.machine.isa.decode_index();
     let mut rng = StdRng::seed_from_u64(SEED);
     let mut inputs = Inputs::default();
@@ -152,7 +177,8 @@ pub fn test_within(
             return Err(why(inputs));
         }
         let assignment = registers.assign(&mut rng).map_err(Failure::Error)?;
-        let case = Case::random(model, rule, assignment, &mut rng);
+        let mut case = Case::random(model, rule, assignment, &mut rng);
+        case.about = about;
         match case.run(model, &decoder, rule, &mut rng) {
             Ok(()) => inputs.passed += 1,
             Err(Stop::Skip(reason)) => *inputs.skips.entry(reason).or_default() += 1,
@@ -206,6 +232,7 @@ pub struct Placement {
 /// Everything that decides what both sides of a rule do.
 #[derive(Clone, Debug)]
 pub struct Case {
+    pub about: About,
     /// One for each instruction.
     pub placements: Vec<Placement>,
     /// Whether the compiler puts the values that an instruction needs into its
@@ -271,6 +298,7 @@ impl Case {
             }
         });
         Self {
+            about: About::Rule,
             placements: placements.collect(),
             is_split: false,
             values,
@@ -293,6 +321,7 @@ impl Case {
             rule,
             case: self,
             loaded: vec![],
+            stack_pointer: vec![],
             rng: StdRng::seed_from_u64(rng.random()),
         };
         run.run()
@@ -317,6 +346,8 @@ struct Run<'r> {
     case: Case,
     /// What the pattern has loaded, for messages.
     loaded: Vec<(u32, u32)>,
+    /// The values of the stack pointer, from the one before the rule on.
+    stack_pointer: Vec<u32>,
     /// For the contents of memory.
     rng: StdRng,
 }
@@ -354,6 +385,38 @@ impl Run<'_> {
             }
             Action::Select(steps) => self.execute(steps, &pattern, &mut problems)?,
         };
+        let sp = self.model.abi.registers.stack_pointer;
+        if self.case.about == About::StackPointer || rule.into == Some(sp) {
+            let values = self.stack_pointer.iter();
+            let values: Vec<_> = values.map(|v| constant((*v).into(), 32)).collect();
+            let is_safe = self.calculate(&is_safe(self.model, &values))? != 0;
+            let shown: Vec<_> = self
+                .stack_pointer
+                .iter()
+                .map(|v| format!("{v:#x}"))
+                .collect();
+            let problem = format!(
+                "it moves the stack pointer in unsafe steps: {}",
+                shown.join(", ")
+            );
+            if self.case.about == About::StackPointer {
+                if !is_safe {
+                    return Err(Stop::Mistake(format!("{problem}, for {}", self.inputs())));
+                }
+                for value in [values.first(), values.last()].into_iter().flatten() {
+                    if self.calculate(&is_aligned(self.model, value))? == 0 {
+                        return Err(Stop::Skip("the stack pointer is not aligned".into()));
+                    }
+                }
+                return match pattern.has_result {
+                    true => Ok(()),
+                    false => Err(undefined_result()),
+                };
+            }
+            if !is_safe {
+                problems.push(problem);
+            }
+        }
         let is_wrong = pattern.has_result && actual != pattern.outcome;
         if is_wrong || !problems.is_empty() {
             return Err(self.mistake(&format!("it gives {actual}"), &pattern.outcome, &problems));
@@ -361,9 +424,7 @@ impl Run<'_> {
         match pattern.has_result {
             true => Ok(()),
             // Only what happens besides the result was tested.
-            false => Err(Stop::Skip(
-                "the result of the pattern is not defined".into(),
-            )),
+            false => Err(undefined_result()),
         }
     }
 
@@ -501,6 +562,8 @@ impl Run<'_> {
         let words: Vec<_> = words.collect::<Result<_, Stop>>()?;
 
         let mut state = self.case.before.clone();
+        let sp = self.model.abi.registers.stack_pointer;
+        self.stack_pointer.push(get(&state, sp));
         // What each place holds, if the compiler moves values between
         // instructions.
         let mut places: Vec<(Place, u32)> = vec![];
@@ -538,6 +601,11 @@ impl Run<'_> {
                     };
                     let value = value.unwrap_or_else(|| get(&state, register(registers, input)));
                     copies.push((register(registers, place), value));
+                    // If the instruction only reads the stack pointer, the value is
+                    // there already.
+                    if output.is_some() && register(registers, place) == sp {
+                        self.stack_pointer.push(value);
+                    }
                 }
             }
             for (register, value) in copies {
@@ -598,6 +666,9 @@ impl Run<'_> {
                     problems.push(format!("it changed {name}"));
                 }
             }
+            if may_change.contains(&sp) {
+                self.stack_pointer.push(get(&state, sp));
+            }
             // An instruction loads once, however often its effects use the value.
             let mut accesses = accesses.into_inner();
             accesses.sort_unstable();
@@ -634,10 +705,7 @@ impl Run<'_> {
         Ok(match pattern.outcome {
             Outcome::Value(_) => {
                 let last = self.case.placements.last().expect("a rule has a step");
-                let result = match self.rule.into {
-                    Some(register) => Place::Fixed(register),
-                    None => Place::Virtual(RESULT.into()),
-                };
+                let result = self.rule.result();
                 let value = match self.case.is_split {
                     true => held(&places, &result),
                     false => None,
@@ -917,6 +985,10 @@ impl State for Watched<'_> {
     fn write_byte(&mut self, address: u128, value: u8) {
         self.state.write_byte(address, value);
     }
+}
+
+fn undefined_result() -> Stop {
+    Stop::Skip("the result of the pattern is not defined".into())
 }
 
 /// Whether two lists have the same accesses, in any order.

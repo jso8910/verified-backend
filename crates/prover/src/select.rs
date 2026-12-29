@@ -39,7 +39,8 @@ use rules::{
     operation::{Meaning, Operation},
     pool_address,
     registers::{Registers, can_be_given, given},
-    test::Placement,
+    stack_pointer::{is_open, is_safe},
+    test::{About, Placement},
     tree::{Access, Side},
 };
 
@@ -59,12 +60,14 @@ pub fn prove(
     model: &TargetModel,
     rule: &Rule,
     steps: &[Step],
+    about: About,
     limit: Duration,
 ) -> Result<(), Failure> {
     let deadline = Instant::now().checked_add(limit);
     check_implicit_writes(model, rule, steps)?;
-    check_stack_pointer(model, steps)?;
-    let registers = Registers::new(model, rule)?;
+    let registers = about.registers(model, rule)?;
+    let names_sp = rule.into == Some(model.abi.registers.stack_pointer);
+    let is_about_sp = about == About::StackPointer || names_sp && is_open(model, rule)?;
     let semantics = Semantics::new(model);
     let mut choices = vec![Choice::OneForEachValue];
     if steps.len() > 1 {
@@ -76,6 +79,9 @@ pub fn prove(
             question,
             registers: &registers,
             steps,
+            about,
+            is_about_sp,
+            stack_pointer: vec![],
             choice,
             numbers: BTreeMap::new(),
             held: vec![],
@@ -109,28 +115,6 @@ fn check_implicit_writes(model: &TargetModel, rule: &Rule, steps: &[Step]) -> Re
     Ok(())
 }
 
-/// Between two instructions that write the stack pointer, it could be above data
-/// that is still in use. An interrupt there could overwrite this data.
-fn check_stack_pointer(model: &TargetModel, steps: &[Step]) -> Result<(), Failure> {
-    let sp = model.abi.registers.stack_pointer;
-    let writes = steps.iter().filter(|step| {
-        let mut implicit = model.instructions[step.form].implicit.iter();
-        let is_output = |operand: &Operand| {
-            matches!(operand, Operand::Register { output: Some(Place::Fixed(r)), .. } if *r == sp)
-        };
-        step.operands.iter().any(is_output)
-            || implicit.any(|(r, access)| *r == sp && access.write != Write::Never)
-    });
-    if writes.count() > 1 {
-        return Err(Failure::Unsupported(
-            "more than one instruction writes the stack pointer. In between, it can be above data \
-             that is still in use, and an interrupt could overwrite this data"
-                .into(),
-        ));
-    }
-    Ok(())
-}
-
 /// An instruction of the rule and what it may do.
 struct Instruction {
     address: Expr,
@@ -146,6 +130,11 @@ struct Run<'r> {
     question: Question<'r>,
     registers: &'r Registers,
     steps: &'r [Step],
+    about: About,
+    /// Whether the steps of the stack pointer are part of the claim.
+    is_about_sp: bool,
+    /// Its values, from the one before the rule on.
+    stack_pointer: Vec<Expr>,
     choice: Choice,
     /// The register of each value, if it has only one.
     numbers: BTreeMap<String, Expr>,
@@ -167,12 +156,21 @@ impl Run<'_> {
         // The program never does what is undefined.
         self.question.assume(pattern.has_behavior.clone());
 
+        let sp = number(self.question.model.abi.registers.stack_pointer);
+        self.stack_pointer = vec![self.question.before.register(&sp, 32)?];
         let mut after = self.question.semantics.sequence();
         for index in 0..self.steps.len() {
             self.run(&mut after, index)?;
         }
 
+        if self.about == About::StackPointer {
+            let is_safe = is_safe(self.question.model, &self.stack_pointer);
+            return self.show(after, vec![is_safe], &pattern.has_result, deadline);
+        }
         let mut parts = self.writes(&mut after);
+        if self.is_about_sp {
+            parts.push(is_safe(self.question.model, &self.stack_pointer));
+        }
         if self.choice == Choice::OneForEachValue {
             parts.extend(self.keeps_registers(&mut after)?);
         }
@@ -192,10 +190,20 @@ impl Run<'_> {
             Meaning::Branch(condition) => self.jumps(&mut after, condition)?,
         });
         parts.push(self.keeps_memory(&mut after, &stores)?);
-        let has_result = pattern.has_result;
+        self.show(after, parts, &pattern.has_result, deadline)
+    }
+
+    fn show(
+        &self,
+        after: Sequence,
+        parts: Vec<Expr>,
+        has_result: &Expr,
+        deadline: Option<Instant>,
+    ) -> Result<(), Failure> {
         self.question
-            .show(Some(after), parts, &has_result, deadline, |calculate| {
+            .show(Some(after), parts, has_result, deadline, |calculate| {
                 let mut case = self.question.case(calculate)?;
+                case.about = self.about;
                 case.is_split = self.choice == Choice::NewForEachInstruction;
                 let placements = self.instructions.iter();
                 let placements = placements.map(|one| self.placement(one, calculate));
@@ -333,6 +341,12 @@ impl Run<'_> {
                 .and_modify(|all| all.retain(|register| named.contains(register)))
                 .or_insert(named);
         }
+        // The other question is only about results in the stack pointer.
+        if self.about == About::StackPointer
+            && let Some(candidates) = candidates.get_mut(&RESULT.to_owned())
+        {
+            candidates.retain(|r| *r == model.abi.registers.stack_pointer);
+        }
         let mut registers = BTreeMap::new();
         for (name, candidates) in candidates {
             registers.insert(name.clone(), self.new_register(&candidates)?);
@@ -468,6 +482,7 @@ impl Run<'_> {
 
         // What the compiler puts where before the instruction.
         let mut placed = vec![];
+        let mut changed = vec![];
         for operand in &step.operands {
             let Operand::Register {
                 input: Some(input),
@@ -479,18 +494,19 @@ impl Run<'_> {
             let destination = selector(output.as_ref().unwrap_or(input));
             let is_copied = output.as_ref().is_some_and(|output| output != input);
             let held = self.held.iter().find(|(place, _)| place == input);
-            match (input, held) {
+            let value = match (input, held) {
                 // This includes registers that never change, such as a zero.
-                _ if !is_split && is_copied => {
-                    placed.push((destination, after.register(&selector(input), 32)?));
-                }
-                (_, Some((_, value))) => placed.push((destination, value.clone())),
+                _ if !is_split && is_copied => after.register(&selector(input), 32)?,
+                (_, Some((_, value))) => value.clone(),
                 (Place::Fixed(_), None) if is_copied => {
-                    let value = self.question.before.register(&selector(input), 32)?;
-                    placed.push((destination, value));
+                    self.question.before.register(&selector(input), 32)?
                 }
-                _ => {}
+                _ => continue,
+            };
+            if output.is_some() {
+                changed.push((destination.clone(), value.clone()));
             }
+            placed.push((destination, value));
         }
         if is_split {
             for (place, value) in &self.held {
@@ -500,6 +516,17 @@ impl Run<'_> {
                     placed.push((number(*register), value.clone()));
                 }
             }
+        }
+        // Of these, only the copies that it changes move the stack pointer. If it
+        // only reads the stack pointer, the value is there already.
+        let sp = number(model.abi.registers.stack_pointer);
+        let mut moved = vec![];
+        for (destination, value) in changed.iter().filter(|_| self.is_about_sp) {
+            moved.push(choose(
+                same_number(destination, &sp),
+                value.clone(),
+                self.last_sp(&moved),
+            ));
         }
         after.place(&instruction.address, &placed)?;
 
@@ -515,6 +542,14 @@ impl Run<'_> {
         let linked: Vec<_> = linked.map(|(position, _)| position).collect();
         let pushed = after.push_linked(step.form, &operands, &linked);
         pushed.map_err(Failure::Unsupported)?;
+
+        if self.is_about_sp {
+            let may_change = self.may_change(index).into_iter();
+            let is_written = any(may_change.map(|register| same_number(&register, &sp)));
+            let value = after.register(&sp, 32)?;
+            moved.push(choose(is_written, value, self.last_sp(&moved)));
+            self.stack_pointer.extend(moved);
+        }
 
         if is_split {
             let outputs = step.operands.iter().filter_map(|operand| match operand {
@@ -533,6 +568,13 @@ impl Run<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The stack pointer after the values in `moved`, which are not in
+    /// `stack_pointer` yet.
+    fn last_sp(&self, moved: &[Expr]) -> Expr {
+        let last = moved.last().or(self.stack_pointer.last());
+        last.expect("it starts with a value").clone()
     }
 
     /// Whether the compiler must keep a register's value before this instruction,
@@ -678,10 +720,7 @@ impl Run<'_> {
 
     /// The value of the pattern.
     fn result(&self, after: &mut Sequence) -> Result<Expr, Failure> {
-        let place = match self.question.rule.into {
-            Some(register) => Place::Fixed(register),
-            None => Place::Virtual(RESULT.into()),
-        };
+        let place = self.question.rule.result();
         if self.choice == Choice::NewForEachInstruction {
             let held = self.held.iter().find(|(known, _)| *known == place);
             let held = held.map(|(_, value)| value.clone());

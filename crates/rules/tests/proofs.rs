@@ -12,9 +12,10 @@ use isa_spec::instruction_semantics::{
 use model::{Base, TargetModel};
 use prover::{Answer, NEVER, contradiction, decide, prove};
 use rules::{
-    RuleSet,
+    RESULT, Rule, RuleSet,
     operation::{OPERATIONS, Operation},
-    test::{Failure, Inputs, test, test_within},
+    registers::Registers,
+    test::{About, Failure, Inputs, test, test_within},
 };
 
 use common::{LIMIT, RUNS, Target, fails, instruction, passes, toyflags, toymin, toyshort};
@@ -201,16 +202,40 @@ fn branches_with_a_symbol() {
     fails(riscv, rule, "the pattern has `l` twice");
 }
 
-/// In between, the stack pointer could be above data that is still in use.
+/// An interrupt can come between two instructions. If the stack pointer is too high
+/// then, it overwrites data that is still in use.
 #[test]
-fn the_stack_pointer_moves_once() {
-    let twice = "select twice\n (add sp #c) -> sp\n ADDI rd=sp ra=sp imm=100\n \
-                 ADDI rd=sp ra=sp imm=c - 100";
-    let answer = answer(toymin(), twice);
-    let Ok(Answer::Unsupported(reason)) = &answer else {
-        panic!("{answer:?}");
+fn steps_of_the_stack_pointer() {
+    let steps = |condition: &str, first: i32| {
+        format!(
+            "select steps\n (add sp #c) -> sp\n if {condition}\n ADDI rd=sp ra=sp imm={first}\n \
+             ADDI rd=sp ra=sp imm=c - {first}"
+        )
     };
-    assert!(reason.contains("more than one instruction"), "{reason}");
+    let small = "c >= -100 && c <= 100";
+    passes(toymin(), &steps("c <= -40 && c >= -100", -40));
+    passes(toymin(), &steps("c >= 40 && c <= 100", 40));
+    // Too high, too low, the wrong way, and not aligned.
+    for (condition, first) in [
+        ("c >= 40 && c <= 100", 104),
+        ("c <= -40 && c >= -100", -104),
+        (small, 40),
+        (small, -40),
+        ("c <= -40 && c >= -100", 4),
+        ("c >= 40 && c <= 100", -4),
+        ("c <= -40 && c >= -100", -38),
+        ("c >= 40 && c <= 100", 38),
+    ] {
+        fails(toymin(), &steps(condition, first), "in unsafe steps");
+    }
+    // Too low for only one value.
+    let rare = "select steps\n (add sp #c) -> sp\n if c <= -40 && c >= -30000\n \
+                ADDI rd=sp ra=sp imm=-40 - 8000 * (c == -7776)\n \
+                ADDI rd=sp ra=sp imm=c + 40 + 8000 * (c == -7776)";
+    is_wrong(
+        answer(toymin(), rare),
+        &["in unsafe steps", "#c = 0xffffe1a0"],
+    );
     passes(
         toymin(),
         "select once\n (add sp #c) -> sp\n ADDI rd=$t ra=sp imm=100\n \
@@ -218,23 +243,100 @@ fn the_stack_pointer_moves_once() {
     );
 
     // The first of these writes the stack pointer without an operand for it.
-    let implicit = "select implicit\n (add sp #c) -> sp\n XORI rd=$t ra=sp imm=0\n \
-                    ADDI rd=sp ra=$t imm=c";
+    let implicit = "select implicit\n (add sp #c) -> sp\n if c <= 100\n \
+                    XORI rd=$t ra=sp imm=0\n ADDI rd=sp ra=$t imm=c";
     passes(toymin(), implicit);
     let (mut machine, abi) = toymin();
     let sp = machine.isa.sp.register;
     let (number, width) = (sp.identifier.into(), sp.identifier_width.into());
     let above = add(
         read_fixed_register(Register(number), width, 32),
-        constant(100, 32),
+        constant(104, 32),
     );
     let effect = Effect::write_register(fixed_register(Register(number), width), above);
     instruction(&mut machine, "xori").effects.push(effect);
-    let answer = self::answer((machine, abi), implicit);
-    let Ok(Answer::Unsupported(reason)) = &answer else {
-        panic!("{answer:?}");
+    fails((machine, abi), implicit, "in unsafe steps");
+}
+
+/// The compiler never puts a result in the stack pointer that gets there in unsafe
+/// steps. Its own copies count. These are all of the hand-written rules like that.
+#[test]
+fn results_that_are_never_the_stack_pointer() {
+    let never = |(machine, abi): common::Toy, text: &str| {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut set = RuleSet::parse(&model, text).unwrap();
+        let can_be_sp = |rule: &Rule| {
+            let registers = Registers::new(&model, rule).unwrap();
+            let mut classes = registers.classes();
+            let result = classes.find(|(name, _)| *name == RESULT);
+            let sp = model.abi.registers.stack_pointer;
+            result.is_some_and(|(_, class)| class.contains(&sp))
+        };
+        assert!(set.rules.iter().all(|rule| rule.moves_sp.is_none()));
+        let before: Vec<_> = set.rules.iter().map(can_be_sp).collect();
+        prover::mark(&model, &mut set, LIMIT).unwrap();
+        let mut never = vec![];
+        for (rule, before) in set.rules.iter().zip(before) {
+            let may_be_sp = rule.moves_sp.expect("every rule has a mark");
+            assert_eq!(can_be_sp(rule), before && may_be_sp, "{}", rule.name);
+            if before && !may_be_sp {
+                never.push(rule.name.clone());
+            }
+        }
+        never.join(" ")
     };
-    assert!(reason.contains("more than one instruction"), "{reason}");
+    macro_rules! never_of {
+        ($isa:literal, $target:expr) => {
+            never(
+                $target,
+                include_str!(concat!("../../../tests/unproved-rules/", $isa, ".rules")),
+            )
+        };
+    }
+    let selects = "select_ltu select_leu select_gtu select_geu select_lts select_les select_gts \
+                   select_ges";
+    let arm = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    assert_eq!(
+        never_of!("arm7tdmi", arm),
+        format!("add_late select_product select_eq select_ne {selects}")
+    );
+    let toymixed = (toy_isas::toymixed::machine(), toy_isas::toymixed::abi());
+    assert_eq!(
+        never_of!("toymixed", toymixed),
+        format!("select_eq_zero select_ne_zero select_eq select_ne {selects}")
+    );
+    assert_eq!(
+        never_of!("lanai", (isa_lanai::machine(), isa_lanai::abi::abi())),
+        ""
+    );
+    assert_eq!(
+        never_of!("or1k", (isa_or1k::machine(), isa_or1k::abi::abi())),
+        ""
+    );
+    assert_eq!(
+        never_of!("rv32im", (isa_riscv::machine(), isa_riscv::abi::ilp32())),
+        ""
+    );
+    assert_eq!(never_of!("toyflags", toyflags()), "");
+    assert_eq!(never_of!("toymin", toymin()), "");
+    assert_eq!(never_of!("toyshort", toyshort()), "");
+}
+
+/// The compiler copies the old value of a changed operand first.
+#[test]
+fn a_copy_moves_the_stack_pointer_too() {
+    let (mut machine, abi) = toymin();
+    // Both of the others are `$b` below.
+    let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
+    let other = select(equal(a.clone(), constant(0, 32)), b, a);
+    let sum = add(old, other);
+    instruction(&mut machine, "add").effects =
+        vec![Effect::write_register(register_field("rd"), sum)];
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let rule =
+        |old: &str| format!("select add\n (add {old} $b) -> sp\n ADD rd={old} -> sp ra=$b rb=$b");
+    fails(&model, &rule("$a"), "in unsafe steps");
+    passes(&model, &rule("sp"));
 }
 
 #[test]
@@ -897,7 +999,7 @@ fn random_inputs_come_first() {
             let tested = test(model, rule, RUNS);
             // The inputs are the same ones every time.
             assert_eq!(tested, test(model, rule, RUNS));
-            let hurried = test_within(model, rule, RUNS, Duration::ZERO);
+            let hurried = test_within(model, rule, About::Rule, RUNS, Duration::ZERO);
             assert_eq!(hurried, Err(Failure::Timeout(Inputs::default())));
             let decision = decide(model, rule, limit).unwrap();
             // The second is over early on a busy computer.
