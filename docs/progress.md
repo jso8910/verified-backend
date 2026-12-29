@@ -15,7 +15,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
   - Unit 4, the prover, on the branch `prover`.
   - Unit 5, the work list, on the branch `work-list`. Its `crates/rules/src/fits.rs` (`371c706`) is also used by unit 4.
   - Unit 8, on the branch `specification-reasons`: [isa-spec #15](https://github.com/jso8910/isa-spec/pull/15) is being reviewed. Its part here now adds undefined cases to `crates/model/src/sequence.rs`, which unit 4 needs.
-- **Next:** review and merge wave 2: unit 8 first, then units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
+- **Next:** review and merge wave 2: unit 8 first, then units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written, and one for unit 9, which has the work below for before phase B and the known crashes. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 - **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-).
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
 
