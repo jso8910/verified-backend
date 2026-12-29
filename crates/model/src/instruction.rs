@@ -11,7 +11,7 @@ use crate::{
     Access, Address, Base, Destination, InstructionModel, MemoryModel, OperandModel, Transfer,
     Write,
     context::{Context, all, any, both, constant_value, either, negate, number},
-    form::{Form, Named, Reached, Read, offset},
+    form::{Form, Named, Reached, Read, offset, reads, reads_in},
     relocation,
 };
 
@@ -28,7 +28,7 @@ impl<'a> Facts<'a> {
     pub fn new(form: Form<'a>) -> Result<Self, String> {
         let context = form.context;
         check_windows(&form)?;
-        let reads = form.reads();
+        let reads = reads(context, &form.effects);
         let accesses = Accesses::new(&form, &reads)?;
         let (memory, addresses) = memory(&form, &reads)?;
         let (taken, transfer) = transfer(&form, &memory, &addresses)?;
@@ -396,7 +396,7 @@ fn address(
     }
     let mut bases = vec![];
     let mut error = None;
-    form.reads_in(expr, &mut vec![], &mut |read, _| {
+    reads_in(form.context, expr, &mut vec![], &mut |read, _| {
         // A shift through the carry flag also reads a narrower register.
         if let Read::Register {
             selector,
@@ -477,7 +477,12 @@ fn constants(
 
 /// Whether an instruction can be at this address.
 pub(crate) fn aligned(context: &Context, address: Expr) -> Expr {
-    match context.machine.instruction_alignment.trailing_zeros() as u16 {
+    is_multiple(address, context.machine.instruction_alignment)
+}
+
+/// Whether an address is a multiple of `bytes`, which is a power of two.
+pub(crate) fn is_multiple(address: Expr, bytes: u32) -> Expr {
+    match bytes.trailing_zeros() as u16 {
         0 => bool_const(true),
         bits => equal(extract(address, bits - 1, 0), constant(0, bits)),
     }

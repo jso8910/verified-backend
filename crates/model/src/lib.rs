@@ -10,6 +10,7 @@ mod idioms;
 mod instruction;
 mod limits;
 mod relocation;
+pub mod sequence;
 
 use isa_abi::Abi;
 use isa_spec::{

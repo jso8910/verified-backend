@@ -1,6 +1,6 @@
 # Architecture
 
-**State: the deterministic parts are built. The prover and the LLM harnesses are not.**
+**State: the deterministic parts are built. The prover has only its base, and the LLM harnesses are not built.**
 
 ## What it does
 
@@ -29,7 +29,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
 | Work list | `crates/rules/src/select.rs` | [Work list](work-list.md) | A first version |
-| Prover | | [Prover](prover.md) | Not built |
+| Prover | `crates/model/src/sequence.rs` and `isa_spec::claim` are its base | [Prover](prover.md) | Only the base |
 | LLM harnesses | | [Harnesses](harnesses.md) | Not built |
 | Instruction costs | | [Instruction costs](instruction-costs.md) | Proposed |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |

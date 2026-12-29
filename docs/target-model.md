@@ -19,6 +19,8 @@ It also names the instructions with a fixed role: do nothing, jump, call and ret
 
 `vb model ISA` prints all of this.
 
+It also turns a sequence of instructions into expressions. The [prover](prover.md) needs this, and later the search for rules.
+
 ## How it works
 
 An ISA specification describes an instruction's effects as expressions over the bits of its encoding. The model needs facts that hold for every encoding of a form.
@@ -29,17 +31,77 @@ An ISA specification describes an instruction's effects as expressions over the 
 4. **Find opposite branches.** Two forms are opposites if Z3 shows that, for the same operands and state, exactly one of them jumps and everything else is the same.
 5. **Search for the idioms** (`idioms.rs`). The code tries forms with simple operand values, and compares the effects with those that the role requires, for all states. Forms that reach furthest come first, then simple ones. A call can take several instructions.
 
-A query that Z3 does not answer within five seconds is an error, never a guess.
+Every query goes to [one function in `isa-spec`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md). A query that Z3 does not answer within five seconds is an error, never a guess. So is a counterexample that the evaluator does not confirm.
+
+### Sequences of instructions
+
+`model::sequence` is the only code that says what several instructions do together. It uses the resolved effects of step 2.
+
+```rust
+let semantics = Semantics::new(&model);
+let mut sequence = semantics.sequence();
+let register = semantics.unknown(0, 5);
+let before = sequence.register(&constant(3, 5), 32)?;
+sequence.push(form, &[register.clone(), constant(3, 5), constant(8, 12)])?;
+let after = sequence.register(&register, 32)?;
+
+let not_x0 = not_expr(equal(register, constant(0, 5)));
+let is_sum = equal(after, add(before, constant(8, 32)));
+let verdict = semantics.prove(&[&sequence], &[not_x0], &is_sum, limit)?;
+assert_eq!(verdict, Verdict::Proved);
+```
+
+- **Operands** are the raw bits of their fields: constants, unknown values, or other expressions. Two operands can be the same unknown value, or two that may be equal.
+- **The state before** is unknown. The state after is given by `register` and `memory`, for any register number and any address, also unknown ones. An unknown number stands only for registers with the width that was asked for. A proof about it says nothing about others, such as flags, so go through the registers one by one to cover all. A width or an address that no register or load has is an error. The [ABI](decisions.md#inputs) says which registers are hard-wired.
+- **Every access is listed**: `register_writes`, `memory_writes` and `memory_reads`, each with the condition under which it happens. Stores to the stack are like all others, and a jump is a write to the PC.
+- **A load after stores** takes each byte from the last store that covers it, else from the state before. Addresses may overlap in part and wrap around.
+- **The PC** is the address of each instruction, plus the offset with which the ISA reads it.
+- **Values have names**, so expressions stay small in long sequences. Every value that a sequence gives has a new name, even a constant or a value in common with a copy of the sequence. So a claim can be about several sequences, and shows which ones.
+
+The expressions are right only if these `requirements` hold:
+
+| Requirement | Meaning |
+|---|---|
+| `Encodable` | The ISA has an instruction with these operands. This includes registers that must differ, such as Rd and Rm of ARM's `mul`. |
+| `Continues` | An instruction that is not the last does not write the PC |
+| `DistinctWrites` | An instruction does not write one register or byte twice, for which the ISA has no meaning |
+| `Aligned` | Accesses are aligned, if the machine needs that |
+
+`Semantics::prove` is the way to prove anything about sequences. It takes the sequences, assumptions, a conclusion and a time limit for everything together. First it shows, under the assumptions, that every sequence meets its requirements, and then the conclusion.
+
+| Answer | Meaning |
+|---|---|
+| `Proved` | The requirements and the conclusion hold whenever the assumptions do, and the assumptions can hold. Nothing else is a proof. |
+| `Broken` | A state in which a sequence breaks a requirement |
+| `Refuted` | A state in which the requirements hold and the conclusion is false |
+| `Contradiction` | The assumptions contradict each other |
+| `Unknown` | What the solver could not decide, a requirement or the conclusion, and why |
+
+An assumption can only be about the state before the sequences and about unknown values. One about a value that an instruction calculates is an error, because such a value means nothing until the requirements are shown. A value of a sequence that is not in the list is an error too, because its requirements would not be shown.
+
+`Proved` is about every state before the sequences that fits the assumptions, and every value of the unknown operands that does. It says nothing about other states, about places that the conclusion does not mention, such as other registers and memory that a sequence changes, or about anything in the list below.
+
+A plain `ReadRegister` in a claim knows nothing of hard-wired registers. Assuming that RISC-V's `x0` is 5 that way is no contradiction, so `Proved` would be about a state that no machine has. Get the state before from an empty sequence instead, which must then be in the list.
+
+Not described:
+
+- delay slots, since a jump writes the PC at once
+- a jump to an address where no instruction can be, for example an unaligned one. The PC just gets this address, and there is no requirement about it.
+- a sequence that overwrites its own instructions, since they are fixed when the sequence is made
+- instructions with effects that the ISA does not describe, or with [accesses of other sizes](unsupported.md#in-sequences-of-instructions). These are errors.
 
 ## What is trusted
 
 - The ISA specification, the syntax table and the ABI
 - Z3, and the expressions and evaluator of `isa-spec`
 - The Rust code that turns answers into the model. It is tested, not proved.
+- The code for sequences. It is tested against the evaluator, not proved.
 
 ## How to test
 
 | Test | What it checks |
 |---|---|
 | `cargo test -p model` | Compares every fact with runs of single instructions, on RV32IM, OpenRISC, Lanai, ARM and small test ISAs. The comparison shares no code with the derivation. Also tests opposite branches, and that unsupported ISAs are refused with the right error. |
+| `cargo test -p model --test sequences` | Runs random sequences of one to five instructions on all eight ISAs and two test ISAs, with random states, equal registers and overlapping addresses. The evaluator and the expressions must agree on every read, write and requirement, and on all registers and the memory around every store. Every form that a sequence can have is used. |
+| `cargo test -p model --test claims` | Proves claims about random sequences with unknown operands, on the same ISAs. A proved claim must hold in random runs of the instructions, and a run of every counterexample must refute the conclusion or break the requirement that the answer names. Other tests ask for wrong proofs on purpose: registers that must differ but can be the same, a jump over an instruction, assumptions about calculated values, contradictions, too little time, and values of a sequence that is missing from the claim. |
 | `scripts/e2e.sh ISA model` | Compares the printed model with the expected one in `crates/cli/expected`. After an intended change, read the difference and add `--update`. |

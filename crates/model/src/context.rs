@@ -6,27 +6,30 @@
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
+    fmt,
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
 use isa_abi::Abi;
 use isa_spec::{
-    decoded_program::Program,
+    claim::{Answer, Claim, ClaimError, Reason, Unknown},
     evaluator::{Fault, ReadState, evaluate_with_endianness},
     instruction_semantics::{
-        Effect, Expr, and_expr, bool_const, constant, equal, not_expr, or_expr, read_register,
-        select,
+        Expr, and_expr, bool_const, constant, equal, not_expr, or_expr, read_register, select,
     },
-    isa_specification::{
-        ArchitecturalRegister, DecodedInstruction, ISA, Instruction, InstructionForm,
-    },
+    isa_specification::ArchitecturalRegister,
     machine::Machine,
-    semantic_matching::{BitWord, Equivalence, Z3EquivalenceManager},
+    semantic_matching::BitWord,
 };
 
 /// Bounds one solver query. Exceeding it is an error, never an answer.
-/// `Z3EquivalenceManager` stops after five seconds in any case.
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Number of the next [name](Context::new_name). It is shared by everything in
+/// the process, because an expression does not say which sequence it belongs to.
+/// If two values had the same name, they would look equal.
+static NEXT_NAME: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct Context<'a> {
     pub machine: &'a Machine,
@@ -36,6 +39,10 @@ pub(crate) struct Context<'a> {
     /// Identifier width of the virtual registers that hold operands. Those of
     /// the ISA's registers are smaller.
     operand_width: u16,
+    /// Those of the virtual registers that hold [unknown values](Self::unknown).
+    unknown_width: u16,
+    /// Those of the [names for values](Self::new_name) that a sequence calculates.
+    name_width: u16,
     timeout: Duration,
     proved: RefCell<HashMap<Expr, bool>>,
 }
@@ -108,7 +115,7 @@ pub(crate) fn constant_value(expr: &Expr) -> Option<BitWord> {
     }
 }
 
-fn is_bool(expr: &Expr, value: bool) -> bool {
+pub(crate) fn is_bool(expr: &Expr, value: bool) -> bool {
     constant_value(expr) == Some(BitWord::bool(value))
 }
 
@@ -147,9 +154,9 @@ pub(crate) fn negate(expr: Expr) -> Expr {
     }
 }
 
-/// Whether two register numbers name the same register. Numbers of different
-/// widths never do.
-pub(crate) fn same_register(a: &Expr, b: &Expr) -> Expr {
+/// Whether two numbers, of registers or addresses, are the same. Those of
+/// different widths never are.
+pub(crate) fn same_number(a: &Expr, b: &Expr) -> Expr {
     if a == b {
         return bool_const(true);
     }
@@ -167,7 +174,7 @@ pub(crate) fn visit(expr: &Expr, found: &mut impl FnMut(&Expr)) {
 }
 
 /// Splits conjunctions into facts without repeats.
-fn conjuncts(expr: &Expr, facts: &mut Vec<Expr>) {
+pub(crate) fn conjuncts(expr: &Expr, facts: &mut Vec<Expr>) {
     match expr {
         Expr::And(a, b) if expr.expr_width() == Some(1) => {
             conjuncts(a, facts);
@@ -197,7 +204,12 @@ impl<'a> Context<'a> {
         let widths = registers.iter().map(|r| u16::from(r.identifier_width));
         // Holds any operand's index and the number 255.
         let operand_width = widths.fold(8, u16::max) + 1;
+        // Each kind has its own width, so that no number stands for two things.
+        let unknown_width = operand_width + 16;
         Self {
+            unknown_width,
+            // Enough for every number of a name.
+            name_width: unknown_width + 64,
             machine,
             abi,
             operand_width,
@@ -221,13 +233,47 @@ impl<'a> Context<'a> {
         read_register(constant(index as u128, self.operand_width), width as u16)
     }
 
+    /// A value that nothing is known about, the same one for the same number.
+    pub fn unknown(&self, number: u16, width: u16) -> Expr {
+        read_register(constant(number.into(), self.unknown_width), width)
+    }
+
+    /// A name for a definition, which nothing else has.
+    pub fn new_name(&self) -> BitWord {
+        let number = NEXT_NAME.fetch_add(1, Ordering::Relaxed);
+        BitWord::new(number.into(), self.name_width)
+    }
+
+    /// The registers that a selector can name, as far as its form shows.
+    pub fn nameable(&self, selector: &Expr) -> impl Iterator<Item = ArchitecturalRegister> {
+        let registers = self.registers.iter().copied();
+        registers.filter(|r| !is_bool(&same_number(selector, &number(*r)), false))
+    }
+
     /// The operand whose raw bits `expr` reads directly.
-    fn as_operand(&self, expr: &Expr) -> Option<usize> {
+    pub fn as_operand(&self, expr: &Expr) -> Option<usize> {
+        self.as_virtual(expr, self.operand_width)
+            .map(|index| index as usize)
+    }
+
+    /// Number of the virtual register that `expr` reads directly, if it is of
+    /// the kind with this identifier width.
+    fn as_virtual(&self, expr: &Expr, width: u16) -> Option<u128> {
         let Expr::ReadRegister { register, .. } = expr else {
             return None;
         };
         let selector = constant_value(register)?;
-        (selector.width == self.operand_width).then_some(selector.value as usize)
+        (selector.width == width).then_some(selector.value)
+    }
+
+    /// Numbers of the [names](Self::new_name) in `expr`. A value uses only names
+    /// with smaller numbers than its own.
+    pub fn names_in(&self, expr: &Expr) -> BTreeSet<u128> {
+        let mut names = BTreeSet::new();
+        visit(expr, &mut |e| {
+            names.extend(self.as_virtual(e, self.name_width))
+        });
+        names
     }
 
     /// Operands that `expr` depends on.
@@ -250,7 +296,7 @@ impl<'a> Context<'a> {
     /// Whether the ABI gives the register a hard-wired value.
     pub fn is_constant_register(&self, selector: &Expr) -> Expr {
         let constants = self.abi.registers.constants.iter();
-        any(constants.map(|(register, _)| same_register(selector, &number(*register))))
+        any(constants.map(|(register, _)| same_number(selector, &number(*register))))
     }
 
     /// The value of a register. The ABI says which ones are hard-wired.
@@ -262,9 +308,20 @@ impl<'a> Context<'a> {
     /// `possible` refuses the condition that the selector names them.
     pub fn read_if(&self, selector: Expr, width: u16, possible: impl Fn(&Expr) -> bool) -> Expr {
         let read = read_register(selector.clone(), width);
+        self.unless_constant(selector, read, width, possible)
+    }
+
+    /// `read`, or the value of the hard-wired register that `selector` names.
+    pub fn unless_constant(
+        &self,
+        selector: Expr,
+        read: Expr,
+        width: u16,
+        possible: impl Fn(&Expr) -> bool,
+    ) -> Expr {
         let constants = self.abi.registers.constants.iter().rev();
         constants.fold(read, |read, (register, value)| {
-            let named = same_register(&selector, &number(*register));
+            let named = same_number(&selector, &number(*register));
             let value = || constant(u128::from(*value) & ((1 << width) - 1), width);
             match constant_value(&named) {
                 Some(BitWord { value: 0, .. }) => read,
@@ -326,108 +383,59 @@ impl<'a> Context<'a> {
         let claim = either(negate(all(facts)), conclusion.clone());
         let allowed = all(allowed.iter().cloned());
         // Most claims hold without the limits on operands, which are the slow
-        // part. If that is false or undecided, ask with them.
-        Ok(self.valid(claim.clone()) == Ok(true) || self.valid(either(negate(allowed), claim))?)
+        // part. If that is false or has no answer, ask with them. Without them,
+        // an operand can also name registers of another width, for example.
+        match self.valid(claim.clone()) {
+            Ok(true) => return Ok(true),
+            Err(error @ NoAnswer::Error(ClaimError::Disagreement(_))) => {
+                return Err(error.to_string());
+            }
+            _ => {}
+        }
+        let limited = self.valid(either(negate(allowed), claim));
+        limited.map_err(|error| error.to_string())
     }
 
     /// Asks Z3 whether a one-bit expression is always 1.
-    fn valid(&self, claim: Expr) -> Result<bool, String> {
+    fn valid(&self, claim: Expr) -> Result<bool, NoAnswer> {
         if let Some(&known) = self.proved.borrow().get(&claim) {
             return Ok(known);
         }
-        // Two programs, which store the claim and 1.
-        let result = ArchitecturalRegister {
-            identifier: u8::MAX,
-            identifier_width: self.operand_width as u8,
-            width: 1,
+        let question = Claim {
+            definitions: &[],
+            assumptions: &[],
+            conclusion: &claim,
+            data_endianness: self.machine.data_endianness,
         };
-        let mut steps = Steps {
-            first_width: self.operand_width + 1,
-            effects: vec![],
-            known: HashMap::new(),
-        };
-        let value = steps.split(claim.clone());
-        let mut effects = steps.effects;
-        effects.push(Effect::write_register(number(result), value));
-        effects.push(Effect::write_register(number(result), bool_const(true)));
-        let instructions = effects.into_iter().enumerate();
-        let isa = ISA {
-            registers: vec![],
-            instructions: instructions
-                .map(|(i, effect)| Instruction::new(i.to_string(), 0).effect(effect))
-                .collect(),
-            ..self.machine.isa
-        };
-        let run = |instructions: &[Instruction]| {
-            let decoded = instructions.iter().map(|instruction| DecodedInstruction {
-                name: instruction.name.clone(),
-                form: InstructionForm::new("base"),
-                bits: vec![],
-                fields: vec![],
-            });
-            Program::from_instructions(decoded.collect())
-        };
-        let (one, claimed) = isa
-            .instructions
-            .split_last()
-            .expect("there are two or more");
-        let answer = Z3EquivalenceManager::from_instructions_with_live_out_registers(
-            &run(claimed),
-            &run(std::slice::from_ref(one)),
-            &isa,
-            vec![result],
-        )
-        .with_data_endianness(self.machine.data_endianness)
-        .try_compare(self.timeout);
-        let known = match answer {
-            Some(Equivalence::Equal) => true,
-            Some(Equivalence::Unequal(_)) => false,
-            None => return Err("Z3 did not decide a claim in time".into()),
+        let known = match question.check(self.timeout).map_err(NoAnswer::Error)? {
+            Answer::AlwaysTrue => true,
+            Answer::Counterexample(_) => false,
+            Answer::Unknown(Unknown::Conclusion(reason) | Unknown::Assumptions(reason)) => {
+                return Err(NoAnswer::Undecided(reason));
+            }
+            Answer::Contradiction => unreachable!("there are no assumptions"),
         };
         self.proved.borrow_mut().insert(claim, known);
         Ok(known)
     }
 }
 
-/// Calculates an expression in steps, each of which fills one more virtual
-/// register. The checker rewrites every expression before it asks Z3, in a time
-/// that is exponential in the depth of its operators.
-struct Steps {
-    /// Identifier widths from here on belong to no other register.
-    first_width: u16,
-    effects: Vec<Effect>,
-    known: HashMap<Expr, Expr>,
+/// Why it is not known whether a claim is valid.
+#[derive(Debug)]
+enum NoAnswer {
+    Undecided(Reason),
+    Error(ClaimError),
 }
 
-impl Steps {
-    fn split(&mut self, expr: Expr) -> Expr {
-        let expr = expr.map_children(|child| self.split(child));
-        let is_step = matches!(
-            expr,
-            Expr::Select { .. }
-                | Expr::And(..)
-                | Expr::Or(..)
-                | Expr::Xor(..)
-                | Expr::Add(..)
-                | Expr::Sub(..)
-                | Expr::Mul(..)
-        );
-        let (true, Some(width)) = (is_step, expr.expr_width()) else {
-            return expr;
-        };
-        if let Some(step) = self.known.get(&expr) {
-            return step.clone();
+impl fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Undecided(Reason::TimeLimit(_)) => {
+                write!(f, "Z3 did not decide a claim in time")
+            }
+            Self::Undecided(reason) => write!(f, "Z3 did not decide a claim: {reason}"),
+            Self::Error(error) => write!(f, "{error}"),
         }
-        // The checker has an array for each identifier width, so many widths
-        // keep the arrays small.
-        let index = self.effects.len() as u16;
-        let widths = 128 - self.first_width;
-        let step = constant((index / widths).into(), self.first_width + index % widths);
-        self.effects
-            .push(Effect::write_register(step.clone(), expr.clone()));
-        let step = read_register(step, width);
-        self.known.insert(expr, step.clone());
-        step
     }
 }
 
@@ -452,5 +460,36 @@ mod tests {
         let claim = not_expr(equal(mul(a, b), product));
         let error = context.implies(&[], &[], &claim, &[]).unwrap_err();
         assert!(error.contains("in time"), "{error}");
+        let other = NoAnswer::Undecided(Reason::Solver("incomplete".into()));
+        assert!(!other.to_string().contains("in time"), "{other}");
+        assert!(other.to_string().contains("incomplete"), "{other}");
+    }
+
+    /// Without the limits, the operand can name a flag, which has one bit.
+    #[test]
+    fn a_register_of_another_width_needs_the_limits() {
+        let (mut machine, abi) = (isa_or1k::machine(), isa_or1k::abi::abi());
+        let width = machine.isa.sp.register.identifier_width;
+        let flag = ArchitecturalRegister {
+            identifier: 31,
+            identifier_width: width,
+            width: 1,
+        };
+        machine
+            .isa
+            .registers
+            .retain(|r| (r.identifier, r.identifier_width) != (31, width));
+        machine.isa.registers.push(flag);
+        let context = Context::new(&machine, &abi);
+        let operand = context.operand(0, width.into());
+        let word = read_register(operand.clone(), 32);
+        let set = read_register(number(flag), 1);
+        let is_flag = equal(operand, number(flag));
+        let is_5 = equal(word, constant(5, 32));
+        let claim = negate(all([is_flag.clone(), set, is_5]));
+        let error = context.implies(&[], &[], &claim, &[]).unwrap_err();
+        assert!(error.contains("1 and 32 bits") || error.contains("32 and 1 bits"));
+        let limits = [negate(is_flag)];
+        assert_eq!(context.implies(&[], &limits, &claim, &[]), Ok(true));
     }
 }
