@@ -9,6 +9,9 @@
 #   need more, Linux ends one of them, and nothing outside.
 # - Each process alone gets at most 4 GB of data.
 #
+# With VB_FIRST=1, for a command that a merge waits for: it goes before all others
+# that wait. It does not stop one that already runs.
+#
 # With VB_BACKGROUND=1, for a run of many hours: it does not wait for the others
 # and takes none of their places. It gets at most 4 processors, only what others
 # leave of them, and less memory. Only one such command runs at once.
@@ -26,6 +29,7 @@ if [[ -n ${VB_BACKGROUND-} ]]; then
     : "${VB_MEMORY:=6G}"
 else
     queue=queue place=slot priority=10 share=()
+    [[ -z ${VB_FIRST-} ]] || queue=first-queue
     : "${VB_SLOTS:=2}" "${VB_MEMORY:=8G}"
 fi
 : "${VB_ROOT:=$HOME/Research/compiler/llvm-verified-backend}"
@@ -47,15 +51,24 @@ flock --nonblock 7 || {
     flock 7
 }
 while true; do
+    # Whoever goes first keeps this lock while waiting, so the others take no slot.
+    if [[ $queue == queue ]]; then
+        exec 9>"$VB_ROOT/build/first-queue"
+        flock --nonblock 9 || {
+            sleep 0.5
+            continue
+        }
+    fi
     for ((slot = 1; slot <= VB_SLOTS; slot++)); do
         exec 8>"$VB_ROOT/build/$place-$slot"
         if flock --nonblock 8; then
             break 2
         fi
     done
+    exec 9>&-
     sleep 0.5
 done
-exec 7>&-
+exec 7>&- 9>&-
 
 ulimit -c 0
 # Only the soft limit, so that a script can lift it where that makes no sense.
