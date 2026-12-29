@@ -898,7 +898,9 @@ Decided on 29 December 2026, with approval of [the plan for phase B](progress.md
 Decided on 29 December 2026. Not built.
 
 - **A rule is for all entries with its outermost operation.** For a branch or a `select`, the kind of comparison counts too. An agent may add, replace or remove a rule if at least one of its own entries is among them, and no covered entry is opened or broken.
-- **A replacement names the exact rule that it replaces.** If another agent changed it in the meantime, the server refuses, and shows the new version.
+- **A replacement names each exact rule that it replaces.** It can replace several rules with one, or one with several, in one submission, and the server accepts all of it or nothing. If another agent changed one of these rules in the meantime, the server refuses, and shows the new version.
+- **An agent sees the earlier attempts of all agents at its entry,** but never facts or steps that come from [the proof helper](#facts-and-the-proof-helper). There, it only sees "proved, with additional steps that you cannot see". The tests of the state of a run or [the attacks](#attacks-on-the-harness) check this.
+- **The time limit for proofs** is set for each run. As soon as [the default](#proof-timeouts-) is chosen from measured times, a run uses it, and the setting can change it.
 - **A submission may contain a rule for another agent's entry** if it would be refused without this rule, and not with it. The server checks this without an LLM. It holds only for adding, never for replacing or removing. The answer tells the agent which entry it also filled, and the log records it. Afterwards, the rule belongs to its own entry.
 - **The groups of entries** for one agent. After the search, Claude checks whether they are about equally large, and proposes how to split one that is much larger.
 
@@ -911,7 +913,7 @@ Decided on 29 December 2026. Not built.
   | Arithmetic | `add`, `sub`, `and`, `or`, `xor`, shifts, `sext8`, `sext16`, multiplications, divisions, remainders |
   | The rest | All other optional operations |
 
-- **The order in the file:** a new rule goes to the end, and a replacement takes the place of the rule that it replaces.
+- **The order in the file:** a new rule goes to the end, and the new rules of a replacement take the place of the first rule that it replaces.
 - **When a run continues, its rules are proved again,** until [proofs are stored](#stored-proofs). If the time runs out for one, the tool tries again automatically, one rule at a time, with a limit up to four times as long. If that fails too, the run does not continue, the error names the rule, and nothing changes. **If the solver finds a counterexample, that is a serious mistake:** the tool never tries again, it stops, and the designer hears about it.
 - **The end of a run:** all proofs are repeated first, with the same retries.
   - If one still fails, nothing is written to `rules/`. The run and its log stay complete, and ending it can be repeated later.
