@@ -93,13 +93,15 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 | 3 | B7. Attacks | [The attacks on the harness](decisions.md#attacks-on-the-harness), by an agent that wrote none of it | B4, B5, B6 |
 | 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client | B2, B5 |
 | 3 | B9. Intermediate steps | [Five kinds of steps](harnesses.md#intermediate-steps) that an agent can use, each proved separately, and `prompts/proofs.md`. High effort. Must be finished before the first full run with an LLM (decided). | B2, and the translation to whole numbers |
+| Before the specification of MicroBlaze | B10. Protection of the unseen ISA | [What the tool prints about it, its folders, and the test for the warning](decisions.md#the-warning), tested with a toy ISA that is marked as unseen | – |
 
 The numbers without a B are the pieces in [the list for phase A](#before-phase-b).
 
 **At the same time,** as places for writers become free:
 
 - What is listed under [beside phase B](#beside-phase-b), with its deadlines: the check at the end of each compilation, the important part of cargo-mutants, large structures, Csmith, and Lanai's 154 forms
-- [Two new effects in `isa-spec`](next-steps.md#before-the-specification-of-microblaze), after an estimate of the work, then [MicroBlaze](decisions.md#the-isa-that-nobody-used) and its comparison with GCC
+- [Two new effects in `isa-spec`](next-steps.md#before-the-specification-of-microblaze), after an estimate of the work
+- **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. [The rules](decisions.md#the-isa-that-nobody-used). After B10 and the two new effects: its specification, by an agent that does nothing else, its review by another one, and the comparison with GCC
 
 **Then I stop.** The report has the runs in their order, starting with only the search on all eight ISAs, a token budget for each, and the settings that need measurements first: the time for each entry in the search, the limit of tokens for each entry, the effort level, and the limits for the hidden half.
 
@@ -562,6 +564,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q96: [who checks the specification of the unseen ISA](decisions.md#the-isa-that-nobody-used)
 - 29 December 2026, Q98 to Q101: [details of the check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule)
 - 29 December 2026, Q102 to Q104: [stored proofs](decisions.md#stored-proofs)
+- 29 December 2026: [MicroBlaze is documented as the unseen ISA, and protected](decisions.md#the-isa-that-nobody-used), with a log of exceptions
 
 ## 5. Merged pull requests
 

@@ -566,15 +566,66 @@ Decided on 29 December 2026.
 
 ## The ISA that nobody used
 
-The last run of [step 5](next-steps.md#5-first-experiments) uses MicroBlaze. The designer left the choice to Claude on 28 December 2026. More ISAs can follow. A subagent writes its specification from the manual during phase B, in `isa-spec`. The coordinator learns only whether its tests pass, and the tool is not changed because of it.
+**MicroBlaze is kept back to test whether the tool works for an ISA that it was not built for.** The last run of [step 5](next-steps.md#5-first-experiments) uses it. The designer left the choice to Claude on 28 December 2026. More ISAs can follow. **Its specification is not written yet, and there are no results.**
 
-**A reviewer checks the specification** (29 December 2026), and tells the coordinator nothing but "passed" or "not passed". The author and the reviewer talk directly to each other. All instructions are compared with QEMU, as for ARM. If the manual leaves something open, the author writes a question for the designer.
+This section has the rules and no details about MicroBlaze, so everybody may read it.
 
-**Compared with GCC** (29 December 2026). After the runs, the benchmark programs are also compared with GCC's MicroBlaze backend: executed instructions in our simulator, and code size.
+### What the test can show
 
-- Both use the same C library, and the same floating-point library functions where possible. The report lists the differences, also in the options for the processor, such as whether it has a multiplier.
+- **The tool stays the same because of the results.** The [README](../README.md#an-isa-that-the-tool-has-not-seen) gives the commit of the tool that the runs used. If the tool changes later because of MicroBlaze, the results from before stay in the README, and MicroBlaze no longer counts as unseen.
+- **The limit:** LLMs probably know MicroBlaze and its GCC backend from their training. So it is new for the tool, but not for the models. The toy ISAs are new for the models, but were used to build the tool.
+
+### Who may see what
+
+Decided on 29 December 2026.
+
+- **Its manual, specification, test details and failures are not used to build or change the tool.**
+- **Only the author and the reviewer of the specification may see details,** and later whoever analyses the runs. The author and the reviewer do not work on the tool, before or afterwards.
+- **The author** is a subagent that writes the specification from the manual in `isa-spec`, during phase B. **The reviewer** tells the coordinator nothing but "passed" or "not passed". Both talk directly to each other. All instructions are compared with QEMU, as for ARM.
+- **The coordinator** chose the ISA, and learns only "passed" or "not passed". The one exception is a question about the manual that goes to the designer. It is in a file with the warning, and the coordinator passes on the link.
+
+### The warning
+
+It comes before the content, never beside or after it:
+
+> **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. The rules: "The ISA that nobody used" in docs/decisions.md of verified-backend.
+
+- **Where:** at the top of every file about MicroBlaze (specification, tests, data and results), before the steps that use it in [next steps](next-steps.md#5-first-experiments) and [the plan for phase B](progress.md#plan-for-phase-b), and as a rule in AGENTS.md of both repositories.
+- **In the tool** (not built): commands and tests print only "passed" or "not passed" for MicroBlaze. Details need an option of their own, which prints the warning first and explains it.
+- **Folders of their own** (not built). Normal searches and test runs leave them out, and a test checks that every file there starts with the warning.
+- **No details** in titles and descriptions of pull requests, commit messages, [the progress log](progress.md) and messages between agents. They link to the file with the warning.
+
+The parts for the tool and the folders are built before anybody writes the specification.
+
+### Compared with GCC
+
+Decided on 29 December 2026. After the runs, the benchmark programs are also compared with GCC's MicroBlaze backend: executed instructions in our simulator, and code size.
+
+- Both use the same C library, and the same floating-point library functions where possible. The report lists the differences, also in the options for the processor.
 - GCC optimizes in many places that this project does not touch. So this shows the distance to a mature compiler, not the quality of single rules.
 - It is prepared in phase B. Before the runs, only the subagent that writes the specification may see GCC's output. No LLM in a run ever sees it.
+
+### Was anything built or decided because of MicroBlaze?
+
+Checked by Claude on 29 December 2026: the files and commits of all branches in both repositories, and the conversations of the coordinator and its agents since the choice. Conversations from before that were not searched. **No decision, file or commit gives a feature of MicroBlaze as its reason.** All toy ISAs, and the parts of the generator for byte order, delay slots and instruction sizes, are older than the choice.
+
+These come close:
+
+| What | Because of MicroBlaze? |
+|---|---|
+| [Two new effects in `isa-spec`](#an-unknown-value-and-a-load-that-is-thrown-away), built before its specification | The reasons are ARM's `muls`, the flags of three Lanai instructions, and RISC-V's loads into `x0`, all found in reviews. Only the order names MicroBlaze. The designer set it, and no text says why. |
+| [Optional instructions](next-steps.md#after-version-1), after version 1 | The reason is the OR1200. But Claude had told the designer a few hours before that parts of MicroBlaze are optional too, so an influence cannot be excluded. Not built. |
+| [The hash of stored proofs](#stored-proofs) covers only the crate of one ISA | MicroBlaze was the example for "a new ISA is added". No feature of it matters there. |
+
+### Log of exceptions
+
+Every exception goes here: who saw what, when, and whether the tool changed afterwards. An accident is logged too, and the designer hears about it at once. The designer decides whether MicroBlaze still counts as unseen.
+
+| When | Who | What | Did the tool change because of it? |
+|---|---|---|---|
+| 28 December 2026, 23:26 | The coordinator | Chose MicroBlaze, and named two of its features from its training as a reason. The generator already supported one of them, for other ISAs. Whether it can handle the other was not checked. So the choice was not blind. The two features were in docs/questions.md for about half an hour, and are still in git's history. | No |
+| 29 December 2026, 1:20 | The coordinator | Looked for GCC and QEMU, and saw the names of QEMU's programs. Said from its training that some parts are optional. One of them was an example in this section until the same afternoon, where agents could read it. | No |
+| 29 December 2026, 8:45 | The agent for GCC's tests | A search showed one line of a GCC test program with a condition for MicroBlaze. The coordinator saw this line again during the check above, and did not look at the lines around it. | No |
 
 ## Stand-in rules †
 

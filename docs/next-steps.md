@@ -65,7 +65,9 @@ Each stage starts only when the designer says so, after seeing the results of th
 2. **`toymin` once with Haiku 5.5**, to test the harness.
 3. **Haiku 5.5, Sonnet 5.6 and Opus 5.6, three times each, on two ISAs:** the one with the most entries left, and a toy ISA with enough entries left. Not RV32IM: the search probably solves most of it, and all models know LLVM's backend for it.
 4. **The model that the designer chooses after stage 3, three times on each of the other ISAs.** Compare RV32IM also with LLVM's own backend.
-5. **The same model, three times on [MicroBlaze](decisions.md#the-isa-that-nobody-used)**, which nobody used while building the tool. This is the real test of the goal. The tool does not change because of the results. Compare the benchmark programs also with [GCC's backend](decisions.md#the-isa-that-nobody-used).
+5. **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. [The rules](decisions.md#the-isa-that-nobody-used).
+
+   **The same model, three times on MicroBlaze**, which nobody used while building the tool. This is the real test of the goal. The tool does not change because of the results. Compare the benchmark programs also with [GCC's backend](decisions.md#the-isa-that-nobody-used).
 
 No LLM can remember a backend for the toy ISAs, because they were invented for this project. Their hand-written rules are public, though, and later models could have seen them.
 
@@ -117,8 +119,9 @@ To add an ISA today, someone has to write its specification in Rust, and add it 
 
 ### Before the specification of MicroBlaze
 
-Decided on 29 December 2026. This work comes after phase A:
+Decided on 29 December 2026. This work comes after phase A. It needs no knowledge of MicroBlaze, and [nobody who does it may look at any](decisions.md#who-may-see-what).
 
+- [The protection of the unseen ISA](decisions.md#the-warning): the output of the tool, the folders and the test for the warning.
 - [Two new effects in `isa-spec`](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away): a register or flag that gets an unknown value, and a load whose value is thrown away. Estimate the work for both first.
 - [Let LLVM move instructions if it is safe](decisions.md#may-llvm-move-such-instructions). Measure the gain and propose how first. Not urgent.
 
