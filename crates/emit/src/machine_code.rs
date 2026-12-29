@@ -107,7 +107,9 @@ fn nop(model: &TargetModel) -> Result<String, String> {
 
 /// LLVM's description of the C types and the stack. Alignments are listed where
 /// they differ from LLVM's defaults. For `i64` that is always, because LLVM's
-/// default prefers another alignment than it requires.
+/// default prefers another alignment than it requires. `ve` gives a vector the
+/// alignment of its elements. LLVM copies structures as vectors, which would
+/// otherwise need more alignment than the stack has.
 fn data_layout(abi: &Abi, order: Endianness) -> String {
     let order = match order {
         Endianness::Little => 'e',
@@ -125,11 +127,16 @@ fn data_layout(abi: &Abi, order: Endianness) -> String {
         .into_iter()
         .filter(|(_, layout, default)| layout.align != *default)
         .map(|(name, layout, _)| format!("-{name}:{}", 8 * layout.align));
+    // LLVM aligns parts of structures to 8 bytes on the stack, if it can choose.
+    let stack = 8 * abi.stack_alignment;
+    let aggregates = match stack < 64 {
+        true => format!("-a:0:{stack}"),
+        false => String::new(),
+    };
     format!(
-        "{order}-m:e-p:32:{}{}-n32-S{}",
+        "{order}-m:e-p:32:{}{}{aggregates}-ve-n32-S{stack}",
         8 * data.pointer.align,
         alignments.collect::<String>(),
-        8 * abi.stack_alignment
     )
 }
 
@@ -144,12 +151,19 @@ mod tests {
         let (mut machine, mut abi) = toy_isas::all().swap_remove(0);
         assert_eq!(machine.name, "toymin");
         let layout = |abi: &Abi| data_layout(abi, Endianness::Big);
-        assert_eq!(layout(&abi), "E-m:e-p:32:32-i64:64-n32-S64");
+        assert_eq!(layout(&abi), "E-m:e-p:32:32-i64:64-ve-n32-S64");
         abi.stack_alignment = 16;
         abi.data.char_signed = !abi.data.char_signed;
         (abi.data.long_long.align, abi.data.double.align) = (4, 4);
         abi.data.pointer.align = 2;
-        assert_eq!(layout(&abi), "E-m:e-p:32:16-i64:32-f64:32-n32-S128");
+        assert_eq!(layout(&abi), "E-m:e-p:32:16-i64:32-f64:32-ve-n32-S128");
+
+        let mut small_stack = abi.clone();
+        small_stack.stack_alignment = 4;
+        assert_eq!(
+            layout(&small_stack),
+            "E-m:e-p:32:16-i64:32-f64:32-a:0:32-ve-n32-S32"
+        );
 
         abi.elf = Elf {
             relocations: abi.elf.relocations[..1].to_vec(),
