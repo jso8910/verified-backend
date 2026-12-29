@@ -13,8 +13,8 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **In progress:** wave 1.
   - Unit 1: its part of `isa-spec` is merged. [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25) is finished, and its last version is being reviewed.
   - Unit 2: its part of `isa-spec` is merged. The author of [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26) closes one last hole: `prove` must notice if a sequence is missing from its list.
-  - Unit 3: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27) is reviewed and fixed, has taken over unit 1, and runs all tests again.
-  - Unit 8 of wave 2 has started early, because it mostly changes `isa-spec`.
+  - Unit 3: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27) is reviewed and fixed, and contains unit 1. All tests pass twice on all eight ISAs. It is merged right after unit 1.
+  - Units 5 and 8 of wave 2 have started early: unit 8 mostly changes `isa-spec`, and unit 5 starts from the finished branch of unit 3.
 - **Next:** review and merge them, then the rest of wave 2.
 - **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
