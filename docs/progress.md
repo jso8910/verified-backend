@@ -361,6 +361,8 @@ Committed directly to main:
 - 29 December 2026: cargo-mutants finds 1,072 mistakes in the critical files here. The sample was stopped early, because others needed its place. The tests without a mistake take 371 seconds in the background share, and the one mistake that was tried needed 229 seconds. At this speed, all would take about 34 hours with two at once, and not 10.
 - 29 December 2026, for the fact about division: Z3 proved it for unsigned numbers of 16 bits in 153 seconds, and did not finish for signed ones in 30 minutes. 32 bits still run.
 
+- 29 December 2026: GCC's tests on Lanai found a mistake in our simulator, and none in the compiler. It started programs with a stack pointer that is a multiple of 8. On Lanai, a call pushes the return address, so functions expect 4 below that, and everything on the stack was shifted by 4. Only `alloca-1` at `-O0` noticed. It is corrected on the branch `more-programs`. 5739 programs pass on Lanai. The rest waits for `known-crashes` or needs more than 500 million instructions.
+
 ## 7. Summaries
 
 None yet.
