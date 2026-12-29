@@ -381,6 +381,8 @@ Committed directly to main:
 
 - 29 December 2026: Q56 said that none of our ABIs says anything about vectors. That was wrong: those of RISC-V, ARM and OpenRISC do. Nobody had checked it before the question. Q77 asks again.
 
+- 29 December 2026: the change for Q56 on `known-crashes` had a bug of its own. Clang stores a vector of 3 elements as 4, but the object had room for only 3, so the store overwrote the next 4 bytes. Its author found it before the review. Main never had it. GCC's extension does not allow such vectors, only Clang's own.
+
 ## 7. Summaries
 
 None yet.
