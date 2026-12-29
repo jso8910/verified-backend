@@ -1,138 +1,90 @@
-# Programs of GCC's torture tests that do not count. The test fails if one of them works.
+# Programs of GCC's torture tests that cannot work with our compilers, because of the
+# program itself. The test compiles and runs them too, and fails if one of them works.
 #
-# Each group has a heading, `GROUP (CONDITIONS): REASON`, and then indented names of
-# programs. Without conditions, a group is for all ISAs and levels. Conditions are
-# levels such as -O0, `big-endian` and `128-bit long double`.
-#
-# GROUP is `Left out`, or `Waiting for` a question that the designer has to answer.
-# Programs in a group that starts with `Not compiled` are not even compiled.
+# Each group has a heading with the exact reason, and then indented names of programs. A
+# heading can start with conditions in parentheses: levels such as -O0, `big-endian`, or
+# `128-bit long double`. Without them, a group is for all levels and ISAs.
 
-Left out: a GNU extension that Clang refuses, functions inside functions
+A GNU extension that Clang refuses, functions inside functions
   20000822-1 20010209-1 20010605-1 20030501-1 20040520-1 20061220-1 20090219-1 920415-1
   920428-2 920501-7 920612-2 920721-4 921017-1 921215-1 931002-1 comp-goto-2
   nest-align-1 nest-stdar-1 nestfunc-1 nestfunc-2 nestfunc-3 nestfunc-5 nestfunc-6
   nestfunc-7 pr22061-3 pr22061-4 pr24135 pr51447 pr71494
 
-Left out: a GNU extension that Clang refuses, arrays of variable length in structures
+A GNU extension that Clang refuses, arrays of variable length in structures
   20020412-1 20040308-1 20040423-1 20041218-2 20070919-1 align-nest pr41935 pr82210
 
-Left out: a GNU extension that Clang refuses, a flexible array with initial values inside another array or structure
+A GNU extension that Clang refuses, a flexible array with initial values inside another array or structure
   pr28865
 
-Left out: a GNU extension that Clang refuses, arrays whose elements have a larger alignment than size
+A GNU extension that Clang refuses, arrays whose elements have a larger alignment than size
   pr36093 pr43783
 
-Left out: a GNU extension that Clang refuses, decimal floating point
+A GNU extension that Clang refuses, decimal floating point
   pr80692
 
-Left out: a GNU extension that Clang refuses, `__builtin_shuffle`
+A GNU extension that Clang refuses, `__builtin_shuffle`
   pr85331
 
-Left out: a GNU extension that Clang refuses, `__builtin_apply`
+A GNU extension that Clang refuses, `__builtin_apply`
   pr47237
 
-Left out: a GNU extension that Clang refuses, `__builtin_va_arg_pack`
+A GNU extension that Clang refuses, `__builtin_va_arg_pack`
   va-arg-pack-1
 
-Left out: a GNU extension that Clang refuses, `__builtin_isinff`
+A GNU extension that Clang refuses, `__builtin_isinff`
   pr39228
 
-Left out: a GNU extension that Clang refuses, `__builtin_imaxabs`
+A GNU extension that Clang refuses, `__builtin_imaxabs`
   builtins-abs-3
 
-Left out: a GNU extension that Clang refuses, `__builtin_fputs`, `__builtin_putchar` or `__builtin_fprintf_unlocked`
+A GNU extension that Clang refuses, `__builtin_fputs`, `__builtin_putchar` or `__builtin_fprintf_unlocked`
   builtins-fprintf builtins-fputs builtins-printf
 
-Left out: it needs a 64-bit target, for `__int128`
+It needs a 64-bit target, for `__int128`
   pr84748
 
-Left out: inline assembly for x86
+Inline assembly for x86
   990413-2
 
-Left out: inline assembly without instructions, which only limits the optimizer
-  20001009-2 20020107-1 20030222-1 20050203-1 20061031-1 20071211-1 20071220-1
-  20071220-2 20080122-1 960312-1 990130-1 bitfld-5 ieee-pr50310 pr38533 pr40022 pr40657
-  pr41239 pr43385 pr43560 pr44852 pr45695 pr46309 pr47925 pr49218 pr49279 pr49390
-  pr51581-1 pr51581-2 pr51877 pr51933 pr52286 pr56205 pr56866 pr57344-1 pr57344-2
-  pr57344-3 pr57344-4 pr58277-1 pr58419 pr63641 pr65053-2 pr65648 pr65956 pr68328
-  pr69320-2 pr69691 pr78438 pr78726 pr79354 pr80421 pr81588 pr82954 pr84478 pr84524
-  pr85156 pr85756 pr88904 stkalign
-
-Left out (-O1, -O2, -Os): inline assembly without instructions, which only limits the optimizer
-  builtins-pr23484-chk
-
-Left out (-O0): inline assembly without instructions, which only limits the optimizer
-  pr65053-1
-
-Left out: it needs a file system, for `tmpnam` and `freopen`
+It needs a file system, for `tmpnam` and `freopen`
   fprintf-2 printf-2 user-printf
 
-Left out: it needs an operating system, for `mmap`
+It needs an operating system, for `mmap`
   loop-2f loop-2g
 
-Left out: undefined behavior, 2^31 as a floating-point number does not fit `int`
+Undefined behavior, 2^31 as a floating-point number does not fit `int`
   20031003-1
 
-Left out (-O1, -O2, -Os): undefined behavior, it uses the results of functions that return none, and variables without a value
+(-O1, -O2, -Os) Undefined behavior, it uses the results of functions that return none, and variables without a value
   921202-1
 
-Left out (-O2, -Os): undefined behavior, addition with overflow
+(-O2, -Os) Undefined behavior, addition with overflow
   950704-1
 
-Left out (-O0): undefined behavior, its own `strncmp` uses variables without a value if the length is 0
+(-O0) Undefined behavior, its own `strncmp` uses variables without a value if the length is 0
   builtins-strncmp
 
-Waiting for Q59 (-O1, -O2, -Os): undefined behavior in C, it writes an `int` as a `float`. GCC allows it with an attribute that Clang ignores
+(-O1, -O2, -Os) Undefined behavior in C, it writes an `int` as a `float`. GCC allows it with an attribute that Clang ignores
   alias-1 pr79043
 
-Waiting for Q59: the type of a bit-field with more bits than `int` has exactly these bits in GCC, but the declared type in Clang
+The type of a bit-field with more bits than `int` has exactly these bits in GCC, but the declared type in Clang
   bitfld-3 pr32244-1 pr34971
 
-Waiting for Q59: the start-up code must set all variables again, except those with the attribute `noinit`, which Clang ignores
+The start-up code must set all variables again, except those with the attribute `noinit`, which Clang ignores (LLVM issue 44156)
   noinit-attribute
 
-Waiting for Q59 (-O1, -O2, -Os): GCC must inline a function that takes the address of a label. Clang does not inline it
+(-O1, -O2, -Os) GCC must inline a function that takes the address of a label. Clang does not inline it
   990208-1
 
-Waiting for Q59 (-O0): GCC must remove code that cannot run, also without optimization
+(-O0) GCC must remove code that cannot run, also without optimization
   ieee-fp-cmp-7 medce-1
 
-Waiting for Q59 (-O1, -O2, -Os): GCC must replace calls of `printf` and similar functions with a `_chk` name by simpler ones
+(-O1, -O2, -Os) GCC must replace calls of `printf` and similar functions with a `_chk` name by simpler ones
   fprintf-chk-1 printf-chk-1 vfprintf-chk-1 vprintf-chk-1
 
-Waiting for Q59 (-O1, -O2, -Os): GCC must replace or calculate all calls of the tested function. Clang leaves some
+(-O1, -O2, -Os) GCC must replace or calculate all calls of the tested function. Clang leaves some
   builtins-abs-2 builtins-strchr builtins-strncat builtins-strrchr
 
-Waiting for Q59: a built-in function must use the name that its declaration sets with `asm`. Clang uses the usual name
+A built-in function must use the name that its declaration sets with `asm`. Clang uses the usual name
   builtins-memops-asm builtins-strstr-asm
-
-Waiting for Q59: `__builtin_setjmp` and `__builtin_longjmp`, or `setjmp.h`, which are not supported
-  built-in-setjmp builtins-memcpy-chk builtins-memmove-chk builtins-mempcpy-chk
-  builtins-memset-chk builtins-snprintf-chk builtins-sprintf-chk builtins-stpcpy-chk
-  builtins-stpncpy-chk builtins-strcat-chk builtins-strcpy-chk builtins-strncat-chk
-  builtins-strncpy-chk builtins-vsnprintf-chk builtins-vsprintf-chk pr56982 pr60003
-  pr64242 pr84521
-
-Waiting for Q59 (-O0): `__builtin_setjmp` and `__builtin_longjmp`, or `setjmp.h`, which are not supported
-  builtins-pr23484-chk
-
-Waiting for Q59: `__builtin_return_address` or `__builtin_frame_address`, which are not supported
-  20010122-1 20030323-1 20030811-1 frame-address pr17377
-
-Waiting for Q59 (-O0): `__builtin_return_address` or `__builtin_frame_address`, which are not supported
-  eeprof-1
-
-Waiting for Q59: `__builtin_trap`, which is not supported
-  20020418-1
-
-Waiting for Q59 (128-bit long double): calculations with 128-bit floating point, which are not supported
-  20010605-2 20020413-1 20030914-1 20040709-1 20040709-2 20040709-3 20050121-1
-  20080502-1 930622-2 960215-1 960405-1 960513-1 align-2 builtins-complex-1 complex-6
-  complex-7 conversion ieee-20010226-1 ieee-fp-cmp-3 ieee-fp-cmp-4l ieee-fp-cmp-8l
-  ieee-inf-2 ieee-inf-3 ieee-pr36332 regstack-1 stdarg-1 stdarg-2 va-arg-5 va-arg-6
-
-Waiting for Q59 (128-bit long double, -O1, -O2, -Os): calculations with 128-bit floating point, which are not supported
-  ieee-copysign2
-
-Waiting for Q59 (128-bit long double, -O0): calculations with 128-bit floating point, which are not supported
-  20040208-1 ieee-20011123-1 ieee-inf-1 ieee-pr29302-1 pr44942

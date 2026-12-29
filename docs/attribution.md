@@ -57,5 +57,5 @@ As each program states it. Some programs also contain files of a C library with 
 | `huff_dec`, `huff_enc` | Free, but David Bourgin's name must stay in the source |
 | `anagram` | May be distributed freely if changes are marked, by Raymond Chen |
 | `mpeg2`, `h264_dec` | Free of charge, by the MPEG Software Simulation Group and the ITU. Both warn that commercial video software may need patent licenses. |
-| `epic` | Only for education and research. Distribution and commercial use need permission of M.I.T. and the authors. **Not used**, until the designer has decided (Q61). |
-| `susan` | Only for research. It must not be sold, and the header must stay. **Not used**, until the designer has decided (Q61). |
+| `epic` | Only for education and research. Distribution and commercial use need permission of M.I.T. and the authors. **Not used and not downloaded.** |
+| `susan` | Only for research. It must not be sold, and the header must stay. **Not used and not downloaded.** |

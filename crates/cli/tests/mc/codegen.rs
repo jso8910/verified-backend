@@ -76,8 +76,11 @@ pub fn assert_error(run: &Run, expected: &str) {
 fn check_operations(compile: &impl Fn(&[&str], &Path) -> Run, tools: &Tools) {
     let trap = "void f(int x) {\n  if (x)\n    __builtin_trap();\n}\n";
     let trap = tools.write("trap.c", trap);
-    // Only debug information says in which line it is.
-    for (options, place) in [([].as_slice(), "trap.c:1:6: "), (&["-g"], "trap.c:3:5: ")] {
+    // Only debug information says in which line it is. That about lines is enough.
+    for (options, place) in [
+        ([].as_slice(), "trap.c:1:6: "),
+        (&["-gline-tables-only"], "trap.c:3:5: "),
+    ] {
         let run = compile(options, &trap);
         assert_clear_error(&run, "__builtin_trap is not supported (G_TRAP)");
         assert!(run.errors.contains(place), "{}", run.errors);

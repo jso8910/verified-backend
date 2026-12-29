@@ -4,4 +4,9 @@
 
 The test `gcc_torture` compiles the 1626 programs that GCC also runs, at `-O0`, `-O1`, `-O2` and `-Os`. They run in the simulator, and in QEMU if it has the ISA. Options for Clang come from the comments in each program and from the script beside it, which is only read.
 
-[left-out.txt](left-out.txt) lists the programs that do not count, with the reason for each. They are compiled and run too, and the test fails if one of them works.
+Two lists name the programs that do not count, with the reason for each:
+
+- [left-out.txt](left-out.txt): the program itself cannot work, for example because only GCC does what it expects.
+- [known-failures.txt](known-failures.txt): it needs something that our compilers do not support yet.
+
+They are compiled and run too, and the test fails if one of them works.

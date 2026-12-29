@@ -65,6 +65,9 @@ Generated targets use only GlobalISel, because its last pass can be replaced alo
 | Most [fixed-point operations](work-list.md#the-catalogue) | An error |
 | Calculations, comparisons and conversions with 128-bit floating point, which some ABIs use for `long double` | An error |
 | Inline assembly | An error |
+| `setjmp` and `longjmp` | Clang refuses the built-in functions with an error |
+| `__builtin_return_address` and `__builtin_frame_address` | An error |
+| [Passing large structures in memory](decisions.md#large-structures-passed-by-value) | A structure of many kilobytes that is passed by value makes the compiler use many gigabytes of memory. |
 | `musttail` calls | An error. Other tail calls become normal calls. |
 | Stack objects with more alignment than the stack has | An error |
 | Position-independent code | An error |

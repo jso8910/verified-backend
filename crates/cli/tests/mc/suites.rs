@@ -8,14 +8,13 @@ use isa_spec::machine::Endianness;
 use model::TargetModel;
 
 use crate::{
-    run::{LeftOut, Test, c_files, compile_file, entries, host_output, in_parallel, run_all, stem},
+    run::{Test, c_files, compile_file, entries, host_output, in_parallel, run_all, stem},
     tools::Tools,
 };
 
 const LEVELS: [&str; 4] = ["-O0", "-O1", "-O2", "-Os"];
 
-/// How the name of a group starts whose programs are not even compiled.
-const NOT_COMPILED: &str = "Not compiled";
+const LEFT_OUT: &str = "Left out";
 
 /// A program of several C files.
 struct Program {
@@ -37,7 +36,8 @@ fn repository(name: &str) -> PathBuf {
 
 /// Programs that do not count, for one reason.
 struct Group {
-    why: LeftOut,
+    /// The name of the list, and the reason.
+    why: String,
     levels: Vec<&'static str>,
     programs: Vec<String>,
 }
@@ -48,91 +48,103 @@ impl Group {
     }
 }
 
-/// Reads a list like `tests/gcc-torture/left-out.txt`, which explains the format.
-/// Skips groups whose condition is not true for the target.
-fn read_groups(list: &str, applies: impl Fn(&str) -> bool, known: &[&str]) -> Vec<Group> {
-    let mut groups: Vec<(Group, bool)> = vec![];
+/// Reads a list called `kind`. `tests/gcc-torture/left-out.txt` explains the format.
+/// Skips groups with a condition that is not true for the target.
+fn read_groups(
+    kind: &str,
+    list: &str,
+    applies: impl Fn(&str) -> bool,
+    present: &[&str],
+) -> Vec<Group> {
+    let mut groups: Vec<Group> = vec![];
+    let mut counts = vec![];
+    let mut downloaded = true;
     for line in list.lines().filter(|line| !line.starts_with('#')) {
         if line.starts_with(' ') {
-            let (group, _) = groups.last_mut().expect("a heading comes first");
+            let group = groups.last_mut().expect("a heading comes first");
             for name in line.split_whitespace() {
-                assert!(known.contains(&name), "there is no program {name}");
+                let is_right = present.contains(&name) == downloaded;
+                assert!(is_right, "{name} is there: {}", !downloaded);
                 group.programs.push(name.to_owned());
             }
-        } else if let Some((heading, reason)) = line.split_once(": ") {
-            let (group, conditions) = match heading.split_once(" (") {
-                Some((group, conditions)) => (group, conditions.strip_suffix(')').unwrap()),
-                None => (heading, ""),
-            };
+        } else if !line.is_empty() {
+            let conditions = line
+                .strip_prefix('(')
+                .and_then(|rest| rest.split_once(") "));
+            let (conditions, reason) = conditions.unwrap_or(("", line));
             let conditions = conditions.split(", ").filter(|text| !text.is_empty());
             let (levels, others): (Vec<_>, Vec<_>) = conditions.partition(|c| c.starts_with('-'));
             assert!(levels.iter().all(|level| LEVELS.contains(level)), "{line}");
             let mut listed = LEVELS.to_vec();
             listed.retain(|level| levels.is_empty() || levels.contains(level));
-            let why = LeftOut {
-                group: group.to_owned(),
-                reason: reason.to_owned(),
-            };
-            let group = Group {
-                why,
+            downloaded = !others.contains(&"not downloaded");
+            counts.push(!downloaded || others.into_iter().all(&applies));
+            groups.push(Group {
+                why: format!("{kind}: {reason}"),
                 levels: listed,
                 programs: vec![],
-            };
-            groups.push((group, others.into_iter().all(&applies)));
-        } else {
-            assert!(line.is_empty(), "{line}");
+            });
         }
     }
-    let groups = groups.into_iter().filter(|(_, applies)| *applies);
-    groups.map(|(group, _)| group).collect()
+    let mut counts = counts.into_iter();
+    groups.retain(|_| counts.next().unwrap());
+    groups
 }
 
 #[test]
 fn lists_are_read() {
-    let list = "# Left out: a comment\n\nLeft out: a: b (c)\n  one two\n  three\n\n\
-                Waiting for Q1 (yes, -O1, -Os): d\n  one\n\nLeft out (no): e\n  four\n";
-    let known = ["one", "two", "three", "four", "five"];
-    let groups = read_groups(list, |condition| condition == "yes", &known);
+    let list = "# a comment\n\nA reason: a (b)\n  one two\n  three\n\n\
+                (yes, -O1, -Os) Another\n  one\n\n(no) A third\n  four\n\n\
+                (not downloaded) A fourth\n  six\n";
+    let present = ["one", "two", "three", "four", "five"];
+    let groups = read_groups("Left out", list, |condition| condition == "yes", &present);
     let found = groups.iter().map(|group| {
-        let LeftOut {
-            group: name,
-            reason,
-        } = &group.why;
         (
-            &**name,
-            &**reason,
+            &*group.why,
             group.levels.join(" "),
             group.programs.join(" "),
         )
     });
-    let all = LEVELS.join(" ");
     let expected = [
-        ("Left out", "a: b (c)", all, "one two three".to_owned()),
         (
-            "Waiting for Q1",
-            "d",
-            "-O1 -Os".to_owned(),
-            "one".to_owned(),
+            "Left out: A reason: a (b)",
+            "-O0 -O1 -O2 -Os",
+            "one two three",
         ),
+        ("Left out: Another", "-O1 -Os", "one"),
+        ("Left out: A fourth", "-O0 -O1 -O2 -Os", "six"),
     ];
+    let expected = expected.map(|(why, levels, names)| (why, levels.to_owned(), names.to_owned()));
     assert_eq!(found.collect::<Vec<_>>(), expected);
     assert!(groups[1].has("one", "-O1") && !groups[1].has("one", "-O2"));
     assert!(!groups[1].has("two", "-O1"));
 }
 
 #[test]
-#[should_panic(expected = "there is no program six")]
+#[should_panic(expected = "six is there: false")]
 fn unknown_programs_are_errors() {
-    read_groups("Left out: a\n  six\n", |_| true, &["one"]);
+    read_groups("Left out", "A reason\n  six\n", |_| true, &["one"]);
 }
 
-/// Compiles programs at all levels and runs them.
+#[test]
+#[should_panic(expected = "one is there: true")]
+fn downloaded_programs_are_noticed() {
+    read_groups(
+        "Left out",
+        "(not downloaded) A\n  one\n",
+        |_| true,
+        &["one"],
+    );
+}
+
+/// Compiles programs at all levels and runs them. Each list of programs that do not
+/// count has a name.
 fn check(
     isa: &str,
     model: &TargetModel,
     tools: &Tools,
     kind: &str,
-    list: &str,
+    lists: &[(&str, &str)],
     programs: &[Program],
 ) {
     let applies = |condition: &str| match condition {
@@ -141,33 +153,19 @@ fn check(
         _ => panic!("unknown condition {condition}"),
     };
     let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
-    let groups = read_groups(list, applies, &names);
-    for Group {
-        why,
-        levels,
-        programs,
-    } in &groups
-    {
-        let (levels, names) = (levels.join(" "), programs.join(" "));
-        let LeftOut { group, reason } = why;
-        println!(
-            "{kind}: {group}: {} at {levels}, {reason}: {names}",
-            programs.len()
-        );
+    let read = |(name, list): &(&str, &str)| read_groups(name, list, applies, &names);
+    let groups: Vec<_> = lists.iter().flat_map(read).collect();
+    for group in &groups {
+        let (levels, names) = (group.levels.join(" "), group.programs.join(" "));
+        println!("{kind} at {levels}: {}: {names}", group.why);
     }
-    let compiled = |program: &&Program| {
-        let mut left_out = groups.iter().filter(|g| g.programs.contains(&program.name));
-        !left_out.any(|group| group.why.group.starts_with(NOT_COMPILED))
-    };
-    let programs: Vec<_> = programs.iter().filter(compiled).collect();
-    let expected = in_parallel(&programs, |program| {
-        let options: Vec<_> = program.options.iter().map(|option| &**option).collect();
-        program
-            .prints_result
-            .then(|| host_output(tools, &program.name, &program.files, &options))
-    });
     let group_of = |program: &Program, level| groups.iter().find(|g| g.has(&program.name, level));
-    let programs = programs.into_iter().zip(&expected);
+    let expected = in_parallel(programs, |program| {
+        let options: Vec<_> = program.options.iter().map(|option| &**option).collect();
+        let output = || host_output(tools, &program.name, &program.files, &options);
+        program.prints_result.then(output)
+    });
+    let programs = programs.iter().zip(&expected);
     let runs = LEVELS.iter().flat_map(|level| {
         let programs = programs.clone();
         programs.map(move |(program, expected)| (program, expected, *level))
@@ -272,8 +270,17 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
             });
         }
     }
-    let list = include_str!("../../../../tests/gcc-torture/left-out.txt");
-    check(isa, model, tools, "GCC", list, &programs);
+    let lists = [
+        (
+            LEFT_OUT,
+            include_str!("../../../../tests/gcc-torture/left-out.txt"),
+        ),
+        (
+            "Known failure",
+            include_str!("../../../../tests/gcc-torture/known-failures.txt"),
+        ),
+    ];
+    check(isa, model, tools, "GCC", &lists, &programs);
 }
 
 /// Runs the programs of TACLeBench. Nearly all check their results themselves. For
@@ -305,5 +312,12 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
     });
     let programs: Vec<_> = programs.collect();
     let list = include_str!("../../../../tests/tacle-bench/left-out.txt");
-    check(isa, model, tools, "TACLeBench", list, &programs);
+    check(
+        isa,
+        model,
+        tools,
+        "TACLeBench",
+        &[(LEFT_OUT, list)],
+        &programs,
+    );
 }

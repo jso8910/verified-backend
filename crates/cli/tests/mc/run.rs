@@ -312,7 +312,9 @@ pub struct Test {
     pub expected: Option<Result<Vec<u8>, String>>,
     /// For the linker.
     pub options: &'static [&'static str],
-    pub left_out: Option<LeftOut>,
+    /// Why the program does not count. Then it must fail, so that the list of these
+    /// programs stays true.
+    pub left_out: Option<String>,
 }
 
 impl Test {
@@ -338,7 +340,7 @@ impl Test {
     fn problem<T>(&self, result: &Result<T, String>) -> Option<String> {
         match (result, &self.left_out) {
             (Err(error), None) => Some(error.clone()),
-            (Ok(_), Some(why)) => Some(format!("it works. {}: {}", why.group, why.reason)),
+            (Ok(_), Some(why)) => Some(format!("it works. {why}")),
             _ => None,
         }
     }
@@ -351,10 +353,7 @@ fn bad_results_are_problems() {
         objects: Ok(vec![]),
         expected: expected.map(|output| Ok(output.to_vec())),
         options: &[],
-        left_out: left_out.then(|| LeftOut {
-            group: "Left out".to_owned(),
-            reason: "a reason".to_owned(),
-        }),
+        left_out: left_out.then(|| "Left out: a reason".to_owned()),
     };
     let problem = |test: Test, status: u32| {
         let exit = Exit {
@@ -377,14 +376,6 @@ fn bad_results_are_problems() {
     assert_eq!(problem(test(None, true), 134), None);
     let works = Some("it works. Left out: a reason".to_owned());
     assert_eq!(problem(test(None, true), 0), works);
-}
-
-/// Why a program does not count. It must fail, so that the list stays true.
-#[derive(Clone)]
-pub struct LeftOut {
-    /// `Left out`, or `Waiting for` a question to the designer.
-    pub group: String,
-    pub reason: String,
 }
 
 /// The line of an error message that says most.

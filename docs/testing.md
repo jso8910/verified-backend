@@ -39,18 +39,23 @@ A test is only useful if the expected result does not come from the code that it
 | Meanings of special integer operations | LLVM's own code for them, on ISAs without a rule. [Seven](work-list.md#the-catalogue) have none, and are compared with a separate calculation in Rust. |
 | C programs | The same program on the host |
 | Embench and GCC's torture tests | Each program checks its own result |
-| TACLeBench | The same, except that [three programs](../tests/tacle-bench) are compared with the host |
+| TACLeBench | The same, except that [two programs](../tests/tacle-bench) are compared with the host |
 
 ### Programs
 
 - **[C programs](../tests/c)**, one for each topic, at four optimization levels.
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
 - **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels.
-- **[TACLeBench](../tests/tacle-bench)**, 57 larger programs by many authors, at four levels.
+- **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.
 
 `scripts/fetch-programs.sh` downloads the last three. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` compares with the host's.
 
-**Programs that do not count.** A list for [GCC's tests](../tests/gcc-torture/left-out.txt) and one for [TACLeBench](../tests/tacle-bench/left-out.txt) name every program that cannot run, with the reason. "It fails" is not a reason. A test prints these lists, and fails if a listed program works in the simulator. Groups that wait for an answer of the designer say so.
+**Programs that do not count.** There are [two kinds](decisions.md#test-programs):
+
+- **Left out,** in a list for [GCC's tests](../tests/gcc-torture/left-out.txt) and one for [TACLeBench](../tests/tacle-bench/left-out.txt): the program itself cannot work, for example because only GCC does what it expects. "It fails" is not a reason.
+- **[Known failures](../tests/gcc-torture/known-failures.txt)** need something that [our compilers do not support yet](llvm-differences.md#what-is-missing).
+
+The tests compile and run these programs too, print both lists with the reasons, and fail if a listed program works in the simulator. So the lists stay true.
 
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 
@@ -58,7 +63,7 @@ All programs run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM prog
 
 ### Benchmark programs
 
-**State: not built.** [Decided](decisions.md#test-programs) on 29 December 2026. The optimization harness improves the code of these programs: Embench and TACLeBench, 76 programs in 44 groups. A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share.
+**State: not built.** [Decided](decisions.md#test-programs) on 29 December 2026. The optimization harness improves the code of these programs: Embench and TACLeBench, 74 programs in 42 groups. A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share.
 
 | Group | Embench | TACLeBench |
 |---|---|---|
@@ -78,12 +83,12 @@ All programs run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM prog
 | Small recursive functions |  | `fac`, `recursion` |
 | Parts of the same JPEG library |  | `cjpeg_transupp`, `cjpeg_wrbmp` |
 
-The other 29 programs are groups of their own:
+The other 27 programs are groups of their own:
 
 - **Embench:** `aha-mont64`, `crc32`, `depthconv`, `picojpeg`, `qrduino`, `slre`, `tarfind`, `xgboost`
-- **TACLeBench:** `lift`, `powerwindow`, `binarysearch`, `bitcount`, `countnegative`, `fft`, `pm`, `prime`, `st`, `ammunition`, `anagram`, `audiobeam`, `dijkstra`, `epic`, `h264_dec`, `mpeg2`, `ndes`, `susan`, `cover`, `duff`, `test3`
+- **TACLeBench:** `lift`, `powerwindow`, `binarysearch`, `bitcount`, `countnegative`, `fft`, `pm`, `prime`, `st`, `ammunition`, `anagram`, `audiobeam`, `dijkstra`, `h264_dec`, `mpeg2`, `ndes`, `cover`, `duff`, `test3`
 
-Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are left out, because they are made of several tasks. `md5sum` runs only on little-endian ISAs.
+Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are left out, because they are made of several tasks. So are `susan` and `epic`, because of [their licenses](attribution.md#licenses-of-taclebench). `md5sum` runs only on little-endian ISAs.
 
 ### Speed and size
 
