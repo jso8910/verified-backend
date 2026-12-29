@@ -56,6 +56,8 @@ assert_eq!(verdict, Verdict::Proved);
 
 - **Operands** are the raw bits of their fields: constants, unknown values, or other expressions. Two operands can be the same unknown value, or two that may be equal.
 - **The state before** is unknown. The state after is given by `register` and `memory`, for any register number and any address, also unknown ones. An unknown number stands only for registers with the width that was asked for. A proof about it says nothing about others, such as flags, so go through the registers one by one to cover all. A width or an address that no register or load has is an error. The [ABI](decisions.md#inputs) says which registers are hard-wired.
+- **The compiler can put values into registers** between two instructions, with `place`. This also gives the next instruction a new address. It is no write of an instruction, so the lists do not show it. Two values in one register must be equal, which a proof may use as a fact.
+- **The linker can fill operands**, with `push_linked`. It can write bits that the assembler refuses in a number.
 - **Every access is listed**: `register_writes`, `memory_writes` and `memory_reads`, each with the condition under which it happens. Stores to the stack are like all others, and a jump is a write to the PC.
 - **A load after stores** takes each byte from the last store that covers it, else from the state before. Addresses may overlap in part and wrap around.
 - **The PC** is the address of each instruction, plus the offset with which the ISA reads it.
@@ -68,6 +70,7 @@ The expressions are right only if these `requirements` hold:
 | `Encodable` | The ISA has an instruction with these operands. This includes registers that must differ, such as Rd and Rm of ARM's `mul`. |
 | `Continues` | An instruction that is not the last does not write the PC |
 | `DistinctWrites` | An instruction does not write one register or byte twice, for which the ISA has no meaning |
+| `Placed` | The compiler does not put a value into the PC |
 | `Aligned` | Accesses are aligned, if the machine needs that |
 | `Defined` | The ISA's manual says what the instruction does, for its operands and the state before it. Each case that a manual leaves undefined is a requirement of its own, with the reason from the specification, such as "the divisor in rB is 0". It counts also if nothing uses the result. (Provisional, [Q44, Q45 and Q47](questions.md).) |
 

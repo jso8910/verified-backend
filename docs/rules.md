@@ -1,6 +1,6 @@
 # Rule files
 
-**State: built**, in `crates/rules`, except for `combine` rules and proofs.
+**State: built**, in `crates/rules`, except for `combine` rules.
 
 ## What it does
 
@@ -14,8 +14,8 @@ A rule goes through these steps:
 
 1. **Parsing** (`parse.rs`). An error names the line.
 2. **Checks** (`check.rs`) that hold whatever the rule calculates. For example, every name must be defined, and an instruction may not change a register that the rule does not mention, unless the ABI allows it.
-3. **The random tester** (`test.rs`), only in `vb check-rules`. For each rule it chooses registers as LLVM's allocator or the generated compiler may, constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern, runs the instructions through the ISA specification, and compares the results and everything else that changed.
-4. **The proof.** [Not built](prover.md).
+3. **The random tester** (`test.rs`), only in `vb check-rules`. For each rule it chooses registers as LLVM's allocator or the generated compiler may, constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern (`tree.rs`), runs the instructions through the ISA specification, and compares the results and everything else that changed.
+4. **The proof**, only in `vb prove`. [The prover](prover.md) decides whether the rule is correct for all inputs. The generator does not ask for it yet.
 5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules).
 
 What an operation means is in `operation.rs`, as expressions of `isa-spec`. So both sides of a rule are in the same language. The file also says when a result is undefined, and where LLVM's documentation describes each special operation.
@@ -171,7 +171,7 @@ Refused with an error: instructions with an effect that the ISA specification do
 
 The error for an undescribed effect gives the reason from the specification: "`SWP` cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect." `vb model ISA` shows the reason of every such instruction.
 
-**Undefined cases.** A manual leaves some cases undefined, such as a division by 0 on OpenRISC. The specification still calculates something there. A proof about instructions [must show that none of these cases happens](target-model.md#sequences-of-instructions). The random tester reports a rule that reaches such a case with inputs for which the pattern is defined. `vb model ISA` lists the cases as "the manual does not define it if".
+**Undefined cases.** A manual leaves some cases undefined, such as a division by 0 on OpenRISC. The specification still calculates something there. A proof about instructions [must show that none of these cases happens](target-model.md#sequences-of-instructions). The random tester reports a rule that reaches such a case with inputs for which the behavior of the pattern is defined. This includes inputs for which only its result is undefined, such as a shift by 32 or more. LLVM may still run the instructions there and drop the result, so they [must not do anything else](decisions.md#prover) (provisional, [Q47](questions.md)). `vb model ISA` lists the cases as "the manual does not define it if".
 
 ## What is trusted
 
@@ -185,6 +185,5 @@ The meanings of the operations, the ISA specification, and the code that turns r
 
 ## Known gaps
 
-- The random tester skips inputs for which a replacement has no defined result, so it accepts some wrong rewrites. [Details](prover.md#what-the-current-code-lacks).
-- **The random tester does not try inputs for which the pattern has no defined result.** A shift by 32 or more is an example. LLVM may still run the instructions there and drop the result, so they [must not do anything else](decisions.md#prover). On Lanai, 28 of 116 test programs reached a shift that the manual does not define, until the hand-written rules limited the distance (provisional, [Q47](questions.md)). The [simulator](simulator.md) found this, because it stops at such a case.
+- The random tester uses only aligned addresses in the stack pointer. A rule may not rely on that, and the prover refuses one that does.
 - A rule cannot use an instruction that needs two different registers for operands that it only reads. LLVM cannot guarantee this, because both can be the same value. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).
