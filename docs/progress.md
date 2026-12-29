@@ -52,8 +52,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Questions | Block |
 |---|---|
-| [Q70](questions.md#q70-the-random-tester-contradicts-the-prover-may-it-be-corrected), a contradiction between tester and prover | The merge of the prover |
-| [Q71](questions.md#q71-comparing-the-isa-specifications-with-an-independent-source) to [Q74](questions.md#q74-attacks-on-the-harness-before-its-first-full-run), more testing strategies | Nothing yet. Q74 before the first full run. |
+| [Q75](questions.md#q75-the-design-of-the-check-at-the-end-of-each-compilation), the design of a check at the end of each compilation | Only this check |
 
 ## 3. Instructions
 
@@ -297,6 +296,12 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q69: [calculations with vectors](decisions.md#calculations-with-vectors), after the known crashes
 - 29 December 2026, Q37: [costs of instructions](decisions.md#costs-of-instructions), with the exact cost of each multiplication in the simulator
 - 29 December 2026, the final version of Q33: [one full run](decisions.md#one-full-run) of cargo-mutants, of at most 10 hours, once the prover is final. After that, [only changed lines, before each merge](decisions.md#deliberate-mistakes-in-our-own-code), and no check at the end of a phase
+- 29 December 2026, Q70: [the random tester is corrected](decisions.md#random-inputs-and-the-prover), and counts skipped inputs
+- 29 December 2026, Q71: [independent checks of the ISA specifications](decisions.md#independent-checks-of-the-isa-specifications), at once
+- 29 December 2026, Q72: [rules together](decisions.md#rules-together): an argument, a check, then random mixes and hard conditions. Also [internal errors](decisions.md#internal-errors-of-the-compiler).
+- 29 December 2026, Q73: Csmith at [the end of phase A](decisions.md#test-programs)
+- 29 December 2026, Q74: [attacks on the harness](decisions.md#attacks-on-the-harness) before its first full run
+- 29 December 2026: [rules that change less](decisions.md#rules-that-change-less) are preferred
 
 ## 5. Merged pull requests
 
@@ -357,14 +362,17 @@ Committed directly to main:
 
 - 29 December 2026: the second review of the prover, at `1cdd243`, found no false proof except the [known one about the stack pointer](decisions.md#the-stack-pointer-inside-a-rule), with about 330 rules by hand. The random comparison for all eight ISAs and its deliberate mistakes still run. It found again that `clang -g` crashes for a function with a large frame, without wrong code.
 
-- 29 December 2026: a trial compared ARM's instructions with QEMU, 17,191 random cases, and found no mistake in the specification. [Q71](questions.md#q71-comparing-the-isa-specifications-with-an-independent-source) has the details. The program is in `target/agent-tasks/arm-qemu` of the main checkout, and is no permanent test.
+- 29 December 2026: a trial compared ARM's instructions with QEMU, 17,191 random cases, and found no mistake in the specification. It compared 613 of the 614 forms that never write the PC. For the 301 others, it saw only cases without a jump. [A permanent comparison](decisions.md#independent-checks-of-the-isa-specifications) is decided. The program is in `target/agent-tasks/arm-qemu` of the main checkout, and is no permanent test.
 - 29 December 2026: cargo-mutants finds 1,072 mistakes in the critical files here. The sample was stopped early, because others needed its place. The tests without a mistake take 371 seconds in the background share, and the one mistake that was tried needed 229 seconds. At this speed, all would take about 34 hours with two at once, and not 10.
 - 29 December 2026, for the fact about division: Z3 proved it for unsigned numbers of 16 bits in 153 seconds, and did not finish for signed ones in 30 minutes. 32 bits still run.
 
 - 29 December 2026: GCC's tests on Lanai found a mistake in our simulator, and none in the compiler. It started programs with a stack pointer that is a multiple of 8. On Lanai, a call pushes the return address, so functions expect 4 below that, and everything on the stack was shifted by 4. Only `alloca-1` at `-O0` noticed. It is corrected on the branch `more-programs`. 5739 programs pass on Lanai. The rest waits for `known-crashes` or needs more than 500 million instructions.
 
 - 29 December 2026: a test of the compiler did less than it seemed. It prefers three rules that change flags, but in its random functions at `-O2` only one of them was in the final code. Now a test on the branch `random-first` fails if one of them is not used.
-- 29 December 2026: the full run of the changed rules will take about half an hour in the background share, estimated from about 200 rules for each of four ISAs. toymixed is not measured. Samples showed no contradiction. It starts on the final code, after [Q70](questions.md#q70-the-random-tester-contradicts-the-prover-may-it-be-corrected).
+- 29 December 2026: the full run of the changed rules will take about half an hour in the background share, estimated from about 200 rules for each of four ISAs. toymixed is not measured. Samples showed no contradiction. It starts on the final code, after the tester is [corrected](decisions.md#random-inputs-and-the-prover).
+- 29 December 2026: on ARM, our pass that places words near the code needed 5.5 of 12.6 seconds for `long_branch`, which has one huge function. In three other programs it needed 1 to 6% of the time. Its time probably grows with the square of the size of a function. Not urgent.
+
+- 29 December 2026: TACLeBench on Lanai has no wrong result. 198 of 208 pass in the simulator. The other 10 need more than 500 million instructions: `ammunition` and `pm` at all levels, `mpeg2` and `test3` at `-O0`.
 
 ## 7. Summaries
 
