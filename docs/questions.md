@@ -29,14 +29,14 @@ These two are next in the longest chain of phase A. Q98 to Q101 block [the check
 
 **Aligned.** ARM's ABI asks for 4 bytes at all times and 8 at calls (AAPCS32, "Universal stack constraints" and "Stack constraints at a public interface"). RISC-V asks for 16 bytes throughout a function. Our specification has one number for each ABI: 8 for ARM.
 
-- **a. Every step keeps this one number (recommended).** The proof assumes that the first and the last value have it, because the pattern decides the last one. For ARM this is stricter than the ABI, and needs no new data.
+- **a. Every step keeps this one number (recommended).** The proof assumes that the first and the last value have it, because the pattern decides the last one. For ARM this is stricter than the ABI, and needs no new data. With this assumption, 10 of ARM's 22 rules are allowed: comparisons, which write 0 and then perhaps 1. As 1 is never an aligned address, only the 0 counts, which is a single step. The compiler never uses these rules for the stack pointer.
 - **b. A second number in the specification, for the time between calls.** Allows more rules on ARM.
 
 ### Q99. How `vb generate` learns which rules may write the stack pointer, before proofs are stored
 
 The decision says that it gets this from the prover. Until the stored proofs are built:
 
-- **a. It asks the prover itself (recommended),** but only about rules with more than one step that can write the result. The reviewer counted 12 on ARM, 12 on toymixed and none on Lanai and the other toy ISAs. RV32IM and OpenRISC are not counted yet. Such a proof took about 1 second on ARM. Without an answer in time, `vb generate` stops with an error, so that the generated code never depends on the speed of the computer. Later, the stored answer replaces this.
+- **a. It asks the prover itself (recommended),** but only about rules with more than one step that can write the result. These are 22 of the hand-written rules on ARM, 12 on toymixed, and none on the other six ISAs (counted on 29 December 2026). Such a proof took about 1 second on ARM, so generating its compiler takes roughly 22 seconds longer. Without an answer in time, `vb generate` stops with an error, so that the generated code never depends on the speed of the computer. Later, the stored answer replaces this.
 - **b. Build the stored proofs first.** This delays the stack pointer.
 - **c. Never allow such rules for the stack pointer.** Safe, but not the exact check that you decided.
 
