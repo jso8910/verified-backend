@@ -1221,6 +1221,137 @@ impl<'m> Asker<'m> {
     }
 }
 
+/// The compiler can put two equal values in one register, but not two others.
+#[test]
+fn placed_values_are_in_their_registers() {
+    let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let [a, b, sum] = [0, 1, 2].map(|number| semantics.unknown(number, 4));
+    let [first, second, address] = [3, 4, 5].map(|number| semantics.unknown(number, 32));
+    let not_pc = [&a, &b, &sum].map(|register| differ(register, &constant(15, 4)));
+    let add_form = form_index(&model, "ADD_R");
+    let r0 = constant(0, 4);
+    let mut sequence = {
+        let mut sequence = semantics.sequence();
+        // A mistake in what comes before must not hide, so this uses it.
+        sequence
+            .push(add_form, &[r0.clone(), a.clone(), a.clone()])
+            .unwrap();
+        let values = [(a.clone(), first.clone()), (b.clone(), second.clone())];
+        sequence.place(&address, &values).unwrap();
+        assert_eq!(
+            sequence.register_writes().len(),
+            1,
+            "only instructions write"
+        );
+        sequence
+            .push(add_form, &[sum.clone(), a.clone(), b.clone()])
+            .unwrap();
+        sequence
+    };
+    let ask = |sequence: &Sequence, assumptions: &[Expr], conclusion: &Expr| {
+        prove(&semantics, &[sequence], assumptions, conclusion)
+    };
+    let result = value(&mut sequence, &sum);
+    let is_sum = equal(result, add(first.clone(), second.clone()));
+    assert_eq!(ask(&sequence, &not_pc, &is_sum), Verdict::Proved);
+    // The address is unknown, and the next one follows it.
+    let next = equal(
+        sequence.next_address(),
+        add(address.clone(), constant(4, 32)),
+    );
+    assert_eq!(ask(&sequence, &not_pc, &next), Verdict::Proved);
+    // Neither the registers nor the values have to differ, or to be equal.
+    let same_register = equal(a.clone(), b.clone());
+    let same_value = equal(first.clone(), second.clone());
+    for wrong in [&same_register, &same_value] {
+        for wrong in [wrong.clone(), not_expr(wrong.clone())] {
+            assert!(is_refuted(&ask(&sequence, &not_pc, &wrong)), "{wrong:?}");
+        }
+    }
+    let agree = or_expr(not_expr(same_register.clone()), same_value.clone());
+    assert_eq!(ask(&sequence, &not_pc, &agree), Verdict::Proved);
+    // Without different registers, this can never happen.
+    let impossible = [&not_pc[..], &[same_register, not_expr(same_value)]].concat();
+    let verdict = ask(&sequence, &impossible, &is_sum);
+    assert_eq!(verdict, Verdict::Contradiction);
+    // Another register keeps what the instruction before has left there.
+    let mut start = semantics.sequence();
+    let before = value(&mut start, &a);
+    let doubled = add(before.clone(), before);
+    let kept = equal(value(&mut sequence, &r0), doubled);
+    let others = [&a, &b, &sum].map(|register| differ(register, &r0));
+    let assumptions = [&not_pc[..], &others].concat();
+    let ask_both =
+        |assumptions: &[Expr]| prove(&semantics, &[&start, &sequence], assumptions, &kept);
+    assert_eq!(ask_both(&assumptions), Verdict::Proved);
+    assert!(is_refuted(&ask_both(&not_pc)));
+
+    // A value in the PC would be a jump.
+    let verdict = ask(&sequence, &not_pc[1..], &bool_const(true));
+    assert!(
+        matches!(&verdict, Verdict::Broken { requirement, .. }
+            if requirement.kind == RequirementKind::Placed),
+        "{verdict:?}"
+    );
+    // The instruction before must not jump either.
+    let mut sequence = semantics.sequence();
+    push(&model, &mut sequence, "BX", std::slice::from_ref(&r0));
+    sequence.place(&address, &[]).unwrap();
+    push(
+        &model,
+        &mut sequence,
+        "ADD_R",
+        &[r0.clone(), r0.clone(), r0.clone()],
+    );
+    let verdict = ask(&sequence, &[], &bool_const(true));
+    assert!(
+        matches!(&verdict, Verdict::Broken { requirement, .. }
+            if requirement.kind == RequirementKind::Continues),
+        "{verdict:?}"
+    );
+
+    let mut sequence = semantics.sequence();
+    let short = constant(0, 16);
+    assert!(sequence.place(&short, &[]).is_err());
+    assert!(sequence.place(&address, &[(a.clone(), short)]).is_err());
+}
+
+/// LLVM never writes Lanai's `or` with a high half of 0, because it writes the same
+/// constant in another way. The linker can still put a 0 there.
+#[test]
+fn the_linker_fills_operands_without_regard_for_their_text() {
+    let (machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let half = semantics.unknown(0, 16);
+    let register = semantics.unknown(1, 5);
+    let ask = |linked: &[usize], assumptions: &[Expr], destination: &Expr| {
+        let mut sequence = semantics.sequence();
+        let form = form_index(&model, "OR_RI_HI");
+        let operands = [x(0), half.clone(), destination.clone()];
+        sequence.push_linked(form, &operands, linked).unwrap();
+        let result = value(&mut sequence, &x(9));
+        let is_half = equal(result, concat([half.clone(), constant(0, 16)]));
+        prove(&semantics, &[&sequence], assumptions, &is_half)
+    };
+    let is_not_encodable = |verdict: Verdict| {
+        matches!(verdict, Verdict::Broken { requirement, .. }
+            if requirement.kind == RequirementKind::Encodable)
+    };
+    assert!(is_not_encodable(ask(&[], &[], &x(9))));
+    let is_other = differ(&half, &constant(0, 16));
+    assert_eq!(ask(&[], &[is_other], &x(9)), Verdict::Proved);
+    assert_eq!(ask(&[1], &[], &x(9)), Verdict::Proved);
+    // The other operands are as limited as before.
+    assert!(is_not_encodable(ask(&[2], &[], &x(9))));
+    let mut sequence = semantics.sequence();
+    let form = form_index(&model, "OR_RI_HI");
+    let operands = [x(0), constant(0, 16), register];
+    assert!(sequence.push(form, &operands).is_err());
+}
+
 fn check(machine: Machine, abi: Abi, rounds: usize) {
     check_claims(&TargetModel::derive(&machine, &abi).unwrap(), rounds);
 }
