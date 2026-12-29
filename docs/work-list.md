@@ -28,7 +28,7 @@ An entry can need several rules. The hand-written RV32IM rules use three for con
 
 ### The catalogue
 
-`operation.rs` has 73 operations. 34 of them are the special ones that LLVM can make from 32-bit integers, with one 32-bit result. An ISA needs no rule for them. If there is one, the operation is legal and the rule selects it. If not, LLVM's legalizer writes it with others, exactly as before the catalogue had it. [Rule files](rules.md#special-integer-operations) says what each one gives.
+`operation.rs` has 73 operations. 34 of them are the special ones that LLVM can make from 32-bit integers, with one 32-bit result. An ISA needs no rule for them. If there is one, the operation is legal and the rule selects it. If not, LLVM's legalizer writes it with others, exactly as before the catalogue had it. [Rule files](rules.md#operations) says what each one gives.
 
 A test compares each meaning with LLVM's own code for the operation, for special and random operands. For seven there is no such code, and LLVM makes them only if they are legal. So their meanings are compared only with a separate calculation in Rust:
 
@@ -43,10 +43,17 @@ Left out, with the reason:
 
 | Operations | Why |
 |---|---|
-| `G_SMULFIX`, `G_UMULFIX`, `G_SDIVFIX`, `G_UDIVFIX` and their `SAT` versions | They have a constant scale. LLVM's documentation leaves the direction of rounding open, so they have no single meaning. |
+| `G_SMULFIX`, `G_UMULFIX`, `G_SDIVFIX`, `G_UDIVFIX` and their `SAT` versions | They have a constant scale. LLVM's documentation leaves the direction of rounding open, so they have no single meaning. The designer decided to leave them out (29 December 2026). |
 | `G_TRUNC_SSAT_S`, `G_TRUNC_SSAT_U`, `G_TRUNC_USAT_U` | The result has fewer than 32 bits. |
 | `G_SDIVREM`, `G_UDIVREM`, and additions, subtractions and multiplications with a carry or overflow flag | Two results |
 | `G_PTRMASK`, `G_PTR_ADD` | The same as `and` and `add`, whose rules select them |
+
+Plain C has no fixed-point numbers, but Clang's `-ffixed-point` and LLVM IR do. Without rules, this happens on every ISA:
+
+| Operation | A program that uses it |
+|---|---|
+| `G_SMULFIX`, `G_UMULFIX` | Compiles with LLVM's own code, which rounds down. The test runs it with 32 bits, and accepts both directions. With 64 bits, it is refused like the others. |
+| `G_SMULFIXSAT`, `G_UMULFIXSAT`, `G_SDIVFIX`, `G_UDIVFIX`, `G_SDIVFIXSAT`, `G_UDIVFIXSAT` | Is refused with an error that names the operation and the function. LLVM has no code for these in GlobalISel. |
 
 ### What the first version checks
 

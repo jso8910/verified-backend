@@ -271,3 +271,94 @@ fn check_instructions(isa: &str, tools: &Tools) {
         assert!(mnemonics.any(|m| m == *instruction), "{function}:{code}");
     }
 }
+
+/// Checks LLVM's operations on fixed-point numbers, which rules do not have. LLVM
+/// can write the two plain multiplications with others, up to 32 bits. The rest must be an error
+/// about the program, not one that looks like a crash of the compiler.
+pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
+    let function = |name: &str, intrinsic: &str, bits: u32, scale: u32| {
+        format!(
+            "define i{bits} @{name}(i{bits} %a, i{bits} %b) {{\n  \
+             %r = call i{bits} @llvm.{intrinsic}.i{bits}(i{bits} %a, i{bits} %b, i32 {scale})\n  \
+             ret i{bits} %r\n}}\n"
+        )
+    };
+    let unsupported = [
+        ("smul.fix", 64, "G_SMULFIX"),
+        ("umul.fix", 64, "G_UMULFIX"),
+        ("smul.fix.sat", 32, "G_SMULFIXSAT"),
+        ("umul.fix.sat", 32, "G_UMULFIXSAT"),
+        ("sdiv.fix", 32, "G_SDIVFIX"),
+        ("udiv.fix", 32, "G_UDIVFIX"),
+        ("sdiv.fix.sat", 32, "G_SDIVFIXSAT"),
+        ("udiv.fix.sat", 32, "G_UDIVFIXSAT"),
+    ];
+    for (intrinsic, bits, opcode) in unsupported {
+        let input = tools.write("fixed-point.ll", &function("f", intrinsic, bits, 15));
+        let output = tools.path("fixed-point.o");
+        let message = format!("the fixed-point operation {opcode} is not supported");
+        for level in ["-O0", "-O2"] {
+            let arguments = [level, "-c", "-o", output.to_str().unwrap()];
+            let run = tools.clang(&arguments, &input);
+            assert_error(&run, &message);
+            let is_crash = run.errors.contains("submit a bug report");
+            assert!(!is_crash, "{}", run.errors);
+        }
+    }
+
+    // An unsigned number can be only a fraction.
+    let multiplications = [
+        ("smul.fix", true, [0, 1, 15, 16, 31].as_slice()),
+        ("umul.fix", false, &[0, 1, 15, 16, 31, 32]),
+    ];
+    let mut functions = vec![];
+    let mut code = String::new();
+    for (intrinsic, is_signed, scales) in multiplications {
+        for scale in scales {
+            let name = format!("f{}", functions.len());
+            code += &function(&name, intrinsic, 32, *scale);
+            functions.push((name, is_signed, *scale));
+        }
+    }
+    let mut rng = StdRng::seed_from_u64(17);
+    let library = run::library(tools, "fixed-point-", &[]);
+    for level in ["-O0", "-O2"] {
+        let name = format!("fixed-point{level}.ll");
+        let arguments = [level, "-verify-machineinstrs"];
+        let program = run::compile(model, tools, &name, &code, &arguments, &library);
+        let mut caller = program.caller();
+        for (name, is_signed, scale) in &functions {
+            let mut inputs: Vec<[u32; 2]> = vec![];
+            for a in SPECIAL {
+                inputs.extend(SPECIAL.map(|b| [a, b]));
+            }
+            for _ in 0..500 {
+                // Numbers of all sizes, because large ones often overflow.
+                inputs.push([0; 2].map(|_| rng.random::<u32>() >> rng.random_range(0..32)));
+                inputs
+                    .push([0; 2].map(|_| (rng.random::<i32>() >> rng.random_range(0..32)) as u32));
+            }
+            let mut defined = 0;
+            for input in inputs {
+                let value = |word: u32| match is_signed {
+                    true => i128::from(word as i32),
+                    false => i128::from(word),
+                };
+                let product = value(input[0]) * value(input[1]);
+                let below = product >> scale;
+                let above = below + i128::from(below << scale != product);
+                // The result is undefined if it does not fit. LLVM leaves the
+                // direction of rounding open.
+                if [below, above].iter().any(|r| value(*r as u32) != *r) {
+                    continue;
+                }
+                defined += 1;
+                let found = value(run::call(&program, &mut caller, name, &input)[0]);
+                let is_right = found == below || found == above;
+                assert!(is_right, "{name}, scale {scale}: {input:x?} gives {found}");
+            }
+            assert!(defined > 200, "{name} had only {defined} defined results");
+        }
+    }
+    println!("fixed-point multiplications give the right results, and the rest are errors");
+}

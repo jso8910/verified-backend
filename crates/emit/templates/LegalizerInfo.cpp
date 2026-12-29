@@ -12,6 +12,7 @@
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/IR/DataLayout.h"
+#include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -82,6 +83,17 @@ bool eraseUnusedCopies(MachineInstr &MI) {
   for (MachineInstr *Copy : Copies)
     Copy->eraseFromParent();
   return true;
+}
+
+/// Reports an error about the program, and goes on without the value. LLVM's own
+/// error would look like a crash of Clang.
+void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
+  const Function &F = Builder.getMF().getFunction();
+  StringRef Name = Builder.getTII().getName(MI.getOpcode());
+  F.getContext().diagnose(DiagnosticInfoUnsupported(
+      F, "the fixed-point operation " + Name + " is not supported",
+      MI.getDebugLoc()));
+  Builder.buildUndef(MI.getOperand(0).getReg());
 }
 
 } // namespace
@@ -228,6 +240,14 @@ bool eraseUnusedCopies(MachineInstr &MI) {
   for (unsigned Opcode : {G_UAVGFLOOR, G_UAVGCEIL, G_SAVGFLOOR, G_SAVGCEIL,
                           G_CLMUL, G_SBFX, G_UBFX})
     DefinitionsOf(Opcode);
+  // Rules have no fixed-point operations. LLVM can write only two with others,
+  // and only up to 32 bits, because it needs a product of twice the size.
+  getActionDefinitionsBuilder({G_SMULFIX, G_UMULFIX})
+      .customIf(LegalityPredicates::scalarWiderThan(0, 32))
+      .lower();
+  getActionDefinitionsBuilder({G_SMULFIXSAT, G_UMULFIXSAT, G_SDIVFIX, G_UDIVFIX,
+                               G_SDIVFIXSAT, G_UDIVFIXSAT})
+      .custom();
 
   getActionDefinitionsBuilder({G_LOAD, G_STORE})
       .customIf(needsSplit)
@@ -305,8 +325,11 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
     legalizeJumpTable(MI, Builder);
   else if (MI.getOpcode() == G_VASTART)
     legalizeVAStart(MI, Builder);
-  else if (MI.getOpcode() != G_MERGE_VALUES || !eraseUnusedCopies(MI))
-    return false;
+  else if (MI.getOpcode() == G_MERGE_VALUES) {
+    if (!eraseUnusedCopies(MI))
+      return false;
+  } else
+    reportUnsupported(MI, Builder);
   MI.eraseFromParent();
   return true;
 }
