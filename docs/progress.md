@@ -22,7 +22,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
 | 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** ARM, OpenRISC, toyshort and Lanai pass on it. The other four run now, together with 10 and #34 | – |
 | 3 | [Undefined values](decisions.md#undefined-values) | **Being tested and read by a reviewer.** Without the fix, 16 of 29 test functions give a wrong result on each of OpenRISC, ARM and toyshort. The build with the fix runs. | – |
-| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built and reviewed.** The review found three points to correct before the merge, and Q117 | – |
+| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built and reviewed.** The review found points to correct before the merge, and they are being corrected | – |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | 3 for its merge. Its part for the work list waits for 4 |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
@@ -30,7 +30,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications is built, [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20), and reviewed: all costs are right, and its author fixes two small points. Waits for its last tests. The simulator is being changed | 4, only for its second part |
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** The other five ISAs run now, together with [#34](https://github.com/jso8910/verified-backend/pull/34) | – |
 | 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. **Reviewed:** four points are fixed, and the reviewer looks at them again. Its last tests wait for 10, and [the list of large programs](decisions.md#test-programs) is being added | 10 |
-| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10 | 10, 11 |
+| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10, and a clear error for [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | 10, 11 |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
 | 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
 
@@ -47,7 +47,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
 | [LLVM's wrong rule for saturating shifts](decisions.md#a-wrong-combining-rule-in-llvm) | Any time | Started on a branch, paused |
-| 13. [Large structures](decisions.md#large-structures-passed-by-value) | After 10, before the first full run with an LLM | Not started |
+| 13. [Large structures](decisions.md#large-structures-passed-by-value), and [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | After 10, before the first full run with an LLM | Not started |
 | 16. [Csmith](decisions.md#test-programs) | After 12 and 13, before the first full run with an LLM | Not started |
 | Longer versions of GCC's tests, random mixes and Csmith | Any time | |
 | [The cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation, and tests for seven mistakes in unit 1 | Any time | Not started |
@@ -114,10 +114,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q117](questions.md#q117-what-does-the-work-list-say-about-an-entry-that-it-could-not-decide), entries that the work list cannot decide | The merge of #29 |
-| [Q118](questions.md#q118-when-is-a-crash-with-very-many-arguments-fixed), a crash with very many arguments | Nothing now |
+None now.
 
 ## 3. Instructions
 
@@ -583,6 +580,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q113: [a cost for a single form of an instruction](decisions.md#costs-of-instructions)
 - 29 December 2026, Q114 and Q115: [AND, OR and NOT as whole numbers](decisions.md#a-fact-about-division), and [the time for whole numbers](decisions.md#proof-timeouts-)
 - 29 December 2026, Q116: [large test programs](decisions.md#test-programs), and [what happens if the short version takes too long](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026, Q117: [entries that the work list cannot decide are open](decisions.md#legalization)
+- 29 December 2026, Q118: [calls with very many arguments](decisions.md#calls-with-very-many-arguments) get a clear error first, and work later
 
 ## 5. Merged pull requests
 
@@ -734,7 +733,7 @@ Committed directly to main:
 - 29 December 2026: the review of #34 put 13 mistakes into Lanai's specification, one at a time. The programs from Google's backend noticed 9. Three of the others are in instructions that no program contains, and the fourth is the carry flag of shifts, although shifts run. So a form that ran is only checked as far as the program uses its results. The reader who compares 154 forms with the manual should also look at the flags of the other 89.
 - 29 December 2026: the fact about division is proved with the project's own code: 0.14 s for unsigned with whole numbers, and at most 0.07 s for each of the four signed cases. All four in one question take 9 to 12 s. 580 of 581 hand-written rules are proved with it, and only `clmul` stays unknown.
 - 29 December 2026: the test queue got long because too many commands claimed priority. Now only the units on the longest chain may do that.
-- 29 December 2026: a call with very many arguments stops the generated compilers, such as one with 257 on toyshort. [Q118](questions.md#q118-when-is-a-crash-with-very-many-arguments-fixed) has the details. The review of #29 found it.
+- 29 December 2026: a call with very many arguments stops the generated compilers, such as one with 257 on toyshort. [It is fixed later](decisions.md#calls-with-very-many-arguments). RV32IM fails in one program with 600, and Lanai in one with 8,300. The review of #29 found it.
 - 29 December 2026: #33 and #34 passed their tests alone, but one test failed on Lanai with both. #33 checks that `-g` does not change the object file, and #34 runs the same programs with the installed Clang, which does write debug information. The check now applies only to our own compiler.
 
 ## 7. Summaries
