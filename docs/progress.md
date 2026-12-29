@@ -318,6 +318,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q81: [undefined shifts in programs from Google's backend](decisions.md#independent-checks-of-the-isa-specifications) write a meaningless value, only in this check. TrueBit's interpreter may run, locked in.
 - 29 December 2026, Q82: [an undefined value becomes 0](decisions.md#undefined-values), directly after the merge of the prover
 - 29 December 2026, Q83 and Q84: [two more undefined or forbidden cases on Lanai](decisions.md#what-the-manuals-leave-open)
+- 29 December 2026: [one more try with TrueBit's interpreter](decisions.md#independent-checks-of-the-isa-specifications), and what happens if it fails
 
 ## 5. Merged pull requests
 

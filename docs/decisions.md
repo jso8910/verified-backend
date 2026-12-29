@@ -306,6 +306,7 @@ Decided on 29 December 2026. Not built.
   - [What a proof depends on](trust.md#how-well-each-isa-is-checked) says how far this goes.
 - **Undefined shifts in the programs from Google's Lanai backend** (29 December 2026): only in this check, such a shift writes a recognizable meaningless value, and the test prints how many programs did so. The simulator stays strict everywhere else.
 - **TrueBit's interpreter is locked in:** no network, a folder of its own, limits for memory and time, and no access to other files of the designer. Its code is read before it runs. If the safety check of Claude Code blocks it, nobody works around that: the designer gets the exact command.
+- **One more try with TrueBit's interpreter** (29 December 2026). Loads into `r0` and `r1`, and `subb` as the address of a load or store, may be left out, and are listed as not checked. If the safety check blocks it again, or the interpreter keeps crashing for other reasons, it is given up and removed. Then the programs from Google's backend are the independent check, [What a proof depends on](trust.md#how-well-each-isa-is-checked) lists the instructions that they never run, and an agent that did not write the specification compares those with the manual again.
 - **ARM forms that QEMU cannot compare,** or that behave differently there, are listed with the reason for each.
 - The official Sail model for RISC-V is not used.
 
