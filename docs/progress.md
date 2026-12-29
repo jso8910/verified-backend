@@ -275,6 +275,7 @@ None yet. Committed directly to main:
 - 29 December 2026: the tests `fixups`, `objects` and `other_assembler` wrote the same temporary files at the same time, and failed at random. Unit 1 found and fixed it. Work without that fix can still hit it.
 - 29 December 2026: the review of unit 1 found two older mistakes that matter for the prover. The list of possible registers left out a choice that LLVM makes, so a proof could have missed a case. And a pseudo-instruction could lack `@earlyclobber`, so that the compiler stopped with an error. Both are being fixed in unit 1. No wrong code was found.
 - 29 December 2026: unit 3 found that Clang puts a branch for 0 around `ctlz` and `cttz`, also if the instruction of the ISA handles 0. LLVM assumes that these operations are expensive. A hook of the target could tell it otherwise. Nobody works on this yet.
+- 29 December 2026: the cause of the crash with `pr58365.c`. LLVM's optimizer copies a structure with a `volatile` member as one vector, such as `<5 x i32>`, also in plain C. `splitStore` in `LegalizerInfo.cpp` treats it as a scalar, and an assertion fails. Tried from `-O1` up for RV32IM, ARM and Lanai. A vector of 4 words gives the error "unable to legalize instruction", which does not name the problem either. `-O0` works. The fix waits for unit 3, which changes the same file.
 
 ## 7. Summaries
 
