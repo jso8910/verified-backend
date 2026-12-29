@@ -1107,7 +1107,8 @@ fn check_changes_of_long_jumps(isa: &str, tester: &Tester, tools: &Tools) {
     let model = tester.model;
     let fp = mir_reg_of(model, model.abi.registers.frame_pointer);
     let flags = changed_flags(isa, model);
-    let mut options = rule_files::prefer_flags(isa, model);
+    let preferred = rule_files::prefer_flags(isa, model).into_iter();
+    let mut options: Vec<_> = preferred.map(|(_, option)| option).collect();
     options.push("-O0".into());
     for option in &options {
         for (keeps_flags, is_dynamic) in [(false, false), (true, false), (false, true)] {

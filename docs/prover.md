@@ -76,6 +76,7 @@ A value can be in every register that LLVM allocates, and in the stack pointer, 
 | Registers are in the classes of their operands, and differ as above | LLVM's register allocator |
 | A register that never changes, such as RISC-V's `x0`, has the value that the ABI states | The ABI and the ISA specification say so. Each read of it gives this value, before and after the rule. |
 | An instruction is at an aligned address | The assembler aligns it. Nothing is known about the distance between two instructions of a rule, because LLVM can insert others. |
+| The label of a branch is aligned like an instruction | An instruction follows it, or the end of the function |
 | The address of a symbol fits its relocation | The linker reports an error otherwise |
 | A word near the code is aligned, in reach, and holds the value | `WordPlacement.cpp` |
 | If two values are in one register before an instruction, they are equal | One register holds one value. This is used only after all requirements are shown. |
@@ -163,12 +164,7 @@ Both are [decided](decisions.md#details-of-proofs).
 
 ## What is trusted
 
-A proof is about one rule, not about the backend. These parts are only tested:
-
-- the ISA specification, the ABI and the meanings of operations
-- `Rules.cpp`, which matches rules, and the Rust code that writes its tables. [Between the instructions of a rule](#what-the-compiler-relies-on-besides-the-proofs), it must insert only what changes nothing else. It also uses commuted operands, swapped and opposite comparisons, and offsets of 0, which no rule mentions. A test proves these few facts once for all ISAs.
-- frames, calls, branches and all other templates, among them those that place words near the code, fill delay slots and check addresses in the linker
-- LLVM itself, Z3 and the prover's own code
+A proof is about one rule, not about the backend. [What a proof depends on](trust.md) lists everything that must be right for it to hold, how well each part is checked, and what no proof covers.
 
 ## How to test
 
@@ -181,7 +177,7 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | `cargo test -p rules --test rules` | The random tester's own tests. The prover gets the same rules, and must agree. |
 | `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. [Both the random tester and the solver](#comparing-random-inputs-with-the-solver) decide about each. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |
 | `cargo test -p cli --test generate` | A rule set in which every copy changes flags is refused if a rule needs a copy between its instructions |
-| `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. Long jumps also keep the frame pointer. An instruction that reads flags too early is an error. |
+| `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. For each of these rules, a small function shows that the compiler really uses it. Long jumps also keep the frame pointer. An instruction that reads flags too early is an error. |
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
 

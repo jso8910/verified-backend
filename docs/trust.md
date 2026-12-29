@@ -1,14 +1,14 @@
 # What a proof depends on
 
-**State:** describes the prover on the branch `prover`, which is reviewed but not merged. Update this page in the same change as anything it lists.
+**State:** describes the prover in `crates/prover`. Update this page in the same change as anything it lists.
 
 A rule with a proof is only as correct as what the proof builds on. This page lists all of it: what is claimed, what must be right for the claim to hold, how well each part is checked, and what no proof covers. [The prover](prover.md) explains how a proof works.
 
 ## The claim
 
-> For every choice of registers that LLVM can make, all values in them, all memory, and all constants and addresses to which the rule applies: if the behavior of the pattern is defined, the instructions do exactly what the pattern does, and change nothing else that LLVM may rely on.
+> For every choice of registers that LLVM can make, all values in them, all memory, and all constants and addresses to which the rule applies: if the behavior of the pattern is defined, the instructions do exactly what the pattern does, and change nothing else that LLVM may rely on. If only the result of the pattern is undefined, they may give any result, but still do nothing else.
 
-This holds **if** everything in the next three sections is right. It is a claim about one rule, never about the whole backend or a compiled program.
+This holds **if** everything in the next three sections is right. It is a claim about one rule, never about the whole backend or a compiled program. For a `rewrite` rule, it is about the operations of the replacement instead of instructions, and there are no registers yet.
 
 ## 1. The inputs
 
@@ -42,11 +42,13 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 | Reading and checking rules, `parse.rs` and `check.rs` | The rule that is proved is the one that is compiled |
 | Expressions of both sides, `tree.rs`, `number.rs`, `fits.rs` | Constants, conditions, accesses, and when each side is undefined |
 | Which registers LLVM can choose, `registers.rs` | A choice that is left out here is never proved |
-| The target model, with the code for sequences, products and relocations, `crates/model` | It joins the effects of several instructions, and says what each one changes |
+| The target model, with the code for sequences, products and relocations, `crates/model` | It joins the effects of several instructions, says what each one changes, and notices an access to memory that a specification leaves out |
 | The question to the solver, `crates/prover` | That the claims together mean what "The claim" above says |
 | The translation to Z3, in `isa-spec` | |
 | Z3 | That "no counterexample exists" is true. Z3 gives no proof that another program checks. |
 | Rust's compiler, its libraries and the computer | |
+
+The random tester and the evaluator of `isa-spec` are not on this list. A mistake there can make a correct rule count as wrong, but never makes a rule count as proved.
 
 **How it is checked:** rules that are wrong on purpose, automatically changed rules, and random inputs that must never contradict a proof. A second agent also tried to break it with rules of its own. [How to test](prover.md#how-to-test) has the details, and the parts that random inputs and the solver share.
 
@@ -62,10 +64,15 @@ So even after a run without a missed mistake, the prover is well tested, and not
 
 The prover assumes these facts. Generated C++, LLVM or the linker must make them true, and they are only tested:
 
+- A register that never changes, such as RISC-V's `x0`, has the value that the ABI states.
 - LLVM gives each operand a register of its class, and different registers where the rule or the ISA asks for it.
 - A rule is used only if its pattern matches, its condition holds and its numbers fit. C++ decides this with its own copy of the calculation.
+- C++ also uses rules for swapped operands of operations that commute, for swapped and opposite comparisons, and for an address without an offset. A test proves once for all ISAs that these are equal. That C++ uses them correctly is only tested.
+- If the ISA needs aligned accesses, the legalizer splits all others before a rule applies.
 - The tables in the compiler describe the same rule that was proved, and the assembler writes the instructions that the tables name.
-- Whatever LLVM or generated C++ inserts between the instructions of a rule changes nothing that is in use. Proofs of single rules do not show that rules work together.
+- Whatever LLVM or generated C++ inserts between the instructions of a rule changes nothing that is in use. Proofs of single rules do not show that rules work together. [The prover's page](prover.md#what-the-compiler-relies-on-besides-the-proofs) lists every place that inserts code. Nothing proves that this list is complete.
+- Instructions of a rule that pass a value in flags or in a fixed register stay together.
+- The instruction in a delay slot of a rule has no effect on the rule. The pass that fills these slots must keep this true.
 - Instructions and the labels of branches are at aligned addresses.
 - A symbol that does not fit its relocation is an error in the linker.
 - A word that the compiler places near the code is in reach, aligned, and holds its value.
@@ -89,7 +96,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 - A rule whose result the compiler puts in the stack pointer can move it to a wrong address for a moment. [An exact check](decisions.md#the-stack-pointer-inside-a-rule) is decided and not built.
 - Generated targets still accept rules without a proof, with an option for tests.
 - Proofs are not stored yet. Later, each has a hash of what it depends on, and runs again if that changes.
-- 371 automatically changed rules were still proved. An LLM looked at each one and found it harmless. No person has checked this list.
+- An automatic change of the hand-written rules gave 371 that were still proved, before the last fixes of the prover. An LLM looked at each one and found it harmless. No person has checked this list.
 - The specifications, the prover, the tests and the reviews were mostly written by LLMs, often the same model. The same misunderstanding could be in all of them. Checks against programs by other people count more for this reason.
 
 ## What may be said

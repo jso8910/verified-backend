@@ -2,6 +2,7 @@
 //! results with the same calculations in Rust.
 use std::{collections::HashSet, fmt::Write, fs, ops::Range, path::PathBuf};
 
+use ::rules::Rule;
 use emit::names;
 use isa_spec::machine::Endianness;
 use model::TargetModel;
@@ -11,7 +12,7 @@ use crate::{
     calls::{low_bits, words},
     codegen::fixture,
     frames, rules, run,
-    tools::Tools,
+    tools::{ElfFile, Tools},
 };
 
 /// How many different arguments each function gets.
@@ -626,7 +627,8 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     }
     check_products(isa, model, tools, &library);
     // Copies between the instructions of a rule must keep its flags.
-    for option in rules::prefer_flags(isa, model) {
+    for (rule, option) in rules::prefer_flags(isa, model) {
+        check_use(model, tools, &library, &rule, &option);
         for level in ["-O2", "-O0"] {
             for body in [(Body::Mixed(30), 100), (Body::Products(20), 20)] {
                 let arguments = [level, "-verify-machineinstrs", &option];
@@ -634,6 +636,31 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             }
         }
     }
+}
+
+/// LLVM uses a preferred rule where it may. Without this, a test that prefers it
+/// could pass without testing anything. The function needs a frame pointer,
+/// because only code before the expansion of pseudo-instructions may use a rule
+/// that is one itself.
+fn check_use(model: &TargetModel, tools: &Tools, library: &[PathBuf], rule: &Rule, option: &str) {
+    let source = fs::read_to_string(fixture("preferred.ll")).unwrap();
+    let compile = |level, options: &[&str]| {
+        let name = format!("preferred{level}{}.ll", options.concat());
+        let arguments = [&[level, "-verify-machineinstrs"], options].concat();
+        let program = run::compile(model, tools, &name, &source, &arguments, library);
+        let found = run::call(&program, &mut program.caller(), "sum", &[24]);
+        assert_eq!(found[0], 24 + 1000, "{arguments:?}");
+        let object = ElfFile::read(&tools.path(&format!("{name}.o")));
+        rules::count_uses(model, rule, &object.text)
+    };
+    compile("-O2", &[option]);
+    // At -O2, LLVM deletes a comparison that nothing reads.
+    let uses = [&[][..], &[option]].map(|options| compile("-O0", options));
+    assert!(uses[1] > uses[0], "{option}: {uses:?}");
+    println!(
+        "{option}: used {} times, and {} without it",
+        uses[1], uses[0]
+    );
 }
 
 /// LLVM keeps an operation behind a check of its operand. The simulator stops at
