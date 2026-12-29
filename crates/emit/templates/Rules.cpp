@@ -195,7 +195,8 @@ bool keepsDistinct(const Rule &R, ArrayRef<Register> Slots) {
 }
 
 /// Whether no instruction of the rule overwrites a value that is still needed.
-/// Slots without a register do not count.
+/// Written and Other do not count without a register. If the register of Copied
+/// is not known yet, this says no, which is always safe.
 bool keepsValues(const Rule &R, ArrayRef<Register> Slots) {
   return none_of(R.Overlaps, [&](const RuleOverlap &Overlap) {
     Register Written = registerOf(Overlap.Written, Slots);

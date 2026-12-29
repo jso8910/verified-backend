@@ -113,7 +113,10 @@ private:
 
 } // namespace
 
-/// Changes MI into an instruction that later passes know.
+/// Changes MI into an instruction that later passes know. GPR has no stack
+/// pointer, and code is only correct because of that: LLVM's coalescer could
+/// otherwise put it into a rule's instruction in place of a copy, without
+/// checking which registers that instruction overwrites early.
 bool @ID@InstructionSelector::becomes(MachineInstr &MI, unsigned Opcode) {
   MachineRegisterInfo &MRI = MF->getRegInfo();
   MI.setDesc(MF->getSubtarget().getInstrInfo()->get(Opcode));
