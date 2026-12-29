@@ -363,6 +363,9 @@ Committed directly to main:
 
 - 29 December 2026: GCC's tests on Lanai found a mistake in our simulator, and none in the compiler. It started programs with a stack pointer that is a multiple of 8. On Lanai, a call pushes the return address, so functions expect 4 below that, and everything on the stack was shifted by 4. Only `alloca-1` at `-O0` noticed. It is corrected on the branch `more-programs`. 5739 programs pass on Lanai. The rest waits for `known-crashes` or needs more than 500 million instructions.
 
+- 29 December 2026: a test of the compiler did less than it seemed. It prefers three rules that change flags, but in its random functions at `-O2` only one of them was in the final code. Now a test on the branch `random-first` fails if one of them is not used.
+- 29 December 2026: the full run of the changed rules will take about half an hour in the background share, estimated from about 200 rules for each of four ISAs. toymixed is not measured. Samples showed no contradiction. It starts on the final code, after [Q70](questions.md#q70-the-random-tester-contradicts-the-prover-may-it-be-corrected).
+
 ## 7. Summaries
 
 None yet.
