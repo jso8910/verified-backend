@@ -4,16 +4,29 @@ Only the designer answers these. The most urgent come first. Answer in the chat,
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## For the first runs, step 5
+## For phase A
 
-### Q18. Models and repetitions
+### Q32. Details of unit 1
 
-Put off by the designer on 29 December 2026: "let's worry about those experiments later". Which models write the rules in full runs, how often is each run repeated, and how are tokens weighted?
+The review of [registers that must differ](next-steps.md#1-operands-that-must-differ) found three choices that no decision covers. Recommended: keep all three.
 
-- Recommended: Sonnet 5.6 for every ISA, three times each, and Opus 5.6 three times on RV32IM to compare.
-- Recommended weights, in proportion to prices: input 1, writing to the cache 1.25, reading from it 0.1, output 5. The current prices are checked first.
+1. **In `isa-spec`, the list of encodings of an instruction form can contain words that are not instructions**, because a bit pattern cannot say "these two registers differ". Whoever uses the list must also check the pairs that must differ. The alternative is to list every allowed combination, which gives hundreds of patterns for each multiplication.
+2. **After registers are allocated, `Rules.cpp` skips a rule whose registers would be equal, and tries the next one.** If no rule is left, that is an error. The alternative is to stop at the first one.
+3. **Two branches count as opposites only if the same pairs must differ in both.** Otherwise reversing a branch could make an instruction that does not exist.
 
-Blocks only step 5. Asked again with the proposal of the runs.
+Blocks merging unit 1.
+
+### Q33. How to make the deliberate mistakes
+
+[A command puts mistakes into our own code](decisions.md#deliberate-mistakes-in-our-own-code), and the tests must catch them. Open is how.
+
+- **a. [cargo-mutants](https://github.com/sourcefrog/cargo-mutants), only for the files that decide whether a rule is correct (recommended).** It makes many small changes by itself, such as another operator or a function that returns a fixed value, so it also finds places that nobody thought of. Those files are the solver function in `isa-spec`, the code for sequences and registers, the rule check, the random tester and the prover. It needs no change to our code. It builds and tests once for each mistake, so it runs at the end of each phase and not in `cargo test`. Changes that make no real difference have to be sorted out by hand, with a reason for each.
+- **b. Our own list of mistakes.** Faster and exact, and it can contain subtle ones, such as a forgotten case. But it only finds what someone thought of, and breaks when the code changes.
+- **c. Both.**
+
+With a, reviewers still try subtle mistakes by hand, as they do now, and each one that the tests miss becomes a test.
+
+Blocks only this command, which would come at the end of phase A.
 
 ## Later
 

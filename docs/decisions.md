@@ -244,6 +244,12 @@ Chosen by Claude, and open to change.
 
 The last run of [step 5](next-steps.md#5-first-experiments) uses MicroBlaze. The designer left the choice to Claude on 28 December 2026. More ISAs can follow. A subagent writes its specification from the manual during phase B, in `isa-spec`. The coordinator learns only whether its tests pass, and the tool is not changed because of it.
 
+**Compared with GCC** (29 December 2026). After the runs, the benchmark programs are also compared with GCC's MicroBlaze backend: executed instructions in our simulator, and code size.
+
+- Both use the same C library, and the same floating-point library functions where possible. The report lists the differences, also in the options for the processor, such as whether it has a multiplier.
+- GCC optimizes in many places that this project does not touch. So this shows the distance to a mature compiler, not the quality of single rules.
+- It is prepared in phase B. Before the runs, only the subagent that writes the specification may see GCC's output. No LLM in a run ever sees it.
+
 ## Stand-in rules †
 
 Once they are proved, they move to `tests/hand-written-rules` with their proofs (decided on 28 December 2026), and are still [never used for a real backend](#a-run-uses-only-its-own-rules). If a rule in a file cannot be proved, that file still needs `--allow-unproved`, and the documents list the rule and the reason.
@@ -340,7 +346,8 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Subagents** cannot start subagents. They can ask the orchestrator to divide their area, and keep notes that it can read. It must not tell one subagent about the experiments of another, except that an agent that takes over an area gets the notes about it.
 - **Each submitted idea has a note of its own**, which the submission names. If the idea becomes worthwhile after its author is gone, the agent that then has the area gets this note.
 - **Several rounds.** New agents start in each round. They know the rules, but not the notes or experiments of earlier rounds. The highest number of rounds is a setting.
-- **Compaction** of an agent's conversation starts at 150,000 tokens, until measurements show a better value.
+- **Compaction** of an agent's conversation starts at 150,000 tokens, until measurements show a better value. Haiku 5.5 needs [less than 100,000](next-steps.md#costs-of-the-models) (29 December 2026).
+- **The first full runs** have [stages, rules and an evaluation](next-steps.md#5-first-experiments), decided on 29 December 2026.
 - **The budget is a number of weighted tokens.** A rate limit pauses a run, which continues by itself after the limit resets.
 - **Trials read the rules from a file**, so that LLVM is not built again for each one.
 - **Prompts** are text files in `prompts/`.
@@ -387,6 +394,14 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
   - Each profile keeps a hidden half. A group that is hidden in one profile is hidden in all.
   - The final report also shows the result for `general`.
   - Different kinds of embedded work come first. Servers and inference are ideas for the future, because version 1 has no floating-point or vector instructions.
+
+## Deliberate mistakes in our own code
+
+Decided on 29 December 2026. Not built. A command puts mistakes into the tool's own code and expects the tests to catch each one. A mistake that no test catches shows a missing test, which is then added. [How the mistakes are made](questions.md#q33-how-to-make-the-deliberate-mistakes) is open.
+
+This is about the tool's code. [Changing correct rules automatically](prover.md#how-to-test), which tests the prover, is separate.
+
+There is no long stress test, such as hours of random inputs, only for its own sake.
 
 ## Development †
 

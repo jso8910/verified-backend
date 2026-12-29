@@ -56,14 +56,63 @@ This design is decided (28 December 2026). The restriction belongs to the instru
 
 These are full runs. The agent that develops the tool runs them, but only when the designer tells it to (decided on 28 December 2026). When everything is ready, it says so, proposes the runs with a token budget for each, and waits. It runs them itself so that it sees all output. Afterwards it analyses the results, the logs and the [reports from agents](harnesses.md#reports-from-agents), and summarizes them for the designer.
 
-1. **`toymin`**, the smallest ISA. This tests the harness more than the LLM.
-2. **The other toy ISAs.** They were invented for this project, so no LLM can remember a backend for them. The hand-written rules are public, though, and later models could have seen them.
-3. **RV32IM, OpenRISC, Lanai and ARM.** Compare with the hand-written rules, and RV32IM also with LLVM's own backend.
-4. **[MicroBlaze](decisions.md#the-isa-that-nobody-used), an ISA that nobody used while building the tool.** This is the real test of the goal. Do not look at its results while changing the tool.
+The plan below is only about the selection harness, and was decided on 29 December 2026. The optimization harness gets a plan of its own for models before step 6, because its tasks are different. The main goal is to show that the tool works for any ISA. How cheap it can be comes second. Comparing models only serves to choose one.
 
-The LLM must not see the hand-written rules of the ISA that it works on, and [a run uses only its own rules](decisions.md#a-run-uses-only-its-own-rules).
+### Stages
 
-Measure for each run: how much of the work list is proved, unknown or missing, the number of attempts for each rule, tokens, cost and time, whether all program tests pass, and the size and speed of Embench. Repeat runs, because an LLM's answers vary. The comparison is what [the search](harnesses.md#the-search-runs-first) finds without an LLM. It shows what the LLM adds.
+Each stage starts only when the designer says so, after seeing the results of the one before, with a proposed token budget for the next.
+
+1. **Only the search, without an LLM,** on all eight ISAs. Report how many entries are left for each ISA. If few are left, propose fewer runs. This is also the baseline that shows what the LLM adds.
+2. **`toymin` once with Haiku 5.5**, to test the harness.
+3. **Haiku 5.5, Sonnet 5.6 and Opus 5.6, three times each, on two ISAs:** the one with the most entries left, and a toy ISA with enough entries left. Not RV32IM: the search probably solves most of it, and all models know LLVM's backend for it.
+4. **The model that the designer chooses after stage 3, three times on each of the other ISAs.** Compare RV32IM also with LLVM's own backend.
+5. **The same model, three times on [MicroBlaze](decisions.md#the-isa-that-nobody-used)**, which nobody used while building the tool. This is the real test of the goal. The tool does not change because of the results. Compare the benchmark programs also with [GCC's backend](decisions.md#the-isa-that-nobody-used).
+
+No LLM can remember a backend for the toy ISAs, because they were invented for this project. Their hand-written rules are public, though, and later models could have seen them.
+
+### Rules for all runs
+
+- The LLM must not see the hand-written rules of the ISA that it works on, and [a run uses only its own rules](decisions.md#a-run-uses-only-its-own-rules).
+- One model for each run, with its exact ID, and the same effort level for all models. The log has these and the version of Claude Code.
+- All models start with the same open entries, because the search finds the same rules. They are compared entry by entry. Every run is reported, also failed ones. Three runs show how much results vary, but not small differences.
+- The cost is recorded after each solved entry, so that models can be compared at any budget.
+
+### What to evaluate
+
+The tasks are evaluated separately, not only as one total:
+
+- by kind: constants, loads and stores, comparisons and branches, frames and copies, arithmetic, and operations that the ISA has no instruction for
+- required and optional entries
+- by difficulty: the number of instructions in the shortest known solution
+
+For each: entries solved, attempts, cost, and quality compared with the hand-written rule, where there is one. MicroBlaze has none. The report gives counts, not only percentages, because some groups are small.
+
+For each run also: how much of the work list is proved, unknown or missing, tokens and time, whether all program tests pass, and the size and speed of [the benchmark programs](testing.md#benchmark-programs), with [the warning about them](../README.md).
+
+### Is a cheaper model first worth it?
+
+Stage 3 has the data for this, without extra runs (decided on 29 December 2026). For each kind of task, compare starting with Haiku and moving up with starting with Sonnet:
+
+- **Expected total cost**, including failed attempts. A high failure rate alone does not matter: at the same number of tokens for each entry, Haiku costs 10 to 20 times less than Sonnet, so solving about 1 entry in 10 could already pay for itself. A failed attempt can use more tokens than a successful one, up to the limit, so use the measured numbers.
+- **Time.** Failed attempts take time too.
+- **Quality of the rules.** The stronger model never sees an entry that Haiku solved badly.
+
+The answer can differ by kind. Haiku might be good at constants and fail at comparisons, and would then start only the constants. The groups are small, so the result is a first estimate. It also assumes that the stronger model does as well after a failed attempt as from the start.
+
+### Costs of the models
+
+Dollars for a million tokens, from [Anthropic's price list](https://platform.claude.com/docs/en/about-claude/pricing) on 29 December 2026. Check it again before the runs.
+
+| Model | Input | Output | Read from the cache | Write to it, 5 minutes | Write to it, 1 hour |
+|---|---|---|---|---|---|
+| Haiku 5.5, prompts up to 100,000 tokens | 0.10 | 0.50 | 0.01 | 0.125 | 0.20 |
+| Haiku 5.5, longer prompts | 0.50 | 2.50 | 0.05 | 0.625 | 1 |
+| Sonnet 5.6 | 2 | 10 | 0.10 | 2.50 | 4 |
+| Opus 5.6 | 4 | 20 | 0.20 | 5 | 8 |
+
+- **The weights of the budget depend on the model.** Input is 1 and output 5 for all three. Reading from the cache is 0.05 for Opus and Sonnet, and 0.1 for Haiku. Writing to it is 1.25 if it is kept for 5 minutes, and 2 for an hour. Check which one Claude Code uses.
+- **Models are compared in dollars at these prices**, not in weighted tokens. Input and output cost 20 times more with Sonnet than with Haiku, and 40 times more with Opus. Reading from the cache costs 10 and 20 times more.
+- **Haiku's conversations must stay under 100,000 tokens.** A longer prompt costs 5 times more, and tokens from the cache count too. [Compaction](harnesses.md#budget-rate-limits-and-context) starts at 150,000, and Claude Code's setting cannot go below 100,000. Check whether that is enough. If not, propose a solution.
 
 To add an ISA today, someone has to write its specification in Rust, and add it to `targets()` in `crates/cli/src/lib.rs`. Whether an LLM may also draft the specification is a separate question. No proof could check it, because every proof starts from it.
 
@@ -89,6 +138,7 @@ Ideas of the designer for later. Nobody works on them now, and they need a desig
 
 - **A tool that finds the costs of instructions** (29 December 2026). The user describes a processor, for example by its name or the repository with its code, and an LLM agent answers with the timing of each instruction. Today, [the designer defines these numbers](decisions.md#combining-).
 - **Rules that jump over their own instructions** (29 December 2026). Only the last instruction of a rule may jump. Look at this again if many ISAs lack rules for minimum, maximum or `select`, which such a jump could write on an ISA without conditional instructions. The prover would have to follow both ways.
+- **A cheaper model first** (29 December 2026), an idea for the final product and not only an experiment. Start an entry with a cheaper model, and move up to a stronger one if it finds no rule within the token limit for an entry. A weaker model cannot make a rule wrong, because every rule is proved. Whether to start with Haiku, and for which kinds of tasks, depends on [stage 3](#is-a-cheaper-model-first-worth-it). If Haiku fails so often that this does not pay off, start with Sonnet.
 
 ## Future experiments
 

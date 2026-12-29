@@ -10,8 +10,8 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
 - **In progress:** wave 1.
-  - Unit 1 is built and in review: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25).
-  - Unit 2 is built, and its review comes next: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist.
+  - Unit 1 is reviewed, and its author fixes what the review found: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25).
+  - Unit 2 is built and in review: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist.
   - Unit 3 is being built.
 - **Next:** review and merge them, then wave 2.
 - **Also to do before phase B:** propose a table of instruction costs for each ISA. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
@@ -32,6 +32,7 @@ Each unit is one subagent and one pull request in each repository that it change
 | 3 | 6. Records and tests of the prover | 2 | verified-backend | Stored proofs, `vb generate` without `--allow-unproved`, automatic changes to correct rules, every input of a toy ISA, splitting into cases, measured times. High effort. |
 | 3 | 7. Finding operations | 3 | verified-backend | Compares every instruction form with every operation, and proves the matches |
 
+- At the end of the phase, [deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests.
 - Unit 7 finds only what one instruction does. Sequences belong to the search in step 4.
 - The default timeout is a question for later: the times of unit 6 come first, then a proposal.
 - Two things in existing code must not reach the prover. `Z3EquivalenceManager` ignores some writes to the stack, and the prover must report every write. The random tester skips inputs for which a replacement is undefined, and unit 4 fixes that.
@@ -46,7 +47,8 @@ All are in [questions](questions.md), with options, a recommendation and what th
 
 | Questions | Block |
 |---|---|
-| [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
+| [Q32](questions.md#q32-details-of-unit-1), details of unit 1 | Merging unit 1 |
+| [Q33](questions.md#q33-how-to-make-the-deliberate-mistakes), how to make the deliberate mistakes | Only that command |
 | [Q30](questions.md#q30-two-inputs-that-must-differ), two inputs that must differ | Nothing |
 
 ## 3. Instructions
@@ -211,6 +213,10 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q28: [groups of programs and the hidden half](decisions.md#test-programs), and evaluating whether the benchmark is representative
 - 29 December 2026, Q29: [named profiles](decisions.md#test-programs), and [an experiment with two of them](next-steps.md#future-experiments)
 - 29 December 2026, Q31: [how a sequence of instructions becomes expressions](decisions.md#prover), and clear reasons for refused instructions
+- 29 December 2026, Q18: [the first full runs](next-steps.md#5-first-experiments), their stages, models, evaluation and costs, and [an experiment that starts with Haiku](next-steps.md#future-experiments)
+- 29 December 2026: [MicroBlaze is also compared with GCC](decisions.md#the-isa-that-nobody-used)
+- 29 December 2026: correction to Q18. Starting with a cheaper model is [an idea for the product](next-steps.md#future-wishes), not only an experiment, and [stage 3](next-steps.md#is-a-cheaper-model-first-worth-it) decides about it
+- 29 December 2026: [deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests, and there is no long stress test
 
 ## 5. Merged pull requests
 
@@ -222,6 +228,7 @@ None yet. Committed directly to main:
 
 - 29 December 2026, known bug: `pr58365.c` of GCC's torture tests, at `-O2` for RV32IM, fails an assertion in LLVM (`Res.getLLTTy(*getMRI()).isScalar() == ...`). It should compile, or be refused with an error that names the problem. Found with an older build while looking for [more test programs](decisions.md#test-programs). Not analyzed yet.
 - 29 December 2026: the tests `fixups`, `objects` and `other_assembler` wrote the same temporary files at the same time, and failed at random. Unit 1 found and fixed it. Work without that fix can still hit it.
+- 29 December 2026: the review of unit 1 found two older mistakes that matter for the prover. The list of possible registers left out a choice that LLVM makes, so a proof could have missed a case. And a pseudo-instruction could lack `@earlyclobber`, so that the compiler stopped with an error. Both are being fixed in unit 1. No wrong code was found.
 
 ## 7. Summaries
 
