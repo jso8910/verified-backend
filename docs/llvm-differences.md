@@ -61,6 +61,7 @@ Generated targets use only GlobalISel, because its last pass can be replaced alo
 | Stack objects with more alignment than the stack has | An error |
 | Position-independent code | An error |
 | Thread-local variables | An error |
+| Calculations with vectors | An error. Copies work. |
 | Debug information | A warning. `-g` has no other effect. |
 
 [Decisions](decisions.md) lists what version 1 supports, and [unsupported ISAs](unsupported.md) what the generator refuses.

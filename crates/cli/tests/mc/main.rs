@@ -5,6 +5,7 @@ mod branches;
 mod calls;
 mod clang;
 mod codegen;
+mod copies;
 mod forms;
 mod frames;
 mod operations;
@@ -55,7 +56,7 @@ checks! {
     clang_calls: |t| clang::check(t.model.abi, t.tools);
     lowered_calls: |t| calls::check(t.model, t.tools);
     codegen_scaffolding: |t| codegen::check(t.model, t.machine_number, t.tools);
-    unsupported_features: |t| codegen::check_unsupported(t.tools);
+    unsupported_features: |t| codegen::check_unsupported(t.model, t.tools);
     combining: |t| codegen::check_combining(t.model, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
     single_function: |t| run::check(t.model, t.tools);
@@ -68,6 +69,7 @@ checks! {
     undefined_values: |t| select::check_undefined(t.model, t.tools);
     special_operations: |t| operations::check(t.isa, t.model, t.tools);
     fixed_point: |t| operations::check_fixed_point(t.model, t.tools);
+    wide_copies: |t| copies::check(t.model, t.tools);
     round_trips: |t| forms::check(t.model, t.tools);
     objects: |t| forms::check_object(t.model, t.machine_number, t.tools);
     fixups: |t| relocations::check(t.model, t.machine_number, t.tools);
