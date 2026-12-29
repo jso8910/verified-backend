@@ -63,12 +63,20 @@ The generator refuses an ISA in either of these cases:
 
 ## Vectors in C
 
-Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for every target. It is not part of any ABI here:
+Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for every target:
 
 - Vectors can be copied, and their elements read and written.
-- Calculations with vectors are errors. So are functions that get or return a vector in registers, as most ABIs do for small ones. The error names the operation, and the function.
-- `_Alignof` of a vector is the size of one element. With GCC it is often the size of the whole vector.
-- So a structure with a vector can have another layout than with another compiler. Code from two compilers should not share it.
+- Calculations with vectors are errors. So are functions that get or return a vector in registers. The error names the operation, and the function.
+- A vector is aligned like its elements. [Whether this stays is open](questions.md#q77-the-alignment-of-vectors-again-the-reason-was-wrong), because it differs from two ABIs:
+
+| ISA | Alignment of vectors in the ABI | Ours |
+|---|---|---|
+| RV32IM | [That of the elements](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/96c634b/riscv-cc.adoc) | The same |
+| ARM | [8, for vectors of 8 and 16 bytes that map to its containerized vectors](https://github.com/ARM-software/abi-aa/blob/47ff1c9/aapcs32/aapcs32.rst) | **Differs** |
+| OpenRISC | 8, for vectors of 8 bytes (table 17-2 of the [manual](https://github.com/openrisc/doc)) | **Differs** |
+| Lanai | We know no document | |
+
+LLVM's own compiler for RISC-V also differs from that ABI: it aligns vectors to their size. If the alignment differs, a structure or array with a vector can have another layout, so code from two compilers must not share it.
 
 This does not affect C without the extension.
 

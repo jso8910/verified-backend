@@ -6,74 +6,62 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q70. The random tester contradicts the prover. May it be corrected?
+### Q76. When are "nearly all" inputs of a rule skipped?
 
-[Your rule](decisions.md#random-inputs-and-the-prover) is that work on both stops until you have seen a contradiction. This one was found on 29 December 2026, by the review of the branch `random-first`.
+[Decided](decisions.md#random-inputs-and-the-prover): if nearly all random inputs of a rule are skipped, the tester says so instead of reporting a pass. The number was to be proposed after measuring.
 
-- **The rule:** on toyshort, `(sub #a #b)` loads two words that the compiler places near the code, and subtracts them. The solver says proved, and random inputs say wrong.
-- **The cause is in the random tester.** It puts each word at a random place, and sometimes both at the same one. Then the second word overwrites the first. `WordPlacement.cpp` never does this, and the solver knows it. The coordinator read the code and agrees with the reviewer.
-- **What is affected:** the tester could call a correct rule wrong. No wrong rule could count as proved, and no hand-written rule has two such words.
+An input is skipped if the rule does not apply to it, or if C does not define the result. Each of the 581 hand-written rules got inputs until 1,000 had passed:
+
+| Skipped inputs for each one that passed | Rules |
+|---|---|
+| 0 | 241 |
+| up to 3 | 171 |
+| 3 to 19 | 156 |
+| 19 to 99 | 12 |
+| 252 | 1 |
+
+The highest one is `add_inverted` on ARM, because its constant must fit after all bits are inverted. A rule of the reviewer that only applies to the constant 50 skips 3,227.
 
 Options:
 
-- **a. Correct the tester (recommended).** It skips an input if a word overlaps another one, or memory that the pattern reads, with other bytes. The rule becomes a permanent test, on toyshort and ARM.
-- **b. Change nothing,** and refuse rules with two such words. An LLM could then not use some correct rules.
+- **a. More than 1,000 skipped inputs for each one that passed (recommended).** This is 4 times above the highest hand-written rule, and 3 times below the example.
+- **b. 500.** Stricter, but only 2 times above `add_inverted`.
+- **c. 100.** `add_inverted` would then fail, although it passed for 1,000 inputs.
+
+In `vb check-rules`, such a rule is an error. In `vb prove`, the solver still decides, and the counts are shown with its answer.
 
 Blocks the merge of the prover.
 
-### Q71. Comparing the ISA specifications with an independent source
+### Q77. The alignment of vectors, again: the reason was wrong
 
-A mistake here is the worst kind, because [the prover cannot notice it](trust.md#1-the-inputs).
+[You approved](decisions.md#applying-rules-) that vectors are aligned like their elements (Q56). **The question gave you a wrong reason: "None of our ABIs says anything about vectors".** Three of the four real ones do. This only concerns programs that use GCC's vector extension:
 
-| ISA | What exists | Without an independent check of the effect |
-|---|---|---|
-| ARM | Only programs in QEMU. TAILOR compares ARM with an interpreter, but not here. | All, until the trial below |
-| RV32IM | A second description from the manual, written in the same project | All 47 instructions |
-| OpenRISC | QEMU, 1,387 cases | `l.nop` with a number other than 0. QEMU contradicts the manual for one flag each of `l.sub` and `l.mulu`. |
-| Lanai | A second description, as for RV32IM. No emulator exists. | All |
+| ISA | What the ABI says | Clang and GCC here, for 8, 16 and 32 bytes of `int` | Our decision |
+|---|---|---|---|
+| RV32IM | [Like the elements](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/96c634b/riscv-cc.adoc) | Clang: 8, 16, 32 | 4, as the ABI says |
+| ARM | [8, for vectors of 8 and 16 bytes](https://github.com/ARM-software/abi-aa/blob/47ff1c9/aapcs32/aapcs32.rst) | Both: 8, 8, 8 | 4, **which differs** |
+| OpenRISC | [8, for vectors of 8 bytes](https://github.com/openrisc/doc) (table 17-2) | No compiler here to compare | 4, **which differs** |
+| Lanai | No ABI document is known | Clang: 8 and 16, 32 not tried | 4 |
 
-**A trial for ARM found no mistake.** 17,191 random cases ran in our evaluator and in QEMU, as two different processors. All registers, flags and memory were equal, except in one case of a form that copies the saved status register, which `isa-spec` already marks as not described. It compared 613 of the 614 forms that never write the PC. For the 301 others, it saw only cases without a jump. Instructions that were wrong on purpose were noticed. Running the cases takes QEMU less than a second.
+If the alignment differs, a structure or array that contains a vector can have another layout than in code from another compiler. Then the two cannot share it.
 
-- **a. QEMU for ARM and RV32IM, and another compiler for Lanai (recommended).** ARM and RV32IM get recorded results like OpenRISC, now also with jumps. For Lanai, Google's own backend in Clang compiles test programs, and our simulator runs them. If we misunderstood an instruction, they give wrong results. That is weaker, because it reaches only instructions that Clang uses, and it is not tried yet. Needs no new tool.
-- **b. Also the official Sail model for RISC-V.** It is closer to the manual than QEMU, but a new tool, and only for the ISA with the simplest instructions. No official Sail model for the ARM7TDMI turned up. The official RISC-V tests need a machine mode that our simulator lacks, and have fixed values instead of random ones.
-- **c. Nothing more.**
+For OpenRISC, the manual is not clear. Its stack is only aligned to 4, and the ABI also uses 4 for `long long`, because no 32-bit processor needs 8. It mentions a vector extension that may need more, which our version does not have.
 
-Does not block the prover. It could start as soon as an agent is free.
+Options:
 
-### Q72. Random mixes of rules, and hard conditions
+- **a. Follow the ABI on ARM, and keep the rest (recommended).** ARM aligns vectors of 8 bytes and more to 8, which its stack allows. The other ISAs keep the alignment of the elements, OpenRISC with a note in the documentation. The value comes from the ABI description in `isa-spec`. It needs a trial, to see that LLVM's copies of structures still work.
+- **b. Also use 8 on OpenRISC.** This follows the table, but local vectors would then be an error, because the stack is only aligned to 4.
+- **c. Keep the decision for all ISAs,** with the right reason and a documented difference on ARM.
 
-[Proofs of single rules do not show that rules work together](trust.md#3-what-a-proof-assumes-about-the-compiler), so this is the only check of that. Two parts, best in one unit:
+Blocks the merge of the known crashes (#33), because the alignment is part of it.
 
-1. **A hidden option of the compiler picks at random** among all rules that fit, from a seed. It needs no new LLVM build for each mix. The changed rules that were proved join in one additional build. Hand-written rules compete a lot: on RV32IM, 48 of 65 share their operation with another rule, and on ARM 75 of 90.
-2. **Three more hidden options for hard conditions:** leave only a few registers, make every stack frame larger by a given size, and pretend that jumps reach less far. All test programs then meet these conditions, also with part 1.
+### Q78. Small vectors as arguments and results of functions
 
-**What exists:** an option that prefers one given rule, used for rules that change flags. Random functions with more values than registers, one large frame, and long jumps in handwritten machine code. Three C programs, `reg_spill`, `big_frames` and `long_branch`. All of them use the normal choice of rules, and none combines the conditions.
+Today this is a clear error, for example for `v f(v *a)` with a vector of two `int`. Four of GCC's tests need it. [Calculations with vectors](decisions.md#calculations-with-vectors) work without it, as long as no vector is passed to or returned from a function.
 
-**Cost:** a small change to the C++ templates, and time to run. The number of seeds is proposed after measuring. A few run with the normal tests, and more in the background with your limit of 10 hours.
+- **a. Keep the error in version 1 (recommended).** It is rare in embedded C.
+- **b. Do what each ABI says.** RISC-V passes a vector like a structure, so up to 8 bytes in registers and larger ones by address. ARM uses two or four registers. OpenRISC and Lanai keep the error.
 
-- **a. Both parts, after the merge of the prover (recommended).** Part of phase A.
-- **b. Only part 1.**
-- **c. Neither.**
+Passing each element like an argument of its own is not an option, because it contradicts the ABI of RISC-V, for example for vectors of 16 bytes.
 
-### Q73. Csmith at the end of phase A instead of in phase B?
-
-[Decided](decisions.md#test-programs) is phase B. Nothing is built. GCC's tests are mostly old bugs of other compilers, and Embench and TACLeBench are normal programs. Csmith adds combinations that nobody wrote by hand.
-
-- **a. The end of phase A (recommended).** Q72 can use the same programs. In phase B, a mistake in the compiler would look like a mistake in a rule, and cost tokens. It starts after the known crashes, the clear errors and the large structures are merged, or it finds the same problems again. Phase A takes longer.
-- **b. Phase B, as decided.**
-
-Either way, Csmith is built from source at a fixed revision. The number of programs is proposed after measuring.
-
-### Q74. Attacks on the harness before its first full run
-
-**What is planned:** a scripted client with good, wrong and malformed submissions, and [rules for the tool](harnesses.md#rules-for-the-tool). Attacks on purpose are not planned. A first try shows that they are useful: a rule with 200,000 nested operations crashes `vb check-rules`. In the harness, that would stop the server for all agents.
-
-- **a. Yes (recommended).** An agent that did not write the harness writes the attacks. They run in `cargo test` without an LLM. The first full run waits until all of them fail.
-  - **Unproved rules:** use the proof of another rule, ISA or version, change a rule while it is being proved, and report a proof that timed out.
-  - **Hidden programs:** ask for them by name or path, and look for them in results, error messages, logs and the time of answers.
-  - **Budget:** many calls at once, stopping and continuing, a new agent for each call, and one submission that keeps the solver busy.
-  - **Broken input:** huge, deeply nested or cut-off, and names that contain instructions for an LLM.
-  - **Access:** no key, or that of another run.
-- **b. Only what is planned.**
-
-Limits for the size of a submission are a decision of their own. Claude proposes them with the harness.
+Blocks nothing.
