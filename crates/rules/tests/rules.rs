@@ -410,7 +410,8 @@ fn a_rewrite_keeps_the_kind_of_operation() {
 fn cases_that_the_manual_does_not_define() {
     let or1k = || (isa_or1k::machine(), isa_or1k::abi::abi());
     let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
-    // The pattern is undefined in the same cases.
+    // The pattern is undefined in the same cases. For `shl` that is only its
+    // result, so the rule must be refused. The prover (unit 4) makes this stricter.
     check(
         or1k(),
         "select divs\n (divs $a $b)\n DIV rd=$dst ra=$a rb=$b",
