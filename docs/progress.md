@@ -302,6 +302,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q73: Csmith at [the end of phase A](decisions.md#test-programs)
 - 29 December 2026, Q74: [attacks on the harness](decisions.md#attacks-on-the-harness) before its first full run
 - 29 December 2026: [rules that change less](decisions.md#rules-that-change-less) are preferred
+- 29 December 2026: [a measurement after step 6](next-steps.md#7-is-a-peephole-step-worth-it) shows whether peephole rules are worth it
 
 ## 5. Merged pull requests
 

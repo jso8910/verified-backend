@@ -12,6 +12,7 @@ The deterministic parts are built and tested. What is missing is the part that g
 | [4. Selection harness](#4-selection-harness) | LLMs can submit selection rules, and nothing else | [Harnesses](harnesses.md#selection-harness) | 2, 3 |
 | [5. First experiments](#5-first-experiments) | A backend whose rules all come from an LLM, with measurements | Below | 4 |
 | [6. Optimization harness](#6-optimization-harness) | Faster code for each ISA: larger patterns and `combine` rules | [Harnesses](harnesses.md#optimization-harness) | 2, 5 |
+| [7. Is a peephole step worth it?](#7-is-a-peephole-step-worth-it) | A measurement. Nothing gets built | Below | 6 |
 
 ## What exists already
 
@@ -126,6 +127,21 @@ Decided on 29 December 2026. This work comes after phase A:
 [Its design](harnesses.md#optimization-harness) includes the [experiment](harnesses.md#experiment-areas-or-a-message-board) that compares two ways for agents to work at the same time.
 
 **Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a proved rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
+
+## 7. Is a peephole step worth it?
+
+Decided on 29 December 2026. This is only a measurement, and nothing gets built.
+
+**When:** after the first full runs of the optimization harness on RV32IM and ARM, with their final rules. Not earlier, because larger selection patterns and `combine` rules remove many redundancies by themselves. It needs no new run with an LLM.
+
+**What:** a peephole rule replaces a few instructions by better ones after selection. An example is ARM's `sub` and then `cmp` with 0, which `subs` can replace. Real backends have handwritten C++ for this. Here it could be a third kind of rule, from instructions to instructions, which is proved like the others and found by the search or an LLM.
+
+**How:** look at the most executed code of the visible benchmark programs on both ISAs, after all of LLVM's own cleanup. List the redundancies between instructions of different rules. For each one, say
+
+- how many cycles it costs, as a share of the program, and
+- whether a larger selection pattern or a `combine` rule could remove it, or only a peephole rule.
+
+**Done when** the report gives the total gain that only peephole rules could reach, for each ISA. Then Claude asks the designer whether to build it, with a recommendation.
 
 ## After version 1
 
