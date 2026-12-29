@@ -89,6 +89,87 @@ fn toy_programs_run() {
     }
 }
 
+/// Whether a program finds its word again that is `below` the stack pointer. It moves
+/// the stack pointer `up` for a moment, and then runs `others` before it looks.
+fn keeps_a_word(abi: &Abi, below: i64, up: i64, others: usize) -> Result<bool, Failure> {
+    let toy = Toy::new(toymin::machine());
+    let store = [Value(1), Value(-below), Value(14)];
+    let load_again = [Value(2), Value(-below), Value(14)];
+    let [move_up, move_back] = [up, -up].map(|bytes| [Value(14), Value(14), Value(bytes)]);
+    let exit = [Value(2), Value(at(EXIT)), Value(13)];
+    let mut program = vec![
+        ZERO,
+        Inst("ADDI", &[Value(1), Value(13), Value(77)]),
+        Inst("ADDI", &[Value(14), Value(14), Value(-64)]),
+        Inst("SW", &store),
+        Inst("ADDI", &move_up),
+        Inst("ADDI", &move_back),
+    ];
+    program.extend((0..others).map(|_| Inst("NOP", &[])));
+    program.extend([Inst("LW", &load_again), Inst("SW", &exit)]);
+    let program = load(&toy, abi, &program);
+    // Nothing is wrong without interrupts.
+    assert_eq!(program.run(1000).unwrap().status, 77);
+    let exit = program.run_with_interrupts(1000)?;
+    assert_eq!(program.run_with_interrupts(1000).unwrap(), exit);
+    Ok(exit.status == 77)
+}
+
+/// The memory below the stack pointer can change after every instruction.
+#[test]
+fn interrupts() {
+    let mut abi = toymin::abi();
+    let keeps = |abi: &Abi, below, up, others| keeps_a_word(abi, below, up, others).unwrap();
+    // On the stack, and then above the stack pointer for a moment, and 4 bytes above.
+    assert!(keeps(&abi, 0, 0, 0));
+    assert!(!keeps(&abi, 0, 16, 0));
+    assert!(!keeps(&abi, -12, 16, 0));
+    assert!(keeps(&abi, -16, 16, 0));
+    // An interrupt overwrites 256 bytes.
+    assert!(!keeps(&abi, 240, 16, 0));
+    assert!(!keeps(&abi, 256, 16, 0));
+    assert!(keeps(&abi, 260, 16, 0));
+    // Nothing moves the stack pointer here, so only a random one comes, and only if
+    // the program takes long enough.
+    assert!(keeps(&abi, 4, 0, 0));
+    assert!(!keeps(&abi, 4, 0, 200));
+    // The ABI can protect an area.
+    abi.call.red_zone = 128;
+    for (below, is_kept) in [
+        (4, true),
+        (128, true),
+        (132, false),
+        (384, false),
+        (388, true),
+    ] {
+        assert_eq!(keeps(&abi, below, 0, 200), is_kept, "{below}");
+    }
+    // The stack pointer may be at the first address above the stack, but not higher.
+    assert!(!keeps(&toymin::abi(), 0, 64, 0));
+    let failure = keeps_a_word(&toymin::abi(), 0, 68, 0).unwrap_err();
+    assert_eq!(failure.reason, Reason::OutsideStack(STACK_TOP + 4));
+    // The stack has 1 MiB.
+    let toy = Toy::new(toymin::machine());
+    let run = |more: i64| {
+        let more = [Value(14), Value(14), Value(-more)];
+        let program = [
+            ZERO,
+            Inst("LUI", &[Value(1), Value(1 << 4)]),
+            Inst("SUB", &[Value(14), Value(14), Value(1)]),
+            Inst("ADDI", &more),
+            Inst("SW", &[Value(13), Value(at(EXIT)), Value(13)]),
+        ];
+        load(&toy, &toymin::abi(), &program).run_with_interrupts(1000)
+    };
+    assert_eq!(run(0).unwrap().status, 0);
+    let failure = run(4).unwrap_err();
+    assert_eq!(
+        failure.reason,
+        Reason::OutsideStack(STACK_TOP - (1 << 20) - 4)
+    );
+    assert_eq!((failure.pc, failure.steps), (CODE + 12, 3));
+}
+
 #[test]
 fn faults_are_reported() {
     let toy = Toy::new(toymin::machine());

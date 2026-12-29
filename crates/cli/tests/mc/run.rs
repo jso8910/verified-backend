@@ -183,6 +183,8 @@ pub fn library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
         .collect()
 }
 
+const MAX_STEPS: u64 = 500_000_000;
+
 /// Runs programs of the target.
 enum Machine<'a> {
     Simulator(&'a TargetModel<'a>),
@@ -235,10 +237,15 @@ impl Machine<'_> {
         library
     }
 
-    fn run(&self, tools: &Tools, program: &Path) -> Result<Exit, String> {
+    /// Only the simulator can act like interrupts.
+    fn run(&self, tools: &Tools, program: &Path, interrupts: bool) -> Result<Exit, String> {
         match self {
             Self::Simulator(model) => {
-                let exit = load(model, tools, program).run(500_000_000);
+                let program = load(model, tools, program);
+                let exit = match interrupts {
+                    true => program.run_with_interrupts(MAX_STEPS),
+                    false => program.run(MAX_STEPS),
+                };
                 exit.map_err(|failure| failure.to_string())
             }
             Self::Qemu(qemu) => {
@@ -291,16 +298,25 @@ fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[T
         let found = in_parallel(tests, |test| {
             let objects = test.objects.as_ref()?;
             let program = link(tools, &test.name, objects, &library, &[]);
-            let exit = machine.run(tools, &program)?;
-            if exit.status != 0 {
-                return Err(format!("exit status {}", exit.status));
-            }
-            let texts =
-                [&exit.output, &test.expected].map(|output| String::from_utf8_lossy(output));
-            let mut lines = texts[0].lines().zip(texts[1].lines());
-            match exit.output == test.expected {
-                true => Ok((exit.steps, ElfFile::read(&program).text.len())),
-                false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
+            let run = |interrupts| {
+                let exit = machine.run(tools, &program, interrupts)?;
+                if exit.status != 0 {
+                    return Err(format!("exit status {}", exit.status));
+                }
+                let texts =
+                    [&exit.output, &test.expected].map(|output| String::from_utf8_lossy(output));
+                let mut lines = texts[0].lines().zip(texts[1].lines());
+                match exit.output == test.expected {
+                    true => Ok((exit.steps, ElfFile::read(&program).text.len())),
+                    false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
+                }
+            };
+            match (run(true), &machine) {
+                (Err(error), Machine::Simulator(_)) => Err(match run(false) {
+                    Ok(_) => format!("only with interrupts: {error}"),
+                    Err(same) => format!("{error}\n  without interrupts: {same}"),
+                }),
+                (result, _) => result,
             }
         });
         if let Machine::Simulator(_) = machine {

@@ -188,7 +188,7 @@ A rule that was hardly tested must not look like one that passed. So there are t
 - **It applied to none of the inputs:** 5000 were skipped, and none passed.
 - **Nearly all inputs were skipped:** more than 1000 for each one that passed ([decision](decisions.md#random-inputs-and-the-prover)). The limit is one constant, `NEARLY_ALL` in `test.rs`.
 
-For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 581 hand-written rules, 241 skip nothing. All others except one skip at most 88 inputs for each one that passes. `add_inverted` on ARM skips 252, because its constant must fit after inverting all bits. A rule with `if c == 50` on RV32IM skips over 3000 (measured on 29 December 2026).
+For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 582 hand-written rules, 241 skip nothing. All others except two on ARM skip at most 88 inputs for each one that passes. `add_inverted` skips 252, because its constant must fit after inverting all bits, and `add_too_high_first` skips 268, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM skips over 3000 (measured on 29 December 2026).
 
 ## What is trusted
 
@@ -198,7 +198,7 @@ The meanings of the operations, the ISA specification, and the code that turns r
 
 - `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. Rules that apply to few inputs, or that load words near the code, have tests of their own. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code, and which operations commute.
 - `cargo test -p cli --test fits`: which numbers an operand can hold is decided in two ways. `select.rs` does it for known constants, and `fits.rs` for unknown ones, as an expression for the solver. The test compares both for every operand of every ISA.
-- `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists operations that no rule covers.
+- `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists operations that no rule covers. It also names the rules whose result the compiler never puts in the [stack pointer](prover.md#the-stack-pointer-between-two-instructions).
 
 ## Known gaps
 

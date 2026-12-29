@@ -30,6 +30,7 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 | `crates/prover` | Turns a rule into claims, and answers into counterexamples |
 | `crates/rules/src/tree.rs` | Says what a pattern or replacement calculates, which memory it accesses, and when it is undefined. The random tester uses it too. |
 | `crates/rules/src/registers.rs` | Says which registers LLVM can choose. The random tester uses it too. |
+| `crates/rules/src/stack_pointer.rs` | Says which steps of the stack pointer are [safe](#the-stack-pointer-between-two-instructions). The random tester uses it too. |
 | [`model::sequence`](target-model.md#sequences-of-instructions) | Turns instructions into expressions. It shows that they meet their requirements, for example that no division reaches a case that the manual leaves undefined, and never assumes it. |
 | [`isa_spec::claim`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md) | Asks Z3 whether an expression is always true, under assumptions and within a time limit |
 
@@ -66,7 +67,7 @@ There are two questions about a rule, and the random tester and the solver answe
 1. **Is it correct?** A rule that names `sp` as its result must also meet the two points above. Otherwise it is wrong.
 2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. `vb generate` asks this itself, and writes the answer into the table of rules (`MovesSP`) and into the register classes. It stops with an error if there is no answer within 60 seconds. If the prover cannot describe the rule, the answer is no.
 
-The second question is only asked about rules that write the stack pointer more than once if their result is there. With one write, it never has another value than its first and its last one. `rules::stack_pointer` counts the writes, and has the only definition of the two points. Of the hand-written rules, 12 on ARM and 12 on toymixed must never move the stack pointer. A test has the list.
+The second question is only asked about rules that write the stack pointer more than once if their result is there. With one write, it never has another value than its first and its last one. `rules::stack_pointer` counts the writes, and has the only definition of the two points. Of the hand-written rules, 13 on ARM and 12 on toymixed must never move the stack pointer. One of the 13, `add_too_high_first`, exists only to test this. A test has the list.
 
 ### Which registers a proof is about
 

@@ -5,16 +5,20 @@ mod common;
 use std::{collections::BTreeMap, time::Duration};
 
 use isa_abi::elf::{Range, Relocation};
+use isa_spec::evaluator::evaluate;
+use isa_spec::{evaluator::evaluate, semantic_matching::MachineState};
 use isa_spec::instruction_semantics::{
     Effect, Expr, OperandRef, Register, add, and_expr, constant, equal, extract, fixed_register,
     not_expr, read_fixed_register, read_memory, read_register_field, register_field, select, sub,
 };
+use isa_spec::semantic_matching::MachineState;
 use model::{Base, TargetModel};
 use prover::{Answer, NEVER, contradiction, decide, prove};
 use rules::{
     RESULT, Rule, RuleSet,
     operation::{OPERATIONS, Operation},
     registers::Registers,
+    stack_pointer,
     test::{About, Failure, Inputs, test, test_within},
 };
 
@@ -258,6 +262,78 @@ fn steps_of_the_stack_pointer() {
     fails((machine, abi), implicit, "in unsafe steps");
 }
 
+/// The definition of a safe step, compared with whole numbers.
+#[test]
+fn safe_steps() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let alignment = i64::from(abi.stack_alignment);
+    let is_safe = |first: u32, distances: &[i64]| {
+        let values = [&[0], distances].concat().into_iter();
+        let values =
+            values.map(|distance| constant(first.wrapping_add(distance as u32).into(), 32));
+        let safe = stack_pointer::is_safe(&model, &values.collect::<Vec<_>>());
+        let value = evaluate(&safe, &MachineState::default()).unwrap();
+        value.value == 1
+    };
+    let distances = [-1024, -16, -8, -4, -2, 0, 2, 4, 8, 16, 1024].map(|n: i64| n * alignment / 4);
+    let far = [(1 << 31) - alignment, alignment - (1 << 31)];
+    let distances = [&distances[..], &far].concat();
+    let limits = [
+        0,
+        0x100,
+        1 << 31,
+        (1 << 31) - 0x100,
+        0u32.wrapping_sub(0x100),
+    ];
+    let mut safe = 0;
+    for first in limits {
+        for last in distances.iter().copied().filter(|n| n % alignment == 0) {
+            assert!(is_safe(first, &[last]));
+            for step in distances.iter().copied() {
+                let expected = step % alignment == 0 && (0.min(last)..=0.max(last)).contains(&step);
+                assert_eq!(
+                    is_safe(first, &[step, last]),
+                    expected,
+                    "{first:#x} {step} {last}"
+                );
+                // It does not matter which step is wrong.
+                assert_eq!(is_safe(first, &[0, step, last, last]), expected);
+                safe += usize::from(expected);
+            }
+        }
+    }
+    assert!(safe > 100, "{safe}");
+    // Nothing is known if the first or the last value is not aligned.
+    assert!(is_safe(0x100, &[alignment * 4, 1]));
+    assert!(is_safe(0x101, &[alignment * 4, alignment]));
+}
+
+/// Whether a result may be in the stack pointer is never a guess.
+#[test]
+fn a_mark_needs_an_answer() {
+    let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let copy = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n";
+    let eq = "select is_equal\n (eq $a $b)\n CMP_R rn=$a rm=$b\n MOV_I rd=$zero imm=0\n \
+              MOV_I_COND rd=$zero -> $dst imm=1 cond=eq\n";
+    let mark = |text: &str, limit| {
+        let mut set = RuleSet::parse(&model, text).unwrap();
+        prover::mark(&model, &mut set, limit)?;
+        Ok::<_, String>(
+            set.rules
+                .iter()
+                .map(|rule| rule.moves_sp)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(mark(copy, Duration::ZERO), Ok(vec![Some(true)]));
+    let both = [copy, eq].concat();
+    assert_eq!(mark(&both, LIMIT), Ok(vec![Some(true); 2]));
+    let error = mark(&both, Duration::ZERO).unwrap_err();
+    assert!(error.contains("is_equal: it is not known"), "{error}");
+}
+
 /// The compiler never puts a result in the stack pointer that gets there in unsafe
 /// steps. Its own copies count. These are all of the hand-written rules like that.
 #[test]
@@ -298,7 +374,7 @@ fn results_that_are_never_the_stack_pointer() {
     let arm = (isa_arm::machine(), isa_arm::abi::aapcs32());
     assert_eq!(
         never_of!("arm7tdmi", arm),
-        format!("add_late select_product select_eq select_ne {selects}")
+        format!("add_late add_too_high_first select_product select_eq select_ne {selects}")
     );
     let toymixed = (toy_isas::toymixed::machine(), toy_isas::toymixed::abi());
     assert_eq!(

@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt::Write,
+    time::Duration,
 };
 
 use emit::names;
@@ -13,7 +14,9 @@ use model::{Access, Base, IdiomOperand, TargetModel};
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use rules::{
     Node, Rule,
+    number::Constants,
     operation::{Binary, Operation},
+    stack_pointer,
 };
 use sim::Program;
 
@@ -970,6 +973,117 @@ fn check_large_frame(tester: &Tester, tools: &Tools) {
     }
 }
 
+/// Sizes of stack objects for the rules that [`check_steps`] is about.
+const FAR: [i64; 2] = [100_000, 523_264];
+
+/// Some rules are correct for values, but would move the stack pointer in unsafe
+/// steps. LLVM prefers each of them here, and must still not use it for the stack
+/// pointer. The functions run with interrupts, which would notice it.
+fn check_steps(isa: &str, model: &TargetModel, tools: &Tools) {
+    let mut set = rule_files::read(isa, model);
+    set.rules.retain(|rule| {
+        far_constant(rule).is_some() && stack_pointer::is_open(model, rule).unwrap()
+    });
+    prover::mark(model, &mut set, Duration::from_secs(60)).unwrap();
+    for rule in set.rules.iter().filter(|rule| rule.moves_sp == Some(false)) {
+        let name = far_constant(rule).expect("only these are left");
+        let constants = |size: i64| Constants::from([(name.into(), -size)]);
+        let mut sizes = FAR.into_iter();
+        let size = sizes.find(|size| rule.applies(model, &constants(*size)) == Ok(true));
+        let size = size.unwrap_or_else(|| panic!("no size for {}", rule.name));
+        let option = format!("-{}-test-preferred-rule={}", model.names.triple, rule.name);
+        for level in ["-O0", "-O2"] {
+            check_steps_of(model, tools, rule, size, &constants(size), [level, &option]);
+        }
+        println!("{} is used, but not for the stack pointer", rule.name);
+    }
+}
+
+/// The constant of a rule that adds any constant to any value.
+fn far_constant(rule: &Rule) -> Option<&str> {
+    let Node::Operation(Operation::Binary(Binary::Add), operands) = &rule.pattern else {
+        return None;
+    };
+    match &operands[..] {
+        [Node::Register(_), Node::Constant(name)] => Some(name),
+        _ => None,
+    }
+}
+
+fn check_steps_of(
+    model: &TargetModel,
+    tools: &Tools,
+    rule: &Rule,
+    size: i64,
+    constants: &Constants,
+    [level, option]: [&str; 2],
+) {
+    let run = |kind: &str, source: &str| {
+        let name = format!("{kind}-{}{level}.ll", rule.name);
+        let arguments = [level, "-verify-machineinstrs", option];
+        let program = compile(model, tools, &name, source, &arguments, &[]);
+        let object = ElfFile::read(&tools.path(&format!("{name}.o")));
+        let uses = rule_files::count_uses(model, rule, constants, &object.text);
+        (program, uses)
+    };
+    let value = format!("define i32 @value(i32 %a) {{ %b = add i32 %a, -{size} ret i32 %b }}");
+    let (program, uses) = run("value", &value);
+    assert!(uses > 0, "{} is not used at {level}", rule.name);
+    let results = call(&program, &mut program.caller(), "value", &[size as u32 + 7]);
+    assert_eq!(results[0], 7);
+
+    // LLVM can add spill slots to the object, so one of these frames has the size
+    // that the rule is for.
+    let sizes = (0..=64).step_by(4).map(|less| size - less);
+    let functions = sizes.clone().map(|size| {
+        format!(
+            "define i32 @frame{size}(i32 %a, i32 %b) {{
+               %array = alloca [{size} x i8], align 4
+               %last = getelementptr i8, ptr %array, i32 {}
+               store volatile i32 %a, ptr %array
+               store volatile i32 %b, ptr %last
+               %x = load volatile i32, ptr %array
+               %y = load volatile i32, ptr %last
+               %difference = sub i32 %x, %y
+               ret i32 %difference
+             }}\n",
+            size - 4
+        )
+    });
+    let (program, uses) = run("frame", &functions.collect::<String>());
+    assert_eq!(uses, 0, "{} moves the stack pointer at {level}", rule.name);
+    let mut caller = program.caller().with_interrupts();
+    for size in sizes {
+        let results = call(&program, &mut caller, &format!("frame{size}"), &[50, 8]);
+        assert_eq!(results[0], 42, "{size} {} {level}", rule.name);
+    }
+
+    // Before register allocation, the new stack pointer is a value like any other,
+    // which LLVM then copies.
+    let dynamic = format!(
+        "define i32 @dynamic(i32 %a, i1 %again) {{
+         entry:
+           br label %loop
+         loop:
+           %memory = alloca i8, i32 {size}, align 4
+           %last = getelementptr i8, ptr %memory, i32 {}
+           store volatile i32 %a, ptr %memory
+           store volatile i32 1, ptr %last
+           %x = load volatile i32, ptr %memory
+           %y = load volatile i32, ptr %last
+           %sum = add i32 %x, %y
+           br i1 %again, label %loop, label %end
+         end:
+           ret i32 %sum
+         }}",
+        size - 4
+    );
+    let (program, _) = run("dynamic", &dynamic);
+    let mut caller = program.caller().with_interrupts();
+    let results = call(&program, &mut caller, "dynamic", &[41, 0]);
+    assert_eq!(results[0], 42, "{} {level}", rule.name);
+}
+
 fn check_alignment(tester: &Tester, tools: &Tools) {
     let alignment = 2 * tester.model.abi.stack_alignment;
     let ret = format!("    {}\n", return_mir(tester.model));
@@ -1379,4 +1493,5 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_delay_slots(&tester, tools, &mut rng);
     check_distinct(isa, model, tools);
     check_large_frame(&tester, tools);
+    check_steps(isa, model, tools);
 }

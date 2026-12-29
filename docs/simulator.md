@@ -10,6 +10,7 @@ It runs linked 32-bit ELF programs, using only the ISA specification (`isa_spec:
 let program = sim::Program::load(&machine, &abi, &elf_bytes)?;
 let exit = program.run(max_steps)?;
 let call = program.call("add", &[2, 3], max_steps)?;
+let exit = program.run_with_interrupts(max_steps)?;
 ```
 
 ## How it works
@@ -18,6 +19,16 @@ let call = program.call("add", &[2, 3], max_steps)?;
 - **`Program::run`** starts at `e_entry` with the stack pointer at `vb_stack_top`. It runs until a 4-byte store to `vb_exit`, a fault, or `max_steps`.
 - **Undefined cases.** Both stop with an error at an instruction that the ISA's manual does not define for these values, such as a division by 0 on OpenRISC. The specification calculates something there, but the hardware may do something else.
 - **`Program::call`** puts the arguments in the ABI's argument registers, and an unmapped address as the return address in its register or stack slot. It runs until the program counter has that address. Then it checks that the callee-saved registers, the stack pointer and the memory above the first stack pointer are unchanged.
+
+### Interrupts
+
+An interrupt of a real system can come after every instruction, and uses the stack below the stack pointer. A program that keeps data there works in every other test. `run_with_interrupts`, and `caller().with_interrupts()` for single functions, act like that:
+
+- **When:** after every instruction that changes the stack pointer, and at random after 1 to 199 others. The moments are the same in every run.
+- **What:** random bytes overwrite 256 bytes below the stack pointer. If the ABI protects an area there (`call.red_zone`), they come below that area. Only OpenRISC has one, of 128 bytes.
+- **An error** if the stack pointer leaves the stack.
+
+A correct program does exactly the same as without interrupts. The numbers are guesses. All C programs run only this way in the simulator. One that fails runs again without interrupts, and the message says if that works.
 
 ### Devices and stack
 

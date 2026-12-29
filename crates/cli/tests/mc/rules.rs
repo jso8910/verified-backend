@@ -35,8 +35,13 @@ pub fn prefer_flags(isa: &str, model: &TargetModel) -> Vec<(Rule, String)> {
 }
 
 /// How often the code has the instructions of a rule one after the other, with
-/// its constants.
-pub fn count_uses(model: &TargetModel, rule: &Rule, mut code: &[u8]) -> usize {
+/// these values of the pattern's constants.
+pub fn count_uses(
+    model: &TargetModel,
+    rule: &Rule,
+    constants: &Constants,
+    mut code: &[u8],
+) -> usize {
     let mut instructions = vec![];
     while !code.is_empty() {
         let decoded = decode(model, code);
@@ -53,7 +58,7 @@ pub fn count_uses(model: &TargetModel, rule: &Rule, mut code: &[u8]) -> usize {
         let mut operands = step.operands.iter().zip(&found.operands);
         found.form == step.form
             && operands.all(|(operand, found)| match operand {
-                Operand::Number(number) => number.evaluate(&Constants::new()) == Ok(*found),
+                Operand::Number(number) => number.evaluate(constants) == Ok(*found),
                 _ => true,
             })
     };

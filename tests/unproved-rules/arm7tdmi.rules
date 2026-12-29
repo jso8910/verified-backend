@@ -67,14 +67,23 @@ select add_inverted
   MOV_I rd=$one imm=1
   MLA rd=$dst rm=$number rs=$one rn=$a
 
-; Here the result cannot be in the register of the operand, which is read last.
-; So the compiler must not use it as it is to move the stack pointer.
+; Correct for values, but the compiler must never move the stack pointer with this
+; rule: the constant is copied into the result's register first.
 select add_late
   (add $a #c)
   if c < -65536
   LDR_I_PCREL rd=$t offset=pool(c)
   CMP_R rn=$t rm=$t
   ADD_R_COND rd=$t -> $dst rn=$t rm=$a cond=eq
+
+; The same holds here: for a moment, the result is 1024 above the operand. The rules
+; above are always taken before this one, but the tests prefer both.
+select add_too_high_first
+  (add $a #c)
+  if c < 0
+  CMP_R rn=$a rm=$a
+  ADD_I_COND rd=$a -> $t rn=$a imm=1024 cond=eq
+  SUB_I_COND rd=$t -> $dst rn=$t imm=1024 - c cond=eq
 
 select sub
   (sub $a $b)

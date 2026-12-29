@@ -8,6 +8,7 @@
 //!
 //! The simulator uses the same specification as the generator, so it finds
 //! mistakes of the generator but not of the specification.
+mod interrupts;
 mod load;
 mod state;
 
@@ -23,6 +24,7 @@ use isa_spec::{
     syntax::OperandNames,
 };
 
+use interrupts::Interrupts;
 use load::Region;
 use state::{State, number};
 
@@ -45,6 +47,7 @@ pub struct Program {
 pub struct Caller<'a> {
     program: &'a Program,
     runner: Runner<'a>,
+    are_interrupts: bool,
 }
 
 /// Memory-mapped, and accepts only stores of its own size.
@@ -112,6 +115,8 @@ pub enum Reason {
     /// The manual does not define the instruction if this holds, as it does.
     Undefined(String),
     StepLimit,
+    /// An [interrupt](Program::run_with_interrupts) found this stack pointer.
+    OutsideStack(u32),
     /// A called function ended the program.
     Exited(u32),
     /// A called function returned with another value in this register.
@@ -124,6 +129,12 @@ pub enum Reason {
 const CALLER_BYTES: u32 = 256;
 
 impl Caller<'_> {
+    /// Calls functions as [`Program::run_with_interrupts`] runs a program.
+    pub fn with_interrupts(mut self) -> Self {
+        self.are_interrupts = true;
+        self
+    }
+
     /// Like [`Program::call`].
     pub fn call(
         &mut self,
@@ -132,7 +143,8 @@ impl Caller<'_> {
         max_steps: u64,
     ) -> Result<Call, Failure> {
         let program = self.program;
-        program.call_with(&mut self.runner, address, arguments, max_steps)
+        let runner = &mut self.runner;
+        program.call_with(runner, self.are_interrupts, address, arguments, max_steps)
     }
 }
 
@@ -147,11 +159,24 @@ impl Program {
 
     /// Runs from the entry point until the program exits.
     pub fn run(&self, max_steps: u64) -> Result<Exit, Failure> {
+        self.run_to_exit(max_steps, false)
+    }
+
+    /// Like [`Self::run`], but as if interrupts came again and again, which overwrite
+    /// the memory below the stack pointer. A correct program does the same as without
+    /// them.
+    pub fn run_with_interrupts(&self, max_steps: u64) -> Result<Exit, Failure> {
+        self.run_to_exit(max_steps, true)
+    }
+
+    fn run_to_exit(&self, max_steps: u64, are_interrupts: bool) -> Result<Exit, Failure> {
         let mut state = State::new(self);
         state.set(self.machine.isa.pc, self.entry);
         state.set(self.abi.registers.stack_pointer, self.stack_top);
         self.set_constants(&mut state);
-        let (status, steps) = self.steps(&mut self.runner(), &mut state, None, max_steps)?;
+        let interrupts = are_interrupts.then(|| Interrupts::new(self, &state));
+        let mut runner = self.runner();
+        let (status, steps) = self.steps(&mut runner, &mut state, None, interrupts, max_steps)?;
         Ok(Exit {
             status: status.expect("only an exit stops the program"),
             output: state.output,
@@ -175,6 +200,7 @@ impl Program {
         Caller {
             program: self,
             runner: self.runner(),
+            are_interrupts: false,
         }
     }
 
@@ -191,6 +217,7 @@ impl Program {
     fn call_with(
         &self,
         runner: &mut Runner,
+        are_interrupts: bool,
         address: u32,
         arguments: &[u32],
         max_steps: u64,
@@ -231,7 +258,9 @@ impl Program {
         kept.push((registers.stack_pointer, return_sp));
         let stack = state.bytes_at(return_sp).to_vec();
 
-        let (status, steps) = self.steps(runner, &mut state, Some(return_address), max_steps)?;
+        let interrupts = are_interrupts.then(|| Interrupts::new(self, &state));
+        let stop = Some(return_address);
+        let (status, steps) = self.steps(runner, &mut state, stop, interrupts, max_steps)?;
         let fail = |reason| Err(self.failure(reason, &state, steps));
         if let Some(status) = status {
             return fail(Reason::Exited(status));
@@ -261,6 +290,7 @@ impl Program {
         runner: &mut Runner,
         state: &mut State,
         stop: Option<u32>,
+        mut interrupts: Option<Interrupts>,
         max_steps: u64,
     ) -> Result<(Option<u32>, u64), Failure> {
         for steps in 0..=max_steps {
@@ -279,7 +309,8 @@ impl Program {
                 Ok(step) => step.undefined.map(Reason::Undefined),
                 Err(error) => Some(self.reason(error)),
             };
-            if let Some(reason) = reason {
+            let interrupted = || interrupts.as_mut()?.step(self, state).err();
+            if let Some(reason) = reason.or_else(interrupted) {
                 state.set(self.machine.isa.pc, pc);
                 return Err(self.failure(reason, state, steps));
             }
@@ -392,6 +423,7 @@ impl fmt::Display for Reason {
                 write!(f, "the manual does not define the instruction if {case}")
             }
             Self::StepLimit => f.write_str("the program did not finish"),
+            Self::OutsideStack(sp) => write!(f, "the stack pointer {sp:#x} is outside the stack"),
             Self::Exited(status) => write!(f, "the function exited with status {status}"),
             Self::Register(name) => write!(f, "the function did not restore {name}"),
             Self::Stack(address) => {
