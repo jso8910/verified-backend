@@ -37,7 +37,7 @@ Blocks nothing.
    - An example shows only what the failing part depends on, not the whole state.
 
 - **Why:** where there was a choice, this is the strictest option, which refuses more.
-- **Commit:** `70c1b4f` and `47fdc4a` on the branch `one-claim`, not merged yet.
+- **Commit:** `70c1b4f`, `47fdc4a` and `3d20225` on the branch `one-claim`, not merged yet.
 - **To undo it:** remove the method and call the parts directly. For 2, extend `crates/model/src/sequence.rs`.
 
 ### Q39. Unaligned accesses
@@ -98,6 +98,7 @@ Blocks nothing.
 - **b. A new kind of value in `isa-spec` that can be anything.** The most exact, and the most work.
 - **c. Leave it.** A false proof would be possible.
 - **d. An instruction says when its result is not defined, with a reason, and a proof must show that this never happens (chosen for division and shifts).** It works like the check for aligned addresses. A rule for division still passes, because division by 0 is undefined in the pattern too.
+- **Lanai's manual contradicts itself** about shifts by a register. One section uses only bit 31 and the lowest five bits of the amount, so only -32 is undefined. Another calls every amount outside -31 to 31 undefined. The second one is chosen, because it refuses more. To undo only this, change that one condition.
 - **To undo it:** remove the condition from the forms, and the requirement from `crates/model/src/sequence.rs`.
 
 **Q46. Restrictions of OpenRISC and Lanai.** `l.jalr r9` is not allowed. On Lanai, a store that uses the PC is undefined, and the manual does not say which value wins if a load also updates its result register as the base.
@@ -105,6 +106,23 @@ Blocks nothing.
 - **a. Forbid all three (chosen).**
 - **b. Forbid only the first two,** which the manuals name.
 - **To undo it:** remove the restriction from the form.
+
+### Q47. Lanai's shifts by a register, for amounts of 32 or more
+
+**Provisional since 29 December 2026.** It follows from [Q45](#q43-to-q46-what-the-specifications-forbid). In LLVM, a shift by 32 or more has an undefined result, but it may not do anything else, such as trap. The specification now says that nothing at all is defined about Lanai's shift instruction for such an amount. So the hand-written rules for `shl`, `shru` and `shrs` on Lanai will not be proved.
+
+- **a. Keep it strict (chosen).** A rule has to limit the amount to 0 to 31 first, which costs one more instruction. The three rules stay as they are for now, and are listed as a finding.
+- **b. A second, weaker kind of condition:** only the result is undefined. The shift then stays one instruction. This is the likely meaning of Lanai's manual, but the manual does not say it clearly.
+- **To undo it:** nothing has to be removed. Option b would be added to `isa-spec`.
+
+### Q48. May LLVM move an instruction that has undefined cases?
+
+**Provisional since 29 December 2026.** After selection, LLVM can execute an instruction earlier than the program does. For example, it can move a division out of a loop that checks the divisor first. If nothing is defined about a division by 0, this is not safe.
+
+- **a. Tell LLVM that these instructions have side effects (chosen).** LLVM should then not move, share or delete them. This makes the code slower where that would have helped. It affects OpenRISC's division and Lanai's shifts by a register. ARM's `ldm` and `stm` had this already.
+- **b. Let LLVM move them,** and list it as a known gap.
+- **Commit:** in a commit of its own on the branch `specification-reasons`, named here when it exists.
+- **To undo it:** remove one condition in `crates/emit/src/description.rs`.
 
 ## Before the search of phase B
 
