@@ -21,7 +21,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 |---|---|---|---|
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
 | 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** ARM, OpenRISC, toyshort and Lanai pass on it. The other four run now, together with 10 and #34 | – |
-| 3 | [Undefined values](decisions.md#undefined-values) | **Being tested and read by a reviewer.** Without the fix, 16 of 29 test functions give a wrong result on each of OpenRISC, ARM and toyshort. The build with the fix runs. | – |
+| 3 | [Undefined values](decisions.md#undefined-values) | **Built, and `mc` passes on OpenRISC, ARM and toyshort.** Not merged: the review found a related mistake, which is Q121 | – |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built and reviewed.** The review found points to correct before the merge, and they are being corrected | – |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | 3 for its merge. Its part for the work list waits for 4 |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
@@ -117,6 +117,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
+| **[Q121](questions.md#q121-proved-rules-that-together-give-a-wrong-program), proved rules that together give a wrong program** | The merge of 3, and so of 5 |
+| [Q122](questions.md#q122-is-the-cost-of-the-fix-for-undefined-values-accepted), the cost of the fix | The merge of 3 |
 | [Q119](questions.md#q119-may-the-translation-to-whole-numbers-also-know-the-lowest-bits-of-a-value-and-zeros-in-front), two more operations as whole numbers | A part of the second pull request for division |
 | [Q120](questions.md#q120-how-does-the-short-version-of-gccs-tests-get-below-30-minutes), the time of the short version of GCC's tests | The last step of 11 |
 
@@ -741,6 +743,7 @@ Committed directly to main:
 - 29 December 2026: a call with very many arguments stops the generated compilers, such as one with 257 on toyshort. [It is fixed later](decisions.md#calls-with-very-many-arguments). RV32IM fails in one program with 600, and Lanai in one with 8,300. The review of #29 found it.
 - 29 December 2026: #33 and #34 passed their tests alone, but one test failed on Lanai with both. #33 checks that `-g` does not change the object file, and #34 runs the same programs with the installed Clang, which does write debug information. The check now applies only to our own compiler.
 - 29 December 2026: where the time in the test queue goes, from systemd's log of 174 heavy commands between 11:00 and 15:55. Together they used about 53% of the processors. While it runs, a command uses only 2.9 of 16, because the end-to-end tests start only 4 threads (`in_parallel` in `crates/cli/tests/mc/run.rs`). Of 123 commands of more than a minute, half stayed below 1.5 GB, 90% below 3.7 GB, and 8 needed more than 4 GB. Linux also shows 20 to 40% waiting for the disk, but the disk is idle, so this is free time too.
+- 29 December 2026: **three proved rules together give a wrong program,** found by the review of the undefined values with rules that it wrote for this. No hand-written rule is affected. The proof gives an operand one value, but a rewrite that uses it twice lets the compiler calculate it with two different rules. [Q121](questions.md#q121-proved-rules-that-together-give-a-wrong-program) has the details.
 
 ## 7. Summaries
 

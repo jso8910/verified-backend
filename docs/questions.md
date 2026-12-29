@@ -6,6 +6,40 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
+### Q121. Proved rules that together give a wrong program
+
+**This is the most important one.** The review of [undefined values](decisions.md#undefined-values) found three rules for RV32IM that `vb prove` proves, and with which the compiler gives a wrong program. For `select(t < 0, a, b << b)` with `a = 7`, `b = 33` and `t = -2147483648`, the program must give 7, and it gives 73. I repeated the proofs with main, read the output of the wrong program, and read the code.
+
+- **The cause:** a `rewrite` whose replacement uses an operand twice, such as `(add (and (sub $a $b) (shrs $t 31)) $b)` for a `select`. The proof gives `$b` one value. But the compiler puts the operation of `$b` into both places (`RuleSelector::replacement` in `Rules.cpp`), and each place then finds its own rule. If the operation has no defined result, such as a shift that goes too far, two proved rules may give two different numbers.
+- **When it can happen:** only with a `rewrite` that uses an operand more than once, and whose pattern has a defined result although this operand has none. Among the operations, the reviewer found this only for `select`. The reviewer still looks for related cases.
+- **Which rules are affected:** none of the hand-written ones. Of 41 rewrites on the eight ISAs, seven use an operand twice, all on OpenRISC, and none of them has a `select`. Rules by an LLM or the search could be affected. The mistake is older than the fix for undefined values, which does not solve it.
+
+- **a. The compiler calculates such an operand once, into one register, and both places read it (recommended).** This is what the proof already assumes, so no proof changes. The operand can then no longer become part of a larger rule, which may cost an instruction in some places. The reviewer proposed this and has not tried it.
+- **b. The prover lets an undefined operand have another value at each use.** It then refuses such a `rewrite`. The compiler does not change, but useful rules that replace a `select` by calculations are lost.
+
+With both, the three rules become a test on every ISA that they fit, and [what is trusted](trust.md#2-the-prover) names the gap until then.
+
+**When:** I recommend now, as part of the undefined values and before phase B, because this makes a wrong program from proved rules. It means one change in `Rules.cpp`, another review of it, and new end-to-end tests. On the three ISAs, those took 23 minutes for the last version, on a busy computer.
+
+Blocks the merge of the undefined values, and so the merge of the stack pointer check.
+
+### Q122. Is the cost of the fix for undefined values accepted?
+
+You wanted to hear about it if it is more than 0.1%. Over all programs, it is less on each of the three ISAs that are measured. I calculated this again from the raw counts:
+
+| ISA | Instructions, average of the programs | Instructions, all together | Code size, average |
+|---|---|---|---|
+| OpenRISC | +0.009% | +0.005% | +0.011% |
+| ARM | +0.028% | +0.003% | +0.018% |
+| toyshort | +0.011% | +0.060% | +0.023% |
+
+Two single levels are above 0.1%, each because of one program: ARM at `-O1` with +0.123% on average (`loops_goto`, +4.2%), and toyshort at `-Os` with +0.110% for all instructions together (`aha-mont64`, +1.5%). In both, a large loop needs more registers than there are, and the 0 takes one. The other five ISAs are still being measured.
+
+- **a. Accept it (recommended).** If another ISA is above 0.1% over all programs, I ask again.
+- **b. As a, and later a unit of its own lets LLVM calculate a constant again,** instead of storing it on the stack. The generator does not tell LLVM today that this is possible. It could help all programs, but nobody has measured how much.
+
+Blocks the merge of the undefined values.
+
 ### Q119. May the translation to whole numbers also know the lowest bits of a value, and zeros in front?
 
 After a timeout, the prover tries whole numbers. The agent built this for [the decided operations](decisions.md#a-fact-about-division), and it now stops at two more:
@@ -35,4 +69,4 @@ ARM, toyshort and Lanai are measured, on a busy computer. For toyflags and toymi
 
 Blocks the last step of GCC's tests and TACLeBench (11).
 
-The next one is Q121.
+The next one is Q123.
