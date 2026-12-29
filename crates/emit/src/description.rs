@@ -248,10 +248,12 @@ fn properties(
     let is_direct =
         |target: &Destination| matches!(target, Destination::Label(_) | Destination::Absolute(_));
     let flags = [
-        // LLVM cannot see the registers of a list.
+        // LLVM cannot see the registers of a list. If the manual leaves a case
+        // undefined, LLVM must not run the instruction where the program would
+        // not, for example before a check of the divisor.
         (
             "hasSideEffects",
-            form.form.side_effects.is_some() || has_list,
+            !model::does_only_its_effects(form) || has_list,
         ),
         ("mayLoad", facts.memory.iter().any(|m| !m.write)),
         ("mayStore", facts.memory.iter().any(|m| m.write)),
@@ -417,6 +419,26 @@ mod tests {
             text.matches("hasSideEffects = true in\n  def I_").count(),
             1
         );
+    }
+
+    /// LLVM must not run them where the program would not.
+    #[test]
+    fn undefined_cases_are_side_effects() {
+        let model = (isa_or1k::machine(), isa_or1k::abi::abi());
+        let model = TargetModel::derive(&model.0, &model.1).unwrap();
+        let text = described(&model).unwrap();
+        let mut found = vec![];
+        for (properties, name) in text
+            .split("def I_")
+            .skip(1)
+            .zip(text.split("def I_").skip(2))
+        {
+            let before = properties.rsplit_once(';').unwrap().1;
+            if before.contains("hasSideEffects = true") {
+                found.push(name.split(' ').next().unwrap());
+            }
+        }
+        assert_eq!(found, ["DIV", "DIVU"]);
     }
 
     #[test]

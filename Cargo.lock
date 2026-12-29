@@ -150,6 +150,7 @@ version = "0.1.0"
 dependencies = [
  "isa-abi",
  "isa-arm",
+ "isa-or1k",
  "isa-spec",
  "model",
  "rules",

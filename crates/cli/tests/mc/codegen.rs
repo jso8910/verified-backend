@@ -27,7 +27,7 @@ pub fn check(model: &TargetModel, machine_number: u16, tools: &Tools) {
     println!("codegen scaffolding checked");
 }
 
-fn fixture(name: &str) -> PathBuf {
+pub fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/codegen")
         .join(name)

@@ -5,4 +5,6 @@
 
 - `unreachable.ll`: an empty function, from LLVM IR to assembly and an object file.
 - `combining.ll`: operations that LLVM's combining rules replace.
+- `checks.ll`: loops that check an operand before they use it. The simulator runs the result, and
+  stops if LLVM moved an instruction to where the manual does not define it.
 - `regbankselect.mir`: register banks of generic instructions.
