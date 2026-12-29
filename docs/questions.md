@@ -17,6 +17,18 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 - **Commit:** being written, on the branch `one-claim`. It will be named here.
 - **To undo it:** remove the method and call the parts directly. For 2, extend `crates/model/src/sequence.rs`.
 
+### Q39. Unaligned accesses
+
+**Provisional since 29 December 2026.** A rule may do anything where [the pattern is undefined](decisions.md#prover), and an unaligned load or store counts as undefined. That is right only if none reaches the rules. The legalizer splits them if the ISA has `strict_alignment`, as all eight ISAs do. For an ISA without it, such as some of the random test ISAs, LLVM keeps unaligned accesses. A wrong rule for them could then be proved.
+
+- **a. An unaligned access is undefined only if the ISA has `strict_alignment` (chosen).** Otherwise a rule must be right for unaligned addresses too, or it is refused.
+- **b. Always split unaligned accesses.** Slower code on such ISAs.
+- **c. Refuse such ISAs for now.** This would also refuse test ISAs that work today.
+
+- **Why:** a refuses more rules than today and is exact. c refuses even more, but would take away tests that exist.
+- **Commit:** part of unit 4, the prover. It will be named here.
+- **To undo it:** the condition is in one place, where the operations say when they are undefined.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions

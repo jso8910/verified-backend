@@ -13,7 +13,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **In progress:** wave 1.
   - Unit 1 is reviewed, and its author fixes what the review found: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25).
   - Unit 2 is reviewed, and its author fixes what the review found: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist. A test must show this.
-  - Unit 3 is built and in review: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27). Its author adds a test for programs with fixed-point operations, and a table with LLVM's name of each operation. It conflicts with unit 1 in four files. Unit 1 is merged first, then unit 3 takes over main and runs its tests again.
+  - Unit 3 is built and in review: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27). Programs with fixed-point operations now compile (32-bit multiplications) or give a clear error (all others), and a tested table has LLVM's name of each operation. It conflicts with unit 1 in four files. Unit 1 is merged first, then unit 3 takes over main and runs its tests again.
 - **Next:** review and merge them, then wave 2.
 - **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
@@ -49,6 +49,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Questions | Block |
 |---|---|
 | [Q38](questions.md#q38-how-the-prover-asks-about-a-sequence-of-instructions), provisional: how the prover asks about a sequence of instructions | Nothing for now |
+| [Q39](questions.md#q39-unaligned-accesses), provisional: unaligned accesses | Nothing for now |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
