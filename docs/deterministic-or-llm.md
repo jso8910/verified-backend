@@ -33,7 +33,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 |---|---|---|---|
 | Which registers must differ | Deterministic, from the ISA specification | Yes | 1 |
 | Proof of every rule | Deterministic, with Z3 | No | 2 |
-| Intermediate steps for a proof that times out | **LLM**. Each step is proved. | No | 2, 4 |
+| Intermediate steps for a proof | **LLM**. Each step is proved. | No | 2, 4 |
 | Which operations an ISA can do, and which rules are missing | Deterministic | No. A first list exists. | 3 |
 | Search for simple rules | Deterministic | No | 4 |
 | Selection rules that the search does not find, including those for constants, spills and copies | **LLM** | No | 4 |

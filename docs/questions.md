@@ -55,7 +55,7 @@ You decided on random moments with a fixed seed. They can miss the one instructi
 
 ### Q102. The file with the stored proofs
 
-- **a. A text file beside the rules, with one line for each rule (recommended),** and what all of them share at the top:
+- **a. A text file beside the rules, with one line for each rule, and more only for a proof in steps (recommended),** and what all of them share at the top:
 
   ```text
   prover 3f9a…  isa 77c1…  abi 0b2e…  z3 5.3
@@ -64,7 +64,7 @@ You decided on random moments with a fixed seed. They can miss the one instructi
   remu     9e44…  unknown        60s   hand-written
   ```
 
-  A changed rule changes one line. If something at the top changes, all proofs of the file run again. Comments and spaces in a rule do not count, but every change in the prover's source code does.
+  The line also says whether bits or whole numbers worked. A proof with [intermediate steps](harnesses.md#intermediate-steps) has them in indented lines below its rule, so that it can be repeated. A changed rule changes only its own lines. If something at the top changes, all proofs of the file run again. Comments and spaces in a rule do not count, but every change in the prover's source code does.
 - **b. The same content as JSON.** Easier for other programs, but harder to read in a diff.
 
 The hashes need a new library, `sha2`, for SHA-256.
