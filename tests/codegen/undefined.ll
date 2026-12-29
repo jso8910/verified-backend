@@ -1,7 +1,7 @@
 ; Functions that use undefined values, and still have a defined result, which
-; `check_undefined` in select.rs calculates. A frozen value is the same at each use. The rule
-; `select_masked` reads its last operand twice, also if the select does not
-; choose it.
+; `check_undefined` in select.rs calculates. A frozen value is the same at each
+; use. The rule `select_masked` reads its last operand twice, also if the select
+; does not choose it.
 
 define i32 @pass(i32 %a, i32 %b) noinline {
   %sum = add i32 %a, %b
@@ -500,9 +500,89 @@ define i32 @select_shifted_nested(i32 %a, i32 %b, i32 %t) {
   ret i32 %x
 }
 
+; An undefined value is not a constant for the rule: all uses must see the same.
+; LLVM's combining removes this select, so only -O0 reaches the rule.
+define i32 @select_undefined_by_parts(i32 %a, i32 %b, i32 %t) {
+  %moved = xor i32 %t, 340
+  %negative = icmp slt i32 %moved, 0
+  %x = select i1 %negative, i32 %a, i32 undef
+  ret i32 %x
+}
+
 define i32 @select_constant_by_parts(i32 %a, i32 %b, i32 %t) {
   %moved = xor i32 %t, 340
   %negative = icmp slt i32 %moved, 0
   %x = select i1 %negative, i32 %a, i32 7
+  ret i32 %x
+}
+
+; For a shift by 32 or more, the index is undefined, and the result does not use
+; the element. LLVM still accesses one, which must be in the vector. The rule
+; `index_of_4` gives an index after the vector, if LLVM's limit allows it.
+
+; Reads through a copy of the vector on the stack.
+define i32 @index_read(i32 %a, i32 %b, i32 %t) {
+  %memory = alloca <4 x i32>
+  store volatile <4 x i32> <i32 5, i32 6, i32 7, i32 8>, ptr %memory
+  %vector = load volatile <4 x i32>, ptr %memory
+  %moved = xor i32 %b, 340
+  %index = shl i32 %moved, %t
+  %element = extractelement <4 x i32> %vector, i32 %index
+  %far = icmp ugt i32 %t, 31
+  %x = select i1 %far, i32 %a, i32 %element
+  ret i32 %x
+}
+
+; LLVM reads only the element here.
+define i32 @index_read_loaded(i32 %a, i32 %b, i32 %t) {
+  %memory = alloca <4 x i32>
+  store volatile <4 x i32> <i32 5, i32 6, i32 7, i32 8>, ptr %memory
+  %vector = load <4 x i32>, ptr %memory
+  %moved = xor i32 %b, 340
+  %index = shl i32 %moved, %t
+  %element = extractelement <4 x i32> %vector, i32 %index
+  %far = icmp ugt i32 %t, 31
+  %x = select i1 %far, i32 %a, i32 %element
+  ret i32 %x
+}
+
+; An `or` of 16 words.
+define i32 @any(ptr %words) noinline {
+start:
+  br label %next
+next:
+  %i = phi i32 [ 0, %start ], [ %after, %next ]
+  %old = phi i32 [ 0, %start ], [ %new, %next ]
+  %address = getelementptr i32, ptr %words, i32 %i
+  %word = load volatile i32, ptr %address
+  %new = or i32 %old, %word
+  %after = add i32 %i, 1
+  %more = icmp ult i32 %after, 16
+  br i1 %more, label %next, label %end
+end:
+  ret i32 %new
+}
+
+; A write next to the vector changes `%below` or `%above`.
+define i32 @index_write(i32 %a, i32 %b, i32 %t) {
+  %below = alloca <16 x i32>
+  %memory = alloca <4 x i32>
+  %above = alloca <16 x i32>
+  store volatile <16 x i32> zeroinitializer, ptr %below
+  store volatile <4 x i32> zeroinitializer, ptr %memory
+  store volatile <16 x i32> zeroinitializer, ptr %above
+  %vector = load volatile <4 x i32>, ptr %memory
+  %moved = xor i32 %b, 340
+  %index = shl i32 %moved, %t
+  %changed = insertelement <4 x i32> %vector, i32 %a, i32 %index
+  %far = icmp ugt i32 %t, 31
+  %chosen = select i1 %far, <4 x i32> %vector, <4 x i32> %changed
+  store volatile <4 x i32> %chosen, ptr %memory
+  %one = call i32 @any(ptr %below)
+  %two = call i32 @any(ptr %above)
+  %near = or i32 %one, %two
+  %first = load volatile i32, ptr %memory
+  %nothing = or i32 %near, %first
+  %x = xor i32 %a, %nothing
   ret i32 %x
 }

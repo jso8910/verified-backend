@@ -284,3 +284,15 @@ select sub_shl_sub
 rewrite select_shl_by_parts
   (select (lts (xor $t 342) 0) $a (shl $b $c))
   (select (lts (xor $t 340) 0) $a (shl $b $c))
+
+; Stands for a limited index into a vector with 4 elements. For a shift by 32 or
+; more, the result is undefined, and this gives the index of an element after
+; the vector.
+select index_of_4
+  (and (shl (xor $a 340) $b) 3)
+  SLL rd=$a -> $shifted rs=$b
+  SLLI rd=$shifted -> $top shamt=30
+  SRLI rd=$top -> $index shamt=30
+  SRLI rd=$b -> $far shamt=5
+  SLLI rd=$far -> $outside shamt=2
+  ADD rd=$index -> $dst rs=$outside
