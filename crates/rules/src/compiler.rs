@@ -22,7 +22,7 @@ use model::{
 };
 
 use crate::{
-    Action, Node, Operand, Place, RESULT, Rule, RuleSet, Step,
+    Action, Node, Operand, Place, RESULT, Rule, RuleSet, Slots, Step,
     number::{Calculated, Constants, Number, NumberOperator, Unknowns},
     operation::{Binary, Operation},
     paths::{Path, Solver, everything, name, unknowns},
@@ -181,9 +181,7 @@ impl Outcome {
 /// A rule with what is worked out once.
 struct Prepared<'a> {
     rule: &'a Rule,
-    /// The pattern's registers, then the result, then the values in between.
-    slots: Vec<String>,
-    inputs: usize,
+    slots: Slots,
     overlaps: Vec<Overlap>,
     /// The pattern's operations that commute, by their address. The compiler
     /// numbers them in this order.
@@ -259,31 +257,6 @@ impl<'a> Prepared<'a> {
         rule: &'a Rule,
         passed: &[ArchitecturalRegister],
     ) -> Result<Self, String> {
-        let mut slots = vec![];
-        let add = |slots: &mut Vec<String>, name: &str| {
-            if slots.iter().all(|slot| slot != name) {
-                slots.push(name.into());
-            }
-        };
-        rule.pattern.visit(&mut |node| {
-            if let Node::Register(name) = node {
-                add(&mut slots, name);
-            }
-        });
-        let inputs = slots.len();
-        let has_value = matches!(&rule.pattern, Node::Operation(root, _) if root.has_value());
-        if has_value && rule.into.is_none() {
-            add(&mut slots, RESULT);
-        }
-        for operand in rule.steps().iter().flat_map(|step| &step.operands) {
-            if let Operand::Register {
-                output: Some(Place::Virtual(name)),
-                ..
-            } = operand
-            {
-                add(&mut slots, name);
-            }
-        }
         let mut open = vec![&rule.pattern];
         let mut next = 0;
         while let Some(&node) = open.get(next) {
@@ -313,23 +286,15 @@ impl<'a> Prepared<'a> {
                 Stage::InsideRule
             },
             rule,
-            slots,
-            inputs,
+            slots: rule.slots(),
             overlaps: Registers::new(model, rule)?.overlaps().to_vec(),
             commuting: commuting.map(|node| node as *const Node).collect(),
         })
     }
 
-    fn slot(&self, name: &str) -> usize {
-        let mut slots = self.slots.iter();
-        slots
-            .position(|slot| slot == name)
-            .expect("rules are checked")
-    }
-
     fn register_of(&self, place: &Place, slots: &[Option<Register>]) -> Option<Register> {
         match place {
-            Place::Virtual(name) => slots[self.slot(name)],
+            Place::Virtual(name) => slots[self.slots.index(name)],
             Place::Fixed(register) => Some(Register::Physical(*register)),
         }
     }
@@ -405,7 +370,7 @@ impl<'a> Prepared<'a> {
                     Tree::Operation(operation, operands) if operation == wanted => operands.clone(),
                     // Tried without swapping.
                     _ if swap => return Ok(vec![]),
-                    Tree::Operation(operation, operands) if swapped(*operation) == *wanted => {
+                    Tree::Operation(operation, operands) if operation.swapped() == *wanted => {
                         swap = true;
                         operands.clone()
                     }
@@ -507,14 +472,6 @@ fn is_true(condition: &Number, error: &mut Option<String>) -> bool {
             *error = Some(problem);
             false
         }
-    }
-}
-
-/// The operation that is the same with its operands in the other order.
-fn swapped(operation: Operation) -> Operation {
-    match operation {
-        Operation::Compare(comparison) => Operation::Compare(comparison.swapped()),
-        _ => operation,
     }
 }
 
@@ -645,7 +602,7 @@ impl<'a> Compiler<'a> {
                 constants.push(name.clone());
             }
         });
-        let slots = &self.rules[index].slots;
+        let slots = &self.rules[index].slots.names;
         Ok((tree_of(pattern, &constants, slots)?, constants))
     }
 
@@ -678,7 +635,7 @@ impl<'a> Compiler<'a> {
         for other in &self.rules[..index] {
             // Later, when that one cannot apply any more, this one still can.
             let is_earlier = other.latest < prepared.latest;
-            if !other.serves(*root)
+            if !other.rule.serves(*root)
                 || other.rule.into.is_some()
                 || !is_wide(other.rule)
                 || is_earlier
@@ -780,16 +737,6 @@ fn tree_of(pattern: &Node, constants: &[String], slots: &[String]) -> Result<Tre
         Node::Symbol(_) => Tree::Symbol,
         Node::Label(_) => Tree::Label,
     })
-}
-
-impl Prepared<'_> {
-    /// Whether the compiler tries the rule for this operation.
-    fn serves(&self, operation: Operation) -> bool {
-        let Node::Operation(root, _) = self.rule.pattern else {
-            return false;
-        };
-        root == operation || root == swapped(operation)
-    }
 }
 
 impl Selector<'_> {
@@ -1029,7 +976,7 @@ impl Selector<'_> {
         let State { mut path, free } = state;
         for (index, prepared) in compiler.rules.iter().enumerate() {
             if !self.is_used[index]
-                || !prepared.serves(*operation)
+                || !prepared.rule.serves(*operation)
                 || prepared.latest < self.mode.stage
             {
                 continue;
@@ -1078,9 +1025,9 @@ impl Selector<'_> {
         found: &Match,
         result: Option<Register>,
     ) -> Vec<Option<Register>> {
-        let slots = prepared.slots.iter().enumerate();
+        let slots = prepared.slots.names.iter().enumerate();
         let known = slots.map(|(index, name)| {
-            if index < prepared.inputs {
+            if index < prepared.slots.inputs {
                 let Tree::Value(register) = *found.values[name] else {
                     return None;
                 };
@@ -1102,7 +1049,7 @@ impl Selector<'_> {
         free: &[ArchitecturalRegister],
     ) -> bool {
         let has_no_register = !self.mode.makes_registers && free.is_empty();
-        let needs_copy = slots[..prepared.inputs].contains(&None);
+        let needs_copy = slots[..prepared.slots.inputs].contains(&None);
         !((self.mode.is_copying || has_no_register) && needs_copy)
             && prepared.keeps_apart(self.compiler.model, slots)
             && !(has_no_register && slots.contains(&None))
@@ -1119,7 +1066,7 @@ impl Selector<'_> {
         let model = self.compiler.model;
         let mut outcome = Outcome::default();
         let mut cases = vec![(state, slots)];
-        for (slot, name) in prepared.slots.iter().enumerate() {
+        for (slot, name) in prepared.slots.names.iter().enumerate() {
             let mut next = vec![];
             for (mut state, mut slots) in cases {
                 if slots[slot].is_some() {
@@ -1144,7 +1091,7 @@ impl Selector<'_> {
                     continue;
                 }
                 slots[slot] = register;
-                if slot >= prepared.inputs {
+                if slot >= prepared.slots.inputs {
                     next.push((state, slots));
                     continue;
                 }

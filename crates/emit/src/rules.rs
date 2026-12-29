@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use ::rules::{
-    Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet,
+    Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, Slots,
     number::{Constants, Number, NumberOperator},
     operation::{Binary, OPERATIONS, Operation},
     register_name,
@@ -107,46 +107,23 @@ struct PseudoOut {
 
 impl RuleLayout {
     fn analyze(model: &TargetModel, rule: &Rule) -> Result<Self, String> {
-        let mut pattern_regs = vec![];
         let mut constants = vec![];
         let mut symbols = vec![];
         let mut labels = vec![];
         rule.pattern.visit(&mut |node| match node {
-            Node::Register(name) => {
-                if !pattern_regs.contains(name) {
-                    pattern_regs.push(name.clone());
-                }
-            }
             Node::Constant(name) => constants.push(name.clone()),
             Node::Symbol(name) => symbols.push(name.clone()),
             Node::Label(name) => labels.push(name.clone()),
-            Node::Operation(..) | Node::Fixed(_) | Node::Number(_) => {}
+            Node::Operation(..) | Node::Register(_) | Node::Fixed(_) | Node::Number(_) => {}
         });
 
-        let Node::Operation(root_op, _) = rule.pattern else {
-            return Err("a pattern must be an operation".into());
-        };
-        let mut slots = pattern_regs.clone();
-        let result_slot = if root_op.has_value() && rule.into.is_none() {
-            let idx = slots.len();
-            slots.push(RESULT.into());
-            Some(idx)
-        } else {
-            None
-        };
-        let first_temp_slot = slots.len();
-        for step in rule.steps() {
-            for operand in &step.operands {
-                if let Operand::Register {
-                    output: Some(Place::Virtual(name)),
-                    ..
-                } = operand
-                    && !slots.contains(name)
-                {
-                    slots.push(name.clone());
-                }
-            }
-        }
+        let Slots {
+            names: slots,
+            inputs,
+            result: result_slot,
+        } = rule.slots();
+        let pattern_regs = slots[..inputs].to_vec();
+        let first_temp_slot = inputs + usize::from(result_slot.is_some());
         if slots.len() >= usize::from(NO_SLOT) {
             return Err("rule uses too many virtual register slots".into());
         }
@@ -681,11 +658,6 @@ fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, S
         None => "",
     };
 
-    // A rule for a comparison also serves the one with swapped operands.
-    let swapped = |operation| match operation {
-        Operation::Compare(comparison) => Operation::Compare(comparison.swapped()),
-        _ => operation,
-    };
     let (mut info, mut by_operation) = (vec![], vec![]);
     for (_, operation, _) in OPERATIONS {
         let opposite = match operation {
@@ -696,14 +668,10 @@ fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, S
             "{{{}, {}, RuleOp::{}, RuleOp::{}}}",
             operation.commutes(),
             matches!(operation, Operation::Load { .. } | Operation::Store(_)),
-            operation_name(swapped(operation)),
+            operation_name(operation.swapped()),
             operation_name(opposite),
         ));
-        let serves = |rule: &Rule| match rule.pattern {
-            Node::Operation(root, _) => root == operation || root == swapped(operation),
-            _ => false,
-        };
-        let indexes = (0..rules.len()).filter(|&index| serves(rules[index]));
+        let indexes = (0..rules.len()).filter(|&index| rules[index].serves(operation));
         by_operation.push(arrays.add("uint16_t", indexes.map(|index| index.to_string())));
     }
     let opcodes = OPERATIONS.iter().filter_map(|(_, operation, opcode)| {
