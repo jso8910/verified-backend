@@ -49,7 +49,7 @@ Blocks nothing.
 - **c. Refuse such ISAs for now.** This would also refuse test ISAs that work today.
 
 - **Why:** a refuses more rules than today and is exact. c refuses even more, but would take away tests that exist.
-- **Commit:** part of unit 4, the prover. It will be named here.
+- **Commit:** `566677a` on the branch `prover`.
 - **To undo it:** the condition is in one place, where the operations say when they are undefined.
 
 ### Q41. Three operations that LLVM never makes
@@ -90,6 +90,7 @@ Blocks nothing.
 - **b. Refuse all of these instructions in rules, with this reason.**
 - **c. Allow them, as the data sheet does.**
 - **d. The same condition as in Q45, option d (chosen).** A proof must show that the base is not in the list. This is as strict as b if the base is unknown. If it is fixed, as when registers are pushed to the stack, the instruction stays usable.
+- **The same for `ldm` and `stm` that run past the top of memory.** The later manual calls that unpredictable too, so a proof must show that it does not happen. This makes it harder to prove a rule with an unknown base and more than one register.
 - **To undo it:** remove the condition from these forms.
 
 **Q45. Results that a manual calls undefined or meaningless.** The specifications give them a value today. ARM's `muls` leaves the carry flag as it was, but the manual says that it becomes meaningless. OpenRISC's `l.div` by 0 gives -1, and Lanai's shift by -32 a shift by 32, but the manuals define neither.
@@ -98,12 +99,14 @@ Blocks nothing.
 - **b. A new kind of value in `isa-spec` that can be anything.** The most exact, and the most work.
 - **c. Leave it.** A false proof would be possible.
 - **d. An instruction says when its result is not defined, with a reason, and a proof must show that this never happens (chosen for division and shifts).** It works like the check for aligned addresses. A rule for division still passes, because division by 0 is undefined in the pattern too.
+- **Division of the smallest number by -1** on OpenRISC counts as undefined too, because the manual does not mention it.
+- **A condition of ARM changes nothing.** If an instruction is not executed because its condition is false, its undefined case still counts.
 - **Lanai's manual contradicts itself** about shifts by a register. One section uses only bit 31 and the lowest five bits of the amount, so only -32 is undefined. Another calls every amount outside -31 to 31 undefined. The second one is chosen, because it refuses more. To undo only this, change that one condition.
 - **To undo it:** remove the condition from the forms, and the requirement from `crates/model/src/sequence.rs`.
 
-**Q46. Restrictions of OpenRISC and Lanai.** `l.jalr r9` is not allowed. On Lanai, a store that uses the PC is undefined, and the manual does not say which value wins if a load also updates its result register as the base.
+**Q46. Restrictions of OpenRISC and Lanai.** `l.jalr r9` is not allowed. On Lanai, a store that uses the PC is undefined, and the manual does not say which value wins if a load also updates its result register as the base. The same is true for a store that updates the register that it stores.
 
-- **a. Forbid all three (chosen).**
+- **a. Forbid all of them (chosen).**
 - **b. Forbid only the first two,** which the manuals name.
 - **To undo it:** remove the restriction from the form.
 
@@ -111,11 +114,11 @@ Blocks nothing.
 
 **Provisional since 29 December 2026.** It follows from [Q45](#q43-to-q46-what-the-specifications-forbid). In LLVM, a shift by 32 or more has an undefined result, but it may not do anything else, such as trap. The specification now says that nothing at all is defined about Lanai's shift instruction for such an amount. So the hand-written rules for `shl`, `shru` and `shrs` on Lanai will not be proved.
 
-- **a. Keep it strict (chosen).** The three rules limit the amount to 0 to 31 first, which costs one more instruction.
+- **a. Keep it strict (chosen).** The three rules limit the amount to 0 to 31 first. That costs two more instructions, because Lanai's `and` with a constant cannot do it in one.
 - **b. A second, weaker kind of condition:** only the result is undefined. The shift then stays one instruction. This is the likely meaning of Lanai's manual, but the manual does not say it clearly.
 - **Found with it:** the simulator now stops if a program executes an undefined case. 28 of 116 runs of C programs on Lanai did, for example because LLVM makes a 64-bit shift from shifts whose result it then does not use. Real hardware may do what we assumed, but the manual does not promise it.
-- **Commit:** in a commit of its own on the branch `specification-reasons`, named here when it exists.
-- **To undo it:** revert that commit, and add option b to `isa-spec`.
+- **Commit:** `0a6a97e` for the rules and `bb95a8b` for the simulator, on the branch `specification-reasons`.
+- **To undo it:** revert `0a6a97e`, and add option b to `isa-spec`.
 
 ### Q48. May LLVM move an instruction that has undefined cases?
 
@@ -123,12 +126,12 @@ Blocks nothing.
 
 - **a. Tell LLVM that these instructions have side effects (chosen).** LLVM should then not move, share or delete them. This makes the code slower where that would have helped. It affects OpenRISC's division and Lanai's shifts by a register. ARM's `ldm` and `stm` had this already.
 - **b. Let LLVM move them,** and list it as a known gap.
-- **Commit:** in a commit of its own on the branch `specification-reasons`, named here when it exists.
+- **Commit:** `7d79523` on the branch `specification-reasons`.
 - **To undo it:** remove one condition in `crates/emit/src/description.rs`.
 
 ### Q49 to Q51. What the prover refuses
 
-**Provisional since 29 December 2026.** Unit 4 found three cases that the approved text does not settle. In all three, the strictest option was chosen. The commits are on the branch `prover`, named here when they exist.
+**Provisional since 29 December 2026.** Unit 4 found three cases that the approved text does not settle. In all three, the strictest option was chosen. The commits are on the branch `prover`: `41f968c` and `35f30d1` for Q49, `35f30d1` for Q50, and `bb2e473` for Q51. They also contain other work, so undo each one as described below.
 
 **Q49. How often may a rule read or write memory?** [The approved text](prover.md) says that a rule may only read memory that the pattern reads. It does not say whether it may read it twice, or in two halves.
 
@@ -140,7 +143,7 @@ Blocks nothing.
 
 - **a. Refuse such a rule as unsupported, and name the instruction and the register (chosen),** unless the rule names the register with `-> register`.
 - **b. Teach `Rules.cpp` to check it.** Useful if an ISA needs it.
-- **To undo it:** remove the check, after building b.
+- **To undo it:** remove the check, after building b. It affects none of the 578 hand-written rules.
 
 **Q51. Division if an operand is itself undefined,** such as `(divs a (shl b c))` for `c` of 32 or more. LLVM's reference says that the behavior is undefined if the divisor is. It says nothing about the other operand.
 
