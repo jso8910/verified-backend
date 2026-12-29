@@ -54,6 +54,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q39](questions.md#q39-unaligned-accesses), provisional: unaligned accesses | Nothing for now |
 | [Q41](questions.md#q41-three-operations-that-llvm-never-makes), provisional: three operations that LLVM never makes | Nothing for now |
 | [Q42](questions.md#q42-bit-fields-outside-their-range), provisional: bit fields outside their range | Nothing for now |
+| [Q43 to Q46](questions.md#q43-to-q46-what-the-specifications-forbid), provisional: what the specifications forbid | Nothing for now |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
@@ -293,6 +294,7 @@ Committed directly to main:
   - `-g` with a 64-bit variable stops the compiler at `-O1` and `-O2`: "unable to map instruction: DBG_VALUE". For example, `long long f(int a){ long long x=a; x*=3; return x; }`. `-g` should only give a warning. To fix together with the `volatile` structures.
   - Counting zeros or ones and reversing bytes or bits of a 48-bit number cannot be legalized.
 - 29 December 2026: the second review of unit 1 found an older bug that gives silently wrong code. After registers are allocated, `Rules.cpp` applied a rule to the stack pointer without checking that the result may share a register with an operand. A correct rule for adding a large constant then destroyed the stack pointer. No rule file has such a rule, but a run could find one, and the prover would accept it. Being fixed in unit 1, with that rule as a test.
+- 29 December 2026: the specifications define some results that a manual calls undefined or meaningless, such as the carry flag after ARM's `muls`, or `l.div` by 0 on OpenRISC. A rule that relies on them would be proved, but wrong on real hardware. No hand-written rule is known to do so. Unit 8 fixes this, with [provisional choices](questions.md#q43-to-q46-what-the-specifications-forbid).
 
 ## 7. Summaries
 
