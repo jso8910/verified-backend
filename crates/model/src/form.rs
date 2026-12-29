@@ -745,7 +745,11 @@ impl Resolver<'_> {
     fn effect(&mut self, effect: &Effect) -> Result<Option<Effect>, String> {
         let (Effect::WriteRegister { guard, .. } | Effect::WriteMemory { guard, .. }) = effect;
         let guard = self.resolve(guard)?;
-        if is_bool(&guard, false) {
+        // The evaluator drops an effect if any part of its guard is false in this
+        // encoding. `fold` can keep such a guard, because it never drops a load.
+        let mut parts = vec![];
+        conjuncts(&guard, &mut parts);
+        if parts.iter().any(|part| is_bool(part, false)) {
             return Ok(None);
         }
         Ok(Some(match effect {
@@ -941,6 +945,7 @@ fn is_bit(expr: Expr, value: BitWord) -> Expr {
 mod tests {
     use super::*;
     use crate::TargetModel;
+    use isa_spec::instruction_semantics::{read_memory, register_field};
 
     /// Random encodings of three operands with two free bits each, which often
     /// depend on each other. The answer must agree with looking at every
@@ -1002,5 +1007,32 @@ mod tests {
             }
         }
         assert!(answers.iter().all(|count| *count > 1000), "{answers:?}");
+    }
+
+    /// The evaluator does not have such an effect at all, also if another part of
+    /// the guard loads.
+    #[test]
+    fn an_encoding_can_rule_out_an_effect() {
+        let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let context = Context::new(&machine, &abi);
+        let mut forms = model.syntax.forms.iter();
+        let mut add = forms.find(|form| form.form.name == "ADD").unwrap().clone();
+        let is_odd = equal(extract(register_field("rs1"), 0, 0), constant(1, 1));
+        let loads = equal(read_memory(constant(0, 32), 32), constant(0, 32));
+        let mut instruction = add.instruction.clone();
+        instruction.effects = vec![Effect::WriteRegister {
+            guard: and_expr(is_odd, loads),
+            register: register_field("rd"),
+            value: constant(1, 32),
+        }];
+        add.instruction = &instruction;
+        let rs1 = add.form.operands.iter().position(|o| o.fields == ["rs1"]);
+        for (raw, count) in [(Some(2), 0), (Some(3), 1), (None, 1)] {
+            let mut chosen = [None; 3];
+            chosen[rs1.unwrap()] = raw;
+            let (effects, _) = resolve(&context, &add, &chosen).unwrap().unwrap();
+            assert_eq!(effects.len(), count, "{raw:?}");
+        }
     }
 }
