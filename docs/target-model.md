@@ -69,6 +69,7 @@ The expressions are right only if these `requirements` hold:
 | `Continues` | An instruction that is not the last does not write the PC |
 | `DistinctWrites` | An instruction does not write one register or byte twice, for which the ISA has no meaning |
 | `Aligned` | Accesses are aligned, if the machine needs that |
+| `Defined` | The ISA's manual says what the instruction does, for its operands and the state before it. Each case that a manual leaves undefined is a requirement of its own, with the reason from the specification, such as "the divisor in rB is 0". It counts also if nothing uses the result. (Provisional, [Q44, Q45 and Q47](questions.md).) |
 
 `Semantics::prove` is the way to prove anything about sequences. It takes the sequences, assumptions, a conclusion and a time limit for everything together. First it shows, under the assumptions, that every sequence meets its requirements, and then the conclusion.
 
@@ -91,7 +92,7 @@ Not described:
 - delay slots, since a jump writes the PC at once
 - a jump to an address where no instruction can be, for example an unaligned one. The PC just gets this address, and there is no requirement about it.
 - a sequence that overwrites its own instructions, since they are fixed when the sequence is made
-- instructions with effects that the ISA does not describe, or with [accesses of other sizes](unsupported.md#in-sequences-of-instructions). These are errors.
+- instructions with [an effect that the ISA does not describe](rules.md#what-the-tool-works-out-itself), or with [accesses of other sizes](unsupported.md#in-sequences-of-instructions). These are errors.
 
 ## What is trusted
 
@@ -106,5 +107,5 @@ Not described:
 |---|---|
 | `cargo test -p model` | Compares every fact with runs of single instructions, on RV32IM, OpenRISC, Lanai, ARM and small test ISAs. The comparison shares no code with the derivation. Also tests opposite branches, and that unsupported ISAs are refused with the right error. |
 | `cargo test -p model --test sequences` | Runs random sequences of one to five instructions on all eight ISAs and two test ISAs, with random states, equal registers and overlapping addresses. The evaluator and the expressions must agree on every read, write and requirement, and on all registers and the memory around every store. Every form that a sequence can have is used. |
-| `cargo test -p model --test claims` | Proves claims about random sequences with unknown operands, on the same ISAs. A proved claim must hold in random runs of the instructions, and a run of every counterexample must refute the conclusion or break the requirement that the answer names. Other tests ask for wrong proofs on purpose: registers that must differ but can be the same, a jump over an instruction, assumptions about calculated values, contradictions, too little time, and values of a sequence that is missing from the claim. |
+| `cargo test -p model --test claims` | Proves claims about random sequences with unknown operands, on the same ISAs. A proved claim must hold in random runs of the instructions, and a run of every counterexample must refute the conclusion or break the requirement that the answer names. Other tests ask for wrong proofs on purpose: registers that must differ but can be the same, a jump over an instruction, assumptions about calculated values, divisions by 0, shifts that are too far, contradictions, too little time, and values of a sequence that is missing from the claim. |
 | `scripts/e2e.sh ISA model` | Compares the printed model with the expected one in `crates/cli/expected`. After an intended change, read the difference and add `--update`. |

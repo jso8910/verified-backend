@@ -171,7 +171,7 @@ Refused with an error: instructions with an effect that the ISA specification do
 
 The error for an undescribed effect gives the reason from the specification: "`SWP` cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect." `vb model ISA` shows the reason of every such instruction.
 
-**Undefined cases.** A manual leaves some cases undefined, such as a division by 0 on OpenRISC. The specification still calculates something there. The random tester reports a rule that reaches such a case with inputs for which the pattern is defined. `vb model ISA` lists the cases as "the manual does not define it if".
+**Undefined cases.** A manual leaves some cases undefined, such as a division by 0 on OpenRISC. The specification still calculates something there. A proof about instructions [must show that none of these cases happens](target-model.md#sequences-of-instructions). The random tester reports a rule that reaches such a case with inputs for which the pattern is defined. `vb model ISA` lists the cases as "the manual does not define it if".
 
 ## What is trusted
 
@@ -185,6 +185,5 @@ The meanings of the operations, the ISA specification, and the code that turns r
 ## Known gaps
 
 - The random tester skips inputs for which a replacement has no defined result, so it accepts some wrong rewrites. [Details](prover.md#what-the-current-code-lacks).
-- **No proof looks at undefined cases yet.** The check belongs to the code that turns a sequence of instructions into expressions. [It must exist before any proof counts](prover.md#what-the-current-code-lacks).
 - **The random tester does not try inputs for which the pattern has no defined result.** A shift by 32 or more is an example. LLVM may still run the instructions there and drop the result, so they [must not do anything else](decisions.md#prover). On Lanai, 28 of 116 test programs reached a shift that the manual does not define, until the hand-written rules limited the distance (provisional, [Q47](questions.md)). The [simulator](simulator.md) found this, because it stops at such a case.
 - A rule cannot use an instruction that needs two different registers for operands that it only reads. LLVM cannot guarantee this, because both can be the same value. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).

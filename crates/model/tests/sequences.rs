@@ -254,9 +254,9 @@ impl<'m> Tester<'m> {
         // This has only the names from before.
         let defined = sequence.in_state(before).unwrap();
         let value = |expr: &Expr| evaluate_with_endianness(expr, &defined, order).unwrap();
-        let holds = |instruction, kind| {
+        let holds = |instruction, kind: &RequirementKind| {
             let all = requirements.iter();
-            let mut all = all.filter(|r| (r.instruction, r.kind) == (instruction, kind));
+            let mut all = all.filter(|r| (r.instruction, &r.kind) == (instruction, kind));
             let holds = all.next().is_none_or(|r| value(&r.holds).value == 1);
             assert!(all.next().is_none(), "{text}: {kind:?} is there twice");
             holds
@@ -272,11 +272,22 @@ impl<'m> Tester<'m> {
                 RequirementKind::DistinctWrites,
             ] {
                 let is_broken = writes.as_ref().is_err_and(|broken| *broken == kind);
-                assert_ne!(holds(index, kind), is_broken, "{text}: {index} {kind:?}");
+                assert_ne!(holds(index, &kind), is_broken, "{text}: {index} {kind:?}");
                 if is_broken {
                     self.seen.broken.insert(kind);
                     return None;
                 }
+            }
+            // The first of the undefined cases that happens.
+            let mut cases = requirements.iter().filter(|r| {
+                r.instruction == index && matches!(r.kind, RequirementKind::Defined(_))
+            });
+            let case = cases.find(|r| value(&r.holds).value == 0);
+            let case = case.map(|r| r.kind.clone());
+            assert_eq!(case.as_ref(), writes.as_ref().err(), "{text}: {index}");
+            if let Some(case) = case {
+                self.seen.broken.insert(case);
+                return None;
             }
             let writes = writes.unwrap();
             let bytes_at = |address: &Expr, bytes: u16| {
@@ -330,7 +341,7 @@ impl<'m> Tester<'m> {
 
             let jumps = state.step(&writes, self.model.instructions[step.form].size);
             if index + 1 < steps.len() {
-                let continues = holds(index, RequirementKind::Continues);
+                let continues = holds(index, &RequirementKind::Continues);
                 assert_eq!(continues, !jumps, "{text}: {index}");
                 if jumps {
                     self.seen.broken.insert(RequirementKind::Continues);
@@ -361,6 +372,10 @@ fn check(machine: Machine, abi: Abi, runs: usize) -> Seen {
     let has = |kind| seen.broken.contains(&kind);
     assert!(has(RequirementKind::Continues), "{seen:?}");
     assert_eq!(machine.strict_alignment, has(RequirementKind::Aligned));
+    let defined = |kind: &_| matches!(kind, RequirementKind::Defined(_));
+    let mut forms = model.syntax.forms.iter();
+    let can_be_undefined = forms.any(|form| !form.encoding.undefined.is_empty());
+    assert_eq!(can_be_undefined, seen.broken.iter().any(defined));
     let accesses = model.instructions.iter().flat_map(|form| &form.memory);
     if accesses.clone().any(|access| access.write) {
         assert!(seen.loads_after_stores > 20, "{seen:?}");
@@ -483,6 +498,57 @@ fn register_writes_of_one_instruction_can_clash() {
     assert!(seen.broken.contains(&RequirementKind::DistinctWrites));
 }
 
+/// Several cases, one of which needs a load, and one a register that no effect
+/// reads. The error names the case that happens. The instruction also writes
+/// what the cases read.
+#[test]
+fn an_instruction_can_have_several_undefined_cases() {
+    let is_low = |value, number| equal(extract(value, 1, 0), constant(number, 2));
+    let effects = vec![set("ra", field("rb")), set("rd", field("rb"))];
+    let mut target = with_extra("fussy", "%ra:4 %rb:4 %rc:4 0000", "%rd:4", effects);
+    let loaded = select(read_flag(C), read_memory(field("ra"), 32), constant(0, 32));
+    let cases = [
+        // The evaluator stops at the first case that happens, so only the first
+        // one loads something in every run.
+        (is_low(loaded, 3), "the loaded word is one too small"),
+        (is_low(field("rc"), 1), "rc is one too large"),
+        (is_low(field("ra"), 2), "ra is in the middle"),
+        // This one never happens.
+        (bool_const(false), "never"),
+    ];
+    let mut forms = target.machine.isa.instructions.iter_mut();
+    let fussy = forms.find(|i| i.name == "fussy").unwrap();
+    for (condition, reason) in cases.clone() {
+        let form = fussy.forms[0].clone();
+        fussy.forms[0] = form.undefined_if(condition, reason);
+    }
+    let model = TargetModel::derive(&target.machine, &target.abi).unwrap();
+    let facts = &model.instructions[form_index(&model, "FUSSY")];
+    let accesses = facts
+        .operands
+        .iter()
+        .map(|o| (o.access.read, o.access.write));
+    let expected = [
+        (true, Write::Always),
+        (true, Write::Never),
+        (true, Write::Never),
+        (false, Write::Always),
+    ];
+    assert_eq!(accesses.collect::<Vec<_>>(), expected);
+    let [access] = &facts.memory[..] else {
+        panic!("{:?}", facts.memory);
+    };
+    assert!(!access.write && !access.definite);
+    for strict in [false, true] {
+        target.machine.strict_alignment = strict;
+        let seen = check(target.machine.clone(), target.abi.clone(), 200);
+        let kind = |reason: &str| RequirementKind::Defined(reason.into());
+        for (_, reason) in &cases {
+            assert_eq!(seen.broken.contains(&kind(reason)), *reason != "never");
+        }
+    }
+}
+
 /// A load happens only if the conditions of all arms around it say so.
 #[test]
 fn loads_in_nested_arms_are_conditional() {
@@ -526,7 +592,11 @@ fn an_operand_cannot_hide_a_load() {
         let probe = form_index(&model, "PROBE");
         sequence.push(probe, &operands).unwrap();
         assert_eq!(sequence.memory_reads().len(), loads, "{on:?}");
-        let kinds: Vec<_> = sequence.requirements().iter().map(|r| r.kind).collect();
+        let kinds: Vec<_> = sequence
+            .requirements()
+            .iter()
+            .map(|r| r.kind.clone())
+            .collect();
         assert_eq!(kinds, [RequirementKind::Aligned], "{on:?}");
     }
     check(machine, abi, 100);

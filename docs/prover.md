@@ -3,7 +3,7 @@
 **State: not built, except for its base.** It is [step 2](next-steps.md). These parts exist, and nothing uses them for rules yet:
 
 - [`isa_spec::claim`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md) asks Z3 whether an expression is always true, under assumptions and within a time limit.
-- [`model::sequence`](target-model.md#sequences-of-instructions) turns a sequence of instructions into expressions, and proves claims about sequences. It shows that they meet their requirements, for example that accesses are aligned, and never assumes it.
+- [`model::sequence`](target-model.md#sequences-of-instructions) turns a sequence of instructions into expressions, and proves claims about sequences. It shows that they meet their requirements, for example that accesses are aligned and that no division reaches a case that the manual leaves undefined. It never assumes it.
 
 The design is [decided](decisions.md#prover).
 
@@ -41,7 +41,6 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 - Nothing turns a rule into claims: its pattern, its condition, the choices of registers, relocations and what may change. The two parts above know nothing about rules.
 - Nothing says which facts of the ABI a proof may assume, such as an aligned stack pointer.
 - **The random tester misses a kind of mistake.** It skips inputs for which the *replacement* has no defined result, although they are mistakes. It accepts `(shl $a $b)` to `(shl (shl $a 1) (sub $b 1))`, which is wrong for `$b` = 0. The tester should report this too.
-- **Nothing shows that a rule stays out of undefined cases.** For some register values, a manual does not say what an instruction does, such as a division by 0 on OpenRISC. `isa-spec` marks these cases with `undefined_if`, but still calculates something there, so a proof could rely on it. The code that turns a sequence into expressions must require that no such case happens, and name the reason if this is not shown. **This must exist before any proof counts.** Only the random tester looks at these cases today. (Provisional, [Q44 and Q45](questions.md).)
 
 ### Answers and records
 
