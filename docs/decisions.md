@@ -269,7 +269,7 @@ Decided on 29 December 2026. Not built. The solver does not find out by itself t
 - **How it is proved** (changed on 29 December 2026, instead of long runs, other solvers or Lean). No new tool is needed:
   1. **Unsigned, with whole numbers.** The prover translates 32-bit expressions to whole numbers, which Z3 calls `Int`.
   2. **Signed, with 32 bits, from the unsigned fact.** One question for each of the four combinations of signs, with unknown values for the unsigned quotient and remainder. The questions use the definitions of signed division in `isa-spec`, and not Z3's own. `rems` needs these cases too.
-- **The translation to whole numbers** exists once, in `crates/prover`. It knows `+`, `-`, `*`, unsigned division and remainder, constants and comparisons. For values of one bit, it also knows AND, OR and NOT, because the assumptions of rules use them. For wider values it refuses these three.
+- **The translation to whole numbers** exists once, in `crates/prover`. It knows `+`, `-`, `*`, unsigned division and remainder, constants and comparisons. It also knows the lowest bits of a value, which every number in a rule needs, and zeros in front of a value (Q119). For values of one bit, it knows AND, OR and NOT, because the assumptions of rules use them. For wider values it refuses these three.
   - Every value lies between 0 and 2^32 - 1.
   - It is exact. Results wrap around, so a sum becomes `(x + y) mod 2^32`, and nothing assumes that there is no overflow.
   - Division by 0 gives what the specification says.
@@ -362,6 +362,18 @@ Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM'
 - **The cost** in instructions and code size is measured. The designer hears about it if it is more than 0.1%.
 - **When the project moves to an LLVM version with the operation `FREEZE`,** check whether this is still needed.
 - **Order:** the prover may be merged first, because the mistake is not in the prover and main has it already. The fix comes directly afterwards, before anything but our own agents writes rules.
+
+### One value, one calculation
+
+Decided on 29 December 2026. Not built. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#2-the-prover) because of that.
+
+- **A value that the replacement uses more than once is calculated once into a register,** and all uses read this register. This holds always, and not only if the value can be undefined, because that is simpler and calculates nothing twice.
+- **`combine` rules get the same guarantee.** Different selection rules must not calculate a value again that is used twice. This is recorded for [step 6](next-steps.md#6-optimization-harness), because no code reads such rules yet.
+- **LLVM's own combining and legalizing are checked:** do they do this correctly together with our rules?
+- **[What is trusted](trust.md) names the guarantee:** every use of one value in a rule sees the same number.
+- **Tests:** the reviewer's three rules on all ISAs, which must fail without the fix, and such cases in [the random mixes of rules](#rules-together).
+- **The cost** in instructions and size is measured, and the designer hears it.
+- **When:** together with [the fix for undefined values](#undefined-values) or directly after it, before anybody but our own agents writes rules.
 
 ## Proof timeouts †
 
@@ -493,7 +505,7 @@ Decided on 29 December 2026. Not built.
 - **The argument** is in [what a proof depends on](trust.md#why-proved-rules-also-work-together). For each cause that can still break it, the page says what prevents it, what is only trusted, and whether the check would notice.
 - **The check** is a safety net that does not depend on the list of places that insert code, because people made that list. It is a pass of our backend at the very end of each compilation, as a fixed template, without a change to LLVM. It is always switched on. [Its design](#the-check-at-the-end-of-each-compilation) is decided.
 - **A test fails if a template inserts instructions in a place that is not on [the list](prover.md).**
-- **Then random mixes and hard conditions.** A hidden option of the compiler picks at random among all rules that fit, and others leave few registers, make frames larger or let jumps reach less far. The seed is saved with each failure, so that it can be repeated. The rules that no seed used are listed. The number of seeds is proposed after measuring.
+- **Then random mixes and hard conditions.** A hidden option of the compiler picks at random among all rules that fit, and others leave few registers, make frames larger or let jumps reach less far. The seed is saved with each failure, so that it can be repeated. The rules that no seed used are listed. The number of seeds is proposed after measuring. The mixes also have rewrites that use an operand twice, with operands that can be undefined.
 
 ### The check at the end of each compilation
 
@@ -566,6 +578,7 @@ Decided on 29 December 2026.
   - Before a merge or a phase, only a short version of each test runs, at most 30 minutes in total for each. This includes the random mixes of rules, Csmith and GCC's tests. Longer versions run in the background.
   - **Short versions of GCC's tests and TACLeBench** (not built). All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. [The large programs](#test-programs) of both also take turns at `-O2`. A test prints what it leaves out.
     - If the short version of GCC's tests takes more than 30 minutes on all eight ISAs, this limit stays. More of the largest programs take turns then, and Claude tells the designer which.
+    - **Seven programs take turns only on RV32IM, OpenRISC and ARM,** because they would make it 45 minutes: `20040811-1`, `pr43220`, `vla-dealloc-1`, `ammunition`, `mpeg2`, `pm` and `test3`. Each still runs at every level on one ISA, and the complete version runs them on all eight. This holds until the simulator is faster. Then Claude measures again, and they return to all eight ISAs if the short version stays below 30 minutes.
   - `scripts/e2e.sh ISA mc` runs the short versions, and a new stage `mc-all` the complete ones. The complete ones also run in the background after each larger change to the C++ templates, so that a mistake is not found only at the end of the phase.
   - Before a merge, only the tests run that the change can affect. If the generated compiler for an ISA is exactly the same as before, its end-to-end tests are not repeated. All tests on all ISAs run once at the end of phase A.
   - **End-to-end tests run on three ISAs before a merge, and on the other five directly after it:** OpenRISC, ARM and toyshort before. OpenRISC is big-endian and has a delay slot, and the other two are little-endian and have none. The others run on main while the next work goes on, so main can have a mistake on them for an hour or two. `cargo test` and everything that checks the prover still run before every merge.
