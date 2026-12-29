@@ -126,6 +126,12 @@ fn frame_entries() {
                     "`store32` at any distance from `r13`",
                 ],
             ),
+            // Without a free register, the compiler goes on to the next rule.
+            (
+                &[],
+                "select add_8\n (add $a 8)\n ADDI rd=$t ra=$a imm=4\n ADDI rd=$dst ra=$t imm=4",
+                &[],
+            ),
             // One with offsets from 0 to 8 is enough for no frame.
             (
                 &["select store32_offset"],
