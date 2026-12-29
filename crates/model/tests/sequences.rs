@@ -190,7 +190,7 @@ impl<'m> Tester<'m> {
         before.set(&register, isa.sp.register.identifier.into());
         before.set(&address, 0);
 
-        let Some(after) = self.run(steps, &sequence, &before, &text) else {
+        let Some(after) = self.run(steps, &mut sequence, &before, &text) else {
             return;
         };
         self.seen.finished += 1;
@@ -241,16 +241,21 @@ impl<'m> Tester<'m> {
     fn run(
         &mut self,
         steps: &[Step],
-        sequence: &Sequence,
+        sequence: &mut Sequence,
         before: &Before<'m>,
         text: &str,
     ) -> Option<TestState<'m>> {
         let machine = self.model.machine;
         let order = machine.data_endianness;
+        let requirements = sequence.requirements();
+        let memory_reads = sequence.memory_reads();
+        let memory_writes = sequence.memory_writes();
+        let register_writes = sequence.register_writes();
+        // This has only the names from before.
         let defined = sequence.in_state(before).unwrap();
         let value = |expr: &Expr| evaluate_with_endianness(expr, &defined, order).unwrap();
         let holds = |instruction, kind| {
-            let all = sequence.requirements().iter();
+            let all = requirements.iter();
             let mut all = all.filter(|r| (r.instruction, r.kind) == (instruction, kind));
             let holds = all.next().is_none_or(|r| value(&r.holds).value == 1);
             assert!(all.next().is_none(), "{text}: {kind:?} is there twice");
@@ -278,7 +283,7 @@ impl<'m> Tester<'m> {
                 let start = value(address).value as u32;
                 (0..u32::from(bytes)).map(move |i| start.wrapping_add(i))
             };
-            let reads = sequence.memory_reads().iter();
+            let reads = memory_reads.iter();
             let reads = reads.filter(|r| r.instruction == index && value(&r.condition).value == 1);
             let reads: Vec<Vec<u32>> = reads
                 .map(|read| bytes_at(&read.address, read.bytes).collect())
@@ -293,7 +298,7 @@ impl<'m> Tester<'m> {
                     _ => self.seen.partly_after_stores += 1,
                 }
             }
-            let registers = sequence.register_writes().iter();
+            let registers = register_writes.iter();
             let registers = registers
                 .filter(|w| w.instruction == index && value(&w.condition).value == 1)
                 .map(|write| (value(&write.register), value(&write.value)));
@@ -302,7 +307,7 @@ impl<'m> Tester<'m> {
                 writes.registers(),
                 "{text}: {index}"
             );
-            let memory = sequence.memory_writes().iter();
+            let memory = memory_writes.iter();
             let memory = memory
                 .filter(|w| w.instruction == index && value(&w.condition).value == 1)
                 .flat_map(|write| {

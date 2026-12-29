@@ -52,11 +52,11 @@ assert_eq!(verdict, Verdict::Proved);
 ```
 
 - **Operands** are the raw bits of their fields: constants, unknown values, or other expressions. Two operands can be the same unknown value, or two that may be equal.
-- **The state before** is unknown. The state after is given by `register` and `memory`, for any register number and any address, also unknown ones. An unknown number stands only for registers with the width that was asked for, so it says nothing about flags. A width or an address that no register or load has is an error. The [ABI](decisions.md#inputs) says which registers are hard-wired.
+- **The state before** is unknown. The state after is given by `register` and `memory`, for any register number and any address, also unknown ones. An unknown number stands only for registers with the width that was asked for. A proof about it says nothing about others, such as flags, so go through the registers one by one to cover all. A width or an address that no register or load has is an error. The [ABI](decisions.md#inputs) says which registers are hard-wired.
 - **Every access is listed**: `register_writes`, `memory_writes` and `memory_reads`, each with the condition under which it happens. Stores to the stack are like all others, and a jump is a write to the PC.
 - **A load after stores** takes each byte from the last store that covers it, else from the state before. Addresses may overlap in part and wrap around.
 - **The PC** is the address of each instruction, plus the offset with which the ISA reads it.
-- **Large values have names**, so expressions stay small in long sequences. No two values have the same name, so a claim can be about several sequences.
+- **Values have names**, so expressions stay small in long sequences. Every value that a sequence gives has a new name, even a constant or a value in common with a copy of the sequence. So a claim can be about several sequences, and shows which ones.
 
 The expressions are right only if these `requirements` hold:
 
@@ -77,13 +77,16 @@ The expressions are right only if these `requirements` hold:
 | `Contradiction` | The assumptions contradict each other |
 | `Unknown` | What the solver could not decide, a requirement or the conclusion, and why |
 
-An assumption can only be about the state before the sequences and about unknown values. One about a value that an instruction calculates is an error, because such a value means nothing until the requirements are shown. A value of a sequence that the claim does not name is an error too.
+An assumption can only be about the state before the sequences and about unknown values. One about a value that an instruction calculates is an error, because such a value means nothing until the requirements are shown. A value of a sequence that is not in the list is an error too, because its requirements would not be shown.
 
 `Proved` is about every state before the sequences that fits the assumptions, and every value of the unknown operands that does. It says nothing about other states, about places that the conclusion does not mention, such as other registers and memory that a sequence changes, or about anything in the list below.
+
+A plain `ReadRegister` in a claim knows nothing of hard-wired registers. Assuming that RISC-V's `x0` is 5 that way is no contradiction, so `Proved` would be about a state that no machine has. Get the state before from an empty sequence instead, which must then be in the list.
 
 Not described:
 
 - delay slots, since a jump writes the PC at once
+- a jump to an address where no instruction can be, for example an unaligned one. The PC just gets this address, and there is no requirement about it.
 - a sequence that overwrites its own instructions, since they are fixed when the sequence is made
 - instructions with effects that the ISA does not describe, or with [accesses of other sizes](unsupported.md#in-sequences-of-instructions). These are errors.
 
@@ -100,5 +103,5 @@ Not described:
 |---|---|
 | `cargo test -p model` | Compares every fact with runs of single instructions, on RV32IM, OpenRISC, Lanai, ARM and small test ISAs. The comparison shares no code with the derivation. Also tests opposite branches, and that unsupported ISAs are refused with the right error. |
 | `cargo test -p model --test sequences` | Runs random sequences of one to five instructions on all eight ISAs and two test ISAs, with random states, equal registers and overlapping addresses. The evaluator and the expressions must agree on every read, write and requirement, and on all registers and the memory around every store. Every form that a sequence can have is used. |
-| `cargo test -p model --test claims` | Proves claims about random sequences with unknown operands, on the same ISAs. A proved claim must hold in random runs of the instructions, and a run of every counterexample must refute the conclusion or break the requirement that the answer names. Other tests ask for wrong proofs on purpose: registers that must differ but can be the same, a jump over an instruction, assumptions about calculated values, contradictions, and values of two sequences. |
+| `cargo test -p model --test claims` | Proves claims about random sequences with unknown operands, on the same ISAs. A proved claim must hold in random runs of the instructions, and a run of every counterexample must refute the conclusion or break the requirement that the answer names. Other tests ask for wrong proofs on purpose: registers that must differ but can be the same, a jump over an instruction, assumptions about calculated values, contradictions, too little time, and values of a sequence that is missing from the claim. |
 | `scripts/e2e.sh ISA model` | Compares the printed model with the expected one in `crates/cli/expected`. After an intended change, read the difference and add `--update`. |

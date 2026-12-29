@@ -1017,7 +1017,7 @@ mod tests {
             let patterns: Vec<_> = (0..1 + seed % 4).map(encoding).collect();
             // Every subset of the pairs.
             let pairs = [[0, 1], [0, 2], [1, 2]].into_iter().enumerate();
-            let pairs = pairs.filter(|(i, _)| seed / 4 >> i & 1 == 1);
+            let pairs = pairs.filter(|(i, _)| (seed / 4) >> i & 1 == 1);
             form.distinct = pairs.map(|(_, pair)| pair).collect();
             for constants in 0..8 {
                 for values in 0..64 {

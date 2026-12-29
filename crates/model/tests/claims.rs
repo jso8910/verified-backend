@@ -383,6 +383,8 @@ fn a_state_with_a_wrong_width_is_an_error() {
         (32, 0, "0 bits at once"),
         (32, 3, "24 bits at once"),
         (32, 32, "256 bits at once"),
+        // 8 times this is 8 in 16 bits.
+        (32, 8193, "bits at once"),
         (32, u16::MAX, "bits at once"),
     ] {
         let address = semantics.unknown(width, width);
@@ -517,6 +519,93 @@ fn a_broken_requirement_is_never_a_proof() {
     assert_eq!(verdict, Verdict::Contradiction);
 }
 
+/// Requirements of a sequence that is not in the list are not shown. This must
+/// be noticed also if its values are constants, registers of the state before,
+/// or common to a copy that is in the list.
+#[test]
+fn every_value_shows_its_sequence() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let is_missing = |sequences: &[&Sequence], conclusion: &Expr| {
+        let answer = semantics.prove(sequences, &[], conclusion, LIMIT);
+        answer.is_err_and(|error| error.contains("a sequence that is not in it"))
+    };
+    let is_broken = |sequences: &[&Sequence], conclusion: &Expr| {
+        let verdict = prove(&semantics, sequences, &[], conclusion);
+        matches!(verdict, Verdict::Broken { .. })
+    };
+    let jump = |sequence: &mut Sequence| {
+        push(&model, sequence, "JAL", &[x(0), constant(64, 20)]);
+    };
+
+    // The constant 7.
+    let mut sequence = semantics.sequence();
+    jump(&mut sequence);
+    let seven = constant(7, 12);
+    push(&model, &mut sequence, "ADDI", &[x(5), x(0), seven]);
+    let is_7 = equal(value(&mut sequence, &x(5)), constant(7, 32));
+    assert!(is_missing(&[], &is_7));
+    assert!(is_missing(&[&semantics.sequence()], &is_7));
+    assert!(is_broken(&[&sequence], &is_7));
+
+    // What `x6` had before.
+    let copy = [x(5), x(6), constant(0, 12)];
+    let mut good = semantics.sequence();
+    push(&model, &mut good, "ADDI", &copy);
+    let mut bad = semantics.sequence();
+    jump(&mut bad);
+    push(&model, &mut bad, "ADDI", &copy);
+    let same = equal(value(&mut good, &x(5)), value(&mut bad, &x(5)));
+    assert!(is_missing(&[&good], &same));
+    assert!(is_missing(&[&bad], &same));
+    assert!(is_broken(&[&good, &bad], &same));
+
+    // Everything that a copy gives, also about the instructions in common.
+    let mut short = semantics.sequence();
+    push(&model, &mut short, "ADD", &[x(5), x(6), x(7)]);
+    push(&model, &mut short, "SW", &[x(5), constant(0, 12), x(6)]);
+    push(&model, &mut short, "LW", &[x(8), constant(0, 12), x(6)]);
+    let mut long = short.clone();
+    // This is always unaligned.
+    push(&model, &mut long, "SW", &[x(1), constant(1, 12), x(0)]);
+    let mut values = vec![
+        ("register", value(&mut long, &x(5))),
+        ("constant register", value(&mut long, &x(0))),
+        ("unchanged register", value(&mut long, &x(9))),
+        ("memory", long.memory(&constant(64, 32), 1).unwrap()),
+        ("next address", long.next_address()),
+    ];
+    for write in long.register_writes() {
+        values.push(("condition of a register write", write.condition));
+        values.push(("written register", write.register));
+        values.push(("written value", write.value));
+    }
+    for write in long.memory_writes() {
+        values.push(("condition of a store", write.condition));
+        values.push(("address of a store", write.address));
+        values.push(("stored value", write.value));
+    }
+    for read in long.memory_reads() {
+        values.push(("condition of a load", read.condition));
+        values.push(("address of a load", read.address));
+    }
+    for requirement in long.requirements() {
+        values.push(("requirement", requirement.holds));
+    }
+    assert_eq!(values.len(), 5 + 3 * 2 + 3 * 2 + 2 + 3);
+    for (name, value) in values {
+        let claim = equal(value.clone(), value);
+        assert!(is_missing(&[], &claim), "{name}");
+        assert!(is_missing(&[&short], &claim), "{name}");
+        assert!(is_broken(&[&short, &long], &claim), "{name}");
+        // None of them can be assumed either.
+        let error = semantics.prove(&[&long], &[claim], &bool_const(true), LIMIT);
+        let error = error.unwrap_err();
+        assert!(error.contains("that an instruction calculates"), "{name}");
+    }
+}
+
 /// The answer says what is not decided, and gives the limit of the whole claim.
 #[test]
 fn an_undecided_part_is_never_a_proof() {
@@ -557,6 +646,61 @@ fn an_undecided_part_is_never_a_proof() {
         }
         verdict => panic!("{verdict:?}"),
     }
+}
+
+/// The conclusion is true, but whether the assumption can hold is hard to find
+/// out.
+#[test]
+fn an_undecided_assumption_is_never_a_proof() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let [a, b] = [0, 1].map(|n| zero_extend(semantics.unknown(n, 32), 64));
+    let product = constant(2_147_483_647 * 2_147_483_629, 64);
+    let hard = [equal(mul(a, b), product)];
+    // Z3 needs more than 100 seconds for the factors and a few milliseconds for
+    // the conclusion. Only a very slow computer needs more than one of these.
+    let is_undecided = [300, 3_000, 30_000].into_iter().any(|limit| {
+        let limit = Duration::from_millis(limit);
+        let verdict = semantics.prove(&[], &hard, &bool_const(true), limit);
+        let verdict = verdict.unwrap();
+        let Verdict::Unknown {
+            requirement: None,
+            reason,
+        } = verdict
+        else {
+            panic!("{verdict:?}");
+        };
+        reason == Unknown::Assumptions(Reason::TimeLimit(limit))
+    });
+    assert!(is_undecided);
+}
+
+/// Every requirement is easy and takes a few milliseconds, but there are too many
+/// for the limit. A slow computer runs out of time earlier, and only one that is
+/// 30 times faster could answer.
+#[test]
+fn the_limit_is_for_the_whole_claim() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let aligned = [is_aligned(value(&mut sequence, &x(6)))];
+    for _ in 0..1000 {
+        let operands = [x(5), constant(0, 12), x(6)];
+        push(&model, &mut sequence, "LW", &operands);
+    }
+    let limit = Duration::from_millis(100);
+    let verdict = semantics.prove(&[&sequence], &aligned, &bool_const(true), limit);
+    let verdict = verdict.unwrap();
+    let Verdict::Unknown {
+        requirement: Some(_),
+        reason: Unknown::Conclusion(reason) | Unknown::Assumptions(reason),
+    } = verdict
+    else {
+        panic!("{verdict:?}");
+    };
+    assert_eq!(reason, Reason::TimeLimit(limit));
 }
 
 /// How often each answer came up for random claims.

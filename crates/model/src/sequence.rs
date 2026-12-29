@@ -81,12 +81,23 @@ impl<'a> Semantics<'a> {
     ///
     /// These are errors:
     ///
-    /// - A value of a sequence that is not in the list. Nothing would be known
-    ///   about it.
+    /// - A value of a sequence that is not in the list. Its requirements would
+    ///   not be shown. Every value that a sequence gives has a name, so this is
+    ///   always noticed, also for constants and for the common part of a copy.
     /// - An assumption about a value that an instruction calculates. Such a value
     ///   means nothing until the requirements hold, so it must not help to show
     ///   them. An assumption can be about the state before, also with values of
     ///   an empty sequence, and about [unknown values](Self::unknown).
+    ///
+    /// Two things to know about a claim:
+    ///
+    /// - An unknown register number says nothing about registers with another
+    ///   width than the one asked for, such as flags. To show something about all
+    ///   registers, go through them one by one, with constant numbers.
+    /// - A plain `ReadRegister` knows nothing of hard-wired registers. RISC-V's
+    ///   `x0` could be 5 there, so an assumption that says so is no
+    ///   contradiction. Get the state before from an empty sequence instead,
+    ///   which must then be in the list.
     pub fn prove(
         &self,
         sequences: &[&Sequence],
@@ -108,12 +119,21 @@ impl<'a> Semantics<'a> {
             let all = sequence.requirements.iter();
             all.map(move |requirement| (Some((index, requirement)), &requirement.holds))
         });
-        for (requirement, part) in requirements.chain([(None, conclusion)]) {
-            let used: Vec<_> = assumptions.iter().chain([part]).cloned().collect();
+        let parts: Vec<_> = requirements.chain([(None, conclusion)]).collect();
+        let needed = |parts: &[&Expr]| {
+            let used: Vec<_> = assumptions
+                .iter()
+                .chain(parts.iter().copied())
+                .cloned()
+                .collect();
             let known = sequences.iter().flat_map(|sequence| &sequence.definitions);
-            let definitions = self
-                .needed(&used, known)
-                .ok_or("the claim uses a value of a sequence that is not in it")?;
+            self.needed(&used, known)
+                .ok_or("the claim uses a value of a sequence that is not in it")
+        };
+        // Before any answer, so that this mistake is always an error.
+        needed(&Vec::from_iter(parts.iter().map(|(_, part)| *part)))?;
+        for (requirement, part) in parts {
+            let definitions = needed(&[part])?;
             let claim = Claim {
                 definitions: &definitions,
                 assumptions,
@@ -184,7 +204,8 @@ impl<'a> Semantics<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// Whenever the assumptions are true, all requirements hold and the
-    /// conclusion is true. There is a state in which the assumptions are true.
+    /// conclusion is true. There is a state in which the assumptions are true, if
+    /// they do not read a hard-wired register [without a sequence](Semantics::prove).
     Proved,
     /// No state makes all assumptions true. This says nothing about the
     /// sequences.
@@ -196,6 +217,8 @@ pub enum Verdict {
     Broken {
         /// Position in the list of sequences.
         sequence: usize,
+        /// Copies of the sequence can share its name in `holds`. They all have
+        /// this instruction.
         requirement: Requirement,
         example: Example,
     },
@@ -269,7 +292,9 @@ pub enum RequirementKind {
 /// [`Semantics::prove`] shows them.
 ///
 /// Large values have names, so that expressions stay small however long the
-/// sequence is. Without the sequence, such an expression means nothing.
+/// sequence is. Every value that the methods return has a new name, even a
+/// constant. So an expression shows which sequences it depends on, and
+/// [`Semantics::prove`] can refuse a claim that lacks one.
 ///
 /// Before an instruction runs, the PC has the instruction's own address, and the
 /// instruction reads that plus the machine's offset. Delay slots are not
@@ -311,36 +336,70 @@ impl Sequence<'_> {
     }
 
     /// Every write to a register, in the order in which they happen.
-    pub fn register_writes(&self) -> &[RegisterWrite] {
-        &self.register_writes
+    pub fn register_writes(&mut self) -> Vec<RegisterWrite> {
+        let writes = self.register_writes.clone().into_iter();
+        let writes = writes.map(|write| RegisterWrite {
+            instruction: write.instruction,
+            condition: self.result(write.condition),
+            register: self.result(write.register),
+            value: self.result(write.value),
+        });
+        writes.collect()
     }
 
     /// Every write to memory, in the order in which they happen.
-    pub fn memory_writes(&self) -> &[MemoryWrite] {
-        &self.memory_writes
+    pub fn memory_writes(&mut self) -> Vec<MemoryWrite> {
+        let writes = self.memory_writes.clone().into_iter();
+        let writes = writes.map(|write| MemoryWrite {
+            instruction: write.instruction,
+            condition: self.result(write.condition),
+            address: self.result(write.address),
+            value: self.result(write.value),
+            bytes: write.bytes,
+        });
+        writes.collect()
     }
 
     /// Every read of memory. A load that the ISA makes only if its result is
     /// kept has a condition that says so.
-    pub fn memory_reads(&self) -> &[MemoryRead] {
-        &self.memory_reads
+    pub fn memory_reads(&mut self) -> Vec<MemoryRead> {
+        let reads = self.memory_reads.clone().into_iter();
+        let reads = reads.map(|read| MemoryRead {
+            instruction: read.instruction,
+            condition: self.result(read.condition),
+            address: self.result(read.address),
+            bytes: read.bytes,
+        });
+        reads.collect()
     }
 
     /// What [`Semantics::prove`] shows. Leaves out those that clearly hold.
-    pub fn requirements(&self) -> &[Requirement] {
-        &self.requirements
+    pub fn requirements(&mut self) -> Vec<Requirement> {
+        let requirements = self.requirements.clone().into_iter();
+        let requirements = requirements.map(|requirement| Requirement {
+            holds: self.result(requirement.holds),
+            ..requirement
+        });
+        requirements.collect()
     }
 
     /// The address after the last instruction. If that is not a jump, the PC has
     /// this value.
-    pub fn next_address(&self) -> Expr {
+    pub fn next_address(&mut self) -> Expr {
+        self.result(self.end())
+    }
+
+    fn end(&self) -> Expr {
         let pc = self.semantics.context.machine.isa.pc;
         offset(read_register(number(pc), 32), self.size)
     }
 
     /// The value of a register after the sequence. Its number can be unknown.
-    /// Then the value is right only for numbers of registers with this width, and
-    /// says nothing about others, such as flags.
+    /// Then the value is right only for numbers of registers with this width.
+    /// For the number of any other register, such as a flag, it means nothing,
+    /// and a proof about it says nothing about that register, not even that it
+    /// keeps its value. To cover all registers, ask for each with its own number
+    /// and width.
     ///
     /// Fails if the selector can name no register with this width. Nothing would
     /// have written that, so it would seem to keep its value.
@@ -350,10 +409,10 @@ impl Sequence<'_> {
             return Err(format!("{selector:?} names no register with {width} bits"));
         }
         let selector = self.name(selector.clone());
-        let value = self.read(&selector, width, self.next_address());
+        let value = self.read(&selector, width, self.end());
         let context = &self.semantics.context;
         let value = context.unless_constant(selector, value, width, |_| true);
-        Ok(self.name(value))
+        Ok(self.result(value))
     }
 
     /// `bytes` bytes of memory after the sequence, as a load would read them.
@@ -365,11 +424,23 @@ impl Sequence<'_> {
         check_access(address, bytes.saturating_mul(8))?;
         let address = self.name(address.clone());
         let value = self.load(&address, bytes);
-        Ok(self.name(value))
+        Ok(self.result(value))
+    }
+
+    /// A new name for a value that leaves the sequence. A constant or a register
+    /// of the state before needs one too: it says what the sequence does only if
+    /// the requirements hold. A copy of the sequence gives its own names, also to
+    /// what the two have in common.
+    fn result(&mut self, value: Expr) -> Expr {
+        let width = value.expr_width().expect("the evaluator has checked it");
+        let name = self.semantics.context.new_name();
+        self.definitions.push(Definition { name, value });
+        Definition::read(name, width)
     }
 
     /// The same value in a short form. Without a name, an expression that uses a
-    /// value twice contains it twice.
+    /// value twice contains it twice. This is for the caller's own expressions,
+    /// and says nothing about the sequence.
     pub fn name(&mut self, value: Expr) -> Expr {
         let is_short = match &value {
             Expr::Const { .. } => true,
@@ -382,11 +453,8 @@ impl Sequence<'_> {
         if let Some(name) = self.names.get(&value) {
             return name.clone();
         }
-        let width = value.expr_width().expect("the evaluator has checked it");
-        let name = self.semantics.context.new_name();
-        let read = Definition::read(name, width);
-        self.names.insert(value.clone(), read.clone());
-        self.definitions.push(Definition { name, value });
+        let read = self.result(value.clone());
+        self.names.insert(value, read.clone());
         read
     }
 
@@ -512,7 +580,7 @@ impl Sequence<'_> {
 
     fn require(&mut self, instruction: usize, kind: RequirementKind, holds: Expr) {
         if constant_value(&holds) != Some(BitWord::bool(true)) {
-            let holds = self.name(holds);
+            let holds = self.result(holds);
             self.requirements.push(Requirement {
                 instruction,
                 kind,
@@ -546,7 +614,7 @@ impl Sequence<'_> {
                 let selector = self.insert(register, operands);
                 let selector = self.name(selector);
                 let read_offset = context.machine.pc_read_offset;
-                let pc = offset(self.next_address(), read_offset.into());
+                let pc = offset(self.end(), read_offset.into());
                 // The effects already have the values of hard-wired registers.
                 let value = self.read(&selector, *width, pc);
                 self.name(value)
@@ -800,7 +868,7 @@ mod tests {
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let semantics = Semantics::new(&model);
         let mut sequence = semantics.sequence();
-        let address = sequence.next_address();
+        let address = sequence.end();
         let forms = &model.syntax.forms;
         let find = |found: fn(&AsmForm) -> bool| forms.iter().position(|form| found(form.form));
         let with_effects = find(|form| form.side_effects).unwrap();
@@ -820,10 +888,10 @@ mod tests {
             let error = sequence.push(form, &operands).unwrap_err();
             assert!(error.contains(why), "{error}");
             assert!(sequence.definitions.is_empty());
-            assert_eq!(sequence.next_address(), address);
+            assert_eq!(sequence.end(), address);
         }
         sequence.push(copy, &[register(0), register(0)]).unwrap();
-        assert_ne!(sequence.next_address(), address);
+        assert_ne!(sequence.end(), address);
     }
 
     /// Without names, the last value would have 2^100 parts.
