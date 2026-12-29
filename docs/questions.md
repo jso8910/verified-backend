@@ -16,6 +16,18 @@ The review of [registers that must differ](next-steps.md#1-operands-that-must-di
 
 Blocks merging unit 1.
 
+### Q33. How to make the deliberate mistakes
+
+[A command puts mistakes into our own code](decisions.md#deliberate-mistakes-in-our-own-code), and the tests must catch them. Open is how.
+
+- **a. [cargo-mutants](https://github.com/sourcefrog/cargo-mutants), only for the files that decide whether a rule is correct (recommended).** It makes many small changes by itself, such as another operator or a function that returns a fixed value, so it also finds places that nobody thought of. Those files are the solver function in `isa-spec`, the code for sequences and registers, the rule check, the random tester and the prover. It needs no change to our code. It builds and tests once for each mistake, so it runs at the end of each phase and not in `cargo test`. Changes that make no real difference have to be sorted out by hand, with a reason for each.
+- **b. Our own list of mistakes.** Faster and exact, and it can contain subtle ones, such as a forgotten case. But it only finds what someone thought of, and breaks when the code changes.
+- **c. Both.**
+
+With a, reviewers still try subtle mistakes by hand, as they do now, and each one that the tests miss becomes a test.
+
+Blocks only this command, which would come at the end of phase A.
+
 ## Later
 
 ### Q30. Two inputs that must differ

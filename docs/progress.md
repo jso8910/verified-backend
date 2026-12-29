@@ -32,6 +32,7 @@ Each unit is one subagent and one pull request in each repository that it change
 | 3 | 6. Records and tests of the prover | 2 | verified-backend | Stored proofs, `vb generate` without `--allow-unproved`, automatic changes to correct rules, every input of a toy ISA, splitting into cases, measured times. High effort. |
 | 3 | 7. Finding operations | 3 | verified-backend | Compares every instruction form with every operation, and proves the matches |
 
+- At the end of the phase, [deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests.
 - Unit 7 finds only what one instruction does. Sequences belong to the search in step 4.
 - The default timeout is a question for later: the times of unit 6 come first, then a proposal.
 - Two things in existing code must not reach the prover. `Z3EquivalenceManager` ignores some writes to the stack, and the prover must report every write. The random tester skips inputs for which a replacement is undefined, and unit 4 fixes that.
@@ -47,6 +48,7 @@ All are in [questions](questions.md), with options, a recommendation and what th
 | Questions | Block |
 |---|---|
 | [Q32](questions.md#q32-details-of-unit-1), details of unit 1 | Merging unit 1 |
+| [Q33](questions.md#q33-how-to-make-the-deliberate-mistakes), how to make the deliberate mistakes | Only that command |
 | [Q30](questions.md#q30-two-inputs-that-must-differ), two inputs that must differ | Nothing |
 
 ## 3. Instructions
@@ -214,6 +216,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q18: [the first full runs](next-steps.md#5-first-experiments), their stages, models, evaluation and costs, and [an experiment that starts with Haiku](next-steps.md#future-experiments)
 - 29 December 2026: [MicroBlaze is also compared with GCC](decisions.md#the-isa-that-nobody-used)
 - 29 December 2026: correction to Q18. Starting with a cheaper model is [an idea for the product](next-steps.md#future-wishes), not only an experiment, and [stage 3](next-steps.md#is-a-cheaper-model-first-worth-it) decides about it
+- 29 December 2026: [deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests, and there is no long stress test
 
 ## 5. Merged pull requests
 

@@ -395,6 +395,14 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
   - The final report also shows the result for `general`.
   - Different kinds of embedded work come first. Servers and inference are ideas for the future, because version 1 has no floating-point or vector instructions.
 
+## Deliberate mistakes in our own code
+
+Decided on 29 December 2026. Not built. A command puts mistakes into the tool's own code and expects the tests to catch each one. A mistake that no test catches shows a missing test, which is then added. [How the mistakes are made](questions.md#q33-how-to-make-the-deliberate-mistakes) is open.
+
+This is about the tool's code. [Changing correct rules automatically](prover.md#how-to-test), which tests the prover, is separate.
+
+There is no long stress test, such as hours of random inputs, only for its own sake.
+
 ## Development †
 
 Claude and agy workers implement separate units, at most three at once. Each unit is reviewed and tested in its own pull request.
