@@ -202,7 +202,7 @@ Blocks nothing.
 - **a. Vectors are aligned like their elements (chosen).** In C, this is only visible with GCC's vector extension: `_Alignof` of a vector of four `int` is 4 instead of 16. None of our ABIs says anything about vectors.
 - **b. Give every object on the stack at most the alignment of the stack.** This would silently break `_Alignas(32)`, which is an error today.
 - **c. Leave the error.** Then some valid C stays refused.
-- **Commit:** in a commit of its own on the branch `known-crashes`, named here when it exists.
+- **Commit:** `0e5581f` on the branch `known-crashes`.
 - **To undo it:** revert that commit.
 
 ### Q57. The alignment that LLVM prefers for parts of structures
@@ -212,8 +212,8 @@ Blocks nothing.
 - **a. Tell LLVM to prefer the alignment of the stack (chosen),** if that is below 8. The required alignment, the layout of structures and calls stay the same.
 - **b. Leave the error, and list it as a gap.**
 - **c. Align the stack anew in such functions.** Much more work, and it touches the decision about that error.
-- **Commit:** in a commit of its own on the branch `known-crashes`, named here when it exists.
-- **To undo it:** revert that commit.
+- **Commit:** `29f9bcf` on the branch `known-crashes`.
+- **To undo it:** revert that commit. After Q56, that leaves many more programs refused on OpenRISC than before, so undo both or none.
 
 ## Before the search of phase B
 
