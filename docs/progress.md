@@ -9,7 +9,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
-- **At most four agents write code,** and two review. The longest chain is 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
+- **Until Thursday, 31 December, 9:00, at most four agents write code,** and two review. Then [at most two write and one reviews](#the-usage-limit). The longest chain is 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -20,17 +20,17 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | | Work | State | Waits for |
 |---|---|---|---|
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
-| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** ARM, OpenRISC, toyshort and Lanai pass on it. RV32IM, toymin, toyflags and toymixed run now, together with 10 and #34 | – |
-| 3 | [Undefined values](decisions.md#undefined-values) | **Built, and `mc` passes on OpenRISC, ARM and toyshort.** Not merged: the review found a related mistake, and [its fix](decisions.md#one-value-one-calculation) is being built with it, and so is the one for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector) | – |
+| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** `mc` passes on all eight ISAs, together with 10 and #34 | – |
+| 3 | [Undefined values](decisions.md#undefined-values), [#36](https://github.com/jso8910/verified-backend/pull/36) | **Built, with the fixes for [values that are used twice](decisions.md#one-value-one-calculation) and for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector).** The first part passes `mc` on OpenRISC, ARM and toyshort. The tests and costs of the two fixes wait in the queue, and then their review | – |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built and reviewed.** The review found points to correct before the merge, and they are being corrected | – |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | 3 for its merge. Its part for the work list waits for 4 |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
 | 8 | Finding operations | Not started | 4 |
 | 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications is built, [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20), and reviewed: all costs are right, and its author fixes two small points. Waits for its last tests. The simulator counts cycles, and its tests run | 4, only for its second part |
-| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** Lanai passes too, and RV32IM, toymin, toyflags and toymixed run now | – |
+| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** `mc` passes on all eight ISAs | – |
 | 11 | GCC's tests and TACLeBench | **Built and reviewed.** The last step is being done: joining main, and [the large programs](decisions.md#test-programs) | – |
-| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10, and a clear error for [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | 10, 11 |
+| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | **Being built** on top of 11. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10, and a clear error for [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | 11 for its merge |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
 | 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
 
@@ -87,7 +87,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 | Wave | Unit | Content | Needs |
 |---|---|---|---|
 | 1 | B1. Rules from a file | One pseudo-instruction for each description, and `llc` reads the rules for a trial from a file. A test compares its output with that of the final compiler. | 3, 4 |
-| 1 | B2. State of a run | Submitting one or more rules, with [the check of `vb generate`](decisions.md#harnesses-for-the-llm), checking and removing them, the log, stopping and continuing, `rules/ISA/RUN/`. All tools as plain functions, and the scripted client that plays an agent in `cargo test`. | 4, 7 |
+| 1 | B2. State of a run. **Being built** | Submitting one or more rules, with [the check of `vb generate`](decisions.md#harnesses-for-the-llm), checking and removing them, the log, stopping and continuing, `rules/ISA/RUN/`. All tools as plain functions, and the scripted client that plays an agent in `cargo test`. | 4. The part with stored proofs waits for 7, and the one with costs for 9 |
 | 1 | B3. Search | Every instruction, every sequence of two, then three, and the constants in them. It also reads single instructions as larger patterns. Costs of sequences, and `search_sequence`. High effort, but it is not trusted. | 7, 8, 9 |
 | 2 | B4. Server and prompts | The MCP server over HTTP with a key for each run, progress messages, limits for the size of a submission, `vb prompt` and `prompts/selection/agent.md`, which also names [the limit for frames](decisions.md#legalization). It also shows [the built-in facts](decisions.md#facts-and-the-proof-helper). | B2 |
 | 2 | B5. Runner | Starts the agents, counts weighted tokens, pauses at a rate limit, continues, gives an entry to a second agent, and stops at the budget. Small tests with Haiku 5.5 on toymin. | B2 |
@@ -116,7 +116,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None now.
+| Question | Blocks |
+|---|---|
+| [Q126](questions.md#q126-which-features-without-any-effect-become-an-error) to [Q129](questions.md#q129-may-these-be-ignored-with-a-reason-in-the-documentation), features and options without an effect | Parts of 12 |
 
 ## 3. Instructions
 
@@ -493,6 +495,63 @@ Given on 29 December 2026 at about 16:18, word for word:
 
 The next step of each agent is in `target/agent-tasks/next-steps/` of the main checkout, one file for each branch.
 
+A few minutes later, at 16:25, this replaced the pause:
+
+> Forget the pause at 17:20. Nobody stops because of the time. Work continues normally, also the reviews of #29 and #35, but with fewer tokens. Goal: the 5-hour limit lasts until 18:00, and the weekly limit until Thursday, 9:00. Quality, tests and reviews stay as they are.
+>
+> The largest waste since 13:00: agents that waited more than 5 minutes loaded their whole history again (51 times, about a quarter of all usage). So, for you and all agents:
+>
+> 1. Do not wake a waiting agent for something that can wait. Collect messages, and send them when its test is finished. No messages that only confirm or praise.
+> 2. Start a long test in the background and end the turn. One notification when it is finished, no checking in between.
+> 3. Put commands that belong together into one call.
+> 4. Write long output to a file, and read only the result and the errors. Search first, then read only the lines you need. Do not read a file again that has not changed.
+> 5. An agent that has finished its task gets no unrelated new one. A fresh agent with a short written handover is cheaper than a long history. Reviewers of a correction keep theirs.
+> 6. Check the usage about once an hour with: `claude -p "/usage" < /dev/null`. If it is too fast, start less work at the same time, but do not cut tests or reviews.
+
+And at about 16:32:
+
+> More ways to save tokens, without cutting tests or reviews:
+>
+> For you:
+>
+> 1. Handle several notifications together. If one arrives that changes nothing, do not report it or start new checks. Report to me for questions, merges, problems and corrections.
+> 2. Collect small changes to progress.md, and commit them together. Decisions are still recorded at once.
+> 3. Trust an agent's result if a log or a test proves it. Check important claims yourself (proofs, wrong programs, merges), but not every number again.
+>
+> For agents:
+>
+> 4. Test scripts print one line if all is well, and only the failures otherwise. Full output goes to a file. This also helps every later run, so it is worth a small change to the scripts.
+> 5. Deliberate mistakes and long comparisons run in one script, with one notification at the end and a short table, not one for each mistake.
+> 6. Fix all findings of a review together, then build and test once. The reviewer sends one complete list, except for a serious mistake, which is reported at once.
+> 7. The task for an agent names the files, functions and decisions that it needs, so that it does not have to search the whole project.
+> 8. An agent that is stuck after two attempts at the same problem writes down what it knows and asks, instead of trying more variants.
+
+And at about 16:45:
+
+> A sustainable rhythm. This replaces earlier numbers for the pace. The weekly limit decides: it rose from 2% to 30% between 0:30 and 16:18 today, so a full week would last about two and a half days.
+>
+> Until Thursday, 9:00: up to four writers, at most 40% of the weekly limit per day. While all agents wait for tests, start a part of phase A that does not depend on them.
+>
+> From Thursday:
+>
+> - About 14% of the weekly limit per day, on average. If a day used less, the rest stays for later days.
+> - At most two writers and one reviewer at the same time. Finish and merge a part before you start a new one, unless everybody waits for tests.
+> - Long tests, deliberate mistakes and measurements run mostly at night, in one list, with results in files. In the morning, read them once and send me one summary.
+> - Jobs that a merge needs never wait behind a long measurement.
+> - Before a run of an LLM harness, tell me how much of the weekly limit it will probably use.
+> - Once a day, tell me in one line: percent used, parts finished, and what comes next.
+>
+> Quality, tests and reviews stay as they are.
+
+And at about 16:50:
+
+> Most of phase B hardly needs LLVM builds or the queue. So use the waiting time of phase A:
+>
+> - Start B2 now, since the plan allows it when phase A does not need the writer's place. B4 and B5 follow as soon as B2 is far enough.
+> - Match the effort to the risk: the check that accepts a rule, B9, and what B11 may show are as strict as the prover. For the rest, one review and fast tests are enough.
+> - These parts run "cargo test" only for their own crates while they work, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
+> - Phase A still goes first when it needs the place or the queue.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -768,6 +827,7 @@ Committed directly to main:
 - 29 December 2026: **three proved rules together give a wrong program,** found by the review of the undefined values with rules that it wrote for this. No hand-written rule is affected. The proof gives an operand one value, but a rewrite that uses it twice lets the compiler calculate it with two different rules. [The fix](decisions.md#one-value-one-calculation) is decided.
 - 29 December 2026: Google's Lanai backend aligns a vector on the stack to 16 bytes, but the stack only to 8, and then calculates some addresses wrongly (`volatile_structs`). LLVM's issues with "Lanai" in the title have no report of it. Nothing was reported to LLVM.
 - 29 December 2026: LLVM's GlobalISel limits a variable index of a vector without a `freeze` (`clampVectorIndex`), and its older instruction selector has one. With our proofs, a program could then read or write outside of the vector: [the fix](decisions.md#an-undefined-index-of-a-vector). Nothing was reported to LLVM.
+- 29 December 2026: **the reviewer of #36 showed the wrong program for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector).** With 57 proved rules that it wrote for this, LLVM IR for RV32IM reads and writes at unmapped addresses. With a `freeze` on the index, 2,160 calls gave no wrong result, and neither did 7,680 calls of functions with many other operations. Not covered: other ISAs, division, floating point, fixed point, saturating shifts and unusual widths.
 
 ## 7. Summaries
 

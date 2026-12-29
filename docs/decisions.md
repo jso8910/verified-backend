@@ -867,6 +867,8 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 Decided on 29 December 2026, with approval of [the plan for phase B](progress.md#plan-for-phase-b):
 
 - **Parts of phase B may start before phase A is done,** but only with a place for a writer that no work of phase A needs. The end of phase A stays the same.
+- **The effort follows the risk** (29 December 2026). The check that accepts a rule, [intermediate steps](harnesses.md#intermediate-steps), and what [the proof helper](#facts-and-the-proof-helper) may show are as strict as the prover. For the rest, one review and fast tests are enough.
+- **Tests of these parts** (29 December 2026): while an agent works, `cargo test` only for its own crates, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
 - **Only a separate trial build reads rules from a file.** `vb generate` leaves this code out unless it gets an option for trials, so the final compiler can use only the rules that are built in.
 - **A fixed table in the tool says which entries go to one agent together,** the same for all ISAs: constants and addresses, loads and stores, comparisons and branches, frames and copies, arithmetic, and the rest. A group has the limits of its entries together. The highest number of entries in a group is a setting, and larger groups, such as arithmetic, are split. Claude proposes the number after measuring.
 - **An agent of the selection harness changes only the rules for its own entries,** and nothing may get worse: the server refuses every change that opens or breaks an entry that was covered. An agent that thinks that another one's rule is bad can report it.
