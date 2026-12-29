@@ -752,13 +752,13 @@ Chosen by Claude, and open to change.
 - Every value is legalized to 32 bits first. An operation that no rule covers becomes others in LLVM's code, or a call to compiler-rt. The tool splits loads and stores itself, because LLVM's version refuses or miscompiles big-endian ones.
 - A comparison or `select` without a rule becomes the opposite comparison or a branch.
 - A load is never part of a larger pattern, so ISAs with arithmetic on memory get slower code than they could.
-- Prefetching (`__builtin_prefetch`) is ignored, because it is only a hint (29 December 2026, not built).
+- Prefetching (`__builtin_prefetch`) is ignored, because it is only a hint (29 December 2026).
 - Not supported, with an error: traps, fences and other rare intrinsics, and calculations with 128-bit floating point.
 - The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
 - `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.
 - **The register for a copy of the stack pointer is chosen with the rules,** as for other operations (29 December 2026). On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
 
-Approved on 29 December 2026. Built on branches, not on main yet:
+Approved on 29 December 2026, and built:
 
 - **Vectors are aligned like their elements** (29 December 2026). This only concerns programs that use vector extensions of GCC or Clang.
   - One setting in LLVM's data layout does this for all ISAs, so `isa-spec` needs no value for it.
@@ -766,6 +766,10 @@ Approved on 29 December 2026. Built on branches, not on main yet:
   - RISC-V's ABI says the same as our rule. OpenRISC's says 8 for vectors of 8 bytes, but its stack is only aligned to 4, so this difference is documented. For Lanai, no ABI document is known.
   - **Vectors of `_Bool` are a clear error,** also if nothing uses the type. Only Clang has them, and Clang and LLVM do not agree about their size.
 - **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
+
+Approved on 29 December 2026. Built on branches, not on main yet:
+
+- **The register for a copy of the stack pointer is chosen with the rules,** as for other operations. On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
 
 ## Harnesses for the LLM
 

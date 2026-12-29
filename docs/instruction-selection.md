@@ -23,7 +23,13 @@ LLVM runs these passes on each function:
 
 After it, every value has 32 bits, and every operation either has a rule or can be written with others that do. `LegalizerInfo.cpp` asks `RuleSelector::covers` whether there is a rule. If not, LLVM's code rewrites the operation into others, or calls a function of compiler-rt. For example, an ISA without a rule for `mul` gets a library call, and one without a rule for `rotr` gets shifts. This holds for [every operation](work-list.md#the-catalogue) that LLVM can make for 32-bit integers, and one table in `Rules.inc` pairs LLVM's operations with those of the rules.
 
-Loads and stores that are too large or not aligned enough are split by our own code, because LLVM's version refuses or miscompiles big-endian ones.
+Loads and stores that are too large or not aligned enough are split by our own code, because LLVM's version refuses or miscompiles big-endian ones. Some of them also extend after a load or truncate before a store. If the memory has more than 32 bits, that becomes an operation of its own first.
+
+**Vectors.** LLVM copies some structures as one vector, also in plain C. An example is a structure of five `int` with a `volatile` member. Our code loads and stores each element on its own, so a `volatile` member is accessed once and with its own size, if it is aligned and has at most 4 bytes. The other operations that such copies need are choosing between two vectors, moving elements and changing the type. They work on elements too. LLVM 23 can split vectors itself, but reverses the elements on big-endian ISAs. Its [pull request 256195](https://github.com/llvm/llvm-project/pull/256195) has fixed that for loads and stores. Calculations with vectors do not come from plain C. They are errors that name the operation and the function.
+
+**Alignment on the stack.** LLVM often chooses the alignment of a local variable itself, and it must not choose more than the stack has. So the data layout says that a vector is aligned like its elements. If the stack is aligned to less than 8 bytes, as on OpenRISC, it also says that LLVM should prefer that alignment for structures. [Both are decisions](decisions.md#applying-rules-). If the program itself asks for more than the stack has, it is an error.
+
+**Hints and debug information.** A prefetch disappears, but its operands are still calculated. With `-g`, the compiler gives a warning and [writes no debug information](unsupported.md#debug-information). The descriptions of variables disappear before the first pass, so the code is the same as without `-g`. Support for debug information has to change this.
 
 ### Applying rules
 
@@ -85,7 +91,8 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `codegen_scaffolding` | Among other things, that MachineCSE moves every calculation with two operands before a check, except those with undefined cases and those that write another register, such as flags |
 | `special_operations` | [Special integer operations](work-list.md#the-catalogue), such as counting zeros, with special and random operands. The meanings in `crates/rules` give the expected results. An operation must stay after the legalizer exactly if there is a rule. For OpenRISC and Lanai, C code must use the instructions of the rules. |
 | `fixed_point` | Fixed-point operations, which have no rules: [two give the right results, and the others are errors](work-list.md#the-catalogue) |
+| `wide_copies` | `volatile` loads and stores of vectors with every type of element, 2 to 5 elements, and more or less alignment than an element needs. Each byte must arrive, no other may change, and each must be accessed once, in the largest pieces that are allowed. Also the other operations on vectors that work, and integers of 5 to 16 bytes, with extensions and truncations. |
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
 | `combining` | Operations that LLVM's combining rules should replace |
-| `unsupported_features` | That unsupported code is an error |
+| `unsupported_features` | That unsupported code is an error, and that LLVM never chooses more alignment for a local variable than the stack has |
 | `c_programs`, `embench` | Whole programs. See [testing](testing.md). |
