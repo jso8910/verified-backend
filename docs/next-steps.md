@@ -153,7 +153,7 @@ These are all that a worker has: no shell, no files, no network, no direct acces
 | `remove_rule` | Removes a rule that an LLM added |
 | `search_sequence` | The superoptimizer. Searches for a cheaper sequence, or fills the gaps in one, such as "`LUI`, then `ADDI`: find the constants". |
 | `compile` | Compiles sample programs with the current rules. Shows the assembly, the size, the number of executed instructions, and which rules were used. |
-| `report_problem` | "This specification looks wrong", "the rule format cannot express this", or gives up on an entry with a reason. The designer sees these reports. |
+| `report_problem` | [Reports](#reports-from-agents) anything that gets in the way: the specification, the rule format, the harness itself, or a general complaint. Also gives up on an entry, with a reason. |
 
 The first version can do without `search_sequence` and `compile`.
 
@@ -162,6 +162,25 @@ The first version can do without `search_sequence` and `compile`.
 - Every submission also analyses all rules together, for rules that hide one another or rewrite forever. The LLM cannot skip this.
 - `search_sequence` uses the same [costs](#costs) of instructions as the optimization harness, then their size.
 - Left out on purpose: a tool that finds the missing condition of a rule, because counterexamples usually show it, and one that suggests intermediate steps, because the LLM can do that.
+
+### Reports from agents
+
+Both harnesses have `report_problem` (decided on 28 December 2026). A report has one of these kinds:
+
+| Kind | Examples |
+|---|---|
+| Specification | An instruction's meaning looks wrong |
+| Rule format | It cannot express a rule that the agent needs |
+| Harness | A tool fails, an error message is confusing, a feature is missing |
+| General complaint | Not enough information, unclear instructions, or any idea for an improvement |
+| Giving up | The agent cannot solve an entry, and says why |
+
+- **The agent keeps working** after a report, except on an entry that it gives up.
+- **A report changes nothing by itself**, neither the specification, nor the prover, nor a rule.
+- The log links each report to the calls before it, so that people can see what happened.
+- The prompts ask agents to report problems and complaints, even small ones.
+
+**At the end of each run, the reports are grouped and summarized**: duplicates together, with how many agents reported each, and what could be improved. In the optimization harness the orchestrator does this, and its prompt says so. The selection harness has no orchestrator, so the agent that [runs it for the designer](#5-first-experiments) does it. All original reports stay in the log.
 
 ### Intermediate steps
 
@@ -177,7 +196,7 @@ Decided. If a proof times out, the LLM can split it. The tool proves each part, 
 - **Text from outside is data.** Names and comments from an ISA specification must not be able to act as instructions to the LLM. The limits above hold even if they do.
 - **Everything is logged:** each request, answer and proof, with the model and its version, tokens and time. A run can be stopped and continued.
 - **A [budget](#budget-rate-limits-and-context) in tokens.** When it is used up, the tool stops and says what is missing.
-- **Nothing is hidden.** The final report lists what is proved, unknown, given up and handled by a fallback.
+- **Nothing is hidden.** The final report lists what is proved, unknown, given up and handled by a fallback, and all [reports from agents](#reports-from-agents).
 
 ### Time of a trial
 
@@ -233,7 +252,7 @@ No instructions for an LLM are anywhere else, except the descriptions of the too
 
 ### Tests with an LLM
 
-**Nobody starts a full run while building the harnesses** (decided on 28 December 2026). The designer starts those. Two kinds of tests replace them:
+**No full run while building the harnesses** (decided on 28 December 2026). An agent starts one only when the designer tells it to. Two kinds of tests replace them:
 
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
@@ -271,7 +290,7 @@ Drescher and Engelke already [synthesize GlobalISel rules](attribution.md) with 
 
 ## 5. First experiments
 
-These are full runs, so the designer starts them. Building the tool ends with everything ready for them.
+These are full runs. The agent that develops the tool runs them, but only when the designer tells it to (decided on 28 December 2026). When everything is ready, it says so, proposes the runs with a token budget for each, and waits. It runs them itself so that it sees all output. Afterwards it analyses the results, the logs and the [reports from agents](#reports-from-agents), and summarizes them for the designer.
 
 1. **`toymin`**, the smallest ISA. This tests the harness more than the LLM.
 2. **The other toy ISAs.** They were invented for this project, so no LLM can remember a backend for them. The hand-written rules are public, though, and later models could have seen them.
@@ -316,7 +335,7 @@ Subagents do not start subagents (decided on 28 December 2026). If an area is to
 
 New agents will repeat old attempts. The server remembers every proof and measurement. If the rules and their basis are the same, it answers at once, which reveals nothing that the agent did not think of itself.
 
-**The orchestrator does not pass on experiments.** Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write the final report. Accepted rules are visible to everybody, because all measurements start from them.
+**The orchestrator does not pass on experiments.** Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write the final report. That includes a summary of the [reports from agents](#reports-from-agents). Accepted rules are visible to everybody, because all measurements start from them.
 
 ### Notes
 

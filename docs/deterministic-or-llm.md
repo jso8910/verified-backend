@@ -6,7 +6,7 @@ This page is the overview. [Decisions](decisions.md) has the reasons, and [next 
 - **LLM:** an LLM writes data, such as a rule. The tool checks it before use.
 - **LLVM:** LLVM's own code, unchanged except for [one fixed patch](../llvm/README.md).
 
-**The short version:** LLMs only write rules, notes about them, and decide what to try next. Everything that decides whether a rule is correct, or that turns rules into a backend, is deterministic.
+**The short version:** LLMs only write rules, notes and reports, and decide what to try next. Everything that decides whether a rule is correct, or that turns rules into a backend, is deterministic.
 
 ## Inputs, written by people
 
@@ -42,6 +42,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | Larger patterns that the search does not find | **LLM** | No | 6 |
 | `combine` rules for one ISA | **LLM** | No | 6 |
 | Areas for the agents, and when to stop early | **LLM**, the orchestrator | No | 6 |
+| Reports of problems and complaints, and their summary | **LLM**. A report changes nothing by itself. | No | 4, 6 |
 | Costs, benchmarks and conflicts between agents | Deterministic | No | 6 |
 | Which measured submission to accept | **LLM**. Only proved ones can be accepted. | No | 6 |
 

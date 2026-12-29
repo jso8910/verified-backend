@@ -17,7 +17,7 @@ After the designer decides, record the decision in docs/decisions.md with its da
 ## Rules
 
 - The rule-writing LLM submits data through the tool: rules, instruction sequences and choices from fixed lists. It never writes C++, TableGen or Rust, and never edits files. This limit does not apply to agents developing the tool itself.
-- Never start a full run of an LLM harness. Only the designer does. Test with the scripted client, and with [small runs](docs/next-steps.md#tests-with-an-llm) that have a small fixed budget.
+- Never start a full run of an LLM harness unless the designer tells you to start that run. Then run it yourself, and analyse all of its output. Otherwise, test with the scripted client, and with [small runs](docs/next-steps.md#tests-with-an-llm) that have a small fixed budget.
 - Keep the instructions for rule-writing LLMs in `prompts/`, never in Rust code. Keep [the overview of what an LLM does](docs/deterministic-or-llm.md) current.
 - Nothing the rule-writing LLM submits is used until its proof succeeds. A timeout is not a proof.
 - Keep the checker, generators and templates independent of any one ISA. Take register names, widths and conventions from the ISA specification and ABI.
