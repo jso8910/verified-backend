@@ -61,20 +61,20 @@
         return wrong;                                                          \
     }
 
-/* On our targets, vectors are aligned to the size of an element. */
+/* On our targets, vectors are aligned like an element. */
 #ifdef VB_HOST
 #define ALIGNED(name, element)
 #else
 #define ALIGNED(name, element)                                                 \
-    _Static_assert(_Alignof(name) == sizeof(element), "alignment");            \
-    _Static_assert(offsetof(in_##name, one) == sizeof(element), "offset");
+    _Static_assert(_Alignof(name) == _Alignof(element), "alignment");          \
+    _Static_assert(offsetof(in_##name, one) == _Alignof(element), "offset");
 #endif
 
 #define ALL(F)                                                                 \
     F(bytes_2, uint8_t, 2) F(bytes_4, uint8_t, 4) F(bytes_16, uint8_t, 16)     \
     F(bytes_3, uint8_t, 3) F(words_3, uint32_t, 3) F(words_5, uint32_t, 5)     \
-    F(longs_3, uint64_t, 3)                                                    \
-    F(halves_2, uint16_t, 2) F(halves_8, uint16_t, 8)                          \
+    F(bytes_7, uint8_t, 7) F(longs_3, uint64_t, 3) F(words_64, uint32_t, 64)   \
+    F(halves_2, uint16_t, 2) F(halves_5, uint16_t, 5) F(halves_8, uint16_t, 8) \
     F(words_2, uint32_t, 2) F(words_4, uint32_t, 4) F(words_8, uint32_t, 8)    \
     F(longs_2, uint64_t, 2) F(longs_4, uint64_t, 4)                            \
     F(floats_4, float, 4) F(doubles_2, double, 2)
