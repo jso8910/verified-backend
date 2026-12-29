@@ -232,7 +232,7 @@ The evaluator also confirms each counterexample of the solver. So if the evaluat
 
 ### Results
 
-On 29 December 2026, 578 of the 581 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. On a very busy computer, the median time of a proof was 0.4 seconds, and the slowest took 6.6. With a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
+On 29 December 2026, 578 of the 581 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.4 seconds, and the slowest took 4.3, on a computer with other work. With a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 
 | ISA | Proved | Unknown |
 |---|---|---|
@@ -245,18 +245,18 @@ On 29 December 2026, 578 of the 581 hand-written rules were proved, none was wro
 | toymixed | 71 | 0 |
 | toyshort | 57 | 0 |
 
-The same day, all 13955 changed rules of the eight ISAs were tried, with 5 to 20 seconds for each. This was before the fixes for the review and with 578 hand-written rules. It was not repeated since:
+The same day, all 14402 changed rules of the eight ISAs were tried on the final code, with 5 seconds for the solver and each rule. The random inputs and the solver never disagreed:
 
 | Answer | Changed rules |
 |---|---|
-| Refused before the proof | 1758 |
-| Wrong, and confirmed by the evaluator | 11560 |
-| Can never apply | 58 |
+| Refused before the proof | 1826 |
+| Wrong, and confirmed by the evaluator | 11880 |
+| Can never apply | 4 |
 | Unsupported | 32 |
-| Unknown | 176 |
-| Still proved | 371 |
+| Unknown | 180 |
+| Still proved | 480 |
 
-All of the 371 passed the random tester. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap. No person has checked this. It shows no hole, but it is no proof that there is none.
+The random tester found no mistake in the 480 either. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap, or swapped operands of an addition. No person has checked this. It shows no hole, but it is no proof that there is none.
 
 Not built:
 

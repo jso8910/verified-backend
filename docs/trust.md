@@ -128,7 +128,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 - Generated targets still accept rules without a proof, with an option for tests.
 - Proofs are not stored yet. Later, each has a hash of what it depends on, and runs again if that changes.
 - Random inputs test the prover least where a mistake is most likely: at narrow conditions, and next to undefined results. [Better inputs](decisions.md#random-inputs-for-narrow-conditions) are decided and not built.
-- An automatic change of the hand-written rules gave 371 that were still proved, before the last fixes of the prover. An LLM looked at each one and found it harmless. No person has checked this list.
+- An automatic change of the hand-written rules gave 480 that were still proved. An LLM looked at each one and found it harmless. No person has checked this list.
 - The specifications, the prover, the tests and the reviews were mostly written by LLMs, often the same model. The same misunderstanding could be in all of them. Checks against programs by other people count more for this reason.
 
 ## What may be said
