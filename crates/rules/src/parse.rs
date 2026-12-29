@@ -70,6 +70,12 @@ pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, Stri
 
 type Line = (usize, Vec<Token>);
 
+/// The most words and symbols in a line. Expressions are trees that recursive
+/// functions go through, and each level needs at least one word or symbol. So
+/// this also limits their depth, before the stack of the program is full. The
+/// hand-written rules have less than 50.
+const MAX_TOKENS: usize = 500;
+
 /// Reads a whole line. An error names it.
 fn read<T>(
     model: &TargetModel,
@@ -77,6 +83,12 @@ fn read<T>(
     (line, tokens): &Line,
     read: impl FnOnce(&mut Parser) -> Result<T, String>,
 ) -> Result<T, String> {
+    if tokens.len() > MAX_TOKENS {
+        return Err(format!(
+            "line {line}: {rule}: the line has {} words and symbols, and at most {MAX_TOKENS} are allowed",
+            tokens.len()
+        ));
+    }
     let mut parser = Parser { model, tokens };
     let result = read(&mut parser).and_then(|value| parser.end().map(|()| value));
     result.map_err(|e| format!("line {line}: {rule}: {e}"))
