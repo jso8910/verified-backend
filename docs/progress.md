@@ -118,9 +118,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q141](questions.md#q141-how-does--g-stop-changing-the-code), code that changes with `-g` | The merges of 4 and B2 |
+None now.
 
 ## 3. Instructions
 
@@ -687,6 +685,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q130 to Q137: [details of the selection harness](decisions.md#details-of-the-selection-harness)
 - 29 December 2026, Q138: [the stack pointer stays aligned in every function](decisions.md#the-stack-pointer-inside-a-rule)
 - 29 December 2026, Q139 and Q140: [when unwinding is an error, and `-fdenormal-fp-math`](decisions.md#c-features-that-have-no-effect)
+- 29 December 2026, Q141: [line numbers are removed before instruction selection](decisions.md#line-numbers-and-debug-information)
 
 ## 5. Merged pull requests
 
@@ -855,7 +854,7 @@ Committed directly to main:
 - 29 December 2026: LLVM's GlobalISel limits a variable index of a vector without a `freeze` (`clampVectorIndex`), and its older instruction selector has one. With our proofs, a program could then read or write outside of the vector: [the fix](decisions.md#an-undefined-index-of-a-vector). Nothing was reported to LLVM.
 - 29 December 2026: **the reviewer of #36 showed the wrong program for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector).** With 57 proved rules that it wrote for this, LLVM IR for RV32IM reads and writes at unmapped addresses. With a `freeze` on the index, 2,160 calls gave no wrong result, and neither did 7,680 calls of functions with many other operations. Not covered: other ISAs, division, floating point, fixed point, saturating shifts and unusual widths.
 - 29 December 2026: in functions that call nothing, the stack pointer is not always aligned as the ABI requires, and the proof for the stack pointer would assume that it is: [the decision](decisions.md#the-stack-pointer-inside-a-rule). No wrong program is known.
-- 29 December 2026: with only the required rules, `-g` changes the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: [Q141](questions.md#q141-how-does--g-stop-changing-the-code). Nothing was reported to LLVM.
+- 29 December 2026: with only the required rules, `-g` changes the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: [the decision](decisions.md#line-numbers-and-debug-information). Nothing was reported to LLVM.
 
 ## 7. Summaries
 

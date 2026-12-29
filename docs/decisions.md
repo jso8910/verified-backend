@@ -589,6 +589,17 @@ Decided on 29 December 2026, after an agent compared the assembly of about 780 s
 - **Tests** fail if a new version of LLVM changes any of these behaviors.
 - The documentation says that the list was made by hand and may be incomplete.
 
+### Line numbers and debug information
+
+Decided on 29 December 2026. Not built. With only the required rules, `-g` changed the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: `generateCopiesIfRequired` in `CSEMIRBuilder.cpp` treats an equal instruction differently if there is a line number, in LLVM 23.1.7 and in main on that day.
+
+- **Our compiler removes the line numbers before instruction selection,** and not only the descriptions of variables. Then no later pass can be influenced, and `llvm/fixed.patch` does not change.
+- **Everything that can be found before that is checked before it,** so that these errors keep their line. Lines of errors in inline assembly stay too. Errors of later passes name the operation, the function and, if it is known, the file.
+- **The test** compares the code with and without `-g` for all C programs at all levels, with all rules and with only the required ones. It must fail without this change.
+- **[Unsupported](unsupported.md#debug-information) says** that real debug information would need another solution, probably a correction in LLVM, and names the place in LLVM.
+- **A short report for LLVM** with a small example is written, but not sent. The designer decides about that.
+- Before the merge of the work list, only the tests that this change can affect run again, and the complete ones afterwards.
+
 ### Internal errors of the compiler
 
 Decided on 29 December 2026. Not built.
