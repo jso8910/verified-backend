@@ -2,14 +2,11 @@
 # yet. docs/unsupported.md#c-features says what happens instead. The test compiles and
 # runs them too, and fails if one of them works. left-out.txt explains the format.
 
-(structures passed directly, -O1, -O2, -Os) It passes a structure of 256 KB by value, which needs more memory than the limit. docs/decisions.md#large-structures-passed-by-value will solve it
-  pr28982b
-
-It calculates with vectors of integers. It also passes a structure of 128 KB by value, which needs more memory than the limit if the ABI passes structures directly. docs/decisions.md#large-structures-passed-by-value will solve this part
-  pr23135
+(slow to compile, structures passed directly) It passes a structure of 64 KB or more by value. docs/decisions.md#large-structures-passed-by-value will solve it
+  pr20621-1 pr23135 pr28982b
 
 It calculates with vectors of integers. docs/decisions.md#calculations-with-vectors will solve it
-  pr53645 pr53645-2 pr60960 pr65427 simd-1 simd-2 simd-5 simd-6
+  pr23135 pr53645 pr53645-2 pr60960 pr65427 simd-1 simd-2 simd-5 simd-6
 
 (-O0, -O1, -Os) It calculates with vectors of integers. docs/decisions.md#calculations-with-vectors will solve it
   scal-to-vec2

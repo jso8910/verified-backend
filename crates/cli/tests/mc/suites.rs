@@ -39,6 +39,8 @@ struct Group {
     /// The name of the list, and the reason.
     why: String,
     levels: Vec<&'static str>,
+    /// Whether the compilation needs too much time or memory.
+    slow: bool,
     programs: Vec<String>,
 }
 
@@ -78,10 +80,12 @@ fn read_groups(
             let mut listed = LEVELS.to_vec();
             listed.retain(|level| levels.is_empty() || levels.contains(level));
             downloaded = !others.contains(&"not downloaded");
+            let slow = others.contains(&"slow to compile");
             counts.push(!downloaded || others.into_iter().all(&applies));
             groups.push(Group {
                 why: format!("{kind}: {reason}"),
                 levels: listed,
+                slow,
                 programs: vec![],
             });
         }
@@ -95,9 +99,10 @@ fn read_groups(
 fn lists_are_read() {
     let list = "# a comment\n\nA reason: a (b)\n  one two\n  three\n\n\
                 (yes, -O1, -Os) Another\n  one\n\n(no) A third\n  four\n\n\
+                (slow to compile, yes, -O2) Slow\n  five\n\n\
                 (not downloaded) A fourth\n  six\n";
     let present = ["one", "two", "three", "four", "five"];
-    let groups = read_groups("Left out", list, |condition| condition == "yes", &present);
+    let groups = read_groups("Left out", list, |c| c != "no", &present);
     let found = groups.iter().map(|group| {
         (
             &*group.why,
@@ -112,12 +117,15 @@ fn lists_are_read() {
             "one two three",
         ),
         ("Left out: Another", "-O1 -Os", "one"),
+        ("Left out: Slow", "-O2", "five"),
         ("Left out: A fourth", "-O0 -O1 -O2 -Os", "six"),
     ];
     let expected = expected.map(|(why, levels, names)| (why, levels.to_owned(), names.to_owned()));
     assert_eq!(found.collect::<Vec<_>>(), expected);
     assert!(groups[1].has("one", "-O1") && !groups[1].has("one", "-O2"));
     assert!(!groups[1].has("two", "-O1"));
+    let slow: Vec<_> = groups.iter().map(|group| group.slow).collect();
+    assert_eq!(slow, [false, false, true, false]);
 }
 
 #[test]
@@ -155,6 +163,7 @@ fn check(
         "big-endian" => model.machine.data_endianness == Endianness::Big,
         "128-bit long double" => model.abi.data.long_double.size == 16,
         "structures passed directly" => !by_reference,
+        "slow to compile" => true,
         _ => panic!("unknown condition {condition}"),
     };
     let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
@@ -176,14 +185,20 @@ fn check(
         programs.map(move |(program, expected)| (program, expected, *level))
     });
     let runs: Vec<_> = runs.collect();
+    let little_time = tools.with_little_time();
     let tests = in_parallel(&runs, |(program, expected, level)| {
+        let group = group_of(program, level);
+        let compiler = match group {
+            Some(group) if group.slow => &little_time,
+            _ => tools,
+        };
         let name = format!("{}{level}", program.name);
         let mut options = vec![*level, "-w", "-fhosted"];
         options.extend(program.options.iter().map(|option| &**option));
         let objects = program
             .files
             .iter()
-            .map(|file| compile_file(tools, &format!("{kind}-{name}-"), file, &options));
+            .map(|file| compile_file(compiler, &format!("{kind}-{name}-"), file, &options));
         Test {
             objects: objects.collect(),
             name,
@@ -191,7 +206,7 @@ fn check(
             // Some programs define functions of the C library themselves. The
             // first definition wins, which is that of the program.
             options: &["--allow-multiple-definition"],
-            left_out: group_of(program, level).map(|group| group.why.clone()),
+            left_out: group.map(|group| group.why.clone()),
         }
     });
     run_all(isa, model, tools, kind, &tests);

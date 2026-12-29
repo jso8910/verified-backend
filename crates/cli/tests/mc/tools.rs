@@ -16,9 +16,12 @@ use isa_spec::{
 use model::TargetModel;
 use object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile32};
 
+#[derive(Clone)]
 pub struct Tools {
     /// Where the tools are.
     bin: PathBuf,
+    /// What limits a tool further, before its path.
+    limits: Vec<String>,
     /// For temporary files.
     directory: PathBuf,
     triple: String,
@@ -57,6 +60,9 @@ impl Run {
 
 /// The most data that a program may have, in bytes.
 const MEMORY: u64 = 4 << 30;
+
+/// The processor time for a compilation that is known to need much more, in seconds.
+const LITTLE_TIME: u32 = 5;
 
 /// Runs a program that must neither use up the computer's memory nor run
 /// forever. If it does, this is an error that names the program and its
@@ -98,6 +104,10 @@ fn programs_have_limits() {
     // A program that a signal ends has not used up its time.
     let killed = shell("kill -KILL $$", 10).unwrap();
     assert_eq!(killed.status.code(), None);
+    // The same way as `Tools::with_little_time` does it.
+    let busy = ["--cpu=1", "sh", "-c", "while :; do :; done"];
+    let stopped = run_limited(Path::new("prlimit"), busy, 60).unwrap();
+    assert_eq!(stopped.status.code(), None);
 }
 
 impl Tools {
@@ -109,9 +119,20 @@ impl Tools {
         fs::create_dir_all(&directory).unwrap();
         Self {
             bin: path("VB_BIN"),
+            limits: vec![],
             directory,
             triple: format!("{}-unknown-elf", model.names.triple),
             abi,
+        }
+    }
+
+    /// The same tools, which get only a few seconds of processor time. Unlike the time
+    /// on the clock, this does not depend on what else the computer does.
+    pub fn with_little_time(&self) -> Self {
+        let limits = ["prlimit".to_owned(), format!("--cpu={LITTLE_TIME}")];
+        Self {
+            limits: limits.to_vec(),
+            ..self.clone()
         }
     }
 
@@ -134,9 +155,12 @@ impl Tools {
 
     /// Returns an error if the tool crashes or exceeds a limit.
     pub fn try_run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
-        let arguments = arguments.iter().map(OsStr::new);
-        let arguments = arguments.chain(files.iter().map(|file| file.as_os_str()));
-        let output = run_limited(&self.bin.join(tool), arguments, 120)?;
+        let path = self.bin.join(tool);
+        let mut command: Vec<_> = self.limits.iter().map(OsStr::new).collect();
+        command.push(path.as_os_str());
+        command.extend(arguments.iter().map(OsStr::new));
+        command.extend(files.iter().map(|file| file.as_os_str()));
+        let output = run_limited(Path::new(command[0]), &command[1..], 120)?;
         let text = |bytes| String::from_utf8(bytes).unwrap();
         let run = Run {
             success: output.status.success(),

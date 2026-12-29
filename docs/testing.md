@@ -55,7 +55,7 @@ A test is only useful if the expected result does not come from the code that it
 - **Left out,** in a list for [GCC's tests](../tests/gcc-torture/left-out.txt) and one for [TACLeBench](../tests/tacle-bench/left-out.txt): the program itself cannot work, for example because only GCC does what it expects. "It fails" is not a reason.
 - **[Known failures](../tests/gcc-torture/known-failures.txt)** need something that [our compilers do not support yet](unsupported.md#c-features).
 
-The tests compile and run these programs too, print both lists with the reasons, and fail if a listed program works in the simulator. So the lists stay true.
+The tests compile and run these programs too, print both lists with the reasons, and fail if a listed program works in the simulator. So the lists stay true. If a compilation is known to need far too much time or memory, the list says so, and the compiler gets only 5 seconds of processor time.
 
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 
