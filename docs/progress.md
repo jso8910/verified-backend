@@ -52,7 +52,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 |---|---|
 | [Q59](questions.md#q59-which-reasons-may-leave-a-program-of-gccs-tests-out): reasons to leave out a program | The final list of GCC's tests |
 | [Q60](questions.md#q60-empty-inline-assembly): empty inline assembly | Nothing |
-| [Q61](questions.md#q61-the-license-of-susan-in-taclebench): the license of `susan` | One program of TACLeBench |
+| [Q61](questions.md#q61-the-licenses-of-susan-and-epic-in-taclebench): the licenses of `susan` and `epic` | Two programs of TACLeBench |
+| [Q65](questions.md#q65-the-step-limit-for-taclebench): the step limit for TACLeBench | One program at `-O0` |
 | [Q62](questions.md#q62-one-name-for-a-symbol-and-a-label-in-a-rule): one name for a symbol and a label | The merge of the prover |
 | [Q63](questions.md#q63-may-vb-prove-try-random-inputs-first): random inputs before the solver | Nothing |
 | [Q64](questions.md#q64-helping-the-solver-with-remainders): helping the solver with remainders | Proofs of `remu` and `rems` on OpenRISC |
@@ -331,6 +332,8 @@ Committed directly to main:
 - 29 December 2026: a third false proof, found by the author of the prover and fixed before the merge (`2bde06c`). If a symbol and a label had the same name, they counted as one address. One name for both is refused now.
 - 29 December 2026: on OpenRISC, a far jump borrowed the frame pointer and restored it from a wrong place, in functions with an object of variable size. Fixed on the branch `prover` (`377055b`). It was found by reading the generated code, not by a program with a wrong result.
 - 29 December 2026: the review of the last gaps in the specifications found that `isa-spec` #16 made the assembler refuse `l.nop 0x0`. Not merged yet, and being fixed. The programs of the review are in `target/agent-tasks/review-8b`.
+- 29 December 2026, second run of GCC's tests, with fixes that are not committed yet: 5,625 of 5,749 runs pass on RV32IM and 5,742 of 5,873 on OpenRISC, in the simulator and in QEMU, without the programs on the list. The rest are known crashes, one option that the test forgot, and none is a wrong result of the compiler. TACLeBench on RV32IM: 220 of 220 in QEMU, 219 in the simulator because of its step limit. The other six ISAs have not run.
+- 29 December 2026: `susan` from TACLeBench gave another result on OpenRISC than on this computer. The reason is unknown, and it is not run again before Q61 is answered.
 
 ## 7. Summaries
 

@@ -13,30 +13,42 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 [Decided](decisions.md#test-programs): a list names each program that is left out, with the reason. The first run on RV32IM and OpenRISC found programs for which no agreed reason fits:
 
 1. **The program expects something that only GCC promises:** an optimization of GCC, or its types for bit-fields. Clang on a normal computer fails too.
-2. **The program needs something that our compilers do not support yet,** such as `setjmp` (20 programs), `long double` with 128 bits (35) or inline assembly (62, see Q60).
+2. **The program needs something that our compilers do not support yet,** such as `setjmp` (20 programs), `long double` with 128 bits (35) or inline assembly (61, see Q60).
+3. **The program only works with one byte order.** This is about TACLeBench: `isqrt`, `rijndael_enc` and `rijndael_dec` fail on OpenRISC, and fail the same way with LLVM's own MIPS compiler if it stores the highest byte first.
 
-- **a. The first kind is left out, with the exact cause for each program. The second kind goes on a separate list of known failures, with a link to [what is not supported](unsupported.md) (recommended).** So every gap of ours stays visible.
-- **b. Both kinds are left out with their reason.** Simpler, but our own gaps look like problems of the programs.
+- **a. The first and third kinds are left out, with the exact cause for each program, and the third only on ISAs with the other byte order. The second kind goes on a separate list of known failures, with a link to [what is not supported](unsupported.md) (recommended).** So every gap of ours stays visible.
+- **b. All kinds are left out with their reason.** Simpler, but our own gaps look like problems of the programs.
 
 Blocks only the final list.
 
 ### Q60. Empty inline assembly
 
-[Decided](decisions.md#version-1): inline assembly comes later. 62 programs of GCC's tests use it. Those that were looked at nearly all have only an empty `asm("")`, which tells the compiler not to optimize across it. It creates no instruction.
+[Decided](decisions.md#version-1): inline assembly comes later. 61 programs of GCC's tests use it. 60 of them have only an empty `asm("")`, which stops the compiler from optimizing across it and creates no instruction:
 
-- **a. Support only empty inline assembly now (recommended).** Most of the 62 programs would run, and benchmarks often use it too. Any other text stays a clear error.
+| What the empty `asm` has | Programs |
+|---|---|
+| Nothing else | 12 |
+| Only a "memory" clobber | 14 |
+| Operands, in a register, in memory, or in either | 34 |
+
+- **a. Support only empty inline assembly now, with the operands in the table (recommended).** All 60 programs could then be tested, and benchmarks often use it too. Any other text stays a clear error.
 - **b. Leave it for later,** together with all inline assembly.
 
-Blocks nothing. The exact number of such programs is being counted.
+Blocks nothing.
 
-### Q61. The license of `susan` in TACLeBench
+### Q61. The licenses of `susan` and `epic` in TACLeBench
 
-Its license says "for research purposes only", and that it must not be sold or passed on without its header. We would only download and compile it, and [not copy it into this repository](decisions.md#test-programs).
+Both allow only some uses. We would only download and compile them, and [not copy them into this repository](decisions.md#test-programs).
 
-- **a. Use it as a test and in the benchmark.** This fits if the project stays research.
-- **b. Leave it out (recommended).** It is one of many programs, and then nobody has to ask what counts as research if the tool is used commercially one day.
+- **`susan`:** "for research purposes only", must not be sold, or passed on without its header. It also names a patent.
+- **`epic`:** use, copying and changes "for educational and research purposes only and without fee". Anything else, also passing on parts of it, needs permission from M.I.T.
 
-Until there is an answer, it is not compiled.
+The notes of the other 55 programs that we use have no such limit.
+
+- **a. Use both as tests and in the benchmark.** This fits if the project stays research.
+- **b. Leave both out (recommended).** Then nobody has to ask what counts as research if the tool is used commercially one day.
+
+Until there is an answer, neither is compiled. Before the question came up, a test on OpenRISC had already compiled and run both. `susan` gave another result there than on this computer. Nobody knows the reason yet, so it could be a mistake of ours, or the byte order as in Q59. With b, we would not find out.
 
 ### Q62. One name for a symbol and a label in a rule
 
@@ -65,6 +77,16 @@ OpenRISC's `remu` and `rems` stay unknown. The solver would have to find out by 
 - **c. Leave both rules unproved.** Then a real OpenRISC backend cannot use them, and calls a library function for remainders if no other proved rule exists.
 
 Blocks only the proofs of these two rules. Nobody has tried yet whether the fact is enough.
+
+### Q65. The step limit for TACLeBench
+
+The simulator stops a program after 500 million instructions. `ammunition` needs more at `-O0`, on RV32IM and OpenRISC, and passes in QEMU, which has no such limit. ISAs without a multiplication may have more such programs.
+
+- **a. A higher limit only for TACLeBench (recommended).** The limit only exists to stop endless loops. The number of instructions is being measured, and then we propose a limit.
+- **b. List such runs as left out in the simulator.** They still run in QEMU, where it supports the ISA.
+- **c. Smaller inputs.** That changes the programs.
+
+Blocks only these runs.
 
 ## Provisional choices to confirm
 
