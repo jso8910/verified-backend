@@ -302,6 +302,11 @@ Details, decided later on 29 December 2026:
 
 - **"Between" compares signed distances from the first value.** The distance of every step must lie between 0 and the distance of the last value. This is exact if both values are less than 2 GB apart, which the proof assumes.
 - **"Aligned" is the one number that the ABI has in the specification.** Every step keeps it, and the proof assumes that the first and the last value have it. For ARM, 8 bytes at all times is stricter than its ABI.
+- **The compiler keeps this alignment in every function,** also in those that call nothing (29 December 2026). Before, LLVM made their frames only as large as needed, because `FrameLowering.h` did not set `TransientStackAlignment`. This also broke the RISC-V ABI, which wants it "throughout procedure execution".
+  - The simulator checks after every instruction in the tests that the stack pointer is aligned to this number, on all ISAs. So it also finds steps in between, for example if a large frame is made in two parts. The test must fail without the change.
+  - If a step in between breaks this and cannot easily be avoided, the designer decides before the proof changes or gets an exception.
+  - The size, the instructions and the additional stack are measured.
+  - [What is trusted](trust.md) says that hand-written assembly must keep the stack pointer aligned too.
 - **Until [proofs are stored](#stored-proofs), `vb generate` asks the prover itself,** but only about rules with more than one step that can write the result: 22 of the hand-written rules on ARM, 12 on toymixed and none on the others. Without an answer in time it stops with an error, so the generated code never depends on the speed of the computer.
 - **The random tester checks the stack pointer too.** `vb check-rules` and `vb prove` answer two things: is the rule correct, and may its result be in the stack pointer? If they disagree about either, that is a contradiction, and the work stops.
 - **The simulated interrupt** comes after every instruction that changes the stack pointer, and at random after about every 100 instructions. It overwrites 256 bytes below the stack pointer, or below the area that the ABI protects. The simulator stops if the stack pointer leaves the stack. All C programs run only this way, and one that fails runs again without interrupts, to show the cause. The numbers 100 and 256 are guesses, and the cost is measured.
@@ -567,6 +572,33 @@ Decided on 29 December 2026. Not built.
 - If several proved rules do the same at the same cost, the compiler prefers the one that changes less besides its result, above all flags.
 - If the search of phase B finds a rule that writes flags, it also looks for one of the same cost that does not.
 - Rules that write flags stay allowed.
+
+### C features that have no effect
+
+Decided on 29 December 2026, after an agent compared the assembly of about 780 small cases with and without a feature. Not built.
+
+- **An error for features that our backend can see, and that have no effect today:** `zero_call_used_regs`, `-mspeculative-load-hardening`, `-fsplit-stack`, `-fsanitize=safe-stack`, `-mregparm`, `-mstack-alignment`, `-mstackrealign`, the attribute `target("...")` and `-fms-hotpatch`. One larger example changed with `-mstackrealign`. The reason is found before the text of its error is written.
+- **A warning for `-funwind-tables`, `-fasynchronous-unwind-tables` and `-fexceptions`,** because some build systems always pass them, also for C.
+  - It says that no tables are made, and that `cleanup` does not run if something unwinds the stack. It appears once per file, and not once per function.
+  - A file that really needs unwinding stays an error, also without these options. That is a file that uses the compiler's own builtins for it, such as `__builtin_eh_return`, or calls a function whose name starts with `_Unwind_`, or takes its address. The error names the function and says that the tables are missing. Calls that LLVM inserts itself for `cleanup` do not count.
+  - The documentation names this exception and its reason.
+- **Options that Clang drops before our code sees them,** such as `-pg` and `-fstack-check`, are only documented. This is an approved exception, because Clang does the same for every target, and an error would need a change of `llvm/fixed.patch`.
+- **What Clang ignores with a warning** is documented, such as `-fstack-clash-protection`, unknown attributes and other calling conventions. `interrupt` is named separately and clearly: the function would destroy registers of the program that it interrupts. The documentation recommends `-Werror=unknown-attributes` for such code, and a test shows that this option gives an error.
+- **These may be ignored, with a reason in the documentation:** `-mno-red-zone`, `-mstack-probe-size`, `-mno-stack-arg-probe`, `-mrecip`, `-mrelax-all`, `-fforce-dwarf-frame` without debug information, and hints for loops and prefetching. The reviewer checks each reason against the documentation of Clang and LLVM. If one of them can change the result of a correct program, the designer is asked again.
+- **`-fdenormal-fp-math` is an error for every value except `ieee`,** because LLVM's language reference then wants extremely small numbers to be treated as zero. The setting is checked where it reaches our code, so that it is also found if it comes from something else. The error says that denormal numbers are always kept.
+- **Tests** fail if a new version of LLVM changes any of these behaviors.
+- The documentation says that the list was made by hand and may be incomplete.
+
+### Line numbers and debug information
+
+Decided on 29 December 2026. Not built. With only the required rules, `-g` changed the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: `generateCopiesIfRequired` in `CSEMIRBuilder.cpp` treats an equal instruction differently if there is a line number, in LLVM 23.1.7 and in main on that day.
+
+- **Our compiler removes the line numbers before instruction selection,** and not only the descriptions of variables. Then no later pass can be influenced, and `llvm/fixed.patch` does not change.
+- **Everything that can be found before that is checked before it,** so that these errors keep their line. Lines of errors in inline assembly stay too. Errors of later passes name the operation, the function and, if it is known, the file.
+- **The test** compares the code with and without `-g` for all C programs at all levels, with all rules and with only the required ones. It must fail without this change.
+- **[Unsupported](unsupported.md#debug-information) says** that real debug information would need another solution, probably a correction in LLVM, and names the place in LLVM.
+- **A short report for LLVM** with a small example is written, but not sent. The designer decides about that.
+- Before the merge of the work list, only the tests that this change can affect run again, and the complete ones afterwards.
 
 ### Internal errors of the compiler
 
@@ -874,6 +906,34 @@ Decided on 29 December 2026, with approval of [the plan for phase B](progress.md
 - **An agent of the selection harness changes only the rules for its own entries,** and nothing may get worse: the server refuses every change that opens or breaks an entry that was covered. An agent that thinks that another one's rule is bad can report it.
 - **Conversations with Haiku end at 90,000 tokens,** and a new agent continues with the same entry. Before the runner replaces an agent, for example at 80,000 tokens, it asks for a short note about what the agent was trying and why. The new agent gets this note, besides the earlier attempts and counterexamples. The tokens count towards the same limit. All models have this rule with a number of their own. For the others, Claude Code's own compaction at 150,000 does the work.
 - **All runs that are compared with each other use one version of Claude Code.** The runner starts a fixed version, and refuses to continue an experiment with another one.
+
+### Details of the selection harness
+
+Decided on 29 December 2026. Not built.
+
+- **A rule is for all entries with its outermost operation.** For a branch or a `select`, the kind of comparison counts too. An agent may add, replace or remove a rule if at least one of its own entries is among them, and no covered entry is opened or broken.
+- **A replacement names each exact rule that it replaces.** It can replace several rules with one, or one with several, in one submission, and the server accepts all of it or nothing. If another agent changed one of these rules in the meantime, the server refuses, and shows the new version.
+- **An agent sees the earlier attempts of all agents at its entry,** but never facts or steps that come from [the proof helper](#facts-and-the-proof-helper). There, it only sees "proved, with additional steps that you cannot see". The tests of the state of a run or [the attacks](#attacks-on-the-harness) check this.
+- **The time limit for proofs** is set for each run. As soon as [the default](#proof-timeouts-) is chosen from measured times, a run uses it, and the setting can change it.
+- **A submission may contain a rule for another agent's entry** if it would be refused without this rule, and not with it. The server checks this without an LLM. It holds only for adding, never for replacing or removing. The answer tells the agent which entry it also filled, and the log records it. Afterwards, the rule belongs to its own entry.
+- **The groups of entries** for one agent. After the search, Claude checks whether they are about equally large, and proposes how to split one that is much larger.
+
+  | Group | Entries |
+  |---|---|
+  | Constants and addresses | Constants, the address of a symbol, and of a far jump |
+  | Loads and stores | All of them, also those that frames need, and the return address |
+  | Comparisons and branches | Branches, comparisons as values, `select` |
+  | Frames and copies | Copies, adding to `sp`, and adding any distance to `sp` or the frame pointer |
+  | Arithmetic | `add`, `sub`, `and`, `or`, `xor`, shifts, `sext8`, `sext16`, multiplications, divisions, remainders |
+  | The rest | All other optional operations |
+
+- **The order in the file:** a new rule goes to the end, and the new rules of a replacement take the place of the first rule that it replaces.
+- **When a run continues, its rules are proved again,** until [proofs are stored](#stored-proofs). If the time runs out for one, the tool tries again automatically, one rule at a time, with a limit up to four times as long. If that fails too, the run does not continue, the error names the rule, and nothing changes. **If the solver finds a counterexample, that is a serious mistake:** the tool never tries again, it stops, and the designer hears about it.
+- **The end of a run:** all proofs are repeated first, with the same retries.
+  - If one still fails, nothing is written to `rules/`. The run and its log stay complete, and ending it can be repeated later.
+  - Otherwise, the rules go to `rules/ISA/RUN/ISA.rules`, and the run accepts no more changes. This also happens if required entries are missing. Then the folder clearly says so and lists them.
+- **`find_instructions` shows the meaning in the notation of our rule files,** such as `$rd = $ra + sext(imm)`. If the notation cannot show something exactly, the answer says what is missing. At most 20 matches have their full meaning, and the others only their names. This number is a setting. A test compares the shown meaning with the simulator, for instructions of every ISA.
+- **Two parts of `check` are a unit of their own:** comparing instructions with instructions, and running them on given values with each step shown. It comes after [the check of the stack pointer](#the-stack-pointer-inside-a-rule), and before the first full run. That also means before the small tests that compare how well agents work, because they would otherwise work without these helpers.
 
 ### Facts and the proof helper
 
