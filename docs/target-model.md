@@ -40,8 +40,14 @@ Every query goes to [one function in `isa-spec`](https://github.com/jso8910/isa-
 let semantics = Semantics::new(&model);
 let mut sequence = semantics.sequence();
 let register = semantics.unknown(0, 5);
+let before = sequence.register(&constant(3, 5), 32)?;
 sequence.push(form, &[register.clone(), constant(3, 5), constant(8, 12)])?;
-let after = sequence.register(&register, 32);
+let after = sequence.register(&register, 32)?;
+
+let not_x0 = not_expr(equal(register, constant(0, 5)));
+let is_sum = equal(after, add(before, constant(8, 32)));
+let verdict = semantics.prove(&[&sequence], &[not_x0], &is_sum, limit)?;
+assert_eq!(verdict, Verdict::Proved);
 ```
 
 - **Operands** are the raw bits of their fields: constants, unknown values, or other expressions. Two operands can be the same unknown value, or two that may be equal.
@@ -49,9 +55,9 @@ let after = sequence.register(&register, 32);
 - **Every access is listed**: `register_writes`, `memory_writes` and `memory_reads`, each with the condition under which it happens. Stores to the stack are like all others, and a jump is a write to the PC.
 - **A load after stores** takes each byte from the last store that covers it, else from the state before. Addresses may overlap in part and wrap around.
 - **The PC** is the address of each instruction, plus the offset with which the ISA reads it.
-- **Large values have names** (`definitions`), so expressions stay small in long sequences. A claim about them needs the definitions. No two values have the same name, so a claim can be about several sequences.
+- **Large values have names**, so expressions stay small in long sequences. No two values have the same name, so a claim can be about several sequences.
 
-The expressions are right only if the `requirements` hold. Whoever makes a claim about a sequence must also show these:
+The expressions are right only if these `requirements` hold:
 
 | Requirement | Meaning |
 |---|---|
@@ -59,6 +65,18 @@ The expressions are right only if the `requirements` hold. Whoever makes a claim
 | `Continues` | An instruction that is not the last does not write the PC |
 | `DistinctWrites` | An instruction does not write one register or byte twice, for which the ISA has no meaning |
 | `Aligned` | Accesses are aligned, if the machine needs that |
+
+`Semantics::prove` is the way to prove anything about sequences. It takes the sequences, assumptions, a conclusion and a time limit for everything together. First it shows, under the assumptions, that every sequence meets its requirements, and then the conclusion.
+
+| Answer | Meaning |
+|---|---|
+| `Proved` | The requirements and the conclusion hold whenever the assumptions do, and the assumptions can hold. Nothing else is a proof. |
+| `Broken` | A state in which a sequence breaks a requirement |
+| `Refuted` | A state in which the requirements hold and the conclusion is false |
+| `Contradiction` | The assumptions contradict each other |
+| `Unknown` | What the solver could not decide, a requirement or the conclusion, and why |
+
+An assumption can only be about the state before the sequences and about unknown values. One about a value that an instruction calculates is an error, because such a value means nothing until the requirements are shown. A value of a sequence that the claim does not name is an error too.
 
 Not described:
 
@@ -78,5 +96,6 @@ Not described:
 | Test | What it checks |
 |---|---|
 | `cargo test -p model` | Compares every fact with runs of single instructions, on RV32IM, OpenRISC, Lanai, ARM and small test ISAs. The comparison shares no code with the derivation. Also tests opposite branches, and that unsupported ISAs are refused with the right error. |
-| `cargo test -p model --test sequences` | Runs random sequences of one to five instructions on all eight ISAs and two test ISAs, with random states, equal registers and overlapping addresses. The evaluator and the expressions must agree on every read, write and requirement, and on all registers and the memory around every store. Every form that a sequence can have is used. Also asks Z3 about a few sequences with unknown registers and addresses. |
+| `cargo test -p model --test sequences` | Runs random sequences of one to five instructions on all eight ISAs and two test ISAs, with random states, equal registers and overlapping addresses. The evaluator and the expressions must agree on every read, write and requirement, and on all registers and the memory around every store. Every form that a sequence can have is used. |
+| `cargo test -p model --test claims` | Proves claims about random sequences with unknown operands, on the same ISAs. A proved claim must hold in random runs of the instructions, and a run of every counterexample must refute the conclusion or break the requirement that the answer names. Other tests ask for wrong proofs on purpose: a jump over an instruction, assumptions about calculated values, contradictions, and values of two sequences. |
 | `scripts/e2e.sh ISA model` | Compares the printed model with the expected one in `crates/cli/expected`. After an intended change, read the difference and add `--update`. |

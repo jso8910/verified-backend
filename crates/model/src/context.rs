@@ -252,11 +252,28 @@ impl<'a> Context<'a> {
 
     /// The operand whose raw bits `expr` reads directly.
     pub fn as_operand(&self, expr: &Expr) -> Option<usize> {
+        self.as_virtual(expr, self.operand_width)
+            .map(|index| index as usize)
+    }
+
+    /// Number of the virtual register that `expr` reads directly, if it is of
+    /// the kind with this identifier width.
+    fn as_virtual(&self, expr: &Expr, width: u16) -> Option<u128> {
         let Expr::ReadRegister { register, .. } = expr else {
             return None;
         };
         let selector = constant_value(register)?;
-        (selector.width == self.operand_width).then_some(selector.value as usize)
+        (selector.width == width).then_some(selector.value)
+    }
+
+    /// Numbers of the [names](Self::new_name) in `expr`. A value uses only names
+    /// with smaller numbers than its own.
+    pub fn names_in(&self, expr: &Expr) -> BTreeSet<u128> {
+        let mut names = BTreeSet::new();
+        visit(expr, &mut |e| {
+            names.extend(self.as_virtual(e, self.name_width))
+        });
+        names
     }
 
     /// Operands that `expr` depends on.

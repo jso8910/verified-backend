@@ -745,9 +745,7 @@ impl Resolver<'_> {
     fn effect(&mut self, effect: &Effect) -> Result<Option<Effect>, String> {
         let (Effect::WriteRegister { guard, .. } | Effect::WriteMemory { guard, .. }) = effect;
         let guard = self.resolve(guard)?;
-        let mut parts = vec![];
-        conjuncts(&guard, &mut parts);
-        if parts.iter().any(|part| is_bool(part, false)) {
+        if is_bool(&guard, false) {
             return Ok(None);
         }
         Ok(Some(match effect {

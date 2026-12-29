@@ -6,10 +6,19 @@
 //! The state before the sequence is unknown: a register is a `ReadRegister` of
 //! the ISA's register number, and memory is a `ReadMemory`. Everything else is
 //! an expression over this state and over the caller's unknown values.
-use std::collections::HashMap;
+//!
+//! The expressions are only right if the sequence meets some requirements.
+//! [`Semantics::prove`] shows these before it uses the expressions, so it is the
+//! way to prove anything about sequences.
+use std::{
+    collections::{BTreeMap, HashMap},
+    ptr,
+    time::{Duration, Instant},
+};
 
 use isa_spec::{
-    claim::Definition,
+    claim::{Answer, Claim, Defined, Definition, Example, Reason, Unknown},
+    evaluator::{EvalError, ReadState},
     instruction_semantics::{
         Effect, Expr, bool_const, concat, constant, extract, read_memory, read_register, sub,
         unsigned_less_than,
@@ -53,6 +62,7 @@ impl<'a> Semantics<'a> {
             length: 0,
             size: 0,
             definitions: vec![],
+            given: 0,
             names: HashMap::new(),
             register_writes: vec![],
             memory_writes: vec![],
@@ -60,6 +70,141 @@ impl<'a> Semantics<'a> {
             requirements: vec![],
         }
     }
+
+    /// Asks whether the conclusion is true whenever all assumptions are, for
+    /// sequences that each start in the same state. For example, that two of
+    /// them leave the same value in a register.
+    ///
+    /// First shows, under the assumptions, that every sequence meets its
+    /// [requirements](Sequence::requirements). `limit` is for all of this
+    /// together.
+    ///
+    /// These are errors:
+    ///
+    /// - A value of a sequence that is not in the list. Nothing would be known
+    ///   about it.
+    /// - An assumption about a value that an instruction calculates. Such a value
+    ///   means nothing until the requirements hold, so it must not help to show
+    ///   them. An assumption can be about the state before, also with values of
+    ///   an empty sequence, and about [unknown values](Self::unknown).
+    pub fn prove(
+        &self,
+        sequences: &[&Sequence],
+        assumptions: &[Expr],
+        conclusion: &Expr,
+        limit: Duration,
+    ) -> Result<Verdict, String> {
+        let deadline = Instant::now().checked_add(limit);
+        let mut sources = sequences.iter();
+        if !sources.all(|s| ptr::eq(s.semantics.model, self.model)) {
+            return Err("a sequence of another target cannot be in this claim".into());
+        }
+        let given = sequences.iter().flat_map(|sequence| sequence.given());
+        self.needed(assumptions, given).ok_or(
+            "an assumption uses a value that an instruction calculates, or one of a sequence that \
+             is not in the claim",
+        )?;
+        let requirements = sequences.iter().enumerate().flat_map(|(index, sequence)| {
+            let all = sequence.requirements.iter();
+            all.map(move |requirement| (Some((index, requirement)), &requirement.holds))
+        });
+        for (requirement, part) in requirements.chain([(None, conclusion)]) {
+            let used: Vec<_> = assumptions.iter().chain([part]).cloned().collect();
+            let known = sequences.iter().flat_map(|sequence| &sequence.definitions);
+            let definitions = self
+                .needed(&used, known)
+                .ok_or("the claim uses a value of a sequence that is not in it")?;
+            let claim = Claim {
+                definitions: &definitions,
+                assumptions,
+                conclusion: part,
+                data_endianness: self.model.machine.data_endianness,
+            };
+            let left = deadline.map_or(limit, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            });
+            let answer = claim.check(left).map_err(|error| error.to_string())?;
+            let requirement = requirement.map(|(index, requirement)| (index, requirement.clone()));
+            return Ok(match (answer, requirement) {
+                (Answer::AlwaysTrue, _) => continue,
+                (Answer::Contradiction, _) => Verdict::Contradiction,
+                (Answer::Counterexample(example), None) => Verdict::Refuted(example),
+                (Answer::Counterexample(example), Some((sequence, requirement))) => {
+                    Verdict::Broken {
+                        sequence,
+                        requirement,
+                        example,
+                    }
+                }
+                (Answer::Unknown(reason), requirement) => {
+                    let whole = |reason| match reason {
+                        Reason::TimeLimit(_) => Reason::TimeLimit(limit),
+                        Reason::Solver(_) => reason,
+                    };
+                    let reason = match reason {
+                        Unknown::Conclusion(reason) => Unknown::Conclusion(whole(reason)),
+                        Unknown::Assumptions(reason) => Unknown::Assumptions(whole(reason)),
+                    };
+                    Verdict::Unknown {
+                        requirement,
+                        reason,
+                    }
+                }
+            });
+        }
+        Ok(Verdict::Proved)
+    }
+
+    /// The definitions that these expressions depend on, in an order in which
+    /// each uses only earlier ones. `None` if `known` lacks one.
+    fn needed<'d>(
+        &self,
+        exprs: &[Expr],
+        known: impl IntoIterator<Item = &'d Definition>,
+    ) -> Option<Vec<Definition>> {
+        let known = known.into_iter().map(|d| (d.name.value, d));
+        let known: BTreeMap<_, _> = known.collect();
+        let mut needed = BTreeMap::new();
+        let mut open: Vec<&Expr> = exprs.iter().collect();
+        while let Some(expr) = open.pop() {
+            for name in self.context.names_in(expr) {
+                let definition = known.get(&name).copied()?;
+                if needed.insert(name, definition.clone()).is_none() {
+                    open.push(&definition.value);
+                }
+            }
+        }
+        Some(needed.into_values().collect())
+    }
+}
+
+/// The answer of [`Semantics::prove`]. Only one of them is a proof.
+///
+/// An example has every register and byte that this part of the claim depends on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Whenever the assumptions are true, all requirements hold and the
+    /// conclusion is true. There is a state in which the assumptions are true.
+    Proved,
+    /// No state makes all assumptions true. This says nothing about the
+    /// sequences.
+    Contradiction,
+    /// The requirements hold, but the conclusion is false in this state.
+    Refuted(Example),
+    /// In this state, a sequence does not do what its expressions say, because it
+    /// breaks a requirement.
+    Broken {
+        /// Position in the list of sequences.
+        sequence: usize,
+        requirement: Requirement,
+        example: Example,
+    },
+    /// The solver could not decide about a requirement of the sequence with this
+    /// position, or about the conclusion if there is none here.
+    Unknown {
+        requirement: Option<(usize, Requirement)>,
+        reason: Unknown,
+    },
 }
 
 /// A write to a register, also to the PC, which gets the target of a jump.
@@ -120,12 +265,11 @@ pub enum RequirementKind {
 /// Instructions that run one after another, and what they do.
 ///
 /// The expressions describe a run only if all [requirements](Self::requirements)
-/// hold. They are not assumptions that a proof may simply make: whoever claims
-/// that the sequence does something must also show that they hold.
+/// hold. They are not assumptions that a proof may simply make, and
+/// [`Semantics::prove`] shows them.
 ///
-/// Large values have names, which [`Self::definitions`] explains, so that
-/// expressions stay small however long the sequence is. Every claim about them
-/// needs these definitions.
+/// Large values have names, so that expressions stay small however long the
+/// sequence is. Without the sequence, such an expression means nothing.
 ///
 /// Before an instruction runs, the PC has the instruction's own address, and the
 /// instruction reads that plus the machine's offset. Delay slots are not
@@ -139,6 +283,8 @@ pub struct Sequence<'s> {
     /// Their size in bytes.
     size: i64,
     definitions: Vec<Definition>,
+    /// How many of them are from before the first instruction.
+    given: usize,
     /// The name of each value that has one.
     names: HashMap<Expr, Expr>,
     /// In the order in which they happen.
@@ -149,8 +295,19 @@ pub struct Sequence<'s> {
 }
 
 impl Sequence<'_> {
-    pub fn definitions(&self) -> &[Definition] {
-        &self.definitions
+    /// Definitions that depend on no instruction.
+    fn given(&self) -> &[Definition] {
+        match self.length {
+            0 => &self.definitions,
+            _ => &self.definitions[..self.given],
+        }
+    }
+
+    /// A state before the sequence, with which the evaluator can calculate every
+    /// expression of the sequence.
+    pub fn in_state<'a, S: ReadState>(&self, state: &'a S) -> Result<Defined<'a, S>, EvalError> {
+        let order = self.semantics.context.machine.data_endianness;
+        Defined::new(state, &self.definitions, order)
     }
 
     /// Every write to a register, in the order in which they happen.
@@ -169,7 +326,7 @@ impl Sequence<'_> {
         &self.memory_reads
     }
 
-    /// Without those that always hold.
+    /// What [`Semantics::prove`] shows. Leaves out those that clearly hold.
     pub fn requirements(&self) -> &[Requirement] {
         &self.requirements
     }
@@ -268,6 +425,9 @@ impl Sequence<'_> {
         };
         check_widths(context, operands_named, &effects, &reads).map_err(|e| at(&e))?;
 
+        if self.length == 0 {
+            self.given = self.definitions.len();
+        }
         self.require_that_the_last_one_continues();
         let instruction = self.length;
         let operands = operands.iter().map(|operand| self.name(operand.clone()));
@@ -501,7 +661,7 @@ fn distinct(registers: &[RegisterWrite], memory: &[MemoryWrite]) -> Expr {
 /// bits, and the number of bytes must be 1, 2, 4, 8 or 16.
 fn check_access(address: &Expr, width: u16) -> Result<(), String> {
     match address.expr_width() {
-        _ if width % 8 != 0 || !(width / 8).is_power_of_two() || width > 128 => {
+        _ if !width.is_multiple_of(8) || !(width / 8).is_power_of_two() || width > 128 => {
             Err(format!("it accesses {width} bits at once"))
         }
         Some(32) => Ok(()),
@@ -554,9 +714,13 @@ fn check_widths<'r>(
 
 #[cfg(test)]
 mod tests {
-    use isa_spec::instruction_semantics::{add, zero_extend};
+    use isa_spec::{
+        instruction_semantics::{add, zero_extend},
+        syntax::AsmForm,
+    };
 
     use super::*;
+    use crate::context::visit;
 
     /// RV32IM has no such instruction, so the effects are made up. The flag is
     /// numbered like the general registers, and the operand cannot name it.
@@ -628,5 +792,67 @@ mod tests {
             let error = check(effect.clone()).unwrap_err();
             assert!(error.contains(message), "{error} for {effect:?}");
         }
+    }
+
+    #[test]
+    fn a_refused_instruction_changes_nothing() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let semantics = Semantics::new(&model);
+        let mut sequence = semantics.sequence();
+        let address = sequence.next_address();
+        let forms = &model.syntax.forms;
+        let find = |found: fn(&AsmForm) -> bool| forms.iter().position(|form| found(form.form));
+        let with_effects = find(|form| form.side_effects).unwrap();
+        let copy = find(|form| form.name == "MOV_R").unwrap();
+        let register = |number| constant(number, 4);
+        for (form, operands, why) in [
+            (with_effects, vec![], "does not describe"),
+            (copy, vec![register(0)], "widths of its fields"),
+            (
+                copy,
+                vec![constant(0, 5), register(0)],
+                "widths of its fields",
+            ),
+            // Another form has the PC as its destination.
+            (copy, vec![register(15), register(0)], "does not allow"),
+        ] {
+            let error = sequence.push(form, &operands).unwrap_err();
+            assert!(error.contains(why), "{error}");
+            assert!(sequence.definitions.is_empty());
+            assert_eq!(sequence.next_address(), address);
+        }
+        sequence.push(copy, &[register(0), register(0)]).unwrap();
+        assert_ne!(sequence.next_address(), address);
+    }
+
+    /// Without names, the last value would have 2^100 parts.
+    #[test]
+    fn long_sequences_stay_small() {
+        let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let semantics = Semantics::new(&model);
+        let mut sequence = semantics.sequence();
+        let mut push = |name: &str, operands: [Expr; 3]| {
+            let mut forms = model.syntax.forms.iter();
+            let form = forms.position(|form| form.form.name == name).unwrap();
+            sequence.push(form, &operands).unwrap();
+        };
+        let unknown = || semantics.unknown(0, 5);
+        for _ in 0..100 {
+            push("ADD", [unknown(), unknown(), unknown()]);
+        }
+        // Every store can be the one that the last load reads.
+        let register = |number| constant(number, 5);
+        let none = || constant(0, 12);
+        for number in 1..20 {
+            push("SW", [register(number), none(), register(number + 1)]);
+        }
+        push("LW", [register(31), none(), register(20)]);
+        let mut size = 0;
+        for definition in &sequence.definitions {
+            visit(&definition.value, &mut |_| size += 1);
+        }
+        assert!(size < 100_000, "{size} parts");
     }
 }
