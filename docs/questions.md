@@ -67,7 +67,7 @@ Blocks nothing.
 
 ### Q84. A Lanai shift by an undefined amount whose condition is false
 
-You decided for ARM that an undefined case counts even if the condition of the instruction is false. For Lanai nothing is recorded, but our specification does the same. The manual says that the shift "is defined only for the range" and that the result is written "iff condition DDDI is true" (section RR). It does not say whether the amount matters if the condition is false.
+You decided for ARM that an undefined case counts even if the condition of the instruction is false. For Lanai nothing is recorded, but our specification does the same. The manual says that a shift "is defined only for the range" -31 to 31 (section RI), and that the result is written "iff condition DDDI is true" (section RR). It does not say whether the amount matters if the condition is false.
 
 - **a. It counts, as on ARM (recommended).** This is what the specification does today.
 - **b. It does not count.**
