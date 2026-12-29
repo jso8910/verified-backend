@@ -258,6 +258,8 @@ Decided on 28 December 2026, and not built. [Next steps](next-steps.md#4-selecti
 - **Compaction** of an agent's conversation starts at 150,000 tokens, until measurements show a better value.
 - **The budget is a number of weighted tokens.** A rate limit pauses a run, which continues by itself after the limit resets.
 - **Trials read the rules from a file**, so that LLVM is not built again for each one.
+- **Prompts** are text files in `prompts/`.
+- **Full runs with LLMs** are started only by the designer. Tests use a scripted client, and a few small runs with a cheap model.
 - **If a proof times out**, the LLM can suggest intermediate steps, each proved separately.
 
 ## Development †

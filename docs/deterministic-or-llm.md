@@ -1,0 +1,56 @@
+# What is deterministic, and what an LLM does
+
+This page is the overview. [Decisions](decisions.md) has the reasons, and [next steps](next-steps.md) what is not built yet. Change this page whenever a part moves from one side to the other.
+
+- **Deterministic:** Rust code or a fixed template. The same input gives the same result.
+- **LLM:** an LLM writes data, such as a rule. The tool checks it before use.
+- **LLVM:** LLVM's own code, unchanged except for [one fixed patch](../llvm/README.md).
+
+**The short version:** LLMs only write rules, notes about them, and decide what to try next. Everything that decides whether a rule is correct, or that turns rules into a backend, is deterministic.
+
+## Inputs, written by people
+
+The ISA specification and the ABI, in [isa-spec](https://github.com/jso8910/isa-spec). They are trusted.
+
+## Making the backend
+
+| Part | Who | Built |
+|---|---|---|
+| Facts about each instruction (`crates/model`) | Deterministic | Yes |
+| Registers, instructions and calling convention | Deterministic | Yes |
+| Assembler, disassembler, object files and linker support | Deterministic | Yes |
+| Clang support | Deterministic | Yes |
+| Calls, returns, jumps and branches | Deterministic | Yes |
+| Stack frames, long branches, constants near the code, delay slots | Deterministic, using the rules | Yes |
+| The code that applies the rules (`Rules.cpp`) | Deterministic | Yes. Choosing by cost is not built. |
+| IR translation, legalizer, register allocation, general combining rules | LLVM | Yes |
+
+## Writing the rules
+
+Until the parts below exist, tests use [hand-written rules](../tests/unproved-rules).
+
+| Part | Who | Built | [Step](next-steps.md) |
+|---|---|---|---|
+| Which registers must differ | Deterministic, from the ISA specification | No | 1 |
+| Proof of every rule | Deterministic, with Z3 | No | 2 |
+| Intermediate steps for a proof that times out | **LLM**. Each step is proved. | No | 2, 4 |
+| Which operations an ISA can do, and which rules are missing | Deterministic | No. A first list exists. | 3 |
+| Search for simple rules | Deterministic | No | 4 |
+| Selection rules that the search does not find, including those for constants, spills and copies | **LLM** | No | 4 |
+| Which agent works on which missing rule | Deterministic | No | 4 |
+| Budget, rate limits, restarts and logs | Deterministic | No | 4 |
+| Larger patterns that the search does not find | **LLM** | No | 6 |
+| `combine` rules for one ISA | **LLM** | No | 6 |
+| Areas for the agents, and when to stop early | **LLM**, the orchestrator | No | 6 |
+| Costs, benchmarks and conflicts between agents | Deterministic | No | 6 |
+| Which measured submission to accept | **LLM**. Only proved ones can be accepted. | No | 6 |
+
+Steps 1 to 3 use no LLM at all.
+
+## What an LLM can never do
+
+- Write C++, TableGen or Rust of a backend, or change a file
+- Add a rule without a proof
+- Change the ISA specification, the ABI, the meanings of operations or the prover
+
+These limits are for the LLMs that write rules. LLMs also help to develop this tool, see [attribution](attribution.md).
