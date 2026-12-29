@@ -17,8 +17,8 @@
 # leave of them, and less memory. Only one such command runs at once.
 #
 # With VB_SMALL=1, for a command that builds no part of LLVM and needs little
-# memory, such as `cargo test`: it has a place of its own beside the others. It
-# starts only if VB_FREE stays available even when it uses all of its memory. If it
+# memory, such as `cargo test`: it has a place of its own beside the others, and
+# also takes one of theirs if nobody waits for it. It starts only if VB_FREE stays available even when it uses all of its memory. If it
 # needs more, it fails and says so. Then run it again without VB_SMALL.
 #
 # A command that is already inside such a command starts at once. The long
@@ -76,6 +76,19 @@ while true; do
             break 2
         fi
     done
+    if [[ $place == small ]]; then
+        # Nobody waits for a normal place if both of these are free.
+        exec 6>"$VB_ROOT/build/queue" 9>"$VB_ROOT/build/first-queue"
+        if flock --nonblock 6 && flock --nonblock 9; then
+            for slot in 1 2; do
+                exec 8>"$VB_ROOT/build/slot-$slot"
+                if flock --nonblock 8; then
+                    break 2
+                fi
+            done
+        fi
+        exec 6>&-
+    fi
     exec 9>&-
     sleep 0.5
 done
@@ -85,7 +98,7 @@ if [[ $place == small ]]; then
     (($(available) >= limit + VB_FREE)) || echo "waiting for free memory" >&2
     until (($(available) >= limit + VB_FREE)); do sleep 5; done
 fi
-exec 7>&- 9>&-
+exec 6>&- 7>&- 9>&-
 
 ulimit -c 0
 # Only the soft limit, so that a script can lift it where that makes no sense.

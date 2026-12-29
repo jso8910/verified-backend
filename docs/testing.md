@@ -26,7 +26,7 @@ A compiler with a mistake can need all memory of the computer, and then Linux ma
 - `scripts/e2e.sh ISA mc`, `scripts/build-llvm.sh` and `scripts/check-c-tests.sh` use it themselves. Start other long commands with it by hand, such as all of `cargo test`, or `vb prove` for all rules, because the solver runs inside those programs.
 - **With `VB_FIRST=1`,** a command that a merge waits for goes before all others that wait. It does not stop one that already runs.
 - **With `VB_BACKGROUND=1`,** `heavy.sh` runs a command of many hours beside the two others, one at a time. It gets at most 4 processors with the lowest priority, and 6 GB.
-- **With `VB_SMALL=1`,** a command has a third place of its own, one at a time. It is only for commands that build no part of LLVM and need at most 4 GB for all their processes, such as `cargo test`. It starts only if 4 GB stay available even when it uses all of its memory. If it needs more, it fails and says so, and then has to run in a normal place.
+- **With `VB_SMALL=1`,** a command has a third place of its own, one at a time. It also takes one of the two others if nobody waits for it. It is only for commands that build no part of LLVM and need at most 4 GB for all their processes, such as `cargo test`. It starts only if 4 GB stay available even when it uses all of its memory. If it needs more, it fails and says so, and then has to run in a normal place.
 
 The limit for a whole command needs systemd. Without it, only the limits for single processes hold, and the script says so.
 
