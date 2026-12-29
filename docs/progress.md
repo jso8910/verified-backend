@@ -10,7 +10,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is, and section 2 has the open questions.
 - **At most three agents write code,** and two review. The longest chain is 2, 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
-- **The plan and the questions for phase B** are being written now. Phase B starts only when the designer approves it.
+- **[The plan for phase B](#plan-for-phase-b)** is written, with its questions, and waits for the designer. Phase B starts only when the designer approves it.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
 ### Before phase B
@@ -77,6 +77,35 @@ Each unit is one subagent and one pull request in each repository that it change
 
 The phase is done when the three "Done when" paragraphs in [next steps](next-steps.md) hold, and `scripts/e2e.sh ISA mc` passes for all eight ISAs.
 
+### Plan for phase B
+
+**State: a proposal, not approved.** Phase B is [step 4](next-steps.md#4-selection-harness), and the preparation of [step 5](next-steps.md#5-first-experiments). [Harnesses](harnesses.md) has the approved design. Each unit is one agent and one pull request, reviewed by another agent. No unit starts a full run with an LLM.
+
+| Wave | Unit | Content | Needs |
+|---|---|---|---|
+| 1 | B1. Rules from a file | One pseudo-instruction for each description, and `llc` reads the rules for a trial from a file. A test compares its output with that of the final compiler. | 3, 4 |
+| 1 | B2. State of a run | Submitting, checking and removing rules, the log, stopping and continuing, `rules/ISA/RUN/`. All tools as plain functions, and the scripted client that plays an agent in `cargo test`. | 4, 7 |
+| 1 | B3. Search | Every instruction, every sequence of two, then three, and the constants in them. It also reads single instructions as larger patterns. Costs of sequences, and `search_sequence`. High effort, but it is not trusted. | 7, 8, 9 |
+| 2 | B4. Server and prompts | The MCP server over HTTP with a key for each run, progress messages, limits for the size of a submission, `vb prompt` and `prompts/selection/agent.md` | B2 |
+| 2 | B5. Runner | Starts the agents, counts weighted tokens, pauses at a rate limit, continues, gives an entry to a second agent, and stops at the budget. Small tests with Haiku 5.5 on toymin. | B2 |
+| 2 | B6. `compile` and the benchmark | The tool `compile`, the file that lists the benchmark programs and their kinds, and the hidden half, with a proposal for its two limits | B1, B2, 11 |
+| 3 | B7. Attacks | [The attacks on the harness](decisions.md#attacks-on-the-harness), by an agent that wrote none of it | B4, B5, B6 |
+| 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client | B2, B5 |
+| 3 | B9. Intermediate steps | A proof in steps that an agent gives, each proved separately. High effort. | B2 |
+
+The numbers without a B are the pieces in [the list for phase A](#before-phase-b).
+
+**At the same time,** as places for writers become free:
+
+- What is listed under [beside phase B](#beside-phase-b), with its deadlines: the check at the end of each compilation, the important part of cargo-mutants, large structures, Csmith, and Lanai's 154 forms
+- [Two new effects in `isa-spec`](next-steps.md#before-the-specification-of-microblaze), after an estimate of the work, then [MicroBlaze](decisions.md#the-isa-that-nobody-used) and its comparison with GCC
+
+**Then I stop.** The report has the runs in their order, starting with only the search on all eight ISAs, a token budget for each, and the settings that need measurements first: the time for each entry in the search, the limit of tokens for each entry, the effort level, and the limits for the hidden half.
+
+**Done when** [step 4's conditions](next-steps.md#4-selection-harness) hold, all attacks fail, and everything with the deadline "before the first full run" is finished.
+
+**Main risks:** B1 changes how every rule becomes code, so it runs all tests on all eight ISAs. The search may find so much that few entries are left for LLMs. That would be a good result, but the comparison of models would then need other tasks.
+
 ## 2. Open questions
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
@@ -84,6 +113,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Question | Blocks |
 |---|---|
 | [Q90](questions.md#q90-the-cost-of-an-instruction-that-the-processor-does-not-have), the cost of `l.adrp` | The merge of the cost tables in the specifications |
+| [The plan for phase B](#plan-for-phase-b) | All of phase B |
+| [Q91 to Q97](questions.md#phase-b) | Parts of phase B, as each question says |
 
 ## 3. Instructions
 
