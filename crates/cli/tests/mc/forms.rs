@@ -48,7 +48,7 @@ fn equal_words(model: &TargetModel) -> Vec<Vec<u8>> {
         for pair in &form.distinct {
             let [a, b] = pair.map(|operand| &form.operands[operand]);
             let equal = word & !b.insert(u64::MAX) | b.insert(a.extract(word));
-            assert!(form.equal_operands(equal).is_some());
+            assert!(!form.is_encoding(equal));
             words.push(stored(model, index, equal));
         }
     });

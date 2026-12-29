@@ -303,7 +303,11 @@ pub(crate) fn let_in<'a>(
 
 #[cfg(test)]
 mod tests {
-    use isa_spec::syntax::Operand;
+    use isa_spec::{
+        instruction_semantics::{Effect, Register, fixed_register, read_register_field, xor_expr},
+        isa_specification::{InstructionField, fields_differ},
+        syntax::Operand,
+    };
 
     use super::*;
 
@@ -453,6 +457,46 @@ mod tests {
             let error = described(&model).unwrap_err();
             assert!(error.contains("names a flag"), "{error}");
         });
+    }
+
+    /// An instruction of an idiom can read a second register, whose value does not
+    /// matter, but which must not be the one with the address.
+    #[test]
+    fn idioms_keep_registers_different() {
+        let toys = toy_isas::all().into_iter();
+        let (mut machine, abi) = { toys }.find(|toy| toy.0.name == "toymin").unwrap();
+        let instructions = &mut machine.isa.instructions;
+        let find = |name| instructions.iter().position(|i| i.name == name).unwrap();
+        let (add, call) = (find("add"), find("callr"));
+        let second = instructions[add].forms[0].fields[3].clone();
+        let unused = InstructionField::constant(&"0".repeat(18));
+        let form = &mut instructions[call].forms[0];
+        form.fields.pop();
+        form.fields.extend([second, unused]);
+        form.when = fields_differ(["ra", "rb"]);
+        let read = |field| read_register_field(field, 32);
+        let address = xor_expr(xor_expr(read("ra"), read("rb")), read("rb"));
+        let pc = machine.isa.pc;
+        let pc = fixed_register(Register(pc.identifier), pc.identifier_width.into());
+        let effects = &mut instructions[call].effects;
+        *effects.last_mut().unwrap() = Effect::write_register(pc, address);
+        let mut forms = machine.syntax.forms.iter_mut();
+        let form = forms.find(|form| form.name == "CALLR").unwrap();
+        form.text += ", $rb";
+        form.operands.push(Operand::register("rb"));
+
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = described(&model).unwrap();
+        // The idiom reads `r0`, and the call changes `r14`.
+        let start = text.find("def CALL_REGISTER : ").unwrap();
+        let class = text[start..].split("(ins ").nth(1).unwrap();
+        let class = class.split(':').next().unwrap();
+        let start = text.find(&format!("def {class} : ")).unwrap();
+        let class = text[start..].split(";\n").next().unwrap();
+        assert!(
+            class.contains("R_R1,") && !class.contains("R_R0"),
+            "{class}"
+        );
     }
 
     #[test]

@@ -62,7 +62,7 @@ pub fn allows(model: &TargetModel, form: usize, known: &[(usize, i64)]) -> Resul
         (Some((_, a)), Some((_, b))) => a == b,
         _ => false,
     };
-    Ok(!form.distinct.iter().any(are_equal) && form.encodings.iter().any(agrees))
+    Ok(!form.distinct.iter().any(are_equal) && form.incomplete_patterns().iter().any(agrees))
 }
 
 impl Rule {

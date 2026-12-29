@@ -3,7 +3,11 @@ use isa_abi::Abi;
 use isa_spec::{isa_specification::fields_differ, machine::Machine};
 use model::TargetModel;
 use rand::{SeedableRng, rngs::StdRng};
-use rules::{RuleSet, registers::Registers, test::test};
+use rules::{
+    RuleSet,
+    registers::{Assignment, Registers},
+    test::test,
+};
 
 const RUNS: usize = 1000;
 
@@ -419,17 +423,11 @@ fn registers_that_must_differ() {
             "UMULL rdlo=$dst rdhi=$dst rm=$a rs=$b",
             same("`rdlo` and `rdhi`", "`$dst`"),
         ),
-        // Two operands that are read and written, with the same old value.
+        // The same result for an operand that is also read.
         (
             "(mulhu $a $b)",
-            "UMLAL rdlo=$a -> $low rdhi=$a -> $dst rm=$b rs=$b",
-            same("`rdlo` and `rdhi`", "`$a`"),
-        ),
-        // An input tied to the output.
-        (
-            "(mulhu $a $b)",
-            "UMLAL rdlo=$b -> $low rdhi=$a -> $dst rm=$a rs=$b",
-            same("`rdhi` and `rm`", "`$a`"),
+            "UMLAL rdlo=$a -> $dst rdhi=$b -> $dst rm=$a rs=$b",
+            same("`rdlo` and `rdhi`", "`$dst`"),
         ),
     ];
     let (machine, abi) = arm();
@@ -440,13 +438,37 @@ fn registers_that_must_differ() {
         assert!(error.contains(&reason), "{error}");
     }
 
+    // An operand's old value can also be another operand. LLVM copies it first,
+    // so the registers still differ.
+    let rules = "
+        select conditional_product
+          (select (eq $a $b) (mul $c $d) $c)
+          CMP_R rn=$a rm=$b
+          MUL_COND rd=$c -> $dst rm=$c rs=$d cond=eq
+
+        select sum_of_products
+          (add (mulhu $a $b) $a)
+          MOV_I rd=$zero imm=0
+          UMLAL rdlo=$zero -> $low rdhi=$a -> $dst rm=$a rs=$b
+
+        select both_halves
+          (add (mulhu $a $b) (mul $c 0))
+          MOV_I rd=$zero imm=0
+          UMLAL rdlo=$zero -> $low rdhi=$zero -> $dst rm=$a rs=$b
+        ";
+    let set = RuleSet::parse(&model, rules).unwrap();
+    for rule in &set.rules {
+        assert_eq!(test(&model, rule, RUNS), Ok(()));
+    }
+
     // Nothing can keep two operands apart that are only read.
     let (mut machine, abi) = toymin();
     require_different(&mut machine, "add", ["ra", "rb"]);
     fails(
         (machine, abi),
         "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b",
-        "not supported for two operands that are only read",
+        "`ADD`: it needs two different registers for `ra` and `rb`, which it only reads. LLVM \
+         cannot guarantee this, because both can be the same value",
     );
 }
 
@@ -481,6 +503,41 @@ fn choices_keep_registers_different() {
         shares_second_factor |= choice["dst"] == choice["b"];
     }
     assert!(shares_second_factor);
+}
+
+/// Whether the test ever chooses registers for which `is_wanted` holds.
+fn chooses(toy: Toy, text: &str, is_wanted: impl Fn(&Assignment) -> bool) -> bool {
+    let (machine, abi) = toy;
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let set = RuleSet::parse(&model, text).unwrap();
+    let registers = Registers::new(&model, &set.rules[0]).unwrap();
+    let mut rng = StdRng::seed_from_u64(2);
+    (0..20 * RUNS).any(|_| is_wanted(&registers.assign(&mut rng).unwrap()))
+}
+
+/// A result can replace an operand that the instruction also reads for another
+/// one, if both are the same value.
+#[test]
+fn a_result_can_share_the_register_of_equal_operands() {
+    // LLVM compiles `add i32 %y, %y` to `add r0, r0`.
+    let add = "select add\n (add $a $b)\n ADD rd=$a -> $dst rs=$b";
+    assert!(chooses(toyshort(), add, |r| r["a"] == r["b"] && r["a"] == r["dst"]));
+    // The copy of `$a` would overwrite another value.
+    assert!(!chooses(toyshort(), add, |r| r["a"] != r["b"] && r["b"] == r["dst"]));
+    // They must differ, so LLVM copies the operand.
+    let (mut machine, abi) = toyshort();
+    require_different(&mut machine, "add", ["rd", "rs"]);
+    assert!(!chooses((machine, abi), add, |r| r["b"] == r["dst"]));
+}
+
+/// LLVM can copy the old values of two results in either order.
+#[test]
+fn a_result_can_take_the_register_of_another_old_value() {
+    let rule = "select sum\n (add (mulhu $a $b) $c)\n MOV_I rd=$zero imm=0\n \
+                UMLAL rdlo=$zero -> $low rdhi=$c -> $dst rm=$a rs=$b";
+    let crossed = |r: &Assignment| r["low"] == r["c"] && r["dst"] != r["c"];
+    assert!(chooses(arm(), rule, crossed));
+    passes(arm(), rule);
 }
 
 /// A rule that never applies must not pass.

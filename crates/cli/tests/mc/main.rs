@@ -60,7 +60,7 @@ checks! {
     single_function: |t| run::check(t.model, t.tools);
     c_programs: |t| run::check_programs(t.isa, t.model, t.tools);
     embench: |t| run::check_embench(t.isa, t.model, t.tools);
-    stack_frames: |t| frames::check(t.model, t.tools);
+    stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
     round_trips: |t| forms::check(t.model, t.tools);

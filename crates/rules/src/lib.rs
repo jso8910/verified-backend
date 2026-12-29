@@ -11,7 +11,7 @@ pub mod registers;
 pub mod select;
 pub mod test;
 
-pub use check::pool_address;
+pub use check::{pool_address, unequal_inputs};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;

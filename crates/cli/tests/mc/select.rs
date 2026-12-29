@@ -1,14 +1,15 @@
 //! Compiles random functions, runs them in the simulator, and compares the
 //! results with the same calculations in Rust.
-use std::{collections::HashSet, fmt::Write, fs, path::PathBuf};
+use std::{collections::HashSet, fmt::Write, path::PathBuf};
 
+use emit::names;
 use isa_spec::machine::Endianness;
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 use crate::{
     calls::{low_bits, words},
-    rules, run,
+    frames, rules, run,
     tools::Tools,
 };
 
@@ -463,9 +464,29 @@ enum Body {
 }
 
 impl Function<'_> {
+    /// Multiplies only for some inputs, and is one of the factors for others.
+    fn conditional_product(&mut self) -> Value {
+        let [a, b, on] = [(); 3].map(|()| self.value(32));
+        let text = format!("and i32 {}, 1", on.text);
+        let bit = self.define(32, &text, |input| on.is[input] & 1);
+        let [condition, product] = [(); 2].map(|()| self.name());
+        self.line(&format!("{condition} = icmp eq i32 {}, 0", bit.text));
+        // Nothing else may use the product, or a rule cannot include it.
+        self.line(&format!("{product} = mul i32 {}, {}", a.text, b.text));
+        let text = format!("select i1 {condition}, i32 {product}, i32 {}", a.text);
+        self.define(32, &text, |input| match bit.is[input] {
+            0 => evaluate("mul", 32, a.is[input], b.is[input]),
+            _ => a.is[input],
+        })
+    }
+
     fn products(&mut self, count: usize) -> Value {
         let mut products = vec![];
         for _ in 0..count {
+            if self.rng.random_ratio(1, 5) {
+                products.push(self.conditional_product());
+                continue;
+            }
             // Divisions by constants use the high half of a product.
             let operation = *["mul", "mul", "udiv", "sdiv"].choose(self.rng).unwrap();
             let width = *[32, 64].choose(self.rng).unwrap();
@@ -514,14 +535,14 @@ fn function(
     (text, results.to_vec())
 }
 
-/// Returns the assembly text.
+/// Returns the file with the functions.
 fn check_functions(
     model: &TargetModel,
     tools: &Tools,
     library: &[PathBuf],
     (body, count): (Body, usize),
     arguments: &[&str],
-) -> String {
+) -> PathBuf {
     let (steps, kind) = match body {
         Body::Mixed(steps) => (steps, "operations"),
         Body::Products(steps) => (steps, "products"),
@@ -571,7 +592,7 @@ fn check_functions(
         }
     }
     println!("{count} functions with {steps} {kind} give the right results {arguments:?}");
-    fs::read_to_string(tools.path(&format!("{name}.s"))).unwrap()
+    tools.path(&name)
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
@@ -591,22 +612,27 @@ fn check_products(isa: &str, model: &TargetModel, tools: &Tools, library: &[Path
     let roles = model.abi.registers.roles.iter();
     let free = roles.filter(|role| model.is_allocatable(role.register));
     let body = (Body::Products(2 * free.count()), 20);
-    let mut assembly = String::new();
+    let mut code = String::new();
+    let stop = format!("-stop-before={}-asm-printer", model.names.triple);
     for allocator in [&["-O2"][..], &["-O2", "-regalloc=basic"], &["-O0"]] {
         let arguments = [allocator, &["-verify-machineinstrs"]].concat();
-        assembly += &check_functions(model, tools, library, body, &arguments);
+        let functions = check_functions(model, tools, library, body, &arguments);
+        let run = tools.llc(&[allocator, &[&*stop, "-o", "-"]].concat(), &functions);
+        run.succeeded();
+        code += &run.output;
     }
     // The test must reach the instructions that it is about.
-    let written: HashSet<_> = assembly
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .collect();
+    let written: HashSet<_> = code.split_whitespace().collect();
     let set = rules::read(isa, model);
-    let steps = set.rules.iter().flat_map(|rule| rule.steps());
+    // `frames` tests additions of constants.
+    let rules = set
+        .rules
+        .iter()
+        .filter(|rule| frames::offset_rule(rule).is_none());
+    let steps = rules.flat_map(|rule| rule.steps());
     let forms = steps.map(|step| &model.syntax.forms[step.form]);
     for form in forms.filter(|form| !form.distinct.is_empty()) {
-        let text = &form.form.text;
-        let mnemonic = text.split_whitespace().next().unwrap();
-        assert!(written.contains(mnemonic), "LLVM never chose {text}");
+        let opcode = names::opcode(form.form);
+        assert!(written.contains(&*opcode), "LLVM never chose {opcode}");
     }
 }

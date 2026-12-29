@@ -42,7 +42,7 @@ fn table(model: &TargetModel) -> Result<String, String> {
         }
         let operands = arrays.add("FormOperand", operands);
         let text = tokens(&mut arrays, &form.text);
-        let encodings = form.encodings.iter().map(|encoding| {
+        let encodings = form.incomplete_patterns().iter().map(|encoding| {
             let mask = bits(encoding, |bit| bit.is_concrete());
             format!(
                 "{{{mask:#x}, {:#x}}}",

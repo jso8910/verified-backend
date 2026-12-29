@@ -534,7 +534,7 @@ fn required(pattern: &BitPattern) -> (u64, u64) {
 fn allowed(context: &Context, syntax: &ResolvedForm, index: usize) -> Expr {
     let width = syntax.operands[index].bits.len();
     let raw = context.operand(index, width);
-    let encodings = syntax.encodings.iter();
+    let encodings = syntax.incomplete_patterns().iter();
     let patterns: HashSet<_> = encodings.map(|e| pattern(syntax, e, index)).collect();
     let refused = patterns
         .iter()
@@ -581,16 +581,13 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
             raw.is_none_or(|raw| raw & mask == value)
         })
     };
-    let encodings: Vec<_> = syntax.encodings.iter().filter(fits).collect();
+    let encodings: Vec<_> = syntax.incomplete_patterns().iter().filter(fits).collect();
     if encodings.is_empty() {
         return vec![];
     }
     // Few choices have equal operands where the ISA forbids it, so this finds
     // enough others.
-    let is_encoding = |sample: &Sample| {
-        let mut distinct = syntax.distinct.iter();
-        distinct.all(|&[a, b]| sample.operands[a] != sample.operands[b])
-    };
+    let is_encoding = |sample: &Sample| syntax.is_encoding(word(syntax, sample));
     let seeds = match syntax.distinct.is_empty() {
         true => 0..SAMPLES,
         false => 0..64 * SAMPLES,
@@ -626,8 +623,8 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
         .collect()
 }
 
-/// The instruction that a sample's operands encode.
-fn decoded(syntax: &ResolvedForm, sample: &Sample) -> DecodedInstruction {
+/// The word that a sample's operands encode.
+fn word(syntax: &ResolvedForm, sample: &Sample) -> u64 {
     let fixed = BitPattern::new(
         syntax
             .pattern
@@ -640,9 +637,13 @@ fn decoded(syntax: &ResolvedForm, sample: &Sample) -> DecodedInstruction {
             .collect(),
     );
     let operands = syntax.operands.iter().zip(&sample.operands);
-    let word = operands.fold(fixed.to_int() as u64, |word, (operand, raw)| {
+    operands.fold(fixed.to_int() as u64, |word, (operand, raw)| {
         word | operand.insert(raw.value as u64)
-    });
+    })
+}
+
+fn decoded(syntax: &ResolvedForm, sample: &Sample) -> DecodedInstruction {
+    let word = word(syntax, sample);
     DecodeMatch {
         instruction: syntax.instruction,
         form: syntax.encoding,

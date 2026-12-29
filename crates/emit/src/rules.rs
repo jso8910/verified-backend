@@ -102,6 +102,9 @@ struct PseudoOut {
     candidates: Vec<ArchitecturalRegister>,
     first_def: isize,
     replaces_input: Option<usize>,
+    /// Whether its first instruction also reads it. Unless it shares the register
+    /// of the old value, a copy comes before that instruction.
+    is_read_first: bool,
     /// Pattern registers that an instruction needs to be different.
     distinct_inputs: Vec<usize>,
 }
@@ -176,6 +179,7 @@ impl RuleLayout {
             let mut def_step = vec![-1isize; slots.len()];
             let mut last_use = vec![-1isize; slots.len()];
             let mut tied_from: Vec<Option<usize>> = vec![None; slots.len()];
+            let mut is_updated = vec![false; slots.len()];
 
             for (step_idx, step) in rule.steps().iter().enumerate() {
                 let s = step_idx as isize;
@@ -193,6 +197,7 @@ impl RuleLayout {
                         if last_use[idx] < s {
                             last_use[idx] = s;
                         }
+                        is_updated[idx] = input.is_some();
                         if let Some(Place::Virtual(old)) = input {
                             tied_from[idx] = Some(slot_index(&slots, old));
                         }
@@ -301,6 +306,13 @@ impl RuleLayout {
                     candidates: group_cands[rep].clone(),
                     first_def: group_first_def[rep],
                     replaces_input: group_replaces_input[rep],
+                    // Only one value of a group is written by its first
+                    // instruction.
+                    is_read_first: (0..slots.len()).any(|slot| {
+                        group_of[slot] == rep
+                            && def_step[slot] == group_first_def[rep]
+                            && is_updated[slot]
+                    }),
                     distinct_inputs: (0..pattern_regs.len())
                         .filter(|&input| {
                             distinct.iter().any(|pair| {
@@ -421,13 +433,20 @@ fn emit_rule_pseudo(
             tied_to = Some(k);
         }
 
+        // A copy into the result's register must not overwrite what the same
+        // instruction reads. The copied operand itself does not matter.
+        let is_copied = out.is_read_first && tied_to.is_none();
         let needs_early_clobber = !out.is_result
             || !out.distinct_inputs.is_empty()
             || layout
                 .pattern_reg_last_use
                 .iter()
                 .enumerate()
-                .any(|(m, &last)| Some(m) != tied_to && last > out.first_def);
+                .any(|(m, &last)| {
+                    let is_read_with_copy =
+                        is_copied && last == out.first_def && Some(m) != out.replaces_input;
+                    Some(m) != tied_to && (last > out.first_def || is_read_with_copy)
+                });
         if needs_early_clobber {
             constraints.push(early_clobber(&out.name));
         }
@@ -951,6 +970,24 @@ mod tests {
               CMP_I rn=$product imm=0
               MOV_I_COND rd=$product -> $dst imm=0 cond=eq
 
+            select sum
+              (add $a $b)
+              CMP_R rn=$a rm=$a
+              MOV_R rd=$t rm=$a
+              ADD_R_COND rd=$t -> $dst rn=$t rm=$b cond=eq
+              CMP_R rn=$t rm=$t
+
+            select conditional_product
+              (select (eq $a $b) (mul $c $d) $c)
+              CMP_R rn=$a rm=$b
+              MUL_COND rd=$c -> $dst rm=$c rs=$d cond=eq
+
+            select two_of_one
+              (select (eq $a $b) (mulhu $c $d) $c)
+              CMP_R rn=$a rm=$b
+              MOV_R rd=$t rm=$c
+              UMLAL_COND rdlo=$t -> $low rdhi=$t -> $dst rm=$c rs=$d cond=eq
+
             select is_zero_high
               (eq (mulhu $a $b) 0)
               UMULL rdlo=$low rdhi=$high rm=$a rs=$b
@@ -968,6 +1005,26 @@ mod tests {
                 &pseudos,
                 "def P_PRODUCT : VBPseudo<12, (outs GPR:$dst), (ins GPR:$r0, GPR:$r1), \
                  \"@earlyclobber $dst\">;",
+            ),
+            // The result starts as a copy of `$t`, which must not overwrite `$b`.
+            (
+                &pseudos,
+                "def P_SUM : VBPseudo<16, (outs GPR:$dst, GPR:$t0), \
+                 (ins GPR:$r0, GPR:$r1), \"@earlyclobber $dst,@earlyclobber $t0\">;",
+            ),
+            // The copy of `$c` must not overwrite `$d`, and the first factor needs
+            // a register of its own.
+            (
+                &pseudos,
+                "def P_CONDITIONAL_PRODUCT : VBPseudo<8, (outs GPR:$dst), \
+                 (ins GPR:$r0, GPR:$r1, GPR:$r2, GPR:$r3), \"@earlyclobber $dst\">;",
+            ),
+            // Two results that replace one value have a register each.
+            (
+                &pseudos,
+                "def P_TWO_OF_ONE : VBPseudo<12, (outs GPR:$dst, GPR:$t0), \
+                 (ins GPR:$r0, GPR:$r1, GPR:$r2, GPR:$r3), \
+                 \"@earlyclobber $dst,@earlyclobber $t0\">;",
             ),
             // TableGen refuses a space after the comma.
             (
@@ -987,7 +1044,7 @@ mod tests {
             ),
         ];
         for (text, expected) in expected {
-            assert!(text.contains(expected), "no {expected}");
+            assert!(text.contains(expected), "no {expected} in {pseudos}");
         }
         // The second factor can be in the register of the result.
         assert!(!target.contains("@earlyclobber $rs"));

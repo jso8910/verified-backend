@@ -47,6 +47,15 @@ select mulhs
   (mulhs $a $b)
   SMULL rdlo=$low rdhi=$dst rm=$a rs=$b
 
+; No faster than a constant near the code. It tests registers that must differ
+; in instructions that the compiler adds after it chose the registers.
+select add_inverted
+  (add $a #c)
+  if c < -256
+  MVN_I rd=$number imm=~c
+  MOV_I rd=$one imm=1
+  MLA rd=$dst rm=$number rs=$one rn=$a
+
 select sub
   (sub $a $b)
   SUB_R rd=$dst rn=$a rm=$b
@@ -350,6 +359,12 @@ select ges
   MOV_I rd=$zero imm=0
   CMP_R rn=$a rm=$b
   MOV_I_COND rd=$zero -> $dst imm=1 cond=ge
+
+; `$c` is also the first factor, so its register cannot become the result's.
+select select_product
+  (select (eq $a $b) (mul $c $d) $c)
+  CMP_R rn=$a rm=$b
+  MUL_COND rd=$c -> $dst rm=$c rs=$d cond=eq
 
 select select_eq
   (select (eq $a $b) $c $d)

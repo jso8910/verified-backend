@@ -3,6 +3,12 @@
 //!
 //! This is the only place that says which choices are possible. A choice that is
 //! not cannot happen in the compiler, so nothing has to hold for it.
+//!
+//! One kind of choice is left out: if a value between the instructions is equal
+//! to another value, LLVM can calculate it once and use one register for both.
+//! An instruction then reads the same values as before, and writes no register
+//! that it would not write otherwise. So this matters only if its effects depend
+//! on whether two registers that it reads are the same one.
 use std::collections::BTreeMap;
 
 use isa_spec::isa_specification::ArchitecturalRegister;
@@ -22,9 +28,18 @@ struct Value {
     candidates: Vec<ArchitecturalRegister>,
     defined: isize,
     last_use: isize,
-    /// The value that was in the same register, if the instruction both reads
-    /// and writes it. Another operand of that instruction needs another one.
-    replaces: Option<String>,
+    replaces: Option<Replaced>,
+}
+
+/// What was in a value's register before, if the instruction both reads and
+/// writes it. LLVM copies the old value there first.
+struct Replaced {
+    /// `None` for a fixed register.
+    old: Option<String>,
+    /// Values that the instruction reads in registers of their own. The copy must
+    /// not overwrite them. The old values of other results are not listed, because
+    /// LLVM can copy those before.
+    beside: Vec<String>,
 }
 
 pub struct Registers {
@@ -75,6 +90,14 @@ impl Registers {
                     registers.restrict(name, &facts.registers).last_use = index;
                 }
             }
+            let beside = step.operands.iter().filter_map(|operand| match operand {
+                Operand::Register {
+                    input: Some(Place::Virtual(name)),
+                    output: None,
+                } => Some(name.clone()),
+                _ => None,
+            });
+            let beside: Vec<_> = beside.collect();
             for (operand, facts) in operands() {
                 if let Operand::Register {
                     input,
@@ -82,12 +105,13 @@ impl Registers {
                 } = operand
                 {
                     debug_assert!(facts.access.write != Write::Never);
-                    let replaces = match input {
-                        Some(Place::Virtual(old)) => Some(old.clone()),
-                        // A copy of a fixed register comes first.
-                        Some(Place::Fixed(_)) => Some(String::new()),
-                        None => None,
-                    };
+                    let replaces = input.as_ref().map(|old| Replaced {
+                        old: match old {
+                            Place::Virtual(old) => Some(old.clone()),
+                            Place::Fixed(_) => None,
+                        },
+                        beside: beside.clone(),
+                    });
                     registers.define(name, &all, index, replaces);
                     registers.restrict(name, &facts.registers);
                 }
@@ -112,7 +136,7 @@ impl Registers {
         name: &str,
         all: &[ArchitecturalRegister],
         step: isize,
-        replaces: Option<String>,
+        replaces: Option<Replaced>,
     ) {
         if self.values.iter().all(|value| value.name != name) {
             self.values.push(Value {
@@ -196,11 +220,15 @@ impl Registers {
                 let same_input = value.defined < 0 && rng.random_range(0..8) == 0;
                 let conflicts = earlier().filter(|(other, end)| {
                     let same_step = other.defined == value.defined;
+                    // Two operands can be the same value in the same register.
+                    // Then the copy overwrites nothing.
+                    let is_overwritten = |replaced: &Replaced| {
+                        let old = replaced.old.as_ref().map(|old| assignment[old]);
+                        replaced.beside.contains(&other.name)
+                            && old != Some(assignment[&other.name])
+                    };
                     let read_with_it = **end == value.defined
-                        && value
-                            .replaces
-                            .as_ref()
-                            .is_some_and(|old| *old != other.name);
+                        && value.replaces.as_ref().is_some_and(is_overwritten);
                     let needed_together = match same_step {
                         true => !same_input,
                         false => **end > value.defined || read_with_it,
