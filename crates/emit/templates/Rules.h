@@ -238,14 +238,16 @@ private:
   Node opposite(Node Comparison);
   bool match(const Rule &R, unsigned Index, Node N, Match &M);
   Node replacement(const Rule &R, unsigned Index, const Match &M);
-  bool emit(const Rule &R, const Match &M, Register Result);
+  /// Inserts the rule's instructions. Slots has the registers that are known.
+  bool emit(const Rule &R, const Match &M, MutableArrayRef<Register> Slots);
   void emitSteps(const Rule &R, ArrayRef<Register> Slots, const Match &M);
   void insert(const MCInstrDesc &Desc, SmallVectorImpl<MachineOperand> &Operands,
               const Match &M);
-  Register registerFor(const Rule &R, unsigned Slot, Node N);
-  /// Fits a slot of a rule, if there is one. Returns no register if none is
-  /// left.
-  Register newRegister(const Rule *R = nullptr, unsigned Slot = 0);
+  /// Returns no register if none is left.
+  Register newRegister();
+  /// Chooses a new register for a slot that the rule can use there with those of
+  /// the other slots. Returns false if none is left.
+  bool fillSlot(const Rule &R, unsigned Slot, MutableArrayRef<Register> Slots);
   Node add(SelectNode N);
 
   MachineBasicBlock &MBB;

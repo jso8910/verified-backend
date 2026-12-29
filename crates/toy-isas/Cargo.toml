@@ -13,3 +13,6 @@ workspace = true
 isa-abi.workspace = true
 isa-spec.workspace = true
 rand.workspace = true
+
+[dev-dependencies]
+isa-testing.workspace = true

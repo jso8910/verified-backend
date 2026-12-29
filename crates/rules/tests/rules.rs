@@ -1,8 +1,13 @@
 //! Good rules pass and wrong ones are refused, with the reason.
 use isa_abi::Abi;
-use isa_spec::machine::Machine;
+use isa_spec::{isa_specification::fields_differ, machine::Machine};
 use model::TargetModel;
-use rules::{RuleSet, test::test};
+use rand::{SeedableRng, rngs::StdRng};
+use rules::{
+    RuleSet,
+    registers::{Assignment, Registers},
+    test::test,
+};
 
 const RUNS: usize = 1000;
 
@@ -18,6 +23,10 @@ fn toyflags() -> Toy {
 
 fn toyshort() -> Toy {
     (toy_isas::toyshort::machine(), toy_isas::toyshort::abi())
+}
+
+fn arm() -> Toy {
+    (isa_arm::machine(), isa_arm::abi::aapcs32())
 }
 
 /// Reads rules and tests each one.
@@ -371,10 +380,17 @@ fn effects_besides_the_result() {
 
 #[test]
 fn two_results_and_byte_loads_on_arm() {
-    let arm = || (isa_arm::machine(), isa_arm::abi::aapcs32());
     passes(
         arm(),
-        "select mulhu\n (mulhu $a $b)\n UMULL rdlo=$low rdhi=$dst rm=$a rs=$b",
+        "
+        select mul
+          (mul $a $b)
+          MUL rd=$dst rm=$a rs=$b
+
+        select mulhu
+          (mulhu $a $b)
+          UMULL rdlo=$low rdhi=$dst rm=$a rs=$b
+        ",
     );
     // `lsr` has no name for a distance of 0, and the field's value for 32 is 0.
     passes(
@@ -386,6 +402,142 @@ fn two_results_and_byte_loads_on_arm() {
         "select wrong\n (value #c)\n LDRB_I_PCREL rd=$dst offset=pool(c)",
         "is not the distance from the PC",
     );
+}
+
+/// Every way to put two operands that must differ into one register.
+#[test]
+fn registers_that_must_differ() {
+    let same = |operands: &str, register: &str| {
+        format!("operands {operands} must be different registers, but both use {register}")
+    };
+    let cases = [
+        // The same fixed register.
+        (
+            "(add sp #c) -> sp",
+            "MUL rd=sp rm=sp rs=sp",
+            same("`rd` and `rm`", "`sp`"),
+        ),
+        // The same value.
+        (
+            "(mulhu $a $b)",
+            "UMULL rdlo=$dst rdhi=$dst rm=$a rs=$b",
+            same("`rdlo` and `rdhi`", "`$dst`"),
+        ),
+        // The same result for an operand that is also read.
+        (
+            "(mulhu $a $b)",
+            "UMLAL rdlo=$a -> $dst rdhi=$b -> $dst rm=$a rs=$b",
+            same("`rdlo` and `rdhi`", "`$dst`"),
+        ),
+    ];
+    let (machine, abi) = arm();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    for (pattern, steps, reason) in cases {
+        let rule = format!("select wrong\n {pattern}\n {steps}");
+        let error = RuleSet::parse(&model, &rule).expect_err("no instruction does this");
+        assert!(error.contains(&reason), "{error}");
+    }
+
+    // An operand's old value can also be another operand. LLVM copies it first,
+    // so the registers still differ.
+    let rules = "
+        select conditional_product
+          (select (eq $a $b) (mul $c $d) $c)
+          CMP_R rn=$a rm=$b
+          MUL_COND rd=$c -> $dst rm=$c rs=$d cond=eq
+
+        select sum_of_products
+          (add (mulhu $a $b) $a)
+          MOV_I rd=$zero imm=0
+          UMLAL rdlo=$zero -> $low rdhi=$a -> $dst rm=$a rs=$b
+
+        select both_halves
+          (add (mulhu $a $b) (mul $c 0))
+          MOV_I rd=$zero imm=0
+          UMLAL rdlo=$zero -> $low rdhi=$zero -> $dst rm=$a rs=$b
+        ";
+    let set = RuleSet::parse(&model, rules).unwrap();
+    for rule in &set.rules {
+        assert_eq!(test(&model, rule, RUNS), Ok(()));
+    }
+
+    // Nothing can keep two operands apart that are only read.
+    let (mut machine, abi) = toymin();
+    require_different(&mut machine, "add", ["ra", "rb"]);
+    fails(
+        (machine, abi),
+        "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b",
+        "`ADD`: it needs two different registers for `ra` and `rb`, which it only reads. LLVM \
+         cannot guarantee this, because both can be the same value",
+    );
+}
+
+/// Changes an instruction so that two of its fields must differ.
+fn require_different(machine: &mut Machine, name: &str, fields: [&str; 2]) {
+    let mut instructions = machine.isa.instructions.iter_mut();
+    let instruction = instructions.find(|i| i.name == name).expect(name);
+    instruction.forms[0].when = fields_differ(fields);
+}
+
+/// The test never chooses registers for which there is no instruction, and
+/// still chooses the others.
+#[test]
+fn choices_keep_registers_different() {
+    let (machine, abi) = arm();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let text = "select mulhu\n (mulhu $a $b)\n UMULL rdlo=$low rdhi=$dst rm=$a rs=$b";
+    let set = RuleSet::parse(&model, text).unwrap();
+    let registers = Registers::new(&model, &set.rules[0]).unwrap();
+    let mut distinct = registers.distinct().to_vec();
+    distinct.iter_mut().for_each(|pair| pair.sort());
+    distinct.sort();
+    let expected = [["a", "dst"], ["a", "low"], ["dst", "low"]];
+    assert_eq!(distinct, expected);
+    let mut rng = StdRng::seed_from_u64(1);
+    let mut shares_second_factor = false;
+    for _ in 0..RUNS {
+        let choice = registers.assign(&mut rng).unwrap();
+        for [a, b] in registers.distinct() {
+            assert_ne!(choice[a], choice[b], "`${a}` and `${b}`");
+        }
+        shares_second_factor |= choice["dst"] == choice["b"];
+    }
+    assert!(shares_second_factor);
+}
+
+/// Whether the test ever chooses registers for which `is_wanted` holds.
+fn chooses(toy: Toy, text: &str, is_wanted: impl Fn(&Assignment) -> bool) -> bool {
+    let (machine, abi) = toy;
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let set = RuleSet::parse(&model, text).unwrap();
+    let registers = Registers::new(&model, &set.rules[0]).unwrap();
+    let mut rng = StdRng::seed_from_u64(2);
+    (0..20 * RUNS).any(|_| is_wanted(&registers.assign(&mut rng).unwrap()))
+}
+
+/// A result can replace an operand that the instruction also reads for another
+/// one, if both are the same value.
+#[test]
+fn a_result_can_share_the_register_of_equal_operands() {
+    // LLVM compiles `add i32 %y, %y` to `add r0, r0`.
+    let add = "select add\n (add $a $b)\n ADD rd=$a -> $dst rs=$b";
+    assert!(chooses(toyshort(), add, |r| r["a"] == r["b"] && r["a"] == r["dst"]));
+    // The copy of `$a` would overwrite another value.
+    assert!(!chooses(toyshort(), add, |r| r["a"] != r["b"] && r["b"] == r["dst"]));
+    // They must differ, so LLVM copies the operand.
+    let (mut machine, abi) = toyshort();
+    require_different(&mut machine, "add", ["rd", "rs"]);
+    assert!(!chooses((machine, abi), add, |r| r["b"] == r["dst"]));
+}
+
+/// LLVM can copy the old values of two results in either order.
+#[test]
+fn a_result_can_take_the_register_of_another_old_value() {
+    let rule = "select sum\n (add (mulhu $a $b) $c)\n MOV_I rd=$zero imm=0\n \
+                UMLAL rdlo=$zero -> $low rdhi=$c -> $dst rm=$a rs=$b";
+    let crossed = |r: &Assignment| r["low"] == r["c"] && r["dst"] != r["c"];
+    assert!(chooses(arm(), rule, crossed));
+    passes(arm(), rule);
 }
 
 /// A rule that never applies must not pass.

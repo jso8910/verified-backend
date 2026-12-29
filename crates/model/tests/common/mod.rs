@@ -17,7 +17,7 @@ use isa_abi::{
     registers::{Preservation, ReturnAddress},
 };
 use isa_spec::{
-    bit::{Bit, BitPattern},
+    bit::Bit,
     claim::Example,
     effect_analysis::{Accesses, KnownAccesses, analyze},
     evaluator::{EvalError, Fault, PreparedInstruction, ReadState, WriteSet},
@@ -1006,15 +1006,12 @@ fn decoded(form: &ResolvedForm, raw: &[u64]) -> Option<DecodedInstruction> {
     let fixed = fixed.fold(0, |bits: u64, bit| bits << 1 | u64::from(*bit == Bit::High));
     let operands = form.operands.iter().zip(raw);
     let word = operands.fold(fixed, |word, (operand, raw)| word | operand.insert(*raw));
-    let bits = word_to_bits(word.into(), form.pattern.len());
-    let pattern = BitPattern::new(bits.clone());
-    let mut encodings = form.encodings.iter();
-    encodings.any(|e| e.covers(&pattern)).then(|| {
+    form.is_encoding(word).then(|| {
         let found = DecodeMatch {
             instruction: form.instruction,
             form: form.encoding,
         };
-        found.decode(&bits)
+        found.decode(&word_to_bits(word.into(), form.pattern.len()))
     })
 }
 

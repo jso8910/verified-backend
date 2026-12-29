@@ -4,42 +4,41 @@ Only the designer answers these. The most urgent come first. Answer in the chat,
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## For phase B, the selection harness
+## Provisional choices to confirm
 
-### Q26. More test programs
+### Q38. How the prover asks about a sequence of instructions
 
-More programs than Embench are needed, [as decided](decisions.md#harnesses-for-the-llm). Which ones? Claude compiled the first two sets below for RV32IM at `-O2` with an existing build of our backend. **Nothing was run yet, and no other ISA was tried.**
+**Provisional since 29 December 2026.** The review of unit 2 found two ways to get a false proof by a small mistake of the caller: forgetting to show the conditions that a sequence needs, and asking with a wrong width.
 
-| Set | For | Result |
-|---|---|---|
-| [GCC's torture tests](https://github.com/llvm/llvm-test-suite), LLVM's copy | Correctness. 1514 small programs about difficult parts of C, each of which checks itself. | 1323 compile, and 1259 of them need nothing beyond our small C library. The others mostly use what version 1 leaves out, such as inline assembly, vectors and 128-bit floating point, or extensions that Clang does not have. |
-| [TACLeBench](https://github.com/tacle/tacle-bench) | Speed and correctness. 57 programs for embedded systems, such as JPEG, GSM, H.264 and AES. | All 57 compile, and need only `memcpy`. |
-| [Csmith](https://github.com/csmith-project/csmith) | Correctness. Generates random C programs, so there is no end of them. | Not tried |
+1. **One method asks a question about a sequence.** It passes the definitions itself, shows every condition first, and has an answer of its own for one that fails. The alternative is to leave this to each caller, with a comment.
+2. **Some unusual instructions are refused in a sequence:** accesses that are not 1, 2, 4, 8 or 16 bytes, registers used with another width than their own, and two writes of one instruction to the same place, also if both values are equal. No ISA here needs them. The alternative is to describe them too, which is more work.
 
-- **a. The first two now, and Csmith as a unit of its own in phase B (recommended).** Embench and TACLeBench together are then the benchmark, about 76 programs, and half of all of them are hidden. A list names each program that is left out, with the reason.
-- **b. Only the first two.**
-- **c. Others**, such as BEEBS, from which much of Embench comes, or CoreMark, which is a single program.
+- **Why:** both are the strictest option, which refuses more.
+- **Commit:** being written, on the branch `one-claim`. It will be named here.
+- **To undo it:** remove the method and call the parts directly. For 2, extend `crates/model/src/sequence.rs`.
 
-Like Embench, they are downloaded at a fixed revision and stay outside this repository. TACLeBench has no license for the whole collection. Each program names its own, some of them the GPL.
+### Q39. Unaligned accesses
 
-Blocks the measurements in `compile`, and the choice of hidden programs.
+**Provisional since 29 December 2026.** A rule may do anything where [the pattern is undefined](decisions.md#prover), and an unaligned load or store counts as undefined. That is right only if none reaches the rules. The legalizer splits them if the ISA has `strict_alignment`, as all eight ISAs do. For an ISA without it, such as some of the random test ISAs, LLVM keeps unaligned accesses. A wrong rule for them could then be proved.
 
-### Q27. Prefetching
+- **a. An unaligned access is undefined only if the ISA has `strict_alignment` (chosen).** Otherwise a rule must be right for unaligned addresses too, or it is refused.
+- **b. Always split unaligned accesses.** Slower code on such ISAs.
+- **c. Refuse such ISAs for now.** This would also refuse test ISAs that work today.
 
-`__builtin_prefetch` only suggests that memory will be needed soon. Today it is an error, like [other rare operations](decisions.md#applying-rules-). Six of GCC's tests use it.
+- **Why:** a refuses more rules than today and is exact. c refuses even more, but would take away tests that exist.
+- **Commit:** part of unit 4, the prover. It will be named here.
+- **To undo it:** the condition is in one place, where the operations say when they are undefined.
 
-- **a. Ignore it (recommended).** The program stays correct.
-- **b. Keep the error.**
+## Before the search of phase B
 
-Blocks nothing.
+### Q37. Costs of instructions
 
-## For the first runs, step 5
+[The proposed tables](instruction-costs.md) give each kind of instruction a cost, with the place in a manual. Until you approve them, every instruction costs 1, as decided, so nothing here is provisional.
 
-### Q18. Models and repetitions
+1. **Are the processors right?** Ibex for RV32IM, ARM7TDMI for ARM, OR1200 for OpenRISC, and LLVM's own timings for Lanai, which has no public ones.
+2. **ARM's multiplications depend on the size of a factor.** Recommended: count them as for a factor of 16 bits, so `mul` costs 3. The alternative is the slowest case, 5, which would replace more multiplications with shifts and additions.
+3. **May an instruction have a second cost, for when its condition is false?** A branch that is not taken costs 1 on Ibex and ARM, and a taken one 3. On ARM, a skipped conditional instruction costs 1.
+   - **a. Yes (recommended).** The simulator knows whether the condition was true, so the numbers of the benchmark become more exact. Comparing two sides of a rule uses the higher cost, because nobody knows the condition there.
+   - **b. No, one number for each instruction.** Simpler, but a loop's last branch and every skipped instruction count too much.
 
-Put off by the designer on 29 December 2026: "let's worry about those experiments later". Which models write the rules in full runs, how often is each run repeated, and how are tokens weighted?
-
-- Recommended: Sonnet 5.6 for every ISA, three times each, and Opus 5.6 three times on RV32IM to compare.
-- Recommended weights, in proportion to prices: input 1, writing to the cache 1.25, reading from it 0.1, output 5. The current prices are checked first.
-
-Blocks only step 5. Asked again with the proposal of the runs.
+Blocks the search and the costs in phase B. Phase A does not need it.

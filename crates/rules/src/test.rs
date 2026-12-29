@@ -283,6 +283,9 @@ impl<'r> Run<'r> {
         for (step, word) in steps.iter().zip(words) {
             let form = &self.model.syntax.forms[step.form];
             let facts = &self.model.instructions[step.form];
+            // LLVM copies an input whose output is in another register. An output
+            // can be in the register of another one's input.
+            let mut copies = vec![];
             for operand in &step.operands {
                 let Operand::Register {
                     input,
@@ -293,11 +296,12 @@ impl<'r> Run<'r> {
                 };
                 let output = self.register(output);
                 may_change.push(output);
-                // LLVM copies the input if the output is in another register.
                 if let Some(input) = input {
-                    let value = get(&state, self.register(input));
-                    set(&mut state, output, value);
+                    copies.push((output, get(&state, self.register(input))));
                 }
+            }
+            for (output, value) in copies {
+                set(&mut state, output, value);
             }
             let written = facts.implicit.iter();
             let written = written.filter(|(_, access)| access.write != Write::Never);
@@ -405,8 +409,8 @@ impl<'r> Run<'r> {
         let mut relocated = vec![];
         for (index, operand) in step.operands.iter().enumerate() {
             values.push(match operand {
-                Operand::Register { input, output } => {
-                    let place = output.as_ref().or(input.as_ref());
+                Operand::Register { .. } => {
+                    let place = operand.register();
                     let register = self.register(place.expect("rules are checked before"));
                     let mut named = facts.operands[index].registers.iter();
                     let named = named.find(|(_, r)| *r == register);

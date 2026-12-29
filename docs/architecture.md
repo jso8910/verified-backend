@@ -31,6 +31,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Work list | `crates/rules/src/select.rs` | [Work list](work-list.md) | A first version |
 | Prover | `crates/model/src/sequence.rs` and `isa_spec::claim` are its base | [Prover](prover.md) | Only the base |
 | LLM harnesses | | [Harnesses](harnesses.md) | Not built |
+| Instruction costs | | [Instruction costs](instruction-costs.md) | Proposed |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
 | Toy ISAs | `crates/toy-isas` | [Toy ISAs](toy-isas.md) | Built |

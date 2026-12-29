@@ -1,4 +1,14 @@
-//! Chooses registers for a rule's values as LLVM's register allocator may.
+//! The registers that a rule's values can be in, and a random choice as LLVM's
+//! register allocator may make it.
+//!
+//! This is the only place that says which choices are possible. A choice that is
+//! not cannot happen in the compiler, so nothing has to hold for it.
+//!
+//! One kind of choice is left out: if a value between the instructions is equal
+//! to another value, LLVM can calculate it once and use one register for both.
+//! An instruction then reads the same values as before, and writes no register
+//! that it would not write otherwise. So this matters only if its effects depend
+//! on whether two registers that it reads are the same one.
 use std::collections::BTreeMap;
 
 use isa_spec::isa_specification::ArchitecturalRegister;
@@ -18,14 +28,24 @@ struct Value {
     candidates: Vec<ArchitecturalRegister>,
     defined: isize,
     last_use: isize,
-    /// The value that was in the same register, if the instruction both reads
-    /// and writes it. Another operand of that instruction needs another one.
-    replaces: Option<String>,
+    replaces: Option<Replaced>,
+}
+
+/// What was in a value's register before, if the instruction both reads and
+/// writes it. LLVM copies the old value there first.
+struct Replaced {
+    /// `None` for a fixed register.
+    old: Option<String>,
+    /// Values that the instruction reads in registers of their own. The copy must
+    /// not overwrite them. The old values of other results are not listed, because
+    /// LLVM can copy those before.
+    beside: Vec<String>,
 }
 
 pub struct Registers {
     /// In the order of their definitions.
     values: Vec<Value>,
+    distinct: Vec<[String; 2]>,
 }
 
 impl Registers {
@@ -49,7 +69,10 @@ impl Registers {
             .filter(|register| model.is_allocatable(*register) && !taken.contains(register))
             .collect();
 
-        let mut registers = Self { values: vec![] };
+        let mut registers = Self {
+            values: vec![],
+            distinct: vec![],
+        };
         rule.pattern.visit(&mut |node| {
             if let Node::Register(name) = node {
                 registers.define(name, &all, -1, None);
@@ -67,6 +90,14 @@ impl Registers {
                     registers.restrict(name, &facts.registers).last_use = index;
                 }
             }
+            let beside = step.operands.iter().filter_map(|operand| match operand {
+                Operand::Register {
+                    input: Some(Place::Virtual(name)),
+                    output: None,
+                } => Some(name.clone()),
+                _ => None,
+            });
+            let beside: Vec<_> = beside.collect();
             for (operand, facts) in operands() {
                 if let Operand::Register {
                     input,
@@ -74,15 +105,19 @@ impl Registers {
                 } = operand
                 {
                     debug_assert!(facts.access.write != Write::Never);
-                    let replaces = match input {
-                        Some(Place::Virtual(old)) => Some(old.clone()),
-                        // A copy of a fixed register comes first.
-                        Some(Place::Fixed(_)) => Some(String::new()),
-                        None => None,
-                    };
+                    let replaces = input.as_ref().map(|old| Replaced {
+                        old: match old {
+                            Place::Virtual(old) => Some(old.clone()),
+                            Place::Fixed(_) => None,
+                        },
+                        beside: beside.clone(),
+                    });
                     registers.define(name, &all, index, replaces);
                     registers.restrict(name, &facts.registers);
                 }
+            }
+            for pair in &model.syntax.forms[step.form].distinct {
+                registers.keep_apart(pair.map(|operand| step.operands[operand].register()));
             }
         }
         for value in &mut registers.values {
@@ -101,7 +136,7 @@ impl Registers {
         name: &str,
         all: &[ArchitecturalRegister],
         step: isize,
-        replaces: Option<String>,
+        replaces: Option<Replaced>,
     ) {
         if self.values.iter().all(|value| value.name != name) {
             self.values.push(Value {
@@ -114,17 +149,50 @@ impl Registers {
         }
     }
 
+    /// Two operands of an instruction must be different registers. `check` has
+    /// refused two fixed ones that are equal.
+    fn keep_apart(&mut self, places: [Option<&Place>; 2]) {
+        match places {
+            [Some(Place::Virtual(a)), Some(Place::Virtual(b))] => {
+                self.distinct.push([a.clone(), b.clone()]);
+            }
+            [Some(Place::Virtual(name)), Some(Place::Fixed(register))]
+            | [Some(Place::Fixed(register)), Some(Place::Virtual(name))] => {
+                self.value(name).candidates.retain(|r| r != register);
+            }
+            _ => {}
+        }
+    }
+
     /// Leaves only registers that an operand can name.
     fn restrict(&mut self, name: &str, named: &[(i64, ArchitecturalRegister)]) -> &mut Value {
-        let mut values = self.values.iter_mut();
-        let value = values.find(|value| value.name == name);
-        let value = value.expect("rules are checked before");
+        let value = self.value(name);
         let is_named = |register: &_| named.iter().any(|(_, r)| r == register);
         value.candidates.retain(is_named);
         value
     }
 
-    /// The registers that can hold each value, by its name.
+    fn value(&mut self, name: &str) -> &mut Value {
+        let mut values = self.values.iter_mut();
+        let value = values.find(|value| value.name == name);
+        value.expect("rules are checked before")
+    }
+
+    /// Pairs of values that are never in the same register, because operands of
+    /// an instruction must differ. Values that are needed at the same time are
+    /// not listed.
+    pub fn distinct(&self) -> &[[String; 2]] {
+        &self.distinct
+    }
+
+    fn must_differ(&self, a: &Value, b: &Value) -> bool {
+        let is_pair =
+            |[x, y]: &[String; 2]| (x, y) == (&a.name, &b.name) || (x, y) == (&b.name, &a.name);
+        self.distinct.iter().any(is_pair)
+    }
+
+    /// The registers that can hold each value, by its name. A register that
+    /// [`Self::distinct`] rules out for only some choices is included.
     pub fn classes(&self) -> impl Iterator<Item = (&str, &[ArchitecturalRegister])> {
         let values = self.values.iter();
         values.map(|value| (&*value.name, &*value.candidates))
@@ -152,16 +220,20 @@ impl Registers {
                 let same_input = value.defined < 0 && rng.random_range(0..8) == 0;
                 let conflicts = earlier().filter(|(other, end)| {
                     let same_step = other.defined == value.defined;
+                    // Two operands can be the same value in the same register.
+                    // Then the copy overwrites nothing.
+                    let is_overwritten = |replaced: &Replaced| {
+                        let old = replaced.old.as_ref().map(|old| assignment[old]);
+                        replaced.beside.contains(&other.name)
+                            && old != Some(assignment[&other.name])
+                    };
                     let read_with_it = **end == value.defined
-                        && value
-                            .replaces
-                            .as_ref()
-                            .is_some_and(|old| *old != other.name);
-                    if same_step {
-                        !same_input
-                    } else {
-                        **end > value.defined || read_with_it
-                    }
+                        && value.replaces.as_ref().is_some_and(is_overwritten);
+                    let needed_together = match same_step {
+                        true => !same_input,
+                        false => **end > value.defined || read_with_it,
+                    };
+                    needed_together || self.must_differ(other, value)
                 });
                 let conflicts: Vec<_> = conflicts.map(|(v, _)| assignment[&v.name]).collect();
                 let free = value.candidates.iter().filter(|r| !conflicts.contains(r));

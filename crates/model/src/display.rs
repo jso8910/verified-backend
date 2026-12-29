@@ -96,6 +96,10 @@ impl TargetModel<'_> {
             }
             writeln!(f, "  ${}: {}", operand.operand.name, parts.join("; "))?;
         }
+        for pair in &resolved.distinct {
+            let [a, b] = pair.map(|index| self.operand(form, index));
+            writeln!(f, "  ${a} and ${b} must be different registers")?;
+        }
         for (register, access) in &model.implicit {
             writeln!(f, "  implicit {}: {access}", self.register(*register))?;
         }

@@ -214,7 +214,7 @@ impl<'m> Case<'m> {
     }
 
     /// Writes the object file.
-    fn write(&self, tools: &Tools, machine: u16, flags: u32) -> PathBuf {
+    fn write(&self, tools: &Tools, name: &str, machine: u16, flags: u32) -> PathBuf {
         let model = self.model;
         let in_place = model.abi.elf.addends == AddendStorage::InPlace;
         let (section, kind) = match in_place {
@@ -254,8 +254,8 @@ impl<'m> Case<'m> {
         }
         yaml += "Symbols:\n";
         yaml += &self.symbols;
-        let yaml = tools.write("relocations.yaml", &yaml);
-        let object = tools.path("relocations.o");
+        let yaml = tools.write(&format!("{name}.yaml"), &yaml);
+        let object = tools.path(&format!("{name}.o"));
         tools
             .run("yaml2obj", &["-o", object.to_str().unwrap()], &[&yaml])
             .succeeded();
@@ -277,14 +277,14 @@ pub fn write_code(model: &TargetModel, machine: u16, tools: &Tools, text: Vec<u8
         text,
         ..Case::new(model)
     };
-    case.write(tools, machine, model.abi.elf.flags)
+    case.write(tools, "code", machine, model.abi.elf.flags)
 }
 
 pub fn check(model: &TargetModel, machine_number: u16, tools: &Tools) {
     let elf = &model.abi.elf;
-    let linked = tools.path("linked");
+    let linked = tools.path("relocations.linked");
     let link = |case: &Case, flags: u32| {
-        let object = case.write(tools, machine_number, flags);
+        let object = case.write(tools, "relocations", machine_number, flags);
         tools.link(TEXT, &[], &[&object], &linked)
     };
     let mut rng = StdRng::seed_from_u64(4);

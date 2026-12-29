@@ -240,6 +240,81 @@ fn check_that_the_pc_moves_on(model: &TargetModel) {
     );
 }
 
+/// ARM's multiplies need registers that differ, which no bit pattern says. The
+/// condition for a valid encoding must have every pair, also if it is unknown
+/// which registers these are.
+fn check_that_registers_must_differ(model: &TargetModel) {
+    let semantics = Semantics::new(model);
+    let [a, b, c, d] = [0, 1, 2, 3].map(|number| semantics.unknown(number, 4));
+    let r = |number| constant(number, 4);
+    let multiply = |operands: [&Expr; 3]| {
+        let mut sequence = semantics.sequence();
+        let [_, left, right] = operands.map(|register| value(&mut sequence, register));
+        sequence.push(form_index(model, "MUL"), &operands.map(Clone::clone))?;
+        let product = value(&mut sequence, operands[0]);
+        Ok::<_, String>((sequence, equal(product, mul(left, right))))
+    };
+    let is_refused = |sequence: &Sequence, assumptions: &[Expr], conclusion: &Expr| {
+        let verdict = prove(&semantics, &[sequence], assumptions, conclusion);
+        match verdict {
+            Verdict::Broken {
+                requirement,
+                example,
+                ..
+            } => {
+                assert_eq!(requirement.kind, RequirementKind::Encodable);
+                Some(example)
+            }
+            Verdict::Proved => None,
+            verdict => panic!("{verdict:?}"),
+        }
+    };
+    // The PC would be read with an offset.
+    let not_pc = [&a, &b, &c].map(|register| differ(register, &r(15)));
+
+    // Equal constants, and one unknown value for both. The other source may be
+    // the destination.
+    assert!(multiply([&r(1), &r(1), &r(2)]).is_err());
+    let (constants, is_product) = multiply([&r(1), &r(2), &r(1)]).unwrap();
+    assert!(is_refused(&constants, &[], &is_product).is_none());
+    let (same, is_product) = multiply([&a, &a, &c]).unwrap();
+    assert!(is_refused(&same, &not_pc, &is_product).is_some());
+
+    // Two unknown values, or an unknown one and a constant.
+    for (destination, source) in [(&a, &b), (&a, &r(3)), (&r(3), &b)] {
+        let (sequence, is_product) = multiply([destination, source, &c]).unwrap();
+        let example = is_refused(&sequence, &not_pc, &is_product).unwrap();
+        let are_equal = evaluate_with_endianness(
+            &equal(destination.clone(), source.clone()),
+            &example,
+            model.machine.data_endianness,
+        );
+        assert_eq!(are_equal.unwrap().value, 1, "{example:?}");
+        let mut assumptions = not_pc.to_vec();
+        assumptions.push(differ(destination, source));
+        assert!(is_refused(&sequence, &assumptions, &is_product).is_none());
+    }
+
+    // Three pairs, none of which follows from the others.
+    let mut long = semantics.sequence();
+    let form = form_index(model, "UMULL");
+    let syntax = &model.syntax.forms[form];
+    long.push(form, &[&a, &b, &c, &d].map(Clone::clone))
+        .unwrap();
+    let registers = [&a, &b, &c, &d];
+    let pairs = syntax.distinct.iter();
+    let pairs = pairs.map(|pair| differ(registers[pair[0]], registers[pair[1]]));
+    let pairs: Vec<_> = pairs.collect();
+    assert_eq!(pairs.len(), 3);
+    let nothing = bool_const(true);
+    assert!(is_refused(&long, &pairs, &nothing).is_none());
+    for missing in 0..3 {
+        let mut some = pairs.clone();
+        some.remove(missing);
+        assert!(is_refused(&long, &some, &nothing).is_some());
+    }
+}
+
 /// Without names, the last value would have 2^100 parts.
 #[test]
 fn long_sequences_stay_quick() {
@@ -491,6 +566,9 @@ struct Seen {
     refuted: usize,
     broken: HashMap<RequirementKind, usize>,
     undecided: usize,
+    /// Those of the above about sequences with a form that needs registers to
+    /// differ. Only broken ones for which this form cannot be encoded count.
+    distinct: [usize; 3],
 }
 
 /// A value that the instructions have as an operand.
@@ -511,6 +589,8 @@ struct Asker<'m> {
     width: u16,
     /// Forms to choose from.
     accesses: Vec<usize>,
+    /// Those that need registers to differ.
+    distinct: Vec<usize>,
     all: Vec<usize>,
     seen: Seen,
 }
@@ -528,6 +608,8 @@ impl<'m> Asker<'m> {
             let facts = &model.instructions[form];
             !facts.memory.is_empty() && facts.transfer.is_none()
         });
+        let distinct = all.iter().copied();
+        let distinct = distinct.filter(|&form| !model.syntax.forms[form].distinct.is_empty());
         let registers = model.machine.isa.registers.iter();
         let usable = registers.filter(|register| model.is_allocatable(**register));
         let usable: Vec<_> = usable.collect();
@@ -541,6 +623,7 @@ impl<'m> Asker<'m> {
             usable: usable.iter().map(|r| r.identifier).collect(),
             width: usable[0].identifier_width.into(),
             accesses: accesses.collect(),
+            distinct: distinct.collect(),
             all,
             seen: Seen::default(),
         }
@@ -635,9 +718,10 @@ impl<'m> Asker<'m> {
     fn round(&mut self) {
         let mut slots = vec![];
         let steps = (0..self.checker.rng.random_range(2..=4)).map(|_| {
-            let forms = match self.checker.rng.random_ratio(5, 6) && !self.accesses.is_empty() {
-                true => &self.accesses,
-                false => &self.all,
+            let forms = match self.checker.rng.random_range(0..6) {
+                0 if !self.distinct.is_empty() => &self.distinct,
+                0..=4 if !self.accesses.is_empty() => &self.accesses,
+                _ => &self.all,
             };
             let form = *forms.choose(&mut self.checker.rng).unwrap();
             (form, self.operands(form, &mut slots))
@@ -693,6 +777,7 @@ impl<'m> Asker<'m> {
         ];
         // Constant operands that the ISA does not allow are refused at once.
         steps.retain(|(form, operands)| sequence.push(*form, operands).is_ok());
+        let has_distinct = steps.iter().any(|(form, _)| self.distinct.contains(form));
         let in_memory = self.checker.rng.random();
         let observed = match in_memory {
             true => zero_extend(sequence.memory(&address, bytes).unwrap(), 32),
@@ -771,6 +856,7 @@ impl<'m> Asker<'m> {
                 Verdict::Proved => {
                     assert_eq!(good, runs.len(), "a wrong proof of {}", text());
                     self.seen.proved += 1;
+                    self.seen.distinct[0] += usize::from(has_distinct);
                 }
                 Verdict::Refuted(example) => {
                     let (run, before) = replay(&example);
@@ -781,6 +867,7 @@ impl<'m> Asker<'m> {
                         text()
                     );
                     self.seen.refuted += 1;
+                    self.seen.distinct[1] += usize::from(has_distinct);
                 }
                 Verdict::Broken {
                     requirement,
@@ -791,6 +878,10 @@ impl<'m> Asker<'m> {
                     let expected = (requirement.instruction, requirement.kind);
                     assert_eq!(run, Err(expected), "{}", text());
                     *self.seen.broken.entry(requirement.kind).or_default() += 1;
+                    let (form, _) = &steps[requirement.instruction];
+                    let is_distinct = requirement.kind == RequirementKind::Encodable
+                        && self.distinct.contains(form);
+                    self.seen.distinct[2] += usize::from(is_distinct);
                     // It is the same for all conclusions.
                     return;
                 }
@@ -827,6 +918,12 @@ fn check_claims(model: &TargetModel, rounds: usize) {
     assert!(sum(|s| s.refuted) > 10, "{seen:?}");
     assert!(sum(|s| s.broken.values().sum()) > 5, "{seen:?}");
     assert!(sum(|s| s.undecided) < 10, "{seen:?}");
+    let mut forms = model.syntax.forms.iter();
+    if forms.any(|form| !form.distinct.is_empty()) {
+        assert!(sum(|s| s.distinct[0]) > 0, "{seen:?}");
+        assert!(sum(|s| s.distinct[1]) > 5, "{seen:?}");
+        assert!(sum(|s| s.distinct[2]) > 5, "{seen:?}");
+    }
 }
 
 #[test]
@@ -854,7 +951,8 @@ fn arm() {
     // This takes most of the time, so do it once.
     let model = TargetModel::derive(&machine, &abi).unwrap();
     check_that_the_pc_moves_on(&model);
-    check_claims(&model, 200);
+    check_that_registers_must_differ(&model);
+    check_claims(&model, 320);
 }
 
 #[test]

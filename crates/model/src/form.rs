@@ -29,7 +29,8 @@ pub(crate) struct Form<'a> {
     pub syntax: &'a ResolvedForm<'a>,
     /// Without those whose guard is always false.
     pub effects: Vec<Effect>,
-    /// Raw operand values that the ISA allows, by operand.
+    /// Raw operand values that the ISA allows, by operand. Which of them it
+    /// allows together is in `syntax.distinct`.
     pub allowed: Vec<Expr>,
     /// For a register operand, the number of the register that it names.
     pub selectors: Vec<Option<Expr>>,
@@ -117,7 +118,10 @@ impl<'a> Form<'a> {
             used.extend(self.context.operands_in(premise));
         }
         let allowed = used.iter().map(|&i| self.allowed[i].clone());
-        let allowed: Vec<_> = allowed.collect();
+        let distinct = self.syntax.distinct.iter();
+        let distinct = distinct.filter(|pair| pair.iter().all(|i| used.contains(i)));
+        let distinct = distinct.map(|&[a, b]| negate(equal(self.raw(a), self.raw(b))));
+        let allowed: Vec<_> = allowed.chain(distinct).collect();
         let context = self.context;
         context.implies(premises, &allowed, conclusion, &self.samples)
     }
@@ -543,18 +547,32 @@ fn required(pattern: &BitPattern) -> (u64, u64) {
 }
 
 /// Raw values of an operand that some encoding has. Checking each operand on
-/// its own can only allow more than [`encodable`].
+/// its own can only allow more than [`encodable`], for example two equal
+/// registers of `syntax.distinct`.
 fn allowed(context: &Context, syntax: &ResolvedForm, index: usize) -> Expr {
     let width = syntax.operands[index].bits.len();
-    let encodings = syntax.encodings.iter();
+    let encodings = syntax.incomplete_patterns().iter();
     let patterns = encodings.map(|e| pattern(syntax, e, index)).collect();
     matches_any(&context.operand(index, width), &patterns)
 }
 
 /// Whether the form has an encoding with these raw operands together, of which
 /// `chosen` has the constant ones.
+///
+/// This says what [`ResolvedForm::is_encoding`] says of a word, but unknown
+/// operands need an expression. So it uses the patterns and adds what they lack.
 pub(crate) fn encodable(syntax: &ResolvedForm, chosen: &[Option<u64>], raw: &[Expr]) -> Expr {
-    let encodings = syntax.encodings.iter();
+    matches_form(syntax, syntax.incomplete_patterns(), chosen, raw)
+}
+
+/// [`encodable`], if `patterns` are the incomplete ones of the form.
+fn matches_form(
+    syntax: &ResolvedForm,
+    patterns: &[BitPattern],
+    chosen: &[Option<u64>],
+    raw: &[Expr],
+) -> Expr {
+    let encodings = patterns.iter();
     let encodings: Vec<_> = encodings.filter(|e| fits(syntax, e, chosen)).collect();
     if encodings.is_empty() {
         return never();
@@ -585,10 +603,13 @@ pub(crate) fn encodable(syntax: &ResolvedForm, chosen: &[Option<u64>], raw: &[Ex
         let whole = concat(related.iter().map(|&i| raw[i].clone()));
         conditions.push(matches_any(&whole, &together(&related)));
     }
+    // The patterns also match two equal registers where the ISA forbids them.
+    let distinct = syntax.distinct.iter();
+    conditions.extend(distinct.map(|&[a, b]| negate(same_number(&raw[a], &raw[b]))));
     all(conditions)
 }
 
-/// Whether an encoding has the chosen raw operands.
+/// Whether an incomplete pattern has the chosen raw operands.
 fn fits(syntax: &ResolvedForm, encoding: &BitPattern, chosen: &[Option<u64>]) -> bool {
     chosen.iter().enumerate().all(|(i, raw)| {
         let (mask, value) = required(&pattern(syntax, encoding, i));
@@ -629,7 +650,8 @@ fn never() -> Expr {
     bool_const(false)
 }
 
-/// Encodings of the form with varied operands, always the same ones.
+/// Encodings of the form with varied operands, always the same ones. Empty if
+/// there are none with the chosen values.
 fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> Vec<Sample> {
     let registers = &context.abi.registers;
     let numbers = [registers.stack_pointer, context.machine.isa.pc]
@@ -637,12 +659,19 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
         .chain(registers.constants.iter().map(|(r, _)| *r))
         .map(|r| u64::from(r.identifier));
     let numbers = Vec::from_iter(numbers);
-    let encodings = syntax.encodings.iter();
+    let encodings = syntax.incomplete_patterns().iter();
     let encodings: Vec<_> = encodings.filter(|e| fits(syntax, e, chosen)).collect();
     if encodings.is_empty() {
         return vec![];
     }
-    (0..SAMPLES)
+    // Few choices have equal operands where the ISA forbids it, so this finds
+    // enough others.
+    let is_encoding = |sample: &Sample| syntax.is_encoding(word(syntax, sample));
+    let seeds = match syntax.distinct.is_empty() {
+        true => 0..SAMPLES,
+        false => 0..64 * SAMPLES,
+    };
+    seeds
         .map(|seed| {
             let choice = mix(seed, 0);
             let encoding = encodings[choice as usize % encodings.len()];
@@ -668,11 +697,13 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
                 operands: operands.collect(),
             }
         })
+        .filter(is_encoding)
+        .take(SAMPLES as usize)
         .collect()
 }
 
-/// The instruction that a sample's operands encode.
-fn decoded(syntax: &ResolvedForm, sample: &Sample) -> DecodedInstruction {
+/// The word that a sample's operands encode.
+fn word(syntax: &ResolvedForm, sample: &Sample) -> u64 {
     let fixed = BitPattern::new(
         syntax
             .pattern
@@ -685,9 +716,13 @@ fn decoded(syntax: &ResolvedForm, sample: &Sample) -> DecodedInstruction {
             .collect(),
     );
     let operands = syntax.operands.iter().zip(&sample.operands);
-    let word = operands.fold(fixed.to_int() as u64, |word, (operand, raw)| {
+    operands.fold(fixed.to_int() as u64, |word, (operand, raw)| {
         word | operand.insert(raw.value as u64)
-    });
+    })
+}
+
+fn decoded(syntax: &ResolvedForm, sample: &Sample) -> DecodedInstruction {
+    let word = word(syntax, sample);
     DecodeMatch {
         instruction: syntax.instruction,
         form: syntax.encoding,
@@ -979,7 +1014,11 @@ mod tests {
                 }
                 pattern
             };
-            form.encodings = (0..1 + seed % 4).map(encoding).collect();
+            let patterns: Vec<_> = (0..1 + seed % 4).map(encoding).collect();
+            // Every subset of the pairs.
+            let pairs = [[0, 1], [0, 2], [1, 2]].into_iter().enumerate();
+            let pairs = pairs.filter(|(i, _)| seed / 4 >> i & 1 == 1);
+            form.distinct = pairs.map(|(_, pair)| pair).collect();
             for constants in 0..8 {
                 for values in 0..64 {
                     let values = [0, 1, 2].map(|i| values >> (i * BITS) & 3);
@@ -994,13 +1033,16 @@ mod tests {
                         seed: 0,
                         operands: operands.to_vec(),
                     };
-                    let answer = context.evaluate(&encodable(&form, &chosen, &raw), &sample);
+                    let answer =
+                        context.evaluate(&matches_form(&form, &patterns, &chosen, &raw), &sample);
                     let operands = form.operands.iter().zip(values);
                     let bits = operands.fold(word(&form.pattern.bits), |bits, (operand, value)| {
                         bits | operand.insert(value)
                     });
                     let bits = BitPattern::new(word_to_bits(bits.into(), 32));
-                    let expected = form.encodings.iter().any(|e| e.covers(&bits));
+                    let differ = |&[a, b]: &[usize; 2]| values[a] != values[b];
+                    let expected = patterns.iter().any(|e| e.covers(&bits))
+                        && form.distinct.iter().all(differ);
                     assert_eq!(answer, Ok(BitWord::bool(expected)), "{chosen:?} {values:?}");
                     answers[usize::from(expected)] += 1;
                 }

@@ -102,7 +102,8 @@ impl<'a> Facts<'a> {
             && self.model.size == other.model.size
             && self.model.delay_slots == other.model.delay_slots
             && self.form.syntax.form.side_effects == other.form.syntax.form.side_effects
-            && self.form.syntax.operands.len() == other.form.syntax.operands.len();
+            && self.form.syntax.operands.len() == other.form.syntax.operands.len()
+            && self.form.syntax.distinct == other.form.syntax.distinct;
         if !same_shape {
             return Ok(false);
         }

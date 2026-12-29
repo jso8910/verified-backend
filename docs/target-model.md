@@ -13,6 +13,7 @@ For each assembly form, the model says:
 - how it changes the program counter, where it stores a return address, and how many delay slots it has
 - which other form branches in exactly the opposite cases
 - which relocations fill its operands
+- which operands must be different registers
 
 It also names the instructions with a fixed role: do nothing, jump, call and return. These are called **idioms**.
 
@@ -61,7 +62,7 @@ The expressions are right only if these `requirements` hold:
 
 | Requirement | Meaning |
 |---|---|
-| `Encodable` | The ISA has an instruction with these operands |
+| `Encodable` | The ISA has an instruction with these operands. This includes registers that must differ, such as Rd and Rm of ARM's `mul`. |
 | `Continues` | An instruction that is not the last does not write the PC |
 | `DistinctWrites` | An instruction does not write one register or byte twice, for which the ISA has no meaning |
 | `Aligned` | Accesses are aligned, if the machine needs that |
@@ -77,6 +78,8 @@ The expressions are right only if these `requirements` hold:
 | `Unknown` | What the solver could not decide, a requirement or the conclusion, and why |
 
 An assumption can only be about the state before the sequences and about unknown values. One about a value that an instruction calculates is an error, because such a value means nothing until the requirements are shown. A value of a sequence that the claim does not name is an error too.
+
+`Proved` is about every state before the sequences that fits the assumptions, and every value of the unknown operands that does. It says nothing about other states, about places that the conclusion does not mention, such as other registers and memory that a sequence changes, or about anything in the list below.
 
 Not described:
 
@@ -97,5 +100,5 @@ Not described:
 |---|---|
 | `cargo test -p model` | Compares every fact with runs of single instructions, on RV32IM, OpenRISC, Lanai, ARM and small test ISAs. The comparison shares no code with the derivation. Also tests opposite branches, and that unsupported ISAs are refused with the right error. |
 | `cargo test -p model --test sequences` | Runs random sequences of one to five instructions on all eight ISAs and two test ISAs, with random states, equal registers and overlapping addresses. The evaluator and the expressions must agree on every read, write and requirement, and on all registers and the memory around every store. Every form that a sequence can have is used. |
-| `cargo test -p model --test claims` | Proves claims about random sequences with unknown operands, on the same ISAs. A proved claim must hold in random runs of the instructions, and a run of every counterexample must refute the conclusion or break the requirement that the answer names. Other tests ask for wrong proofs on purpose: a jump over an instruction, assumptions about calculated values, contradictions, and values of two sequences. |
+| `cargo test -p model --test claims` | Proves claims about random sequences with unknown operands, on the same ISAs. A proved claim must hold in random runs of the instructions, and a run of every counterexample must refute the conclusion or break the requirement that the answer names. Other tests ask for wrong proofs on purpose: registers that must differ but can be the same, a jump over an instruction, assumptions about calculated values, contradictions, and values of two sequences. |
 | `scripts/e2e.sh ISA model` | Compares the printed model with the expected one in `crates/cli/expected`. After an intended change, read the difference and add `--update`. |
