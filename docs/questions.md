@@ -4,6 +4,19 @@ Only the designer answers these. The most urgent come first. Answer in the chat,
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
+## Provisional choices to confirm
+
+### Q38. How the prover asks about a sequence of instructions
+
+**Provisional since 29 December 2026.** The review of unit 2 found two ways to get a false proof by a small mistake of the caller: forgetting to show the conditions that a sequence needs, and asking with a wrong width.
+
+1. **One method asks a question about a sequence.** It passes the definitions itself, shows every condition first, and has an answer of its own for one that fails. The alternative is to leave this to each caller, with a comment.
+2. **Some unusual instructions are refused in a sequence:** accesses that are not 1, 2, 4, 8 or 16 bytes, registers used with another width than their own, and two writes of one instruction to the same place, also if both values are equal. No ISA here needs them. The alternative is to describe them too, which is more work.
+
+- **Why:** both are the strictest option, which refuses more.
+- **Commit:** being written, on the branch `one-claim`. It will be named here.
+- **To undo it:** remove the method and call the parts directly. For 2, extend `crates/model/src/sequence.rs`.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions
