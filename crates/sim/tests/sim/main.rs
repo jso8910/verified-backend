@@ -1,5 +1,7 @@
 mod elf;
 
+use std::{collections::HashSet, time::Duration};
+
 use isa_abi::{Abi, registers::ReturnAddress};
 use isa_spec::{
     evaluator::Fault,
@@ -7,7 +9,7 @@ use isa_spec::{
     isa_specification::fields_differ,
     machine::{Endianness, Machine},
 };
-use sim::{Device, Failure, Program, Reason};
+use sim::{Device, Failure, Options, Program, Reason};
 use toy_isas::{
     asm::{
         Arg::{To, Value},
@@ -128,6 +130,20 @@ fn faults_are_reported() {
     // The program continues after its last instruction.
     let failure = run(Inst("NOP", &[]));
     assert_eq!(failure.reason, memory(CODE + 8, Fault::Unmapped));
+}
+
+#[test]
+fn a_program_that_hangs_stops_in_time() {
+    let toy = Toy::new(toymin::machine());
+    let program = [Label("start"), Inst("J", &[To("start")])];
+    let options = Options {
+        max_time: Duration::from_millis(100),
+        ..Options::steps(u64::MAX)
+    };
+    let failure = load(&toy, &toymin::abi(), &program).run_with(options);
+    let failure = failure.unwrap_err();
+    assert_eq!(failure.reason, Reason::TimeLimit);
+    assert!(failure.steps > 0);
 }
 
 /// The same word runs if the ISA does not forbid it.
@@ -270,6 +286,10 @@ fn calls_must_follow_the_abi() {
         Inst("ADDI", &[Value(1), Value(1), Value(1)]),
         Inst("JR", &[Value(15)]),
         Inst("SB", &[Value(1), Value(5), Value(14)]),
+        Label("keeps_stack"),
+        Inst("LBU", &[Value(1), Value(5), Value(14)]),
+        Inst("JR", &[Value(15)]),
+        Inst("SB", &[Value(1), Value(5), Value(14)]),
         Label("exits"),
         ZERO,
         Inst("SW", &[Value(0), Value(at(EXIT)), Value(13)]),
@@ -282,11 +302,19 @@ fn calls_must_follow_the_abi() {
     let sum = call("sum", &[40, 2]).unwrap();
     assert_eq!((sum.results[0], sum.steps), (42, 7));
 
+    // Also a load and a store of the same byte.
+    let place = STACK_TOP - 256 + 5;
+    assert_eq!(
+        call("keeps_stack", &[]).unwrap().accesses,
+        [(place, 1), (place, 1)]
+    );
+    // It saves a register and restores it.
+    assert_eq!(sum.accesses, [(STACK_TOP - 260, 4); 2]);
+
     let reason = |name| call(name, &[9]).unwrap_err().reason;
     assert_eq!(reason("saved_register"), Reason::Register("r7".into()));
     assert_eq!(reason("stack_pointer"), Reason::Register("r14".into()));
-    let changed = STACK_TOP - 256 + 5;
-    assert_eq!(reason("callers_stack"), Reason::Stack(changed));
+    assert_eq!(reason("callers_stack"), Reason::Stack(place));
     assert_eq!(reason("exits"), Reason::Exited(9));
 }
 
@@ -314,18 +342,27 @@ fn return_addresses_can_be_on_the_stack() {
     }
 }
 
-/// A program starts as if something had called it, so that its functions have the
-/// alignment of the stack that they expect.
+/// The entry point can be a compiled function, which expects the stack pointer
+/// that a call leaves.
 #[test]
-fn programs_start_after_a_call() {
+fn a_program_starts_as_after_a_call() {
     let toy = Toy::new(toymin::machine());
-    for (offset, pushed) in [(0, 4), (-4, 0)] {
+    let exit = |return_address, records_executed| {
         let mut abi = toymin::abi();
-        abi.registers.return_address = ReturnAddress::Stack { offset };
+        abi.registers.return_address = return_address;
         let store = Inst("SW", &[Value(14), Value(at(EXIT)), Value(13)]);
-        let exit = load(&toy, &abi, &[ZERO, store]).run(2).unwrap();
-        assert_eq!(exit.status, STACK_TOP - pushed);
-    }
+        let program = [ZERO, store, Inst("NOP", &[])];
+        let options = Options {
+            records_executed,
+            ..Options::steps(3)
+        };
+        load(&toy, &abi, &program).run_with(options).unwrap()
+    };
+    let pushed = exit(ReturnAddress::Stack { offset: 0 }, false);
+    assert_eq!((pushed.status, pushed.executed), (STACK_TOP - 4, None));
+    let below = exit(ReturnAddress::Stack { offset: -4 }, true);
+    assert_eq!(below.status, STACK_TOP);
+    assert_eq!(below.executed, Some(HashSet::from([CODE, CODE + 4])));
 }
 
 #[test]

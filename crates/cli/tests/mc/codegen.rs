@@ -202,7 +202,7 @@ fn check_operations(compile: &impl Fn(&[&str], &Path) -> Run, tools: &Tools) {
 }
 
 /// Checks that nothing unsupported is ignored without a message.
-pub fn check_unsupported(tools: &Tools) {
+pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     let variable = tools.write(
         "thread-local.c",
         "_Thread_local int x;\nint f(void) { return x; }",
@@ -220,6 +220,82 @@ pub fn check_unsupported(tools: &Tools) {
     assert_error(&tools.llc(&["-o", "-"], &variable), message);
 
     check_operations(&compile, tools);
+
+    let stack = model.abi.stack_alignment;
+    for alignment in [2 * stack, 32] {
+        let aligned =
+            format!("void g(void *);\nvoid f(void) {{ _Alignas({alignment}) char x[32]; g(x); }}");
+        let message = "a stack object needs more alignment than the stack has, in function f";
+        assert_error(&compile(&[], &tools.write("aligned.c", &aligned)), message);
+    }
+    // LLVM may choose the alignment of these, so it must choose one that the
+    // stack has. Without `align`, it takes the alignment that it prefers.
+    let types = "i1 | i8 | i16 | i24 | i32 | i48 | i64 | i96 | i128 | i256 | half | float \
+                 | double | ptr | [3 x i8] | { i8 } | { i16, i16 } | { i64, i8 } \
+                 | [2 x { double }] | <2 x i8> | <4 x i32> | <5 x i64> | <8 x double> \
+                 | <4 x ptr> | { i8, <4 x i32> }";
+    // C has this type only if `long double` is that large.
+    let long_double = (model.abi.data.long_double.size == 16).then_some("fp128");
+    for ty in types.split(" | ").chain(long_double) {
+        let ir = format!(
+            "declare void @g(ptr)\ndefine void @f() {{\n\
+             %x = alloca {ty}\ncall void @g(ptr %x)\nret void\n}}\n"
+        );
+        let run = tools.llc(&["-o", "-"], &tools.write("local.ll", &ir));
+        assert!(run.success, "{ty}: {}", run.errors);
+    }
+
+    let two = "typedef int two __attribute__((vector_size(8)));";
+    // Larger ones can be passed in memory, which works.
+    let call = "passing vectors to functions is not supported yet, in function f";
+    let result = "two g(void);\nvoid f(two *a) { *a = g(); }";
+    for (name, function, messages) in [
+        (
+            "sum",
+            "void f(two *a, two *b) { *a = *a + *b; }",
+            [" = G_ADD ", "(in function: f)"],
+        ),
+        ("argument", "void f(two a) {}", [call; 2]),
+        ("result", "two f(two *a) { return *a; }", [call; 2]),
+        ("call", "void g(two);\nvoid f(two *a) { g(*a); }", [call; 2]),
+        ("call-result", result, [call; 2]),
+    ] {
+        let source = tools.write(&format!("vector-{name}.c"), &format!("{two}\n{function}"));
+        let run = compile(&[], &source);
+        for message in messages {
+            assert_error(&run, message);
+        }
+    }
+
+    // Several elements share a byte. Clang and LLVM disagree about the size of 9.
+    for count in [2, 8, 9] {
+        let ty = format!("_Bool bits __attribute__((ext_vector_type({count})))");
+        for code in [
+            format!("typedef {ty};"),
+            format!("extern {ty};"),
+            format!("typedef {ty}; bits x[2] = {{{{1}}, {{1}}}};"),
+            format!("typedef {ty}; struct s {{ char c; bits x; }} y;"),
+            format!("typedef {ty}; int size = sizeof(bits);"),
+            format!("typedef {ty}; void f(bits *a, bits *b) {{ *a = *b; }}"),
+            format!("typedef {ty}; _Bool f(bits *a, int i) {{ return (*a)[i]; }}"),
+        ] {
+            let source = tools.write("vector-bits.c", &code);
+            for level in ["-O0", "-O2"] {
+                let run = compile(&[level], &source);
+                assert_error(&run, "error: vectors of _Bool are not supported");
+                assert!(
+                    !run.errors.contains("PLEASE submit"),
+                    "{code}: {}",
+                    run.errors
+                );
+            }
+        }
+    }
+    // Other front ends do not ask Clang.
+    let elements = "define i1 @f(ptr %p, i32 %i) {\n%v = load <8 x i1>, ptr %p\n\
+                    %e = extractelement <8 x i1> %v, i32 %i\nret i1 %e\n}\n";
+    let run = tools.llc(&["-o", "-"], &tools.write("vector-bits.ll", elements));
+    assert_error(&run, "unable to legalize");
 
     let plain = tools.write("plain.c", "extern int x;\nint f(void) { return x; }");
     compile(&[], &plain).succeeded();

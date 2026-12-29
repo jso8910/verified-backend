@@ -7,7 +7,7 @@ The deterministic parts are built and tested. What is missing is the part that g
 | Step | Result | Design | Needs |
 |---|---|---|---|
 | [1. Operands that must differ](#1-operands-that-must-differ) | ARM can multiply. Built | Below | |
-| [2. Prover](#2-prover) | Rules can be proved, and proved rules need no `--allow-unproved` | [Prover](prover.md) | 1 |
+| [2. Prover](#2-prover) | Rules can be proved (built), and proved rules need no `--allow-unproved` (not built) | [Prover](prover.md) | 1 |
 | [3. Work list](#3-work-list) | The tool says exactly what the LLM still has to write | [Work list](work-list.md) | |
 | [4. Selection harness](#4-selection-harness) | LLMs can submit selection rules, and nothing else | [Harnesses](harnesses.md#selection-harness) | 2, 3 |
 | [5. First experiments](#5-first-experiments) | A backend whose rules all come from an LLM, with measurements | Below | 4 |
@@ -65,9 +65,13 @@ Each stage starts only when the designer says so, after seeing the results of th
 2. **`toymin` once with Haiku 5.5**, to test the harness.
 3. **Haiku 5.5, Sonnet 5.6 and Opus 5.6, three times each, on two ISAs:** the one with the most entries left, and a toy ISA with enough entries left. Not RV32IM: the search probably solves most of it, and all models know LLVM's backend for it.
 4. **The model that the designer chooses after stage 3, three times on each of the other ISAs.** Compare RV32IM also with LLVM's own backend.
-5. **The same model, three times on [MicroBlaze](decisions.md#the-isa-that-nobody-used)**, which nobody used while building the tool. This is the real test of the goal. The tool does not change because of the results. Compare the benchmark programs also with [GCC's backend](decisions.md#the-isa-that-nobody-used).
+5. **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. [The rules](decisions.md#the-isa-that-nobody-used).
+
+   **The same model, three times on MicroBlaze**, which nobody used while building the tool. This is the real test of the goal. The tool does not change because of the results. Compare the benchmark programs also with [GCC's backend](decisions.md#the-isa-that-nobody-used).
 
 No LLM can remember a backend for the toy ISAs, because they were invented for this project. Their hand-written rules are public, though, and later models could have seen them.
+
+**Proposal, not decided yet: a second unseen ISA,** besides MicroBlaze (29 December 2026). An agent that never worked on the tool invents it, after the tool is frozen for the final runs. Then neither the tool nor the models can know it. It must be as difficult as a real one, and use only what the tool claims to support. Claude asks the designer about it with the plan for the final runs.
 
 ### Rules for all runs
 
@@ -117,8 +121,9 @@ To add an ISA today, someone has to write its specification in Rust, and add it 
 
 ### Before the specification of MicroBlaze
 
-Decided on 29 December 2026. This work comes after phase A:
+Decided on 29 December 2026. This work comes after phase A. It needs no knowledge of MicroBlaze, and [nobody who does it may look at any](decisions.md#who-may-see-what).
 
+- [The protection of the unseen ISA](decisions.md#the-warning): the output of the tool, the folders and the test for the warning.
 - [Two new effects in `isa-spec`](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away): a register or flag that gets an unknown value, and a load whose value is thrown away. Estimate the work for both first.
 - [Let LLVM move instructions if it is safe](decisions.md#may-llvm-move-such-instructions). Measure the gain and propose how first. Not urgent.
 
@@ -126,7 +131,11 @@ Decided on 29 December 2026. This work comes after phase A:
 
 [Its design](harnesses.md#optimization-harness) includes the [experiment](harnesses.md#experiment-areas-or-a-message-board) that compares two ways for agents to work at the same time.
 
-**Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a proved rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
+**`combine` rules must keep [one value, one calculation](decisions.md#one-value-one-calculation):** a value that the replacement uses twice must not be calculated again by different selection rules.
+
+[Areas are checked](decisions.md#areas-of-the-optimization-harness), by the server and by the orchestrator, and [attacks](decisions.md#attacks-on-the-harness) test that.
+
+**Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
 
 ## 7. Is a peephole step worth it?
 
@@ -152,6 +161,8 @@ The first C features to support, in this order (decided on 29 December 2026):
 3. Small vectors as arguments and results of functions, as each ABI says. [Calculations with vectors](decisions.md#calculations-with-vectors) are only half useful without them.
 4. Division and conversion of `_BitInt` with more than 64 bits. LLVM's pass `ExpandIRInsts` can split such a division into other operations. Our compilers then stop, because they cannot count the leading zeros of a number with 128 bits. What is missing after that is not known.
 5. Local variables with more alignment than the stack has, such as `_Alignas(16)`, by aligning the stack in functions that need it. LLVM's ARM backend does this. It also allows [the alignment of vectors that ARM's ABI asks for](decisions.md#applying-rules-).
+
+**Optional instructions** (decided on 29 December 2026). A specification can say which instructions are optional, and a run says which of them its target has. Rules cannot use the others, and the simulator stops with an error if a program contains one. Today, [OpenRISC](unsupported.md#openrisc-chips-without-optional-instructions) needs a chip with all of those that its rules use.
 
 ## Smaller improvements
 

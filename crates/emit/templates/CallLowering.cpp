@@ -30,9 +30,15 @@ namespace {
 const LLT Pointer = LLT::pointer(0, 32);
 const LLT Word = LLT::scalar(32);
 
-bool isSupported(Type *Ty) {
+/// Whether `F` can pass or get a value of this type.
+bool isSupported(Type *Ty, const Function &F) {
+  if (Ty->isVectorTy())
+    reportFatalUsageError(
+        "passing vectors to functions is not supported yet, in function " +
+        F.getName());
   if (Ty->isAggregateType())
-    return all_of(Ty->subtypes(), isSupported);
+    return all_of(Ty->subtypes(),
+                  [&](Type *Part) { return isSupported(Part, F); });
   return Ty->isIntegerTy() || Ty->isPointerTy() || Ty->isFloatTy() ||
          Ty->isDoubleTy() || Ty->isFP128Ty();
 }
@@ -230,7 +236,7 @@ bool @ID@CallLowering::lowerReturn(MachineIRBuilder &MIRBuilder,
     Address = FLI.DemoteRegister;
     insertSRetStores(MIRBuilder, Val->getType(), VRegs, Address);
   } else if (!VRegs.empty()) {
-    if (!isSupported(Val->getType()))
+    if (!isSupported(Val->getType(), F))
       return false;
     ArgInfo Result(VRegs, Val->getType(), 0);
     setArgFlags(Result, AttributeList::ReturnIndex, DL, F);
@@ -258,7 +264,7 @@ bool @ID@CallLowering::assignArguments(ArrayRef<ArgInfo> Arguments,
   for (const ArgInfo &Argument : Arguments) {
     if (Argument.Flags[0].isByVal())
       reportFatalUsageError("byval arguments are not supported");
-    if (!isSupported(Argument.Ty))
+    if (!isSupported(Argument.Ty, State.getMachineFunction().getFunction()))
       return false;
     size_t First = Parts.size();
     splitToValueTypes(Argument, Parts, DL, State.getCallingConv());
@@ -347,7 +353,7 @@ bool @ID@CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
                              Call->getOperand(0), 0);
 
   if (Info.CanLowerReturn && !Info.OrigRet.Ty->isVoidTy()) {
-    if (!isSupported(Info.OrigRet.Ty))
+    if (!isSupported(Info.OrigRet.Ty, MF.getFunction()))
       return false;
     SmallVector<ArgInfo, 4> Results;
     splitToValueTypes(Info.OrigRet, Results, MF.getDataLayout(), Info.CallConv);

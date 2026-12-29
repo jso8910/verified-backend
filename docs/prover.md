@@ -1,11 +1,10 @@
 # Prover
 
-**State: not built, except for its base.** It is [step 2](next-steps.md). These parts exist, and nothing uses them for rules yet:
+**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file. The limit is for the solver and one rule. It has no default yet.
 
-- [`isa_spec::claim`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md) asks Z3 whether an expression is always true, under assumptions and within a time limit.
-- [`model::sequence`](target-model.md#sequences-of-instructions) turns a sequence of instructions into expressions, and proves claims about sequences. It shows that they meet their requirements, for example that accesses are aligned and that no division reaches a case that the manual leaves undefined. It never assumes it.
+Not built: stored proofs, and with them `vb generate` without `--allow-unproved`, `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-).
 
-The design is [decided](decisions.md#prover).
+The design is [decided](decisions.md#prover), also in its [details](decisions.md#details-of-proofs).
 
 ## What it does
 
@@ -18,57 +17,247 @@ For a `select` rule: take any registers that LLVM may choose, any values in them
 - reads only memory that the pattern reads, because another address could be invalid or `volatile`, and
 - consists of valid instructions, each with operands that fit.
 
-For a `rewrite` rule: whenever the pattern has a defined result, every operation of the replacement has one too, and the values are equal. This needs no ISA.
+If the instructions are undefined for a state in which the behavior of the pattern is defined, the rule is wrong, also if nothing uses the result ([decision](decisions.md#what-the-manuals-leave-open)).
+
+For a `rewrite` rule: whenever the pattern has a defined result, the replacement has one too, and the values are equal. Whenever the behavior of the pattern is defined, so is that of the replacement. It loads and stores exactly the same bytes. This needs no ISA, except for whether accesses must be aligned.
 
 ## How it works
 
 Both sides of a rule are expressions of `isa-spec`: the instructions have them in the ISA specification, and the operations in `crates/rules/src/operation.rs`. Z3 decides whether they are equal for all inputs.
 
+| Part | What it does |
+|---|---|
+| `crates/prover` | Turns a rule into claims, and answers into counterexamples |
+| `crates/rules/src/tree.rs` | Says what a pattern or replacement calculates, which memory it accesses, and when it is undefined. The random tester uses it too. |
+| `crates/rules/src/registers.rs` | Says which registers LLVM can choose. The random tester uses it too. |
+| [`model::sequence`](target-model.md#sequences-of-instructions) | Turns instructions into expressions. It shows that they meet their requirements, for example that no division reaches a case that the manual leaves undefined, and never assumes it. |
+| [`isa_spec::claim`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md) | Asks Z3 whether an expression is always true, under assumptions and within a time limit |
+
+### Random inputs come first
+
+`vb prove` first runs a rule on up to 1000 random inputs, for at most one second. It uses the [random tester](rules.md) with a fixed seed, so a rule always gets the same inputs. If they show that the rule is wrong, the answer is that example, and the solver does not run. This finds most mistakes in milliseconds.
+
+Random inputs never make a rule count as proved. In all other cases the solver decides, also if the rule applied to none or [nearly none](rules.md#random-inputs) of the inputs, or the second was over. `vb prove` then prints the reason below the answer, with how many inputs passed and were skipped. This is only a notice: a proof counts without any random input. If both [contradict each other](#comparing-random-inputs-with-the-solver), the answer is an error that names both sides. If both fail, it has both messages.
+
+On a busy computer, the second can be over before all 1000 inputs. Then the same wrong rule can be "wrong" in one run, and "unknown" in another in which the solver has too little time as well. This can never turn an answer into "proved". In the tests that [compare both](#comparing-random-inputs-with-the-solver), only the number of inputs counts, and not the time.
+
+`decide` in `crates/prover` does this. `prove` is the solver alone.
+
+### What a proof of a `select` rule shows
+
+1. Every requirement of the instructions holds.
+2. The result, the store or the branch is that of the pattern.
+3. Every register of the ISA keeps its value, except those that the rule may change. The proof goes through all of them, flags included, by their numbers. The PC afterwards is the address of the next instruction, or the label of a branch.
+4. Memory at one unknown address, so at every address, holds what the pattern leaves there.
+5. The instructions load and store exactly what the pattern does, each access once and with the same size. This is a [known limit](#known-limits).
+6. The pattern has a result for some input. Otherwise the rule can never apply.
+
+If a register operand and an instruction's implicit write can be the same register, the rule is unsupported. This is a [known limit](#known-limits) too.
+
+A rule with more than one instruction that writes the stack pointer is unsupported too. In between, it could be above data on the stack that is still in use. An interrupt could overwrite this data, which no comparison of the state before and after shows. No hand-written rule names the stack pointer in two instructions. **This check has a gap:** it looks only at registers that the rule names, and at implicit writes. If the compiler puts the result `$dst` in the stack pointer, a rule can still move it in several steps. An example is `add_late` on ARM. No proof notices this today. An exact check without this gap is [decided](decisions.md#the-stack-pointer-inside-a-rule), and not built.
+
+### Which registers a proof is about
+
+Every rule with more than one instruction is proved twice:
+
+- **One register for each value.** This is what a pseudo-instruction gets. The registers are unknown numbers of the classes in `registers.rs`, and differ only where `Registers::conditions` says so. Its reasons are `@earlyclobber`, tied operands and, after register allocation, `keepsApart` in `Rules.cpp`.
+- **New registers for each instruction.** Without a pseudo-instruction, LLVM can move a value between two instructions, use an equal value that exists already, or put two equal values into one register. So each instruction gets new unknown registers. The compiler puts the right values there, and nothing else is known. An instruction may do something else if two of its operands are the same register, and not just equal. The rule must be correct for that too.
+
+A value can be in every register that LLVM allocates, and in the stack pointer, the frame pointer and the return address, because generated C++ applies rules to these.
+
+### What a proof assumes
+
+`Question::assume` adds most of them, with the reason beside each. The one about registers that never change and the last one are in `crates/model/src/sequence.rs`. A proof is about one rule alone. [The next section](#what-the-compiler-relies-on-besides-the-proofs) says what must hold when the compiler puts rules together.
+
+| Assumption | Why it holds |
+|---|---|
+| The rule's condition is true, and its numbers fit the operands | `applies` in `Rules.cpp` uses the rule only then |
+| The behavior of the pattern is defined | The program never does what is undefined |
+| Registers are in the classes of their operands, and differ as above | LLVM's register allocator |
+| A register that never changes, such as RISC-V's `x0`, has the value that the ABI states | The ABI and the ISA specification say so. Each read of it gives this value, before and after the rule. |
+| An instruction is at an aligned address | The assembler aligns it. Nothing is known about the distance between two instructions of a rule, because LLVM can insert others. |
+| The label of a branch is aligned like an instruction | An instruction follows it, or the end of the function |
+| The address of a symbol fits its relocation | The linker reports an error otherwise |
+| A word near the code is aligned, in reach, and holds the value | `WordPlacement.cpp` |
+| If two values are in one register before an instruction, they are equal | One register holds one value. This is used only after all requirements are shown. **Not true for LLVM's undefined values:** after LLVM marks a use as undefined, nothing keeps the register, so two uses of one value can differ. [The fix](decisions.md#undefined-values) is decided and not built. |
+
+Nothing is assumed about the values in registers. Even the alignment of the stack pointer is not used.
+
+### What the compiler relies on besides the proofs
+
+Two rules that are each proved can still give a wrong program together. For example, ARM's `select` rule compares, and then multiplies if the numbers were equal. The compiler may have to copy a register between these two instructions. A copy with `adds` is correct alone, but it destroys the flags of the comparison. So such code [must change nothing that is in use](decisions.md#details-of-proofs).
+
+These facts about LLVM's order of passes matter here:
+
+1. If an instruction of a rule reads a flag or a fixed register that an earlier one wrote, the rule is one pseudo-instruction at first. `Sequence::passes_value` in `crates/emit/src/sequence.rs` is the only place that decides this. A rule can read flags in no other way, because `check.rs` refuses it. So for all other rules, LLVM may put copies, spills and other instructions in between. They change flags at most, and the prover gives [every instruction new registers](#which-registers-a-proof-is-about).
+2. Until the pass "Post-RA pseudo instruction expansion", no flag is in use between two instructions. Register allocation and "Prologue/Epilogue Insertion" run before it. The latter checks this in every function, in `processFunctionBeforeFrameFinalized`.
+3. After it, flags can be in use between any two instructions, also at the end of a block, because "Branch Probability Basic Block Placement" can split blocks. "Branch relaxation" comes later, then our pass that expands conditional branches, and then the one for delay slots.
+
+Every place where generated C++ inserts code after registers are allocated:
+
+| Place | When | What must not change there | What guarantees it |
+|---|---|---|---|
+| Spills and reloads, `P_FRAME_*` | Before the expansion | Registers in use | The prover refuses a rule that changes a register without an operand for it, if LLVM can have a value there. No flags are in use. The scavenger, or `useOnly`, gives free registers for values in between. |
+| Stack addresses, in `eliminateFrameIndex` | Before the expansion | The same | The same |
+| Moving SP, saving registers and the frame pointer, in the prologue, epilogue and around calls | Before the expansion | The same | The same. While SP changes, only free registers are used, because the scavenger's slots are not in place. |
+| LLVM's register copies, `copyPhysReg` | During the expansion, between two of LLVM's instructions, never inside a rule | Registers in use | The prover, as above. Only rules that are no pseudo-instruction are used, because nothing would expand them. |
+| Copies inside a rule, in `RuleSelector::insert`, if an instruction changes a register whose old value must stay | During the expansion, and when conditional branches expand | Everything besides the result, except before the first instruction, where no flag is in use | Only rules are used whose instructions write nothing but the result. `Rule::Changes` lists the rest. It comes from the writes that the target model derives, not from a list by hand. The generator [refuses](rules.md#what-the-tool-works-out-itself) a rule set without such a copy. |
+| Long jumps, in `insertIndirectBranch`, and the two registers that they save and restore | After the expansion | Everything in use | Only rules are used that change nothing in use, by LLVM's liveness at the end of the block. If LLVM does not track it, everything counts as in use. Reserved registers always do, and are never borrowed. If no rule is left, the compiler stops with an error. |
+| Jumps around words near the code | After the expansion | Everything | The model takes a jump only if it does nothing but set the PC |
+| Delay slots | At the end | What the moved instruction and the jump use | The pass compares their registers, flags and memory. A no-operation is only taken if it has no effect. |
+| Calls, returns, jumps and no-operations | While printing | Everything but what the instruction says | The model compares the exact effects |
+
+Large constants are no place of their own. They are part of a rule, and words near the code are data.
+
+We made this list by looking for every use of `RuleSelector` and `BuildMI` in the templates, and by printing LLVM's passes with `-debug-pass=Structure`. Nothing proves that it is complete. Look again when LLVM or a template changes.
+
+### Undefined results
+
+[How they spread](decisions.md#prover) is defined exactly, and `tree.rs` is the only code for it. If the operand of a division is undefined, the pattern counts as defined whenever some value would make it so, and the replacement only if all values do ([decision](decisions.md#details-of-proofs)).
+
+### Symbols and jumps
+
+- An operand with a symbol gets the bits that the linker writes there. These can be bits that the assembler would refuse in a number. Lanai's `or` with a high half of 0 is an example.
+- If several relocations have the same operator, they must all do the same. Otherwise the rule is unsupported.
+- A branch must set the PC to the address of the label exactly if the condition is true. The label is aligned like an instruction. A sequence has no requirement that a jump goes to an aligned address, but only a jump to the label can be proved.
+
+### Products
+
+Z3 can take hours to compare two products. Before it gets a claim, `crates/model/src/products.rs` gives each product, quotient and remainder a name, and the same name to those whose operands it can show to be equal. First the claim is asked for *any* values of these names. If that is proved, it holds for the real ones too. Otherwise it is asked again with their real values. Counterexamples always come from the original claim.
+
 ### What needs care
 
 | Subject | Why |
 |---|---|
-| Shared registers | `$a`, `$b` and `$dst` may be the same register or not. The rule must hold for every choice that LLVM can make. `registers.rs` already works out these choices for the tester. `Registers::distinct` lists the pairs that are never the same register, because an instruction forbids it, and `Registers::overlaps` those that would overwrite a value too early. The operands and the result can also be the stack pointer. |
+| Shared registers | `$a`, `$b` and `$dst` may be the same register or not. The rule must hold for [every choice that LLVM can make](#which-registers-a-proof-is-about). |
 | Constants | They are unknown in the proof, limited by the rule's condition and by what the operands can hold. One proof then covers all of them. |
 | Addresses of symbols | Unknown too. The proof uses the relocation's formula, so it also shows that `%hi` and `%lo` fit together. A value out of range is an error in the linker, not a wrong program. |
 | Words near the code | The proof may assume that the word holds the value. `WordPlacement.cpp` is trusted to put it there. |
-| Delay slots | The proof assumes a no-operation in them. The pass that fills them is trusted. |
-| Fixed facts | Registers such as RISC-V's `x0` have a known value, and the stack pointer is aligned. The proof may use only facts that the ABI states. |
+| Delay slots | The proof is about the instructions of the rule alone, as if a no-operation was in the slot. The pass that fills them is trusted. |
+| Fixed facts | Registers such as RISC-V's `x0` have a known value, which the ABI states. |
+| Loads into registers that never change | The ISA specifications leave out such a load, but a processor may still make it. Rules with one are [refused](target-model.md#accesses-that-a-specification-leaves-out) ([decision](decisions.md#details-of-proofs)). |
 | Undefined results | Division by zero, shifts by 32 or more, and unaligned accesses. A rule may do anything there, but only if the *pattern* is undefined. If only the result of the pattern is undefined, the rule may give any result, but must not do anything else. [How undefined results spread](decisions.md#prover) is defined exactly. |
-
-### What the current code lacks
-
-- Nothing turns a rule into claims: its pattern, its condition, the choices of registers, relocations and what may change. The two parts above know nothing about rules.
-- Nothing says which facts of the ABI a proof may assume, such as an aligned stack pointer.
-- **The random tester misses a kind of mistake.** It skips inputs for which the *replacement* has no defined result, although they are mistakes. It accepts `(shl $a $b)` to `(shl (shl $a 1) (sub $b 1))`, which is wrong for `$b` = 0. The tester should report this too.
 
 ### Answers and records
 
-A proof has one of four answers, and only the first one lets a rule be used:
+An attempt has one of four answers, and only the first one lets a rule be used:
 
 - **Proved.**
-- **Wrong**, with a counterexample: registers, constants, memory, and what each side gave. The tool runs the counterexample in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
+- **Wrong**, with a counterexample: registers, constants, memory, and what each side gave. It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
 - **Unknown**, because of a timeout. The [steps for timeouts](decisions.md#proof-timeouts-) come next.
 - **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
 
 A rule that can never apply, because its condition is never true or no operand can hold its numbers, would be proved without saying anything. It is refused as an error.
 
-The result is stored with a hash of everything that it depends on: the rule, the ISA specification, the ABI, the meanings of operations and the version of the prover. If one of them changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-). [Where the proofs are](decisions.md#prover) is decided.
+### Known limits
+
+The prover refuses these rules although they can be correct:
+
+- **A rule cannot split a memory access,** or join two. It must make exactly the accesses of its pattern, each once and with the same size. Two loads of a byte instead of one load of 16 bits would be wrong for `volatile`, and a rule cannot tell whether an access is `volatile`. An ISA without an instruction for some size needs the legalizer to split the access before rules apply.
+- **An instruction that also writes a fixed register which LLVM uses for values is unsupported,** unless the rule names that register with `-> register`. An example is `mul` of x86, which always writes the upper half of the product to `edx`. `Rules.cpp` does not check whether such a register is in use. It affects no hand-written rule. When an ISA needs such an instruction, `Rules.cpp` has to learn this check first.
+
+Both are [decided](decisions.md#details-of-proofs).
+
+### Stored proofs
+
+**Not built.** [Decided](decisions.md#stored-proofs): a text file beside the rules, with a hash of everything that a proof depends on. If something changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
 
 ## What is trusted
 
-A proof is about one rule, not about the backend. These parts are only tested:
-
-- the ISA specification, the ABI and the meanings of operations
-- `Rules.cpp`, which matches rules, and the Rust code that writes its tables. It also uses commuted operands, swapped and opposite comparisons, and offsets of 0, which no rule mentions. A test proves these few facts once for all ISAs.
-- frames, calls, branches and all other templates, among them those that place words near the code, fill delay slots and check addresses in the linker
-- LLVM itself, Z3 and the prover's own code
+A proof is about one rule, not about the backend. [What a proof depends on](trust.md) lists everything that must be right for it to hold, how well each part is checked, and what no proof covers.
 
 ## How to test
 
-A prover that accepts a wrong rule is worse than none, so most tests use wrong rules:
+A prover that accepts a wrong rule is worse than none, so most tests use wrong rules.
 
-- Change correct rules automatically: another instruction, swapped operands, a constant off by one, a missing or weaker condition, a wrong relocation, a needed register overwritten. Every change must be refused, or shown to be harmless by hand.
-- One hand-written wrong rule for each row of the table above.
+| Test | What it checks |
+|---|---|
+| `cargo test -p rules --test proofs` | At least one wrong rule for each row of [the table above](#what-needs-care), for each way in which an undefined result spreads, and for each kind of thing that a rule may not change. The random tester and the prover must agree about each. Also the facts that `Rules.cpp` uses and no rule mentions. |
+| `cargo test -p rules --test reviewed` | About 180 rules from a review, most of them wrong for few inputs, each with the right answer. The review was done by another agent (Claude), which also compared 50,997 random rules with a runner of its own. |
+| `cargo test -p rules --test rules` | The random tester's own tests. The prover gets the same rules, and must agree. |
+| `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. [Both the random tester and the solver](#comparing-random-inputs-with-the-solver) decide about each. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |
+| `cargo test -p cli --test generate` | A rule set in which every copy changes flags is refused if a rule needs a copy between its instructions |
+| `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. For each of these rules, a small function shows that the compiler really uses it. For `carry_copy_with_flags` this is the only one: the random functions never use it, because it is a pseudo-instruction and only allowed before the expansion. For copies after that, the tests show that it is refused. Long jumps also keep the frame pointer. Only on OpenRISC could one borrow it, because there it is the first register that LLVM allocates. A jump borrows the first two, and on the other ISAs with long jumps these are never reserved. An instruction that reads flags too early is an error. |
+| `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
+| `vb prove ISA FILE --seconds 60` | The hand-written rules |
+
+### Comparing random inputs with the solver
+
+In these tests, the random tester and the solver always both run, and `both` in `crates/rules/tests/common` compares them. The most important one is `changes`: it gets the hand-written rules with one small change each, most of them wrong. A test fails if
+
+- random inputs show that a rule is wrong, and the solver calls it proved,
+- a rule applied to some random input, and the solver says that it can never apply, or
+- the tester cannot run a rule that the solver calls proved.
+
+If a rule applied to none or nearly none of the inputs, that is an answer of its own, and agrees with everything else that the solver says.
+
+**Then stop all other work and tell the designer.** Either the prover or the tester has a mistake. Find out which one, but [change neither before the designer answers](decisions.md#random-inputs-and-the-prover).
+
+`changes` prints how often each pair of answers came, also "never applied" and "nearly all skipped". If the solver was too slow, its answer is "unknown", which never counts as agreement and has a line of its own.
+
+A fixed selection runs with the normal tests. Run all changes whenever the prover, the solver or the model of the instructions changes, one ISA at a time:
+
+`VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test changes ISA::all_changed_rules -- --ignored --nocapture`
+
+This run writes a line with both answers for each changed rule to `target/changed-rules/ISA.txt`, as soon as it has them. If it was stopped, the same command continues there. The file belongs to one commit, one seed and the same limits, and is refused for any other. So everything must be committed first. After a contradiction, no new rule starts, and the run also does not continue later. Nothing new starts after a crash of the test either, but then it can continue. While a run has the file open, no second one can start.
+
+**This cannot find mistakes in what both sides share.** Both would be wrong in the same way:
+
+| Shared part | Where |
+|---|---|
+| What each instruction does, and when it is undefined | The ISA specifications in `isa-spec` |
+| Registers, relocations and conventions of the ABI | `isa-abi`, and the ABI in each ISA specification |
+| Which registers an instruction names and writes, its size, delay slots and operands | The [target model](target-model.md) |
+| How a rule file is read, and which rules are refused | `parse.rs`, `check.rs` |
+| What operations mean | `operation.rs` |
+| When a pattern or replacement is undefined, and what it accesses | `tree.rs` |
+| Which registers LLVM can choose | `registers.rs` |
+| Where a word near the code can be | `pool_address` in `check.rs` |
+| What a rule may change besides its result | The implicit writes in the target model |
+
+These parts exist twice, so the comparison tests them:
+
+| Part | Random tester | Solver |
+|---|---|---|
+| Calculating an expression | The evaluator of `isa-spec` | The translation to Z3, and Z3 |
+| Conditions and numbers in a rule | `Number::evaluate` | `Unknowns` in `number.rs` |
+| Which numbers an operand can hold | `select.rs` | `fits.rs` |
+| Bits of an instruction and its operands | Encodes and decodes it | `crates/model/src/form.rs` |
+| What the linker writes | `Relocation::apply` in `isa-abi` | `crates/model/src/relocation.rs` |
+| Several instructions after each other | Runs them | `crates/model/src/sequence.rs` |
+
+Some mistakes only the solver can see. The random tester keeps each value in one register, so it never tries [new registers for each instruction](#which-registers-a-proof-is-about). Its stack pointer is always aligned. It also rarely finds a mistake for a few inputs among billions.
+
+The evaluator also confirms each counterexample of the solver. So if the evaluator is wrong, a wrong counterexample can look right. This never makes a rule count as proved.
+
+### Results
+
+On 29 December 2026, 578 of the 581 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.4 seconds, and the slowest took 4.3, on a computer with other work. With a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
+
+| ISA | Proved | Unknown |
+|---|---|---|
+| ARM7TDMI | 90 | 0 |
+| Lanai | 89 | 0 |
+| OpenRISC | 110 | 3 |
+| RV32IM | 65 | 0 |
+| toyflags | 50 | 0 |
+| toymin | 46 | 0 |
+| toymixed | 71 | 0 |
+| toyshort | 57 | 0 |
+
+The same day, all 14402 changed rules of the eight ISAs were tried on the final code, with 5 seconds for the solver and each rule. The random inputs and the solver never disagreed:
+
+| Answer | Changed rules |
+|---|---|
+| Refused before the proof | 1826 |
+| Wrong, and confirmed by the evaluator | 11880 |
+| Can never apply | 4 |
+| Unsupported | 32 |
+| Unknown | 180 |
+| Still proved | 480 |
+
+The random tester found no mistake in the 480 either. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap, or swapped operands of an addition. No person has checked this. It shows no hole, but it is no proof that there is none.
+
+Not built:
+
 - For a toy ISA with few and narrow registers, try every input, and compare the answer with the prover's.
-- The random tester must never find a mistake in a proved rule.

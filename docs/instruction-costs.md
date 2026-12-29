@@ -4,7 +4,7 @@
 
 ## What it does
 
-Gives each kind of instruction a cost, so that the tool can compare two ways to write the same expression, and weight the executed instructions of the benchmark programs. [Costs](harnesses.md#costs) says where the numbers are used.
+Gives each kind of instruction a cost on one processor, so that the tool can compare two ways to write the same expression, and weight the executed instructions of the benchmark programs. [Costs](harnesses.md#costs) says where the numbers are used.
 
 ## How it works
 
@@ -13,7 +13,7 @@ A cost is the number of clock cycles by which the instruction makes the program 
 - Memory answers without waiting, and a cache always has the data.
 - Every number is the same for all operand values, except for ARM's multiplications and for instructions with a condition. Where the real time of another one depends on its operands, the table says which case was chosen.
 - A no-operation in a delay slot is an instruction of its own, so the branch does not include it.
-- Another processor with the same ISA can have very different numbers.
+- Another processor with the same ISA can have very different numbers. So each table carries the name of its processor, and [an ISA can have several](decisions.md#costs-of-instructions). Today each has at most one, which is the default.
 
 ### RV32IM
 
@@ -29,6 +29,7 @@ The [Ibex](https://github.com/lowRISC/ibex) core in its default configuration: t
 | `jal`, `jalr` | 2 | At least 1 |
 | Branch, taken | 3 | At least 2 |
 | Branch, not taken | 1 | 0 |
+| `fence`, `fence.tso` | 1 | Not named. The code says "FENCE is treated as a NOP" (`rtl/ibex_decoder.sv`, line 651) |
 
 Source: `doc/03_reference/pipeline_details.rst`, "Multi- and Single-Cycle Instructions", revision `35c95d7`. Another page of the same manual says that a division takes 37 cycles in all, so 37 is possible too.
 
@@ -58,7 +59,7 @@ Source: ARM7TDMI Technical Reference Manual, ARM DDI 0210C, Table 6-23 on pages 
 
 ### OpenRISC
 
-The OR1200, the original open core.
+The OR1200, the original open core, with rotations turned on (`OR1200_IMPL_ALU_ROTATE`). That is not its default, but [our rules need them](unsupported.md#openrisc-chips-without-optional-instructions).
 
 | Instructions | Cost | In the manual |
 |---|---|---|
@@ -68,6 +69,8 @@ The OR1200, the original open core.
 | Loads | 2 | 2, if the cache has the data |
 | Stores | 1 | 1, if the cache has the data |
 | Jumps and branches | 1 | "Others: 1". The delay slot counts on its own. |
+| `l.nop` | 1 | "Others: 1" |
+| `l.adrp` | 1, like other calculations | The OR1200 does not have it |
 
 Source: OpenRISC 1200 IP Core Specification (preliminary draft) in [openrisc/or1200](https://github.com/openrisc/or1200), revision `83ac6b4`, `doc/openrisc1200_spec.pdf` (version 0.13), Table 3.2 on page 16, and sections 3.2.4 and 3.3.1 for loads and stores. All numbers were checked against it on 29 December 2026. A multiplication can also take 32 cycles if the core is built with the serial multiplier. The default is the parallel one (`rtl/verilog/or1200_defines.v`).
 
@@ -79,6 +82,7 @@ No public manual gives timings. The numbers come from LLVM's own Lanai backend, 
 |---|---|---|
 | Calculations, `popc`, `leadz`, `trailz`, `sel` | 1 | Latency 1 |
 | Loads | 2 | Latency 2 |
+| Loads that write the PC, such as the normal return from a function | 2 | No timing given. They are a load (2) and a jump (1), and the higher cost counts. |
 | Stores of a word | 1 | Uses the memory unit for 1 cycle |
 | Stores of 8 or 16 bits | 2 | Uses the memory unit for 2 cycles |
 | Jumps and branches | 1 | No timing given. The delay slot counts on its own. |

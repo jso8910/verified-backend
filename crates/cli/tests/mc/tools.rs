@@ -5,16 +5,37 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::{Arc, atomic::AtomicUsize},
 };
 
 use isa_abi::Abi;
 use isa_spec::{
     bit::BitPattern,
-    machine::word_to_bits,
+    machine::{Machine, word_to_bits},
     syntax::{AsmInstruction, OperandNames, Token},
 };
 use model::TargetModel;
 use object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile32};
+
+use crate::run::Excuse;
+
+/// This computer's Clang, with a backend of its own for the ISA.
+pub struct InstalledClang {
+    pub target: &'static str,
+    /// The ISA with a meaning for undefined cases that its programs rely on.
+    pub machine: Machine,
+    /// How many programs needed it.
+    pub undefined: AtomicUsize,
+    /// Programs that it compiles wrongly.
+    pub mistakes: Vec<Mistake>,
+}
+
+/// A mistake of a compiler that is not ours.
+pub struct Mistake {
+    /// How the programs fail.
+    pub excuse: Excuse,
+    pub programs: &'static [&'static str],
+}
 
 #[derive(Clone)]
 pub struct Tools {
@@ -22,6 +43,8 @@ pub struct Tools {
     bin: PathBuf,
     /// What limits a tool further, before its path.
     limits: Vec<String>,
+    /// If it compiles the C programs, instead of the Clang in `bin`.
+    pub installed_clang: Option<Arc<InstalledClang>>,
     /// For temporary files.
     directory: PathBuf,
     triple: String,
@@ -118,6 +141,7 @@ impl Tools {
         let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&model.names.id);
         fs::create_dir_all(&directory).unwrap();
         Self {
+            installed_clang: None,
             bin: path("VB_BIN"),
             limits: vec![],
             directory,
@@ -134,6 +158,25 @@ impl Tools {
             limits: limits.to_vec(),
             ..self.clone()
         }
+    }
+
+    /// The same tools, but with another Clang.
+    pub fn with_installed_clang(&self, clang: InstalledClang) -> Self {
+        let directory = self.directory.join("installed-clang");
+        fs::create_dir_all(&directory).unwrap();
+        Self {
+            installed_clang: Some(Arc::new(clang)),
+            directory,
+            ..self.clone()
+        }
+    }
+
+    /// Why a program does not count, if the installed Clang compiles it wrongly.
+    pub fn excuse(&self, program: &str) -> Option<Excuse> {
+        let clang = self.installed_clang.as_ref()?;
+        let mut mistakes = clang.mistakes.iter();
+        let mistake = mistakes.find(|mistake| mistake.programs.contains(&program))?;
+        Some(mistake.excuse.clone())
     }
 
     /// The path of a temporary file.
@@ -155,9 +198,12 @@ impl Tools {
 
     /// Returns an error if the tool crashes or exceeds a limit.
     pub fn try_run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
-        let path = self.bin.join(tool);
+        self.try_run_at(&self.bin.join(tool), arguments, files)
+    }
+
+    fn try_run_at(&self, tool: &Path, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
         let mut command: Vec<_> = self.limits.iter().map(OsStr::new).collect();
-        command.push(path.as_os_str());
+        command.push(tool.as_os_str());
         command.extend(arguments.iter().map(OsStr::new));
         command.extend(files.iter().map(|file| file.as_os_str()));
         let output = run_limited(Path::new(command[0]), &command[1..], 120)?;
@@ -173,8 +219,10 @@ impl Tools {
         let crashed = output.status.code().is_none() && !is_verifier;
         match crashed {
             true => Err(format!(
-                "{tool} {files:?} crashed, {}: {}",
-                output.status, run.errors
+                "{} {files:?} crashed, {}: {}",
+                tool.display(),
+                output.status,
+                run.errors
             )),
             false => Ok(run),
         }
@@ -193,9 +241,13 @@ impl Tools {
 
     /// Returns an error if Clang crashes.
     pub fn try_clang(&self, arguments: &[&str], file: &Path) -> Result<Run, String> {
-        let triple = format!("--target={}", self.triple);
-        let arguments = [&[triple.as_str()], arguments].concat();
-        self.try_run("clang", &arguments, &[file])
+        let (clang, target) = match &self.installed_clang {
+            Some(clang) => (PathBuf::from("clang"), clang.target),
+            None => (self.bin.join("clang"), &*self.triple),
+        };
+        let target = format!("--target={target}");
+        let arguments = [&[target.as_str()], arguments].concat();
+        self.try_run_at(&clang, &arguments, &[file])
     }
 
     pub fn llc(&self, arguments: &[&str], file: &Path) -> Run {
@@ -213,8 +265,20 @@ impl Tools {
     }
 }
 
+/// Changes the ISA that an ELF file names.
+pub fn set_machine_number(file: &Path, number: u16) {
+    let mut elf = fs::read(file).unwrap();
+    let number = match elf[5] {
+        1 => number.to_le_bytes(),
+        _ => number.to_be_bytes(),
+    };
+    elf[18..20].copy_from_slice(&number);
+    fs::write(file, elf).unwrap();
+}
+
 pub struct ElfFile {
     pub text: Vec<u8>,
+    pub text_address: u32,
     pub flags: u32,
     /// How many relocations `.text` has.
     pub relocations: usize,
@@ -241,6 +305,7 @@ impl ElfFile {
             .collect();
         Self {
             text: text.data().unwrap().to_vec(),
+            text_address: text.address() as u32,
             flags: elf.elf_header().e_flags.get(elf.endian()).0,
             relocations: text.relocations().count(),
             machine,

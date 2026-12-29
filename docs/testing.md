@@ -22,11 +22,12 @@ It checks that a generated target makes correct programs. Tests are the only evi
 
 A compiler with a mistake can need all memory of the computer, and then Linux may end other programs too. So there are limits for everything heavy:
 
-- **Each program that a test starts** gets at most 4 GB of data and a time limit: 120 seconds for a compiler or linker, and 60 seconds for a compiled program. If it needs more, the test fails and names the program and its files. `run_limited` in `crates/cli/tests/mc/tools.rs` does this. Our simulator is part of the test and has a limit of 500 million instructions instead.
-- **`scripts/heavy.sh COMMAND`** runs a heavy command. Only two of them run at once, for all worktrees together, and the others wait. Each has 8 GB for all its processes, and 4 GB for each of them. If it needs more, Linux ends a process of this command and nothing else.
+- **Each program that a test starts** gets at most 4 GB of data and a time limit: 120 seconds for a compiler or linker, and 60 seconds for a compiled program. If it needs more, the test fails and names the program and its files. `run_limited` in `crates/cli/tests/mc/tools.rs` does this. Our simulator is part of the test and has a limit of 500 million instructions instead, or of 4000 million and 45 minutes for the [large programs](../tests/tacle-bench/large.txt).
+- **`scripts/heavy.sh COMMAND`** runs a heavy command. Two of them run at once, for all worktrees together, and the others wait. Each has 8 GB for all its processes, and 4 GB for each of them. If it needs more, Linux ends a process of this command and nothing else.
 - `scripts/e2e.sh ISA mc`, `scripts/build-llvm.sh` and `scripts/check-c-tests.sh` use it themselves. Start other long commands with it by hand, such as all of `cargo test`, or `vb prove` for all rules, because the solver runs inside those programs.
 - **With `VB_FIRST=1`,** a command that a merge waits for goes before all others that wait. It does not stop one that already runs.
 - **With `VB_BACKGROUND=1`,** `heavy.sh` runs a command of many hours beside the two others, one at a time. It gets at most 4 processors with the lowest priority, and 6 GB.
+- **With `VB_SMALL=1`,** a command has a third place of its own, one at a time. It also takes one of the two others if nobody waits for it. It is only for commands that build no part of LLVM and need at most 4 GB for all their processes, such as `cargo test`. It starts only if 4 GB stay available even when it uses all of its memory. If it needs more, it fails and says so, and then has to run in a normal place.
 
 The limit for a whole command needs systemd. Without it, only the limits for single processes hold, and the script says so.
 
@@ -43,12 +44,13 @@ A test is only useful if the expected result does not come from the code that it
 | C programs | The same program on the host |
 | Embench and GCC's torture tests | Each program checks its own result |
 | TACLeBench | The same, except that [eight programs](../tests/tacle-bench) are compared with the host, and two with published digests |
+| The specification of Lanai | [Programs from Google's backend](#lanai-programs-from-another-backend) |
 
 ### Programs
 
-- **[C programs](../tests/c)**, one for each topic, at four optimization levels.
+- **[C programs](../tests/c)**, one for each topic, at four optimization levels. Each must also give the same object file with `-g`, and with `-gline-tables-only`, as without them.
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
-- **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Three set an optimization level themselves, which then replaces ours.
+- **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Four set an optimization level themselves, which then replaces ours.
 - **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.
 
 `scripts/fetch-programs.sh` downloads the last three. The tests fail if a program of the last two is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` compares with the host's.
@@ -62,16 +64,31 @@ The tests compile and run these programs too, and print both lists with the reas
 
 ### Short and complete versions
 
-On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take about 25 and 10 minutes:
+On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take less than 30 minutes each:
 
-- **At `-O2`, all programs run on every ISA,** except for [8 large ones](../tests/tacle-bench/large.txt) of TACLeBench.
+- **At `-O2`, all programs run on every ISA,** except for the large ones: [three of GCC's tests](../tests/gcc-torture/large.txt) and [eight of TACLeBench](../tests/tacle-bench/large.txt).
 - **At `-O0`, `-O1` and `-Os`, each program runs on only one of the ISAs,** and so do the large ones at `-O2`. A fixed rule chooses it from the numbers of the program, the level and the ISA, so together they cover every program at every level. `is_in_short` in `crates/cli/tests/mc/suites.rs` is this rule, and `cargo test` checks it.
+- **Seven of the large programs take turns only on RV32IM, OpenRISC and ARM,** until the simulator is faster. The two lists name them.
+
+**Before a merge, `mc` runs only on OpenRISC, ARM and `toyshort`,** as far as the change can affect them. The other five ISAs run directly after it. So a turn on one of these five comes only then.
 
 The test prints how many programs it leaves out, and the file that names them. It cannot find a mistake that shows only at `-O0`, `-O1` or `-Os` on one ISA, unless the program has its turn there. In 14 cases, the ISA whose turn it is has the program on a list for that ISA, so only the complete version, `mc-all`, runs it successfully at that level. `mc-all` runs in the background after each larger change to the C++ templates, and once at the end of phase A.
 
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 
 All programs run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
+
+### Lanai programs from another backend
+
+QEMU does not know Lanai. Clang has a backend for it by Google, which does not use our specification. The check `installed_clang` of `scripts/e2e.sh lanai mc` compiles the same programs with it, and runs them in our simulator. If one goes wrong, the specification, the simulator or Google's backend has a mistake. It needs a Clang with the target `lanai` in the `PATH`, such as the one of Arch Linux.
+
+- **It is no check of single instructions.** It prints the forms that ran, 89 of 243, and those that did not.
+- **Undefined shifts.** For shifts of 64 bits, Google's backend also shifts by amounts that the manual leaves undefined, and then does not use the result. The simulator stops at such a shift, as everywhere. Then only this check runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this: 36 of 176.
+- **Twelve programs fail because of mistakes in Clang,** and the check names them with their errors. It fails if one of them works, or fails in another way, so that the list stays right.
+  - `varargs` at all four levels: a function with variable arguments gets a small `struct` itself, but `va_arg` expects a pointer to it. `LanaiABIInfo` in Clang classifies the argument, but inherits `EmitVAArg` from `DefaultABIInfo`.
+  - `long_branch` at `-O0` and `debug_info` at all four levels: with more than 32 KiB of local variables, `LanaiRegisterInfo::eliminateFrameIndex` puts the address of a variable in the register that holds the value to store.
+  - `volatile_structs` at `-O1`, `-O2` and `-Os`: Clang aligns a vector on the stack to 16 bytes, but Lanai's stack is only aligned to 8. LLVM then calculates the address of an element with `or`, which is wrong if the stack pointer is not a multiple of 16.
+- **`vector_layout` is left out,** because it checks how our own compilers align vectors. The test that `-g` changes nothing is also only for them, because Clang writes debug information for Lanai.
 
 ### Benchmark programs
 

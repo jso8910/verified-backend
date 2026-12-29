@@ -20,6 +20,7 @@
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <utility>
@@ -32,6 +33,9 @@ namespace {
 
 cl::opt<std::string> TestFile("@NAME@-test-rules", cl::Hidden,
                               cl::desc("File with constants for each rule"));
+cl::opt<std::string>
+    PreferredRule("@NAME@-test-preferred-rule", cl::Hidden,
+                  cl::desc("Rule to try before all others, for tests"));
 
 /// The number that Program calculates, or nothing for an invalid shift.
 std::optional<int64_t> evaluate(ArrayRef<ExprOp> Program,
@@ -491,9 +495,32 @@ bool RuleSelector::select(Node N, Register Result) {
   return Value && select(N, Value) && select(value(Value), Result);
 }
 
+bool RuleSelector::keepsOthers(const Rule &R) const {
+  const MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
+  // LLVM does not record where reserved registers are in use.
+  return all_of(R.Changes, [&](MCPhysReg Reg) {
+    return InUse && !MRI.isReserved(Reg) && InUse->available(Reg);
+  });
+}
+
+bool RuleSelector::changes(Register Reg) {
+  return any_of(Rules, [&](const Rule &R) {
+    return is_contained(R.Changes, Reg.id());
+  });
+}
+
 bool RuleSelector::applyRules(Node N, Register Result) {
-  for (uint16_t Index : RulesByOperation[unsigned(N->Op)]) {
+  SmallVector<uint16_t> Ordered(RulesByOperation[unsigned(N->Op)]);
+  if (!PreferredRule.empty())
+    std::stable_partition(
+        Ordered.begin(), Ordered.end(), [](uint16_t Index) {
+          return Rules[Index].Name == StringRef(PreferredRule);
+        });
+  for (uint16_t Index : Ordered) {
     const Rule &R = Rules[Index];
+    // Nothing would expand a pseudo-instruction any more.
+    if (IsExpanded && (R.PseudoOpcode || !keepsOthers(R)))
+      continue;
     if (R.Into ? Result != Register(R.Into)
                : R.ResultSlot != NoSlot && !allows(R, R.ResultSlot, Result))
       continue;
@@ -591,7 +618,8 @@ bool RuleSelector::emit(const Rule &R, const Match &M,
       return false;
   }
   if (!R.PseudoOpcode) {
-    emitSteps(R, Slots, M);
+    for (const RuleStep &Step : R.Steps)
+      emitStep(Step, Slots, M);
     return true;
   }
 
@@ -613,51 +641,49 @@ bool RuleSelector::emit(const Rule &R, const Match &M,
   return true;
 }
 
-void RuleSelector::emitSteps(const Rule &R, ArrayRef<Register> Slots,
-                             const Match &M) {
+void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
+                            const Match &M) {
   MachineFunction &MF = *MBB.getParent();
-  for (const RuleStep &Step : R.Steps) {
-    const Form &F = forms()[Step.Form];
-    const MCInstrDesc &Desc =
-        MF.getSubtarget().getInstrInfo()->get(F.Opcode);
-    SmallVector<MachineOperand, 8> Operands(Desc.getNumOperands(),
-                                            MachineOperand::CreateImm(0));
-    for (auto [Operand, S] : zip_equal(F.Operands, Step.Operands)) {
-      if (S.Kind == StepOperand::Register) {
-        if (Operand.Result >= 0)
-          Operands[Operand.Result] =
-              MachineOperand::CreateReg(registerOf(S.Output, Slots), /*isDef=*/true);
-        if (Operand.Input >= 0)
-          Operands[Operand.Input] =
-              MachineOperand::CreateReg(registerOf(S.Input, Slots), /*isDef=*/false);
-        continue;
-      }
-      MachineOperand &Result = Operands[Operand.Input];
-      switch (S.Kind) {
-      case StepOperand::Register:
-        llvm_unreachable("handled above");
-      case StepOperand::Number:
-      case StepOperand::Named:
-        Result.setImm(valueOf(Operand, S, M.Constants).value());
-        break;
-      case StepOperand::Symbol:
-        Result = *M.Symbols[S.Input.Index]->Target;
-        Result.setTargetFlags(S.Specifier);
-        break;
-      case StepOperand::Label:
-        Result = *M.Labels[S.Input.Index]->Target;
-        break;
-      // @ID@WordPlacement replaces the value of a word by its place.
-      case StepOperand::PoolNumber:
-        Result.setImm(int32_t(evaluate(S.Expr, M.Constants).value()));
-        break;
-      case StepOperand::PoolSymbol:
-        Result = *M.Symbols[S.Input.Index]->Target;
-        break;
-      }
+  const Form &F = forms()[Step.Form];
+  const MCInstrDesc &Desc =
+      MF.getSubtarget().getInstrInfo()->get(F.Opcode);
+  SmallVector<MachineOperand, 8> Operands(Desc.getNumOperands(),
+                                          MachineOperand::CreateImm(0));
+  for (auto [Operand, S] : zip_equal(F.Operands, Step.Operands)) {
+    if (S.Kind == StepOperand::Register) {
+      if (Operand.Result >= 0)
+        Operands[Operand.Result] =
+            MachineOperand::CreateReg(registerOf(S.Output, Slots), /*isDef=*/true);
+      if (Operand.Input >= 0)
+        Operands[Operand.Input] =
+            MachineOperand::CreateReg(registerOf(S.Input, Slots), /*isDef=*/false);
+      continue;
     }
-    insert(Desc, Operands, M);
+    MachineOperand &Result = Operands[Operand.Input];
+    switch (S.Kind) {
+    case StepOperand::Register:
+      llvm_unreachable("handled above");
+    case StepOperand::Number:
+    case StepOperand::Named:
+      Result.setImm(valueOf(Operand, S, M.Constants).value());
+      break;
+    case StepOperand::Symbol:
+      Result = *M.Symbols[S.Input.Index]->Target;
+      Result.setTargetFlags(S.Specifier);
+      break;
+    case StepOperand::Label:
+      Result = *M.Labels[S.Input.Index]->Target;
+      break;
+    // @ID@WordPlacement replaces the value of a word by its place.
+    case StepOperand::PoolNumber:
+      Result.setImm(int32_t(evaluate(S.Expr, M.Constants).value()));
+      break;
+    case StepOperand::PoolSymbol:
+      Result = *M.Symbols[S.Input.Index]->Target;
+      break;
+    }
   }
+  insert(Desc, Operands, M);
 }
 
 void RuleSelector::insert(const MCInstrDesc &Desc,
@@ -678,8 +704,8 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
       return Operand.isReg() && Operand.isUse() && Operand.getReg() == Result;
     };
     if (count_if(Operands, Reads) > 1 || !select(value(Input), Result))
-      reportFatalUsageError("cannot copy a register that an instruction "
-                            "changes, in function " +
+      reportFatalUsageError("no rule can copy a register that an instruction "
+                            "changes without changing others, in function " +
                             MF.getName());
   }
 
@@ -777,7 +803,16 @@ bool RuleSelector::expand(MachineInstr &MI) {
   for (Node &Target : concat<Node>(M.Symbols, M.Labels))
     Target = Selector.target(MI.getOperand(Next++));
   M.Memory.assign(MI.memoperands_begin(), MI.memoperands_end());
-  Selector.emitSteps(*R, Slots, M);
+  // Before the first instruction, no other code has a value in flags. After it,
+  // the rule itself can have one there.
+  Selector.useOnly({});
+  const TargetRegisterInfo &TRI =
+      *MI.getMF()->getSubtarget().getRegisterInfo();
+  Selector.useAfterExpansion(LiveRegUnits(TRI));
+  for (const RuleStep &Step : R->Steps) {
+    Selector.emitStep(Step, Slots, M);
+    Selector.useAfterExpansion(std::nullopt);
+  }
   MI.eraseFromParent();
   return true;
 }

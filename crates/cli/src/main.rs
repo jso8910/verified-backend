@@ -1,18 +1,30 @@
 //! `vb list` prints the names of the known ISAs.
 //! `vb model <isa>` prints what the generators know about a target.
 //! `vb check-rules <isa> <file>` tests hand-written rules on random inputs.
+//! `vb prove <isa> <file> --seconds <limit>` decides for each rule whether it is
+//! correct for all inputs. The limit is for one rule.
 //! `vb generate <directory> [--rules <directory> --allow-unproved] <isa>...` writes
 //! LLVM targets. Only with rules can they compile programs.
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use cli::{targets, with_model};
 use model::TargetModel;
-use rules::RuleSet;
+use prover::{Answer, Decision};
+use rules::{
+    RuleSet,
+    test::{Failure, test},
+};
 
 const USAGE: &str = "usage: vb list\n       \
     vb model <isa>\n       \
     vb check-rules <isa> <file>\n       \
+    vb prove <isa> <file> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> --allow-unproved] <isa>...";
 
 fn main() -> Result<()> {
@@ -33,6 +45,15 @@ fn main() -> Result<()> {
             let text = fs::read_to_string(file).with_context(|| format!("cannot read {file}"))?;
             check_rules(model, &text).map_err(|error| anyhow!("{file}: {error}"))
         }),
+        ["prove", isa, file, "--seconds", limit] => {
+            let limit = limit.parse().context("the limit must be whole seconds")?;
+            with_model(isa, |model, _| {
+                let text =
+                    fs::read_to_string(file).with_context(|| format!("cannot read {file}"))?;
+                prove(model, &text, Duration::from_secs(limit))
+                    .map_err(|error| anyhow!("{file}: {error}"))
+            })
+        }
         [
             "generate",
             directory,
@@ -84,22 +105,71 @@ fn read_rules(model: &TargetModel, directory: &str, isa: &str) -> Result<RuleSet
     }
 }
 
-/// Tests every rule on random inputs, and lists what the rules do not cover.
+/// Tests every rule on random inputs, and lists what the rules do not cover. Also
+/// names the rule that skipped the most inputs, so that nobody mistakes a rule that
+/// was hardly tested for one that passed easily.
 fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
     let set = RuleSet::parse(model, text)?;
     let mut problems = vec![];
+    let mut passed = vec![];
     for rule in &set.rules {
-        let result = rules::test::test(model, rule, 1000);
-        problems.extend(result.err().map(|error| format!("{}: {error}", rule.name)));
+        match test(model, rule, 1000) {
+            Ok(inputs) => passed.push((inputs, &rule.name)),
+            Err(failure) => problems.push(format!("{}: {failure}", rule.name)),
+        }
     }
+    problems.extend(emit::check_rules(model, &set).err());
     let missing = set.missing(model)?;
     problems.extend(missing.iter().map(|need| format!("no rule covers {need}")));
-    match problems.is_empty() {
-        true => println!(
-            "{} rules passed random tests. None is proved.",
-            set.rules.len()
-        ),
-        false => return Err(problems.join("\n")),
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
     }
+    println!(
+        "{} rules passed random tests. None is proved.",
+        set.rules.len()
+    );
+    if let Some((inputs, name)) = passed.iter().max_by_key(|(inputs, _)| inputs.skipped()) {
+        println!("Most inputs skipped: {name}, {inputs}");
+    }
+    Ok(())
+}
+
+/// Prints an answer for every rule. It is an error if one is not proved.
+fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String> {
+    let set = RuleSet::parse(model, text)?;
+    let mut counts = [0; 5];
+    for rule in &set.rules {
+        let start = Instant::now();
+        let answer = prover::decide(model, rule, limit);
+        // The solver may know that a rule is right that random inputs hardly tested.
+        let untested = match &answer {
+            Ok(Decision {
+                tested: Err(failure),
+                ..
+            }) if !matches!(failure, Failure::Example(_)) => {
+                format!("\n  random inputs: {failure}")
+            }
+            _ => String::new(),
+        };
+        let (kind, answer) = match answer.map(|decision| decision.answer) {
+            Ok(Answer::Proved) => (0, "proved".into()),
+            Ok(Answer::Wrong(example)) => (1, format!("wrong: {example}")),
+            Ok(Answer::Unknown(reason)) => (2, format!("unknown: {reason}")),
+            Ok(Answer::Unsupported(reason)) => (3, format!("unsupported: {reason}")),
+            Err(error) => (4, format!("error: {error}")),
+        };
+        counts[kind] += 1;
+        let time = start.elapsed().as_secs_f64();
+        println!("{} ({time:.2} s): {answer}{untested}", rule.name);
+    }
+    let [proved, wrong, unknown, unsupported, errors] = counts;
+    let summary = format!(
+        "{proved} proved, {wrong} wrong, {unknown} unknown, {unsupported} unsupported, \
+         {errors} errors, with a limit of {limit:?} for the solver and each rule"
+    );
+    if proved < set.rules.len() {
+        return Err(summary);
+    }
+    println!("{summary}");
     Ok(())
 }

@@ -3,14 +3,33 @@
 //! Everything here is derived from the ISA specification, its syntax table and
 //! the ABI. Generators read this and never look at instruction effects, so
 //! that each fact is derived in one place.
+mod accesses;
 mod context;
 mod display;
 mod form;
 mod idioms;
 mod instruction;
 mod limits;
+mod products;
 mod relocation;
 pub mod sequence;
+
+/// Combines one-bit expressions, and leaves out parts that are constant.
+pub mod conditions {
+    pub use crate::{
+        context::{all, any, both, either, negate},
+        form::choose,
+    };
+}
+
+/// Registers and addresses in expressions.
+pub mod places {
+    pub use crate::{
+        context::{number, same_number},
+        form::offset,
+        instruction::is_multiple,
+    };
+}
 
 use isa_abi::Abi;
 use isa_spec::{
@@ -18,6 +37,9 @@ use isa_spec::{
     machine::Machine,
     syntax::{AsmForm, ResolvedSyntax},
 };
+
+pub use accesses::{refusal as lost_access, refuse_lost_access};
+pub use relocation::Relocated;
 
 use crate::{context::Context, form::Form, idioms::Search, instruction::Facts};
 

@@ -16,29 +16,91 @@ const LEVELS: [&str; 4] = ["-O0", "-O1", "-O2", "-Os"];
 
 const LEFT_OUT: &str = "Left out";
 
+/// A program that needs many instructions.
+struct Large<'a> {
+    name: &'a str,
+    /// Where it takes turns in the short version.
+    isas: Vec<String>,
+}
+
+/// Reads a list of large programs. `tests/tacle-bench/large.txt` explains the format.
+fn read_large<'a>(list: &'a str, isas: &[String]) -> Vec<Large<'a>> {
+    let mut large = vec![];
+    let mut turns = vec![];
+    for line in list.lines().filter(|line| !line.starts_with('#')) {
+        if line.starts_with(' ') {
+            assert!(!turns.is_empty(), "a heading with ISAs comes first: {line}");
+            let name = line.split_whitespace().next().unwrap();
+            large.push(Large {
+                name,
+                isas: turns.clone(),
+            });
+        } else if let Some(names) = line.strip_prefix("turns on ") {
+            turns = match names {
+                "all ISAs" => isas.to_vec(),
+                _ => names.split(' ').map(String::from).collect(),
+            };
+            let unknown = turns.iter().find(|name| !isas.contains(name));
+            assert_eq!(unknown, None, "unknown ISA in: {line}");
+        } else {
+            assert!(line.is_empty(), "not a heading: {line}");
+        }
+    }
+    large
+}
+
 /// Whether a program runs at a level on an ISA in the short version of a set. All
 /// programs run at -O2, but large ones take turns there too. At the other levels, each
-/// program runs on one of the ISAs. Programs and ISAs are given by their positions.
-fn is_in_short(program: usize, is_large: bool, level: &str, isa: usize, isas: usize) -> bool {
+/// program runs on one of the ISAs. A program is given by its position.
+fn is_in_short(
+    program: usize,
+    large: Option<&Large>,
+    level: &str,
+    isa: &str,
+    isas: &[String],
+) -> bool {
+    let turns = large.map_or(isas, |large| &large.isas);
     let level_number = LEVELS.iter().position(|known| *known == level).unwrap();
-    let has_turn = (program + level_number + isa).is_multiple_of(isas);
-    has_turn || level == "-O2" && !is_large
+    let turn = turns.iter().position(|name| *name == isa);
+    let has_turn =
+        turn.is_some_and(|turn| (program + level_number + turn).is_multiple_of(turns.len()));
+    has_turn || level == "-O2" && large.is_none()
 }
 
 /// Every program runs at every level on exactly one ISA, or on all of them.
 #[test]
 fn every_program_runs_at_every_level() {
-    let isas = cli::targets().len();
-    for (program, is_large) in (0..2000).flat_map(|program| [(program, false), (program, true)]) {
-        for level in LEVELS {
-            let runs = |isa: &usize| is_in_short(program, is_large, level, *isa, isas);
-            let expected = match level == "-O2" && !is_large {
-                true => isas,
-                false => 1,
-            };
-            assert_eq!((0..isas).filter(runs).count(), expected);
+    let isas = isa_names();
+    let list =
+        "# a comment\nturns on all ISAs\n  one 5 million\n\nturns on or1k rv32im toymin\n  two\n";
+    let large = read_large(list, &isas);
+    let names: Vec<_> = large.iter().map(|large| large.name).collect();
+    assert_eq!(names, ["one", "two"]);
+    for program in 0..2000 {
+        for large in [None, Some(&large[0]), Some(&large[1])] {
+            for level in LEVELS {
+                let runs = |isa: &&String| is_in_short(program, large, level, isa, &isas);
+                let found: Vec<_> = isas.iter().filter(runs).collect();
+                let expected = match level == "-O2" && large.is_none() {
+                    true => isas.len(),
+                    false => 1,
+                };
+                assert_eq!(found.len(), expected);
+                let is_allowed = |isa| large.is_none_or(|large| large.isas.contains(isa));
+                assert!(found.into_iter().all(is_allowed));
+            }
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "unknown ISA in: turns on or1k z80")]
+fn large_programs_need_known_isas() {
+    read_large("turns on or1k z80\n  one\n", &isa_names());
+}
+
+fn isa_names() -> Vec<String> {
+    cli::targets().into_iter().map(|(m, _)| m.name).collect()
 }
 
 /// A program of several C files.
@@ -186,7 +248,7 @@ fn downloaded_programs_are_noticed() {
 }
 
 /// Compiles programs and runs them. Each list of programs that do not count has a name.
-/// Another list names large programs, each in a line with what it needs.
+/// Another list names large programs.
 fn check(
     isa: &str,
     model: &TargetModel,
@@ -200,7 +262,7 @@ fn check(
     let by_reference = call.by_reference_above.is_some()
         || call.aggregates_by_reference
         || call.spilled_aggregates_by_reference;
-    let isas: Vec<_> = cli::targets().into_iter().map(|(m, _)| m.name).collect();
+    let isas = isa_names();
     let applies = |condition: &str| match condition {
         "big-endian" => model.machine.data_endianness == Endianness::Big,
         "128-bit long double" => model.abi.data.long_double.size == 16,
@@ -222,18 +284,17 @@ fn check(
         let output = || host_output(tools, &program.name, &program.files, &options);
         program.prints_result.then(output)
     });
-    let large = large.lines().filter(|line| !line.starts_with('#'));
-    let large: Vec<_> = large.map(|line| line.split(' ').next().unwrap()).collect();
-    let unknown = large.iter().find(|name| !names.contains(name));
+    let large = read_large(large, &isas);
+    let unknown = large.iter().find(|large| !names.contains(&large.name));
+    let unknown = unknown.map(|large| large.name);
     assert_eq!(unknown, None, "a large program is not there");
+    let large_of = |program: &Program| large.iter().find(|large| large.name == program.name);
     let is_complete = std::env::var_os("VB_COMPLETE").is_some();
-    let isa_number = isas.iter().position(|known| known == isa).unwrap();
     let mut runs = vec![];
     for level in LEVELS {
         let mut skipped = vec![];
         for (number, (program, expected)) in programs.iter().zip(&expected).enumerate() {
-            let is_large = large.contains(&&*program.name);
-            if is_complete || is_in_short(number, is_large, level, isa_number, isas.len()) {
+            if is_complete || is_in_short(number, large_of(program), level, isa, &isas) {
                 runs.push((program, expected, level));
             } else {
                 skipped.push(&*program.name);
@@ -270,6 +331,7 @@ fn check(
             // Some programs define functions of the C library themselves. The
             // first definition wins, which is that of the program.
             options: &["--allow-multiple-definition"],
+            is_large: large_of(program).is_some(),
             excuse: group.map(|group| group.excuse.clone()),
         }
     });
@@ -380,7 +442,8 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
             include_str!("../../../../tests/gcc-torture/known-failures.txt"),
         ),
     ];
-    check(isa, model, tools, "GCC", &lists, "", &programs);
+    let large = include_str!("../../../../tests/gcc-torture/large.txt");
+    check(isa, model, tools, "GCC", &lists, large, &programs);
 }
 
 /// Runs the programs of TACLeBench. Most check their results themselves. For the

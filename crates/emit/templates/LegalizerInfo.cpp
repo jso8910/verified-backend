@@ -39,6 +39,25 @@ bool needsSplit(const LegalityQuery &Query) {
            Query.MMODescrs[0].AlignInBits < Bits));
 }
 
+/// Whether an access of several words also extends or truncates. LLVM cannot
+/// split these.
+bool needsCast(const LegalityQuery &Query) {
+  uint64_t Bits = Query.MMODescrs[0].MemoryTy.getSizeInBits();
+  return Bits > 32 && Query.Types[0].getSizeInBits() != Bits;
+}
+
+bool hasVector(const LegalityQuery &Query) { return Query.Types[0].isVector(); }
+
+/// Whether the instruction has a vector whose elements are smaller than a byte,
+/// such as Clang's vectors of `_Bool`. In memory, several share a byte, which
+/// the code for vectors in this file does not know.
+bool hasPackedVector(const MachineInstr &MI, const MachineRegisterInfo &MRI) {
+  return any_of(MI.operands(), [&](const MachineOperand &Operand) {
+    LLT Ty = Operand.isReg() ? MRI.getType(Operand.getReg()) : LLT();
+    return Ty.isVector() && !Ty.getElementType().isByteSized();
+  });
+}
+
 /// How an access is split. The first part is at the lower address.
 struct Parts {
   MachineMemOperand *First;
@@ -71,6 +90,49 @@ LLT typeOfParts(LLT Ty) {
   return LLT::scalar(std::max<uint64_t>(32, PowerOf2Ceil(Ty.getSizeInBits())));
 }
 
+/// Extends after a load or truncates before a store, in a separate operation.
+void separateCast(GLoadStore &MI, MachineIRBuilder &Builder) {
+  MachineMemOperand &MMO = MI.getMMO();
+  LLT Ty = MMO.getMemoryType();
+  if (isa<GStore>(MI)) {
+    auto Value = Builder.buildTrunc(Ty, MI.getReg(0));
+    Builder.buildStore(Value, MI.getPointerReg(), MMO);
+    return;
+  }
+  auto Value = Builder.buildLoad(Ty, MI.getPointerReg(), MMO);
+  unsigned Cast = isa<GZExtLoad>(MI)   ? G_ZEXT
+                  : isa<GSExtLoad>(MI) ? G_SEXT
+                                       : G_ANYEXT;
+  Builder.buildInstr(Cast, {MI.getReg(0)}, {Value});
+}
+
+/// Accesses the elements of a vector one by one. They are in order in memory on
+/// every ISA. LLVM 23 reverses them on big-endian ones, which its pull request
+/// 256195 has fixed since.
+void splitVector(GLoadStore &MI, MachineIRBuilder &Builder) {
+  Register Vector = MI.getReg(0);
+  LLT Ty = Builder.getMRI()->getType(Vector), Element = Ty.getElementType();
+  uint64_t Size = Element.getSizeInBytes();
+  bool IsStore = isa<GStore>(MI);
+  MachineInstrBuilder Stored;
+  if (IsStore)
+    Stored = Builder.buildUnmerge(Element, Vector);
+  SmallVector<Register, 8> Loaded;
+  for (unsigned Index = 0; Index < Ty.getNumElements(); ++Index) {
+    MachineMemOperand *Part = Builder.getMF().getMachineMemOperand(
+        &MI.getMMO(), Index * Size, Size);
+    Register Address;
+    Builder.materializeObjectPtrOffset(Address, MI.getPointerReg(), s32,
+                                       Index * Size);
+    if (IsStore)
+      Builder.buildStore(Stored.getReg(Index), Address, *Part);
+    else
+      Loaded.push_back(Builder.buildLoad(Element, Address, *Part).getReg(0));
+  }
+  if (!IsStore)
+    Builder.buildBuildVector(Vector, Loaded);
+}
+
 /// Erases the copies of a result if nothing else uses it.
 bool eraseUnusedCopies(MachineInstr &MI) {
   const MachineRegisterInfo &MRI = MI.getMF()->getRegInfo();
@@ -84,6 +146,57 @@ bool eraseUnusedCopies(MachineInstr &MI) {
   for (MachineInstr *Copy : Copies)
     Copy->eraseFromParent();
   return true;
+}
+
+/// The alignment of temporaries. LLVM's own functions use the size of the value,
+/// which can be more than the stack has.
+const Align SlotAlign(4);
+
+/// Writes a value to a temporary on the stack, and returns its address.
+Register writeToStack(Register Value, LegalizerHelper &Helper,
+                      MachinePointerInfo &Info) {
+  MachineIRBuilder &Builder = Helper.MIRBuilder;
+  TypeSize Size = Builder.getMRI()->getType(Value).getSizeInBytes();
+  Register Address =
+      Helper.createStackTemporary(Size, SlotAlign, Info).getReg(0);
+  Builder.buildStore(Value, Address, Info, SlotAlign);
+  return Address;
+}
+
+/// Writes the value to the stack and reads it back, which is what a bitcast
+/// means. LLVM's shorter way has the wrong order of elements on big-endian ISAs.
+void legalizeBitcast(MachineInstr &MI, LegalizerHelper &Helper) {
+  MachinePointerInfo Info;
+  Register Address = writeToStack(MI.getOperand(1).getReg(), Helper, Info);
+  Helper.MIRBuilder.buildLoad(MI.getOperand(0), Address, Info, SlotAlign);
+}
+
+/// Reads or writes an element whose index is only known when the program runs.
+/// If the index is too large, LLVM's code takes another element.
+void legalizeVariableIndex(MachineInstr &MI, LegalizerHelper &Helper) {
+  MachineIRBuilder &Builder = Helper.MIRBuilder;
+  Register To = MI.getOperand(0).getReg(), Vector = MI.getOperand(1).getReg();
+  Register Index = MI.getOperand(MI.getNumOperands() - 1).getReg();
+  LLT Ty = Builder.getMRI()->getType(Vector);
+  Align ElementAlign =
+      commonAlignment(SlotAlign, Ty.getElementType().getSizeInBytes());
+  MachinePointerInfo Info;
+  Register Address = writeToStack(Vector, Helper, Info);
+  Register Element = Helper.getVectorElementPointer(Address, Ty, Index);
+  if (MI.getOpcode() == G_EXTRACT_VECTOR_ELT) {
+    Builder.buildLoad(To, Element, MachinePointerInfo(), ElementAlign);
+    return;
+  }
+  Builder.buildStore(MI.getOperand(2), Element, MachinePointerInfo(),
+                     ElementAlign);
+  Builder.buildLoad(To, Address, Info, SlotAlign);
+}
+
+bool hasConstantIndex(const MachineInstr &MI, const MachineRegisterInfo &MRI) {
+  Register Index = MI.getOperand(MI.getNumOperands() - 1).getReg();
+  auto Value = getIConstantVRegVal(Index, MRI);
+  return Value &&
+         Value->ult(MRI.getType(MI.getOperand(1).getReg()).getNumElements());
 }
 
 /// Writes the upper half of a signed product with that of an unsigned one. A
@@ -175,6 +288,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   getActionDefinitionsBuilder({G_CONSTANT, G_IMPLICIT_DEF, G_FREEZE,
                                G_CONSTANT_FOLD_BARRIER, G_PHI})
       .legalFor({s32, p0})
+      .scalarize(0)
       .widenScalarToNextPow2(0)
       .clampScalar(0, s32, s32);
 
@@ -194,6 +308,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
       .clampScalar(0, s32, s32);
   getActionDefinitionsBuilder(G_SELECT)
       .legalFor({{s32, s32}, {p0, s32}})
+      .scalarize(0)
       .widenScalarToNextPow2(0)
       .clampScalar(0, s32, s32)
       .clampScalar(1, s32, s32);
@@ -271,6 +386,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   for (unsigned Opcode : {G_BSWAP, G_BITREVERSE})
     DefinitionsOf(Opcode)
         .minScalar(IsCovered(Opcode), 0, s32)
+        .widenScalarToNextPow2(0)
         .maxScalar(0, s32)
         .lower();
   DefinitionsOf(G_CTLS)
@@ -281,6 +397,9 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
        {G_CTLZ, G_CTTZ, G_CTLZ_ZERO_POISON, G_CTTZ_ZERO_POISON, G_CTPOP})
     DefinitionsOf(Opcode)
         .clampScalar(0, s32, s32)
+        .widenScalarToNextPow2(1)
+        // LLVM can only halve these.
+        .maxScalar(1, s64)
         .scalarSameSizeAs(1, 0)
         .lower();
   // LLVM cannot write these with others. It makes them only if they are legal.
@@ -296,6 +415,8 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
       .lower();
 
   getActionDefinitionsBuilder({G_LOAD, G_STORE})
+      .customIf(hasVector)
+      .customIf(needsCast)
       .customIf(needsSplit)
       .legalForTypesWithMemDesc({{s32, p0, s8, 8},
                                  {s32, p0, s16, 8},
@@ -305,17 +426,26 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
       .widenScalarToNextPow2(0)
       .clampScalar(0, s32, s32);
   getActionDefinitionsBuilder({G_SEXTLOAD, G_ZEXTLOAD})
+      .customIf(needsCast)
       .customIf(needsSplit)
       .legalForTypesWithMemDesc({{s32, p0, s8, 8}, {s32, p0, s16, 8}})
       .widenScalarToNextPow2(0)
       .clampScalar(0, s32, s32)
       .lower();
+  // LLVM copies some structures as vectors, also in plain C. These are the other
+  // operations that this can cause. Calculations with vectors are errors.
+  getActionDefinitionsBuilder(
+      {G_BITCAST, G_EXTRACT_VECTOR_ELT, G_INSERT_VECTOR_ELT})
+      .custom();
+  getActionDefinitionsBuilder(G_SHUFFLE_VECTOR).lower();
   getActionDefinitionsBuilder({G_PTR_ADD, G_PTRMASK}).legalFor({{p0, s32}});
   getActionDefinitionsBuilder(G_PTRTOINT)
       .legalFor({{s32, p0}})
+      .scalarize(0)
       .clampScalar(0, s32, s32);
   getActionDefinitionsBuilder(G_INTTOPTR)
       .legalFor({{p0, s32}})
+      .scalarize(0)
       .clampScalar(1, s32, s32);
   getActionDefinitionsBuilder({G_GLOBAL_VALUE, G_BLOCK_ADDR, G_JUMP_TABLE,
                                G_CONSTANT_POOL, G_FRAME_INDEX, G_BRINDIRECT})
@@ -325,6 +455,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   getActionDefinitionsBuilder({G_DYN_STACKALLOC, G_STACKSAVE, G_STACKRESTORE})
       .lower();
   getActionDefinitionsBuilder(G_VASTART).customFor({p0});
+  getActionDefinitionsBuilder(G_PREFETCH).custom();
 
   getActionDefinitionsBuilder(G_BR).alwaysLegal();
   getActionDefinitionsBuilder(G_BRCOND).legalFor({s32}).minScalar(0, s32);
@@ -375,7 +506,15 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
                                        MachineInstr &MI,
                                        LostDebugLocObserver &) const {
   MachineIRBuilder &Builder = Helper.MIRBuilder;
-  if (auto *Load = dyn_cast<GAnyLoad>(&MI))
+  if (hasPackedVector(MI, *Builder.getMRI()))
+    return false;
+  auto *Access = dyn_cast<GLoadStore>(&MI);
+  LLT Ty = Access ? Builder.getMRI()->getType(Access->getReg(0)) : LLT();
+  if (Access && Ty.isVector())
+    splitVector(*Access, Builder);
+  else if (Access && needsCast({MI.getOpcode(), {Ty}, {Access->getMMO()}}))
+    separateCast(*Access, Builder);
+  else if (auto *Load = dyn_cast<GAnyLoad>(&MI))
     splitLoad(*Load, Builder);
   else if (auto *Store = dyn_cast<GStore>(&MI))
     splitStore(*Store, Builder);
@@ -385,6 +524,16 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
     legalizeVAStart(MI, Builder);
   else if (MI.getOpcode() == G_SMULH)
     lowerSignedHighProduct(MI, Builder);
+  else if (MI.getOpcode() == G_BITCAST)
+    legalizeBitcast(MI, Helper);
+  else if (MI.getOpcode() == G_EXTRACT_VECTOR_ELT ||
+           MI.getOpcode() == G_INSERT_VECTOR_ELT) {
+    if (hasConstantIndex(MI, *Builder.getMRI()))
+      return Helper.lowerExtractInsertVectorElt(MI) ==
+             LegalizerHelper::Legalized;
+    legalizeVariableIndex(MI, Helper);
+  } else if (MI.getOpcode() == G_PREFETCH)
+    ; // It is only a hint, and no rule can have it.
   else if (MI.getOpcode() == G_MERGE_VALUES) {
     if (!eraseUnusedCopies(MI))
       return false;

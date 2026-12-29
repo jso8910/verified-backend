@@ -44,6 +44,10 @@ public:
     MaxAtomicPromoteWidth = 0;
     MaxAtomicInlineWidth = 0;
     TLSSupported = false;
+    // Must agree with the data layout. Clang uses the size of an element, which
+    // is too much if the ABI aligns `long long` to 4.
+    VectorsAreElementAligned = true;
+    MaxVectorAlign = @MAX_ALIGN@;
   }
 
   void getTargetDefines(const LangOptions &,

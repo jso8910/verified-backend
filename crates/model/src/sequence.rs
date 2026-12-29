@@ -20,8 +20,8 @@ use isa_spec::{
     claim::{Answer, Claim, Defined, Definition, Example, Reason, Unknown},
     evaluator::{EvalError, ReadState},
     instruction_semantics::{
-        Effect, Expr, bool_const, concat, constant, extract, read_memory, read_register, sub,
-        unsigned_less_than,
+        Effect, Expr, bool_const, concat, constant, equal, extract, read_memory, read_register,
+        sub, unsigned_less_than,
     },
     isa_specification::ArchitecturalRegister,
     semantic_matching::BitWord,
@@ -29,14 +29,23 @@ use isa_spec::{
 };
 
 use crate::{
-    TargetModel,
-    context::{Context, all, any, both, constant_value, either, negate, number, same_number},
+    TargetModel, accesses,
+    context::{
+        Context, all, any, both, conjuncts, constant_value, either, negate, number, same_number,
+    },
     form::{
-        Reached, Read, Resolved, choose, encodable, fold, offset, reads, resolve, written_value,
+        Reached, Read, Resolved, choose, chosen, encodable, encodable_after_linking, fold, offset,
+        reads, resolve, written_value,
     },
     instruction::is_multiple,
+    products::{self, Shared},
     refuse_undescribed_effect,
+    relocation::{Relocated, relocated},
 };
+
+/// For showing that the factors of two products are equal. This takes milliseconds
+/// or does not work.
+const FACTORS: Duration = Duration::from_secs(2);
 
 /// What the instructions of a target do, for sequences of them.
 pub struct Semantics<'a> {
@@ -58,15 +67,42 @@ impl<'a> Semantics<'a> {
         self.context.unknown(number, width)
     }
 
+    /// Whether the ISA has an encoding of a form with these raw operands, for some
+    /// choice of those that are `None`.
+    pub fn encodable(&self, form: usize, operands: &[Option<Expr>]) -> Expr {
+        encodable(&self.model.syntax.forms[form], operands)
+    }
+
+    /// The raw bits that a relocation leaves in an operand for a value of 32 bits,
+    /// which is what the relocation's formula gives. `relocation` is an index in
+    /// the ABI's list, and one of those that the model names for the operand.
+    pub fn relocated(
+        &self,
+        form: usize,
+        operand: usize,
+        relocation: usize,
+        value: &Expr,
+    ) -> Result<Relocated, String> {
+        let known = &self.model.instructions[form].operands[operand].relocations;
+        if !known.contains(&relocation) || value.expr_width() != Some(32) {
+            return Err("the operand cannot hold such an address".into());
+        }
+        let form = &self.model.syntax.forms[form];
+        let relocation = &self.model.abi.elf.relocations[relocation];
+        Ok(relocated(&self.context, form, operand, relocation, value))
+    }
+
     /// The empty sequence, in a state that nothing is known about.
     pub fn sequence(&self) -> Sequence<'_> {
         Sequence {
             semantics: self,
             length: 0,
+            start: read_register(number(self.context.machine.isa.pc), 32),
             size: 0,
             definitions: vec![],
-            given: 0,
+            given: None,
             names: HashMap::new(),
+            possible: bool_const(true),
             register_writes: vec![],
             memory_writes: vec![],
             memory_reads: vec![],
@@ -79,8 +115,10 @@ impl<'a> Semantics<'a> {
     /// them leave the same value in a register.
     ///
     /// First shows, under the assumptions, that every sequence meets its
-    /// [requirements](Sequence::requirements). `limit` is for all of this
-    /// together.
+    /// [requirements](Sequence::requirements). Then asks about each part of the
+    /// conclusion by itself, if it is a conjunction. `limit` is for all of this
+    /// together. The conclusion is only about what a compiler can do with
+    /// [`Sequence::place`].
     ///
     /// These are errors:
     ///
@@ -122,9 +160,21 @@ impl<'a> Semantics<'a> {
             let all = sequence.requirements.iter();
             all.map(move |requirement| (Some((index, requirement)), &requirement.holds))
         });
-        let parts: Vec<_> = requirements.chain([(None, conclusion)]).collect();
+        let mut conclusions = vec![];
+        conjuncts(conclusion, &mut conclusions);
+        if conclusions.is_empty() {
+            // It is always true, but the assumptions can still be a contradiction.
+            conclusions.push(conclusion.clone());
+        }
+        let conclusions = conclusions.iter().map(|part| (None, part));
+        let parts: Vec<_> = requirements.chain(conclusions).collect();
+        // These have values that instructions calculate. So they can only be
+        // assumptions once the requirements hold. Each requirement already says
+        // that it is about what was possible up to its instruction.
+        let possible = sequences.iter().map(|sequence| sequence.possible.clone());
+        let possible: Vec<_> = assumptions.iter().cloned().chain(possible).collect();
         let needed = |parts: &[&Expr]| {
-            let used: Vec<_> = assumptions
+            let used: Vec<_> = possible
                 .iter()
                 .chain(parts.iter().copied())
                 .cloned()
@@ -137,16 +187,59 @@ impl<'a> Semantics<'a> {
         needed(&Vec::from_iter(parts.iter().map(|(_, part)| *part)))?;
         for (requirement, part) in parts {
             let definitions = needed(&[part])?;
-            let claim = Claim {
-                definitions: &definitions,
-                assumptions,
-                conclusion: part,
-                data_endianness: self.model.machine.data_endianness,
+            let assumptions = match requirement {
+                Some(_) => assumptions,
+                None => &possible,
             };
-            let left = deadline.map_or(limit, |deadline| {
-                deadline.saturating_duration_since(Instant::now())
-            });
-            let answer = claim.check(left).map_err(|error| error.to_string())?;
+            let left = || {
+                deadline.map_or(limit, |deadline| {
+                    deadline.saturating_duration_since(Instant::now())
+                })
+            };
+            let check = |definitions: &[Definition], conclusion: &Expr, limit| {
+                let claim = Claim {
+                    definitions,
+                    assumptions,
+                    conclusion,
+                    data_endianness: self.model.machine.data_endianness,
+                };
+                claim.check(limit).map_err(|error| error.to_string())
+            };
+            let shared = Shared::new(
+                &definitions,
+                part,
+                || self.context.new_name(),
+                |conditions, a, b| {
+                    // These can have names of other products already. Nothing is
+                    // known about those here, so this shows more than needed.
+                    let applies = all(conditions.iter().cloned());
+                    let are_equal = either(negate(applies), equal(a.clone(), b.clone()));
+                    let answer = check(&definitions, &are_equal, left().min(FACTORS));
+                    answer == Ok(Answer::AlwaysTrue)
+                },
+            );
+            let answer = match shared {
+                None => check(&definitions, part, left())?,
+                Some(shared) => {
+                    let conclusion = &shared.conclusion;
+                    // Whether the assumptions can be true must not depend on
+                    // products that nothing is known about.
+                    let is_general = !products::are_in(assumptions, &needed(&[])?);
+                    let general = is_general.then(|| {
+                        let definitions = shared.without_products();
+                        check(&definitions, conclusion, left() / 2)
+                    });
+                    match general.transpose()? {
+                        Some(Answer::AlwaysTrue) => Answer::AlwaysTrue,
+                        _ => match check(&shared.definitions, conclusion, left())? {
+                            // The products are only equal where the assumptions are
+                            // true. So an example must come from the claim itself.
+                            Answer::Counterexample(_) => check(&definitions, part, left())?,
+                            answer => answer,
+                        },
+                    }
+                }
+            };
             let requirement = requirement.map(|(index, requirement)| (index, requirement.clone()));
             return Ok(match (answer, requirement) {
                 (Answer::AlwaysTrue, _) => continue,
@@ -243,6 +336,8 @@ pub struct RegisterWrite {
     /// The register's number, which can depend on unknown operands.
     pub register: Expr,
     pub value: Expr,
+    /// Whether [`Sequence::place`] did this, just before the instruction.
+    is_placed: bool,
 }
 
 /// A store, wherever it goes. Stores to the stack are like all others.
@@ -286,6 +381,12 @@ pub enum RequirementKind {
     /// Every access that the instruction makes is aligned, if the machine needs
     /// that.
     Aligned,
+    /// The effects have every access to memory that the instruction makes. The
+    /// specification leaves out a load into a register that never changes, but a
+    /// processor may still make it.
+    Accesses,
+    /// No value is [placed](Sequence::place) in the PC before the instruction.
+    Placed,
     /// A manual defines what the instruction does, for the operands and the state
     /// that it gets. Otherwise nothing about its effects may be relied on, even if
     /// nobody uses its result. The text says when it is not defined, such as "the
@@ -309,18 +410,28 @@ pub enum RequirementKind {
 /// instruction reads that plus the machine's offset. Delay slots are not
 /// modelled. A jump writes the PC at once, so the instructions in its slots are
 /// not part of the sequence.
+///
+/// The instructions stand one after another in memory, unless
+/// [`Sequence::place`] says otherwise.
 #[derive(Clone)]
 pub struct Sequence<'s> {
     semantics: &'s Semantics<'s>,
     /// Number of instructions.
     length: usize,
-    /// Their size in bytes.
+    /// The address of the first instruction, or of the first one after
+    /// [`Self::place`].
+    start: Expr,
+    /// The size in bytes of the instructions from there on.
     size: i64,
     definitions: Vec<Definition>,
-    /// How many of them are from before the first instruction.
-    given: usize,
+    /// How many of them are from before the first instruction. `None` if there is
+    /// nothing after that yet.
+    given: Option<usize>,
     /// The name of each value that has one.
     names: HashMap<Expr, Expr>,
+    /// Whether every register gets only one value in each [`Self::place`]. The
+    /// [requirements](Self::requirements) and conclusions are only about this case.
+    possible: Expr,
     /// In the order in which they happen.
     register_writes: Vec<RegisterWrite>,
     memory_writes: Vec<MemoryWrite>,
@@ -331,10 +442,7 @@ pub struct Sequence<'s> {
 impl Sequence<'_> {
     /// Definitions that depend on no instruction.
     fn given(&self) -> &[Definition] {
-        match self.length {
-            0 => &self.definitions,
-            _ => &self.definitions[..self.given],
-        }
+        &self.definitions[..self.given.unwrap_or(self.definitions.len())]
     }
 
     /// A state before the sequence, with which the evaluator can calculate every
@@ -344,14 +452,16 @@ impl Sequence<'_> {
         Defined::new(state, &self.definitions, order)
     }
 
-    /// Every write to a register, in the order in which they happen.
+    /// Every write of an instruction to a register, in the order in which they
+    /// happen.
     pub fn register_writes(&mut self) -> Vec<RegisterWrite> {
         let writes = self.register_writes.clone().into_iter();
+        let writes = writes.filter(|write| !write.is_placed);
         let writes = writes.map(|write| RegisterWrite {
-            instruction: write.instruction,
             condition: self.result(write.condition),
             register: self.result(write.register),
             value: self.result(write.value),
+            ..write
         });
         writes.collect()
     }
@@ -399,8 +509,7 @@ impl Sequence<'_> {
     }
 
     fn end(&self) -> Expr {
-        let pc = self.semantics.context.machine.isa.pc;
-        offset(read_register(number(pc), 32), self.size)
+        offset(self.start.clone(), self.size)
     }
 
     /// The value of a register after the sequence. Its number can be unknown.
@@ -476,6 +585,18 @@ impl Sequence<'_> {
     ///
     /// After an error, the sequence is as before.
     pub fn push(&mut self, form: usize, operands: &[Expr]) -> Result<(), String> {
+        self.push_linked(form, operands, &[])
+    }
+
+    /// Like [`Self::push`], for an instruction in which the linker has filled the
+    /// operands with the positions in `linked`. Those can have a value that the
+    /// assembler would write as another instruction.
+    pub fn push_linked(
+        &mut self,
+        form: usize,
+        operands: &[Expr],
+        linked: &[usize],
+    ) -> Result<(), String> {
         let model = self.semantics.model;
         let context = &self.semantics.context;
         let syntax = &model.syntax.forms[form];
@@ -485,15 +606,12 @@ impl Sequence<'_> {
         if !widths.eq(operands.iter().map(Expr::expr_width)) {
             return Err(at("the operands do not have the widths of its fields"));
         }
-        let chosen = operands.iter().map(|operand| match operand {
-            Expr::Const { value, .. } => Some(*value as u64),
-            _ => None,
-        });
-        let chosen: Vec<_> = chosen.collect();
+        let chosen: Vec<_> = operands.iter().map(chosen).collect();
         let resolved = resolve(context, syntax, &chosen)?;
         let Resolved {
             effects, undefined, ..
         } = resolved.ok_or_else(|| at("the ISA does not allow these operands"))?;
+        let kept = accesses::conditions(context, syntax, &chosen)?;
         let reads = reads(context, &effects, &undefined);
         let operands_named = |index: usize| {
             let kind = &syntax.operands[index].operand.kind;
@@ -502,14 +620,12 @@ impl Sequence<'_> {
         };
         check_widths(context, operands_named, &effects, &reads).map_err(|e| at(&e))?;
 
-        if self.length == 0 {
-            self.given = self.definitions.len();
-        }
+        self.given.get_or_insert(self.definitions.len());
         self.require_that_the_last_one_continues();
         let instruction = self.length;
         let operands = operands.iter().map(|operand| self.name(operand.clone()));
         let operands: Vec<_> = operands.collect();
-        let encodable = encodable(syntax, &chosen, &operands);
+        let encodable = encodable_after_linking(context, syntax, &operands, linked);
         self.require(instruction, RequirementKind::Encodable, encodable);
 
         // All reads are from the state before the instruction, so its own writes
@@ -553,6 +669,7 @@ impl Sequence<'_> {
                     condition,
                     register: part(register),
                     value: part(value),
+                    is_placed: false,
                 }),
                 Effect::WriteMemory {
                     address,
@@ -579,8 +696,11 @@ impl Sequence<'_> {
             });
             self.require(instruction, RequirementKind::Aligned, all(aligned));
         }
-        // They are about the state before the instruction, which does not have
+        // These are about the state before the instruction, which does not have
         // its writes yet.
+        let kept = kept.iter().map(|part| self.insert(part, &operands));
+        let kept = all(kept.collect::<Vec<_>>());
+        self.require(instruction, RequirementKind::Accesses, kept);
         for case in undefined {
             let condition = self.insert(&case.condition, &operands);
             let kind = RequirementKind::Defined(case.reason);
@@ -594,7 +714,59 @@ impl Sequence<'_> {
         Ok(())
     }
 
+    /// Lets a compiler insert other instructions before the next one, which is
+    /// then at `address`. They put each of `values` in the register with the
+    /// number in front of it, all at the same time. This includes values that are
+    /// there already.
+    ///
+    /// Two of the numbers can be the same, but the compiler never puts different
+    /// values into one register. So nothing has to hold where that would happen.
+    ///
+    /// What the inserted instructions do otherwise must not matter: to the
+    /// compiler, only the registers with these numbers are in use.
+    pub fn place(&mut self, address: &Expr, values: &[(Expr, Expr)]) -> Result<(), String> {
+        for (register, value) in values {
+            let mut nameable = self.semantics.context.nameable(register);
+            if value.expr_width() != Some(32) || !nameable.any(|r| r.width == 32) {
+                return Err(format!("{register:?} cannot hold the value"));
+            }
+        }
+        if address.expr_width() != Some(32) {
+            return Err("an address must have 32 bits".into());
+        }
+        self.given.get_or_insert(self.definitions.len());
+        self.require_that_the_last_one_continues();
+        let named = values.iter().map(|(register, value)| {
+            let [register, value] = [register, value].map(|part| self.name(part.clone()));
+            (register, value)
+        });
+        let named: Vec<_> = named.collect();
+        for (index, (a, first)) in named.iter().enumerate() {
+            for (b, second) in &named[index + 1..] {
+                let same_value = same_number(first, second);
+                let agree = either(negate(same_number(a, b)), same_value);
+                self.possible = both(self.possible.clone(), agree);
+            }
+        }
+        self.possible = self.name(self.possible.clone());
+        let pc = number(self.semantics.context.machine.isa.pc);
+        let is_pc = any(named.iter().map(|(register, _)| same_number(register, &pc)));
+        self.require(self.length, RequirementKind::Placed, negate(is_pc));
+        let writes = named.into_iter().map(|(register, value)| RegisterWrite {
+            instruction: self.length,
+            condition: bool_const(true),
+            register,
+            value,
+            is_placed: true,
+        });
+        self.register_writes.extend(writes);
+        self.start = self.name(address.clone());
+        self.size = 0;
+        Ok(())
+    }
+
     fn require(&mut self, instruction: usize, kind: RequirementKind, holds: Expr) {
+        let holds = either(negate(self.possible.clone()), holds);
         if constant_value(&holds) != Some(BitWord::bool(true)) {
             let holds = self.result(holds);
             self.requirements.push(Requirement {

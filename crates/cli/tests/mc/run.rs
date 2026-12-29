@@ -1,5 +1,6 @@
 //! Runs compiled functions and C programs in the simulator.
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -8,16 +9,20 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use isa_spec::machine::Endianness;
+use isa_spec::{
+    instruction_semantics::{Effect, constant, register_field, select},
+    isa_specification::Undefined,
+    machine::Endianness,
+};
 use model::TargetModel;
-use sim::{Caller, Exit, Program};
+use sim::{Caller, Exit, Options, Program, Reason};
 
 use crate::{
     codegen::return_mir,
-    tools::{ElfFile, Tools, run_limited},
+    tools::{ElfFile, InstalledClang, Mistake, Tools, decode, run_limited, set_machine_number},
 };
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
@@ -56,7 +61,7 @@ pub fn compile(
     // The tests call single functions, so there is no program to start.
     let options = ["--entry=0", "--defsym=main=0"];
     load(
-        model,
+        model.machine,
         tools,
         &link(tools, name, &[object], libraries, &options),
     )
@@ -98,8 +103,8 @@ fn try_link(
     }
 }
 
-fn load(model: &TargetModel, tools: &Tools, program: &Path) -> Program {
-    Program::load(model.machine, &tools.abi, &fs::read(program).unwrap()).unwrap()
+fn load(machine: &isa_spec::machine::Machine, tools: &Tools, program: &Path) -> Program {
+    Program::load(machine, &tools.abi, &fs::read(program).unwrap()).unwrap()
 }
 
 /// Calls a function and returns the contents of the result registers.
@@ -189,10 +194,13 @@ pub fn compile_file(
         object.to_str().unwrap(),
     ];
     let run = tools.try_clang(&[&arguments, options, &[&include]].concat(), file)?;
-    match run.success {
-        true => Ok(object),
-        false => Err(run.errors),
+    if !run.success {
+        return Err(run.errors);
     }
+    if tools.installed_clang.is_some() {
+        set_machine_number(&object, tools.abi.elf.machine);
+    }
+    Ok(object)
 }
 
 /// Where source code from others is: in the directory that `variable` names, or
@@ -227,6 +235,19 @@ enum Machine<'a> {
     /// QEMU knows the ISA from its own source, not from ours.
     Qemu(Qemu),
 }
+
+/// The reason that the Lanai specification gives.
+const UNDEFINED_SHIFT: &str = "the shift amount in Rs2 is not from -31 to 31";
+/// Easy to recognize in a wrong result, and no address of a program.
+const MEANINGLESS: u128 = 0x5bad_f00d;
+
+/// The limits for programs that are known to run long. All others get less, so that
+/// a program that hangs stops soon.
+const LARGE: Options = Options {
+    max_steps: 4_000_000_000,
+    max_time: Duration::from_secs(45 * 60),
+    records_executed: false,
+};
 
 struct Qemu {
     command: &'static str,
@@ -273,20 +294,28 @@ impl Machine<'_> {
         library
     }
 
-    fn run(&self, tools: &Tools, program: &Path) -> Result<Exit, String> {
+    fn run(&self, tools: &Tools, program: &Path, is_large: bool) -> Result<Exit, String> {
         match self {
             Self::Simulator(model) => {
-                let exit = load(model, tools, program).run(500_000_000);
+                let mut options = match is_large {
+                    true => LARGE,
+                    false => Options::steps(500_000_000),
+                };
+                options.records_executed = tools.installed_clang.is_some();
+                let run = |machine| load(machine, tools, program).run_with(options);
+                let exit = match (run(model.machine), &tools.installed_clang) {
+                    (Err(failure), Some(clang))
+                        if failure.reason == Reason::Undefined(UNDEFINED_SHIFT.into()) =>
+                    {
+                        clang.undefined.fetch_add(1, Ordering::Relaxed);
+                        run(&clang.machine)
+                    }
+                    (exit, _) => exit,
+                };
                 exit.map_err(|failure| failure.to_string())
             }
             Self::Qemu(qemu) => {
-                let mut elf = fs::read(program).unwrap();
-                let number = match elf[5] {
-                    1 => qemu.machine_number.to_le_bytes(),
-                    _ => qemu.machine_number.to_be_bytes(),
-                };
-                elf[18..20].copy_from_slice(&number);
-                fs::write(program, elf).unwrap();
+                set_machine_number(program, qemu.machine_number);
                 let mut permissions = fs::metadata(program).unwrap().permissions();
                 permissions.set_mode(0o755);
                 fs::set_permissions(program, permissions).unwrap();
@@ -296,6 +325,7 @@ impl Machine<'_> {
                         status: status as u32,
                         output: run.stdout,
                         steps: 0,
+                        executed: None,
                     }),
                     None => Err(String::from_utf8_lossy(&run.stderr).into()),
                 }
@@ -321,6 +351,8 @@ pub struct Test {
     pub expected: Option<Result<Vec<u8>, String>>,
     /// For the linker.
     pub options: &'static [&'static str],
+    /// Whether the simulator gives it more instructions.
+    pub is_large: bool,
     /// For a program that does not count. It must fail in the known way, so that the
     /// list of these programs stays true.
     pub excuse: Option<Excuse>,
@@ -351,12 +383,22 @@ impl Test {
             (Err(error), None) => Some(error.clone()),
             (Ok(_), Some(excuse)) => Some(format!("it works. {}", excuse.why)),
             (Err(error), Some(excuse)) => {
-                let is_known = excuse.errors.iter().any(|known| error.contains(known));
+                let is_known = excuse.errors.iter().any(|known| has_text(error, known));
                 (!is_known).then(|| format!("another error than listed: {error}"))
             }
             (Ok(_), None) => None,
         }
     }
+}
+
+/// Whether an error contains a text. The number at the end of a text must be the
+/// whole number in the error, so that exit status 1 is not also 134.
+fn has_text(error: &str, text: &str) -> bool {
+    let ends_in_digit = |text: &str| text.ends_with(|c: char| c.is_ascii_digit());
+    error.match_indices(text).any(|(start, _)| {
+        let rest = &error[start + text.len()..];
+        !(ends_in_digit(text) && rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
 }
 
 #[test]
@@ -372,6 +414,7 @@ fn bad_results_are_problems() {
         objects: Ok(vec![]),
         expected: expected.map(|output| Ok(output.to_vec())),
         options: &[],
+        is_large: false,
         excuse: is_listed.then(|| excuse.clone()),
     };
     let problem = |test: Test, status: u32| {
@@ -379,6 +422,7 @@ fn bad_results_are_problems() {
             status,
             output: b"1\n2\n".to_vec(),
             steps: 0,
+            executed: None,
         };
         test.problem(&test.check(&exit))
     };
@@ -397,8 +441,10 @@ fn bad_results_are_problems() {
     assert_eq!(problem(unknown, 0), Some("the host failed".to_owned()));
     // A listed program must fail in the known way.
     assert_eq!(problem(test(None, true), 134), None);
-    let other = Some("another error than listed: exit status 2".to_owned());
-    assert_eq!(problem(test(None, true), 2), other);
+    for status in [1, 2, 13, 1341] {
+        let other = format!("another error than listed: exit status {status}");
+        assert_eq!(problem(test(None, true), status), Some(other));
+    }
     let works = Some("it works. Left out: a reason".to_owned());
     assert_eq!(problem(test(None, true), 0), works);
 }
@@ -414,15 +460,20 @@ fn first_line(problem: &str) -> &str {
     }
 }
 
+/// Indexes of forms in the syntax table.
+type Forms = BTreeSet<usize>;
+
 /// Runs programs in the simulator, and also in QEMU if it has the ISA. Writes
 /// how many instructions each one executes, its size in bytes and the seconds
-/// that the simulator needs to a file for `scripts/compare-quality.sh`.
-pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) {
+/// that the simulator needs to a file for `scripts/compare-quality.sh`. Returns
+/// the forms that ran in the simulator, if the installed Clang compiled them.
+pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) -> Forms {
     let machines = [
         Some(Machine::Simulator(model)),
         qemu(isa).map(Machine::Qemu),
     ];
     let mut problems = vec![];
+    let forms = Mutex::new(Forms::new());
     for machine in machines.into_iter().flatten() {
         // Left-out programs may have undefined behavior, so they can work in one
         // machine by accident. Only the simulator decides.
@@ -441,10 +492,16 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             let name = format!("{kind}-{}", test.name);
             let program = try_link(tools, &name, objects, &library, test.options)?;
             let start = Instant::now();
-            let exit = machine.run(tools, &program)?;
+            let exit = machine.run(tools, &program, test.is_large)?;
             let seconds = start.elapsed().as_secs_f64();
             test.check(&exit)?;
-            Ok((exit.steps, ElfFile::read(&program).text.len(), seconds))
+            let elf = ElfFile::read(&program);
+            let ran = exit.executed.iter().flatten().filter_map(|address| {
+                let bytes = &elf.text[(address - elf.text_address) as usize..];
+                Some(decode(model, bytes)?.0.form)
+            });
+            forms.lock().unwrap().extend(ran);
+            Ok((exit.steps, elf.text.len(), seconds))
         });
         if let Machine::Simulator(_) = machine {
             let quality = tests.iter().zip(&found).filter_map(|(test, result)| {
@@ -476,6 +533,102 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
         "{first}\nEverything: {}",
         all.display()
     );
+    forms.into_inner().unwrap()
+}
+
+/// Runs the programs again, compiled by the backend for Lanai that Clang has
+/// from Google. It does not use our specification, so a program that goes wrong
+/// can show a mistake in it. Prints which forms ran.
+///
+/// Its programs also shift by amounts that the manual leaves undefined, and then
+/// do not use the result. Only for them, such a shift writes [`MEANINGLESS`], so
+/// a program that does use it goes wrong.
+pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
+    if isa != "lanai" {
+        return;
+    }
+    let mut machine = model.machine.clone();
+    for name in ["sh_rr", "sha_rr"] {
+        let mut instructions = machine.isa.instructions.iter_mut();
+        let instruction = instructions.find(|i| i.name == name).unwrap();
+        let mut condition = None;
+        for form in &mut instruction.forms {
+            let is_shift = |case: &Undefined| case.reason == UNDEFINED_SHIFT;
+            let index = form.undefined.iter().position(is_shift).unwrap();
+            condition = Some(form.undefined.remove(index).condition);
+        }
+        for effect in &mut instruction.effects {
+            let Effect::WriteRegister {
+                register, value, ..
+            } = effect
+            else {
+                panic!("a shift only writes registers");
+            };
+            // All others are flags.
+            let width = if *register == register_field("rd") {
+                32
+            } else {
+                1
+            };
+            let meaningless = constant(MEANINGLESS & ((1 << width) - 1), width);
+            *value = select(condition.clone().unwrap(), meaningless, value.clone());
+        }
+    }
+    let mistake = |why: &str, error: &str, programs| Mistake {
+        excuse: Excuse {
+            why: format!("Clang compiles it wrongly: {why}"),
+            errors: vec![error.to_owned()],
+        },
+        programs,
+    };
+    let tools = tools.with_installed_clang(InstalledClang {
+        target: "lanai",
+        machine,
+        undefined: AtomicUsize::new(0),
+        mistakes: vec![
+            mistake(
+                "`va_arg` reads a pointer where the caller passed a small struct itself",
+                "?1",
+                &["varargs-O0", "varargs-O1", "varargs-O2", "varargs-Os"],
+            ),
+            mistake(
+                "with more than 32 KiB of variables, the address of one overwrites the value \
+                 to store",
+                "?2",
+                &[
+                    "long_branch-O0",
+                    "debug_info-O0",
+                    "debug_info-O1",
+                    "debug_info-O2",
+                    "debug_info-Os",
+                ],
+            ),
+            mistake(
+                "vectors on the stack are aligned to 16 bytes, but the stack only to 8, and an \
+                 `or` calculates the address",
+                "?3",
+                &[
+                    "volatile_structs-O1",
+                    "volatile_structs-O2",
+                    "volatile_structs-Os",
+                ],
+            ),
+        ],
+    });
+    let mut used = check_programs(isa, model, &tools);
+    used.extend(check_embench(isa, model, &tools));
+    let undefined = tools
+        .installed_clang
+        .unwrap()
+        .undefined
+        .load(Ordering::Relaxed);
+    println!("{undefined} programs shift by an amount that the manual leaves undefined");
+    let forms = model.syntax.forms.iter().enumerate();
+    let (used, unused): (Vec<_>, Vec<_>) = forms.partition(|(index, _)| used.contains(index));
+    for (forms, what) in [(used, "ran"), (unused, "did not run")] {
+        let names: Vec<_> = forms.iter().map(|(_, form)| &*form.form.name).collect();
+        println!("{} forms {what}: {}", names.len(), names.join(" "));
+    }
 }
 
 /// The entries of a directory, sorted.
@@ -524,30 +677,53 @@ pub fn host_output(
 
 /// Compiles the programs in `tests/c` for the target and for this machine, and
 /// compares what they print.
-pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) {
+pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
     let mut files = c_files(Path::new(PROGRAMS));
     files.retain(|path| !path.ends_with("runtime.c"));
+    if tools.installed_clang.is_some() {
+        files.retain(|path| !path.ends_with("vector_layout.c"));
+        println!("skipped vector_layout, which checks how our own compiler aligns vectors");
+    }
     let expected = in_parallel(&files, |file| {
         host_output(tools, stem(file), std::slice::from_ref(file), &[])
     });
     let mut tests = vec![];
     for level in ["-O0", "-O1", "-O2", "-Os"] {
         let objects = compile_c(tools, &format!("program{level}-"), &files, &[level]);
+        // Debug information must not change the program. Our compiler leaves it out,
+        // but the installed one writes it into the object file.
+        let options: &[&str] = match tools.installed_clang {
+            None => &["-g", "-gline-tables-only"],
+            Some(_) => &[],
+        };
+        for option in options {
+            let debug = compile_c(tools, &format!("debug{level}-"), &files, &[level, option]);
+            for (object, debug) in objects.iter().zip(debug) {
+                // A program that does not compile fails below.
+                let Ok(object) = object else { continue };
+                let debug = debug.unwrap_or_else(|error| panic!("{error}"));
+                let name = debug.display();
+                let same = fs::read(object).unwrap() == fs::read(&debug).unwrap();
+                assert!(same, "{name} is another program with {option}");
+            }
+        }
         for ((file, object), expected) in files.iter().zip(objects).zip(&expected) {
+            let name = format!("{}{level}", stem(file));
             tests.push(Test {
-                name: format!("{}{level}", stem(file)),
+                excuse: tools.excuse(&name),
+                name,
                 objects: object.map(|object| vec![object]),
                 expected: Some(expected.clone()),
                 options: &[],
-                excuse: None,
+                is_large: false,
             });
         }
     }
-    run_all(isa, model, tools, "C", &tests);
+    run_all(isa, model, tools, "C", &tests)
 }
 
 /// Runs the programs of Embench, which check their results themselves.
-pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) {
+pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
     let embench = source("VB_EMBENCH", "embench/embench-iot");
     let [support, sources] = ["support", "src"].map(|name| embench.join(name));
     let own = Path::new(PROGRAMS).with_file_name("embench");
@@ -583,14 +759,16 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) {
         for program in &programs {
             let name = program.file_name().unwrap().to_str().unwrap();
             let objects = compile(&format!("{name}-"), &c_files(program));
+            let name = format!("{name}{level}");
             tests.push(Test {
-                name: format!("{name}{level}"),
+                excuse: tools.excuse(&name),
+                name,
                 objects: objects.map(|objects| [objects, common.clone()].concat()),
                 expected: Some(Ok(vec![])),
                 options: &[],
-                excuse: None,
+                is_large: false,
             });
         }
     }
-    run_all(isa, model, tools, "Embench", &tests);
+    run_all(isa, model, tools, "Embench", &tests)
 }

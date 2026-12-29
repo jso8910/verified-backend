@@ -4,14 +4,19 @@
 //!
 //! - `vb_output`: a 1-byte store here appends to the output.
 //! - `vb_exit`: a 4-byte store here ends the program with that status.
-//! - `vb_stack_top`: the upper end of the stack. 1 MiB below it is the stack.
+//! - `vb_stack_top`: the end of the stack, which has 1 MiB.
 //!
 //! The simulator uses the same specification as the generator, so it finds
 //! mistakes of the generator but not of the specification.
 mod load;
 mod state;
 
-use std::{collections::HashMap, fmt};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    fmt,
+    time::{Duration, Instant},
+};
 
 use isa_abi::{
     Abi,
@@ -76,6 +81,28 @@ pub struct Exit {
     pub status: u32,
     pub output: Vec<u8>,
     pub steps: u64,
+    /// The addresses of all instructions that ran, if they are wanted.
+    pub executed: Option<HashSet<u32>>,
+}
+
+/// How a program runs.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub max_steps: u64,
+    pub max_time: Duration,
+    /// Whether to collect the addresses of the instructions that run.
+    pub records_executed: bool,
+}
+
+impl Options {
+    /// Only a limit for the number of instructions.
+    pub fn steps(max_steps: u64) -> Self {
+        Self {
+            max_steps,
+            max_time: Duration::MAX,
+            records_executed: false,
+        }
+    }
 }
 
 /// A function that returned and kept what the ABI says it must.
@@ -85,6 +112,8 @@ pub struct Call {
     pub results: Vec<u32>,
     pub output: Vec<u8>,
     pub steps: u64,
+    /// The address and the size in bytes of each load and store, in order.
+    pub accesses: Vec<(u32, u16)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +141,7 @@ pub enum Reason {
     /// The manual does not define the instruction if this holds, as it does.
     Undefined(String),
     StepLimit,
+    TimeLimit,
     /// A called function ended the program.
     Exited(u32),
     /// A called function returned with another value in this register.
@@ -122,6 +152,9 @@ pub enum Reason {
 
 /// Stack that belongs to the caller of [`Program::call`].
 const CALLER_BYTES: u32 = 256;
+
+/// How many instructions run between two looks at the clock.
+const STEPS_PER_CHECK: u64 = 100_000;
 
 impl Caller<'_> {
     /// Like [`Program::call`].
@@ -147,19 +180,23 @@ impl Program {
 
     /// Runs from the entry point until the program exits.
     pub fn run(&self, max_steps: u64) -> Result<Exit, Failure> {
+        self.run_with(Options::steps(max_steps))
+    }
+
+    pub fn run_with(&self, options: Options) -> Result<Exit, Failure> {
         let mut state = State::new(self);
         state.set(self.machine.isa.pc, self.entry);
-        // The entry point is a C function, which relies on the alignment that the
-        // stack pointer has after a call.
+        // As after a call, so that the entry point can be a compiled function.
         let registers = &self.abi.registers;
-        let pushed = registers.return_address.pushed_bytes();
-        state.set(registers.stack_pointer, self.stack_top - pushed);
+        let sp = self.stack_top - registers.return_address.pushed_bytes();
+        state.set(registers.stack_pointer, sp);
         self.set_constants(&mut state);
-        let (status, steps) = self.steps(&mut self.runner(), &mut state, None, max_steps)?;
+        let (status, steps) = self.steps(&mut self.runner(), &mut state, None, options)?;
         Ok(Exit {
             status: status.expect("only an exit stops the program"),
             output: state.output,
             steps,
+            executed: state.executed,
         })
     }
 
@@ -201,6 +238,7 @@ impl Program {
     ) -> Result<Call, Failure> {
         let registers = &self.abi.registers;
         let mut state = State::new(self);
+        state.accesses = Some(RefCell::default());
         assert!(arguments.len() <= self.abi.call.arguments.len());
         for (&register, &value) in self.abi.call.arguments.iter().zip(arguments) {
             state.set(register, value);
@@ -235,7 +273,8 @@ impl Program {
         kept.push((registers.stack_pointer, return_sp));
         let stack = state.bytes_at(return_sp).to_vec();
 
-        let (status, steps) = self.steps(runner, &mut state, Some(return_address), max_steps)?;
+        let options = Options::steps(max_steps);
+        let (status, steps) = self.steps(runner, &mut state, Some(return_address), options)?;
         let fail = |reason| Err(self.failure(reason, &state, steps));
         if let Some(status) = status {
             return fail(Reason::Exited(status));
@@ -251,8 +290,14 @@ impl Program {
             return fail(Reason::Stack(address));
         }
         let results = self.abi.call.results.iter();
+        let results = results.map(|&register| state.get(register)).collect();
+        let accesses = state.accesses.expect("they are wanted").into_inner();
         Ok(Call {
-            results: results.map(|&register| state.get(register)).collect(),
+            results,
+            accesses: accesses
+                .into_iter()
+                .map(|(_, a, bytes)| (a, bytes))
+                .collect(),
             output: state.output,
             steps,
         })
@@ -265,8 +310,11 @@ impl Program {
         runner: &mut Runner,
         state: &mut State,
         stop: Option<u32>,
-        max_steps: u64,
+        options: Options,
     ) -> Result<(Option<u32>, u64), Failure> {
+        let Options { max_steps, .. } = options;
+        let start = Instant::now();
+        state.executed = options.records_executed.then(HashSet::new);
         for steps in 0..=max_steps {
             if let Some(status) = state.exit_status() {
                 return Ok((Some(status), steps));
@@ -277,10 +325,20 @@ impl Program {
             if steps == max_steps {
                 break;
             }
+            // Asking for the time at every step would be slow.
+            if steps.is_multiple_of(STEPS_PER_CHECK) && start.elapsed() >= options.max_time {
+                return Err(self.failure(Reason::TimeLimit, state, steps));
+            }
+            state.step = steps;
             let pc = state.get(self.machine.isa.pc);
             let reason = match runner.step(state) {
                 // The hardware may do something else than the specification.
-                Ok(step) => step.undefined.map(Reason::Undefined),
+                Ok(step) => {
+                    if let Some(executed) = &mut state.executed {
+                        executed.insert(pc);
+                    }
+                    step.undefined.map(Reason::Undefined)
+                }
                 Err(error) => Some(self.reason(error)),
             };
             if let Some(reason) = reason {
@@ -396,6 +454,7 @@ impl fmt::Display for Reason {
                 write!(f, "the manual does not define the instruction if {case}")
             }
             Self::StepLimit => f.write_str("the program did not finish"),
+            Self::TimeLimit => f.write_str("the program needs too much time"),
             Self::Exited(status) => write!(f, "the function exited with status {status}"),
             Self::Register(name) => write!(f, "the function did not restore {name}"),
             Self::Stack(address) => {

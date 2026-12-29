@@ -15,7 +15,7 @@ A compiler that this tool generates refuses these. [Decided](decisions.md#c-feat
 | Most [fixed-point operations](work-list.md#the-catalogue) | An error |
 | Calculations, comparisons and conversions with 128-bit floating point, which some ABIs use for `long double` | An error |
 | Inline assembly | An error |
-| [Calculations with vectors](decisions.md#calculations-with-vectors), passing and returning them, and access to one element with a variable index | An error |
+| [Calculations with vectors](#vectors-in-c), passing and returning them in registers, and vectors of `_Bool` | An error |
 | `setjmp` and `longjmp` | Clang refuses the built-in functions with an error |
 | `__builtin_return_address` and `__builtin_frame_address` | An error |
 | `musttail` calls | An error. Other tail calls become normal calls. |
@@ -24,6 +24,31 @@ A compiler that this tool generates refuses these. [Decided](decisions.md#c-feat
 | Thread-local variables | An error |
 
 [Known failures](../tests/gcc-torture/known-failures.txt) of GCC's tests need some of these.
+
+### Vectors in C
+
+Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for every target:
+
+- Vectors can be copied, and their elements read and written.
+- Calculations with vectors are errors, which name the operation and the function.
+- Functions cannot get or return vectors in registers yet. The error names the function. Large vectors, which go through memory, work.
+- Vectors of `_Bool`, which only Clang has, are an error, also if a program only names the type. Eight elements share a byte in memory, and Clang and LLVM disagree about the size if their number is no multiple of 8.
+- [A vector is aligned like its elements](decisions.md#applying-rules-), also where the ABI says something else:
+
+| ISA | Alignment of vectors in the ABI | Ours |
+|---|---|---|
+| RV32IM | [That of the elements](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/96c634b/riscv-cc.adoc) | The same |
+| ARM | [8, for vectors of 8 and 16 bytes that map to its containerized vectors](https://github.com/ARM-software/abi-aa/blob/47ff1c9/aapcs32/aapcs32.rst) | **Differs** |
+| OpenRISC | 8, for vectors of 8 bytes (table 17-2 of the [manual](https://github.com/openrisc/doc)) | **Differs** |
+| Lanai | We know no document | |
+
+LLVM's own compiler for RISC-V also differs from that ABI: it aligns vectors to their size. If the alignment differs, a structure or array with a vector can have another layout, so code from two compilers must not share it.
+
+This does not affect C without the extension.
+
+### Debug information
+
+`-g` and its variants give the warning "debug information is not supported, and left out". The object file is the same as without them: it has no information about lines, variables or types. So a debugger shows only the machine code and the names of functions. [This is a decision](decisions.md#version-1) for version 1.
 
 ## ISAs
 
@@ -102,3 +127,21 @@ An ISA can have these instructions, but [a sequence](target-model.md#sequences-o
 ### Cases with limits
 
 Two more cases are accepted, with limits. If an instruction with delay slots writes the address after them when it does not jump, and instructions differ in size, the generators cannot tell that this is a conditional branch. An address other than a base register plus an offset is accepted, but the generators cannot use it for stack slots.
+
+## OpenRISC chips without optional instructions
+
+The manual divides instructions into two classes. Every chip has class I, and class II is optional (OpenRISC 1000 Architecture Manual 1.4, table 5-1). **Our OpenRISC compiler needs a chip with all class II instructions that its rules use.** For [the hand-written rules](../tests/unproved-rules/or1k.rules), these are:
+
+- `l.mul`, `l.muli`, `l.div`, `l.divu`
+- `l.ror`, `l.rori`
+- `l.cmov`, `l.ff1`, `l.fl1`
+- `l.extbs`, `l.extbz`, `l.exths`, `l.exthz`
+
+The rules of a later run can need others. On a chip without one of them, a program stops with an illegal instruction.
+
+**An OR1200 with its default settings does not run our programs.** It lacks these, and needs `OR1200_IMPL_ALU_ROTATE` for them:
+
+- `l.ror` and `l.rori`
+- `l.slli`, `l.srli` and `l.srai`, although these are class I. They share an opcode with `l.rori`, and the whole opcode is switched off without rotations. This is so since a change of 20 October 2013 (`26febe3`), which was about `l.ror`, so it is probably a mistake there.
+
+It has all the others. This comes from reading `rtl/verilog/or1200_ctrl.v`, `or1200_alu.v` and `or1200_defines.v` of [the OR1200](https://github.com/openrisc/or1200) at revision `83ac6b4` on 29 December 2026. Nobody simulated the core.

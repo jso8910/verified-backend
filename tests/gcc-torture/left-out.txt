@@ -126,10 +126,14 @@ The start-up code must set all variables again, except those with the attribute 
 (-O1, -O2, -Os) GCC must replace calls of `memcpy` and similar functions with a `_chk` name by simpler ones. It also needs `__builtin_setjmp` or empty inline assembly
 => __builtin_setjmp is not supported for the current target
 => unable to translate instruction: call (
-  builtins-memcpy-chk builtins-memmove-chk builtins-mempcpy-chk builtins-memset-chk
-  builtins-pr23484-chk builtins-sprintf-chk builtins-stpcpy-chk builtins-stpncpy-chk
-  builtins-strcat-chk builtins-strcpy-chk builtins-strncat-chk builtins-strncpy-chk
-  builtins-vsprintf-chk
+  builtins-mempcpy-chk builtins-pr23484-chk builtins-sprintf-chk builtins-stpcpy-chk
+  builtins-strcat-chk builtins-strncat-chk builtins-vsprintf-chk
+
+(-O1, -O2, -Os) The compiler must replace calls of `memcpy` and similar functions with a `_chk` name by simpler ones. GCC 16 also fails at some of these levels without `-fno-tree-dse -fno-tree-loop-distribute-patterns`. It also needs `__builtin_setjmp` or empty inline assembly
+=> __builtin_setjmp is not supported for the current target
+=> unable to translate instruction: call (
+  builtins-memcpy-chk builtins-memmove-chk builtins-memset-chk builtins-stpncpy-chk
+  builtins-strcpy-chk builtins-strncpy-chk
 
 (-O1, -Os) GCC must replace calls of `snprintf` and `vsnprintf` with a `_chk` name by simpler ones. It also needs `__builtin_setjmp`
 => __builtin_setjmp is not supported for the current target
