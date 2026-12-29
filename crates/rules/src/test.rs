@@ -42,7 +42,7 @@ use crate::{
 const ATTEMPTS: usize = 5000;
 
 /// Nearly all inputs are skipped if there are more than this many for each one that
-/// passes. The hand-written rules skip up to 252, see `docs/rules.md`.
+/// passes. The hand-written rules skip up to 268, see `docs/rules.md`.
 const NEARLY_ALL: usize = 1000;
 
 /// Every run gets the same inputs.

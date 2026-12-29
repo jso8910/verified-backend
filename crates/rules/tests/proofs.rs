@@ -5,13 +5,15 @@ mod common;
 use std::{collections::BTreeMap, time::Duration};
 
 use isa_abi::elf::{Range, Relocation};
-use isa_spec::evaluator::evaluate;
-use isa_spec::{evaluator::evaluate, semantic_matching::MachineState};
-use isa_spec::instruction_semantics::{
-    Effect, Expr, OperandRef, Register, add, and_expr, constant, equal, extract, fixed_register,
-    not_expr, read_fixed_register, read_memory, read_register_field, register_field, select, sub,
+use isa_spec::{
+    evaluator::evaluate,
+    instruction_semantics::{
+        Effect, Expr, OperandRef, Register, add, and_expr, constant, equal, extract,
+        fixed_register, not_expr, read_fixed_register, read_memory, read_register_field,
+        register_field, select, sub,
+    },
+    semantic_matching::MachineState,
 };
-use isa_spec::semantic_matching::MachineState;
 use model::{Base, TargetModel};
 use prover::{Answer, NEVER, contradiction, decide, prove};
 use rules::{
