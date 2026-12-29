@@ -1,0 +1,77 @@
+//! A rewrite is correct if the replacement does the same as the pattern, and is
+//! defined wherever the pattern is.
+use std::time::{Duration, Instant};
+
+use isa_spec::instruction_semantics::{bool_const, equal};
+use model::{TargetModel, sequence::Semantics};
+use rules::{
+    Node, Rule,
+    operation::Meaning,
+    tree::{Access, Side, Tree},
+};
+
+use crate::question::{Failure, Guarded, Question, implies, same_accesses};
+
+pub fn prove(
+    model: &TargetModel,
+    rule: &Rule,
+    replacement: &Node,
+    limit: Duration,
+) -> Result<(), Failure> {
+    let deadline = Instant::now().checked_add(limit);
+    let semantics = Semantics::new(model);
+    let mut question = Question::new(model, &semantics, rule)?;
+    rule.pattern.visit(&mut |node| {
+        if let Node::Register(name) = node
+            && !question.values.contains_key(name)
+        {
+            // Rules for the replacement put it in a register, whatever it is.
+            let value = question.unknown(32);
+            question.values.insert(name.clone(), value);
+        }
+    });
+    let pattern = question.describe(&rule.pattern, Side::Pattern)?;
+    let replacement = question.describe(replacement, Side::Replacement)?;
+    // The program never does what is undefined.
+    question.assume(pattern.has_behavior.clone());
+
+    let mut parts = vec![
+        replacement.has_behavior.clone(),
+        implies(&pattern.has_result, replacement.has_result.clone()),
+        same_accesses(&pattern.loads, &always(&replacement.loads)),
+        same_accesses(&stores(&pattern), &always(&stores(&replacement))),
+    ];
+    parts.push(match (&pattern.meaning, &replacement.meaning) {
+        (Meaning::Value(ours), Meaning::Value(theirs))
+        | (Meaning::Store { value: ours, .. }, Meaning::Store { value: theirs, .. })
+            if ours.expr_width() == theirs.expr_width() =>
+        {
+            implies(&pattern.has_result, equal(ours.clone(), theirs.clone()))
+        }
+        // Both have the only label of the pattern.
+        (Meaning::Branch(ours), Meaning::Branch(theirs)) => equal(ours.clone(), theirs.clone()),
+        _ => bool_const(false),
+    });
+    question.show(None, parts, &pattern.has_result, deadline, |calculate| {
+        question.case(calculate)
+    })
+}
+
+/// Address and size of the store, if it is one.
+pub fn stores(tree: &Tree) -> Vec<Access> {
+    match &tree.meaning {
+        Meaning::Store { address, value } => vec![Access {
+            address: address.clone(),
+            bytes: value.expr_width().expect("a store has a width") / 8,
+        }],
+        _ => vec![],
+    }
+}
+
+fn always(accesses: &[Access]) -> Vec<Guarded> {
+    let guarded = accesses.iter().map(|access| Guarded {
+        condition: bool_const(true),
+        access: access.clone(),
+    });
+    guarded.collect()
+}

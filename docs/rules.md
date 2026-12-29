@@ -1,6 +1,6 @@
 # Rule files
 
-**State: built**, in `crates/rules`, except for `combine` rules and proofs.
+**State: built**, in `crates/rules`, except for `combine` rules.
 
 ## What it does
 
@@ -14,8 +14,8 @@ A rule goes through these steps:
 
 1. **Parsing** (`parse.rs`). An error names the line.
 2. **Checks** (`check.rs`) that hold whatever the rule calculates. For example, every name must be defined, and an instruction may not change a register that the rule does not mention, unless the ABI allows it.
-3. **The random tester** (`test.rs`), only in `vb check-rules`. For each rule it chooses registers as LLVM's allocator or the generated compiler may, constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern, runs the instructions through the ISA specification, and compares the results and everything else that changed.
-4. **The proof.** [Not built](prover.md).
+3. **The random tester** (`test.rs`), in `vb check-rules` and [first in `vb prove`](prover.md#random-inputs-come-first). For each rule it chooses registers as LLVM's allocator or the generated compiler may, constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern (`tree.rs`), runs the instructions through the ISA specification, and compares the results and everything else that changed. [Some inputs are skipped](#random-inputs).
+4. **The proof**, only in `vb prove`. [The prover](prover.md) decides whether the rule is correct for all inputs. The generator does not ask for it yet.
 5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules).
 
 What an operation means is in `operation.rs`, as expressions of `isa-spec`. So both sides of a rule are in the same language. The file also says when a result is undefined, and where LLVM's documentation describes each special operation.
@@ -60,7 +60,7 @@ The operations are those of LLVM's [Generic Machine IR](https://llvm.org/docs/Gl
 All values have 32 bits, because LLVM has already split or extended the others. Everything is defined for all operands unless the last column says otherwise. It has two cases:
 
 - **Result**: the result has no meaning, and neither has anything calculated from it, except by a `select` that does not choose it. The operation does nothing else. A rule for it may give any result there too, but must not trap or write to memory.
-- **Behavior**: the program must never do this, and an instruction may trap.
+- **Behavior**: the program must never do this, and an instruction may trap. For unaligned accesses, this is so only if the ISA has `strict_alignment`. Then the compiler has split all others. Otherwise a rule must be right for unaligned addresses too.
 
 [Decisions](decisions.md) says how a rewrite must treat both. For `bfxu` and `bfxs`, LLVM's documentation gives the allowed range, but not what happens outside it, and LLVM only makes constants inside. That only the result is undefined there is our choice, which the designer has not confirmed yet.
 
@@ -134,12 +134,12 @@ All values have 32 bits, because LLVM has already split or extended the others. 
 | `(select $c $a $b)` | `G_SELECT`. `$c` must be a comparison. A condition of another kind is compared with 0, by `ne`. | `$a` if the comparison `$c` is true, else `$b` | |
 | `(load8u $a)` | `G_ZEXTLOAD` or `G_LOAD` of 8 bits | The 8 bits in memory at the address `$a`, extended with zeros | |
 | `(load8s $a)` | `G_SEXTLOAD` of 8 bits | The 8 bits in memory at the address `$a`, extended with copies of the highest bit | |
-| `(load16u $a)` | `G_ZEXTLOAD` or `G_LOAD` of 16 bits | The 16 bits in memory at the address `$a`, extended with zeros, in the byte order of the ISA | Behavior, if the address is not a multiple of 2 |
-| `(load16s $a)` | `G_SEXTLOAD` of 16 bits | The 16 bits in memory at the address `$a`, extended with copies of the highest bit, in the byte order of the ISA | Behavior, if the address is not a multiple of 2 |
-| `(load32 $a)` | `G_LOAD` of 32 bits | The 32 bits in memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 4 |
+| `(load16u $a)` | `G_ZEXTLOAD` or `G_LOAD` of 16 bits | The 16 bits in memory at the address `$a`, extended with zeros, in the byte order of the ISA | Behavior, if the address is not a multiple of 2, if the ISA has `strict_alignment` |
+| `(load16s $a)` | `G_SEXTLOAD` of 16 bits | The 16 bits in memory at the address `$a`, extended with copies of the highest bit, in the byte order of the ISA | Behavior, if the address is not a multiple of 2, if the ISA has `strict_alignment` |
+| `(load32 $a)` | `G_LOAD` of 32 bits | The 32 bits in memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 4, if the ISA has `strict_alignment` |
 | `(store8 $a $b)` | `G_STORE` of 8 bits | No result. Writes the lowest 8 bits of `$b` to memory at the address `$a` | |
-| `(store16 $a $b)` | `G_STORE` of 16 bits | No result. Writes the lowest 16 bits of `$b` to memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 2 |
-| `(store32 $a $b)` | `G_STORE` of 32 bits | No result. Writes `$b` to memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 4 |
+| `(store16 $a $b)` | `G_STORE` of 16 bits | No result. Writes the lowest 16 bits of `$b` to memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 2, if the ISA has `strict_alignment` |
+| `(store32 $a $b)` | `G_STORE` of 32 bits | No result. Writes `$b` to memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 4, if the ISA has `strict_alignment` |
 | `(branch $c @l)` | `G_BRCOND`. `$c` must be a comparison, as for `select`. | No result. Jumps to `@l` if the comparison `$c` is true, else goes on with the next instruction | |
 
 The compiler also makes some of these operations itself. For example, stack frames use `add`, loads and stores, and `G_SEXT_INREG` with other sizes becomes `shl` and `shrs`.
@@ -162,16 +162,33 @@ Numbers are 64 bits wide while they are calculated. Constants start sign-extende
 
 ### What the tool works out itself
 
-- **Ranges.** A rule applies only if every number fits its operand and the ISA allows the instruction. No condition is needed for that.
+- **Ranges.** A rule applies only if every number fits its operand and the ISA allows the instruction. No condition is needed for that. Nor does it apply where the condition or a number of an operand shifts by less than 0 or more than 63.
 - **Clobbers.** Registers and flags that an instruction changes besides its operands come from the ISA specification. A rule may read flags only after one of its own instructions wrote them.
 - **Registers that must differ.** Some instructions forbid the same register in two operands, such as the result and the first factor of ARM's `mul`. The ISA specification says so, and LLVM then chooses different registers. A rule is refused if it forces one register on both, which means the same `$name` or fixed register. In `rd=$a -> $dst rm=$a` only `$dst` counts for `rd`, because LLVM copies `$a` to another register first.
+- **Copies inside a rule.** If an instruction changes a register whose old value must stay, or must come from another register, the compiler copies it first. After the rule's first instruction, flags can be in use. So some rule must copy these registers and change nothing else, not even flags: a rule for `copy`, or one for `add` that fits 0. Otherwise `vb generate` and `vb check-rules` refuse the rule set, and name the rule, the instruction and the registers ([decision](decisions.md#details-of-proofs)). They never take another copy. If no rule needs such a copy, it does not matter that all of them change flags.
 - **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, also inside a rewrite. LLVM replaces multiplication, division and the special operations if no rule matches them for any operands. This happens before rules are applied, so a rewrite may only use an operation that has a rule.
 
-Refused with an error: instructions with an effect that the ISA specification does not describe, or with numbers in the rule that the ISA does not allow, jumps other than the last instruction of a `branch` rule, and writes to registers that a rule may not change.
+Refused with an error: instructions with an effect that the ISA specification does not describe, or with numbers in the rule that the ISA does not allow, [loads into a register that never changes](target-model.md#accesses-that-a-specification-leaves-out), jumps other than the last instruction of a `branch` rule, writes to registers that a rule may not change, and flags as values, because they have fewer than 32 bits. A symbol and a label cannot have the same name.
 
 The error for an undescribed effect gives the reason from the specification: "`SWP` cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect." `vb model ISA` shows the reason of every such instruction.
 
-**Undefined cases.** A manual leaves some cases undefined, such as a division by 0 on OpenRISC. The specification still calculates something there. A proof about instructions [must show that none of these cases happens](target-model.md#sequences-of-instructions). The random tester reports a rule that reaches such a case with inputs for which the pattern is defined. `vb model ISA` lists the cases as "the manual does not define it if".
+**Undefined cases.** A manual leaves some cases undefined, such as a division by 0 on OpenRISC. The specification still calculates something there. A proof about instructions [must show that none of these cases happens](target-model.md#sequences-of-instructions). The random tester reports a rule that reaches such a case with inputs for which the behavior of the pattern is defined. This includes inputs for which only its result is undefined, such as a shift by 32 or more. LLVM may still run the instructions there and drop the result, so they [must not do anything else](decisions.md#prover) ([decision](decisions.md#what-the-manuals-leave-open)). `vb model ISA` lists the cases as "the manual does not define it if".
+
+### Random inputs
+
+A rule gets random inputs until it has passed for 1000. An input is skipped, and counted with the reason, if
+
+- a constant does not meet the rule's condition or does not fit an operand,
+- the behavior of the pattern is not defined, or its result is not. Without a defined result, everything else is still tested,
+- the linker would refuse the distance to a label or symbol, or
+- a word near the code is not aligned, or lies where the pattern or another such word has other bytes. The compiler gives each word a place of its own.
+
+A rule that was hardly tested must not look like one that passed. So there are two more answers, which say neither that the rule is right nor that it is wrong:
+
+- **It applied to none of the inputs:** 5000 were skipped, and none passed.
+- **Nearly all inputs were skipped:** more than 1000 for each one that passed ([decision](decisions.md#random-inputs-and-the-prover)). The limit is one constant, `NEARLY_ALL` in `test.rs`.
+
+For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 581 hand-written rules, 241 skip nothing. All others except one skip at most 88 inputs for each one that passes. `add_inverted` on ARM skips 252, because its constant must fit after inverting all bits. A rule with `if c == 50` on RV32IM skips over 3000 (measured on 29 December 2026).
 
 ## What is trusted
 
@@ -179,11 +196,11 @@ The meanings of the operations, the ISA specification, and the code that turns r
 
 ## How to test
 
-- `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code, and which operations commute.
+- `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. Rules that apply to few inputs, or that load words near the code, have tests of their own. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code, and which operations commute.
+- `cargo test -p cli --test fits`: which numbers an operand can hold is decided in two ways. `select.rs` does it for known constants, and `fits.rs` for unknown ones, as an expression for the solver. The test compares both for every operand of every ISA.
 - `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists operations that no rule covers.
 
 ## Known gaps
 
-- The random tester skips inputs for which a replacement has no defined result, so it accepts some wrong rewrites. [Details](prover.md#what-the-current-code-lacks).
-- **The random tester does not try inputs for which the pattern has no defined result.** A shift by 32 or more is an example. LLVM may still run the instructions there and drop the result, so they [must not do anything else](decisions.md#prover). On Lanai, 28 of 116 test programs reached a shift that the manual does not define, until the hand-written rules limited the distance ([decision](decisions.md#what-the-manuals-leave-open)). The [simulator](simulator.md) found this, because it stops at such a case.
+- The random tester uses only aligned addresses in the stack pointer. A rule may not rely on that, and the prover refuses one that does.
 - A rule cannot use an instruction that needs two different registers for operands that it only reads. LLVM cannot guarantee this, because both can be the same value. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).

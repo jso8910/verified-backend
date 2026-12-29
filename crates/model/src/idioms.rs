@@ -11,6 +11,7 @@ use isa_spec::{
 
 use crate::{
     Address, Base, Destination, Idiom, IdiomOperand, Idioms, InstructionModel, MemoryModel, Write,
+    accesses,
     context::{Context, number},
     form::{Form, offset},
     instruction::{Facts, aligned},
@@ -115,7 +116,8 @@ pub(crate) fn nop(facts: &[Facts], syntax: &ResolvedSyntax) -> Result<Idiom, Str
     Err("no instruction does nothing, so delay slots and padding cannot be filled".into())
 }
 
-/// The form with an idiom's operands. `None` if it cannot be encoded.
+/// The form with an idiom's operands. `None` if it cannot be encoded, or if the
+/// registers seem to remove an access to memory. An idiom must not make one.
 fn choose<'a>(form: &Form<'a>, operands: &[IdiomOperand]) -> Result<Option<Form<'a>>, String> {
     let raw = operands.iter().enumerate().map(|(i, operand)| {
         Ok(match operand {
@@ -123,7 +125,11 @@ fn choose<'a>(form: &Form<'a>, operands: &[IdiomOperand]) -> Result<Option<Form<
             IdiomOperand::Argument => None,
         })
     });
-    form.with_operands(&raw.collect::<Result<Vec<_>, String>>()?)
+    let raw = raw.collect::<Result<Vec<_>, String>>()?;
+    match accesses::conditions(form.context, form.syntax, &raw) {
+        Ok(conditions) if conditions.is_empty() => form.with_operands(&raw),
+        _ => Ok(None),
+    }
 }
 
 /// Operand values worth trying, in a fixed order.

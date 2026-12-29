@@ -4,7 +4,7 @@
 
 Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code generates everything that follows mechanically from the inputs. An LLM supplies the rest as rules and instruction sequences, and each one is proved before it is accepted.
 
-Work in progress: the deterministic parts are built. The prover and the LLM are not. Start with [the architecture](docs/architecture.md), which links to a page about each part.
+Work in progress: the deterministic parts are built. The prover can decide about rules, but the generator does not ask it yet. The LLM harnesses are not built. Start with [the architecture](docs/architecture.md), which links to a page about each part.
 
 ## Why: compilers for one purpose
 
@@ -31,6 +31,7 @@ A [profile](docs/decisions.md#test-programs) will choose the kind of work, and [
 cargo run -p cli -- model rv32im     # print what the generators know about a target
 scripts/e2e.sh rv32im model          # compare that with the expected model
 cargo run -p cli -- check-rules toymin tests/unproved-rules/toymin.rules   # test hand-written rules
+cargo run -p cli -- prove toymin tests/unproved-rules/toymin.rules --seconds 60   # prove them
 cargo run -p cli -- generate DIR rv32im or1k    # write LLVM targets to DIR
 scripts/e2e.sh rv32im mc             # build LLVM with the targets and test them
 ```

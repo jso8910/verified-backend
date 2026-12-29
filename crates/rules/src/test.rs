@@ -3,15 +3,21 @@
 //! This finds mistakes in rules. It proves nothing, so a rule that passes is
 //! still unproved.
 use std::{
+    cell::RefCell,
+    cmp::Reverse,
     collections::BTreeMap,
     fmt::{self, Display, Formatter},
+    time::{Duration, Instant},
 };
 
 use isa_abi::elf::{ByteOrder, Formula};
 use isa_spec::{
     bit::BitPattern,
-    evaluator::{PcConvention, PreparedInstruction, ReadState, State, evaluate_with_endianness},
-    instruction_semantics::{Expr, constant},
+    evaluator::{
+        EvalError, Fault, PcConvention, PreparedInstruction, ReadState, State,
+        evaluate_with_endianness,
+    },
+    instruction_semantics::{Expr, constant, read_memory},
     isa_specification::{ArchitecturalRegister, DecodeIndex},
     machine::{Endianness, word_to_bits},
     semantic_matching::{BitWord, MachineState},
@@ -23,49 +29,154 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 use crate::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step,
     check::pool_address,
-    number::Constants,
-    operation::{Meaning, Operation},
+    number::{Constants, Number},
+    operation::Meaning,
     registers::{Assignment, Registers},
     select::{allows, operand_value},
+    tree::{Access, Side, Source, describe},
 };
 
-/// How many random inputs to try for each one that a rule applies to.
+/// How many random inputs to try before a rule applies to one. Fewer say nothing
+/// about how rarely it applies.
 const ATTEMPTS: usize = 5000;
+
+/// Nearly all inputs are skipped if there are more than this many for each one that
+/// passes. The hand-written rules skip up to 252, see `docs/rules.md`.
+const NEARLY_ALL: usize = 1000;
+
+/// Every run gets the same inputs.
+pub const SEED: u64 = 1;
+
+/// How often a rule passed, and how often it did not apply, with the reasons.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Inputs {
+    pub passed: usize,
+    pub skips: BTreeMap<String, usize>,
+}
+
+impl Inputs {
+    pub fn skipped(&self) -> usize {
+        self.skips.values().sum()
+    }
+}
+
+/// The most frequent reason is first.
+impl Display for Inputs {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "{} passed, {} skipped", self.passed, self.skipped())?;
+        let mut skips: Vec<_> = self.skips.iter().collect();
+        skips.sort_by_key(|(_, count)| Reverse(**count));
+        for (index, (reason, count)) in skips.into_iter().enumerate() {
+            let before = if index == 0 { ": " } else { ", " };
+            write!(f, "{before}{reason} ({count})")?;
+        }
+        Ok(())
+    }
+}
+
+/// Why a rule did not pass. Only an example says that the rule is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The rule is wrong for the inputs in this text.
+    Example(String),
+    /// It applied to none of the inputs.
+    NeverApplied(Inputs),
+    /// It applied to so few of the inputs that they show next to nothing.
+    NearlyAllSkipped(Inputs),
+    /// The time was up before the last run.
+    Timeout(Inputs),
+    /// The tester could not calculate something. Neither side is to blame.
+    Error(String),
+}
+
+impl Display for Failure {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match self {
+            Self::Example(text) => f.write_str(text),
+            Self::NeverApplied(inputs) => {
+                write!(
+                    f,
+                    "it could not be tested, because it applied to none of the random inputs: {inputs}"
+                )
+            }
+            Self::NearlyAllSkipped(inputs) => {
+                write!(
+                    f,
+                    "it could hardly be tested, because nearly all random inputs were skipped: {inputs}"
+                )
+            }
+            Self::Timeout(inputs) => write!(f, "the random tests took too long: {inputs}"),
+            Self::Error(error) => write!(f, "the random tester cannot run it: {error}"),
+        }
+    }
+}
 
 /// Why a run gave no result.
 enum Stop {
     /// The rule does not apply to these inputs.
     Skip(String),
+    /// The rule is wrong for these inputs.
     Mistake(String),
+    /// See [`Failure::Error`].
+    Error(String),
 }
 
+/// Whatever fails without a word about the rule is an error of the tester.
 impl From<String> for Stop {
-    fn from(mistake: String) -> Self {
-        Self::Mistake(mistake)
+    fn from(error: String) -> Self {
+        Self::Error(error)
     }
 }
 
-/// Runs a rule on `runs` inputs. The error describes the first difference.
-pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<(), String> {
-    let registers = Registers::new(model, rule)?;
+/// Runs a rule until it has passed for `runs` inputs. The error describes the first
+/// difference, or why there were not enough inputs.
+pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<Inputs, Failure> {
+    test_within(model, rule, runs, Duration::MAX)
+}
+
+/// Like [`test`], but stops after about `limit`. The inputs are the same ones every
+/// time, but how many of them there is time for depends on the computer.
+pub fn test_within(
+    model: &TargetModel,
+    rule: &Rule,
+    runs: usize,
+    limit: Duration,
+) -> Result<Inputs, Failure> {
+    let start = Instant::now();
+    let registers = Registers::new(model, rule).map_err(Failure::Error)?;
     let decoder = model.machine.isa.decode_index();
-    let mut rng = StdRng::seed_from_u64(1);
-    for _ in 0..runs {
-        let mut skips = 0;
-        loop {
-            let assignment = registers.assign(&mut rng)?;
-            let run = Run::new(model, &decoder, rule, assignment, &mut rng);
-            let Err(stop) = run.run() else { break };
-            match stop {
-                Stop::Mistake(mistake) => return Err(mistake),
-                Stop::Skip(reason) if skips == ATTEMPTS => {
-                    return Err(format!("it applied to none of {ATTEMPTS} inputs: {reason}"));
-                }
-                Stop::Skip(_) => skips += 1,
-            }
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let mut inputs = Inputs::default();
+    while inputs.passed < runs {
+        if let Some(why) = why_to_stop(&inputs, runs, start.elapsed() >= limit) {
+            return Err(why(inputs));
+        }
+        let assignment = registers.assign(&mut rng).map_err(Failure::Error)?;
+        let case = Case::random(model, rule, assignment, &mut rng);
+        match case.run(model, &decoder, rule, &mut rng) {
+            Ok(()) => inputs.passed += 1,
+            Err(Stop::Skip(reason)) => *inputs.skips.entry(reason).or_default() += 1,
+            Err(Stop::Mistake(mistake)) => return Err(Failure::Example(mistake)),
+            Err(Stop::Error(error)) => return Err(Failure::Error(error)),
         }
     }
-    Ok(())
+    Ok(inputs)
+}
+
+/// Why no more inputs are tried, although the rule has not passed for `runs` yet.
+fn why_to_stop(inputs: &Inputs, runs: usize, is_late: bool) -> Option<fn(Inputs) -> Failure> {
+    let skipped = inputs.skipped();
+    if skipped >= ATTEMPTS {
+        if inputs.passed == 0 {
+            return Some(Failure::NeverApplied);
+        }
+        // Until the time is up, all runs that are still missing could pass.
+        let wanted = if is_late { inputs.passed } else { runs };
+        if skipped > NEARLY_ALL * wanted {
+            return Some(Failure::NearlyAllSkipped);
+        }
+    }
+    is_late.then_some(Failure::Timeout)
 }
 
 /// A 32-bit number, often one that is easy to get wrong.
@@ -80,30 +191,38 @@ pub(crate) fn random_word(rng: &mut StdRng) -> u32 {
     }
 }
 
-/// One choice of registers, constants and addresses.
-struct Run<'r> {
-    model: &'r TargetModel<'r>,
-    decoder: &'r DecodeIndex<'r>,
-    rule: &'r Rule,
-    assignment: Assignment,
-    constants: Constants,
-    /// Of symbols and labels.
-    addresses: BTreeMap<String, u32>,
-    /// Address of the first instruction.
-    start: u32,
-    before: MachineState,
-    /// For the contents of memory.
-    rng: StdRng,
+/// Where one instruction is, and what its operands are.
+#[derive(Clone, Debug, Default)]
+pub struct Placement {
+    /// The instruction's own address.
+    pub address: u32,
+    /// The register of each value that the instruction uses.
+    pub registers: Assignment,
+    /// The address of the word near the code that it loads. `None` if it loads
+    /// none, or for a random one.
+    pub pool: Option<u32>,
 }
 
-impl<'r> Run<'r> {
-    fn new(
-        model: &'r TargetModel<'r>,
-        decoder: &'r DecodeIndex<'r>,
-        rule: &'r Rule,
-        assignment: Assignment,
-        rng: &mut StdRng,
-    ) -> Self {
+/// Everything that decides what both sides of a rule do.
+#[derive(Clone, Debug)]
+pub struct Case {
+    /// One for each instruction.
+    pub placements: Vec<Placement>,
+    /// Whether the compiler puts the values that an instruction needs into its
+    /// registers just before it. Otherwise every value stays in one register, and
+    /// only the old value of a changed operand is copied.
+    pub is_split: bool,
+    /// Of the pattern's registers.
+    pub values: BTreeMap<String, u32>,
+    pub constants: Constants,
+    /// Of symbols and labels.
+    pub addresses: BTreeMap<String, u32>,
+    /// Bytes that the pattern uses and that are not here get random values.
+    pub before: MachineState,
+}
+
+impl Case {
+    fn random(model: &TargetModel, rule: &Rule, assignment: Assignment, rng: &mut StdRng) -> Self {
         let machine = model.machine;
         let mut before = MachineState::default();
         for register in &machine.isa.registers {
@@ -121,9 +240,13 @@ impl<'r> Run<'r> {
         let step = machine.instruction_alignment;
         // Some branches only reach low addresses.
         let start = aligned(rng.random::<u32>() >> rng.random_range(1..16), step);
+        let mut values = BTreeMap::new();
         let mut constants = Constants::new();
         let mut addresses = BTreeMap::new();
         rule.pattern.visit(&mut |node| match node {
+            Node::Register(name) => {
+                values.insert(name.clone(), get(&before, assignment[name]));
+            }
             Node::Constant(name) => {
                 constants.insert(name.clone(), (random_word(rng) as i32).into());
             }
@@ -137,59 +260,154 @@ impl<'r> Run<'r> {
             }
             _ => {}
         });
+        let mut own = start;
+        let placements = rule.steps().iter().map(|step| {
+            let address = own;
+            own = own.wrapping_add(model.instructions[step.form].size.into());
+            Placement {
+                address,
+                registers: assignment.clone(),
+                pool: None,
+            }
+        });
         Self {
+            placements: placements.collect(),
+            is_split: false,
+            values,
+            constants,
+            addresses,
+            before,
+        }
+    }
+
+    fn run(
+        self,
+        model: &TargetModel,
+        decoder: &DecodeIndex,
+        rule: &Rule,
+        rng: &mut StdRng,
+    ) -> Result<(), Stop> {
+        let run = Run {
             model,
             decoder,
             rule,
-            assignment,
-            constants,
-            addresses,
-            start,
-            before,
+            case: self,
+            loaded: vec![],
             rng: StdRng::seed_from_u64(rng.random()),
-        }
+        };
+        run.run()
     }
 
+    /// What a rule does wrong here, in words. `None` if both sides agree, or if
+    /// the rule does not apply. The error is one of the tester.
+    pub fn mistake(self, model: &TargetModel, rule: &Rule) -> Result<Option<String>, String> {
+        let decoder = model.machine.isa.decode_index();
+        match self.run(model, &decoder, rule, &mut StdRng::seed_from_u64(SEED)) {
+            Err(Stop::Mistake(mistake)) => Ok(Some(mistake)),
+            Err(Stop::Skip(_)) | Ok(()) => Ok(None),
+            Err(Stop::Error(error)) => Err(error),
+        }
+    }
+}
+
+struct Run<'r> {
+    model: &'r TargetModel<'r>,
+    decoder: &'r DecodeIndex<'r>,
+    rule: &'r Rule,
+    case: Case,
+    /// What the pattern has loaded, for messages.
+    loaded: Vec<(u32, u32)>,
+    /// For the contents of memory.
+    rng: StdRng,
+}
+
+impl Run<'_> {
     fn run(mut self) -> Result<(), Stop> {
         let rule = self.rule;
-        if !self.rule.applies(self.model, &self.constants)? {
-            return Err(Stop::Skip("the condition or an operand's range".into()));
+        if !self.rule.applies(self.model, &self.case.constants)? {
+            return Err(Stop::Skip(
+                "the condition is false or a constant does not fit an operand".into(),
+            ));
         }
-        // Evaluating the pattern also creates the memory that it uses. An
-        // instruction that uses other memory fails.
-        let pattern = self.evaluate(&rule.pattern)?;
-        let (actual, changed) = match &rule.action {
-            Action::Rewrite(node) => (self.evaluate(node)?, vec![]),
-            Action::Select(steps) => self.execute(steps, &pattern)?,
+        // This also creates the memory that the pattern uses. An instruction that
+        // uses other memory fails.
+        let pattern = self.evaluate(&rule.pattern, Side::Pattern)?;
+        if !pattern.has_behavior {
+            return Err(Stop::Skip(
+                "the behavior of the pattern is not defined".into(),
+            ));
+        }
+        for (address, bytes) in &pattern.loads {
+            let value = memory(self.model, &self.case.before, *address, *bytes);
+            self.loaded.push((*address, value));
+        }
+        let mut problems = vec![];
+        let actual = match &rule.action {
+            Action::Rewrite(node) => {
+                let actual = self.evaluate(node, Side::Replacement)?;
+                if !actual.has_behavior || pattern.has_result && !actual.has_result {
+                    return Err(self.mistake("it has no defined result", &pattern.outcome, &[]));
+                }
+                let stores = actual.outcome.stores();
+                self.compare_accesses(&pattern, &actual.loads, &stores, &mut problems);
+                actual.outcome
+            }
+            Action::Select(steps) => self.execute(steps, &pattern, &mut problems)?,
         };
-        if actual != pattern || !changed.is_empty() {
-            let changed = changed.join(", ");
-            let changed = match &*changed {
-                "" => String::new(),
-                _ => format!(", and it changed {changed}"),
-            };
-            return Err(Stop::Mistake(format!(
-                "it gives {actual} instead of {pattern}{changed}, for {}",
-                self.inputs()
-            )));
+        let is_wrong = pattern.has_result && actual != pattern.outcome;
+        if is_wrong || !problems.is_empty() {
+            return Err(self.mistake(&format!("it gives {actual}"), &pattern.outcome, &problems));
         }
-        Ok(())
+        match pattern.has_result {
+            true => Ok(()),
+            // Only what happens besides the result was tested.
+            false => Err(Stop::Skip(
+                "the result of the pattern is not defined".into(),
+            )),
+        }
     }
 
-    /// The operands, for an error message.
+    /// Every access must be one of the pattern, also where its result is undefined.
+    fn compare_accesses(
+        &self,
+        pattern: &Known,
+        loads: &[(u32, u16)],
+        stores: &[(u32, u16)],
+        problems: &mut Vec<String>,
+    ) {
+        if !are_same(&pattern.outcome.stores(), stores) {
+            problems.push("it changed other memory".into());
+        }
+        if !are_same(&pattern.loads, loads) {
+            problems.push("it loads something else".into());
+        }
+    }
+
+    fn mistake(&self, actual: &str, expected: &Outcome, problems: &[String]) -> Stop {
+        let problems = match problems {
+            [] => String::new(),
+            _ => format!(", and {}", problems.join(", and ")),
+        };
+        let inputs = self.inputs();
+        Stop::Mistake(format!(
+            "{actual} instead of {expected}{problems}, for {inputs}"
+        ))
+    }
+
+    /// Everything that the outcome depends on, for an error message.
     fn inputs(&self) -> String {
+        let case = &self.case;
         let mut inputs = vec![];
         self.rule.pattern.visit(&mut |node| {
             let input = match node {
-                Node::Register(name) => {
-                    let register = self.assignment[name];
-                    let value = get(&self.before, register);
-                    let role = self.model.abi.registers.get(register);
-                    format!("${name} = {value:#x} in {}", role.map_or("?", |r| &r.name))
+                Node::Register(name) => format!("${name} = {:#x}", case.values[name]),
+                Node::Fixed(register) => {
+                    let value = get(&case.before, *register);
+                    format!("{} = {value:#x}", self.name(*register))
                 }
-                Node::Constant(name) => format!("#{name} = {:#x}", self.constants[name] as u32),
+                Node::Constant(name) => format!("#{name} = {:#x}", case.constants[name] as u32),
                 Node::Symbol(name) | Node::Label(name) => {
-                    format!("@{name} = {:#x}", self.addresses[name])
+                    format!("@{name} = {:#x}", case.addresses[name])
                 }
                 _ => return,
             };
@@ -197,111 +415,133 @@ impl<'r> Run<'r> {
                 inputs.push(input);
             }
         });
-        inputs.push(format!("code at {:#x}", self.start));
+        for (address, value) in &self.loaded {
+            inputs.push(format!("{value:#x} in memory at {address:#x}"));
+        }
+        // Without splitting, every instruction has the same registers.
+        let shown = match case.is_split {
+            true => &case.placements[..],
+            false => &case.placements[..case.placements.len().min(1)],
+        };
+        for (index, placement) in (1..).zip(shown) {
+            let registers = placement.registers.iter();
+            let registers = registers.map(|(name, r)| format!("${name} in {}", self.name(*r)));
+            let mut parts: Vec<_> = registers.collect();
+            parts.push(format!("code at {:#x}", placement.address));
+            let text = parts.join(", ");
+            inputs.push(match case.is_split {
+                true => format!("instruction {index} with {text}"),
+                false => text,
+            });
+        }
         inputs.join(", ")
     }
 
-    fn evaluate(&mut self, node: &Node) -> Result<Outcome, Stop> {
-        let Node::Operation(operation, operands) = node else {
-            return Ok(Outcome::Value(match node {
-                Node::Register(name) => get(&self.before, self.assignment[name]),
-                Node::Fixed(register) => get(&self.before, *register),
-                Node::Constant(name) => self.constants[name] as u32,
-                Node::Number(number) => number.evaluate(&self.constants)? as u32,
-                Node::Symbol(name) | Node::Label(name) => self.addresses[name],
-                Node::Operation(..) => unreachable!("handled above"),
-            }));
-        };
-        let mut values = vec![];
-        for operand in operands {
-            let Outcome::Value(value) = self.evaluate(operand)? else {
-                unreachable!("only operations with a value are operands");
-            };
-            values.push(value);
-        }
-        let expressions = values.iter().map(|value| constant((*value).into(), 32));
-        let expressions: Vec<_> = expressions.collect();
-        if self.calculate(&operation.is_defined(&expressions))? == 0 {
-            let name = operation.name();
-            return Err(Stop::Skip(format!("`{name}` has no defined result")));
-        }
-        if let Operation::Load { bits, .. } | Operation::Store(bits) = operation {
-            self.create_memory(values[0], bits / 8);
-        }
-        Ok(match operation.meaning(&expressions) {
-            Meaning::Value(value) => Outcome::Value(self.calculate(&value)?),
-            Meaning::Branch(condition) => Outcome::Branch(self.calculate(&condition)? != 0),
-            Meaning::Store { address, value } => Outcome::Store {
-                address: self.calculate(&address)?,
-                bytes: value.expr_width().expect("a store has a width") / 8,
-                value: self.calculate(&value)?,
+    /// A rule must not use a number that has no value, such as a shift by 64.
+    fn number(&self, number: &Number) -> Result<u32, Stop> {
+        let value = number.evaluate(&self.case.constants);
+        let value =
+            value.map_err(|error| Stop::Mistake(format!("{error}, for {}", self.inputs())))?;
+        Ok(value as u32)
+    }
+
+    fn name(&self, register: ArchitecturalRegister) -> &str {
+        let role = self.model.abi.registers.get(register);
+        role.map_or("the PC", |role| &role.name)
+    }
+
+    fn evaluate(&mut self, node: &Node, side: Side) -> Result<Known, Stop> {
+        let tree = describe(node, side, self.model.machine.strict_alignment, self)?;
+        let loads = tree.loads.iter();
+        let loads = loads.map(|load| Ok((self.calculate(&load.address)?, load.bytes)));
+        Ok(Known {
+            loads: loads.collect::<Result<_, Stop>>()?,
+            has_result: self.calculate(&tree.has_result)? != 0,
+            has_behavior: self.calculate(&tree.has_behavior)? != 0,
+            outcome: match tree.meaning {
+                Meaning::Value(value) => Outcome::Value(self.calculate(&value)?),
+                Meaning::Branch(condition) => Outcome::Branch(self.calculate(&condition)? != 0),
+                Meaning::Store { address, value } => Outcome::Store {
+                    address: self.calculate(&address)?,
+                    bytes: value.expr_width().expect("a store has a width") / 8,
+                    value: self.calculate(&value)?,
+                },
             },
         })
     }
 
     fn calculate(&self, expression: &Expr) -> Result<u32, Stop> {
         let endianness = self.model.machine.data_endianness;
-        let value = evaluate_with_endianness(expression, &self.before, endianness);
+        let value = evaluate_with_endianness(expression, &self.case.before, endianness);
         Ok(value.map_err(|e| e.to_string())?.value as u32)
     }
 
     /// Gives random contents to bytes that do not exist yet.
-    fn create_memory(&mut self, address: u32, bytes: u8) {
+    fn create_memory(&mut self, address: u32, bytes: u16) {
         for offset in 0..bytes {
             let address = address.wrapping_add(offset.into());
             let byte = BitWord::new(self.rng.random::<u8>().into(), 8);
-            let memory = &mut self.before.memory;
+            let memory = &mut self.case.before.memory;
             memory.entry((address.into(), 8)).or_insert(byte);
         }
     }
 
-    /// Runs the instructions. Returns what they did in the terms of the
-    /// pattern, and everything else that they changed.
+    /// Runs the instructions. Returns what they did in the terms of the pattern,
+    /// and adds everything else that they did to `problems`.
     fn execute(
         &mut self,
         steps: &[Step],
-        pattern: &Outcome,
-    ) -> Result<(Outcome, Vec<String>), Stop> {
+        pattern: &Known,
+        problems: &mut Vec<String>,
+    ) -> Result<Outcome, Stop> {
         let machine = self.model.machine;
         let pc = machine.isa.pc;
-        let mut own = self.start;
-        let words: Vec<_> = steps
-            .iter()
-            .map(|step| {
-                let word = self.encode(step, own)?;
-                own = own.wrapping_add(self.model.instructions[step.form].size.into());
-                Ok(word)
-            })
-            .collect::<Result<_, Stop>>()?;
+        let mut pools = vec![];
+        let words = (0..steps.len()).map(|index| self.encode(index, &mut pools));
+        let words: Vec<_> = words.collect::<Result<_, Stop>>()?;
 
-        let mut state = self.before.clone();
-        let mut may_change = vec![pc];
-        let mut own = self.start;
+        let mut state = self.case.before.clone();
+        // What each place holds, if the compiler moves values between
+        // instructions.
+        let mut places: Vec<(Place, u32)> = vec![];
+        for (name, value) in &self.case.values {
+            places.push((Place::Virtual(name.clone()), *value));
+        }
+        let held = |places: &[(Place, u32)], place: &Place| {
+            let known = places.iter().rev().find(|(known, _)| known == place);
+            known.map(|(_, value)| *value)
+        };
+        let mut loads = vec![];
+        let mut stores = vec![];
         let mut target = None;
         // The address after the last instruction and its delay slots.
-        let mut end = own;
-        for (step, word) in steps.iter().zip(words) {
+        let mut end = 0;
+        let is_branch = matches!(pattern.outcome, Outcome::Branch(_));
+        for (index, (step, word)) in steps.iter().zip(words).enumerate() {
             let form = &self.model.syntax.forms[step.form];
             let facts = &self.model.instructions[step.form];
+            let registers = &self.case.placements[index].registers;
+            let own = self.case.placements[index].address;
             // LLVM copies an input whose output is in another register. An output
             // can be in the register of another one's input.
             let mut copies = vec![];
+            let mut may_change = vec![];
             for operand in &step.operands {
-                let Operand::Register {
-                    input,
-                    output: Some(output),
-                } = operand
-                else {
+                let Operand::Register { input, output } = operand else {
                     continue;
                 };
-                let output = self.register(output);
-                may_change.push(output);
-                if let Some(input) = input {
-                    copies.push((output, get(&state, self.register(input))));
+                may_change.extend(output.as_ref().map(|output| register(registers, output)));
+                if let (Some(input), Some(place)) = (input, operand.register()) {
+                    let value = match self.case.is_split {
+                        true => held(&places, input),
+                        false => None,
+                    };
+                    let value = value.unwrap_or_else(|| get(&state, register(registers, input)));
+                    copies.push((register(registers, place), value));
                 }
             }
-            for (output, value) in copies {
-                set(&mut state, output, value);
+            for (register, value) in copies {
+                set(&mut state, register, value);
             }
             let written = facts.implicit.iter();
             let written = written.filter(|(_, access)| access.write != Write::Never);
@@ -311,10 +551,10 @@ impl<'r> Run<'r> {
             let bits = word_to_bits(word.into(), form.pattern.len());
             let decoded = self.decoder.decode(&bits).ok_or_else(|| {
                 let name = &form.form.name;
-                format!(
+                Stop::Mistake(format!(
                     "`{name}`: {word:#x} is not an instruction, for {}",
                     self.inputs()
-                )
+                ))
             })?;
             let prepared = PreparedInstruction::for_machine(&decoded, machine);
             let prepared = prepared.map_err(|e| e.to_string())?;
@@ -324,123 +564,156 @@ impl<'r> Run<'r> {
                 instruction_bytes: facts.size.into(),
             };
             let text = || format!("`{}` for {}", form.form.name, self.inputs());
-            // The inputs are some for which the pattern is defined.
+            // The behavior of the pattern is defined for these inputs.
+            let failed = |error: EvalError| {
+                let message = format!("{}: {error}", text());
+                match error {
+                    // It uses other memory than the pattern or a wrong address, or
+                    // the instruction makes no sense for these operands.
+                    EvalError::Memory { .. }
+                    | EvalError::ConflictingMemoryWrite { .. }
+                    | EvalError::ConflictingRegisterWrite { .. } => Stop::Mistake(message),
+                    _ => Stop::Error(message),
+                }
+            };
             let undefined = convention.undefined(&prepared, &state);
-            if let Some(reason) = undefined.map_err(|e| format!("{}: {e}", text()))? {
+            if let Some(reason) = undefined.map_err(failed)? {
                 let mistake = format!("the manual does not define {} if {reason}", text());
                 return Err(Stop::Mistake(mistake));
             }
-            target = convention
-                .step(&prepared, &mut state)
-                .map_err(|e| format!("{}: {e}", text()))?;
-            own = own.wrapping_add(facts.size.into());
+            let mut watched = Watched::new(&mut state);
+            target = convention.step(&prepared, &mut watched).map_err(failed)?;
+            let Watched {
+                registers: changed,
+                accesses,
+                ..
+            } = watched;
+            for selector in changed {
+                let known = may_change.iter().any(|r| self::selector(*r) == selector);
+                // Every step also writes the PC, which `target` is about.
+                if !known && selector != self::selector(pc) {
+                    let mut all = machine.isa.registers.iter();
+                    let changed = all.find(|r| self::selector(**r) == selector);
+                    let name = changed.map_or("a register without a name", |r| self.name(*r));
+                    problems.push(format!("it changed {name}"));
+                }
+            }
+            // An instruction loads once, however often its effects use the value.
+            let mut accesses = accesses.into_inner();
+            accesses.sort_unstable();
+            accesses.dedup_by(|a, b| a == b && !a.2);
+            for (address, bytes, is_store) in accesses {
+                match is_store {
+                    true => stores.push((address, bytes)),
+                    false if pools.contains(&(index, address)) && bytes == 4 => {}
+                    false => loads.push((address, bytes)),
+                }
+            }
+            for operand in &step.operands {
+                if let Operand::Register {
+                    output: Some(output),
+                    ..
+                } = operand
+                {
+                    places.push((output.clone(), get(&state, register(registers, output))));
+                }
+            }
+
+            let next = own.wrapping_add(facts.size.into());
             // Some branches write the address after their delay slots when they
             // are not taken.
             let slot = self.model.instructions[self.model.idioms.nop.form].size;
             let after = u32::from(facts.delay_slots) * u32::from(slot);
-            end = own.wrapping_add(after);
-            target = target.filter(|target| *target != end.into());
+            end = next.wrapping_add(after);
+            if target.is_some() && !(is_branch && index + 1 == steps.len()) {
+                problems.push("it changed the PC".into());
+            }
         }
 
-        let stored = |address: u32, bytes: u16| {
-            let read = isa_spec::instruction_semantics::read_memory(
-                constant(address.into(), 32),
-                8 * bytes,
-            );
-            let endianness = machine.data_endianness;
-            let value = evaluate_with_endianness(&read, &state, endianness);
-            value.expect("the bytes exist").value as u32
-        };
-        let mut memory = self.before.memory.clone();
-        let outcome = match pattern {
+        self.compare_accesses(pattern, &loads, &stores, problems);
+        Ok(match pattern.outcome {
             Outcome::Value(_) => {
-                let into = self.rule.into;
-                let register = into.unwrap_or_else(|| self.assignment[RESULT]);
-                may_change.push(register);
-                Outcome::Value(get(&state, register))
+                let last = self.case.placements.last().expect("a rule has a step");
+                let result = match self.rule.into {
+                    Some(register) => Place::Fixed(register),
+                    None => Place::Virtual(RESULT.into()),
+                };
+                let value = match self.case.is_split {
+                    true => held(&places, &result),
+                    false => None,
+                };
+                // An instruction can write a fixed register without an operand.
+                Outcome::Value(
+                    value.unwrap_or_else(|| get(&state, register(&last.registers, &result))),
+                )
             }
-            Outcome::Store { address, bytes, .. } => {
-                for offset in 0..*bytes {
-                    let address = (address.wrapping_add(offset.into()).into(), 8);
-                    memory.insert(address, state.memory[&address]);
-                }
-                Outcome::Store {
-                    address: *address,
-                    bytes: *bytes,
-                    value: stored(*address, *bytes),
+            Outcome::Store { address, bytes, .. } => Outcome::Store {
+                address,
+                bytes,
+                value: memory(self.model, &state, address, bytes),
+            },
+            Outcome::Branch(is_taken) => {
+                let label = self.case.addresses[self.rule.label().expect("a branch has a label")];
+                let target = target.map_or(end, |target| target as u32);
+                match (target == label, target == end) {
+                    // Both go to the same place.
+                    (true, true) => Outcome::Branch(is_taken),
+                    (true, false) => Outcome::Branch(true),
+                    (false, true) => Outcome::Branch(false),
+                    (false, false) => {
+                        let actual = format!("it goes to {target:#x}");
+                        return Err(self.mistake(&actual, &pattern.outcome, problems));
+                    }
                 }
             }
-            Outcome::Branch(_) => {
-                let label = self.addresses.values().next();
-                let label = label.expect("a branch has only a label");
-                if end == *label {
-                    return Err(Stop::Skip("the label is the next instruction".into()));
-                }
-                if target.is_some_and(|target| target != u128::from(*label)) {
-                    let target = target.unwrap_or_default();
-                    let mistake = format!("it goes to {target:#x} for {}", self.inputs());
-                    return Err(Stop::Mistake(mistake));
-                }
-                Outcome::Branch(target.is_some())
-            }
-        };
-        let registers = machine.isa.registers.iter();
-        let changed = registers.filter(|register| {
-            !may_change.contains(register)
-                && get(&state, **register) != get(&self.before, **register)
-        });
-        let name = |register: &ArchitecturalRegister| {
-            let role = self.model.abi.registers.get(*register);
-            role.map_or("?".into(), |role| role.name.clone())
-        };
-        let mut changed: Vec<_> = changed.map(name).collect();
-        if memory != state.memory {
-            changed.push("other memory".into());
-        }
-        Ok((outcome, changed))
+        })
     }
 
-    fn register(&self, place: &Place) -> ArchitecturalRegister {
-        match place {
-            Place::Virtual(name) => self.assignment[name],
-            Place::Fixed(register) => *register,
-        }
-    }
-
-    /// The instruction at address `own`. Places pool entries in memory.
-    fn encode(&mut self, step: &Step, own: u32) -> Result<u64, Stop> {
+    /// The instruction with this position in the rule. Places the word that it
+    /// loads from near the code in memory, and adds its address to `pools`.
+    fn encode(&mut self, index: usize, pools: &mut Vec<(usize, u32)>) -> Result<u64, Stop> {
+        let rule = self.rule;
+        let step = &rule.steps()[index];
+        let Placement {
+            address: own, pool, ..
+        } = self.case.placements[index];
         let form = &self.model.syntax.forms[step.form];
         let facts = &self.model.instructions[step.form];
         let mut values = vec![];
         let mut relocated = vec![];
-        for (index, operand) in step.operands.iter().enumerate() {
+        for (operand_index, operand) in step.operands.iter().enumerate() {
             values.push(match operand {
                 Operand::Register { .. } => {
-                    let place = operand.register();
-                    let register = self.register(place.expect("rules are checked before"));
-                    let mut named = facts.operands[index].registers.iter();
+                    let place = operand.register().expect("rules are checked before");
+                    let register = register(&self.case.placements[index].registers, place);
+                    let mut named = facts.operands[operand_index].registers.iter();
                     let named = named.find(|(_, r)| *r == register);
                     named.expect("the class has only such registers").0
                 }
                 Operand::Number(_) | Operand::Named(_) => {
-                    let constants = &self.constants;
-                    let value = operand_value(self.model, step.form, index, operand, constants)?;
+                    let constants = &self.case.constants;
+                    let value =
+                        operand_value(self.model, step.form, operand_index, operand, constants)?;
                     value.expect("the rule applies to these constants")
                 }
                 Operand::Symbol { operator, symbol } => {
-                    relocated.push((index, operator.as_deref(), self.addresses[symbol]));
-                    self.placeholder(step, index)?
+                    let address = self.case.addresses[symbol];
+                    relocated.push((operand_index, operator.as_deref(), address));
+                    self.placeholder(step, operand_index)?
                 }
                 Operand::Pool(value) => {
                     let value = match value {
-                        PoolValue::Number(number) => number.evaluate(&self.constants)? as u32,
-                        PoolValue::Symbol(symbol) => self.addresses[symbol],
+                        PoolValue::Number(number) => self.number(number)?,
+                        PoolValue::Symbol(symbol) => self.case.addresses[symbol],
                     };
-                    self.place_in_pool(step, index, own, value)?
+                    let (number, address) =
+                        self.place_in_pool(step, operand_index, own, pool, value)?;
+                    pools.push((index, address));
+                    number
                 }
             });
         }
-        let word = form.encode(&values).map_err(Stop::Mistake)?;
+        let word = form.encode(&values)?;
         let word = relocated
             .into_iter()
             .try_fold(word, |word, (index, operator, address)| {
@@ -486,10 +759,10 @@ impl<'r> Run<'r> {
             _ => 0,
         };
         let value = match relocation.formula {
-            Formula::Absolute => i64::from(address),
-            Formula::PcRelative => i64::from(address.wrapping_sub(own) as i32) - i64::from(offset),
+            Formula::Absolute => address,
+            Formula::PcRelative => address.wrapping_sub(own).wrapping_sub(offset as u32),
             Formula::SameAsHighPart => {
-                return Err(Stop::Mistake(
+                return Err(Stop::Error(
                     "a rule cannot use the address of a high part".into(),
                 ));
             }
@@ -502,46 +775,180 @@ impl<'r> Run<'r> {
             ByteOrder::Data => machine.data_endianness,
             ByteOrder::Instruction => order,
         };
-        let applied = relocation.apply(value, endianness, &mut bytes);
-        applied.map_err(|e| Stop::Skip(format!("{}: {e}", relocation.name)))?;
+        // Addresses wrap around, so this can be a signed or an unsigned number.
+        // The linker takes the signed one if both are in range.
+        let signed = relocation.apply(i64::from(value as i32), endianness, &mut bytes);
+        signed
+            .or_else(|_| relocation.apply(value.into(), endianness, &mut bytes))
+            .map_err(|e| Stop::Skip(format!("{}: {e}", relocation.name)))?;
         Ok(BitPattern::new(order.bits_from_bytes(&bytes)).to_int() as u64)
     }
 
-    /// Stores a value where a random operand value points, and returns that.
+    /// Stores a value at `wanted`, or where a random operand value points. Returns
+    /// the operand's value and the address. Memory that exists already is that of
+    /// the pattern or of another such word.
     fn place_in_pool(
         &mut self,
         step: &Step,
         operand: usize,
         own: u32,
+        wanted: Option<u32>,
         value: u32,
-    ) -> Result<i64, Stop> {
+    ) -> Result<(i64, u32), Stop> {
         let machine = self.model.machine;
         let resolved = &self.model.syntax.forms[step.form].operands[operand];
         let address = pool_address(self.model, step.form, operand);
         let constant = address.expect("rules are checked before");
         let mask = (1u64 << resolved.bits.len()) - 1;
-        let number = resolved.decode(self.rng.random::<u64>() & mask);
-        let number = number.map_err(Stop::Skip)?;
         let base = own.wrapping_add(machine.pc_read_offset);
-        let address = base
-            .wrapping_add(number as u32)
-            .wrapping_add(constant as u32);
+        let base = base.wrapping_add(constant as u32);
+        let number = match wanted {
+            Some(address) => i64::from(address.wrapping_sub(base) as i32),
+            None => {
+                let number = resolved.decode(self.rng.random::<u64>() & mask);
+                number.map_err(|_| Stop::Skip("no word near the code can be there".into()))?
+            }
+        };
+        let address = base.wrapping_add(number as u32);
         if !address.is_multiple_of(4) {
-            return Err(Stop::Skip("the pool is not aligned".into()));
+            return Err(Stop::Skip("a word near the code is not aligned".into()));
         }
-        self.create_memory(address, 4);
         let bytes = match machine.data_endianness {
             Endianness::Little => value.to_le_bytes(),
             Endianness::Big => value.to_be_bytes(),
         };
         for (offset, byte) in (0..).zip(bytes) {
             let place = (address.wrapping_add(offset).into(), 8);
-            self.before
-                .memory
-                .insert(place, BitWord::new(byte.into(), 8));
+            let byte = BitWord::new(byte.into(), 8);
+            // The compiler puts every word in a place of its own, so the pattern
+            // and the other words see nothing of it. The same bytes do no harm.
+            if *self.case.before.memory.entry(place).or_insert(byte) != byte {
+                let reason = "a word near the code is in the place of other memory";
+                return Err(Stop::Skip(reason.into()));
+            }
         }
-        Ok(number)
+        Ok((number, address))
     }
+}
+
+/// Values are calculated at once, so every expression is a constant.
+impl Source for Run<'_> {
+    type Error = Stop;
+
+    fn leaf(&mut self, leaf: &Node) -> Result<Expr, Stop> {
+        let case = &self.case;
+        let value = match leaf {
+            Node::Register(name) => case.values[name],
+            Node::Fixed(register) => get(&case.before, *register),
+            Node::Constant(name) => case.constants[name] as u32,
+            Node::Number(number) => self.number(number)?,
+            Node::Symbol(name) | Node::Label(name) => case.addresses[name],
+            Node::Operation(..) => unreachable!("a leaf is no operation"),
+        };
+        Ok(constant(value.into(), 32))
+    }
+
+    fn access(&mut self, access: &Access) -> Result<(), Stop> {
+        let address = self.calculate(&access.address)?;
+        self.create_memory(address, access.bytes);
+        Ok(())
+    }
+
+    fn shorten(&mut self, value: Expr) -> Result<Expr, Stop> {
+        let width = value.expr_width().expect("operations have correct widths");
+        Ok(constant(self.calculate(&value)?.into(), width))
+    }
+}
+
+/// An access with its address, its bytes, and whether it is a store.
+type Seen = (u32, u16, bool);
+
+/// A state that remembers what one instruction does to it.
+struct Watched<'s> {
+    state: &'s mut MachineState,
+    registers: Vec<BitWord>,
+    accesses: RefCell<Vec<Seen>>,
+}
+
+impl<'s> Watched<'s> {
+    fn new(state: &'s mut MachineState) -> Self {
+        Self {
+            state,
+            registers: vec![],
+            accesses: RefCell::default(),
+        }
+    }
+}
+
+impl ReadState for Watched<'_> {
+    fn read_register(&self, selector: BitWord) -> Result<BitWord, Fault> {
+        self.state.read_register(selector)
+    }
+
+    fn register_width(&self, selector: BitWord) -> Result<u16, Fault> {
+        self.state.register_width(selector)
+    }
+
+    fn read_byte(&self, address: u128) -> Result<u8, Fault> {
+        self.state.read_byte(address)
+    }
+
+    /// Called for the bytes of a store, after `check_access` for all of it.
+    fn check_store(&self, address: u128) -> Result<(), Fault> {
+        if let Some((_, _, is_store)) = self.accesses.borrow_mut().last_mut() {
+            *is_store = true;
+        }
+        self.state.check_store(address)
+    }
+
+    fn check_access(&self, address: u128, bytes: u16) -> Result<(), Fault> {
+        let access = (address as u32, bytes, false);
+        self.accesses.borrow_mut().push(access);
+        Ok(())
+    }
+}
+
+impl State for Watched<'_> {
+    fn write_register(&mut self, selector: BitWord, value: BitWord) {
+        self.registers.push(selector);
+        self.state.write_register(selector, value);
+    }
+
+    fn write_byte(&mut self, address: u128, value: u8) {
+        self.state.write_byte(address, value);
+    }
+}
+
+/// Whether two lists have the same accesses, in any order.
+fn are_same(a: &[(u32, u16)], b: &[(u32, u16)]) -> bool {
+    let sorted = |list: &[(u32, u16)]| {
+        let mut list = list.to_vec();
+        list.sort_unstable();
+        list
+    };
+    sorted(a) == sorted(b)
+}
+
+fn memory(model: &TargetModel, state: &MachineState, address: u32, bytes: u16) -> u32 {
+    let read = read_memory(constant(address.into(), 32), 8 * bytes);
+    let value = evaluate_with_endianness(&read, state, model.machine.data_endianness);
+    value.expect("the bytes exist").value as u32
+}
+
+fn register(registers: &Assignment, place: &Place) -> ArchitecturalRegister {
+    match place {
+        Place::Virtual(name) => registers[name],
+        Place::Fixed(register) => *register,
+    }
+}
+
+/// What a tree does for known numbers.
+struct Known {
+    outcome: Outcome,
+    has_result: bool,
+    has_behavior: bool,
+    /// Address and bytes.
+    loads: Vec<(u32, u16)>,
 }
 
 /// What one side of a rule does.
@@ -555,6 +962,16 @@ enum Outcome {
     },
     /// Whether it is taken.
     Branch(bool),
+}
+
+impl Outcome {
+    /// Address and bytes of each store.
+    fn stores(&self) -> Vec<(u32, u16)> {
+        match self {
+            Self::Store { address, bytes, .. } => vec![(*address, *bytes)],
+            _ => vec![],
+        }
+    }
 }
 
 impl Display for Outcome {
@@ -586,4 +1003,51 @@ fn set(state: &mut MachineState, register: ArchitecturalRegister, value: u32) {
 fn get(state: &MachineState, register: ArchitecturalRegister) -> u32 {
     let value = state.read_register(selector(register));
     value.expect("every register has a value").value as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping() {
+        let kind = |passed: usize, skipped: usize, is_late| {
+            let skips = [("one".to_owned(), 1), ("two".to_owned(), skipped - 1)];
+            let inputs = Inputs {
+                passed,
+                skips: skips.into(),
+            };
+            let why = why_to_stop(&inputs, 1000, is_late)?;
+            Some(match why(inputs) {
+                Failure::NeverApplied(_) => "never applied",
+                Failure::NearlyAllSkipped(_) => "nearly all skipped",
+                Failure::Timeout(_) => "timeout",
+                failure => panic!("{failure}"),
+            })
+        };
+        assert_eq!(kind(0, ATTEMPTS - 1, false), None);
+        assert_eq!(kind(0, ATTEMPTS, false), Some("never applied"));
+        // Not after an input that passed, however many are skipped after it.
+        assert_eq!(kind(1, 1_000_000, false), None);
+        assert_eq!(kind(1, 1_000_001, false), Some("nearly all skipped"));
+        assert_eq!(kind(999, 1_000_001, false), Some("nearly all skipped"));
+
+        assert_eq!(kind(0, ATTEMPTS - 1, true), Some("timeout"));
+        assert_eq!(kind(0, ATTEMPTS, true), Some("never applied"));
+        assert_eq!(kind(1, ATTEMPTS - 1, true), Some("timeout"));
+        assert_eq!(kind(4, ATTEMPTS, true), Some("nearly all skipped"));
+        assert_eq!(kind(5, ATTEMPTS, true), Some("timeout"));
+    }
+
+    #[test]
+    fn counted_inputs() {
+        let skips = [("rare", 2), ("often", 30)].map(|(why, count)| (why.to_owned(), count));
+        let inputs = Inputs {
+            passed: 4,
+            skips: skips.into(),
+        };
+        let text = "4 passed, 32 skipped: often (30), rare (2)";
+        assert_eq!(inputs.to_string(), text);
+        assert_eq!(Inputs::default().to_string(), "0 passed, 0 skipped");
+    }
 }

@@ -395,6 +395,31 @@ fn missing_idioms() {
     }
 }
 
+/// With `rd` = 5, the specification says that this jump does nothing else. But a
+/// processor may still load.
+#[test]
+fn a_jump_that_loads() {
+    let set_rd = |value| {
+        let is_5 = equal(immediate_field("rd"), constant(5, 4));
+        Effect::write_register_if(not_expr(is_5), register_field("rd"), value)
+    };
+    let jump = |value| {
+        let go = set_fixed(PC, add(fixed(PC), signed("target", 2)));
+        let jump = toy("jump", "0010 %rd:4 target:24", vec![set_rd(value), go]);
+        let sum = vec![set_rd(add(field("ra"), field("rb")))];
+        let mut target = plain_with(vec![
+            jump.with(label("target", 0, 2)),
+            toy("add", "0000 %rd:4 %ra:4 %rb:4 0000000000000000", sum),
+        ]);
+        target.abi.registers.constants = vec![(gpr(5), 0)];
+        target.abi.registers.roles[5].preservation = Preservation::Reserved;
+        target
+    };
+    let harmless = jump(fixed(LINK));
+    assert!(TargetModel::derive(&harmless.machine, &harmless.abi).is_ok());
+    refuse(&jump(read_memory(fixed(LINK), 32)), &["jumps to a label"]);
+}
+
 #[test]
 fn calls_through_the_stack() {
     // The return address is stored `slot` bytes above a stack pointer that

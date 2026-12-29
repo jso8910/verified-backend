@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-use common::{Before, Checker, Step, TestState, form_index, toys::*};
+use common::{Before, Checker, Step, TestState, form_index, registers, toys::*};
 use isa_abi::Abi;
 use isa_spec::{
     evaluator::evaluate_with_endianness,
@@ -17,7 +17,7 @@ use isa_spec::{
     syntax::OperandKind,
 };
 use model::{
-    TargetModel, Write,
+    TargetModel, Write, refuse_lost_access,
     sequence::{RequirementKind, Semantics, Sequence},
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
@@ -112,6 +112,14 @@ impl<'m> Tester<'m> {
         Step { form, raw: valid }
     }
 
+    /// Tries states that let a conditional instruction run, and others.
+    fn can_lose_access(&mut self, step: &Step) -> bool {
+        (0..40).any(|_| {
+            let state = TestState::close(self.model, 4, &mut self.rng);
+            step.writes(self.model, &state) == Err(RequirementKind::Accesses)
+        })
+    }
+
     /// Runs a random sequence that contains `form`.
     fn check(&mut self, form: usize, others: &[usize]) {
         let length = self.rng.random_range(1..=5);
@@ -169,7 +177,10 @@ impl<'m> Tester<'m> {
             }
             if let Err(error) = sequence.push(step.form, &operands) {
                 // Only constants can be refused at once.
-                assert!(step.decoded(self.model).is_none(), "{text}: {error}");
+                assert!(
+                    step.decoded(self.model).is_none() || self.can_lose_access(step),
+                    "{text}: {error}"
+                );
                 return;
             }
         }
@@ -270,6 +281,7 @@ impl<'m> Tester<'m> {
                 RequirementKind::Encodable,
                 RequirementKind::Aligned,
                 RequirementKind::DistinctWrites,
+                RequirementKind::Accesses,
             ] {
                 let is_broken = writes.as_ref().is_err_and(|broken| *broken == kind);
                 assert_ne!(holds(index, &kind), is_broken, "{text}: {index} {kind:?}");
@@ -615,4 +627,83 @@ fn an_operand_cannot_hide_a_load() {
 fn a_flag_can_be_numbered_like_a_register() {
     let Target { machine, abi } = shared_numbers();
     check(machine, abi, 200);
+}
+
+/// A specification can leave out a load because of a register's number. The
+/// evaluator does what it says, so it shows for which registers.
+#[test]
+fn accesses_that_a_register_removes_are_refused() {
+    let targets = [
+        (isa_riscv::machine(), isa_riscv::abi::ilp32(), 5),
+        (isa_lanai::machine(), isa_lanai::abi::abi(), 40),
+        (toy_isas::toymixed::machine(), toy_isas::toymixed::abi(), 1),
+    ];
+    for (machine, abi, at_least) in targets {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let semantics = Semantics::new(&model);
+        let mut tester = Tester::new(&model, &semantics, 0);
+        let mut lost = 0;
+        for (form, facts) in model.instructions.iter().enumerate() {
+            let name = &model.syntax.forms[form].form.name;
+            let widths = model.syntax.forms[form].operands.iter();
+            let widths: Vec<_> = widths.map(|o| o.bits.len() as u16).collect();
+            let named: Vec<_> = (0..widths.len())
+                .map(|operand| registers(&model, form, operand))
+                .collect();
+            let unknown = vec![None; widths.len()];
+            // No instruction loses an access whatever its registers are.
+            assert_eq!(refuse_lost_access(&model, form, &unknown), Ok(()));
+            for (position, operand) in facts.operands.iter().enumerate() {
+                for &raw in &named[position].0 {
+                    let mut chosen = unknown.clone();
+                    chosen[position] = Some(raw);
+                    let is_refused = refuse_lost_access(&model, form, &chosen).is_err();
+                    // No other operand may be the reason.
+                    let step = (0..1000).find_map(|_| {
+                        let values = tester.checker.operands(form).into_iter();
+                        let operands = model.syntax.forms[form].operands.iter().zip(values);
+                        let mut step = Step {
+                            form,
+                            raw: operands.map(|(o, v)| o.encode(v).unwrap()).collect(),
+                        };
+                        step.raw[position] = raw;
+                        let mut others = (0..widths.len()).filter(|index| *index != position);
+                        let is_other = others.any(|i| named[i].0.contains(&step.raw[i]));
+                        (!is_other && step.decoded(&model).is_some()).then_some(step)
+                    });
+                    let loses = tester.can_lose_access(&step.expect(name));
+                    assert_eq!(is_refused, loses, "{name}: operand {position}, {raw}");
+                    lost += usize::from(loses);
+
+                    // A case that the manual leaves undefined still counts if the
+                    // result goes nowhere.
+                    if loses || operand.access.read {
+                        continue;
+                    }
+                    let cases = [
+                        constant(raw.into(), widths[position]),
+                        constant(7, widths[position]),
+                    ]
+                    .map(|register| {
+                        let operands =
+                            widths.iter().zip(0..).map(|(width, index)| {
+                                match usize::from(index) == position {
+                                    true => register.clone(),
+                                    false => semantics.unknown(index, *width),
+                                }
+                            });
+                        let mut sequence = semantics.sequence();
+                        sequence.push(form, &operands.collect::<Vec<_>>()).unwrap();
+                        let requirements = sequence.requirements();
+                        let kinds = requirements.iter().map(|r| &r.kind);
+                        kinds
+                            .filter(|k| matches!(k, RequirementKind::Defined(_)))
+                            .count()
+                    });
+                    assert_eq!(cases[0], cases[1], "{name}: operand {position}, {raw}");
+                }
+            }
+        }
+        assert!(lost >= at_least, "{lost}");
+    }
 }

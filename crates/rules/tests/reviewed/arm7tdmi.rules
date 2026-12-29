@@ -1,0 +1,165 @@
+; refused: `MUL`: `$dst` has no value yet
+select mul_same_register
+  (mul $a $a)
+  MUL rd=$dst rm=$a rs=$dst
+
+; refused: `ADC_R`: it reads `cpsr_c`
+select flag_of_unknown
+  (add $a $b)
+  ADC_R rd=$dst rn=$a rm=$b
+
+; wrong
+select carry_added
+  (add (add $a $b) $c)
+  ADDS_R rd=$t rn=$a rm=$b
+  ADC_R rd=$dst rn=$t rm=$c
+
+; proved
+select mask_of_shift_amount_32_255
+  (shl $a (and $b 63))
+  AND_I rd=$t rn=$b imm=63
+  LSL_R rd=$dst rm=$a rs=$t
+
+; wrong
+select rotate_by_reg_rotr_with_0_255
+  (select (ltu $b 32) (shl $a $b) 1)
+  LSL_R rd=$dst rm=$a rs=$b
+
+; proved
+select lsr_32_distance_0
+  (shru $a #c)
+  if c >= 0 && c <= 32
+  LSR_I rd=$dst rm=$a amount=c & 31
+
+; wrong
+select pc_relative_as_pc
+  (value #c)
+  if c == 0
+  LDR_I_PCREL rd=$dst offset=pool(c + 1)
+
+; proved
+select load_with_writeback_of_base
+  (load32 $a)
+  LDR_I_POST rd=$dst rn=$a -> $u offset=4
+
+; wrong
+select cmp_sub_overflow_mi_vs_lt
+  (branch (lts $a $b) @l)
+  CMP_R rn=$a rm=$b
+  BMI target=@l
+
+; wrong
+select conditional_write_leaves_old_value
+  (select (eq $a $b) $c $d)
+  CMP_R rn=$a rm=$b
+  MOV_R_COND rd=$c -> $dst rm=$d cond=eq
+
+; wrong
+select conditional_load_that_the_pattern_makes_always
+  (load32 $a)
+  CMP_R rn=$a rm=$a
+  LDR_I_COND rd=$a -> $dst rn=$a offset=0 cond=ne
+
+; wrong
+select conditional_extra_load
+  (add $a $b)
+  CMP_I rn=$a imm=0
+  MOV_R rd=$t rm=$a
+  LDR_I_COND rd=$t -> $u rn=$a offset=0 cond=eq
+  ADD_R rd=$dst rn=$a rm=$b
+
+; wrong
+select conditional_store_only
+  (store32 $a $v)
+  CMP_I rn=$v imm=0
+  STR_I_COND rd=$v rn=$a offset=0 cond=ne
+
+; wrong
+select store_and_conditional_second_store_of_the_same
+  (store32 $a $v)
+  CMP_I rn=$v imm=7
+  STR_I rd=$v rn=$a offset=0
+  STR_I_COND rd=$v rn=$a offset=0 cond=eq
+
+; wrong
+select two_half_stores_by_conditions_wrong_for_one
+  (store32 $a $v)
+  CMP_I rn=$v imm=7
+  STR_I_COND rd=$v rn=$a offset=0 cond=eq
+  STR_I_COND rd=$v rn=$a offset=0 cond=hi
+
+; proved
+select store_by_two_complementary_conditions
+  (store32 $a $v)
+  CMP_I rn=$v imm=7
+  STR_I_COND rd=$v rn=$a offset=0 cond=ls
+  STR_I_COND rd=$v rn=$a offset=0 cond=hi
+
+; wrong
+select writes_sp_conditionally_never
+  (add $a $b)
+  CMP_I rn=$a imm=0
+  MOV_R_COND rd=$a -> $x rm=$b cond=eq
+  ADD_R rd=$dst rn=$x rm=$b
+
+; wrong
+select a_value_llvm_shares_rm_rs_both_t
+  (mul $a 3)
+  ADD_RSI rd=$dst rn=$a rm=$a shift="lsl #2"
+
+; refused: `ADD_R`: `pc` has no known value
+select pc_as_operand
+  (add $a 8)
+  ADD_R rd=$dst rn=$a rm=pc
+
+; wrong
+select umull_halves_swapped
+  (mulhu $a $b)
+  UMULL rdlo=$dst rdhi=$high rm=$a rs=$b
+
+; wrong
+select rounding_of_rotated_immediates
+  (add $a #c)
+  if c >= 0 && c <= 0x3ff
+  ADD_I rd=$dst rn=$a imm=c & 0x3fc
+
+; proved
+select movs_carry_from_rotated_imm
+  (value #c)
+  MVN_I rd=$dst imm=~c + (c == 0xff)
+
+; refused: `SWP` cannot be used in a rule
+select swp_has_an_undescribed_effect
+  (load32 $a)
+  SWP rd=$dst rm=$a rn=$a
+
+; refused: `SWP` cannot be used in a rule
+select swp_different
+  (add (load32 $a) 0)
+  MOV_I rd=$z imm=0
+  SWP rd=$dst rm=$z rn=$a
+
+; refused: `MULS` cannot be used in a rule
+select muls_flags
+  (select (eq $a 0) 0 (mul $a $b))
+  MULS rd=$dst rm=$a rs=$b
+
+; refused: operand `list` of `LDM`: rules cannot use register lists
+select ldm_list
+  (load32 $a)
+  LDM rn=$a list=1
+
+; refused: operand `list` of `STM`: rules cannot use register lists
+select stm_list
+  (store32 $a r0)
+  STM rn=$a list=1
+
+; wrong
+select store_post_index_offset
+  (store32 $a $v)
+  STR_I_PRE rd=$v rn=$a -> $u offset=4
+
+; wrong
+select result_unaligned_load_rotated
+  (load32 (and $a -4))
+  LDR_I rd=$dst rn=$a offset=0

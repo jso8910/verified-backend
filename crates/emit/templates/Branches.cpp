@@ -124,6 +124,10 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
                                          const DebugLoc &DL, int64_t BrOffset,
                                          RegScavenger *RS) const {
   MachineFunction &MF = *MBB.getParent();
+  // The block can end between the instructions of a rule, where flags are in use.
+  std::optional<LiveRegUnits> InUse;
+  if (MF.getRegInfo().tracksLiveness())
+    InUse = liveRegisters(MBB, MBB.end());
   // Uses the first of these registers for the address, and perhaps the others.
   auto JumpThrough = [&](ArrayRef<Register> Registers,
                          MachineBasicBlock &Target) {
@@ -133,6 +137,7 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
     MachineOperand Address = MachineOperand::CreateMBB(&Target);
     RuleSelector Selector(MBB, MBB.end(), DL);
     Selector.useOnly(Registers.drop_front());
+    Selector.useAfterExpansion(InUse);
     if (!Selector.select(Selector.target(Address, /*IsAddress=*/true),
                          Registers[0])) {
       MBB.erase(Last ? std::next(Last->getIterator()) : MBB.begin(), MBB.end());
@@ -146,17 +151,24 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
   if (JumpThrough(freeRegisters(MBB, MBB.end()), NewDestBB))
     return;
 
-  // Borrow some, and restore them right before the destination.
+  // Borrow some, and restore them right before the destination. The frame
+  // pointer can be the base of the slots.
   ArrayRef<int> Slots = MF.getInfo<@ID@MachineFunctionInfo>()->JumpSlots;
   const auto &Frame = *MF.getSubtarget<@ID@Subtarget>().getFrameLowering();
   SmallVector<Register, 2> Borrowed;
-  for (auto [Reg, Slot] : zip(GPRRegClass, Slots)) {
-    Frame.accessSlot(MBB, DL, RuleOp::Store32, Reg, Slot);
-    Frame.accessSlot(RestoreBB, DL, RuleOp::Load32, Reg, Slot);
+  auto CanBorrow = [&](MCPhysReg Reg) {
+    return !MF.getRegInfo().isReserved(Reg);
+  };
+  for (auto [Reg, Slot] :
+       zip(make_filter_range(GPRRegClass, CanBorrow), Slots)) {
+    Frame.accessSlot(MBB, DL, RuleOp::Store32, Reg, Slot, InUse);
+    Frame.accessSlot(RestoreBB, DL, RuleOp::Load32, Reg, Slot, InUse);
     Borrowed.push_back(Reg);
   }
   if (!JumpThrough(Borrowed, RestoreBB))
-    reportFatalUsageError("a long jump needs more registers, in function " +
+    reportFatalUsageError("no rule can load the address of a long jump with "
+                          "two registers and without changing others, in "
+                          "function " +
                           MF.getName());
 }
 

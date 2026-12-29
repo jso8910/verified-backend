@@ -14,6 +14,13 @@ select symbol
   (value @s)
   LDPC rd=$dst target=pool(@s)
 
+; The one above is always better. A test prefers this one, to show that it is
+; never used where flags are in use.
+select symbol_with_flags
+  (value @s)
+  LDPC rd=$dst target=pool(@s)
+  CMP rs=$dst rb=$dst
+
 select copy
   (copy $a)
   MOV rd=$dst rs=$a
