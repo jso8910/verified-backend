@@ -129,7 +129,7 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
 
-On 29 December 2026, 575 of the 578 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction, and the third is long. The median time of a proof was 0.3 seconds, and the slowest took 4.5.
+On 29 December 2026, 575 of the 578 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction, and the third is long. On a busy computer, the median time of a proof was 0.3 seconds, and the slowest took 6.4.
 
 | ISA | Proved | Unknown |
 |---|---|---|
