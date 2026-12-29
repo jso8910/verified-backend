@@ -493,6 +493,19 @@ Given on 29 December 2026 at about 16:18, word for word:
 
 The next step of each agent is in `target/agent-tasks/next-steps/` of the main checkout, one file for each branch.
 
+A few minutes later, at 16:25, this replaced the pause:
+
+> Forget the pause at 17:20. Nobody stops because of the time. Work continues normally, also the reviews of #29 and #35, but with fewer tokens. Goal: the 5-hour limit lasts until 18:00, and the weekly limit until Thursday, 9:00. Quality, tests and reviews stay as they are.
+>
+> The largest waste since 13:00: agents that waited more than 5 minutes loaded their whole history again (51 times, about a quarter of all usage). So, for you and all agents:
+>
+> 1. Do not wake a waiting agent for something that can wait. Collect messages, and send them when its test is finished. No messages that only confirm or praise.
+> 2. Start a long test in the background and end the turn. One notification when it is finished, no checking in between.
+> 3. Put commands that belong together into one call.
+> 4. Write long output to a file, and read only the result and the errors. Search first, then read only the lines you need. Do not read a file again that has not changed.
+> 5. An agent that has finished its task gets no unrelated new one. A fresh agent with a short written handover is cheaper than a long history. Reviewers of a correction keep theirs.
+> 6. Check the usage about once an hour with: `claude -p "/usage" < /dev/null`. If it is too fast, start less work at the same time, but do not cut tests or reviews.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
