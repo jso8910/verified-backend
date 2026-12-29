@@ -11,8 +11,8 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
 - **In progress:** wave 1.
   - Unit 1 is reviewed, and its author fixes what the review found: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25).
-  - Unit 2 is built and in review: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist.
-  - Unit 3 is built, and its review comes next: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27). It conflicts with unit 1 in four files. Unit 1 is merged first, then unit 3 takes over main and runs its tests again.
+  - Unit 2 is built and in review: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist. A test must show this.
+  - Unit 3 is built, and its review comes next: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27). Its author adds a test for programs with fixed-point operations. It conflicts with unit 1 in four files. Unit 1 is merged first, then unit 3 takes over main and runs its tests again.
 - **Next:** review and merge them, then wave 2.
 - **Also to do before phase B:** propose a table of instruction costs for each ISA. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
@@ -26,7 +26,7 @@ Each unit is one subagent and one pull request in each repository that it change
 | 1 | 1. Registers that must differ | 1 | both | The condition in `isa-spec`, `@earlyclobber`, the rule check, the tester, `mul`, `mulhu` and `mulhs` for ARM. Also the space in TableGen's constraints, which two such results need. |
 | 1 | 2. Questions to the solver | 2 | both | One function for "is this always true?", with a time limit as an argument. `crates/model` changes to it, and gets the code that turns a sequence of instructions into expressions. High effort. |
 | 1 | 3. Catalogue of operations | 3 | verified-backend | The meaning of each new operation, and the C++ that makes it legal if there is a rule for it |
-| 2 | 4. Prover | 2 | verified-backend | `crates/prover` and `vb prove`: `select` and `rewrite` rules, the four answers, counterexamples checked by the evaluator, one wrong rule for each row of [the table](prover.md#what-needs-care). High effort. |
+| 2 | 4. Prover | 2 | verified-backend | `crates/prover` and `vb prove`: `select` and `rewrite` rules, the four answers, counterexamples checked by the evaluator, one wrong rule for each row of [the table](prover.md#what-needs-care). One definition of [undefined results](decisions.md#prover) for the prover and the random tester. High effort. |
 | 2 | 5. Work list | 3 | verified-backend | All constants and offsets, what frames, spills and copies need, rules that are never used, optional entries, output for programs, instructions that no rule can use and why |
 | 2 | 8. Corrections to the specifications | 1, 2 | both | Added on 29 December 2026. A required reason for [effects that are not described](decisions.md#prover), and the error that shows it. Also ARM's other instructions that forbid equal registers, such as `swp` and loads that write back the address: the search of phase B tries every instruction, so the specification must not allow these. |
 | 3 | 6. Records and tests of the prover | 2 | verified-backend | Stored proofs, `vb generate` without `--allow-unproved`, automatic changes to correct rules, every input of a toy ISA, splitting into cases, measured times. High effort. |
@@ -47,11 +47,6 @@ All are in [questions](questions.md), with options, a recommendation and what th
 
 | Questions | Block |
 |---|---|
-| [Q32](questions.md#q32-details-of-unit-1), details of unit 1 | Merging unit 1 |
-| [Q35](questions.md#q35-undefined-results-inside-a-rewrite), undefined results inside a rewrite | Unit 4, the prover |
-| [Q34](questions.md#q34-fixed-point-operations), fixed-point operations | Merging unit 3 |
-| [Q36](questions.md#q36-names-of-the-new-operations-in-rule-files), names of the new operations | Merging unit 3 |
-| [Q33](questions.md#q33-how-to-make-the-deliberate-mistakes), how to make the deliberate mistakes | Only that command |
 | [Q30](questions.md#q30-two-inputs-that-must-differ), two inputs that must differ | Nothing |
 
 ## 3. Instructions
@@ -220,6 +215,10 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [MicroBlaze is also compared with GCC](decisions.md#the-isa-that-nobody-used)
 - 29 December 2026: correction to Q18. Starting with a cheaper model is [an idea for the product](next-steps.md#future-wishes), not only an experiment, and [stage 3](next-steps.md#is-a-cheaper-model-first-worth-it) decides about it
 - 29 December 2026: [deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests, and there is no long stress test
+- 29 December 2026, Q32: [details of registers that must differ](decisions.md#rule-files-)
+- 29 December 2026, Q33: [how the deliberate mistakes are made](decisions.md#deliberate-mistakes-in-our-own-code), with cargo-mutants and a time limit
+- 29 December 2026, Q34 and Q36: [fixed-point operations are left out, and the names of the new operations stay](decisions.md#legalization)
+- 29 December 2026, Q35: [how an undefined result spreads](decisions.md#prover)
 
 ## 5. Merged pull requests
 

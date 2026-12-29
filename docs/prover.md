@@ -29,7 +29,7 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 | Words near the code | The proof may assume that the word holds the value. `WordPlacement.cpp` is trusted to put it there. |
 | Delay slots | The proof assumes a no-operation in them. The pass that fills them is trusted. |
 | Fixed facts | Registers such as RISC-V's `x0` have a known value, and the stack pointer is aligned. The proof may use only facts that the ABI states. |
-| Undefined results | Division by zero, shifts by 32 or more, and unaligned accesses. A rule may do anything there, but only if the *pattern* is undefined. |
+| Undefined results | Division by zero, shifts by 32 or more, and unaligned accesses. A rule may do anything there, but only if the *pattern* is undefined. If only the result of the pattern is undefined, the rule may give any result, but must not do anything else. [How undefined results spread](decisions.md#prover) is defined exactly. |
 
 ### What the current code lacks
 
