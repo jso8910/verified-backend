@@ -746,7 +746,8 @@ pub fn check_undefined(model: &TargetModel, tools: &Tools) {
         let mut caller = program.caller();
         for name in &names {
             for [a, b] in [[7, 9], [0x8765_4321, 0x1234_5678], [u32::MAX, 0x8000_0001]] {
-                let expected = match *name {
+                let expected = |t: u32| match *name {
+                    "select_constant_by_parts" if t < 1 << 31 => 7,
                     "select_i1" => a & 1,
                     "select_i8" => a & 0xff,
                     "select_i16" => a & 0xffff,
@@ -760,8 +761,10 @@ pub fn check_undefined(model: &TargetModel, tools: &Tools) {
                     name => panic!("{name} has no expected result"),
                 };
                 // The others need a negative number, and it is too far for a shift.
-                let any = name.starts_with("frozen").then_some(40);
+                let any = name.starts_with("frozen") || *name == "select_constant_by_parts";
+                let any = any.then_some(40);
                 for t in any.into_iter().chain([u32::MAX, 1 << 31]) {
+                    let expected = expected(t);
                     let found = run::call(&program, &mut caller, name, &[a, b, t])[0];
                     if found != expected {
                         failures.push(format!(

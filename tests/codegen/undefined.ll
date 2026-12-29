@@ -1,5 +1,5 @@
 ; Functions that use undefined values, and still have a defined result, which
-; undefined.rs calculates. A frozen value is the same at each use. The rule
+; `check_undefined` in select.rs calculates. A frozen value is the same at each use. The rule
 ; `select_masked` reads its last operand twice, also if the select does not
 ; choose it.
 
@@ -342,7 +342,7 @@ define i32 @select_shifted(i32 %a, i32 %b, i32 %t) {
 ; Here, an instruction calculates %shifted when the program runs, so no value is
 ; undefined in the machine code. This test also passes without the replacement
 ; of undefined values by 0. It shows that a `select` rule may read
-; such a value twice. A `rewrite` may not yet: see the known gap in docs/trust.md.
+; such a value twice.
 define i32 @select_shifted_by_operand(i32 %a, i32 %b, i32 %t) {
   %far = or i32 %b, 32
   %shifted = shl i32 %b, %far
@@ -468,5 +468,41 @@ join:
   %either = phi i32 [ undef, %left ], [ poison, %right ]
   %chosen = icmp ne i32 %t, 0
   %x = select i1 %chosen, i32 %a, i32 %either
+  ret i32 %x
+}
+
+; The rule `select_by_parts` uses the last operand twice, and `sub_shl_sub` fits
+; only one of these uses. Both must still see the same number.
+define i32 @select_shifted_by_parts(i32 %a, i32 %b, i32 %t) {
+  %far = or i32 %t, 33
+  %shifted = shl i32 %b, %far
+  %moved = xor i32 %t, 340
+  %negative = icmp slt i32 %moved, 0
+  %x = select i1 %negative, i32 %a, i32 %shifted
+  ret i32 %x
+}
+
+define i32 @select_shifted_by_itself(i32 %a, i32 %b, i32 %t) {
+  %shifted = shl i32 %b, %b
+  %moved = xor i32 %t, 340
+  %negative = icmp slt i32 %moved, 0
+  %x = select i1 %negative, i32 %a, i32 %shifted
+  ret i32 %x
+}
+
+; Another rule makes the pattern of `select_by_parts` here.
+define i32 @select_shifted_nested(i32 %a, i32 %b, i32 %t) {
+  %far = or i32 %b, 32
+  %shifted = shl i32 %b, %far
+  %moved = xor i32 %t, 342
+  %negative = icmp slt i32 %moved, 0
+  %x = select i1 %negative, i32 %a, i32 %shifted
+  ret i32 %x
+}
+
+define i32 @select_constant_by_parts(i32 %a, i32 %b, i32 %t) {
+  %moved = xor i32 %t, 340
+  %negative = icmp slt i32 %moved, 0
+  %x = select i1 %negative, i32 %a, i32 7
   ret i32 %x
 }

@@ -429,3 +429,27 @@ select select_masked
   XOR_R rs1=$a rs2=$b rd=$both
   AND_R rs1=$both rs2=$mask rd=$chosen
   XOR_R rs1=$chosen rs2=$b rd=$dst
+
+; Uses `$b` and `$t` twice, for the test that both uses see the same number.
+rewrite select_by_parts
+  (select (lts (xor $t 340) 0) $a $b)
+  (add (and (sub (sub $a $b) 84) (shrs $t 31)) (add $b (and (shrs $t 31) 84)))
+
+; Fits a part of the replacement above. For a shift by 32 or more, it calculates
+; with another number than `shl`. Both rules are right, because the result is
+; undefined there.
+select sub_shl_sub
+  (sub (sub $a (shl $b $t)) 84)
+  SLI imm=31 rd=$mask
+  AND_R rs1=$t rs2=$mask rd=$distance
+  SH_R rs1=$b rs2=$distance rd=$shifted
+  SH_RI rs1=$t imm=-5 rd=$far
+  ADD_R rs1=$shifted rs2=$far rd=$other
+  SUB_R rs1=$a rs2=$other rd=$rest
+  SUB_RI_LO rs1=$rest imm=84 rd=$dst
+
+; Its replacement is the pattern of `select_by_parts`, whose `$b` is then an
+; operation without a register.
+rewrite select_shl_by_parts
+  (select (lts (xor $t 342) 0) $a (shl $b $c))
+  (select (lts (xor $t 340) 0) $a (shl $b $c))
