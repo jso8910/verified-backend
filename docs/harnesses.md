@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: not built.** They are steps 4 and 6 of the [next steps](next-steps.md). Nothing here is built, except where the text says so. The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`. The MCP server, the program that starts the agents, `search_sequence`, `compile` and the search that runs first are not, so no LLM can use it yet. The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -33,6 +33,8 @@ Drescher and Engelke already [synthesize GlobalISel rules](attribution.md) with 
 
 These are all that a worker has: no shell, no files, no network, no direct access to a solver and no subagents.
 
+Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `remove_rule` and `report_problem`. [The state of a run](#the-state-of-a-run) says which parts of them are missing.
+
 | Tool | What it does |
 |---|---|
 | `work_list` | Shows what is missing, optionally only one phase. For one entry, also earlier attempts, counterexamples and the current rules for it. Can also list [the facts that the agent may see](decisions.md#facts-and-the-proof-helper). |
@@ -51,6 +53,48 @@ These are all that a worker has: no shell, no files, no network, no direct acces
 - Every submission also analyses all rules together, for rules that hide one another or rewrite forever. The LLM cannot skip this. It is refused if `vb generate` would refuse the rules with it, [with the reason](decisions.md#harnesses-for-the-llm).
 - `search_sequence` uses the same [costs](#costs) of instructions as the optimization harness, then their size.
 - Left out on purpose: a tool that finds the missing condition of a rule, because counterexamples usually show it, and one that suggests intermediate steps, because the LLM can do that.
+
+#### The state of a run
+
+Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, from many threads. It knows nothing about LLMs, MCP or HTTP. [Decisions](decisions.md#details-of-the-selection-harness) has the reasons.
+
+**The log is all that a run has on disk:** `$VB_RUNS/RUN/log.jsonl`, or `~/Research/compiler/vb-runs/RUN/log.jsonl` if `VB_RUNS` is not set. Each line is a JSON object with its number, the time and an event:
+
+| Event | When |
+|---|---|
+| `started`, `continued` | The program starts the run, or continues it. With the time limit for proofs. |
+| `assigned` | An agent gets entries. They replace the ones that it had. |
+| `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as they came. |
+| `changed` | The rules change: the names of the removed rules, and the texts of the new ones |
+| `answered` | The agent gets this answer. It also has the time of the call and of each proof, which the agent does not see. |
+| `contradicted` | A rule that was proved before is wrong. The run never continues. |
+| `finished` | The rules are in `rules/`, and never change again |
+
+- A line is on the disk before anybody sees what follows from it. If the program is killed while it writes a line, the next start removes this incomplete line. A call without an answer then gets an error as its answer.
+- Only one program at a time can use a run. It locks the log.
+- Continuing a run proves all its rules again, because [proofs are not stored yet](decisions.md#stored-proofs).
+
+**A submission** goes through these steps, and the first one that fails refuses all of it:
+
+1. Read the rules.
+2. Check that the replaced rules are still the same, and that each one is for an entry of this agent. An entry and a rule belong together if they have the same outermost operation.
+3. Check the whole new rule set like `vb generate`. No covered entry may get open or broken.
+4. Check that each new rule is for an entry of this agent, or that the submission would be refused without it.
+5. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2 to 4 are repeated, but not the proofs.
+6. Write the change to the log, then make it.
+
+A rule is named by its name and a number, which is the line of the call that added it. So an old number never names a newer rule with the same name.
+
+**`find_instructions`** searches by a part of the name, an operation such as `+` or `load8`, the kinds of all operands, and changed registers and flags. `crates/model/src/meaning.rs` writes the meaning, such as `$rd = $ra + imm`, and every answer explains the notation. What it cannot express is listed: today only the new value of the base register in 16 forms of ARM's `LDM`, and effects that the ISA specification itself only describes in words.
+
+**The end:** `Run::finish` proves all rules again and writes `rules/ISA/RUN/ISA.rules`. If required entries are missing, `INCOMPLETE.txt` beside it lists them.
+
+**What is missing,** besides the other two tools:
+
+- `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and takes no [intermediate steps](#intermediate-steps). `work_list` lists no facts.
+- `check` only proves rules. Comparing instructions with instructions, and running them on given values, come later, and the answer says so.
+- The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
+- Limits for the size of a call and of an answer.
 
 ### Optimization harness
 
@@ -312,13 +356,14 @@ So the agents start with `--autocompact 150000`. The minimum is 100,000. For sub
 
 ## What is trusted
 
-Only the [prover](prover.md) and what it trusts. The LLMs, the search, the prompts and the server's other tools are not: a mistake in them can waste time or lead to slow code, but not to a wrong rule. What the server must guarantee is that nothing except a proved rule is ever added.
+Only the [prover](prover.md) and what it trusts. The LLMs, the search, the prompts and the server's other tools are not: a mistake in them can waste time or lead to slow code, but not to a wrong rule. What the server must guarantee is that nothing except a proved rule is ever added. One small file does this, `crates/harness/src/proved.rs`: only a successful proof makes a `ProvedRule`, and the only function that changes the rules of a run takes nothing else. [What a proof depends on](trust.md#2-the-prover) lists it.
 
 ## How to test
 
 **No full run while building the harnesses** (decided on 28 December 2026). An agent starts one only when the designer tells it to. Two kinds of tests replace them:
 
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
+  `crates/harness/tests/scripted.rs` is this client. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
 
 ## Experiment: areas or a message board
