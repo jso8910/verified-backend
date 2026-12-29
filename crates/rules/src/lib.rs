@@ -10,8 +10,9 @@ mod parse;
 pub mod registers;
 pub mod select;
 pub mod test;
+pub mod tree;
 
-pub use check::{pool_address, unequal_inputs};
+pub use check::{check, pool_address, unequal_inputs};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
@@ -130,7 +131,7 @@ impl RuleSet {
     pub fn parse(model: &TargetModel, text: &str) -> Result<Self, String> {
         let mut rules: Vec<Rule> = vec![];
         for (line, rule) in parse::rules(model, text)? {
-            check::check(model, &rule).map_err(|e| format!("line {line}: {}: {e}", rule.name))?;
+            check(model, &rule).map_err(|e| format!("line {line}: {}: {e}", rule.name))?;
             if rules.iter().any(|other| other.name == rule.name) {
                 return Err(format!("line {line}: two rules are named {}", rule.name));
             }

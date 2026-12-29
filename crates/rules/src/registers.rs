@@ -63,6 +63,21 @@ fn can_be_given(model: &TargetModel, register: ArchitecturalRegister) -> bool {
         || abi.return_address == ReturnAddress::Register(register)
 }
 
+/// Every register that a value of a rule can be in.
+pub fn given(model: &TargetModel) -> impl Iterator<Item = ArchitecturalRegister> {
+    let roles = model.abi.registers.roles.iter().map(|role| role.register);
+    roles.filter(|register| can_be_given(model, *register))
+}
+
+/// A condition that every choice of registers meets: `written` and `other` are
+/// different registers. If `copied` is there, `written` can also be the register
+/// of `copied`, whatever `other` is.
+pub struct Apart {
+    pub written: Place,
+    pub other: Place,
+    pub copied: Option<Place>,
+}
+
 pub struct Registers {
     /// In the order of their definitions.
     values: Vec<Value>,
@@ -73,14 +88,7 @@ pub struct Registers {
 impl Registers {
     /// Fails if no register can hold some value.
     pub fn new(model: &TargetModel, rule: &Rule) -> Result<Self, String> {
-        let implicit = rule.steps().iter().flat_map(|step| {
-            let implicit = &model.instructions[step.form].implicit;
-            implicit.iter().map(|(register, _)| *register)
-        });
-        let implicit: Vec<_> = implicit.collect();
-        let given = model.abi.registers.roles.iter().map(|role| role.register);
-        let given = given.filter(|r| can_be_given(model, *r) && !implicit.contains(r));
-        let given: Vec<_> = given.collect();
+        let given: Vec<_> = given(model).collect();
         let allocated = given.iter().copied().filter(|r| model.is_allocatable(*r));
         let allocated: Vec<_> = allocated.collect();
         // A value that the result replaces can be in the result's register.
@@ -209,6 +217,23 @@ impl Registers {
         &self.overlaps
     }
 
+    /// What a choice must meet besides [`Self::classes`]. These are the only
+    /// conditions between places: [`Self::assign`] tries every other choice, and
+    /// the prover assumes nothing else.
+    pub fn conditions(&self) -> impl Iterator<Item = Apart> {
+        let kept = self.overlaps.iter().filter(|overlap| !overlap.is_replaced);
+        let kept = kept.map(|overlap| Apart {
+            written: overlap.written.clone(),
+            other: overlap.other.clone(),
+            copied: overlap.copied.clone(),
+        });
+        kept.chain(self.distinct.iter().map(|[a, b]| Apart {
+            written: Place::Virtual(a.clone()),
+            other: Place::Virtual(b.clone()),
+            copied: None,
+        }))
+    }
+
     /// Whether the registers chosen so far break none of the conditions between
     /// two places.
     fn are_possible(&self, assignment: &Assignment) -> bool {
@@ -216,21 +241,15 @@ impl Registers {
             Place::Virtual(name) => assignment.get(name).copied(),
             Place::Fixed(register) => Some(*register),
         };
-        let is_kept = |overlap: &Overlap| {
-            let written = register(&overlap.written);
+        self.conditions().all(|apart| {
+            let written = register(&apart.written);
             // If the old value has no register yet, this is checked again when
             // it gets one.
             let needs_no_copy = |old| [None, written].contains(&register(old));
-            overlap.is_replaced
-                || written.is_none()
-                || written != register(&overlap.other)
-                || overlap.copied.as_ref().is_some_and(needs_no_copy)
-        };
-        let differ = |[a, b]: &[String; 2]| {
-            let a = assignment.get(a);
-            a.is_none() || a != assignment.get(b)
-        };
-        self.overlaps.iter().all(is_kept) && self.distinct.iter().all(differ)
+            written.is_none()
+                || written != register(&apart.other)
+                || apart.copied.as_ref().is_some_and(needs_no_copy)
+        })
     }
 
     /// The registers that can hold each value, by its name. A register that
@@ -300,6 +319,11 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
             lives.push((place.clone(), defined, defined));
         }
     };
+    let read = |lives: &mut Vec<(Place, isize, isize)>, place: &Place, step| {
+        if let Some((_, _, last)) = lives.iter_mut().find(|(known, ..)| known == place) {
+            *last = step;
+        }
+    };
     rule.pattern.visit(&mut |node| match node {
         Node::Register(name) => live(&mut lives, &Place::Virtual(name.clone()), -1),
         Node::Fixed(register) => live(&mut lives, &Place::Fixed(*register), -1),
@@ -314,15 +338,26 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
             let Operand::Register { input, output } = operand else {
                 continue;
             };
-            for (place, _, last) in &mut lives {
-                if Some(&*place) == input.as_ref() {
-                    *last = index;
-                }
+            if let Some(input) = input {
+                read(&mut lives, input, index);
             }
             match (input, output) {
                 (Some(input), None) => reads.push((input, index)),
-                (input, Some(output)) => writes.push((output, index, input.as_ref())),
+                (input, Some(output)) => writes.push((output.clone(), index, input.as_ref())),
                 (None, None) => {}
+            }
+        }
+        // Registers that the instruction uses without an operand. Others, such
+        // as flags, never hold a value of the rule.
+        let implicit = model.instructions[step.form].implicit.iter();
+        for (register, access) in implicit.filter(|(register, _)| can_be_given(model, *register)) {
+            let place = Place::Fixed(*register);
+            if access.needs_old_value() {
+                live(&mut lives, &place, -1);
+                read(&mut lives, &place, index);
+            }
+            if access.write != Write::Never {
+                writes.push((place, index, None));
             }
         }
         for (place, defined, _) in writes.iter().filter(|(_, step, _)| *step == index) {
@@ -340,7 +375,8 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
     }
 
     let mut overlaps = vec![];
-    for &(written, step, old) in &writes {
+    for (written, step, old) in &writes {
+        let (step, old) = (*step, *old);
         if !lives.iter().any(|(place, ..)| place == written) {
             continue;
         }
