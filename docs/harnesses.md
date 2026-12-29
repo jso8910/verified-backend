@@ -106,7 +106,7 @@ The server keeps a copy of the note as it was when the idea was submitted, so th
 
 #### Costs
 
-A `combine` rule must make the program cheaper (decided on 28 December 2026):
+A `combine` rule must make the program cheaper (decided on 28 December 2026), or [smaller at the same cost](decisions.md#costs-before-the-proof):
 
 - **The cost of an expression** is that of the cheapest instructions with which the current selection rules can write all of it, not the sum of its operations.
 - **Instructions have different costs.** A multiplication, load or store can cost more than an addition. The ISA specification gives the costs, and an instruction without one costs 1.
@@ -126,7 +126,7 @@ So the answer depends on the selection rules, and changes with them. A proof doe
 
 In `a + (b << 1)`, A applies to the part in parentheses, then B turns it back, then A applies again, without end. A looks only at the shift, and does not see that it breaks a larger pattern.
 
-So before the compiler applies a rule of the LLM, it compares the cost of the whole expression around it, not only of the part that changes (decided on 28 December 2026). Here A would raise the cost from 1 to 2, so it is not applied. Each step then makes the program cheaper again, so the LLM's rules must end. LLVM's own rules do not follow our costs, so a limit on the number of steps stays as a safety net, and our tests fail if it is reached.
+So before the compiler applies a rule of the LLM, it compares the cost of the whole expression around it, not only of the part that changes (decided on 28 December 2026). Here A would raise the cost from 1 to 2, so it is not applied. Each step then makes the program cheaper again, or smaller at the same cost, so the LLM's rules must end. LLVM's own rules do not follow our costs, so a limit on the number of steps stays as a safety net, and our tests fail if it is reached.
 
 This is in our own fixed C++ templates, which are the same for every ISA, not in LLVM's code. Our pass that applies `combine` rules is not built yet, so it can have this from the start. `llvm/fixed.patch` does not change, and LLVM's own combining rules run as before, without this comparison.
 
@@ -153,7 +153,7 @@ Two problems need different solutions.
 
 **Agents repeat work or miss ideas of others.** Both of these are built, as options (decided on 28 December 2026):
 
-- **Areas**, the default. Each agent may change only the rules of its own area, and [this is checked](decisions.md#areas-of-the-optimization-harness). The orchestrator gives out the areas, and moves a rule to another agent if needed. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else.
+- **Areas**, the default. Each agent may change only the rules of its own area, and [this is checked](decisions.md#areas-of-the-optimization-harness). The orchestrator gives out the areas, and moves a rule to another agent if needed. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else, unless [the rules belong together](decisions.md#areas-of-the-optimization-harness).
 - **Message board.** Agents post what they try and find, and read what others posted. This allows the most exchange, and uses the most tokens.
 
 A third option, that agents hear about conflicts and send each other messages, is not planned.

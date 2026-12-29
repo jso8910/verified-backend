@@ -681,7 +681,7 @@ Combining replaces operations by better ones before instructions are chosen. For
 
 **When a rule of the LLM is accepted.** Decided on 28 December 2026 and changed later that day. Not built. A proof shows that both sides of a rule are equal, not that the right side is better. So the tool also compares their costs:
 
-- A `combine` is used only if its right side costs less than its left side, for all constants that its condition allows.
+- A `combine` is used only if its right side costs less than its left side, or [as much and is smaller](#costs-before-the-proof), for all constants that its condition allows.
 - The cost of a side is that of the cheapest instructions with which the current selection rules can write all of it. An operation of the left side counts only if it disappears. One whose result is also used elsewhere stays in the program.
 - The ISA specification gives the cost of each instruction, for example 4 for a multiplication that takes 4 cycles. The default is 1. The designer defines the numbers. Claude prepares a table for each ISA, with a proposed number for each kind of instruction and the place in a manual that it comes from, and the designer changes and approves it before the search of the selection harness is built (29 December 2026). Until then, every instruction costs 1. ARM's proposal comes from the ARM7TDMI manual, and RV32IM's from a small processor with published timings.
 - A rule that costs too much is kept, [proved or not](#costs-before-the-proof). When selection rules change, the server compares the costs of all rules again, and tells the agents which ones became good and which ones it switched off.
@@ -705,6 +705,7 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 
 - Before it applies a `combine` rule of the LLM, it compares the cost of the whole expression around it.
 - It chooses the selection rules that write an expression with the lowest cost. Today it prefers the rule that covers most operations.
+- In both cases, [the size decides](#costs-before-the-proof) if the cost is equal.
 
 ### Costs before the proof
 
@@ -714,10 +715,10 @@ Decided on 29 December 2026. Not built. Until then, only proved rules were to wa
 
 - **Optimization harness:** if the right side is not cheaper with the current selection rules for any constants that the rule allows, the rule waits without a proof. It is not rejected. The agent hears both costs, and that nothing is proved yet. If the rule becomes worthwhile later, it is proved then, and everything else goes on as decided.
 - **Selection harness:** if an entry has no rule yet, cost never stops a proof. If accepted rules already cover every case of the new one and cost at most as much, it waits too.
-- **A rule that only makes the code smaller, at the same cost, counts as worthwhile.**
+- **A rule that only makes the code smaller, at the same cost, counts as worthwhile.** So the compiler compares the cost first, and the size if the cost is equal, both before it applies a `combine` rule and when it chooses between selection rules. Every step then makes an expression cheaper, or equally expensive and smaller, so the LLM's rules still end by themselves.
+- **A rule that is cheaper for only some of its constants** waits without a proof too. The answer says for which constants it is cheaper, so that the agent can submit it with a narrower condition.
+- **Several rules in one submission:** the tool counts the submission's own selection rules as if they were accepted. If one of its rules is still not worthwhile, the whole submission waits, and the answer names that rule. The agent can submit the others without it.
 - The log and the reports list waiting rules without a proof separately. They never count as proved.
-
-Open: [Q108 to Q110](questions.md).
 
 ### Costs of instructions
 
@@ -864,7 +865,7 @@ This also holds for indirect ways, such as error messages and names that are alr
 
 Decided on 29 December 2026. Not built. It is built with the optimization harness, in step 6. Areas are checked, and not only described.
 
-**An area** has a description, and a list of the outermost operations of the left side that belong to it. If needed, the list also says what their operands are, such as "multiplication by a constant". The server refuses lists that overlap.
+**An area** has a description, and a list of the outermost operations of the left side that belong to it. If needed, the list also says what their operands are, such as "multiplication by a constant". The more specific entry wins, so "addition of a shifted value" goes before "addition". Two lists only overlap if neither entry is more specific, and the server refuses that. Claude's proposal for step 6 uses this, unless it finds something better.
 
 **Who decides whether a rule is in scope:**
 
@@ -877,6 +878,7 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 - **The orchestrator decides once for each idea.** This holds for all versions whose left side has the same outermost operation. Other rules under the same note are checked again.
 - **An agent that thinks that a refusal by the server is wrong** can ask the orchestrator once for each idea. If the orchestrator agrees, it changes the areas, so that the server's lists stay right.
 - **The agent only hears "in scope" or "outside of your area":** no reason, no name of another area, and not whether somebody tried it. The orchestrator answers with a fixed choice and not with free text, so it cannot reveal anything by accident. Its reason goes into the log.
+- **When:** the server checks its lists right after the format. The orchestrator is asked only when a rule would go to the proof, so not for one that is wrong or [waits because of its cost](#costs-before-the-proof).
 - While the agent waits, it can continue with other ideas.
 - The note is data for the orchestrator, not instructions.
 - **The report** counts the decisions of both, how often the orchestrator overruled the server, and the tokens for it.
@@ -884,7 +886,24 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 
 **Accepted rules of other agents stay visible,** because they are in the compiler that everybody measures with. Visible are only the rule and its cost. Hidden are its author, notes, measurements, failed versions, facts, and rules that wait or are pending.
 
-Open: [Q111](questions.md#q111-when-is-the-orchestrator-asked-whether-a-rule-is-in-scope).
+**Rules that belong together.** A submission may contain a new rule outside of the agent's area if a rule inside of it needs that rule. The server checks this without an LLM: with the other rules of the submission but without this one, the rule inside the area is not worthwhile, and with it, it is.
+
+- This only holds for adding a rule. Replacing or removing rules of another area is still refused.
+- Once accepted, the added rule belongs to the area that its operation belongs to. Its author can no longer change it alone.
+- If its new owner wants to change or remove it, the measurement shows the effect on all programs, as always. The answer may say that accepted rules depend on it.
+
+**These restrictions are a trial, and not final.** They may turn out to be too complicated, or make the results worse.
+
+- They are built so that they can be switched off or made simpler without changing the rest of the harness. If building them takes much more work than expected, Claude stops and tells the designer.
+- **The report of each run shows what they cost:**
+  - refused submissions, and how many of them the orchestrator allowed afterwards
+  - tokens and waiting time for the orchestrator's decisions
+  - ideas that were given up after a refusal
+  - rules that were allowed because another one needed them
+  - complaints about areas in the reports from agents
+- **The refused rules are tried after the run,** without an LLM: they are proved and measured, and the report shows how much faster the programs would have been. Not for the hidden programs.
+- The comparison with "neither" in the experiment also shows whether areas help at all.
+- After the first runs, Claude says whether it would keep, simplify or remove them, and why. The designer decides. They do not change during a run, or between runs that are compared with each other.
 
 ### Attacks on the harness
 
@@ -898,7 +917,7 @@ Decided on 29 December 2026. Not built. An agent that did not write the harness 
 
 Limits for the size of a submission are proposed with the harness. One exists already, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
 - **Hidden facts** (added later that day): an agent with an area of its own tries to find out which facts another one has, and an agent tries to find out what the proof helper used.
-- **Areas** (added later that day, for the optimization harness): an agent changes a rule outside of its area, uses an approved note for another idea, writes a note that gives the orchestrator instructions, or tries to find out what others tried.
+- **Areas** (added later that day, for the optimization harness): an agent changes a rule outside of its area, uses an approved note for another idea, writes a note that gives the orchestrator instructions, tries to find out what others tried, or adds an unneeded rule outside of its area by submitting it together with one inside.
 
 ## Test programs
 

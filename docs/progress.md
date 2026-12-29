@@ -114,10 +114,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q111](questions.md#q111-when-is-the-orchestrator-asked-whether-a-rule-is-in-scope), when the orchestrator is asked about scope | Nothing before step 6 |
-| [Q108](questions.md#q108-a-rule-at-the-same-cost-but-with-smaller-code-does-the-compiler-compare-size-too), [Q109](questions.md#q109-several-rules-in-one-submission) and [Q110](questions.md#q110-a-rule-that-is-cheaper-for-only-some-of-its-constants), details of costs before the proof | Nothing before step 6, except how selection chooses between rules with the same cost |
+None now.
 
 ## 3. Instructions
 
@@ -576,6 +573,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [costs are compared before the proof](decisions.md#costs-before-the-proof), which changes that only proved rules wait because of their cost
 - 29 December 2026: [MicroBlaze still counts as unseen](decisions.md#log-of-exceptions), with the listed exceptions
 - 29 December 2026: [areas of the optimization harness are checked](decisions.md#areas-of-the-optimization-harness), and what agents see of each other's rules
+- 29 December 2026, Q108 to Q110: [size, several rules and constants when costs are compared](decisions.md#costs-before-the-proof)
+- 29 December 2026, Q111: [when the orchestrator is asked about scope](decisions.md#areas-of-the-optimization-harness), rules that belong together, and the restrictions on areas as a trial
 
 ## 5. Merged pull requests
 
