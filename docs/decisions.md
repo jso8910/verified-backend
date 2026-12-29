@@ -40,7 +40,7 @@ Decided by Jason Rosenzweig on 27 December 2026. Decisions marked † were made 
 | Legalization | LLVM's code splits types and calls library functions. The LLM supplies proved rules for operations. † See below. |
 | Combining | LLVM's rules, in a fixed pass. The LLM can add rules of its own, with proofs. Only the first part is built. † See below. |
 | Register bank selection | Deterministic. One bank so far, see [unsupported ISAs](unsupported.md). |
-| Instruction selection | LLM, with proofs † |
+| Instruction selection | A search by the tool first, then the LLM, both with proofs † |
 | Constant loading | LLM |
 | Register allocation | LLVM's allocator |
 | Register spill and reload | LLM |
@@ -186,6 +186,7 @@ Compiling a program needs the parts that the LLM will supply. Until the prover e
 - One text file for each target. A rule is a pattern of operations with a sequence of assembly forms, or a rewrite into other operations.
 - The tool derives immediate ranges and clobbered registers instead of asking for them.
 - Testing a rule on random inputs is a filter for mistakes. It never replaces the proof.
+- If an instruction forbids the same register in two operands, the ISA specification says so, not the rule. The tool tells LLVM's register allocator, and the prover uses the same fact. Decided on 28 December 2026, and [not built](next-steps.md#1-operands-that-must-differ).
 
 ## Combining †
 
@@ -211,18 +212,19 @@ Combining replaces operations by better ones before instructions are chosen. For
 - Our code applies them from a table in `Rules.inc`, in the pass after the legalizer. All values have 32 bits there, as the operations in rule files assume.
 - The proof shows that both sides are equal for all values, and for all constants that the condition allows. It does not need the ISA.
 
-**When a rule of the LLM is accepted.** Decided on 28 December 2026, for whoever builds this part. A proof shows that both sides of a rule are equal, not that the right side is better. So the tool also compares their costs:
+**When a rule of the LLM is accepted.** Decided on 28 December 2026 and changed later that day. Not built. A proof shows that both sides of a rule are equal, not that the right side is better. So the tool also compares their costs:
 
-- A `combine` is accepted only if its right side costs less than its left side. Otherwise the tool refuses it and says both costs, even if it is proved.
-- The cost of a side is the sum of the costs of its operations.
-- An operation costs as many instructions as the target's selection rules need for it. The ISA specification can give another cost, for example 4 for a multiplication that takes 4 cycles.
+- A `combine` is used only if its right side costs less than its left side, for all constants that its condition allows.
+- The cost of a side is that of the cheapest instructions with which the current selection rules can write all of it. An operation of the left side counts only if it disappears. One whose result is also used elsewhere stays in the program.
+- The ISA specification gives the cost of each instruction, for example 4 for a multiplication that takes 4 cycles. The default is 1.
+- A proved rule that costs too much is kept. When selection rules change, the server compares the costs of all rules again, and tells the agents which ones became good and which ones it switched off.
 
-For example, `(mul $a 3)` to `(add (shl $a 1) $a)` is accepted if a multiplication costs 4, and refused if it costs 1.
+For example, `(mul $a 5)` to `(add (shl $a 2) $a)` on ARM: with a selection rule for a shift and an addition in one instruction, the right side costs 1. It is accepted if a multiplication costs more than that, and waits otherwise.
 
-This also makes sure that the LLM's rules end. Each use of one lowers the cost of the program, so two of them cannot undo each other. That holds only if the tool keeps to these conditions, which follow from the decision:
+The compiler also compares costs, because a rule can be good alone and bad in some places. [Next steps](next-steps.md#costs) has examples.
 
-- The cost is lower for all constants that the rule's condition allows, not only for some.
-- An operation of the left side counts only if it disappears. One whose result is also used elsewhere stays in the program.
+- Before it applies a `combine` rule of the LLM, it compares the cost of the whole expression around it.
+- It chooses the selection rules that write an expression with the lowest cost. Today it prefers the rule that covers most operations.
 
 ## Applying rules †
 
@@ -239,11 +241,34 @@ Chosen by Claude, and open to change.
 - The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
 - `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.
 
+## Harnesses for the LLM
+
+Decided on 28 December 2026, and not built. [Next steps](next-steps.md#4-selection-harness) has the details.
+
+- **Two harnesses.** The selection harness makes a backend that works. The optimization harness makes it faster, with `combine` rules and with selection rules for larger patterns.
+- **A search runs first.** The tool looks for selection rules by itself, and proves them. The LLM gets what is left.
+- **Selection:** many agents at once, each with an entry of the work list. Their tools are `work_list`, `find_instructions`, `check`, `submit_rule`, `remove_rule`, `search_sequence`, `compile` and `report_problem`.
+- **Optimization:** an orchestrator with subagents. Every submitted change is benchmarked on many programs, with and without it, and the subagent that wrote it gets the result. It can add, replace or remove rules. A submission can have several rules, and changes nothing until an agent accepts it. Only one submission can be accepted at a time.
+- **Two ways to work at the same time** are built, so that they can be compared: each agent has its own rules (the default), or all share a message board. The [experiment](next-steps.md#experiment-areas-or-a-message-board) could be part of a paper.
+- **Two MCP servers**, one for each harness. The command that starts one names which.
+- **The list of operations depends on the ISA**, instead of one list for all. The tool finds it from the ISA specification, without an LLM.
+- **Subagents** cannot start subagents. They can ask the orchestrator to divide their area, and keep notes that it can read. It must not tell one subagent about the experiments of another, except that an agent that takes over an area gets the notes about it.
+- **Each submitted idea has a note of its own**, which the submission names. If the idea becomes worthwhile after its author is gone, the agent that then has the area gets this note.
+- **Several rounds.** New agents start in each round. They know the rules, but not the notes or experiments of earlier rounds. The highest number of rounds is a setting.
+- **Compaction** of an agent's conversation starts at 150,000 tokens, until measurements show a better value.
+- **The budget is a number of weighted tokens.** A rate limit pauses a run, which continues by itself after the limit resets.
+- **Trials read the rules from a file**, so that LLVM is not built again for each one.
+- **If a proof times out**, the LLM can suggest intermediate steps, each proved separately.
+
 ## Development †
 
 Claude and agy workers implement separate units, at most three at once. Each unit is reviewed and tested in its own pull request.
 
 ## Open
+
+[Next steps](next-steps.md) has proposals for these.
+
+- Does our own loop that calls an LLM's API replace Claude Code for measurements?
 
 For the LLM's combining rules, before they are built:
 
