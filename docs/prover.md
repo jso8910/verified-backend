@@ -37,7 +37,7 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 
 `vb prove` first runs a rule on up to 1000 random inputs, for at most one second. It uses the [random tester](rules.md) with a fixed seed, so a rule always gets the same inputs. If they show that the rule is wrong, the answer is that example, and the solver does not run. This finds most mistakes in milliseconds.
 
-Random inputs never make a rule count as proved. In all other cases the solver decides, also if the rule applied to none or [nearly none](rules.md#random-inputs) of the inputs, or the second was over. `vb prove` then prints the reason below the answer, with how many inputs passed and were skipped. This is only a notice: a proof counts without any random input. If the tester cannot run a rule at all, and the solver calls it proved, the answer is an error.
+Random inputs never make a rule count as proved. In all other cases the solver decides, also if the rule applied to none or [nearly none](rules.md#random-inputs) of the inputs, or the second was over. `vb prove` then prints the reason below the answer, with how many inputs passed and were skipped. This is only a notice: a proof counts without any random input. If both [contradict each other](#comparing-random-inputs-with-the-solver), the answer is an error that names both sides. If both fail, it has both messages.
 
 On a busy computer, the second can be over before all 1000 inputs. Then the same wrong rule can be "wrong" in one run, and "unknown" in another in which the solver has too little time as well. This can never turn an answer into "proved". In the tests that [compare both](#comparing-random-inputs-with-the-solver), only the number of inputs counts, and not the time.
 
@@ -54,7 +54,7 @@ On a busy computer, the second can be over before all 1000 inputs. Then the same
 
 If a register operand and an instruction's implicit write can be the same register, the rule is unsupported. This is a [known limit](#known-limits) too.
 
-A rule with more than one instruction that writes the stack pointer is unsupported too. In between, it could be above data on the stack that is still in use. An interrupt could overwrite this data, which no comparison of the state before and after shows. No hand-written rule names the stack pointer in two instructions. **This check has a gap:** it misses a result that the compiler puts in the stack pointer, such as `$dst` of `add_late` on ARM. An exact check without this gap is [decided](decisions.md#the-stack-pointer-inside-a-rule), and not built.
+A rule with more than one instruction that writes the stack pointer is unsupported too. In between, it could be above data on the stack that is still in use. An interrupt could overwrite this data, which no comparison of the state before and after shows. No hand-written rule names the stack pointer in two instructions. **This check has a gap:** it looks only at registers that the rule names, and at implicit writes. If the compiler puts the result `$dst` in the stack pointer, a rule can still move it in several steps. An example is `add_late` on ARM. No proof notices this today. An exact check without this gap is [decided](decisions.md#the-stack-pointer-inside-a-rule), and not built.
 
 ### Which registers a proof is about
 
@@ -177,7 +177,7 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | `cargo test -p rules --test rules` | The random tester's own tests. The prover gets the same rules, and must agree. |
 | `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. [Both the random tester and the solver](#comparing-random-inputs-with-the-solver) decide about each. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |
 | `cargo test -p cli --test generate` | A rule set in which every copy changes flags is refused if a rule needs a copy between its instructions |
-| `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. For each of these rules, a small function shows that the compiler really uses it. Long jumps also keep the frame pointer. An instruction that reads flags too early is an error. |
+| `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. For each of these rules, a small function shows that the compiler really uses it. For `carry_copy_with_flags` this is the only one: the random functions never use it, because it is a pseudo-instruction and only allowed before the expansion. For copies after that, the tests show that it is refused. Long jumps also keep the frame pointer. Only on OpenRISC could one borrow it, because there it is the first register that LLVM allocates. A jump borrows the first two, and on the other ISAs with long jumps these are never reserved. An instruction that reads flags too early is an error. |
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
 
@@ -199,7 +199,7 @@ A fixed selection runs with the normal tests. Run all changes whenever the prove
 
 `VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test changes ISA::all_changed_rules -- --ignored --nocapture`
 
-This run writes a line with both answers for each changed rule to `target/changed-rules/ISA.txt`, as soon as it has them. If it was stopped, the same command continues there. The file belongs to one commit, one seed and the same limits, and is refused for any other. So everything must be committed first. After a contradiction, no new rule starts, and the run also does not continue later.
+This run writes a line with both answers for each changed rule to `target/changed-rules/ISA.txt`, as soon as it has them. If it was stopped, the same command continues there. The file belongs to one commit, one seed and the same limits, and is refused for any other. So everything must be committed first. After a contradiction, no new rule starts, and the run also does not continue later. Nothing new starts after a crash of the test either, but then it can continue. While a run has the file open, no second one can start.
 
 **This cannot find mistakes in what both sides share.** Both would be wrong in the same way:
 

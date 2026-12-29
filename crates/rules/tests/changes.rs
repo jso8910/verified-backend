@@ -5,6 +5,7 @@ mod common;
 use std::{
     collections::BTreeMap,
     fs,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
         Mutex,
@@ -16,7 +17,7 @@ use std::{
 
 use isa_spec::syntax::ResolvedForm;
 use model::TargetModel;
-use prover::Answer;
+use prover::{Answer, NEVER};
 use rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, check,
     number::{Number, NumberOperator},
@@ -25,7 +26,7 @@ use rules::{
 };
 
 use common::{
-    NEVER, Target, both,
+    Target, both,
     results::{Results, commit},
     toyflags, toymin, toyshort,
 };
@@ -308,8 +309,19 @@ fn outcome(model: &TargetModel, changed: &Rule) -> Outcome {
     Outcome::new([tested, proved], both.times, mistake)
 }
 
+/// Tells the other threads to stop if this one panics.
+struct StopOnPanic<'s>(&'s AtomicBool);
+
+impl Drop for StopOnPanic<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Calculates what is not in `saved` yet, `jobs` at once, and saves each result.
-/// Nothing new starts after a mistake. Returns all results in order.
+/// Nothing new starts after a mistake or a panic. Returns all results in order.
 fn work(
     count: usize,
     jobs: usize,
@@ -320,6 +332,7 @@ fn work(
     let must_stop = AtomicBool::new(saved.values().any(|outcome| outcome.mistake.is_some()));
     let next = AtomicUsize::new(0);
     let new = || {
+        let _stop = StopOnPanic(&must_stop);
         let mut new = vec![];
         while !must_stop.load(Ordering::Relaxed) {
             let index = next.fetch_add(1, Ordering::Relaxed);
@@ -481,6 +494,13 @@ fn saved_results() {
     assert!(run("other", None).unwrap_err().contains("another run"));
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
 
+    // Two runs at once would mix their results.
+    let (first, _) = Results::open(&path, "one").unwrap();
+    let error = Results::open(&path, "one").err().unwrap();
+    assert!(error.contains("in use by another run"), "{error}");
+    drop(first);
+    assert!(run("one", None).is_ok());
+
     // Nothing runs after a contradiction, also not in the next attempt.
     fs::remove_file(&path).unwrap();
     for calculates in [&[0, 1][..], &[]] {
@@ -488,6 +508,29 @@ fn saved_results() {
         assert_eq!(calculated, calculates);
         assert_eq!(outcomes[&1], contradiction);
     }
+}
+
+/// A thread that panics does not leave the others at work for hours.
+#[test]
+fn a_panic_stops_all_work() {
+    let calculated = AtomicUsize::new(0);
+    let has_panicked = AtomicBool::new(false);
+    let calculate = |index| {
+        if index == 0 {
+            has_panicked.store(true, Ordering::Relaxed);
+            panic!("on purpose");
+        }
+        while !has_panicked.load(Ordering::Relaxed) {
+            thread::yield_now();
+        }
+        thread::sleep(Duration::from_millis(1));
+        calculated.fetch_add(1, Ordering::Relaxed);
+        Outcome::new(["example", "wrong"], [Duration::ZERO; 2], None)
+    };
+    let count = 5000;
+    let all = AssertUnwindSafe(|| work(count, 2, BTreeMap::new(), |_, _| {}, calculate));
+    assert!(catch_unwind(all).is_err());
+    assert!(calculated.into_inner() < count - 1);
 }
 
 macro_rules! rules_of {

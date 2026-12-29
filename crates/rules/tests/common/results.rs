@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::{ErrorKind, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
@@ -17,13 +17,23 @@ pub struct Results {
 
 impl Results {
     /// Opens the file of the run that `header` describes, or creates it. Returns
-    /// what is saved there already. Refuses the results of any other run.
+    /// what is saved there already. Refuses the results of any other run, and a
+    /// file that another run has open. The lock ends with the process, also after a
+    /// crash.
     pub fn open(path: &Path, header: &str) -> Result<(Self, BTreeMap<usize, String>), String> {
         let name = path.display();
-        let text = match fs::read_to_string(path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
-            text => text.map_err(|error| format!("{name}: {error}"))?,
-        };
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(path)
+            .map_err(|error| format!("{name}: {error}"))?;
+        // Before reading, so that no other run adds a result in between.
+        file.try_lock()
+            .map_err(|error| format!("{name} is in use by another run: {error}"))?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)
+            .map_err(|error| format!("{name}: {error}"))?;
         // A crash can leave a part of the last line.
         let complete = text.rfind('\n').map_or(0, |end| end + 1);
         let mut lines = text[..complete].lines();
@@ -41,8 +51,6 @@ impl Results {
         let saved: Option<BTreeMap<_, _>> = saved.collect();
         let saved = saved.ok_or_else(|| format!("{name} has a line that is no result"))?;
 
-        let file = OpenOptions::new().create(true).append(true).open(path);
-        let file = file.map_err(|error| format!("{name}: {error}"))?;
         let shortened = file.set_len(complete as u64);
         shortened.map_err(|error| format!("{name}: {error}"))?;
         let results = Self {

@@ -94,10 +94,16 @@ impl Display for Failure {
         match self {
             Self::Example(text) => f.write_str(text),
             Self::NeverApplied(inputs) => {
-                write!(f, "it applied to none of the random inputs: {inputs}")
+                write!(
+                    f,
+                    "it could not be tested, because it applied to none of the random inputs: {inputs}"
+                )
             }
             Self::NearlyAllSkipped(inputs) => {
-                write!(f, "nearly all random inputs were skipped: {inputs}")
+                write!(
+                    f,
+                    "it could hardly be tested, because nearly all random inputs were skipped: {inputs}"
+                )
             }
             Self::Timeout(inputs) => write!(f, "the random tests took too long: {inputs}"),
             Self::Error(error) => write!(f, "the random tester cannot run it: {error}"),
@@ -319,13 +325,17 @@ impl Run<'_> {
     fn run(mut self) -> Result<(), Stop> {
         let rule = self.rule;
         if !self.rule.applies(self.model, &self.case.constants)? {
-            return Err(Stop::Skip("the condition or an operand's range".into()));
+            return Err(Stop::Skip(
+                "the condition is false or a constant does not fit an operand".into(),
+            ));
         }
         // This also creates the memory that the pattern uses. An instruction that
         // uses other memory fails.
         let pattern = self.evaluate(&rule.pattern, Side::Pattern)?;
         if !pattern.has_behavior {
-            return Err(Stop::Skip("the pattern has no defined behavior".into()));
+            return Err(Stop::Skip(
+                "the behavior of the pattern is not defined".into(),
+            ));
         }
         for (address, bytes) in &pattern.loads {
             let value = memory(self.model, &self.case.before, *address, *bytes);
@@ -351,7 +361,9 @@ impl Run<'_> {
         match pattern.has_result {
             true => Ok(()),
             // Only what happens besides the result was tested.
-            false => Err(Stop::Skip("the pattern has no defined result".into())),
+            false => Err(Stop::Skip(
+                "the result of the pattern is not defined".into(),
+            )),
         }
     }
 

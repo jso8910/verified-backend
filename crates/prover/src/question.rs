@@ -200,7 +200,7 @@ impl<'q> Question<'q> {
                 None => format!("{reason}"),
             })
         };
-        let never = || Failure::Error("it can never apply".into());
+        let never = || Failure::Error(crate::NEVER.into());
         match ask(&all(parts))? {
             Verdict::Proved => {}
             Verdict::Contradiction => return Err(never()),

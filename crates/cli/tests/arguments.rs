@@ -108,12 +108,12 @@ fn prints_an_answer_for_every_rule() {
 fn shows_rules_that_were_hardly_tested() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hardly-tested.rules");
     let file = file.to_str().unwrap();
-    let few = "nearly all random inputs were skipped: ";
+    let few = "it could hardly be tested, because nearly all random inputs were skipped: ";
     for (condition, hidden) in [
         ("c == 50", few),
         (
             "c == 1234",
-            "it applied to none of the random inputs: 0 passed, ",
+            "it could not be tested, because it applied to none of the random inputs: 0 passed, ",
         ),
     ] {
         let rule =
@@ -132,7 +132,7 @@ fn shows_rules_that_were_hardly_tested() {
             "{text}"
         );
         assert!(
-            text.contains("passed, ") && text.contains("skipped: the condition"),
+            text.contains("passed, ") && text.contains("skipped: the condition is false"),
             "{text}"
         );
     }

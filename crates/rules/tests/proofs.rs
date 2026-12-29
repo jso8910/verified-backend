@@ -10,17 +10,14 @@ use isa_spec::instruction_semantics::{
     read_fixed_register, read_memory, read_register_field, register_field, select, sub,
 };
 use model::TargetModel;
-use prover::{Answer, decide, prove};
+use prover::{Answer, NEVER, contradiction, decide, prove};
 use rules::{
     RuleSet,
     operation::{OPERATIONS, Operation},
     test::{Failure, Inputs, test, test_within},
 };
 
-use common::{
-    LIMIT, NEVER, RUNS, Target, contradiction, fails, instruction, passes, toyflags, toymin,
-    toyshort,
-};
+use common::{LIMIT, RUNS, Target, fails, instruction, passes, toyflags, toymin, toyshort};
 
 /// The prover's answer about one rule.
 #[track_caller]
@@ -219,6 +216,25 @@ fn the_stack_pointer_moves_once() {
         "select once\n (add sp #c) -> sp\n ADDI rd=$t ra=sp imm=100\n \
          ADDI rd=sp ra=$t imm=c - 100",
     );
+
+    // The first of these writes the stack pointer without an operand for it.
+    let implicit = "select implicit\n (add sp #c) -> sp\n XORI rd=$t ra=sp imm=0\n \
+                    ADDI rd=sp ra=$t imm=c";
+    passes(toymin(), implicit);
+    let (mut machine, abi) = toymin();
+    let sp = machine.isa.sp.register;
+    let (number, width) = (sp.identifier.into(), sp.identifier_width.into());
+    let above = add(
+        read_fixed_register(Register(number), width, 32),
+        constant(100, 32),
+    );
+    let effect = Effect::write_register(fixed_register(Register(number), width), above);
+    instruction(&mut machine, "xori").effects.push(effect);
+    let answer = self::answer((machine, abi), implicit);
+    let Ok(Answer::Unsupported(reason)) = &answer else {
+        panic!("{answer:?}");
+    };
+    assert!(reason.contains("more than one instruction"), "{reason}");
 }
 
 #[test]

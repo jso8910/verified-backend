@@ -3,10 +3,10 @@
 mod common;
 
 use model::TargetModel;
-use prover::Answer;
+use prover::{Answer, NEVER};
 use rules::RuleSet;
 
-use common::{LIMIT, NEVER, RUNS, Target, Toy, both};
+use common::{LIMIT, RUNS, Target, Toy, both};
 
 /// Compares every answer. The comment before each rule is the right one, with a
 /// part of the reason if the rule is refused or unsupported.

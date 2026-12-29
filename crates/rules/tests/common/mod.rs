@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use isa_abi::Abi;
 use isa_spec::{isa_specification::Instruction, machine::Machine};
 use model::TargetModel;
-use prover::{Answer, prove};
+use prover::{Answer, NEVER, contradiction, prove};
 use rules::{
     Rule, RuleSet,
     test::{Failure, Inputs, test},
@@ -47,9 +47,6 @@ impl Target for &TargetModel<'_> {
     }
 }
 
-/// The prover's error if no inputs fit a rule.
-pub const NEVER: &str = "it can never apply";
-
 /// What the random tester and the solver say about a rule, and how long each took.
 pub struct Both {
     pub tested: Result<Inputs, Failure>,
@@ -80,24 +77,6 @@ pub fn both(
             proved,
             times,
         }),
-    }
-}
-
-/// Why both answers cannot be right.
-pub fn contradiction(
-    tested: &Result<Inputs, Failure>,
-    proved: &Result<Answer, String>,
-) -> Option<&'static str> {
-    match (tested, proved) {
-        (Err(Failure::Example(_)), Ok(Answer::Proved)) => Some("a proved rule is wrong"),
-        (Err(Failure::Error(_)), Ok(Answer::Proved)) => Some("the tester cannot run a proved rule"),
-        (Ok(_) | Err(Failure::Example(_) | Failure::NearlyAllSkipped(_)), Err(never))
-            if never == NEVER =>
-        {
-            Some("a rule that can never apply did")
-        }
-
-        _ => None,
     }
 }
 

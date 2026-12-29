@@ -40,6 +40,9 @@ pub enum Answer {
     Unsupported(String),
 }
 
+/// The error of [`prove`] if no inputs fit a rule.
+pub const NEVER: &str = "it can never apply";
+
 /// The answer for a rule, and what the random inputs showed before it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
@@ -63,27 +66,55 @@ pub fn decide(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Decis
     Ok(Decision { tested, answer })
 }
 
-/// The answer after random inputs. Asks the solver if they show nothing wrong.
+/// The answer after random inputs. Asks the solver if they show nothing wrong. Both
+/// must agree, so the error says so if they do not.
 fn combine(
     tested: &Result<test::Inputs, test::Failure>,
     solve: impl FnOnce() -> Result<Answer, String>,
 ) -> Result<Answer, String> {
-    match tested {
-        Err(test::Failure::Example(example)) => Ok(Answer::Wrong(example.clone())),
-        // The solver may have an answer of its own, but not that all is well.
-        Err(test::Failure::Error(error)) => match solve()? {
-            Answer::Proved => Err(format!(
-                "the solver calls it proved, but the random tester cannot run it: {error}"
-            )),
-            answer => Ok(answer),
-        },
-        // No matter how many inputs passed or were skipped.
-        Ok(_)
-        | Err(
-            test::Failure::NeverApplied(_)
-            | test::Failure::NearlyAllSkipped(_)
-            | test::Failure::Timeout(_),
-        ) => solve(),
+    if let Err(test::Failure::Example(example)) = tested {
+        return Ok(Answer::Wrong(example.clone()));
+    }
+    let proved = solve();
+    let shown = match tested {
+        Ok(inputs) => inputs.to_string(),
+        Err(failure) => failure.to_string(),
+    };
+    if let Some(what) = contradiction(tested, &proved) {
+        let answer = match proved {
+            Ok(answer) => format!("{answer:?}"),
+            Err(error) => error,
+        };
+        return Err(format!(
+            "{what}, so the random tester or the prover has a mistake. Random inputs: {shown}. \
+             Solver: {answer}"
+        ));
+    }
+    // The solver may have an answer of its own, however little the inputs show.
+    proved.map_err(|error| match tested {
+        Err(test::Failure::Error(_)) => format!("{error}. Random inputs: {shown}"),
+        _ => error,
+    })
+}
+
+/// Why the answers of the random tester and the solver cannot both be right. Then
+/// one of them has a mistake, and `docs/prover.md` says what to do.
+pub fn contradiction(
+    tested: &Result<test::Inputs, test::Failure>,
+    proved: &Result<Answer, String>,
+) -> Option<&'static str> {
+    use test::Failure::{Error, Example, NearlyAllSkipped, NeverApplied, Timeout};
+
+    let applied = match tested {
+        Ok(_) | Err(Example(_) | NearlyAllSkipped(_)) => true,
+        Err(Timeout(inputs)) => inputs.passed > 0,
+        Err(NeverApplied(_) | Error(_)) => false,
+    };
+    match (tested, proved) {
+        (Err(Example(_)), Ok(Answer::Proved)) => Some("a proved rule is wrong"),
+        (Err(Error(_)), Ok(Answer::Proved)) => Some("the tester cannot run a proved rule"),
+        (_, Err(never)) if never == NEVER && applied => Some("a rule that can never apply did"),
+        _ => None,
     }
 }
 
@@ -113,7 +144,6 @@ mod tests {
     #[test]
     fn only_the_solver_proves() {
         let unknown = || Ok(Answer::Unknown("time".into()));
-        let wrong = || Ok(Answer::Wrong("solver".into()));
         let proved = || Ok(Answer::Proved);
         let inputs = test::Inputs::default;
         for undecided in [
@@ -123,17 +153,58 @@ mod tests {
             Err(test::Failure::Timeout(inputs())),
         ] {
             assert_eq!(combine(&undecided, unknown), unknown());
-            assert_eq!(combine(&undecided, wrong), wrong());
             assert_eq!(combine(&undecided, proved), proved());
         }
 
         let example = Err(test::Failure::Example("example".into()));
         let answer = combine(&example, || panic!("the solver has nothing to do"));
         assert_eq!(answer, Ok(Answer::Wrong("example".into())));
+    }
 
-        let error = Err(test::Failure::Error("stuck".into()));
-        assert_eq!(combine(&error, unknown), unknown());
-        let answer = combine(&error, proved);
-        assert!(answer.is_err_and(|text| text.contains("stuck")));
+    #[test]
+    fn both_answers_count() {
+        let passed = |passed| test::Inputs {
+            passed,
+            ..Default::default()
+        };
+        let stuck = Err(test::Failure::Error("stuck".into()));
+        let late = |count| Err(test::Failure::Timeout(passed(count)));
+        let unsupported = || Ok(Answer::Unsupported("product".into()));
+        let wrong = || Ok(Answer::Wrong("solver".into()));
+        let failed = || Err("Z3 failed".to_owned());
+        let never = || Err(NEVER.to_owned());
+        let few = Err(test::Failure::NearlyAllSkipped(passed(3)));
+        let none = Err(test::Failure::NeverApplied(passed(0)));
+
+        for tested in [&Ok(passed(5)), &stuck, &late(5), &few, &none] {
+            assert_eq!(combine(tested, wrong), wrong());
+            assert_eq!(combine(tested, unsupported), unsupported());
+        }
+        for tested in [&Ok(passed(5)), &late(5), &few, &none] {
+            assert_eq!(combine(tested, failed), failed());
+        }
+        for tested in [&late(0), &none] {
+            assert_eq!(combine(tested, never), never());
+        }
+        // Nobody reads only one half of these.
+        for (tested, solve, parts) in [
+            (
+                &Ok(passed(5)),
+                never as fn() -> _,
+                ["did, so", "5 passed", NEVER],
+            ),
+            (&late(5), never, ["did, so", "5 passed", NEVER]),
+            (&few, never, ["did, so", "3 passed", NEVER]),
+            (
+                &stuck,
+                || Ok(Answer::Proved),
+                ["a proved rule, so", "stuck", "Proved"],
+            ),
+            (&stuck, failed, ["Z3 failed", "Random inputs", "stuck"]),
+            (&stuck, never, [NEVER, "Random inputs", "stuck"]),
+        ] {
+            let error = combine(tested, solve).unwrap_err();
+            assert!(parts.iter().all(|part| error.contains(part)), "{error}");
+        }
     }
 }
