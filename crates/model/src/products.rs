@@ -212,7 +212,7 @@ mod tests {
         for register in 0..4 {
             // Few values, so that some are equal and some are 0.
             let value = match mix(seed, register) {
-                random if random >> 62 == 0 => random >> 30 & 3,
+                random if random >> 62 != 0 => random >> 30 & 1,
                 random => random & 0xffff_ffff,
             };
             state
