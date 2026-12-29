@@ -7,9 +7,9 @@ extern struct { uint8_t out[5]; } powerwindow_PW_Control_PSG_Front_Y,
 
 int main(void) {
     int status = program_main();
-    print_bytes(&powerwindow_PW_Control_DRV_Y, 11);
-    print_bytes(&powerwindow_PW_Control_PSG_Front_Y, 5);
-    print_bytes(&powerwindow_PW_Control_PSG_BackL_Y, 5);
-    print_bytes(&powerwindow_PW_Control_PSG_BackR_Y, 5);
+    PRINT_ALL(powerwindow_PW_Control_DRV_Y.out, 11);
+    PRINT_ALL(powerwindow_PW_Control_PSG_Front_Y.out, 5);
+    PRINT_ALL(powerwindow_PW_Control_PSG_BackL_Y.out, 5);
+    PRINT_ALL(powerwindow_PW_Control_PSG_BackR_Y.out, 5);
     return status;
 }
