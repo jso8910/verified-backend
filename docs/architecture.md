@@ -31,7 +31,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Work list | `crates/rules/src/select.rs` | [Work list](work-list.md) | A first version |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
 | LLM harnesses | | [Harnesses](harnesses.md) | Not built |
-| Instruction costs | | [Instruction costs](instruction-costs.md) | Proposed |
+| Instruction costs | | [Instruction costs](instruction-costs.md) | Approved, not built |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
 | Toy ISAs | `crates/toy-isas` | [Toy ISAs](toy-isas.md) | Built |
@@ -43,6 +43,7 @@ ISA specifications, ABIs, the evaluator and the interface to Z3 are in [isa-spec
 
 Pages about the project as a whole:
 
+- [What a proof depends on](trust.md): what must be right for a proof to mean anything, and what no proof covers
 - [Decisions](decisions.md): what is decided
 - [Questions](questions.md): what is open, and waits for the designer
 - [Next steps](next-steps.md): what to build, in which order
@@ -68,7 +69,7 @@ Two principles hold everywhere:
 
 ## What is trusted
 
-Generated targets still use rules without asking for a proof. Later, each rule must be proved, but not the backend as a whole. [The prover's page](prover.md#what-is-trusted) lists what stays trusted.
+Generated targets still use rules without asking for a proof. Later, each rule must be proved, but not the backend as a whole. [What a proof depends on](trust.md) lists what stays trusted, how well it is checked, and what no proof covers.
 
 ## How to test
 

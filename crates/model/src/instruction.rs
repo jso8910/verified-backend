@@ -1,4 +1,6 @@
 //! Facts about one instruction form: accesses, memory and control transfer.
+use std::slice;
+
 use isa_spec::{
     instruction_semantics::{
         Effect, Expr, add, bool_const, constant, equal, extract, not_expr, read_memory, select, sub,
@@ -41,17 +43,29 @@ impl<'a> Facts<'a> {
                 })
             })
             .collect::<Result<_, String>>()?;
+        let mut undefined = vec![];
+        for case in &form.undefined {
+            if form.possible(slice::from_ref(&case.condition))? {
+                undefined.push(case.reason.clone());
+            }
+        }
         let model = InstructionModel {
             size: (form.syntax.pattern.len() / 8) as u8,
             operands,
             implicit: accesses.implicit()?,
             reads_pc: accesses
                 .any_possible(&accesses.reads, Named::Fixed(context.machine.isa.pc))?,
+            undefined,
             memory,
             transfer,
             delay_slots: form.delay_slots()?,
         };
         Ok(Self { form, model, taken })
+    }
+
+    /// See [`crate::does_only_its_effects`].
+    pub fn does_only_its_effects(&self) -> bool {
+        crate::does_only_its_effects(self.form.syntax.form, &self.model)
     }
 
     /// Bytes of the instruction and its delay slots, if each slot holds an
@@ -102,8 +116,8 @@ impl<'a> Facts<'a> {
             && self.model.size == other.model.size
             && self.model.delay_slots == other.model.delay_slots
             && self.form.syntax.form.side_effects == other.form.syntax.form.side_effects
-            && self.form.syntax.encoding.undefined.is_empty()
-            && other.form.syntax.encoding.undefined.is_empty()
+            && self.model.undefined.is_empty()
+            && other.model.undefined.is_empty()
             && self.form.syntax.operands.len() == other.form.syntax.operands.len()
             && self.form.syntax.distinct == other.form.syntax.distinct;
         if !same_shape {

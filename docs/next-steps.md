@@ -114,11 +114,25 @@ Dollars for a million tokens, from [Anthropic's price list](https://platform.cla
 
 To add an ISA today, someone has to write its specification in Rust, and add it to `targets()` in `crates/cli/src/lib.rs`. Whether an LLM may also draft the specification is a separate question. No proof could check it, because every proof starts from it.
 
+### Before the specification of MicroBlaze
+
+Decided on 29 December 2026. This work comes after phase A:
+
+- [Two new effects in `isa-spec`](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away): a register or flag that gets an unknown value, and a load whose value is thrown away. Estimate the work for both first.
+- [Let LLVM move instructions if it is safe](decisions.md#may-llvm-move-such-instructions). Measure the gain and propose how first. Not urgent.
+
 ## 6. Optimization harness
 
 [Its design](harnesses.md#optimization-harness) includes the [experiment](harnesses.md#experiment-areas-or-a-message-board) that compares two ways for agents to work at the same time.
 
 **Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a proved rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
+
+## After version 1
+
+The first C features to support, in this order (decided on 29 December 2026):
+
+1. Inline assembly with text. [The workaround for empty inline assembly](decisions.md#empty-inline-assembly) then goes away.
+2. `__builtin_return_address` and `__builtin_frame_address`
 
 ## Smaller improvements
 

@@ -674,10 +674,9 @@ fn emit_rule_pseudo(
     let is_barrier = last_transfer.is_some_and(|t| !t.conditional);
 
     // As for a single instruction.
-    let has_other_effects = rule
-        .steps()
-        .iter()
-        .any(|s| !model::does_only_its_effects(&model.syntax.forms[s.form]));
+    let has_other_effects = rule.steps().iter().any(|s| {
+        !model::does_only_its_effects(model.syntax.forms[s.form].form, &model.instructions[s.form])
+    });
 
     let flags = [
         ("hasSideEffects", has_other_effects),
