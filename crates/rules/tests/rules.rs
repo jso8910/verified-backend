@@ -1,31 +1,29 @@
-//! Good rules pass and wrong ones are refused, with the reason.
-use std::sync::LazyLock;
+//! Good rules pass and wrong ones are refused, with the reason. The random tester
+//! and the prover must agree about all of them.
+mod common;
 
-use isa_abi::Abi;
-use isa_spec::{bit::Bit, isa_specification::fields_differ, machine::Machine, syntax::OperandKind};
+use std::{collections::BTreeMap, sync::LazyLock};
+
+use isa_spec::{
+    bit::Bit,
+    evaluator::State,
+    isa_specification::fields_differ,
+    machine::Machine,
+    semantic_matching::{BitWord, MachineState},
+    syntax::OperandKind,
+};
 use model::TargetModel;
+use prover::Answer;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
     RuleSet,
     registers::{Assignment, Registers},
-    test::test,
+    test::{Case, Failure, Placement, test},
 };
 
-const RUNS: usize = 1000;
-
-type Toy = (Machine, Abi);
-
-fn toymin() -> Toy {
-    (toy_isas::toymin::machine(), toy_isas::toymin::abi())
-}
-
-fn toyflags() -> Toy {
-    (toy_isas::toyflags::machine(), toy_isas::toyflags::abi())
-}
-
-fn toyshort() -> Toy {
-    (toy_isas::toyshort::machine(), toy_isas::toyshort::abi())
-}
+use common::{
+    LIMIT, RUNS, Target, Toy, both, check, fails, instruction, passes, toyflags, toymin, toyshort,
+};
 
 /// Shared, because deriving this model takes seconds.
 fn arm() -> &'static TargetModel<'static> {
@@ -33,44 +31,6 @@ fn arm() -> &'static TargetModel<'static> {
     static MODEL: LazyLock<TargetModel> =
         LazyLock::new(|| TargetModel::derive(&MACHINE.0, &MACHINE.1).unwrap());
     &MODEL
-}
-
-/// A model, or what it can be derived from.
-trait Target {
-    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R;
-}
-
-impl Target for Toy {
-    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R {
-        work(&TargetModel::derive(&self.0, &self.1).expect("the toys are supported"))
-    }
-}
-
-impl Target for &TargetModel<'_> {
-    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R {
-        work(self)
-    }
-}
-
-/// Reads rules and tests each one.
-fn check(target: impl Target, text: &str) -> Result<(), String> {
-    target.with(|model| {
-        let set = RuleSet::parse(model, text)?;
-        let mut rules = set.rules.iter();
-        rules.try_for_each(|rule| test(model, rule, RUNS))
-    })
-}
-
-#[track_caller]
-fn passes(target: impl Target, text: &str) {
-    assert_eq!(check(target, text), Ok(()));
-}
-
-/// The error must contain `reason`.
-#[track_caller]
-fn fails(target: impl Target, text: &str, reason: &str) {
-    let error = check(target, text).expect_err("the rule is wrong");
-    assert!(error.contains(reason), "{error}");
 }
 
 #[test]
@@ -443,16 +403,23 @@ fn cases_that_the_manual_does_not_define() {
         "select divs\n (divs $a $b)\n DIV rd=$dst ra=$a rb=$b",
     )
     .unwrap();
-    check(
+    // Here only the pattern's result is undefined, but the instruction could do
+    // anything. It must not, because it can run although nobody uses the result.
+    fails(
         lanai(),
-        "select shl\n (shl $a $b)\n SH_R rs1=$a rs2=$b rd=$dst",
-    )
-    .unwrap();
+        "select wrong\n (shl $a $b)\n SH_R rs1=$a rs2=$b rd=$dst",
+        "if the shift amount in Rs2 is not from -31 to 31",
+    );
+    passes(
+        lanai(),
+        "select shl\n (shl $a $b)\n SLI imm=31 rd=$m\n AND_R rs1=$b rs2=$m rd=$t\n \
+         SH_R rs1=$a rs2=$t rd=$dst",
+    );
     // Although nothing uses the result.
     fails(
         or1k(),
         "select wrong\n (copy $a)\n DIVU rd=$t ra=$a rb=$a\n ORI rd=$dst ra=$a imm=0",
-        "the manual does not define `DIVU` for $a = 0x0 in",
+        "the manual does not define `DIVU` for $a = 0x0,",
     );
     fails(
         or1k(),
@@ -723,6 +690,18 @@ fn no_arm_form_that_copies_the_saved_status_can_be_used() {
     assert_eq!(count, 126);
 }
 
+/// Rounding the address down changes nothing if it is aligned. The compiler keeps
+/// other accesses if the machine allows them.
+#[test]
+fn unaligned_accesses_count_if_the_machine_allows_them() {
+    let rule = "select load32\n (load32 $a)\n SRLI rd=$t ra=$a shamt=2\n \
+                SLLI rd=$u ra=$t shamt=2\n LW rd=$dst imm=0 ra=$u";
+    passes(toymin(), rule);
+    let (mut machine, abi) = toymin();
+    machine.strict_alignment = false;
+    fails((machine, abi), rule, "for $a = 0x");
+}
+
 /// OpenRISC's `NOP` only holds 0, because a simulator can give every other number
 /// a meaning.
 #[test]
@@ -842,6 +821,14 @@ fn registers_that_must_differ() {
             &same("`rs2` and `rd`", "`sp`"),
         );
     }
+    // Nothing needs `$s` after the load, but LLVM must not load into its register.
+    passes(
+        lanai(),
+        "select load32
+          (load32 $a)
+          SLI rd=$s imm=4
+          LD_RRM_SH_POST rs1=$a -> $t op=sh rs2=$s rd=$dst",
+    );
 
     // An operand's old value can also be another operand. LLVM copies it first,
     // so the registers still differ.
@@ -863,7 +850,7 @@ fn registers_that_must_differ() {
         ";
     let set = RuleSet::parse(model, rules).unwrap();
     for rule in &set.rules {
-        assert_eq!(test(model, rule, RUNS), Ok(()));
+        test(model, rule, RUNS).unwrap();
     }
 
     // Nothing can keep two operands apart that are only read.
@@ -879,9 +866,7 @@ fn registers_that_must_differ() {
 
 /// Changes an instruction so that two of its fields must differ.
 fn require_different(machine: &mut Machine, name: &str, fields: [&str; 2]) {
-    let mut instructions = machine.isa.instructions.iter_mut();
-    let instruction = instructions.find(|i| i.name == name).expect(name);
-    instruction.forms[0].when = fields_differ(fields);
+    instruction(machine, name).forms[0].when = fields_differ(fields);
 }
 
 /// The test never chooses registers for which there is no instruction, and
@@ -984,4 +969,111 @@ fn unusable_rules() {
         "select never\n (value #c)\n if c < 0 && c > 0\n LUI rd=$dst imm=c",
         "applied to none",
     );
+}
+
+/// The compiler puts every such word in a place of its own. Random inputs can put it
+/// where other memory is, and must not call the rule wrong for that.
+#[test]
+fn words_near_the_code_are_apart() {
+    let difference = |second: &str| {
+        format!(
+            "select difference\n (sub #a {second})\n LDPC rd=$x target=pool(a)\n \
+             LDPC rd=$y target=pool({})\n SUB rd=$x -> $dst rs=$y",
+            second.trim_start_matches('#')
+        )
+    };
+    for rule in [difference("#b"), difference("@s")] {
+        passes(toyshort(), &rule);
+        toyshort().with(|model| {
+            let set = RuleSet::parse(model, &rule).unwrap();
+            let inputs = test(model, &set.rules[0], RUNS).unwrap();
+            let reason = "a word near the code is in the place of other memory";
+            assert!(inputs.skips.contains_key(reason), "{inputs}");
+        });
+    }
+
+    // Random inputs are too rarely like this one, so it is chosen.
+    let text = |offset: &str| {
+        format!(
+            "select sum\n (add (load32 $a) #c)\n LDR_I_PCREL rd=$x offset=pool(c)\n \
+             LDR_I rd=$y rn=$a offset={offset}\n ADD_R rd=$dst rn=$x rm=$y"
+        )
+    };
+    let mistake = |offset: &str, word: u32| {
+        let model = arm();
+        let set = RuleSet::parse(model, &text(offset)).unwrap();
+        let registers = &model.machine.isa.registers;
+        let mut before = MachineState::default();
+        for register in registers {
+            let selector =
+                BitWord::new(register.identifier.into(), register.identifier_width.into());
+            let value = BitWord::new(0x1010, 32).value % (1 << register.width);
+            before.write_register(selector, BitWord::new(value, register.width.into()));
+        }
+        // `$a` is the only one that is read before it is written.
+        let names = ["x", "y", "a", "dst"].map(str::to_owned);
+        let placements = (0..3).map(|index| Placement {
+            address: 0x1000 + 4 * index,
+            registers: names
+                .iter()
+                .cloned()
+                .zip(registers.iter().copied())
+                .collect(),
+            pool: (index == 0).then_some(word),
+        });
+        let case = Case {
+            placements: placements.collect(),
+            is_split: false,
+            values: [("a".to_owned(), 0x1010)].into(),
+            constants: [("c".to_owned(), 5)].into(),
+            addresses: BTreeMap::new(),
+            before,
+        };
+        case.mistake(model, &set.rules[0]).unwrap()
+    };
+    passes(arm(), &text("0"));
+    assert_eq!(mistake("0", 0x1010), None);
+    // These inputs show mistakes otherwise.
+    assert_eq!(mistake("0", 0x1020), None);
+    assert!(mistake("4", 0x1020).is_some());
+}
+
+/// A rule that applies to very few inputs is hardly tested, which is no pass.
+#[test]
+fn few_inputs_are_no_pass() {
+    let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let riscv = TargetModel::derive(&riscv.0, &riscv.1).unwrap();
+    let rule = |condition: &str, form: &str| {
+        riscv.with(|model| {
+            let text =
+                format!("select rare\n (add $a #c)\n if {condition}\n {form} rd=$dst rs1=$a imm=c");
+            let set = RuleSet::parse(model, &text).unwrap();
+            both(model, &set.rules[0], RUNS, LIMIT).unwrap()
+        })
+    };
+    let rare = rule("c == 50", "ADDI");
+    let Err(Failure::NearlyAllSkipped(inputs)) = rare.tested else {
+        panic!("{:?}", rare.tested);
+    };
+    assert!(
+        inputs.passed > 0 && inputs.skipped() > 1000 * inputs.passed,
+        "{inputs}"
+    );
+    assert_eq!(rare.proved, Ok(Answer::Proved));
+    let rarer = rule("c == 1234", "ADDI");
+    let Err(Failure::NeverApplied(inputs)) = rarer.tested else {
+        panic!("{:?}", rarer.tested);
+    };
+    assert_eq!(inputs.passed, 0);
+    assert_eq!(rarer.proved, Ok(Answer::Proved));
+    // This one is still below the limit. It is the hand-written rule that skips the
+    // most inputs.
+    let text = include_str!("../../../tests/unproved-rules/arm7tdmi.rules");
+    let set = RuleSet::parse(arm(), text).unwrap();
+    let inverted = set.rules.iter().find(|rule| rule.name == "add_inverted");
+    let inputs = test(arm(), inverted.unwrap(), RUNS).unwrap();
+    assert!(inputs.skipped() > 200 * inputs.passed, "{inputs}");
+    // An example is an example, however rare the inputs are.
+    let wrong = rule("c == 50", "XORI");
+    assert!(matches!(wrong.tested, Err(Failure::Example(_))));
 }

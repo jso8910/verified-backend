@@ -69,13 +69,15 @@ void adjustStack(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
 
 void copyRegister(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
                   const DebugLoc &DL, Register From, Register To,
-                  uint32_t Flags = 0) {
-  RuleSelector Selector(MBB, I, DL, Flags);
-  Selector.useOnly({});
-  if (Selector.select(Selector.value(From), To))
-    return;
+                  uint32_t Flags = 0, bool IsExpanding = false) {
   const MachineFunction &MF = *MBB.getParent();
   const TargetRegisterInfo &TRI = *MF.getSubtarget().getRegisterInfo();
+  RuleSelector Selector(MBB, I, DL, Flags);
+  Selector.useOnly({});
+  if (IsExpanding)
+    Selector.useAfterExpansion(LiveRegUnits(TRI));
+  if (Selector.select(Selector.value(From), To))
+    return;
   fail(Twine("no rule can copy ") + TRI.getName(From) + " to " +
            TRI.getName(To) + " without another register",
        MF);
@@ -212,14 +214,20 @@ void addSlot(const MachineInstrBuilder &MI, int FrameIndex,
 
 } // namespace
 
+LiveRegUnits llvm::@ID@::liveRegisters(MachineBasicBlock &MBB,
+                                          MachineBasicBlock::iterator I) {
+  LiveRegUnits Live(*MBB.getParent()->getSubtarget().getRegisterInfo());
+  Live.addLiveOuts(MBB);
+  for (const MachineInstr &MI : reverse(make_range(I, MBB.end())))
+    Live.stepBackward(MI);
+  return Live;
+}
+
 SmallVector<Register, 32>
 llvm::@ID@::freeRegisters(MachineBasicBlock &MBB,
                              MachineBasicBlock::iterator I) {
   const MachineFunction &MF = *MBB.getParent();
-  LiveRegUnits Live(*MF.getSubtarget().getRegisterInfo());
-  Live.addLiveOuts(MBB);
-  for (const MachineInstr &MI : reverse(make_range(I, MBB.end())))
-    Live.stepBackward(MI);
+  LiveRegUnits Live = liveRegisters(MBB, I);
   SmallVector<Register, 32> Free;
   for (MCPhysReg Reg : GPRRegClass)
     if (!MF.getRegInfo().isReserved(Reg) && Live.available(Reg))
@@ -253,6 +261,20 @@ void @ID@FrameLowering::processFunctionBeforeFrameFinalized(
         !MFI.isVariableSizedObjectIndex(Index) &&
         MFI.getObjectAlign(Index) > getStackAlign())
       fail("a stack object needs more alignment than the stack has", MF);
+
+  // Rules that pass a value in flags are still pseudo-instructions, which say
+  // that they change flags and not that they read them. The code that LLVM
+  // inserts until it expands them relies on this. It does not keep flags.
+  const TargetRegisterInfo &TRI = *STI.getRegisterInfo();
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB)
+      for (const MachineOperand &Operand : MI.operands())
+        if (Operand.isReg() && Operand.readsReg() &&
+            RuleSelector::changes(Operand.getReg()))
+          fail(Twine("an instruction reads ") +
+                   TRI.getName(Operand.getReg()) +
+                   ", which other instructions can change before",
+               MF);
 
   // The addresses that need no other register are those close to SP, where the
   // last objects are.
@@ -372,7 +394,10 @@ void @ID@InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                                 const DebugLoc &DL, Register DstReg,
                                 Register SrcReg, bool KillSrc,
                                 bool RenamableDest, bool RenamableSrc) const {
-  copyRegister(MBB, MBBI, DL, SrcReg, DstReg);
+  // LLVM calls this while it expands pseudo-instructions, and does not look at
+  // what this inserts. No flag is in use between two of them.
+  copyRegister(MBB, MBBI, DL, SrcReg, DstReg, /*Flags=*/0,
+               /*IsExpanding=*/true);
 }
 
 void @ID@InstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
@@ -409,13 +434,18 @@ Register @ID@InstrInfo::isStoreToStackSlot(const MachineInstr &MI,
 
 void @ID@FrameLowering::accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL,
                                    RuleOp Op, Register Reg,
-                                   int FrameIndex) const {
+                                   int FrameIndex,
+                                   const std::optional<LiveRegUnits> &InUse)
+    const {
   MachineFunction &MF = *MBB.getParent();
   Register Base;
   int64_t Offset = getFrameIndexReference(MF, FrameIndex, Base).getFixed();
   RuleSelector Selector(MBB, MBB.end(), DL);
   Selector.useOnly({});
+  Selector.useAfterExpansion(InUse);
   auto [Node, Result] = frameAccess(Selector, Op, Reg, Base, Offset);
   if (!Selector.select(Node, Result))
-    fail("a long jump needs a register, but no rule can save one", MF);
+    fail("a long jump needs a register, but no rule can save one without "
+         "changing others",
+         MF);
 }

@@ -56,6 +56,8 @@ assert_eq!(verdict, Verdict::Proved);
 
 - **Operands** are the raw bits of their fields: constants, unknown values, or other expressions. Two operands can be the same unknown value, or two that may be equal.
 - **The state before** is unknown. The state after is given by `register` and `memory`, for any register number and any address, also unknown ones. An unknown number stands only for registers with the width that was asked for. A proof about it says nothing about others, such as flags, so go through the registers one by one to cover all. A width or an address that no register or load has is an error. The [ABI](decisions.md#inputs) says which registers are hard-wired.
+- **The compiler can put values into registers** between two instructions, with `place`. This also gives the next instruction a new address. It is no write of an instruction, so the lists do not show it. Two values in one register must be equal, which a proof may use as a fact.
+- **The linker can fill operands**, with `push_linked`. It can write bits that the assembler refuses in a number.
 - **Every access is listed**: `register_writes`, `memory_writes` and `memory_reads`, each with the condition under which it happens. Stores to the stack are like all others, and a jump is a write to the PC.
 - **A load after stores** takes each byte from the last store that covers it, else from the state before. Addresses may overlap in part and wrap around.
 - **The PC** is the address of each instruction, plus the offset with which the ISA reads it.
@@ -68,7 +70,9 @@ The expressions are right only if these `requirements` hold:
 | `Encodable` | The ISA has an instruction with these operands. This includes registers that must differ, such as Rd and Rm of ARM's `mul`. |
 | `Continues` | An instruction that is not the last does not write the PC |
 | `DistinctWrites` | An instruction does not write one register or byte twice, for which the ISA has no meaning |
+| `Placed` | The compiler does not put a value into the PC |
 | `Aligned` | Accesses are aligned, if the machine needs that |
+| `Accesses` | No access to memory [is lost because of a register's number](#accesses-that-a-specification-leaves-out). If the numbers already say that one is lost, it is an error instead. |
 | `Defined` | The ISA's manual says what the instruction does, for its operands and the state before it. Each case that a manual leaves undefined is a requirement of its own, with the reason from the specification, such as "the divisor in rB is 0". It counts also if nothing uses the result. ([Decision](decisions.md#what-the-manuals-leave-open).) |
 
 `Semantics::prove` is the way to prove anything about sequences. It takes the sequences, assumptions, a conclusion and a time limit for everything together. First it shows, under the assumptions, that every sequence meets its requirements, and then the conclusion.
@@ -93,6 +97,23 @@ Not described:
 - a jump to an address where no instruction can be, for example an unaligned one. The PC just gets this address, and there is no requirement about it.
 - a sequence that overwrites its own instructions, since they are fixed when the sequence is made
 - instructions with [an effect that the ISA does not describe](rules.md#what-the-tool-works-out-itself), or with [accesses of other sizes](unsupported.md#in-sequences-of-instructions). These are errors.
+
+### Accesses that a specification leaves out
+
+`isa-spec` describes a load as the value of a register write. Registers such as RISC-V's `x0`, or Lanai's `r1` with the value -1, never change. Then there is no write, and `LW rd=zero` then loads nothing in the specification. But RISC-V's manual says that it "must still raise any exceptions and cause any other side effects". A proof would not notice such a load. So `accesses.rs` refuses every access that a register's number switches off, in all sequences and in the check of rules ([decision](decisions.md#details-of-proofs)). An access that depends on a flag, or on the list of registers of ARM's `ldm`, is different. There the manual itself says that nothing is accessed.
+
+Other things can also disappear for some operands. They are harmless, or still count:
+
+| What | Why |
+|---|---|
+| A write to a register that never changes, also an updated base address | The ISA says that it does nothing, and a register has no other effect. The flags, loads and stores of the instruction still count. |
+| A store that a register's number switches off | Refused like a load. No known ISA has one. |
+| A load in a guard, an address, or the unused arm of a choice | Searched in the same way as others |
+| The alignment of a lost access | The access itself is refused |
+| A load in a jump or no-operation that the tool chooses itself | It never chooses such an instruction |
+| A case that the manual leaves undefined | It does not depend on the guards of the effects, so it counts even if the result goes nowhere |
+| A load whose value is never used or is overwritten | It is in the list of loads |
+| The same load in two places of one instruction | The specification needs the value twice, but the instruction loads once |
 
 ## What is trusted
 

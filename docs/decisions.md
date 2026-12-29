@@ -239,14 +239,19 @@ Random inputs rarely meet narrow conditions, and are skipped where the result is
 
 Decided on 29 December 2026. Not built. The solver does not find out by itself that `a = (a / b) * b + a % b`, so OpenRISC's `remu` and `rems` stay unknown.
 
-- **The prover may use this fact,** for signed and unsigned division, and not for division by 0. It is proved first, for 32 bits, and never only trusted. Until then, the two rules stay unknown.
-- **It has to be proved only once,** and not in every run. The attempts, in this order:
-  1. Z3 with a limit of a few hours, in the background
-  2. another solver, such as Bitwuzla or cvc5
-  3. a proof assistant such as Lean, which can prove it with mathematics instead of bits
-- Claude tells the designer before a new tool becomes a dependency.
-- **The formula is in one place,** which the prover and the proof both use. A comment there says what it is for, which file proves it, with which solver and version, and how to repeat the proof.
-- **A normal test fails if the formula has changed since it was proved.** The proof itself does not run with the normal tests.
+- **The prover may use this fact,** for signed and unsigned division, and not for division by 0. It is proved for 32 bits, and never only trusted. Until then, the two rules stay unknown.
+- **How it is proved** (changed on 29 December 2026, instead of long runs, other solvers or Lean). No new tool is needed:
+  1. **Unsigned, with whole numbers.** The prover translates 32-bit expressions to whole numbers, which Z3 calls `Int`.
+  2. **Signed, with 32 bits, from the unsigned fact.** One question for each of the four combinations of signs, with unknown values for the unsigned quotient and remainder. The questions use the definitions of signed division in `isa-spec`, and not Z3's own. `rems` needs these cases too.
+- **The translation to whole numbers** exists once, in `crates/prover`. It knows `+`, `-`, `*`, unsigned division and remainder, constants and comparisons.
+  - Every value lies between 0 and 2^32 - 1.
+  - It is exact. Results wrap around, so a sum becomes `(x + y) mod 2^32`, and nothing assumes that there is no overflow.
+  - Division by 0 gives what the specification says.
+  - It refuses an operation that it does not know, and never approximates one.
+- **The proofs run with the normal tests,** because each takes less than a second. The formula is in one place, which the prover and the proof both use.
+- **Tests of the translation,** because a mistake in it could prove a wrong rule: all pairs of values with small widths against the evaluator, random and extreme values with 32 bits, facts that are true only without wrapping around, such as `a + 1 > a`, and deliberate mistakes, such as a missing `mod`.
+- `remu` and `rems` must then be proved, and wrong versions of them still refused.
+- **When:** right after the merge of the prover, as a pull request of its own that does not hold up the longest chain of phase A.
 
 ### The stack pointer inside a rule
 
@@ -327,12 +332,16 @@ Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM'
 
 The default timeout must be generous enough that ordinary rules do not hit it. Choose it from measured proof times. When a proof does time out, try in order:
 
-1. Split the proof into cases.
-2. Run other solvers beside Z3.
-3. Test every input, when there are few enough for that to be complete.
-4. Have the LLM submit intermediate steps, each proved separately.
+1. Prove it with [whole numbers](#a-fact-about-division) instead of bits, if the translation knows every operation of the claim (29 December 2026).
+2. Split the proof into cases.
+3. Run other solvers beside Z3.
+4. Test every input, when there are few enough for that to be complete.
 
 Other solvers are added when the first rule needs one: Bitwuzla first, then cvc5 (28 December 2026). Until then, a timeout goes from splitting into cases to testing every input.
+
+The tool does this by itself, so the search profits too. If somebody chose bits or whole numbers, it uses only that. The answer says which way worked, and how long each took. An example of a wrong rule from whole numbers is replayed with the evaluator, like every other one.
+
+An LLM can also submit [intermediate steps](#harnesses-for-the-llm), each proved separately, and from its first submission on.
 
 If all fail, reject the rule and record it as unproved, which is different from wrong. Never accept a rule on partial testing. Avoid relying on long overnight runs.
 
@@ -670,7 +679,12 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Agents can report** problems with the specification, the rule format and the harness, and general complaints such as missing information or ideas for improvements. They keep working. At the end of each run, the orchestrator groups duplicates and summarizes the reports.
 - **Full runs with LLMs** are started by the agent that develops the tool, but only when the designer tells it to. It then analyses all output. Tests use a scripted client, and a few small runs with a cheap model.
 - **Claude Code runs the agents**, also for measurements. Another harness can be considered later, but is not required.
-- **If a proof times out**, the LLM can suggest intermediate steps, each proved separately.
+- **An LLM can submit [intermediate steps](harnesses.md#intermediate-steps),** each proved separately, from its first submission on and not only after a timeout (changed on 29 December 2026).
+  - There are five kinds: a step in between, cases, helper facts, unknown values, and induction. For each step, the agent can choose bits or whole numbers.
+  - The agent never writes a question for the solver, and never the final claim. The tool builds the claim from the rule, and checks that the steps together prove exactly this.
+  - The rule counts as proved only if every step is. The stored proof has the steps and facts, so that it can be repeated.
+  - Facts belong to the run that proved them. Agents see each other's facts exactly when they may see each other's rules. [The fact about division](#a-fact-about-division) is part of the prover, so every run may use it.
+  - All of this is finished before the first full run with an LLM.
 
 Decided on 29 December 2026, with approval of [the design of both harnesses](harnesses.md):
 

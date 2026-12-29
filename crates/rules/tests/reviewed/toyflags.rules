@@ -1,0 +1,5 @@
+; wrong
+select sub_flags_c
+  (branch (leu $a $b) @l)
+  CMP ra=$a rb=$b
+  BCS target=@l

@@ -932,10 +932,69 @@ impl Step {
             | EvalError::ConflictingMemoryWrite { .. } => RequirementKind::DistinctWrites,
             _ => panic!("{decoded:?}: {error}"),
         })?;
+        if self.loses_access(model, state, &writes) {
+            return Err(RequirementKind::Accesses);
+        }
         match writes.undefined() {
             Some(reason) => Err(RequirementKind::Defined(reason.into())),
             None => Ok(writes),
         }
+    }
+}
+
+/// The raw values with which a register operand names a hard-wired register, and
+/// all others.
+pub fn registers(model: &TargetModel, form: usize, operand: usize) -> (Vec<u64>, Vec<u64>) {
+    let resolved = &model.syntax.forms[form].operands[operand];
+    if resolved.operand.kind != OperandKind::Register {
+        return (vec![], vec![]);
+    }
+    let named = &model.instructions[form].operands[operand].registers;
+    let is_hard_wired = |r| model.abi.registers.constant(r).is_some();
+    let (hard_wired, others): (Vec<_>, Vec<_>) = named
+        .iter()
+        .partition(|(_, register)| is_hard_wired(*register));
+    let raw = |named: Vec<&(i64, _)>| {
+        let raw = named.iter().map(|(value, _)| resolved.encode(*value));
+        raw.collect::<Result<_, _>>().unwrap()
+    };
+    (raw(hard_wired), raw(others))
+}
+
+impl Step {
+    /// Whether the instruction accesses more memory if a hard-wired register in
+    /// an operand is replaced by another one. `writes` is what it does now.
+    fn loses_access(&self, model: &TargetModel, state: &TestState, writes: &WriteSet) -> bool {
+        let state = state.clone();
+        let accessed = |writes: &WriteSet| state.take_loads().len() + writes.memory().len();
+        let run = |step: &Self| {
+            let decoded = step.decoded(model)?;
+            let prepared = PreparedInstruction::for_machine(&decoded, model.machine).unwrap();
+            Some(prepared.writes(&state))
+        };
+        state.take_loads();
+        run(self);
+        let now = accessed(writes);
+        let facts = &model.instructions[self.form].operands;
+        (0..self.raw.len()).any(|position| {
+            let (hard_wired, others) = registers(model, self.form, position);
+            if !hard_wired.contains(&self.raw[position]) {
+                return false;
+            }
+            // Some can be impossible together with the other operands.
+            others.iter().step_by(7).any(|raw| {
+                let mut other = self.clone();
+                other.raw[position] = *raw;
+                state.take_loads();
+                match run(&other) {
+                    Some(Ok(writes)) => accessed(&writes) > now,
+                    // It gets to an access that did not happen before. But another
+                    // base register just gives another address.
+                    Some(Err(EvalError::Memory { .. })) => !facts[position].access.read,
+                    _ => false,
+                }
+            })
+        })
     }
 }
 

@@ -43,6 +43,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are in review, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work and wait for a pull request. A reader still has to compare 154 forms with the manual. |
+| [The fact about division](decisions.md#a-fact-about-division), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. Starts right after 2, and the search (B3) profits from it | Not started |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
 | [LLVM's wrong rule for saturating shifts](decisions.md#a-wrong-combining-rule-in-llvm) | Any time | Started on a branch, paused |
@@ -91,7 +92,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 | 2 | B6. `compile` and the benchmark | The tool `compile`, the file that lists the benchmark programs and their kinds, and the hidden half, with a proposal for its two limits | B1, B2, 11 |
 | 3 | B7. Attacks | [The attacks on the harness](decisions.md#attacks-on-the-harness), by an agent that wrote none of it | B4, B5, B6 |
 | 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client | B2, B5 |
-| 3 | B9. Intermediate steps | A proof in steps that an agent gives, each proved separately. High effort. | B2 |
+| 3 | B9. Intermediate steps | [Five kinds of steps](harnesses.md#intermediate-steps) that an agent can use, each proved separately, and `prompts/proofs.md`. High effort. Must be finished before the first full run with an LLM (decided). | B2, and the translation to whole numbers |
 
 The numbers without a B are the pieces in [the list for phase A](#before-phase-b).
 
@@ -324,6 +325,161 @@ The designer's corrections on the same day:
 >
 > Csmith and large structures must be finished before the first full run with an LLM.
 
+### Division and intermediate steps
+
+Given on 29 December 2026, word for word:
+
+~~~text
+Two related things: the division fact (Q64), and stronger intermediate steps for agents.
+The times below come from small Z3 queries that I had written by hand, not from our prover.
+Check them with our own code, and tell me if something does not hold.
+
+# 1. Division fact, right after the merge of the prover
+
+This replaces the order of attempts in the decision on Q64. No new tool is needed.
+
+- Stop the two 32-bit Z3 runs.
+- Add a translation from 32-bit expressions to whole numbers (Int in Z3), written once, in
+  the prover. For now it needs only +, -, *, unsigned / and %, constants and comparisons.
+  - Every value lies between 0 and 2^32 - 1.
+  - It is exact: results wrap around, so a sum becomes (x + y) mod 2^32. Never assume that
+    something does not overflow.
+  - Division by 0 gives what the specification says.
+  - An operation that it does not know is refused, never approximated.
+- Unsigned: prove a = (a / b) * b + a % b for b other than 0 with this translation. Z3 took
+  0.1 s.
+- Signed: derive it from the unsigned fact with 32 bits, one query for each of the four
+  combinations of signs, with unknown values for the unsigned quotient and remainder. Build
+  the queries from the specification's own riscv_signed_divide and riscv_signed_remainder.
+  Do not write the formula again, and do not use bvsdiv or bvsrem. Each took 0.02 s. All
+  four in one query gave no answer in 14 s, so rems needs these cases too.
+- These proofs run in the normal tests. The formula stays in one place, as decided.
+- remu and rems must then be proved, and wrong versions of them still refused.
+- This is a pull request of its own. It must not hold up the longest chain of phase A.
+
+Tests of the translation, because a mistake in it could prove a wrong rule:
+- all pairs of values with small widths, against the evaluator, for every operation
+- random and extreme values with 32 bits
+- wrong facts that are true for whole numbers but not with wrapping around, such as
+  a + 1 > a. They must be refused.
+- deliberate mistakes in the translation, such as a missing mod
+docs/trust.md lists the translation as trusted, and says why it is right: SMT-LIB defines
+these operations on bits by whole numbers.
+
+# 2. The tool tries whole numbers by itself
+
+- If nobody chose a method, the tool tries bits first. If that times out and the translation
+  knows every operation of the claim, it tries whole numbers. The other steps for timeouts,
+  starting with splitting into cases, come after that.
+- This needs no LLM, so the search profits too.
+- An example of a wrong rule is replayed with the evaluator, as always.
+- The answer says which method worked and how long each took.
+
+# 3. Intermediate steps, in unit B9 of phase B
+
+"A step in between" and "cases" stay. Add:
+- Helper facts: a statement with variables and an optional condition. It is proved for all
+  values first. Later steps name it and say which values to put in. The tool then assumes
+  "if the condition holds, the fact holds", so a forgotten condition does no harm. A fact
+  may only use facts that were proved before it.
+- Unknown values: the agent names a part of the expression, and the tool replaces it
+  everywhere by a value about which only the named facts are known. If the proof succeeds,
+  it holds for the real value too. If it fails, the answer is "unknown" and never "wrong",
+  because the example may be impossible.
+- Whole numbers: the agent chooses bits or whole numbers for each step, and the tool
+  translates. Extend the translation with shifts by constants, masks of the lowest bits,
+  cutting out and extending bits, choices, and signed comparisons. If whole numbers are not
+  possible, the answer names the operation that prevents it, so that the agent can move it
+  into a step of its own.
+- Induction over one variable: the agent names a fact, a variable and its largest value. The
+  tool builds the start (0) and the step (from n to n + 1, only below the largest value),
+  with all other variables fixed, and proves both. I know of no rule that needs it, so build
+  it last and keep it small.
+
+Rules for all of them:
+- An agent can use every kind of step from its first submission on, not only after a
+  timeout. This changes the decision that intermediate steps are for timeouts.
+- The agent never writes a query, and never the final claim. The tool builds that from the
+  rule itself, and checks that the steps together prove exactly this claim.
+- Only a proof of every step makes the rule count as proved. The stored proof contains the
+  steps and facts, so that it can be repeated.
+- Limits for the number of steps, the size, the time of each step and the total time are
+  settings. Propose values after measuring.
+- The answer names the step that failed, and why.
+- Facts belong to the run that proved them, and agents see each other's facts exactly when
+  they may see each other's rules. The division fact is general mathematics and part of the
+  prover, so every run may use it.
+
+Tests, without an LLM:
+- The scripted client proves remu and rems with the built-in division fact switched off.
+- It proves the upper half of a 32-bit multiplication from four 16-bit ones. The whole rule
+  gave Z3 no answer in 14 s. Split up, it worked: that the four products add up to the full
+  product took 0.1 s with whole numbers, and the rest 0.5 s with the products as unknown
+  values. I assumed there that each product is at most 0xfffe0001. That needs a fact too.
+- Attacks: a wrong fact, facts that use each other in a circle, a fact used where its
+  condition is false, cases with a gap, an induction whose start or step is wrong, steps
+  that prove another rule, and an unknown value that hides a real mistake.
+Afterwards, propose a small run with a cheap model and a fixed budget: does an agent find
+the proof of remu without the built-in fact and without whole numbers tried by the tool?
+
+B9 must be finished before the first full run with an LLM.
+
+# 4. Tips for the agents
+
+Put them into one text file in prompts/ that the agents of both harnesses get. Adapt names
+to the final format, and add one short example in that format for each kind of step. Remove
+or correct tips that turn out wrong in tests. Draft:
+
+  ## Bits or whole numbers
+  You can choose for every step. Without a choice, the tool tries bits, then whole numbers.
+  - Whole numbers: multiplication and division. The solver sees them as a huge circuit with
+    bits, but knows the normal laws of arithmetic for whole numbers. Shifts by constants
+    and masks of the lowest bits also work.
+  - Bits: AND, OR and XOR of two variables, and shifts by a variable amount.
+  - If a rule has both, split it into steps.
+
+  ## If a proof times out
+  A timeout does not mean that your rule is wrong, but check that first: use `check` with
+  random and extreme values. Do not submit the same rule again unchanged. Then try, in this
+  order:
+  1. Make the rule simpler, or look for another sequence. Short rules without
+     multiplication or division are usually proved in seconds.
+  2. Split into cases if the rule behaves differently: signs, zero, small and large
+     constants, or each shift amount.
+  3. Add a step in between if the rule does two things, and prove each one alone.
+  4. If a difficult part is on both sides, make it an unknown value. Give the facts about it
+     that you need, such as its largest value.
+  5. State a helper fact if the proof needs a law that the solver does not find, such as
+     a = (a / b) * b + a % b. Keep it small and general, and prove it alone first.
+  6. Use induction only for a fact about every n that none of the above proves. The step
+     must be easy: it does not help if n is inside a division.
+
+  ## What usually makes proofs slow
+  - two multiplications or divisions of variables that must be equal, but are written
+    differently
+  - signed division in one piece. Split it by the signs of both numbers.
+  - multiplication or division mixed with bit operations in one step
+  - many assumptions that the step does not need
+
+  ## Examples
+  - Remainder from a division: the division fact, then the quotient as an unknown value
+  - Upper half of a product from 16-bit parts: show with whole numbers that the parts add up
+    to the product, then handle the carries with the parts as unknown values
+  - Division by a constant with a multiplication: whole numbers
+
+  ## When to stop
+  If several different attempts fail, write down what you tried, and choose another rule or
+  give the entry up with a reason. An unproved rule is never used, so a slower rule that is
+  proved is worth more.
+
+# Records
+
+Record this as decided on 29 December 2026: in "A fact about division", "Proof timeouts" and
+"Harnesses for the LLM" in docs/decisions.md, "Intermediate steps" in docs/harnesses.md, the
+plan for phase B and docs/trust.md. If something here contradicts another decision or cannot
+be built this way, ask me before you change it.
+~~~
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -405,6 +561,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q87: [short and complete versions of GCC's tests and TACLeBench](decisions.md#order-of-the-work-and-long-tests)
 - 29 December 2026, Q88 and Q89: [three missing costs, the form of the tables, and tables that belong to a processor](decisions.md#costs-of-instructions), which adds to Q37
 - 29 December 2026: [a shorter way to phase B](decisions.md#order-of-the-work-and-long-tests). A second reviewer, end-to-end tests on three ISAs before a merge and on five after it, large structures and Csmith beside phase B, and the plan for phase B now
+- 29 December 2026: [the fact about division is proved with whole numbers](decisions.md#a-fact-about-division), which replaces the attempts of Q64, and [stronger intermediate steps](harnesses.md#intermediate-steps)
 
 ## 5. Merged pull requests
 
@@ -538,6 +695,8 @@ Committed directly to main:
   - **A listed failure was accepted whatever the error was,** also a wrong result or a crash. The lists now have to name the expected error. The reviewer compiled the 148 listed programs for OpenRISC and Lanai, and most errors fit their reasons.
   - **Of the ten programs that wait for #33, three need something else too:** `pr65369`, `pr79737-1` and `pr79737-2`. `20010518-2` on OpenRISC waits for it in addition.
   - Two tests could overwrite each other's program file, such as `statemate` of TACLeBench and Embench. Nobody saw this happen.
+
+- 29 December 2026: the runs of Z3 for the fact about division with bits are stopped. 16 bits unsigned took 153 s, 16 bits signed gave no answer in 1800 s, and 32 bits gave none in about an hour. With whole numbers, small questions written by hand take 0.02 s for the unsigned fact and 0.02 to 0.04 s for each of the four signed cases. Z3 refuses `a + 1 > a`, as it should. This was not checked with the project's own code yet.
 
 ## 7. Summaries
 

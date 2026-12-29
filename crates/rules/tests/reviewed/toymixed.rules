@@ -1,0 +1,15 @@
+; wrong
+select cmovz_swapped
+  (select (eq $a 0) $b $c)
+  CMOVNZ rd=$c -> $dst rs1=$b rs2=$a
+
+; wrong
+select cmov_old_value_of_other
+  (select (eq $a 0) $b $c)
+  CMOVZ rd=$a -> $dst rs1=$b rs2=$a
+
+; refused: `LW` cannot be used in a rule with a register that never changes in this place
+select load_into_r0
+  (add $a $b)
+  LW rd=r0 imm=0 rs1=$a
+  ADD rd=$dst rs1=$a rs2=$b

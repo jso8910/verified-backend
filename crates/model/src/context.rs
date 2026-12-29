@@ -120,7 +120,7 @@ pub(crate) fn is_bool(expr: &Expr, value: bool) -> bool {
 }
 
 /// Conjunction without constant parts.
-pub(crate) fn both(a: Expr, b: Expr) -> Expr {
+pub fn both(a: Expr, b: Expr) -> Expr {
     match (&a, &b) {
         _ if is_bool(&a, false) || is_bool(&b, true) => a,
         _ if is_bool(&b, false) || is_bool(&a, true) => b,
@@ -128,11 +128,11 @@ pub(crate) fn both(a: Expr, b: Expr) -> Expr {
     }
 }
 
-pub(crate) fn all(parts: impl IntoIterator<Item = Expr>) -> Expr {
+pub fn all(parts: impl IntoIterator<Item = Expr>) -> Expr {
     parts.into_iter().fold(bool_const(true), both)
 }
 
-pub(crate) fn either(a: Expr, b: Expr) -> Expr {
+pub fn either(a: Expr, b: Expr) -> Expr {
     match (&a, &b) {
         _ if is_bool(&a, true) || is_bool(&b, false) => a,
         _ if is_bool(&b, true) || is_bool(&a, false) => b,
@@ -140,11 +140,11 @@ pub(crate) fn either(a: Expr, b: Expr) -> Expr {
     }
 }
 
-pub(crate) fn any(parts: impl IntoIterator<Item = Expr>) -> Expr {
+pub fn any(parts: impl IntoIterator<Item = Expr>) -> Expr {
     parts.into_iter().fold(bool_const(false), either)
 }
 
-pub(crate) fn negate(expr: Expr) -> Expr {
+pub fn negate(expr: Expr) -> Expr {
     match expr {
         Expr::Not(inner) => *inner,
         _ => match constant_value(&expr) {
@@ -156,7 +156,7 @@ pub(crate) fn negate(expr: Expr) -> Expr {
 
 /// Whether two numbers, of registers or addresses, are the same. Those of
 /// different widths never are.
-pub(crate) fn same_number(a: &Expr, b: &Expr) -> Expr {
+pub fn same_number(a: &Expr, b: &Expr) -> Expr {
     if a == b {
         return bool_const(true);
     }
@@ -440,7 +440,7 @@ impl fmt::Display for NoAnswer {
 }
 
 /// A register's number as a constant.
-pub(crate) fn number(register: ArchitecturalRegister) -> Expr {
+pub fn number(register: ArchitecturalRegister) -> Expr {
     constant(register.identifier.into(), register.identifier_width.into())
 }
 
