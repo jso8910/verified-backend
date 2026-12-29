@@ -1,6 +1,6 @@
 # What is deterministic, and what an LLM does
 
-This page is the overview. [Decisions](decisions.md) has the reasons, and [next steps](next-steps.md) what is not built yet. Change this page whenever a part moves from one side to the other.
+This page is the overview. [Decisions](decisions.md) has the reasons, [architecture](architecture.md) describes the parts, and [next steps](next-steps.md) says what to build next. Change this page whenever a part moves from one side to the other.
 
 - **Deterministic:** Rust code or a fixed template. The same input gives the same result.
 - **LLM:** an LLM writes data, such as a rule. The tool checks it before use.

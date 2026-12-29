@@ -1,0 +1,72 @@
+# Architecture
+
+**State: the deterministic parts are built. The prover and the LLM harnesses are not.**
+
+## What it does
+
+The project turns an ISA specification, an ABI and a file of rules into an LLVM backend.
+
+```
+ISA specification + ABI ──> target model ──> generator ──> LLVM target ──> LLVM, Clang, LLD
+                                 │               ↑
+                                 └──> rules ─────┘
+                                       ↑
+              LLM harnesses ──> prover ┘          (not built)
+```
+
+Everything that follows mechanically from the ISA specification and the ABI is generated. The rest is data: rules that say which instructions carry out an operation. LLMs will write them, and each one must be proved. Until then, tests use hand-written rules.
+
+## The parts
+
+Every part has a document with the same sections: what it does, how it works, what is trusted, and how to test it.
+
+| Part | Code | Document | State |
+|---|---|---|---|
+| Target model | `crates/model` | [Target model](target-model.md) | Built |
+| Generator | `crates/emit` | [Generator](generator.md) | Built |
+| Assembler, disassembler, object files, linker | `crates/emit/templates/MCTargetDesc`, `AsmParser`, `Disassembler`, `LLD` | [Machine code](machine-code.md) | Built |
+| Choosing instructions | `Rules.cpp`, `LegalizerInfo.cpp` and others in `crates/emit/templates` | [Instruction selection](instruction-selection.md) | Built |
+| Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
+| Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
+| Work list | `crates/rules/src/select.rs` | [Work list](work-list.md) | A first version |
+| Prover | | [Prover](prover.md) | Not built |
+| LLM harnesses | | [Harnesses](harnesses.md) | Not built |
+| Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
+| Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
+| Toy ISAs | `crates/toy-isas` | [Toy ISAs](toy-isas.md) | Built |
+| Tests of whole programs | `crates/cli/tests/mc`, `scripts`, `tests` | [Testing](testing.md) | Built |
+
+The command line, `crates/cli`, only connects them. [The README](../README.md#use) shows its commands. A new ISA goes in `targets()` in `crates/cli/src/lib.rs`.
+
+ISA specifications, ABIs, the evaluator and the interface to Z3 are in [isa-spec](https://github.com/jso8910/isa-spec), which has documents of its own.
+
+Pages about the project as a whole:
+
+- [Decisions](decisions.md): what is decided, and what is open
+- [Next steps](next-steps.md): what to build, in which order
+- [Deterministic or LLM](deterministic-or-llm.md): who does what
+- [Unsupported ISAs](unsupported.md) and [differences from other LLVM backends](llvm-differences.md)
+- [Attribution](attribution.md)
+
+## How it works
+
+`vb generate` does this for each ISA:
+
+1. **Derive the model.** `crates/model` finds out what each instruction does, and refuses ISAs that the generator cannot handle.
+2. **Read the rules**, if there are any. `crates/rules` parses and checks them, and refuses a file that leaves an operation uncovered.
+3. **Write the files.** `crates/emit` turns the model and the rules into tables, and fills the values into fixed C++ files.
+
+`scripts/build-llvm.sh` then builds LLVM with the generated directory.
+
+Two principles hold everywhere:
+
+- **Each fact is derived once.** Only `crates/model` looks at what instructions do. The generator reads the model.
+- **What changes with the ISA is data.** The C++ is the same for every ISA, apart from names and a few values, so people can review it once.
+
+## What is trusted
+
+Nothing in a generated target is proved yet. When the prover exists, each rule will be, but not the backend as a whole. [The prover's page](prover.md#what-is-trusted) lists what stays trusted.
+
+## How to test
+
+`cargo test` tests the Rust code. `scripts/e2e.sh ISA mc` builds LLVM and tests a generated target. See [testing](testing.md).
