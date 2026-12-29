@@ -371,6 +371,38 @@ fn one_thing_too_many() {
     }
 }
 
+/// The second instruction undoes what the first one does to a flag. But LLVM can
+/// put others between them, so the generator must still know. Without this mistake
+/// in the model, the rule is refused before the proof.
+#[test]
+fn changes_that_are_undone() {
+    let (mut machine, abi) = toyflags();
+    let role = abi.registers.roles.iter().find(|r| r.name == "flag_z");
+    let flag = role.unwrap().register;
+    let width = u16::from(flag.identifier_width);
+    let old = read_fixed_register(Register(flag.identifier), width, 1);
+    for (name, calculate) in [("add", add as fn(Expr, Expr) -> Expr), ("sub", sub)] {
+        let result = calculate(read_register_field("ra", 32), read_register_field("rb", 32));
+        let flipped = Effect::write_register(
+            fixed_register(Register(flag.identifier), width),
+            not_expr(old.clone()),
+        );
+        instruction(&mut machine, name).effects = vec![
+            Effect::write_register(register_field("rd"), result),
+            flipped,
+        ];
+    }
+    let mut model = TargetModel::derive(&machine, &abi).unwrap();
+    let rule = "select wrong\n (sub (add $a $b) $c)\n ADD rd=$t ra=$a rb=$b\n \
+                SUB rd=$dst ra=$t rb=$c";
+    for instruction in &mut model.instructions {
+        instruction
+            .implicit
+            .retain(|(register, _)| *register != flag);
+    }
+    is_wrong(answer_in(&model, rule), &["it changed flag_z"]);
+}
+
 /// The same for single bytes of memory, which no model of the target mentions.
 #[test]
 fn one_byte_too_many() {
