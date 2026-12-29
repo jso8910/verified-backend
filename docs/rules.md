@@ -186,7 +186,7 @@ A rule gets random inputs until it has passed for 1000. An input is skipped, and
 A rule that was hardly tested must not look like one that passed. So there are two more answers, which say neither that the rule is right nor that it is wrong:
 
 - **It applied to none of the inputs:** 5000 were skipped, and none passed.
-- **Nearly all inputs were skipped:** more than 1000 for each one that passed. The limit is one constant, `NEARLY_ALL` in `test.rs`.
+- **Nearly all inputs were skipped:** more than 1000 for each one that passed ([decision](decisions.md#random-inputs-and-the-prover)). The limit is one constant, `NEARLY_ALL` in `test.rs`.
 
 For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 581 hand-written rules, 241 skip nothing. All others except one skip at most 88 inputs for each one that passes. `add_inverted` on ARM skips 252, because its constant must fit after inverting all bits. A rule with `if c == 50` on RV32IM skips over 3000 (measured on 29 December 2026).
 
