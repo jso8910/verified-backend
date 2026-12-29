@@ -8,18 +8,53 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 *29 December 2026*
 
-- **Phase:** A, steps 1 to 3. All questions that block it are answered.
-- **The designer is away.** [Special rules](#working-without-the-designer) hold until the next message, which gets a short summary first.
-- **Wave 1 is merged:** units 1, 2 and 3.
-- **In progress:** wave 2. Unit 8 merges `main` itself. The other two merge the local branch `joined-wave-1` (`87f6b23`), which has main's content and the history of the merged branches.
-  - Unit 4, the prover, on the branch `prover`. `vb prove` works: with a limit of 60 seconds, it proves 575 of the 578 hand-written rules. None is wrong. `remu`, `rems` and `clmul` of OpenRISC are undecided. More wrong rules, documentation and the full tests are still missing.
-  - Unit 5, the work list, on the branch `work-list`, is built and takes over unit 8. Its new stage `scripts/e2e.sh ISA required` tests a compiler that has only the required rules.
-  - Unit 8, on the branch `specification-reasons`: its part of `isa-spec` is merged. [verified-backend #28](https://github.com/jso8910/verified-backend/pull/28) is being reviewed, and the complete `mc` runs are not finished.
-- **Next:** review and merge wave 2: unit 8 first, then units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written, and one for unit 9, which has the work below for before phase B and the known crashes. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
-- **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-).
-- **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
+- **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is, and section 2 has the open questions.
+- **At most three agents write code,** and two review. The longest chain is 2, 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
+- **[The plan for phase B](#plan-for-phase-b)** is written, with its questions, and waits for the designer. Phase B starts only when the designer approves it.
+- After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
+
+### Before phase B
+
+[Decided](decisions.md#order-of-the-work-and-long-tests) on 29 December 2026. Nothing is added to this list without asking the designer.
+
+| | Work | State | Waits for |
+|---|---|---|---|
+| 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
+| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Reviewed,** also its last merge with main. `cargo test` passes on the final commit `04814ea`. Still running, and the merge waits for both: the proofs of all rules, and the full run of all changed rules | – |
+| 3 | [Undefined values](decisions.md#undefined-values) | Preparing: a list of LLVM's passes. By the agent of 10 | 2 |
+| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Must follow the prover's changes, then review | 2 |
+| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | Not started | 2, and 3 for its merge. Its part for the work list waits for 4 |
+| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
+| 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
+| 8 | Finding operations | Not started | 4 |
+| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications and the simulator is being built | 4, only for its second part |
+| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Built,** with ignored prefetching. Its last tests are running, then review | – |
+| 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. **Reviewed:** four points to fix, because some wrong results could go unnoticed. Its last tests wait for 10, and [a higher step limit](#6-problems) for numbers | 10 |
+| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started | 10, 11 |
+| 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
+| 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
+
+13 and 16 moved [beside phase B](#beside-phase-b) on the same day. Then all tests on all ISAs run once, and the phase gets its summary.
+
+### Beside phase B
+
+| Work | Must be finished | State |
+|---|---|---|
+| [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
+| [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
+| [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are in review, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work and wait for a pull request. A reader still has to compare 154 forms with the manual. |
+| [The fact about division](decisions.md#a-fact-about-division), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. Starts right after 2, and the search (B3) profits from it | Not started |
+| [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
+| [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
+| [LLVM's wrong rule for saturating shifts](decisions.md#a-wrong-combining-rule-in-llvm) | Any time | Started on a branch, paused |
+| 13. [Large structures](decisions.md#large-structures-passed-by-value) | After 10, before the first full run with an LLM | Not started |
+| 16. [Csmith](decisions.md#test-programs) | After 12 and 13, before the first full run with an LLM | Not started |
+| Longer versions of GCC's tests, random mixes and Csmith | Any time | |
+| [The cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation, and tests for seven mistakes in unit 1 | Any time | Not started |
 
 ### Plan for phase A
+
+This is the first plan, with the content of each unit. [The list above](#before-phase-b) has the current order.
 
 Each unit is one subagent and one pull request in each repository that it changes. Units in the same wave run at the same time.
 
@@ -34,7 +69,7 @@ Each unit is one subagent and one pull request in each repository that it change
 | 3 | 6. Records and tests of the prover | 2 | verified-backend | Stored proofs, `vb generate` without `--allow-unproved`, automatic changes to correct rules, every input of a toy ISA, splitting into cases, measured times. High effort. |
 | 3 | 7. Finding operations | 3 | verified-backend | Compares every instruction form with every operation, and proves the matches |
 
-- At the end of the phase, [deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests.
+- [Deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests: [one full run](decisions.md#one-full-run) in the background once the prover is final, which the phase does not wait for. After that, changed lines are checked before each merge.
 - Unit 7 finds only what one instruction does. Sequences belong to the search in step 4.
 - The default timeout is a question for later: the times of unit 6 come first, then a proposal.
 - Two things in existing code must not reach the prover. `Z3EquivalenceManager` ignores some writes to the stack, and the prover must report every write. The random tester skips inputs for which a replacement is undefined, and unit 4 fixes that.
@@ -43,23 +78,46 @@ Each unit is one subagent and one pull request in each repository that it change
 
 The phase is done when the three "Done when" paragraphs in [next steps](next-steps.md) hold, and `scripts/e2e.sh ISA mc` passes for all eight ISAs.
 
+### Plan for phase B
+
+**State: a proposal, not approved.** Phase B is [step 4](next-steps.md#4-selection-harness), and the preparation of [step 5](next-steps.md#5-first-experiments). [Harnesses](harnesses.md) has the approved design. Each unit is one agent and one pull request, reviewed by another agent. No unit starts a full run with an LLM.
+
+| Wave | Unit | Content | Needs |
+|---|---|---|---|
+| 1 | B1. Rules from a file | One pseudo-instruction for each description, and `llc` reads the rules for a trial from a file. A test compares its output with that of the final compiler. | 3, 4 |
+| 1 | B2. State of a run | Submitting, checking and removing rules, the log, stopping and continuing, `rules/ISA/RUN/`. All tools as plain functions, and the scripted client that plays an agent in `cargo test`. | 4, 7 |
+| 1 | B3. Search | Every instruction, every sequence of two, then three, and the constants in them. It also reads single instructions as larger patterns. Costs of sequences, and `search_sequence`. High effort, but it is not trusted. | 7, 8, 9 |
+| 2 | B4. Server and prompts | The MCP server over HTTP with a key for each run, progress messages, limits for the size of a submission, `vb prompt` and `prompts/selection/agent.md` | B2 |
+| 2 | B5. Runner | Starts the agents, counts weighted tokens, pauses at a rate limit, continues, gives an entry to a second agent, and stops at the budget. Small tests with Haiku 5.5 on toymin. | B2 |
+| 2 | B6. `compile` and the benchmark | The tool `compile`, the file that lists the benchmark programs and their kinds, and the hidden half, with a proposal for its two limits | B1, B2, 11 |
+| 3 | B7. Attacks | [The attacks on the harness](decisions.md#attacks-on-the-harness), by an agent that wrote none of it | B4, B5, B6 |
+| 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client | B2, B5 |
+| 3 | B9. Intermediate steps | [Five kinds of steps](harnesses.md#intermediate-steps) that an agent can use, each proved separately, and `prompts/proofs.md`. High effort. Must be finished before the first full run with an LLM (decided). | B2, and the translation to whole numbers |
+
+The numbers without a B are the pieces in [the list for phase A](#before-phase-b).
+
+**At the same time,** as places for writers become free:
+
+- What is listed under [beside phase B](#beside-phase-b), with its deadlines: the check at the end of each compilation, the important part of cargo-mutants, large structures, Csmith, and Lanai's 154 forms
+- [Two new effects in `isa-spec`](next-steps.md#before-the-specification-of-microblaze), after an estimate of the work, then [MicroBlaze](decisions.md#the-isa-that-nobody-used) and its comparison with GCC
+
+**Then I stop.** The report has the runs in their order, starting with only the search on all eight ISAs, a token budget for each, and the settings that need measurements first: the time for each entry in the search, the limit of tokens for each entry, the effort level, and the limits for the hidden half.
+
+**Done when** [step 4's conditions](next-steps.md#4-selection-harness) hold, all attacks fail, and everything with the deadline "before the first full run" is finished.
+
+**Main risks:** B1 changes how every rule becomes code, so it runs all tests on all eight ISAs. The search may find so much that few entries are left for LLMs. That would be a good result, but the comparison of models would then need other tasks.
+
 ## 2. Open questions
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Questions | Block |
+| Question | Blocks |
 |---|---|
-| [Q40](questions.md#q40-a-combining-rule-of-llvm-that-is-wrong), a combining rule of LLVM that is wrong | Nothing |
-| [Q38](questions.md#q38-how-the-prover-asks-about-a-sequence-of-instructions), provisional: how the prover asks about a sequence of instructions | Nothing for now |
-| [Q39](questions.md#q39-unaligned-accesses), provisional: unaligned accesses | Nothing for now |
-| [Q41](questions.md#q41-three-operations-that-llvm-never-makes), provisional: three operations that LLVM never makes | Nothing for now |
-| [Q42](questions.md#q42-bit-fields-outside-their-range), provisional: bit fields outside their range | Nothing for now |
-| [Q43 to Q46](questions.md#q43-to-q46-what-the-specifications-forbid), provisional: what the specifications forbid | Nothing for now |
-| [Q47](questions.md#q47-lanais-shifts-by-a-register-for-amounts-of-32-or-more), provisional: Lanai's shifts by 32 or more | Proofs of three hand-written Lanai rules |
-| [Q48](questions.md#q48-may-llvm-move-an-instruction-that-has-undefined-cases), provisional: may LLVM move an instruction that has undefined cases | Nothing for now |
-| [Q49 to Q51](questions.md#q49-to-q51-what-the-prover-refuses), provisional: what the prover refuses | Nothing for now |
-| [Q52](questions.md#q52-copies-of-the-stack-pointer-if-some-registers-cannot-take-part), provisional: copies of the stack pointer | Nothing for now |
-| [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
+| [Q90](questions.md#q90-the-cost-of-an-instruction-that-the-processor-does-not-have), the cost of `l.adrp` | The merge of the cost tables in the specifications |
+| [Q98 to Q101](questions.md#stack-pointer-and-stored-proofs), details of the check of the stack pointer | Item 5, the next in the longest chain |
+| [Q102 to Q104](questions.md#stack-pointer-and-stored-proofs), stored proofs | Item 7 |
+| [The plan for phase B](#plan-for-phase-b) | All of phase B |
+| [Q91 to Q97](questions.md#phase-b) | Parts of phase B, as each question says |
 
 ## 3. Instructions
 
@@ -239,6 +297,189 @@ When I am back, start with a short summary: what was merged, every provisional c
 approve or undo, what is blocked, and which tests did not run or failed.
 ~~~
 
+### The main checkout and heavy jobs
+
+Given on 29 December 2026:
+
+- **The main checkout in `~/Research/verified-backend` is always current.** The designer reads the documents there. After every push to main and every merge, it is updated with `git pull --ff-only`. `publish.sh` and `update-main.sh` in `target/agent-tasks` do this.
+- **Links to files for the designer** are relative to the main checkout, and written while the coordinator works in it, because only short links open for them.
+- **Everything heavy has a limit** for memory and time, in the scripts and tests themselves. Only a few heavy jobs run at once, for all agents together.
+
+### Facts in questions
+
+Given on 29 December 2026, after [Q56](decisions.md#applying-rules-) was approved for a wrong reason:
+
+> From now on, facts in a question that my decision depends on must be checked first, with the source named, such as the section of the manual or the test that was run. If something is not checked, say so in the question.
+
+### A shorter way to phase B
+
+Given on 29 December 2026, as approval of the coordinator's proposal: a second reviewer, [end-to-end tests on three ISAs before a merge and on five after it](decisions.md#order-of-the-work-and-long-tests), large structures and Csmith beside phase B, and the plan with the questions for phase B now. This changes the limit of one reviewer in the prompt above.
+
+The designer's corrections on the same day:
+
+> One correction to the tests before a merge: use OpenRISC, ARM and toyshort, not RV32IM. RV32IM, ARM and toyshort are all little-endian and have no delay slot, so mistakes with big-endian or delay slots would only show up after the merge. RV32IM runs directly after the merge with the other four.
+>
+> If a run after a merge fails, fixing it comes before merging anything else that changes the C++ templates.
+>
+> Undefined values and the stack pointer check: decide now which one merges first. The other one then merges main and repeats the tests of the prover before its own merge.
+>
+> Csmith and large structures must be finished before the first full run with an LLM.
+
+### Division and intermediate steps
+
+Given on 29 December 2026, word for word:
+
+~~~text
+Two related things: the division fact (Q64), and stronger intermediate steps for agents.
+The times below come from small Z3 queries that I had written by hand, not from our prover.
+Check them with our own code, and tell me if something does not hold.
+
+# 1. Division fact, right after the merge of the prover
+
+This replaces the order of attempts in the decision on Q64. No new tool is needed.
+
+- Stop the two 32-bit Z3 runs.
+- Add a translation from 32-bit expressions to whole numbers (Int in Z3), written once, in
+  the prover. For now it needs only +, -, *, unsigned / and %, constants and comparisons.
+  - Every value lies between 0 and 2^32 - 1.
+  - It is exact: results wrap around, so a sum becomes (x + y) mod 2^32. Never assume that
+    something does not overflow.
+  - Division by 0 gives what the specification says.
+  - An operation that it does not know is refused, never approximated.
+- Unsigned: prove a = (a / b) * b + a % b for b other than 0 with this translation. Z3 took
+  0.1 s.
+- Signed: derive it from the unsigned fact with 32 bits, one query for each of the four
+  combinations of signs, with unknown values for the unsigned quotient and remainder. Build
+  the queries from the specification's own riscv_signed_divide and riscv_signed_remainder.
+  Do not write the formula again, and do not use bvsdiv or bvsrem. Each took 0.02 s. All
+  four in one query gave no answer in 14 s, so rems needs these cases too.
+- These proofs run in the normal tests. The formula stays in one place, as decided.
+- remu and rems must then be proved, and wrong versions of them still refused.
+- This is a pull request of its own. It must not hold up the longest chain of phase A.
+
+Tests of the translation, because a mistake in it could prove a wrong rule:
+- all pairs of values with small widths, against the evaluator, for every operation
+- random and extreme values with 32 bits
+- wrong facts that are true for whole numbers but not with wrapping around, such as
+  a + 1 > a. They must be refused.
+- deliberate mistakes in the translation, such as a missing mod
+docs/trust.md lists the translation as trusted, and says why it is right: SMT-LIB defines
+these operations on bits by whole numbers.
+
+# 2. The tool tries whole numbers by itself
+
+- If nobody chose a method, the tool tries bits first. If that times out and the translation
+  knows every operation of the claim, it tries whole numbers. The other steps for timeouts,
+  starting with splitting into cases, come after that.
+- This needs no LLM, so the search profits too.
+- An example of a wrong rule is replayed with the evaluator, as always.
+- The answer says which method worked and how long each took.
+
+# 3. Intermediate steps, in unit B9 of phase B
+
+"A step in between" and "cases" stay. Add:
+- Helper facts: a statement with variables and an optional condition. It is proved for all
+  values first. Later steps name it and say which values to put in. The tool then assumes
+  "if the condition holds, the fact holds", so a forgotten condition does no harm. A fact
+  may only use facts that were proved before it.
+- Unknown values: the agent names a part of the expression, and the tool replaces it
+  everywhere by a value about which only the named facts are known. If the proof succeeds,
+  it holds for the real value too. If it fails, the answer is "unknown" and never "wrong",
+  because the example may be impossible.
+- Whole numbers: the agent chooses bits or whole numbers for each step, and the tool
+  translates. Extend the translation with shifts by constants, masks of the lowest bits,
+  cutting out and extending bits, choices, and signed comparisons. If whole numbers are not
+  possible, the answer names the operation that prevents it, so that the agent can move it
+  into a step of its own.
+- Induction over one variable: the agent names a fact, a variable and its largest value. The
+  tool builds the start (0) and the step (from n to n + 1, only below the largest value),
+  with all other variables fixed, and proves both. I know of no rule that needs it, so build
+  it last and keep it small.
+
+Rules for all of them:
+- An agent can use every kind of step from its first submission on, not only after a
+  timeout. This changes the decision that intermediate steps are for timeouts.
+- The agent never writes a query, and never the final claim. The tool builds that from the
+  rule itself, and checks that the steps together prove exactly this claim.
+- Only a proof of every step makes the rule count as proved. The stored proof contains the
+  steps and facts, so that it can be repeated.
+- Limits for the number of steps, the size, the time of each step and the total time are
+  settings. Propose values after measuring.
+- The answer names the step that failed, and why.
+- Facts belong to the run that proved them, and agents see each other's facts exactly when
+  they may see each other's rules. The division fact is general mathematics and part of the
+  prover, so every run may use it.
+
+Tests, without an LLM:
+- The scripted client proves remu and rems with the built-in division fact switched off.
+- It proves the upper half of a 32-bit multiplication from four 16-bit ones. The whole rule
+  gave Z3 no answer in 14 s. Split up, it worked: that the four products add up to the full
+  product took 0.1 s with whole numbers, and the rest 0.5 s with the products as unknown
+  values. I assumed there that each product is at most 0xfffe0001. That needs a fact too.
+- Attacks: a wrong fact, facts that use each other in a circle, a fact used where its
+  condition is false, cases with a gap, an induction whose start or step is wrong, steps
+  that prove another rule, and an unknown value that hides a real mistake.
+Afterwards, propose a small run with a cheap model and a fixed budget: does an agent find
+the proof of remu without the built-in fact and without whole numbers tried by the tool?
+
+B9 must be finished before the first full run with an LLM.
+
+# 4. Tips for the agents
+
+Put them into one text file in prompts/ that the agents of both harnesses get. Adapt names
+to the final format, and add one short example in that format for each kind of step. Remove
+or correct tips that turn out wrong in tests. Draft:
+
+  ## Bits or whole numbers
+  You can choose for every step. Without a choice, the tool tries bits, then whole numbers.
+  - Whole numbers: multiplication and division. The solver sees them as a huge circuit with
+    bits, but knows the normal laws of arithmetic for whole numbers. Shifts by constants
+    and masks of the lowest bits also work.
+  - Bits: AND, OR and XOR of two variables, and shifts by a variable amount.
+  - If a rule has both, split it into steps.
+
+  ## If a proof times out
+  A timeout does not mean that your rule is wrong, but check that first: use `check` with
+  random and extreme values. Do not submit the same rule again unchanged. Then try, in this
+  order:
+  1. Make the rule simpler, or look for another sequence. Short rules without
+     multiplication or division are usually proved in seconds.
+  2. Split into cases if the rule behaves differently: signs, zero, small and large
+     constants, or each shift amount.
+  3. Add a step in between if the rule does two things, and prove each one alone.
+  4. If a difficult part is on both sides, make it an unknown value. Give the facts about it
+     that you need, such as its largest value.
+  5. State a helper fact if the proof needs a law that the solver does not find, such as
+     a = (a / b) * b + a % b. Keep it small and general, and prove it alone first.
+  6. Use induction only for a fact about every n that none of the above proves. The step
+     must be easy: it does not help if n is inside a division.
+
+  ## What usually makes proofs slow
+  - two multiplications or divisions of variables that must be equal, but are written
+    differently
+  - signed division in one piece. Split it by the signs of both numbers.
+  - multiplication or division mixed with bit operations in one step
+  - many assumptions that the step does not need
+
+  ## Examples
+  - Remainder from a division: the division fact, then the quotient as an unknown value
+  - Upper half of a product from 16-bit parts: show with whole numbers that the parts add up
+    to the product, then handle the carries with the parts as unknown values
+  - Division by a constant with a multiplication: whole numbers
+
+  ## When to stop
+  If several different attempts fail, write down what you tried, and choose another rule or
+  give the entry up with a reason. An unproved rule is never used, so a slower rule that is
+  proved is worth more.
+
+# Records
+
+Record this as decided on 29 December 2026: in "A fact about division", "Proof timeouts" and
+"Harnesses for the LLM" in docs/decisions.md, "Intermediate steps" in docs/harnesses.md, the
+plan for phase B and docs/trust.md. If something here contradicts another decision or cannot
+be built this way, ask me before you change it.
+~~~
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -275,6 +516,52 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q35: [how an undefined result spreads](decisions.md#prover)
 - 29 December 2026, Q30: [two operands that are only read and must differ](decisions.md#rule-files-) are refused with a clear reason
 - 29 December 2026: [the table of operations shows LLVM's names](decisions.md#legalization), and a test checks it
+- 29 December 2026, Q40: [LLVM's wrong combining rule](decisions.md#a-wrong-combining-rule-in-llvm) is not applied to saturating shifts
+- 29 December 2026, all provisional choices are approved, with changes to Q45, Q47 to Q50, Q53, Q55 and Q58:
+  - Q38, Q39, Q49 to Q51, Q53, Q54: [details of proofs](decisions.md#details-of-proofs)
+  - Q43 to Q47, Q55: [what the manuals leave open](decisions.md#what-the-manuals-leave-open), and two [new effects](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away) for after phase A
+  - Q48: [when LLVM may move instructions](decisions.md#may-llvm-move-such-instructions)
+  - Q58: [the stack pointer inside a rule](decisions.md#the-stack-pointer-inside-a-rule), and a test with interrupts for whole programs
+  - Q41, Q42: [two groups of operations](decisions.md#legalization)
+  - Q52, Q56, Q57: [copies of the stack pointer, and alignment](decisions.md#applying-rules-)
+- 29 December 2026, Q67: [large structures](decisions.md#large-structures-passed-by-value) are passed in memory, after the prover is merged
+- 29 December 2026, Q59 and Q61: [which programs are left out](decisions.md#test-programs), and why
+- 29 December 2026, Q60: [empty inline assembly](decisions.md#empty-inline-assembly) as a temporary workaround
+- 29 December 2026, Q62: [one name for a symbol and a label](decisions.md#details-of-proofs) is refused
+- 29 December 2026, Q63: [random inputs before the solver](decisions.md#random-inputs-and-the-prover), and a mode that always runs both
+- 29 December 2026, Q64: [a fact about division](decisions.md#a-fact-about-division), proved once
+- 29 December 2026, Q65: [a higher step limit for TACLeBench](decisions.md#test-programs)
+- 29 December 2026, Q66: [C features that are refused](decisions.md#c-features-that-are-refused), and what never happens silently
+- 29 December 2026, Q68: [the stack pointer as a result](decisions.md#the-stack-pointer-inside-a-rule), directly after the merge of the prover and before phase B
+- 29 December 2026, Q69: [calculations with vectors](decisions.md#calculations-with-vectors), after the known crashes
+- 29 December 2026, Q37: [costs of instructions](decisions.md#costs-of-instructions), with the exact cost of each multiplication in the simulator
+- 29 December 2026, the final version of Q33: [one full run](decisions.md#one-full-run) of cargo-mutants, of at most 10 hours, once the prover is final. After that, [only changed lines, before each merge](decisions.md#deliberate-mistakes-in-our-own-code), and no check at the end of a phase
+- 29 December 2026, Q70: [the random tester is corrected](decisions.md#random-inputs-and-the-prover), and counts skipped inputs
+- 29 December 2026, Q71: [independent checks of the ISA specifications](decisions.md#independent-checks-of-the-isa-specifications), at once
+- 29 December 2026, Q72: [rules together](decisions.md#rules-together): an argument, a check, then random mixes and hard conditions. Also [internal errors](decisions.md#internal-errors-of-the-compiler).
+- 29 December 2026, Q73: Csmith at [the end of phase A](decisions.md#test-programs)
+- 29 December 2026, Q74: [attacks on the harness](decisions.md#attacks-on-the-harness) before its first full run
+- 29 December 2026: [rules that change less](decisions.md#rules-that-change-less) are preferred
+- 29 December 2026: [a measurement after step 6](next-steps.md#7-is-a-peephole-step-worth-it) shows whether peephole rules are worth it
+- 29 December 2026, Q75: [the check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) is always switched on, if it costs at most 2%
+- 29 December 2026: four agents may write code until one of them finishes, then three again
+- 29 December 2026, Q76: more than 1,000 skipped inputs for each one that passed are ["nearly all"](decisions.md#random-inputs-and-the-prover)
+- 29 December 2026: [better random inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions), after the merge of the prover and still in phase A
+- 29 December 2026, Q77: [ARM aligns vectors to their size, at most to 8](decisions.md#applying-rules-), if the trial works
+- 29 December 2026, Q78: [vectors as arguments and results](decisions.md#calculations-with-vectors) stay an error in version 1
+- 29 December 2026, Q79: [TrueBit's interpreter](decisions.md#independent-checks-of-the-isa-specifications) is a second check for Lanai, only locally
+- 29 December 2026, Q80: large `_BitInt` division stays an error, and is [on the list for later](next-steps.md#after-version-1)
+- 29 December 2026, Q81: [undefined shifts in programs from Google's backend](decisions.md#independent-checks-of-the-isa-specifications) write a meaningless value, only in this check. TrueBit's interpreter may run, locked in.
+- 29 December 2026, Q82: [an undefined value becomes 0](decisions.md#undefined-values), directly after the merge of the prover
+- 29 December 2026, Q83 and Q84: [two more undefined or forbidden cases on Lanai](decisions.md#what-the-manuals-leave-open)
+- 29 December 2026: [one more try with TrueBit's interpreter](decisions.md#independent-checks-of-the-isa-specifications), and what happens if it fails
+- 29 December 2026: [the order of the work before and beside phase B, and rules for long tests](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026, Q85: [Lanai's `subb`](decisions.md#independent-checks-of-the-isa-specifications), and a second run of the interpreter
+- 29 December 2026, Q86: [vectors on ARM are aligned like their elements](decisions.md#applying-rules-), and vectors of `_Bool` are an error
+- 29 December 2026, Q87: [short and complete versions of GCC's tests and TACLeBench](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026, Q88 and Q89: [three missing costs, the form of the tables, and tables that belong to a processor](decisions.md#costs-of-instructions), which adds to Q37
+- 29 December 2026: [a shorter way to phase B](decisions.md#order-of-the-work-and-long-tests). A second reviewer, end-to-end tests on three ISAs before a merge and on five after it, large structures and Csmith beside phase B, and the plan for phase B now
+- 29 December 2026: [the fact about division is proved with whole numbers](decisions.md#a-fact-about-division), which replaces the attempts of Q64, and [stronger intermediate steps](harnesses.md#intermediate-steps)
 
 ## 5. Merged pull requests
 
@@ -283,12 +570,17 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25), `fedc329`. Rules respect registers that must differ or must not be shared, also after register allocation and for the stack pointer. Three reviews. `mc` passed on all eight ISAs.
 - 29 December 2026: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27), `3a2bd80`. LLVM's special integer operations in rules, with their exact meaning and when they are undefined, and a stricter check for missing rules. `mc` passed twice on all eight ISAs. The coordinator checked its last fix, a fresh reviewer everything before it.
 - 29 December 2026: [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26), `8822ba6`. `crates/model` turns a sequence of instructions into expressions, and `prove` answers a claim about it. Two reviews and a short check of the last fix. 151 tests passed on the merged version, and `mc` 18 of 18 on all eight ISAs.
-- 29 December 2026: [isa-spec #15](https://github.com/jso8910/isa-spec/pull/15), `0eb0f44`. The specifications forbid what the manuals forbid, and say when a result is not defined, with [provisional choices](questions.md#q43-to-q46-what-the-specifications-forbid). Two reviews. The reviewer's own definition of ARM agrees for all words that it covers, and for 5.2 million `ldm` and `stm`. The manual of RV32IM was not compared again.
+- 29 December 2026: [isa-spec #15](https://github.com/jso8910/isa-spec/pull/15), `0eb0f44`. The specifications forbid what the manuals forbid, and say when a result is not defined, with [provisional choices](decisions.md#what-the-manuals-leave-open). Two reviews. The reviewer's own definition of ARM agrees for all words that it covers, and for 5.2 million `ldm` and `stm`. The manual of RV32IM was not compared again.
+- 29 December 2026: [verified-backend #28](https://github.com/jso8910/verified-backend/pull/28), `addfbf2`. A claim about instructions fails if a case can happen that the manual does not define, and names the reason. The simulator stops at such a case, and LLVM may not move these instructions ([Q47](decisions.md#what-the-manuals-leave-open), [Q48](decisions.md#may-llvm-move-such-instructions)). One review, which found nothing to fix. 159 tests passed, and `mc` 19 of 19 on all eight ISAs.
+- 29 December 2026: [verified-backend #31](https://github.com/jso8910/verified-backend/pull/31), `c6c0bd9`. The model lists only undefined cases that can happen, so five of Lanai's instructions lose LLVM's flag for them. A program tests this flag. A fresh reviewer compared the list with about 1.5 million runs of the evaluator. `cargo test` passes with 159 tests, and `mc` on all eight ISAs. For ARM, Lanai and OpenRISC, `mc` ran on the branch, which has the same code.
+- 29 December 2026: [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16), `ff83126`. Four more cases that the manuals leave open are refused or marked. `cargo test` passes with 291 tests on `a4ad39e`, and only a document changed after that. A fresh reviewer compared the decoders before and after on 4.5 million random words for each of ARM, Lanai and OpenRISC. The fix that it asked for, `l.nop 0x0`, was checked by the coordinator.
+- 29 December 2026: [verified-backend #32](https://github.com/jso8910/verified-backend/pull/32), `36e077e`. It pins isa-spec #16, and one wrong use of a relocation is refused. `cargo test` passed with 162 tests on the branch, and the tests of the crates `rules` and `model` again on the merged version. `mc` passed for ARM, Lanai and OpenRISC on a commit with the same generated targets. It did not run for the other five ISAs, because their targets are the same as before.
 
 Committed directly to main:
 
 - 28 December 2026: `scripts/fetch-llvm.sh`, with the pinned revision in `llvm/revision`. Tested with a full download, an interrupted one, an existing source and a wrong revision. The patch applied to the new download. `cargo fmt --check` and `cargo test` passed. LLVM was not built from the new download.
 - 29 December 2026: `847c20e`, three of the small points from the last review of unit 1. Target models are derived somewhat faster, and three comments are correct. All models are unchanged, and `cargo test` passes with 151 tests. The tests for seven mistakes that nothing noticed are still missing.
+- 29 December 2026: `5114a4a`, [limits for memory and time](testing.md#limits-for-memory-and-time) after the crash. `cargo test` passes with 160 tests, `scripts/check-c-tests.sh` passes, and `mc` on all eight ISAs, all with the limits.
 
 ## 6. Problems
 
@@ -300,16 +592,111 @@ Committed directly to main:
 - 29 December 2026: the review of unit 2 found no wrong answer of the solver function, in 4,473 random claims about real instructions. But callers could get a false proof in two easy ways: two sequences used the same names for different values, and a question with a wrong width was answered with the state before the sequence. Both are being fixed. The tests had missed 9 of the reviewer's 26 deliberate mistakes that matter, so tests are added too.
 - 29 December 2026, known gaps after unit 1: no test catches it if `keepsDistinct` is removed from `fillSlot` or from `oppositeBranch` in the C++ templates. Its author found no program that needs them. And `registers.rs` leaves out that equal values can share a register, which unit 4 must handle in the prover.
 - 29 December 2026: the review of unit 3 found older problems that this unit did not cause:
-  - [A combining rule of LLVM](questions.md#q40-a-combining-rule-of-llvm-that-is-wrong) gives wrong results for saturating shifts.
+  - [A combining rule of LLVM](decisions.md#a-wrong-combining-rule-in-llvm) gives wrong results for saturating shifts.
   - `-g` with a 64-bit variable stops the compiler at `-O1` and `-O2`: "unable to map instruction: DBG_VALUE". For example, `long long f(int a){ long long x=a; x*=3; return x; }`. `-g` should only give a warning. To fix together with the `volatile` structures.
   - Counting zeros or ones and reversing bytes or bits of a 48-bit number cannot be legalized.
 - 29 December 2026: the second review of unit 1 found an older bug that gives silently wrong code. After registers are allocated, `Rules.cpp` applied a rule to the stack pointer without checking that the result may share a register with an operand. A correct rule for adding a large constant then destroyed the stack pointer. No rule file has such a rule, but a run could find one, and the prover would accept it. Being fixed in unit 1, with that rule as a test.
-- 29 December 2026: the specifications define some results that a manual calls undefined or meaningless, such as the carry flag after ARM's `muls`, or `l.div` by 0 on OpenRISC. A rule that relies on them would be proved, but wrong on real hardware. No hand-written rule is known to do so. Unit 8 fixes this, with [provisional choices](questions.md#q43-to-q46-what-the-specifications-forbid).
+- 29 December 2026: the specifications define some results that a manual calls undefined or meaningless, such as the carry flag after ARM's `muls`, or `l.div` by 0 on OpenRISC. A rule that relies on them would be proved, but wrong on real hardware. No hand-written rule is known to do so. Unit 8 fixes this, with [provisional choices](decisions.md#what-the-manuals-leave-open).
 - 29 December 2026: with unit 1, deriving ARM's target model takes about 30% longer, 13.3 s instead of 9.9 s of CPU time. The reviewer found the reason: `samples` in `crates/model/src/form.rs` checks every sample with `is_encoding`, but only forms with registers that must differ need it.
 - 29 December 2026: small points left from the last review of unit 1. Correct the sentence about copies of the stack pointer at `can_be_given` in `crates/rules/src/registers.rs`. Say at `becomes` in `InstructionSelector.cpp` that its limit to `GPR` keeps the stack pointer out of pseudo-instructions, which is needed for correct code. Test that two results of one instruction, the frame pointer, the return address, and the table rows of pseudo-instructions and tied operands are handled: seven deliberate mistakes there were not noticed. Perhaps keep the reviewer's brute-force test.
-- 29 December 2026: 28 of 116 runs of C programs on Lanai execute a shift that the manual does not define. See [Q47](questions.md#q47-lanais-shifts-by-a-register-for-amounts-of-32-or-more).
-- 29 December 2026: the work list found programs that do not compile for `toyshort`, because LLVM copies the stack pointer to `lr`. See [Q52](questions.md#q52-copies-of-the-stack-pointer-if-some-registers-cannot-take-part).
+- 29 December 2026: 28 of 116 runs of C programs on Lanai execute a shift that the manual does not define. See [Q47](decisions.md#what-the-manuals-leave-open).
+- 29 December 2026: the work list found programs that do not compile for `toyshort`, because LLVM copies the stack pointer to `lr`. See [Q52](decisions.md#applying-rules-).
 - 29 December 2026: with one build shared by several branches, compare the generated targets with `diff -r` first. If they are identical, the build of the other branch can be used for `mc`, with `VB_BIN`.
+- 29 December 2026: **the first version of the prover accepted a wrong rule**, found by its review before it was merged. A load into a register that is always 0 was not noticed, because `isa-spec` says that it reads nothing. The random tester missed it too. See [Q53](decisions.md#details-of-proofs).
+- 29 December 2026: **two proved rules could give a wrong program together**, found by the same review and confirmed on ARM. A copy that `Rules.cpp` inserts between two instructions of a rule could destroy the flags. So the prover relied on something that nothing guaranteed. See [Q54](decisions.md#details-of-proofs).
+- 29 December 2026: if a rule for copies is missing, the generated compiler calls itself without end instead of giving an error. `vb generate` refuses such rules, so this should not happen. The review of unit 5 checks it.
+- 29 December 2026: first run of GCC's tests, 1,626 programs at four levels on RV32IM and OpenRISC. No wrong result points to our compiler. New: `__builtin_mul_overflow` with 64 bits and some stores of more than 64 bits stop the compiler with "unable to legalize instruction". Our start-up code passes no `argc`. All three are being fixed.
+- 29 December 2026: a third false proof, found by the author of the prover and fixed before the merge (`2bde06c`). If a symbol and a label had the same name, they counted as one address. One name for both is refused now.
+- 29 December 2026: on OpenRISC, a far jump borrowed the frame pointer and restored it from a wrong place, in functions with an object of variable size. Fixed on the branch `prover` (`377055b`). It was found by reading the generated code, not by a program with a wrong result.
+- 29 December 2026: the review of the last gaps in the specifications found that `isa-spec` #16 made the assembler refuse `l.nop 0x0`. Not merged yet, and being fixed. The programs of the review are in `target/agent-tasks/review-8b`.
+- 29 December 2026, second run of GCC's tests, with fixes that are not committed yet: 5,625 of 5,749 runs pass on RV32IM and 5,742 of 5,873 on OpenRISC, in the simulator and in QEMU, without the programs on the list. The rest are known crashes, one option that the test forgot, and none is a wrong result of the compiler. TACLeBench on RV32IM: 220 of 220 in QEMU, 219 in the simulator because of its step limit. The other six ISAs have not run.
+- 29 December 2026: `susan` from TACLeBench gave another result on OpenRISC than on this computer. The reason is unknown, and it is not run again before Q61 is answered.
+- 29 December 2026: 110 small C files on RV32IM and OpenRISC show that many rare C features end in a fatal error of LLVM with a stack dump instead of a clear message. None gives wrong code. What is decided is being fixed, and [Q66](decisions.md#c-features-that-are-refused) asks about the rest.
+- 29 December 2026: `cargo test` failed on the prover's branch at `1cdd243`, because one list of expected results did not have a new rule. Corrected in `7295846`. The author had run only some of the tests after adding the rule.
+- 29 December 2026: 120 small files with mathematics functions, on RV32IM and OpenRISC. Without special options, only `modf` and `modff` stop the compiler. It was only checked that the files compile. They are in `target/agent-tasks/unit-9b`, with the results.
+- 29 December 2026, 10:02: **the computer ran out of memory.** One clang process used more than 16 GB, and Linux ended it together with the coordinator and all subagents. All commits were pushed afterwards, and files that were not committed are on `backup-2026-12-29-known-crashes` and `backup-2026-12-29-more-programs`. The cause is our backend: GCC's test `pr23135` passes structures of 128 KB by value, and on ARM the time grows much faster than their size. 32 KB take 12 seconds at `-O1`, and LLVM's own ARM compiler needs no measurable time for 128 KB.
+- 29 December 2026: the second review of the prover found that the check "a rule writes the stack pointer only once" misses rules where the compiler chooses the stack pointer for `$dst`. ARM's hand-written rule `add_late` has the same gap. It matters only with interrupts. With a rule made for it, the compiler really moved the stack pointer 1024 bytes too high for a moment. Of the hand-written rules, 24 could do this by the rules of the prover, if the copies count that the compiler inserts itself: on ARM `add_late`, `select_product` and ten for `select`, and twelve for `select` on toymixed. OpenRISC and RV32IM are not fully checked yet. The compiler never uses these rules that way today, because it only puts results of additions and copies in the stack pointer. See [Q68](decisions.md#the-stack-pointer-inside-a-rule).
+- 29 December 2026: why `susan` differed on OpenRISC is found, and it is not our compiler. Line 283 depends on a macro for the byte order that nothing defines, and lines 290 and 464 convert numbers that do not fit their type. With limited values, OpenRISC and LLVM's own big-endian MIPS compiler agree. `susan` and `epic` are removed on the branch `more-programs`, so the benchmark has 74 programs in 42 groups there.
+- 29 December 2026: `-g` stops the compiler with an assertion in `freeRegisters` on RV32IM and `toymin` at `-O1`, for `void g(void); void f(int x) { if (x) g(); }`. A commit on `known-crashes` probably fixes it, which is not tested yet.
+- 29 December 2026: the test of automatically changed rules did not notice every contradiction. If the prover said "can never apply" and random inputs found an example, it only counted that. It is a failure now, on the coming branch `random-first`. 1,571 changed rules of toymin, toyshort and toyflags show no contradiction. Random inputs find an example for 1,311 of them in 0.2 seconds together, where the solver needs about 80.
+- 29 December 2026: GCC's tests ran completely on ARM, on the branch `more-programs`, with no wrong result. 5743 of 5786 pass in QEMU and 5740 in the simulator, without the programs on the lists. What fails: prefetching and four other programs that wait for `known-crashes`, three programs with [large structures passed by value](decisions.md#large-structures-passed-by-value), and three at `-O0` that need more than 500 million instructions in the simulator, because this ARM divides with a library function. The last three need a decision on the limit, once they are measured on all ISAs.
+
+- 29 December 2026: the second review of the prover, at `1cdd243`, found no false proof except the [known one about the stack pointer](decisions.md#the-stack-pointer-inside-a-rule), with about 330 rules by hand. The random comparison for all eight ISAs and its deliberate mistakes still run. It found again that `clang -g` crashes for a function with a large frame, without wrong code.
+
+- 29 December 2026: a trial compared ARM's instructions with QEMU, 17,191 random cases, and found no mistake in the specification. It compared 613 of the 614 forms that never write the PC. For the 301 others, it saw only cases without a jump. [A permanent comparison](decisions.md#independent-checks-of-the-isa-specifications) is decided. The program is in `target/agent-tasks/arm-qemu` of the main checkout, and is no permanent test.
+- 29 December 2026: cargo-mutants finds 1,072 mistakes in the critical files here. The sample was stopped early, because others needed its place. The tests without a mistake take 371 seconds in the background share, and the one mistake that was tried needed 229 seconds. At this speed, all would take about 34 hours with two at once, and not 10.
+- 29 December 2026, for the fact about division: Z3 proved it for unsigned numbers of 16 bits in 153 seconds, and did not finish for signed ones in 30 minutes. 32 bits still run.
+
+- 29 December 2026: GCC's tests on Lanai found a mistake in our simulator, and none in the compiler. It started programs with a stack pointer that is a multiple of 8. On Lanai, a call pushes the return address, so functions expect 4 below that, and everything on the stack was shifted by 4. Only `alloca-1` at `-O0` noticed. It is corrected on the branch `more-programs`. 5739 programs pass on Lanai. The rest waits for `known-crashes` or needs more than 500 million instructions.
+
+- 29 December 2026: a test of the compiler did less than it seemed. It prefers three rules that change flags, but in its random functions at `-O2` only one of them was in the final code. Now a test on the branch `random-first` fails if one of them is not used.
+- 29 December 2026: the full run of the changed rules will take about half an hour in the background share, estimated from about 200 rules for each of four ISAs. toymixed is not measured. Samples showed no contradiction. It starts on the final code, after the tester is [corrected](decisions.md#random-inputs-and-the-prover).
+- 29 December 2026: on ARM, our pass that places words near the code needed 5.5 of 12.6 seconds for `long_branch`, which has one huge function. In three other programs it needed 1 to 6% of the time. Its time probably grows with the square of the size of a function. Not urgent.
+
+- 29 December 2026: TACLeBench on Lanai has no wrong result. 198 of 208 pass in the simulator. The other 10 need more than 500 million instructions: `ammunition` and `pm` at all levels, `mpeg2` and `test3` at `-O0`.
+
+- 29 December 2026: Q56 said that none of our ABIs says anything about vectors. That was wrong: those of RISC-V, ARM and OpenRISC do. Nobody had checked it before the question. Q77 asks again.
+
+- 29 December 2026: the change for Q56 on `known-crashes` had a bug of its own. Clang stores a vector of 3 elements as 4, but the object had room for only 3, so the store overwrote the next 4 bytes. Its author found it before the review. Main never had it. GCC's extension does not allow such vectors, only Clang's own.
+
+- 29 December 2026, review of the prover with the random tester (ff3a23e and 1cdd243): no false proof on random rules for all eight ISAs, and no contradiction for 1,796 proved rules with 4,000 inputs each. Two mistakes of the tester were already known (Q70). A long run continues correctly after it is killed. Not noticed by any test: `CanBorrow` in `Branches.cpp` always true, and `check_stack_pointer` without implicit writes of the stack pointer. The author looks at both. Mistakes put into the Rust code are still being tried.
+
+- 29 December 2026: the reasons in all questions since 28 December were checked, after Q56. Wrong: "no emulator for Lanai exists" (Q79 asks again), and the reason about `_BitInt` was incomplete (Q80). Wrong without an effect on a decision: "no ISA that we know forbids the same register in two inputs" (Q30), although ARM's `swp` does, which no rule may use anyway. "A real ISA like toyshort is Thumb-1" (Q52), although Thumb-1 can copy the stack pointer to `lr`. The table of costs said that a leading sign shortens all of ARM's multiplications, which is wrong for `umull` and `umlal`, and is corrected. Not read again: the restrictions from the manuals of ARM and Lanai, which name their pages and were reviewed, and the manual of the OR1200.
+
+- 29 December 2026: the costs of the OR1200 were checked against its manual again, as the designer asked. All are right. The newer manual also gives 32 cycles for a division, which came from another core before.
+
+- 29 December 2026: Q79 said that TrueBit's interpreter is wrong because shifts to the right never set the carry flag. That is right, and the coordinator had not looked into the manual: "Right shifts clear C" (section RR). Its real mistakes, from reading: `sel`, `subb`, flags of `and`, `or` and `xor`, `scc` with a false condition, and the addresses of two instructions.
+- 29 December 2026: auto mode refused to compile and run TrueBit's interpreter. It waits for the designer's permission, and nobody tries another way.
+- 29 December 2026: two likely bugs in Google's Lanai backend in LLVM, found by its programs. A store to a stack frame over 32 KB overwrites its own value (`LanaiRegisterInfo::eliminateFrameIndex`), and variable arguments that are small structures are read wrongly. A search in LLVM's issues found neither. They do not affect our compilers.
+
+- 29 December 2026: the reviewer of the prover found that LLVM's `undef` can have a different value at each use, so a proved rule that uses an input twice can give a wrong program. `freeze` is wrong for the same reason, also on main. Confirmed by the coordinator, see Q82.
+- 29 December 2026: a rule with each of the other 100 ARM forms that copy the SPSR was tried too. All are refused.
+
+- 29 December 2026: the last review of the prover (`random-first`, 15175fb) found no false proof, with 119 more rules at edges of their conditions. The random tester missed three wrong rules that the solver found. That is its known weakness with rare inputs. #30 waits for Q82 and for the complete tests after #32.
+
+- 29 December 2026: TrueBit's interpreter was compiled and run in the sandbox. Then the safety check of Claude Code blocked the next step, which leaves two kinds of cases out of the comparison and runs it again. There is no result yet. The designer has the exact command and decides.
+
+- 29 December 2026: TrueBit's interpreter ran 30,990 cases for 178 of Lanai's 243 forms, without a mistake in our specification. 2,267 results differ, all explained: five mistakes of the interpreter, `subb` ([Q85](decisions.md#independent-checks-of-the-isa-specifications)), and the load that Q83 forbids. It refuses 43 forms. 65 forms, almost all jumps, had no case because of a mistake in our draft of the test. A second run needs the designer's permission. Nothing is recorded yet.
+- 29 December 2026: with undefined shifts allowed only there (Q81), 115 of 120 programs in `tests/c` and all 36 runs of Embench from Google's Lanai backend are right. The other five are the two known bugs of that backend. These programs run 89 of the 243 forms. 59 forms are covered by neither source.
+
+- 29 December 2026: Claude Code's safety check blocked the second run of TrueBit's interpreter before it started. It is given up for good, as decided. The draft and the downloaded copy are removed. The first run compared 135 of Lanai's 243 forms, and showed no mistake of ours. Of all forms, the programs from Google's backend never run 154. 81 are covered by neither. The ten forms of `subb` come on top, because the interpreter calculates them differently.
+- 29 December 2026: GCC's tests and TACLeBench ran completely on seven ISAs, without a wrong result of our compiler. They found six kinds of errors while compiling, one mistake in our simulator and three in our test scripts. Seven to twelve programs need more steps than allowed on Lanai and the toy ISAs, above all `ammunition` and `pm`.
+
+- 29 December 2026: the review of isa-spec #18 found that two of ARM's forms, `LDR_RRX_PC_COND` and `LDR_RRX_PRE_PC_COND`, were never executed in the comparison with QEMU, because their condition was false in every recorded run. So 887 forms were compared, and not 889. The test must notice this from now on.
+
+- 29 December 2026: GCC's tests and TACLeBench have run completely once on all eight ISAs, before the merge of #32. No program got a wrong result because of our compiler. In the simulator, for all levels together:
+
+  | ISA | GCC's tests that pass | Waits for #33 | Over 500 million instructions | Other | TACLeBench that passes | Over the limit |
+  |---|---|---|---|---|---|---|
+  | ARM | 5740 of 5786 | 37 | 3 | 6 | 219 of 220 | 1 |
+  | Lanai | 5739 of 5786 | 37 | 9 | 1 | 198 of 208 | 10 |
+  | toymin | 5740 of 5786 | 37 | 9 | 0 | 210 of 220 | 10 |
+  | toyflags | 5737 of 5786 | 37 | 12 | 0 | 198 of 208 | 10 |
+  | toyshort | 5737 of 5786 | 37 | 9 | 3 | 210 of 220 | 10 |
+  | toymixed | 5744 of 5786 | 33 | 9 | 0 | 211 of 220 | 9 |
+  | RV32IM, with older lists | 5625 of 5749 | 33 | 0 | 91 | 219 of 220 | 1 |
+  | OpenRISC, with older lists | 5742 of 5873 | 37 | 0 | 94 | 207 of 208 | 1 |
+
+  "Other" is a known gap or solved since then: large structures on ARM, the stack in our simulator on Lanai, a copy of the stack pointer on toyshort that the work list solves, and mostly vectors on RV32IM and OpenRISC. Only `alloca-1` on Lanai has passed again since.
+
+- 29 December 2026: the full run of all changed rules, on the final commit of the prover (`04814ea`), with 5 seconds for each. No wrong rule counts as proved, and the solver and the random tester never disagreed. OpenRISC is still running, and `cargo test` covers toymin, toyflags and toyshort. An LLM agent read the lists of rules that are still proved, and no person has.
+
+  | ISA | Changed rules | Refused before the proof | Wrong | Can never apply | Unknown | Still proved |
+  |---|---|---|---|---|---|---|
+  | RV32IM | 933 | 67 | 816 | 0 | 4 | 46 |
+  | Lanai | 1334 | 437 | 833 | 4 | 0 | 60 |
+  | ARM | 1568 | 585 | 905 | 0 | 23 | 55 |
+  | toymixed | 1203 | 154 | 1002 | 0 | 2 | 45 |
+
+  On the same commit, 578 of the 581 hand-written rules are proved. `remu`, `rems` and `clmul` on OpenRISC are unknown.
+
+- 29 December 2026, a correction to the complete runs of GCC's tests and TACLeBench: a review showed that they say less than the entry above claims.
+  - **Six TACLeBench programs return "correct" although their calculation is broken or missing:** `gsm_enc`, `gsm_dec`, `sha`, `md5`, `petrinet` and `insertsort`. So their runs show only that they do not crash. They get checks of their own.
+  - **A listed failure was accepted whatever the error was,** also a wrong result or a crash. The lists now have to name the expected error. The reviewer compiled the 148 listed programs for OpenRISC and Lanai, and most errors fit their reasons.
+  - **Of the ten programs that wait for #33, three need something else too:** `pr65369`, `pr79737-1` and `pr79737-2`. `20010518-2` on OpenRISC waits for it in addition.
+  - Two tests could overwrite each other's program file, such as `statemate` of TACLeBench and Embench. Nobody saw this happen.
+
+- 29 December 2026: the runs of Z3 for the fact about division with bits are stopped. 16 bits unsigned took 153 s, 16 bits signed gave no answer in 1800 s, and 32 bits gave none in about an hour. With whole numbers, small questions written by hand take 0.02 s for the unsigned fact and 0.02 to 0.04 s for each of the four signed cases. Z3 refuses `a + 1 > a`, as it should. This was not checked with the project's own code yet.
 
 ## 7. Summaries
 

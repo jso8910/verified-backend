@@ -822,14 +822,14 @@ LD_RM: 4 bytes
 
 LD_RM_POST: 4 bytes
   $imm: R_LANAI_HI16 R_LANAI_LO16
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
   $rs1 and $rd must be different registers
   loads 32 bits at $rs1
 
 LD_RM_PRE: 4 bytes
   $imm: R_LANAI_HI16 R_LANAI_LO16
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
   $rs1 and $rd must be different registers
   loads 32 bits at $rs1 + $imm
@@ -895,14 +895,14 @@ LDH_SPLS: 4 bytes
 
 LDH_SPLS_POST: 4 bytes
   $imm: no relocations
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
   $rs1 and $rd must be different registers
   loads 16 bits at $rs1
 
 LDH_SPLS_PRE: 4 bytes
   $imm: no relocations
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
   $rs1 and $rd must be different registers
   loads 16 bits at $rs1 + $imm
@@ -943,14 +943,14 @@ ULDH_SPLS: 4 bytes
 
 ULDH_SPLS_POST: 4 bytes
   $imm: no relocations
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
   $rs1 and $rd must be different registers
   loads 16 bits at $rs1
 
 ULDH_SPLS_PRE: 4 bytes
   $imm: no relocations
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
   $rs1 and $rd must be different registers
   loads 16 bits at $rs1 + $imm
@@ -991,14 +991,14 @@ LDB_SPLS: 4 bytes
 
 LDB_SPLS_POST: 4 bytes
   $imm: no relocations
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
   $rs1 and $rd must be different registers
   loads 8 bits at $rs1
 
 LDB_SPLS_PRE: 4 bytes
   $imm: no relocations
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
   $rs1 and $rd must be different registers
   loads 8 bits at $rs1 + $imm
@@ -1039,14 +1039,14 @@ ULDB_SPLS: 4 bytes
 
 ULDB_SPLS_POST: 4 bytes
   $imm: no relocations
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
   $rs1 and $rd must be different registers
   loads 8 bits at $rs1
 
 ULDB_SPLS_PRE: 4 bytes
   $imm: no relocations
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
   $rs1 and $rd must be different registers
   loads 8 bits at $rs1 + $imm
@@ -1125,7 +1125,6 @@ STB_SPLS_PRE: 4 bytes
   stores 8 bits at $rs1 + $imm
 
 LD_RRM_SH_ZERO: 4 bytes
-  the manual does not define it if the shift amount in Rs2 is not from -31 to 31
   $rs1: names 0..31=r0..r31; read
   $op: no relocations
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1141,7 +1140,7 @@ LD_RRM_SH: 4 bytes
 
 LD_RRM_SH_POST: 4 bytes
   the manual does not define it if the shift amount in Rs2 is not from -31 to 31
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1150,7 +1149,7 @@ LD_RRM_SH_POST: 4 bytes
 
 LD_RRM_SH_PRE: 4 bytes
   the manual does not define it if the shift amount in Rs2 is not from -31 to 31
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1158,7 +1157,6 @@ LD_RRM_SH_PRE: 4 bytes
   loads 32 bits at another kind of address
 
 LD_RRM_SH_ZERO_PC: 4 bytes, delay slots: 2
-  the manual does not define it if the shift amount in Rs2 is not from -31 to 31
   $rs1: names 0..31=r0..r31; read
   $op: no relocations
   loads 32 bits at $rs1
@@ -1189,7 +1187,6 @@ LD_RRM_SH_PRE_PC: 4 bytes, delay slots: 2
   goes to the value of memory access 0
 
 ULD_RRM_SH_ZERO: 4 bytes
-  the manual does not define it if the shift amount in Rs2 is not from -31 to 31
   $rs1: names 0..31=r0..r31; read
   $op: no relocations
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1205,7 +1202,7 @@ ULD_RRM_SH: 4 bytes
 
 ULD_RRM_SH_POST: 4 bytes
   the manual does not define it if the shift amount in Rs2 is not from -31 to 31
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1214,7 +1211,7 @@ ULD_RRM_SH_POST: 4 bytes
 
 ULD_RRM_SH_PRE: 4 bytes
   the manual does not define it if the shift amount in Rs2 is not from -31 to 31
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1222,7 +1219,6 @@ ULD_RRM_SH_PRE: 4 bytes
   loads 32 bits at another kind of address
 
 ULD_RRM_SH_ZERO_PC: 4 bytes, delay slots: 2
-  the manual does not define it if the shift amount in Rs2 is not from -31 to 31
   $rs1: names 0..31=r0..r31; read
   $op: no relocations
   loads 32 bits at $rs1
@@ -1253,7 +1249,6 @@ ULD_RRM_SH_PRE_PC: 4 bytes, delay slots: 2
   goes to the value of memory access 0
 
 ST_RRM_SH_ZERO: 4 bytes
-  the manual does not define it if the shift amount in Rs2 is not from -31 to 31
   $rd: names 0..1=r0..r1, 3..31=r3..r31; read
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read
   $op: no relocations
@@ -1300,7 +1295,7 @@ LD_RRM: 4 bytes
   loads 32 bits at another kind of address
 
 LD_RRM_POST: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1309,7 +1304,7 @@ LD_RRM_POST: 4 bytes
   loads 32 bits at $rs1
 
 LD_RRM_PRE: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1362,7 +1357,7 @@ ULD_RRM: 4 bytes
   loads 32 bits at another kind of address
 
 ULD_RRM_POST: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1371,7 +1366,7 @@ ULD_RRM_POST: 4 bytes
   loads 32 bits at $rs1
 
 ULD_RRM_PRE: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1456,7 +1451,7 @@ LDH_RRM: 4 bytes
   loads 16 bits at another kind of address
 
 LDH_RRM_POST: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1465,7 +1460,7 @@ LDH_RRM_POST: 4 bytes
   loads 16 bits at $rs1
 
 LDH_RRM_PRE: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1518,7 +1513,7 @@ ULDH_RRM: 4 bytes
   loads 16 bits at another kind of address
 
 ULDH_RRM_POST: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1527,7 +1522,7 @@ ULDH_RRM_POST: 4 bytes
   loads 16 bits at $rs1
 
 ULDH_RRM_PRE: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1580,7 +1575,7 @@ LDB_RRM: 4 bytes
   loads 8 bits at another kind of address
 
 LDB_RRM_POST: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1589,7 +1584,7 @@ LDB_RRM_POST: 4 bytes
   loads 8 bits at $rs1
 
 LDB_RRM_PRE: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1642,7 +1637,7 @@ ULDB_RRM: 4 bytes
   loads 8 bits at another kind of address
 
 ULDB_RRM_POST: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written
@@ -1651,7 +1646,7 @@ ULDB_RRM_POST: 4 bytes
   loads 8 bits at $rs1
 
 ULDB_RRM_PRE: 4 bytes
-  $rs1: names 0..31=r0..r31; read and written
+  $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1..31=r1..r31; read
   $rd: names 0..1=r0..r1, 3..31=r3..r31; written

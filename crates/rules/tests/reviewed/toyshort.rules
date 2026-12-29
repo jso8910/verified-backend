@@ -1,0 +1,108 @@
+; wrong
+select tied_result_reused
+  (sub $a $b)
+  SUB rd=$b -> $dst rs=$a
+
+; refused: `ADD`: `$a` has a value already
+select old_value_reused_after_replacement_not_renamed
+  (add (add $a $b) $a)
+  ADD rd=$a -> $a rs=$b
+  ADD rd=$a -> $dst rs=$a
+
+; wrong
+select pool_of_another_number
+  (value #c)
+  LDPC rd=$dst target=pool(c ^ (c == 77))
+
+; wrong
+select store_beside_the_pool
+  (store32 $a #c)
+  LDPC rd=$t target=pool(c)
+  SW rs=$t imm=4 rb=$a
+
+; wrong
+select store_then_the_pool_is_read
+  (store32 $a $v)
+  SW rs=$v imm=0 rb=$a
+  LDPC rd=$t target=pool(5)
+  SW rs=$v imm=0 rb=$a
+
+; wrong
+select two_registers_replaced_swapped
+  (sub $a $b)
+  SUB rd=$b -> $t rs=$a
+  SUB rd=$a -> $dst rs=$t
+
+; wrong
+select pool_with_symbol_other
+  (sub @s @t)
+  LDPC rd=$x target=pool(@s)
+  LDPC rd=$y target=pool(@s)
+  SUB rd=$x -> $dst rs=$y
+
+; wrong
+select sp_changed_through_setsp
+  (add sp #c) -> sp
+  ADDSP imm=c + 4
+
+; refused: `SETSP`: it changes `sp`
+select setsp_undone
+  (add $a $b)
+  SETSP rs=$a
+  ADD rd=$a -> $dst rs=$b
+
+; wrong
+select ldsp_offset
+  (load32 (add sp #c))
+  if c != 8
+  LDSP rd=$dst imm=c + (c == 12) * 4
+
+; wrong
+select copy_to_lr_also_elsewhere
+  (copy $a) -> lr
+  SETLR rs=$a
+  MOVLR rd=$x
+  ADDI rd=$x -> $y imm=1
+  SETLR rs=$y
+
+; wrong
+select pool_with_two_different_numbers
+  (value #c)
+  if c >= 0 && c < 100
+  LDPC rd=$t target=pool(c << 40)
+  ADDI rd=$t -> $dst imm=c & 7
+
+; wrong
+select pool_of_a_number_without_a_value
+  (add $a #c)
+  LDPC rd=$t target=pool(1 << c)
+  ADD rd=$t -> $dst rs=$a
+
+; proved
+select branch_with_a_symbol_too
+  (branch (eq $a (value @s)) @l)
+  LDPC rd=$t target=pool(@s)
+  CMP rs=$a rb=$t
+  BEQ target=@l
+
+; refused: `BEQ`: it must go to the label of the pattern
+select branch_goes_to_the_symbol
+  (branch (eq $a (value @s)) @l)
+  LDPC rd=$t target=pool(@s)
+  CMP rs=$a rb=$t
+  BEQ target=@s
+
+; proved
+select branch_with_a_symbol_two
+  (branch (eq $a @s) @l)
+  LDPC rd=$t target=pool(@s)
+  CMP rs=$a rb=$t
+  BEQ target=@l
+
+; proved
+select branch_with_a_symbol_three
+  (branch (eq $a (add $a (value @s))) @l)
+  LDPC rd=$t target=pool(@s)
+  ADD rd=$t -> $u rs=$a
+  CMP rs=$a rb=$u
+  BEQ target=@l

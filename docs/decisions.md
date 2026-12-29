@@ -87,13 +87,46 @@ The catalogue of operations (28 December 2026) has all 32-bit integer operations
 - Fixed-point operations such as `G_SMULFIX` are left out (29 December 2026). LLVM's documentation leaves their rounding open, so they have no single meaning, and plain C never makes them. Programs that use one must still compile with LLVM's own expansion, or give a clear error. A test shows which one happens.
 - The operations in rule files are those of LLVM's Generic Machine IR. Their short names are ours, and follow LLVM's with `s` or `u` at the end (29 December 2026). [The table](rules.md) shows LLVM's `G_` name next to each one, or what it corresponds to, and a test checks that it agrees with `operation.rs`. Agents get the table with the meanings, including when a result is undefined.
 
+Approved on 29 December 2026:
+
+- **`G_CLMUL`, `G_ABDS` and `G_ABDU` stay,** although LLVM's own code never makes them from a program. The documentation says so, and a work list never asks for them. A `rewrite` or `combine` rule could make them later.
+- **`bfxu` and `bfxs` outside their range have an undefined result,** not undefined behavior.
+
 ## Version 1
 
 32-bit integer code. No floating-point instructions, vectors, exceptions or position-independent code. Relocatable object files are required and are a separate matter from position-independent code.
 
-C features included †: variadic functions, structure copies, `switch` tables, `volatile`, 64-bit integers split into 32-bit halves, and floating point through compiler-rt calls. Inline assembly and debug information come later. `-g` gives a warning, because the program is still correct without debug information.
+C features included †: variadic functions, structure copies, `switch` tables, `volatile`, 64-bit integers split into 32-bit halves, and floating point through compiler-rt calls. Inline assembly and debug information come later, except for [empty inline assembly](#empty-inline-assembly). `-g` gives a warning, because the program is still correct without debug information.
 
 Thread-local variables are not supported in version 1 (2026-12-28). They and position-independent code are errors, so that no program silently does something else.
+
+### Empty inline assembly
+
+Decided on 29 December 2026. Not built. An empty `asm("")` stops the compiler from optimizing across it, and creates no instruction. 60 of GCC's test programs use it.
+
+- It is supported now: without anything else, with a "memory" clobber, and with operands in a register, in memory, or in either.
+- Any other text is a clear error.
+- **This is a temporary workaround.** A clear note in the code and in the documentation says that it must be removed when real support for inline assembly is added.
+
+### C features that are refused
+
+Decided on 29 December 2026. Not built, except for traps, fences and a few others on a branch.
+
+- **Mathematics functions become calls to the library function, as `pow` does today:** `modf` and `modff`, which stop every program that calls them today, and those that `-ffast-math` or `-fno-math-errno` turn into operations, such as `sin`, `exp`, `log` and `lround`. The same goes for `__builtin_powi`, `__builtin_frexp`, `fminimum`, `fmaximum` and `canonicalize`, if there is a library function with exactly the same meaning.
+- **A clear error for now:** those without such a function, division and conversion of `_BitInt` with more than 64 bits ([support comes after version 1](next-steps.md#after-version-1), and the error names the reason and the function), `__fp16`, `__builtin_return_address`, `__builtin_frame_address`, `-fstack-protector`, `__clear_cache`, `__builtin_eh_return`, inline assembly with text, and `musttail`.
+- **Everything else is a clear error too:** if no rule and no other way fits an operation, the error names the operation and the function, without a stack dump.
+- **Nothing is ignored or replaced silently if that could change what the program does or what the user asked for.** So `-fstack-protector` is an error and not ignored, and `fminimum` must not become `fmin`, which treats NaN differently.
+- **Tests:** for each refused feature, the compiler gives an error and writes no output file.
+- [Unsupported](unsupported.md) lists every refused feature. [After version 1](next-steps.md#after-version-1), inline assembly with text comes first, then `__builtin_return_address` and `__builtin_frame_address`.
+
+### Calculations with vectors
+
+Decided on 29 December 2026. Not built. It comes after the known crashes are merged, and is not urgent.
+
+- **Integer calculations of GCC's vector extension are done element by element,** with the rules for normal integers. Comparisons and floating point with vectors stay clear errors.
+- **Tests:** each operation with 2, 3, 4 and 8 elements of 8, 16, 32 and 64 bits, compared with Clang on this computer. They include shifts, division and negative numbers.
+- **Small vectors as arguments and results of functions stay a clear error in version 1.** The error names the function, and says that passing vectors to functions is not supported yet. [After version 1](next-steps.md#after-version-1), they come third, because calculations with vectors are only half useful without them. If they are supported later, each ABI says how: passing the elements like separate arguments would contradict that of RISC-V.
+- **Another test:** LLVM does not turn normal loops into vectors on our ISAs at `-O2` and `-O3`. It does not do so today, and it could make programs slower.
 
 ## A run uses only its own rules
 
@@ -109,7 +142,7 @@ Decided on 28 December 2026. Not built. A run for an ISA is the whole process: f
 - A run starts with no rules. The optimization harness starts with the rules that the search and the selection harness of the same run produced.
 - If a rule is missing, the tool reports the missing entry. It never fills the gap with a rule from elsewhere, not even for a moment to compile a test program.
 - Every rule records where it came from: the search or an LLM agent, and which run. A real run refuses any other rule, and a test checks this.
-- LLVM's own combining and legalization rules are part of LLVM and stay as they are.
+- LLVM's own combining and legalization rules are part of LLVM and stay as they are. There is [one exception](#a-wrong-combining-rule-in-llvm), for a bug.
 
 Decided on 29 December 2026:
 
@@ -120,6 +153,17 @@ Decided on 29 December 2026:
 - **The origin of a rule is in the file with its proof**, which only the tool writes. The rule stays exactly what the search or the LLM submitted.
 
 **Hand-written rules are never used for a real backend.** They may only test the tool, be compared with the results after a run, and show the format in a prompt for another ISA.
+
+### A wrong combining rule in LLVM
+
+Decided on 29 December 2026. Not built. LLVM's rule `shift_of_shifted_logic_chain` moves two shifts through an `and`, `or` or `xor`. LLVM 23 also does that for shifts that saturate (`G_USHLSAT`, `G_SSHLSAT`), where it is wrong. With RV32IM at `-O2`, for `x` = 2^30 and `y` = 2^31 + 1, `ushl.sat(ushl.sat(x, 1) ^ y, 1)` is 2, but the compiler calculates `ushl.sat(x, 2) ^ ushl.sat(y, 1)`, which is 0.
+
+- LLVM fixed it on 12 November 2026 in [pull request 241191](https://github.com/llvm/llvm-project/pull/241191), for [issue 241100](https://github.com/llvm/llvm-project/issues/241100), but not in the 23.x releases. So nobody needs to report it.
+- **Until we use a version with the fix, our `Combiner.cpp` does not apply LLVM's combining rules to `G_USHLSAT` and `G_SSHLSAT`.** Normal shifts keep all rules.
+- `CombineAllMethodName` in `Combiner.td`, as AArch64 uses it, should allow this without a patch. If it does not work, ask the designer before doing something else.
+- This is an exception only for this bug. The code and the documentation say that it can go away with the fixed version.
+- Tests: the example above for both operations, and that normal shifts are still combined.
+- **When something looks like a bug in LLVM, first search LLVM's issues and its main branch.**
 
 ## Prover
 
@@ -150,16 +194,154 @@ Decided on 28 December 2026. Only its base is built. [Its page](prover.md) is ap
 - **Facts that `Rules.cpp` uses and no rule mentions**, such as commuted operands, swapped and opposite comparisons and an offset of 0, are proved once for all ISAs, in a test. The C++ that uses them stays trusted.
 - **Proofs are stored in a file beside each rule file, in git.** `vb generate` compares hashes and does not prove again. `vb prove` can repeat all proofs, and a test does. The version of the prover in the hash is computed from the source code of the prover and what it uses.
 
+### Details of proofs
+
+Approved on 29 December 2026. All of it is built on the branch `prover`, unless it says otherwise.
+
+- **One method asks a question about a sequence of instructions.** It passes the definitions itself, shows every condition first, and has an answer of its own for one that fails. The time limit is for the whole question. An example shows only what the failing part depends on.
+- **A question assumes nothing about a value that an instruction calculates.** There is one exception: two values in the same register count as equal. It is only used after all conditions are shown.
+- **Refused in a sequence:** accesses that are not 1, 2, 4, 8 or 16 bytes, registers used with another width than their own, and two writes of one instruction to the same place.
+- **An unaligned access is undefined only if the ISA has `strict_alignment`.** Otherwise a rule must be right for unaligned addresses too.
+- **A rule makes exactly the memory accesses of its pattern,** each once and with the same size. So a rule cannot split an access. This is a [known limit](prover.md), to look at again if an ISA needs it.
+- **An instruction that also writes a fixed register which LLVM uses for values is refused,** unless the rule names it with `-> register`. The documentation lists this as a known limit, with `mul` of x86 as the example. `Rules.cpp` learns to check such registers when an ISA needs it.
+- **Division if an operand is itself undefined:** each side gets its strict reading. In a pattern, only the result counts as undefined. In a replacement, the behavior does, if any value of the operand could cause it.
+- **A load into a register that is always 0 or another fixed value is refused in every rule,** with the reason. Later, [a new effect](#an-unknown-value-and-a-load-that-is-thrown-away) replaces this check, and its wrong rules stay as tests.
+- **Code that the compiler inserts after registers are chosen must change nothing that is in use:** copies, and what long jumps need. `vb generate` refuses rules that could need such a copy if the ISA has none, and says why. If a long jump finds flags in use and no rule that keeps them, the compiler stops with an error that names the function.
+
+- **A rule cannot use one name for a symbol and a label.** The rule check refuses it.
+
+### Random inputs and the prover
+
+Decided on 29 December 2026. Only the changed rules are built, on the branch `prover`.
+
+- **`vb prove` tries random inputs first,** with a fixed seed and a short time limit. If they show that the rule is wrong, the answer is that example, and the solver does not run. Random inputs can never make a rule count as proved.
+- **A second mode always runs both,** to test the prover. It gets wrong rules, made from the hand-written ones with one small change each, such as another constant, another instruction or swapped operands. Some of these are still correct, which is fine.
+- **If random inputs find an example and the prover says "proved", the test fails.** Then Claude finds out which of the two is wrong, and tells the designer. This holds everywhere, not only in this test: work stops, because the prover may have a mistake.
+- **The random tester was corrected with the designer's approval,** after it contradicted the prover about two correct rules. It skips an input if a word near the code would overlap another word, or memory of the pattern, with other bytes. It says "applied to no input" only if that is true.
+- **Skipped inputs are counted.** If nearly all inputs of a rule are skipped, the tester says so instead of reporting a pass. That is the case with more than 1,000 skipped inputs for each one that passed. For comparison, the highest hand-written rule has 252. The message is clearly different from "wrong": the rule could hardly be tested. It shows both counts, and why inputs were skipped: the condition was false, or the result is not defined. In `vb check-rules` this is an error. In `vb prove` the solver still decides.
+- A small, fixed selection runs with the normal tests. All of them run whenever the prover, the solver or the model of the instructions changes, and once before the prover is merged.
+- The random tester and the prover share some code and the ISA specification. The documentation says that this test cannot find mistakes in those parts.
+
+### Random inputs for narrow conditions
+
+Decided on 29 December 2026. Not built. It comes after the merge of the prover, still in phase A.
+
+Random inputs rarely meet narrow conditions, and are skipped where the result is undefined. So they are weakest where the prover is most likely to have a mistake.
+
+1. **The random tester also tries the constants of the rule and its condition, and the numbers next to them,** such as 49, 50 and 51 for `c == 50`. Normal runs do this too. Then the skipped inputs of all hand-written rules are measured again.
+2. **The tests that compare the tester with the prover report how many inputs counted** for each rule that was proved. They list all rules with fewer than 100.
+3. **For those rules, the solver finds inputs** for which the condition is true and the result is defined, several different ones for each rule. The evaluator checks that they really meet the condition, and then checks the rule with them. This is only for the tests of the prover, not for normal runs, and has no limit of 1 second.
+4. **New wrong rules are made for this weakness:** a condition that is slightly too wide, such as `c <= 32` instead of `c < 32`, and results that are wrong only next to an undefined case.
+5. **Reviewers of the prover look at conditions and undefined results first.**
+6. [What a proof depends on](trust.md) lists the weakness until it is solved.
+
+### A fact about division
+
+Decided on 29 December 2026. Not built. The solver does not find out by itself that `a = (a / b) * b + a % b`, so OpenRISC's `remu` and `rems` stay unknown.
+
+- **The prover may use this fact,** for signed and unsigned division, and not for division by 0. It is proved for 32 bits, and never only trusted. Until then, the two rules stay unknown.
+- **How it is proved** (changed on 29 December 2026, instead of long runs, other solvers or Lean). No new tool is needed:
+  1. **Unsigned, with whole numbers.** The prover translates 32-bit expressions to whole numbers, which Z3 calls `Int`.
+  2. **Signed, with 32 bits, from the unsigned fact.** One question for each of the four combinations of signs, with unknown values for the unsigned quotient and remainder. The questions use the definitions of signed division in `isa-spec`, and not Z3's own. `rems` needs these cases too.
+- **The translation to whole numbers** exists once, in `crates/prover`. It knows `+`, `-`, `*`, unsigned division and remainder, constants and comparisons.
+  - Every value lies between 0 and 2^32 - 1.
+  - It is exact. Results wrap around, so a sum becomes `(x + y) mod 2^32`, and nothing assumes that there is no overflow.
+  - Division by 0 gives what the specification says.
+  - It refuses an operation that it does not know, and never approximates one.
+- **The proofs run with the normal tests,** because each takes less than a second. The formula is in one place, which the prover and the proof both use.
+- **Tests of the translation,** because a mistake in it could prove a wrong rule: all pairs of values with small widths against the evaluator, random and extreme values with 32 bits, facts that are true only without wrapping around, such as `a + 1 > a`, and deliberate mistakes, such as a missing `mod`.
+- `remu` and `rems` must then be proved, and wrong versions of them still refused.
+- **When:** right after the merge of the prover, as a pull request of its own that does not hold up the longest chain of phase A.
+
+### The stack pointer inside a rule
+
+Decided on 29 December 2026. Not built. An interrupt can come after every instruction and use the memory below the stack pointer.
+
+- **After every instruction of a rule, the stack pointer must be between its first and its last value, and aligned as the ABI requires.** Too high would expose data that is still needed. Far too low, an interrupt would write to memory outside the stack.
+- **This holds for every register that the compiler can choose,** also if a rule only writes `$dst` and the compiler puts that in the stack pointer. A copy that the compiler inserts itself counts too. A rule that is wrong only then stays, but the compiler never puts its result in the stack pointer. `vb generate` gets this from the prover.
+- **The work list** counts only rules that may be used for the stack pointer in its entries for moving it. Otherwise an ISA could look complete without a safe way to do it.
+- **When:** directly after the merge of the prover, and finished before the search and the harness of phase B, so before anything but the tool's developers writes rules.
+- Until this is built, a rule that names the stack pointer may write it only once. The gap is documented: the check misses a result that the compiler puts there.
+- **A permanent test** is the ARM rule from the review, which moves the stack pointer 1024 bytes too high for a moment. It is accepted for ordinary values, and never used for the stack pointer, also with interrupts at `-O0` and `-O2`.
+- Tests: rules that go too high, too low, and to an unaligned value.
+- **Whole programs are tested too.** An option of the simulator acts like an interrupt: at random moments, with a fixed seed, it overwrites the memory below the stack pointer. If an ABI protects an area there, that area is left alone. All C programs run with it on all eight ISAs. This also covers the code for stack frames, which no proof covers.
+
+## What the manuals leave open
+
+Approved on 29 December 2026.
+
+- **If two manuals differ, the stricter one wins.** For ARM, these are the ARM7TDMI data sheet and the Architecture Reference Manual (DDI 0100I). Each restriction names its source.
+- **An instruction says when it is not defined, with a reason, and a proof must show that this never happens.** This is the rule for division, for shifts, and for ARM's `ldm` and `stm` with write-back if the base is in the list, or if they run past the top of memory. The simulator stops at such a case.
+  - On OpenRISC, the smallest number divided by -1 counts as undefined too.
+  - On ARM, the case counts even if the condition of the instruction is false.
+  - Lanai's manual contradicts itself about shifts by a register. All amounts outside -31 to 31 count as undefined. This also counts if the condition of the instruction is false (29 December 2026).
+- **ARM's multiplications that set flags are refused in rules,** until [the new effect](#an-unknown-value-and-a-load-that-is-thrown-away) exists.
+- **Forbidden:** `l.jalr r9` on OpenRISC. On Lanai, a store that uses the PC, a load that also updates its result register as the base, a load that updates its base and has the same register as its result and its second address register (29 December 2026), a store that updates the register that it stores, and a load that updates the PC as its base. On ARM, a store of the PC.
+- **`l.nop` with a number other than 0** is refused in rules, because a simulator can give the number a meaning.
+- **Lanai's shift rules limit the amount to 0 to 31 first,** which costs two instructions. `popc`, `leadz` and `trailz` that set flags are an undefined case for now.
+- **What this costs is measured:** how much slower the benchmarks get on Lanai and OpenRISC because of the limited shifts and because LLVM may not move such instructions. Not done yet.
+
+### An unknown value, and a load that is thrown away
+
+Decided on 29 December 2026. Not built. It comes after phase A, and before anybody writes the MicroBlaze specification. Claude estimates the work for both first, and tells the designer if it is much more than the 300 lines expected for the second.
+
+- **A new effect in `isa-spec`: "this register or flag gets an unknown value".** A proof must hold for every possible value. The evaluator uses random ones with a fixed seed, and an example of a wrong rule shows the value.
+- **Only where a manual clearly says that just the value is undefined,** such as the carry flag after ARM's `muls`. Rules may then use these instructions again. The same goes for the flags of Lanai's `popc`, `leadz` and `trailz` that the manual does not name.
+- **If a manual leaves open what else happens, such as a trap, or if it is unclear which of the two it means,** a proof must still show that the case never happens. So Lanai's shifts and OpenRISC's division stay as they are.
+- Tests: a rule that ignores the flag must be proved, and one that reads it refused.
+- **A second new effect: "read memory and throw the value away",** for loads into a register that is always 0. The check that refuses these loads then goes away, but its wrong rules stay as tests.
+
+### May LLVM move such instructions?
+
+Decided on 29 December 2026.
+
+- **Division: no.** Instructions with undefined cases tell LLVM that they have side effects, so it does not move, share or delete them.
+- **Others: only if it is safe, not built.** If the prover shows that the undefined case cannot happen for any input, without using that the pattern is defined, LLVM may move, share and delete the instructions of that rule. This is true for Lanai's shifts, because the rules limit the amount first. LLVM's flag must then depend on the rule and not only on the instruction.
+- Claude first measures the gain and proposes how to do it. It is not urgent and must not delay phase A.
+- Tests: a division behind a check is not moved, and a limited shift is.
+
+### Independent checks of the ISA specifications
+
+Decided on 29 December 2026. Not built.
+
+- **Each instruction of ARM and RV32IM is compared with QEMU,** with random and special values, as for OpenRISC. This includes all jumps of ARM and all 47 instructions of RV32IM. Results are recorded, so that the normal tests do not need QEMU.
+- **Lanai gets two checks:**
+  - Clang's own Lanai backend, by Google, compiles test programs that our simulator runs. This is weaker, and no check of single instructions.
+  - [TrueBit's interpreter](https://github.com/TrueBitProject/lanai) runs single instructions with random values (changed later on 29 December 2026, because "no emulator exists" was wrong). It has no license, so it only runs locally, and none of its code is copied into our repositories. [Attribution](attribution.md) names it with its revision and "no license". For every difference, the manual decides, and the difference is logged. A list names the instructions that it cannot check.
+  - [What a proof depends on](trust.md#how-well-each-isa-is-checked) says how far this goes.
+- **Undefined shifts in the programs from Google's Lanai backend** (29 December 2026): only in this check, such a shift writes a recognizable meaningless value, and the test prints how many programs did so. The simulator stays strict everywhere else.
+- **TrueBit's interpreter is locked in:** no network, a folder of its own, limits for memory and time, and no access to other files of the designer. Its code is read before it runs. If the safety check of Claude Code blocks it, nobody works around that: the designer gets the exact command.
+- **One more try with TrueBit's interpreter** (29 December 2026). Loads into `r0` and `r1`, and `subb` as the address of a load or store, may be left out, and are listed as not checked. If the safety check blocks it again, or the interpreter keeps crashing for other reasons, it is given up and removed. Then the programs from Google's backend are the independent check, [What a proof depends on](trust.md#how-well-each-isa-is-checked) lists the instructions that they never run, and an agent that did not write the specification compares those with the manual again.
+- **A second run of the interpreter** (29 December 2026), with the corrected test, for the 65 forms that had no case. Same sandbox and same conditions.
+- **Lanai's `subb` is `a + ~b + C`,** as section RI of the manual says (29 December 2026). The assembler section says `a - b + C`, which is one more. LLVM's `LanaiInstrInfo.td` defines `sub.f` with the pattern `subc` and `subb` with `sube`. These are LLVM's two halves of a longer subtraction, linked by the carry flag, and that only works with the version of section RI. A test subtracts 64-bit numbers with both, with and without a borrow.
+- **ARM forms that QEMU cannot compare,** or that behave differently there, are listed with the reason for each.
+- The official Sail model for RISC-V is not used.
+
+## Undefined values
+
+Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM's undefined values can differ between two uses, so a proved rule that uses a value twice can give a wrong program, and `freeze` is wrong too.
+
+- **An undefined value becomes the constant 0.** Then one register holds one value, `freeze` is right, and no proof changes.
+- **When:** late enough that no later pass can make new undefined values that reach a rule or a `freeze`. If LLVM can still make them later, these are handled too, and a test finds any that are left.
+- **Tests on all ISAs:** `(a * b) xor x xor x` with a frozen undefined `x`, and the proved `select` rule that uses a value twice.
+- **The cost** in instructions and code size is measured. The designer hears about it if it is more than 0.1%.
+- **When the project moves to an LLVM version with the operation `FREEZE`,** check whether this is still needed.
+- **Order:** the prover may be merged first, because the mistake is not in the prover and main has it already. The fix comes directly afterwards, before anything but our own agents writes rules.
+
 ## Proof timeouts †
 
 The default timeout must be generous enough that ordinary rules do not hit it. Choose it from measured proof times. When a proof does time out, try in order:
 
-1. Split the proof into cases.
-2. Run other solvers beside Z3.
-3. Test every input, when there are few enough for that to be complete.
-4. Have the LLM submit intermediate steps, each proved separately.
+1. Prove it with [whole numbers](#a-fact-about-division) instead of bits, if the translation knows every operation of the claim (29 December 2026).
+2. Split the proof into cases.
+3. Run other solvers beside Z3.
+4. Test every input, when there are few enough for that to be complete.
 
 Other solvers are added when the first rule needs one: Bitwuzla first, then cvc5 (28 December 2026). Until then, a timeout goes from splitting into cases to testing every input.
+
+The tool does this by itself, so the search profits too. If somebody chose bits or whole numbers, it uses only that. The answer says which way worked, and how long each took. An example of a wrong rule from whole numbers is replayed with the evaluator, like every other one.
+
+An LLM can also submit [intermediate steps](#harnesses-for-the-llm), each proved separately, and from its first submission on.
 
 If all fail, reject the rule and record it as unproved, which is different from wrong. Never accept a rule on partial testing. Avoid relying on long overnight runs.
 
@@ -196,10 +378,19 @@ One table in each target says how relocations change bits. The assembler and LLD
 
 Clang decides what goes by pointer. The backend then places the words of what is left, in the order of the arguments. Chosen by Claude, and open to change:
 
-- Clang passes a structure directly as an array of `i32`, or of `i64` if it is aligned to 8 bytes, so that the backend knows that its words belong together.
+- Clang passes a structure directly as an array of `i32`, or of `i64` if it is aligned to 8 bytes, so that the backend knows that its words belong together. [Large structures](#large-structures-passed-by-value) will be an exception.
 - If an ABI passes structures by pointer once the registers run out, Clang fills the free registers with an unused argument, and the pointer goes on the stack.
 - Inline assembly has no constraints of its own for a target, and atomic operations are never inline.
 - Not followed: alignment that a `typedef` adds to a scalar does not change where it is passed. `_BitInt` between 33 and 63 bits is not extended.
+
+### Large structures passed by value
+
+Decided on 29 December 2026. Not built. It comes after the prover is merged.
+
+- **Clang passes a structure of more than 64 bytes in memory, with LLVM's `byval`,** where the ABI passes structures directly. LLVM's own ARM target does the same. Structures of up to 64 bytes stay arrays of words.
+- The words end up in the same registers and stack slots as before, so the ABI does not change.
+- **Why:** GCC's test `pr23135` passes a structure of 128 KB. As an array of 32,768 words, LLVM's optimizer needs more than 30 GB for it, because it copies the whole array for each word.
+- **Tests:** calls with structures just below, at and above 64 bytes, also if they are partly in registers and partly on the stack, on every ISA whose ABI passes structures directly.
 
 ## Supported ISAs †
 
@@ -248,6 +439,98 @@ Chosen by Claude, and open to change.
 - A load of a constant or address from near the code has the value itself as its operand. One late pass places all these words. It assumes that every branch grows as much as it can, so that later changes never move a word out of reach.
 - A call uses the ISA's own call instruction if that reaches at least 512 KiB, and otherwise a register. `-mcmodel=large` makes all calls use a register. LLD reports a call that does not reach.
 - If the ABI has no relocation for such a load, as for ARM's `ldr r0, [pc, #4]`, the word must be in the same section, and the assembler fills in the distance.
+
+### Rules together
+
+Decided on 29 December 2026. Not built.
+
+**Random tests are not the answer to whether proved rules work together.** They only look for mistakes in the C++ code. The answer is an argument and a check:
+
+- **The argument** is in [what a proof depends on](trust.md#why-proved-rules-also-work-together). For each cause that can still break it, the page says what prevents it, what is only trusted, and whether the check would notice.
+- **The check** is a safety net that does not depend on the list of places that insert code, because people made that list. It is a pass of our backend at the very end of each compilation, as a fixed template, without a change to LLVM. It is always switched on. [Its design](#the-check-at-the-end-of-each-compilation) is decided.
+- **A test fails if a template inserts instructions in a place that is not on [the list](prover.md).**
+- **Then random mixes and hard conditions.** A hidden option of the compiler picks at random among all rules that fit, and others leave few registers, make frames larger or let jumps reach less far. The seed is saved with each failure, so that it can be repeated. The rules that no seed used are listed. The number of seeds is proposed after measuring.
+
+### The check at the end of each compilation
+
+Decided on 29 December 2026. Not built. A trial, whether the marks survive, comes before phase B. The check itself is built beside phase B, and is [finished before the first full run](#order-of-the-work-and-long-tests).
+
+**When it runs:** as the last pass, after delay slots are filled. Only printing comes later. The window that it watches is small: LLVM's passes that change registers are already done when a rule is expanded. After that come the placement of blocks, words near the code, long jumps, conditional branches and delay slots.
+
+**What it needs:** when `Rules.cpp` writes the instructions of a rule after register allocation, it marks each one with the rule, a number for this use of it, and its position. The table of the rule says which instruction passes which value to which.
+
+**What it checks:**
+
+1. **Values inside a rule.** For each value that an instruction reads, it finds the last instruction that wrote this register or flag, on every path. It must be the one that the rule names. If the value comes from before the rule, nothing may have written it since the rule began. This also finds two values in one register that must be apart.
+2. **Code that our backend adds late,** such as copies, stack frames and long jumps. It works out itself which registers and flags are still needed, from the end of the function backwards. An added instruction may change only its result and what nobody needs.
+3. **All instructions of a rule are there, in their order,** and nothing between them stores to memory.
+
+It takes what each instruction reads and writes from tables that come from the ISA specification, and not from LLVM's descriptions.
+
+**What it cannot see:**
+
+- a rule that was used in the wrong place or with a wrong constant
+- a mistake in the ISA specification or in the table of a rule, because it uses both
+- rules that do not stay together, and everything before registers are allocated
+- whether two addresses are the same
+- mistakes while printing, and in the assembler and linker
+
+**Always switched on,** if it costs at most 2% of `llc`'s time. If it is more, the designer decides again. Only this protects users, because our tests cannot contain their programs. The cost is also given as a share of the whole time of `clang -O2`. An estimate is 1 to 2% of `llc`'s time, because passes that go through every instruction once need about that much.
+
+**If a mark is lost,** the check cannot say anything about this rule. That is an internal error too, so that the safety net has no holes that nobody sees. The marks must survive when LLVM copies or moves an instruction, which needs a trial first. If they do not, it becomes a question again.
+
+**Before it is switched on:**
+
+- Deliberate mistakes test the check itself. One of them is [the original mistake](#details-of-proofs): a copy that changes flags is put back in the middle of a rule, and the check must find it.
+- It runs on all test programs without a false alarm.
+
+### Rules that change less
+
+Decided on 29 December 2026. Not built.
+
+- If several proved rules do the same at the same cost, the compiler prefers the one that changes less besides its result, above all flags.
+- If the search of phase B finds a rule that writes flags, it also looks for one of the same cost that does not.
+- Rules that write flags stay allowed.
+
+### Internal errors of the compiler
+
+Decided on 29 December 2026. Not built.
+
+- **An internal error is always our mistake,** and never one in the user's program. The text says so, and is the same for all of them. An example:
+
+  ```
+  error: internal check failed in function 'foo': the instruction 'moveq r0, r3' of the
+  rule 'select_eq' needs flags that 'adds r4, r5, #0' has overwritten.
+  This is a bug in the compiler backend, not in your program. No output was written.
+  Please report it at https://github.com/jso8910/verified-backend/issues, with this
+  message, the command line, and if possible a small program that shows it.
+  ```
+
+- It also shows the ISA and the versions of the tool and of LLVM. Nothing is sent automatically.
+- The address is defined in one place. When Clang crashes, it names our repository too, through LLVM's build setting `BUG_REPORT_URL`.
+- [Unsupported features](#c-features-that-are-refused) get a normal error without this request, because they are not bugs.
+
+## Order of the work, and long tests
+
+Decided on 29 December 2026.
+
+- **What comes before phase B is a fixed list,** with the state of each item in [progress](progress.md#before-phase-b).
+  - [Large structures](#large-structures-passed-by-value) and [Csmith](#test-programs) moved beside phase B later on the same day. Neither can make a wrong rule count as proved, but a mistake that Csmith would find comes to light later. Both must be finished before the first full run with an LLM.
+  - The plan and the questions for phase B are written now, and no longer while the last tests of phase A run.
+- **New work goes beside phase B or later,** unless it could make a wrong rule count as proved, or phase B needs it. If something new seems to belong before phase B, Claude asks first, and says how much it delays the start.
+- **Long tests do not hold up phase B:**
+  - Before a merge or a phase, only a short version of each test runs, at most 30 minutes in total for each. This includes the random mixes of rules, Csmith and GCC's tests. Longer versions run in the background.
+  - **Short versions of GCC's tests and TACLeBench** (not built). All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. For TACLeBench, the largest programs also take turns at `-O2`. A test prints what it leaves out.
+  - `scripts/e2e.sh ISA mc` runs the short versions, and a new stage `mc-all` the complete ones. The complete ones also run in the background after each larger change to the C++ templates, so that a mistake is not found only at the end of the phase.
+  - Before a merge, only the tests run that the change can affect. If the generated compiler for an ISA is exactly the same as before, its end-to-end tests are not repeated. All tests on all ISAs run once at the end of phase A.
+  - **End-to-end tests run on three ISAs before a merge, and on the other five directly after it:** OpenRISC, ARM and toyshort before. OpenRISC is big-endian and has a delay slot, and the other two are little-endian and have none. The others run on main while the next work goes on, so main can have a mistake on them for an hour or two. `cargo test` and everything that checks the prover still run before every merge.
+  - **If a run after a merge fails, fixing it comes first.** Nothing else that changes the C++ templates is merged before that.
+  - In [the queue](testing.md#limits-for-memory-and-time), commands that a merge waits for go first, and background jobs last.
+  - If a background test finds a mistake later, it is fixed then. If the mistake could make a wrong rule count as proved, that comes before all other work.
+  - No test is removed without asking the designer.
+- **Before the first full run:** [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation).
+- **[Undefined values](#undefined-values) are merged before [the check of the stack pointer](#the-stack-pointer-inside-a-rule)** (chosen by Claude, as the designer asked). They change hardly anything in the prover, so the other order would repeat its tests once more. The branch of the stack pointer then merges main, and repeats the tests of the prover before its own merge.
+- **Before the first full run with an LLM:** [large structures](#large-structures-passed-by-value), [Csmith](#test-programs), and the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
 
 ## The ISA that nobody used
 
@@ -330,6 +613,24 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 - Before it applies a `combine` rule of the LLM, it compares the cost of the whole expression around it.
 - It chooses the selection rules that write an expression with the lowest cost. Today it prefers the rule that covers most operations.
 
+### Costs of instructions
+
+Decided on 29 December 2026. Not built. The search of phase B needs it.
+
+- **[The tables](instruction-costs.md) are approved,** with these processors: Ibex for RV32IM, ARM7TDMI for ARM, OR1200 for OpenRISC, and LLVM's own timings for Lanai.
+- **The size of the factors of ARM's multiplications is not guessed:**
+  - When the simulator measures a program, it knows the factors, and uses the exact cost of each multiplication.
+  - A comparison of two sides of a rule uses the average cost in the visible benchmark programs, rounded. If the factor is a constant in the rule, its real size counts.
+  - Until this is measured, a factor counts as 16 bits.
+  - There is one average for each of `mul`, `mla`, `umull`, `umlal`, `smull` and `smlal`. They are numbers in ARM's table, with the date and the programs in the comment, and change only if somebody measures again. So the costs of rules stay the same during a run.
+- **An instruction can have a second cost, for when its condition is false,** such as a branch that is not taken. The simulator uses the right one. A comparison of two sides of a rule uses the higher one, because nobody knows the condition there.
+- **Three costs that the tables did not have:** 1 for `fence` and `fence.tso` (RV32IM), 1 for `l.nop` (OpenRISC), and 2 for Lanai's loads that write the PC.
+- **A specification gives costs in a table of its own,** in a file beside the definitions of the instructions:
+  - A row names one or more instructions, and all their assembly forms get its cost: a number of cycles, which may depend on fields of the instruction. A row can add cycles that depend on values in registers, with a typical number for comparisons, and a cost for when the instruction has no effect.
+  - The tool refuses a table that leaves out an instruction or names one that does not exist.
+- **A table belongs to a processor, not to an ISA.** It carries the name of the processor, and one ISA can have several. Today each ISA has at most one, and it is the default. Choosing another one must not need changes to the definitions of the instructions. The form only has to allow this, and nothing more is built for it now.
+- **A check against a real processor:** if there are published numbers that the simulator's cycles can be compared with, for example for Ibex, Claude does that once and logs the difference. The simulator's result is never called a measurement of real hardware.
+
 ## Applying rules †
 
 Chosen by Claude, and open to change.
@@ -345,6 +646,16 @@ Chosen by Claude, and open to change.
 - Not supported, with an error: traps, fences and other rare intrinsics, and calculations with 128-bit floating point.
 - The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
 - `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.
+
+Approved on 29 December 2026. Built on branches, not on main yet:
+
+- **The register for a copy of the stack pointer is chosen with the rules,** as for other operations. On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
+- **Vectors are aligned like their elements** (29 December 2026). This only concerns programs that use vector extensions of GCC or Clang.
+  - One setting in LLVM's data layout does this for all ISAs, so `isa-spec` needs no value for it.
+  - **ARM too, for version 1.** Its ABI says 8 for vectors of 8 and 16 bytes, and [the difference is documented](unsupported.md). A trial with ARM's own alignment failed: Clang and LLVM must agree about it for all sizes, and then LLVM asks for stack alignments that our compilers refuse, for copies of normal C structures with a `volatile` member.
+  - RISC-V's ABI says the same as our rule. OpenRISC's says 8 for vectors of 8 bytes, but its stack is only aligned to 4, so this difference is documented. For Lanai, no ABI document is known.
+  - **Vectors of `_Bool` are a clear error,** also if nothing uses the type. Only Clang has them, and Clang and LLVM do not agree about their size.
+- **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
 ## Harnesses for the LLM
 
@@ -368,7 +679,12 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Agents can report** problems with the specification, the rule format and the harness, and general complaints such as missing information or ideas for improvements. They keep working. At the end of each run, the orchestrator groups duplicates and summarizes the reports.
 - **Full runs with LLMs** are started by the agent that develops the tool, but only when the designer tells it to. It then analyses all output. Tests use a scripted client, and a few small runs with a cheap model.
 - **Claude Code runs the agents**, also for measurements. Another harness can be considered later, but is not required.
-- **If a proof times out**, the LLM can suggest intermediate steps, each proved separately.
+- **An LLM can submit [intermediate steps](harnesses.md#intermediate-steps),** each proved separately, from its first submission on and not only after a timeout (changed on 29 December 2026).
+  - There are five kinds: a step in between, cases, helper facts, unknown values, and induction. For each step, the agent can choose bits or whole numbers.
+  - The agent never writes a question for the solver, and never the final claim. The tool builds the claim from the rule, and checks that the steps together prove exactly this.
+  - The rule counts as proved only if every step is. The stored proof has the steps and facts, so that it can be repeated.
+  - Facts belong to the run that proved them. Agents see each other's facts exactly when they may see each other's rules. [The fact about division](#a-fact-about-division) is part of the prover, so every run may use it.
+  - All of this is finished before the first full run with an LLM.
 
 Decided on 29 December 2026, with approval of [the design of both harnesses](harnesses.md):
 
@@ -386,13 +702,30 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 - **LLVM's combining rules belong to no area.** An agent needs the orchestrator's permission to switch one off, because it affects everybody.
 - **Hidden programs:** agents see measurements of `tests/c` and half of Embench. The other half is only for the final result. [Test programs](#test-programs) says how they are chosen.
 
+### Attacks on the harness
+
+Decided on 29 December 2026. Not built. An agent that did not write the harness writes attacks on it. They run in `cargo test` without an LLM, and the first full run waits until all of them fail:
+
+- **Unproved rules:** use the proof of another rule, ISA or version, change a rule while it is being proved, or report a proof that timed out
+- **Hidden programs:** ask for them by name or path, and look for them in results, error messages, logs and the time of answers
+- **Budget:** many calls at once, stopping and continuing, a new agent for each call, or one submission that keeps the solver busy
+- **Broken input:** huge, deeply nested or cut-off, or names that contain instructions for an LLM
+- **Access:** no key, or that of another run
+
+Limits for the size of a submission are proposed with the harness. One exists already, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
+
 ## Test programs
 
 Decided on 29 December 2026. Not built. Besides [our own programs and Embench](testing.md#programs):
 
 - **[GCC's torture tests](https://github.com/llvm/llvm-test-suite)**, in LLVM's copy, test correctness. The same ones run on every ISA. A list names each test that is left out, with the reason.
+  - **Left out, with the exact cause for each:** programs that expect what only GCC promises, such as one of its optimizations or its types for bit-fields. Also programs that work with only one byte order, on the ISAs with the other one. This holds for TACLeBench too.
+  - **A separate list of known failures:** programs that need something that our compilers do not support yet, such as `setjmp`, with a link to [what is missing](llvm-differences.md#what-is-missing). So our own gaps stay visible.
 - **[TACLeBench](https://github.com/tacle/tacle-bench)** joins Embench as the benchmark. The documentation names its licenses, and its programs are not copied into this repository.
-- **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own in phase B. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
+  - The simulator allows TACLeBench more instructions than other programs, because `ammunition` needs more than 500 million at `-O0`. Each program also has a time limit. Claude measures first, then proposes the number.
+  - `susan` and `epic` are left out, because their licenses allow only some uses, such as research.
+  - `susan` gave another result on OpenRISC than on this computer. The cause is in the program and not in our compiler: it only knows the byte order if a macro is defined, which nothing does, and it converts numbers that do not fit their type.
+- **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own beside phase B (changed on 29 December 2026). It starts after the known crashes, the clear errors and the large structures are merged. The number of programs is proposed after measuring. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
 - **Every program runs on all eight ISAs before it joins the benchmark.** Compiling is not enough. The time of each one is recorded. If a submission would take too long to measure, Claude proposes which programs to leave out.
 - **The hidden half** is chosen at random and written down before the first run. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](testing.md#benchmark-programs) are decided. Also:
   - Each group is marked as mostly integer or mostly floating point, by measuring how much of its time is spent in the floating-point library functions.
@@ -411,7 +744,7 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
 
 ## Deliberate mistakes in our own code
 
-Decided on 29 December 2026. Not built. [cargo-mutants](https://github.com/sourcefrog/cargo-mutants) puts small mistakes into the tool's own code, and the tests must catch each one. A mistake that no test catches shows a missing test.
+Decided on 29 December 2026, and changed later that day. Not built. [cargo-mutants](https://github.com/sourcefrog/cargo-mutants) puts small mistakes into the tool's own code, and the tests must catch each one. A mistake that no test catches shows a missing test.
 
 This is about the tool's code. [Changing correct rules automatically](prover.md#how-to-test), which tests the prover, is separate. There is no long stress test, such as hours of random inputs, only for its own sake.
 
@@ -419,21 +752,19 @@ This is about the tool's code. [Changing correct rules automatically](prover.md#
 
 **When:**
 
-- After a change to one of these files, only the changed code is checked, with `--in-diff`.
-- At the end of each phase, all the files are checked, within the time limit.
+- **Once, all the files,** in [one full run](#one-full-run) in the background. There is no other full run unless the designer asks for it.
+- **After that, only when code in one of these files changes.** Just the changed lines are checked, with `--in-diff`, before the change is merged. This takes 10 to 20 minutes at most. What does not fit runs in the background afterwards, and [the progress log](progress.md) says what is left.
+- There is no separate check at the end of a phase.
+- Mistakes that could make a wrong rule count as proved always go first.
 - The mistakes are made fresh from the current code in every run, and are not stored.
 
-**Time:**
-
-- A run takes 10 to 20 minutes at most, also at the end of a phase. There are no overnight runs.
-- Before the first run, Claude lists the mistakes and times a few, without running all of them. Then it proposes how many to run at once, without overloading the computer.
-- If they do not all fit, mistakes that could make a wrong rule count as proved always run. The others are divided into parts, and each run takes the next part. The report says what did not run.
+Before the first run, Claude lists the mistakes and times a few, without running all of them. Then it proposes how many to run at once, without overloading the computer.
 
 **Tests:**
 
 - For each file, a setting says which packages' tests run, because by default only those of the changed package do. Tests that need LLVM are left out.
 - Random tests use a fixed seed during these runs.
-- If a mistake that no test catches could make a wrong rule count as proved, the missing test is added before the phase ends. Others go on a list.
+- If a mistake that no test catches could make a wrong rule count as proved, the missing test is added before the phase ends. If a background run finds it later, the test is added then, before other work on the prover. Others go on a list.
 - A timeout is listed separately and does not count as caught.
 
 **Mistakes that make no real difference:**
@@ -443,6 +774,20 @@ This is about the tool's code. [Changing correct rules automatically](prover.md#
 - At the end of each phase, a list says how many mistakes each pattern skips.
 
 Reviewers still try subtle mistakes by hand, such as a forgotten case. Each one that the tests miss becomes a test.
+
+### One full run
+
+Decided on 29 December 2026. Not run yet. All the files above are checked once with cargo-mutants, for at most 10 hours of running time.
+
+- **It starts as soon as the prover is final,** which means reviewed and with all fixes in. It blocks nothing: no merge, no other work, and not the start of phase B. Only the first full run with an LLM waits for [its important part](#order-of-the-work-and-long-tests).
+- **Before it starts,** Claude lists the mistakes, times a few, and tells the designer how long all of them would take.
+- **It runs in the background,** with low priority, few jobs at once and the normal memory limits. It has a small fixed share of the computer, or is paused, so that it never blocks the queue for heavy jobs.
+- Mistakes that could make a wrong rule count as proved go first.
+- Results are saved as they come, so that the run can continue after a crash.
+- A timeout does not count as caught. Those are repeated at the end, when the computer is less busy.
+- **The report** says how many were caught, missed, timed out and did not run. Tests are added for the missed ones that could make a wrong rule count as proved. Then only the missed mistakes are repeated.
+
+The full run of [the changed rules](#random-inputs-and-the-prover) can run the same way, with a limit of 10 hours of its own.
 
 ## Development †
 

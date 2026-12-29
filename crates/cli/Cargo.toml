@@ -23,6 +23,7 @@ isa-or1k.workspace = true
 isa-riscv.workspace = true
 isa-spec.workspace = true
 model.workspace = true
+prover.workspace = true
 rules.workspace = true
 serde_json.workspace = true
 toy-isas.workspace = true

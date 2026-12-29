@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet,
-    number::{Number, NumberOperator},
-    operation::{OPERATIONS, Operation},
+    number::{Constants, Number, NumberOperator},
+    operation::{Binary, OPERATIONS, Operation},
+    register_name,
     registers::{Overlap, Registers},
 };
 use isa_spec::isa_specification::ArchitecturalRegister;
@@ -18,7 +19,6 @@ use crate::{
     arrays::Arrays,
     description::{Classes, constraint_list, early_clobber, let_in},
     forms, names,
-    sequence::Sequence,
     template::template,
 };
 
@@ -35,12 +35,15 @@ pub(crate) fn emit_td(
     let mut text =
         String::from("// Rules whose instructions pass a value in a fixed register or in flags.\n");
     let mut seen = HashSet::new();
+    let rules = rule_set.map_or(&[][..], |set| &set.rules);
+    let copying = Copying::all(model, rules)?;
     for rule in rule_set.iter().flat_map(|set| &set.rules) {
         let in_rule = |error| format!("rule `{}`: {error}", rule.name);
         let layout = RuleLayout::analyze(model, rule).map_err(in_rule)?;
         if !layout.needs_pseudo {
             continue;
         }
+        check_copies(model, &copying, rule, &layout).map_err(in_rule)?;
         let opcode = names::pseudo(&rule.name);
         if !seen.insert(opcode.clone()) {
             return Err(in_rule(format!("another rule is also named {opcode}")));
@@ -78,8 +81,7 @@ struct RuleLayout {
     result_slot: Option<usize>,
     /// Virtual slot names in order: pattern regs, optional `$dst`, temporaries.
     slots: Vec<String>,
-    /// True if steps pass a value in a fixed register or flags between steps, or
-    /// if the rule is a branch. Later passes reverse and move whole branches.
+    /// See [`Rule::is_pseudo`].
     needs_pseudo: bool,
     /// For pseudo rules: maps each slot in `slots` to its operand index on the
     /// pseudo-instruction (outs first, then ins).
@@ -149,7 +151,7 @@ impl RuleLayout {
             return Err("rule uses too many virtual register slots".into());
         }
 
-        let needs_pseudo = root_op == Operation::Branch || sequence(model, rule).passes_value;
+        let needs_pseudo = rule.is_pseudo(model);
         let mut slot_to_pseudo_op = vec![];
         let mut pseudo_outs = vec![];
         let mut pattern_reg_classes = vec![];
@@ -427,30 +429,161 @@ impl RuleLayout {
     }
 }
 
+/// A rule that can copy one register to another without a third one.
+struct Copying {
+    from: Vec<ArchitecturalRegister>,
+    to: Vec<ArchitecturalRegister>,
+    /// Whether it changes nothing else.
+    keeps_others: bool,
+}
+
+impl Copying {
+    fn all(model: &TargetModel, rules: &[Rule]) -> Result<Vec<Self>, String> {
+        let copying = rules.iter().map(|rule| Self::new(model, rule));
+        Ok(copying
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
+    /// As in `RuleSelector::select`, which also tries to add 0.
+    fn new(model: &TargetModel, rule: &Rule) -> Result<Option<Self>, String> {
+        let from = match &rule.pattern {
+            Node::Operation(Operation::Copy, operands) => &operands[0],
+            Node::Operation(Operation::Binary(Binary::Add), operands) => {
+                let constants = match &operands[1] {
+                    Node::Constant(name) => Constants::from([(name.clone(), 0)]),
+                    Node::Number(number) if number.evaluate(&Constants::new())? == 0 => {
+                        Constants::new()
+                    }
+                    _ => return Ok(None),
+                };
+                if !rule.applies(model, &constants)? {
+                    return Ok(None);
+                }
+                &operands[0]
+            }
+            _ => return Ok(None),
+        };
+        // An operand that is changed in another register needs a copy itself.
+        let mut operands = rule.steps().iter().flat_map(|step| &step.operands);
+        let needs_copy = operands.any(|operand| {
+            matches!(operand, Operand::Register { input: Some(a), output: Some(b) } if a != b)
+        });
+        if matches!(rule.action, Action::Rewrite(_)) || rule.is_pseudo(model) || needs_copy {
+            return Ok(None);
+        }
+        let registers = Registers::new(model, rule)?;
+        let class = |name: &str| {
+            let mut classes = registers.classes();
+            classes
+                .find(|(value, _)| *value == name)
+                .map(|(_, class)| class.to_vec())
+        };
+        let from = match from {
+            Node::Register(name) => (class(name), name.as_str()),
+            Node::Fixed(register) => (Some(vec![*register]), RESULT),
+            _ => return Ok(None),
+        };
+        let to = rule
+            .into
+            .map_or_else(|| class(RESULT), |register| Some(vec![register]));
+        let mut names = registers.classes().map(|(name, _)| name);
+        let is_alone = names.all(|name| [from.1, RESULT].contains(&name));
+        Ok(match (from.0, to) {
+            (Some(from), Some(to)) if is_alone => Some(Self {
+                from,
+                to,
+                keeps_others: rule.changes(model).is_empty(),
+            }),
+            _ => None,
+        })
+    }
+}
+
+/// `RuleSelector::expand` copies the old value of an operand to its new register
+/// if these are not the same one. Between the instructions of a rule, this must
+/// not destroy a value in flags, so there must be a copy that changes nothing
+/// else. The compiler never takes another one.
+fn check_copies(
+    model: &TargetModel,
+    copying: &[Copying],
+    rule: &Rule,
+    layout: &RuleLayout,
+) -> Result<(), String> {
+    let operand = |place: &Place| match place {
+        Place::Virtual(name) => Some(usize::from(layout.slot_to_pseudo_op[layout.slot(name)])),
+        Place::Fixed(_) => None,
+    };
+    let outs = layout.pseudo_outs.len();
+    let class = |place: &Place| match (operand(place), place) {
+        (Some(index), _) if index < outs => layout.pseudo_outs[index].candidates.clone(),
+        (Some(index), _) => layout.pattern_reg_classes[index - outs].clone(),
+        (None, Place::Fixed(register)) => vec![*register],
+        (None, Place::Virtual(_)) => unreachable!("every value is an operand"),
+    };
+    for (index, step) in rule.steps().iter().enumerate() {
+        for changed in &step.operands {
+            let Operand::Register {
+                input: Some(old),
+                output: Some(new),
+            } = changed
+            else {
+                continue;
+            };
+            // LLVM puts operands in one register if they are the same or tied.
+            let is_tied = operand(new).is_some_and(|new| {
+                let tied = layout.pseudo_outs[new].tied_to;
+                operand(old) == Some(new) || tied.is_some_and(|k| operand(old) == Some(outs + k))
+            });
+            if is_tied {
+                continue;
+            }
+            for from in class(old) {
+                let missing = class(new).into_iter().find(|to| {
+                    from != *to
+                        && !copying.iter().any(|copy| {
+                            (index == 0 || copy.keeps_others)
+                                && copy.from.contains(&from)
+                                && copy.to.contains(to)
+                        })
+                });
+                if let Some(to) = missing {
+                    let name = |register| register_name(model, register);
+                    let without = match index {
+                        0 => "without another register",
+                        _ => "without changing anything else, such as flags",
+                    };
+                    return Err(format!(
+                        "`{}` changes a register that may have to be copied first, but no rule \
+                         copies {} to {} {without}",
+                        model.syntax.forms[step.form].form.name,
+                        name(from),
+                        name(to),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses rules that need others which are not there, for `vb check-rules`.
+pub fn check(model: &TargetModel, set: &RuleSet) -> Result<(), String> {
+    emit_td(
+        model,
+        Some(set),
+        &mut Classes::new(model),
+        &mut Files::new(),
+    )
+}
+
 fn slot_index(slots: &[String], name: &str) -> usize {
     slots
         .iter()
         .position(|s| s == name)
         .expect("rule registers are checked")
-}
-
-/// What the rule's instructions do with the registers that it fixes.
-fn sequence(model: &TargetModel, rule: &Rule) -> Sequence {
-    let mut sequence = Sequence::default();
-    for step in rule.steps() {
-        let (mut reads, mut writes) = (vec![], vec![]);
-        for operand in &step.operands {
-            if let Operand::Register { input, output } = operand {
-                for (place, registers) in [(input, &mut reads), (output, &mut writes)] {
-                    if let Some(Place::Fixed(register)) = place {
-                        registers.push(*register);
-                    }
-                }
-            }
-        }
-        sequence.add(model, step.form, reads, writes);
-    }
-    sequence
 }
 
 fn emit_rule_pseudo(
@@ -507,10 +640,9 @@ fn emit_rule_pseudo(
     let is_barrier = last_transfer.is_some_and(|t| !t.conditional);
 
     // As for a single instruction.
-    let has_other_effects = rule
-        .steps()
-        .iter()
-        .any(|s| !model::does_only_its_effects(&model.syntax.forms[s.form]));
+    let has_other_effects = rule.steps().iter().any(|s| {
+        !model::does_only_its_effects(model.syntax.forms[s.form].form, &model.instructions[s.form])
+    });
 
     let flags = [
         ("hasSideEffects", has_other_effects),
@@ -521,12 +653,7 @@ fn emit_rule_pseudo(
         ("isBarrier", is_barrier),
     ];
     let flags = flags.into_iter().filter(|(_, value)| *value);
-    let properties = let_in(
-        model,
-        &sequence(model, rule),
-        0,
-        flags.map(|(name, _)| name),
-    )?;
+    let properties = let_in(model, &rule.sequence(model), 0, flags.map(|(name, _)| name))?;
 
     let list = |marker: &str, items: &[String]| {
         format!("({marker} {})", items.join(", ")).replace(" )", ")")
@@ -630,6 +757,11 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
         Some(register) => names::register_of(model, register)?,
         None => "0".into(),
     };
+    let changed = rule
+        .changes(model)
+        .into_iter()
+        .map(|register| names::register_of(model, register));
+    let changed = arrays.add("MCPhysReg", changed.collect::<Result<Vec<_>, _>>()?);
     let pseudo_operands = layout.slot_to_pseudo_op.iter().map(ToString::to_string);
     let pseudo_operands = arrays.add("uint8_t", pseudo_operands);
     let mut overlaps = vec![];
@@ -645,7 +777,7 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
     }
     let overlaps = arrays.add("RuleOverlap", overlaps);
     Ok(format!(
-        "{{{}, {pseudo}, {}, {into}, {}, {}, {}, {}, {}, {}, \
+        "{{{}, {pseudo}, {}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
          {pseudo_operands}, {overlaps}, {pattern}, {condition}, {steps}, {replacement}}}",
         names::string(&rule.name),
         matches!(rule.action, Action::Rewrite(_)),
@@ -862,14 +994,20 @@ mod tests {
 
     use super::*;
 
+    const COPY_ON_TOYSHORT: &str = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a\n";
+
     /// The definitions in `Rules.td` for a toy ISA and rules.
     fn pseudos(isa: &str, rules: &str) -> String {
+        try_pseudos(isa, rules).unwrap()
+    }
+
+    fn try_pseudos(isa: &str, rules: &str) -> Result<String, String> {
         let mut toys = toy_isas::all().into_iter();
         let (machine, abi) = toys.find(|(machine, _)| machine.name == isa).unwrap();
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let rules = RuleSet::parse(&model, rules).unwrap();
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
-        files.remove("Rules.td").unwrap()
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules))?;
+        Ok(files.remove("Rules.td").unwrap())
     }
 
     #[test]
@@ -927,7 +1065,8 @@ mod tests {
         let rules = |c| {
             format!(
                 "select branch_sum\n  (branch (eq (add $a $b) {c}) @l)\n  \
-                 ADD rd=$a -> $t rs=$b\n  CMP rs=$t rb={c}\n  BEQ target=@l\n"
+                 ADD rd=$a -> $t rs=$b\n  CMP rs=$t rb={c}\n  BEQ target=@l\n\
+                 {COPY_ON_TOYSHORT}"
             )
         };
         let cases = [
@@ -948,13 +1087,32 @@ mod tests {
         }
     }
 
+    const BRANCH_TWICE: &str = "select branch_twice\n  (branch (eq (add $a $b) $c) @l)\n  \
+         ADD rd=$a -> $t rs=$b\n  ADD rd=$t -> $u rs=$c\n  CMP rs=$u rb=$t\n  \
+         BEQ target=@l\n";
+
+    /// Flags are in use only after the first instruction of a rule.
+    #[test]
+    fn copies_can_change_flags_only_before_a_rule() {
+        let with_flags = [COPY_ON_TOYSHORT, "  CMP rs=$dst rb=$dst\n"].concat();
+        let once = "select branch_sum\n  (branch (eq (add $a $b) $a) @l)\n  \
+             ADD rd=$a -> $t rs=$b\n  CMP rs=$t rb=$a\n  BEQ target=@l\n";
+        // This one needs a copy itself.
+        let add = "select add_constant\n  (add $a #c)\n  ADDI rd=$a -> $dst imm=c\n";
+        let error = |rule: &str, other: &str| {
+            let result = try_pseudos("toyshort", &[rule, other].concat());
+            result.expect_err("the copy is missing")
+        };
+        assert!(try_pseudos("toyshort", &[once, &with_flags].concat()).is_ok());
+        assert!(error(BRANCH_TWICE, &with_flags).contains("such as flags"));
+        assert!(error(once, add).contains("without another register"));
+        assert!(error(once, "").contains("without another register"));
+    }
+
     #[test]
     fn keeps_a_value_that_is_needed_again() {
         // $u cannot replace $t, which the comparison reads.
-        let rule = "select branch_twice\n  (branch (eq (add $a $b) $c) @l)\n  \
-             ADD rd=$a -> $t rs=$b\n  ADD rd=$t -> $u rs=$c\n  CMP rs=$u rb=$t\n  \
-             BEQ target=@l\n";
-        let text = pseudos("toyshort", rule);
+        let text = pseudos("toyshort", &[BRANCH_TWICE, COPY_ON_TOYSHORT].concat());
         assert!(
             text.contains("(outs Registers2:$t0, Registers2:$t1)"),
             "{text}"
@@ -971,6 +1129,10 @@ mod tests {
         let model = TargetModel::derive(&machine, &abi).unwrap();
         // The flags keep the instructions together.
         let rules = "
+            select copy
+              (copy $a)
+              MOV_R rd=$dst rm=$a
+
             select product
               (mul $a $b)
               MUL rd=$product rm=$a rs=$b
@@ -1105,6 +1267,10 @@ mod tests {
               CMP_R rn=$a rm=$b
               MOV_R rd=$t rm=$c
               UMLAL_COND rdlo=$t -> $low rdhi=$t -> $dst rm=$c rs=$d cond=eq
+
+            select copy
+              (copy $a)
+              MOV_R rd=$dst rm=$a
             ";
         let rules = RuleSet::parse(&model, rule).unwrap();
         assert!(

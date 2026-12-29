@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::{
     Action, Node, Rule, RuleSet,
     check::unusable,
-    compiler::{Answer, Compiler, Free, Register, Tree},
+    compiler::{Answer, Compiler, Free, Register, Stage, Tree},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
     paths::name as constant_name,
@@ -387,23 +387,43 @@ impl Wants<'_> {
         special.map(|register| register.filter(|register| !self.model.is_allocatable(*register)))
     }
 
+    /// The two registers that a far jump borrows: the first that are not reserved.
+    /// The frame pointer is, in functions that need one, so there can be two
+    /// choices.
+    fn borrowed(&self) -> Vec<Vec<ArchitecturalRegister>> {
+        let registers = &self.model.abi.registers;
+        let choices = [false, true].map(|has_frame_pointer| {
+            let roles = registers.roles.iter().map(|role| role.register);
+            let free = roles.filter(|register| {
+                let is_reserved = has_frame_pointer && *register == registers.frame_pointer;
+                self.model.is_allocatable(*register) && !is_reserved
+            });
+            free.take(2).collect()
+        });
+        let mut choices = choices.to_vec();
+        choices.dedup();
+        choices
+    }
+
     fn frame(&mut self, name: &str, pattern: &str, comment: &str, tasks: Vec<Task>) {
         self.add(Section::Frame, Need::Frame(tasks), name, pattern, comment);
     }
 
     /// `copyRegister` in `FrameLowering.cpp` needs instructions that use no other
-    /// register. `selectCopy` in `InstructionSelector.cpp` still can choose
+    /// register. LLVM makes most of these copies while it expands
+    /// pseudo-instructions. The one for the frame pointer is part of the
+    /// prologue and the epilogue. `selectCopy` in `InstructionSelector.cpp` still can choose
     /// registers for copies of the stack pointer, so those only copy it to and from
     /// the frame pointer later.
     fn copies(&mut self) {
         let registers = &self.model.abi.registers;
         let (sp, fp) = (registers.stack_pointer, registers.frame_pointer);
-        let alone = |from, to| Task {
+        let alone = |from, to, stage| Task {
             text: format!("from `{}` to `{}`", self.name(from), self.name(to)),
             tree: Tree::Value(Register::Physical(from)),
             limits: None,
             result: Some(to),
-            free: Free::Only(vec![]),
+            free: Free::Only(vec![], stage),
         };
         let chosen = |tree, result| Task {
             text: "with a register that LLVM chooses".into(),
@@ -417,7 +437,9 @@ impl Wants<'_> {
         let between = |from: &[_], to: &[_]| -> Vec<_> {
             let pairs = from.iter().flat_map(|a| to.iter().map(move |b| (*a, *b)));
             let pairs = pairs.filter(|(from, to)| from != to);
-            pairs.map(|(from, to)| alone(from, to)).collect()
+            pairs
+                .map(|(from, to)| alone(from, to, Stage::DuringExpansion))
+                .collect()
         };
         let any = &self.any;
         let stack = self.name(sp);
@@ -432,7 +454,7 @@ impl Wants<'_> {
                 format!("(copy {stack})"),
                 vec![
                     chosen(Tree::Value(Register::Physical(sp)), None),
-                    alone(sp, fp),
+                    alone(sp, fp, Stage::BeforeExpansion),
                 ],
             ),
             (
@@ -440,7 +462,7 @@ impl Wants<'_> {
                 format!("(copy $a) -> {stack}"),
                 vec![
                     chosen(Tree::Value(Register::Virtual(0)), Some(sp)),
-                    alone(fp, sp),
+                    alone(fp, sp, Stage::BeforeExpansion),
                 ],
             ),
         ];
@@ -481,7 +503,7 @@ impl Wants<'_> {
                 tree: at(sp, Tree::Constant(Number::Literal(step))),
                 limits: None,
                 result: Some(sp),
-                free: Free::Only(vec![]),
+                free: Free::Only(vec![], Stage::BeforeExpansion),
             };
             let name = format!("adding {step} to `{stack}`");
             let comment = "The compiler moves the stack pointer by other distances in several \
@@ -536,28 +558,41 @@ impl Wants<'_> {
             } else {
                 format!(" -> {register}")
             };
+            // A far jump saves and restores registers here too, and flags can be in
+            // use then.
+            let mut borrowed = vec![];
+            if register == "$a" {
+                borrowed = self.borrowed().concat();
+                let mut seen = HashSet::from([base]);
+                borrowed.retain(|register| seen.insert(*register));
+            }
             for (is_load, verb, pattern) in [
                 (false, "storing", format!("(store32 {slot} {register})")),
                 (true, "loading", format!("(load32 {slot}){into}")),
             ] {
-                let choices = registers
-                    .iter()
-                    .flat_map(|r| free.iter().map(move |f| (*r, f)));
-                let tasks = choices.map(|(register, free)| Task {
-                    text: format!("with `{}`", self.name(register)),
+                let task = |register, free: &Vec<_>, stage, reason| Task {
+                    text: format!("with `{}`{reason}", self.name(register)),
                     tree: access(is_load, at(base, Tree::unknown(0)), register),
                     limits: Some(slots_up_to(limit)),
                     result: is_load.then_some(register),
-                    free: Free::Only(free.clone()),
-                });
-                let tasks = tasks.collect();
+                    free: Free::Only(free.clone(), stage),
+                };
+                let choices = registers
+                    .iter()
+                    .flat_map(|r| free.iter().map(move |f| (*r, f)));
+                let tasks = choices.map(|(r, free)| task(r, free, Stage::BeforeExpansion, ""));
+                let far = borrowed.iter();
+                let far = far.map(|r| task(*r, &vec![], Stage::AfterExpansion, FAR_JUMP));
+                let tasks = tasks.chain(far).collect();
                 let name = format!("{verb} {what} near `{}`", self.name(base));
                 let comment = format!(
                     "For every multiple of 4 from 0 to {limit}. {}",
-                    if free == [vec![]] {
-                        ALONE
-                    } else {
+                    if borrowed.is_empty() {
                         "The instructions may need one other register."
+                    } else {
+                        "The instructions must not need another register. For a far jump, there \
+                         must be some that change nothing that can be in use, such as flags \
+                         between the instructions of another rule."
                     }
                 );
                 self.frame(&name, &pattern, &comment, tasks);
@@ -603,30 +638,28 @@ impl Wants<'_> {
             }
         }
 
-        // It borrows the first two registers, and jumps through the first.
-        let mut roles = abi.registers.roles.iter().map(|role| role.register);
-        let mut borrowed = || roles.find(|register| self.model.is_allocatable(*register));
-        if let (Some(first), Some(second)) = (borrowed(), borrowed()) {
-            let task = Task {
-                text: format!("in `{}`", self.name(first)),
-                tree: Tree::Symbol,
-                limits: None,
-                result: Some(first),
-                free: Free::Only(vec![second]),
-            };
-            let comment = "A jump that is too far for one instruction needs it. The instructions \
-                           may need one other register.";
-            self.frame(
-                "the address of a far jump",
-                "(value @s)",
-                comment,
-                vec![task],
-            );
-        }
+        // It jumps through the first of the registers that it borrows.
+        let choices = self.borrowed();
+        let choices = choices
+            .iter()
+            .filter_map(|registers| registers.split_first());
+        let tasks = choices.map(|(first, others)| Task {
+            text: format!("in `{}`{FAR_JUMP}", self.name(*first)),
+            tree: Tree::Symbol,
+            limits: None,
+            result: Some(*first),
+            free: Free::Only(others.to_vec(), Stage::AfterExpansion),
+        });
+        let comment = "A jump that is too far for one instruction needs it. The instructions may \
+                       need one other register. They must not change what can be in use, such as \
+                       flags between the instructions of another rule.";
+        let tasks = tasks.collect();
+        self.frame("the address of a far jump", "(value @s)", comment, tasks);
     }
 }
 
 const ALONE: &str = "The instructions must not need another register.";
+const FAR_JUMP: &str = " for a far jump, where nothing that is in use may change";
 const ADD: Operation = Operation::Binary(Binary::Add);
 
 /// Loads or stores a register.
@@ -974,7 +1007,12 @@ impl fmt::Display for WorkList {
                 true => "Instructions that rules can only use with care",
                 false => "Instructions that no rule can use",
             };
-            writeln!(f, "\n{title}: {}.\n  Reason: {reason}.", names.join(", "))?;
+            writeln!(
+                f,
+                "\n{title}: {}.\n  Reason: {}.",
+                names.join(", "),
+                reason.trim_end_matches('.')
+            )?;
         }
         Ok(())
     }

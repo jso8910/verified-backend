@@ -195,6 +195,8 @@ struct Seen {
     written: BTreeSet<Place>,
     unwritten: BTreeSet<Place>,
     loads_or_stores: BTreeSet<usize>,
+    /// The manual did not define what a run did.
+    undefined: bool,
     transferred: bool,
     /// Went where the model says.
     arrived: bool,
@@ -331,6 +333,16 @@ impl<'m> Checker<'m> {
                     prepared.delay_slots(),
                     "{context}: slots"
                 );
+            }
+            // Only these states have the right values in hard-wired registers,
+            // without which another case could happen.
+            let close = TestState::close(model, 4, &mut self.rng);
+            if let Ok(writes) = prepared.writes(&close)
+                && let Some(reason) = writes.undefined()
+            {
+                let is_listed = facts.undefined.iter().any(|listed| listed == reason);
+                assert!(is_listed, "{context}: an unlisted undefined case, {reason}");
+                seen.undefined = true;
             }
             // Only alignment can fail, and the model does not cover it.
             let Ok(writes) = prepared.writes(&state) else {
@@ -572,6 +584,10 @@ impl<'m> Checker<'m> {
                 "{name}: memory access {index} never happens"
             );
         }
+        assert!(
+            model.undefined.is_empty() || seen.undefined,
+            "{name}: no undefined case ever happens"
+        );
         if let Some(transfer) = &model.transfer {
             assert!(seen.transferred, "{name}: never transfers");
             // Loaded targets are often unaligned.
@@ -620,6 +636,8 @@ impl<'m> Checker<'m> {
             let bits = order.bits_from_bytes(bytes);
             isa_spec::bit::BitPattern::new(bits).to_int() as u64
         };
+        // The linker can change an operand only if the form has other values of it.
+        let samples: Vec<_> = (0..40).map(|_| self.operands(form)).collect();
         for (index, relocation) in self.model.abi.elf.relocations.iter().enumerate() {
             let endianness = match relocation.byte_order {
                 ByteOrder::Data => machine.data_endianness,
@@ -665,7 +683,8 @@ impl<'m> Checker<'m> {
                 } else {
                     first >= operand.operand.low_zeros.into()
                 };
-                let expected = fits && linear && bits == patched && whole;
+                let varies = samples.iter().any(|values| values[i] != samples[0][i]);
+                let expected = fits && linear && varies && bits == patched && whole;
                 assert_eq!(listed, expected, "{context}");
                 if !listed {
                     continue;
@@ -913,10 +932,69 @@ impl Step {
             | EvalError::ConflictingMemoryWrite { .. } => RequirementKind::DistinctWrites,
             _ => panic!("{decoded:?}: {error}"),
         })?;
+        if self.loses_access(model, state, &writes) {
+            return Err(RequirementKind::Accesses);
+        }
         match writes.undefined() {
             Some(reason) => Err(RequirementKind::Defined(reason.into())),
             None => Ok(writes),
         }
+    }
+}
+
+/// The raw values with which a register operand names a hard-wired register, and
+/// all others.
+pub fn registers(model: &TargetModel, form: usize, operand: usize) -> (Vec<u64>, Vec<u64>) {
+    let resolved = &model.syntax.forms[form].operands[operand];
+    if resolved.operand.kind != OperandKind::Register {
+        return (vec![], vec![]);
+    }
+    let named = &model.instructions[form].operands[operand].registers;
+    let is_hard_wired = |r| model.abi.registers.constant(r).is_some();
+    let (hard_wired, others): (Vec<_>, Vec<_>) = named
+        .iter()
+        .partition(|(_, register)| is_hard_wired(*register));
+    let raw = |named: Vec<&(i64, _)>| {
+        let raw = named.iter().map(|(value, _)| resolved.encode(*value));
+        raw.collect::<Result<_, _>>().unwrap()
+    };
+    (raw(hard_wired), raw(others))
+}
+
+impl Step {
+    /// Whether the instruction accesses more memory if a hard-wired register in
+    /// an operand is replaced by another one. `writes` is what it does now.
+    fn loses_access(&self, model: &TargetModel, state: &TestState, writes: &WriteSet) -> bool {
+        let state = state.clone();
+        let accessed = |writes: &WriteSet| state.take_loads().len() + writes.memory().len();
+        let run = |step: &Self| {
+            let decoded = step.decoded(model)?;
+            let prepared = PreparedInstruction::for_machine(&decoded, model.machine).unwrap();
+            Some(prepared.writes(&state))
+        };
+        state.take_loads();
+        run(self);
+        let now = accessed(writes);
+        let facts = &model.instructions[self.form].operands;
+        (0..self.raw.len()).any(|position| {
+            let (hard_wired, others) = registers(model, self.form, position);
+            if !hard_wired.contains(&self.raw[position]) {
+                return false;
+            }
+            // Some can be impossible together with the other operands.
+            others.iter().step_by(7).any(|raw| {
+                let mut other = self.clone();
+                other.raw[position] = *raw;
+                state.take_loads();
+                match run(&other) {
+                    Some(Ok(writes)) => accessed(&writes) > now,
+                    // It gets to an access that did not happen before. But another
+                    // base register just gives another address.
+                    Some(Err(EvalError::Memory { .. })) => !facts[position].access.read,
+                    _ => false,
+                }
+            })
+        })
     }
 }
 

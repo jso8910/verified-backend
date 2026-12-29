@@ -8,7 +8,8 @@
 #
 # mc and required build the targets of all known ISAs at once, so testing the next
 # ISA builds nothing. Each has an LLVM build of its own. llvm/README.md and
-# build-llvm.sh explain the build.
+# build-llvm.sh explain the build. They wait for their turn, and have a memory
+# limit: see heavy.sh.
 #
 # VB_BUILD  the name of the LLVM build, by default that of this directory
 set -euo pipefail
@@ -44,6 +45,7 @@ model)
     fi
     ;;
 mc | required)
+    [[ ${VB_HEAVY-} ]] || exec scripts/heavy.sh scripts/e2e.sh "$@"
     cargo build --quiet --package cli
     vb=${CARGO_TARGET_DIR:-target}/debug/vb
     known=$("$vb" list)

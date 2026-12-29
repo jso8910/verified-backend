@@ -1,6 +1,6 @@
 # Architecture
 
-**State: the deterministic parts are built. The prover has only its base, and the LLM harnesses are not built.**
+**State: the deterministic parts are built. The prover decides about single rules, but nothing uses its answers yet. The LLM harnesses are not built.**
 
 ## What it does
 
@@ -29,9 +29,9 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
 | Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built, except for finding out what an ISA can do |
-| Prover | `crates/model/src/sequence.rs` and `isa_spec::claim` are its base | [Prover](prover.md) | Only the base |
+| Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
 | LLM harnesses | | [Harnesses](harnesses.md) | Not built |
-| Instruction costs | | [Instruction costs](instruction-costs.md) | Proposed |
+| Instruction costs | | [Instruction costs](instruction-costs.md) | Approved, not built |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
 | Toy ISAs | `crates/toy-isas` | [Toy ISAs](toy-isas.md) | Built |
@@ -43,6 +43,7 @@ ISA specifications, ABIs, the evaluator and the interface to Z3 are in [isa-spec
 
 Pages about the project as a whole:
 
+- [What a proof depends on](trust.md): what must be right for a proof to mean anything, and what no proof covers
 - [Decisions](decisions.md): what is decided
 - [Questions](questions.md): what is open, and waits for the designer
 - [Next steps](next-steps.md): what to build, in which order
@@ -68,7 +69,7 @@ Two principles hold everywhere:
 
 ## What is trusted
 
-Nothing in a generated target is proved yet. When the prover exists, each rule will be, but not the backend as a whole. [The prover's page](prover.md#what-is-trusted) lists what stays trusted.
+Generated targets still use rules without asking for a proof. Later, each rule must be proved, but not the backend as a whole. [What a proof depends on](trust.md) lists what stays trusted, how well it is checked, and what no proof covers.
 
 ## How to test
 

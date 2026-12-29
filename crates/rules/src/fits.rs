@@ -14,7 +14,7 @@ use isa_spec::{
 use model::{
     TargetModel,
     conditions::{all, any, both, either, negate},
-    is_possible,
+    encodable,
 };
 
 use crate::{
@@ -103,7 +103,7 @@ impl Rule {
                     None
                 });
             }
-            conditions.push(is_possible(&model.syntax.forms[step.form], &known));
+            conditions.push(encodable(&model.syntax.forms[step.form], &known));
         }
         Ok(all(conditions))
     }

@@ -1,19 +1,19 @@
 # Instruction costs
 
-**State: a proposal, not approved and not built.** Until the designer approves these numbers, [every instruction costs 1](decisions.md#combining-). Approval is question [Q37](questions.md#q37-costs-of-instructions).
+**State: approved on 29 December 2026, and not built.** Until it is built, every instruction costs 1. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
 
 ## What it does
 
-Gives each kind of instruction a cost, so that the tool can compare two ways to write the same expression, and weight the executed instructions of the benchmark programs. [Costs](harnesses.md#costs) says where the numbers are used.
+Gives each kind of instruction a cost on one processor, so that the tool can compare two ways to write the same expression, and weight the executed instructions of the benchmark programs. [Costs](harnesses.md#costs) says where the numbers are used.
 
 ## How it works
 
 A cost is the number of clock cycles by which the instruction makes the program longer, on one published processor for each ISA. All tables assume:
 
 - Memory answers without waiting, and a cache always has the data.
-- Every number is the same for all operand values. Where the real time depends on them, the table says which case was chosen.
+- Every number is the same for all operand values, except for ARM's multiplications and for instructions with a condition. Where the real time of another one depends on its operands, the table says which case was chosen.
 - A no-operation in a delay slot is an instruction of its own, so the branch does not include it.
-- Another processor with the same ISA can have very different numbers.
+- Another processor with the same ISA can have very different numbers. So each table carries the name of its processor, and [an ISA can have several](decisions.md#costs-of-instructions). Today each has at most one, which is the default.
 
 ### RV32IM
 
@@ -29,6 +29,7 @@ The [Ibex](https://github.com/lowRISC/ibex) core in its default configuration: t
 | `jal`, `jalr` | 2 | At least 1 |
 | Branch, taken | 3 | At least 2 |
 | Branch, not taken | 1 | 0 |
+| `fence`, `fence.tso` | 1 | Not named. The code says "FENCE is treated as a NOP" (`rtl/ibex_decoder.sv`, line 651) |
 
 Source: `doc/03_reference/pipeline_details.rst`, "Multi- and Single-Cycle Instructions", revision `35c95d7`. Another page of the same manual says that a division takes 37 cycles in all, so 37 is possible too.
 
@@ -52,7 +53,7 @@ The ARM7TDMI. The manual counts sequential (S), non-sequential (N) and internal 
 | Any other instruction that writes the PC | 2 more | + S + N |
 | Any instruction whose condition is false | 1 | S |
 
-`m` depends on the last factor: 1 if it fits in 8 bits, 2 for 16, 3 for 24, and otherwise 4. A leading sign counts like leading zeros. The table uses m = 2, because small factors are common in programs. That is an assumption and not a measurement. With m = 4, each multiplication costs 2 more.
+`m` depends on the last factor: 1 if it fits in 8 bits, 2 for 16, 3 for 24, and otherwise 4. For `umull` and `umlal`, only leading zeros count. For the others, leading ones count too, as in a small negative number (ARM7TDMI data sheet, section 4.8.3, corrected on 29 December 2026). The table shows m = 2, which is used until the real sizes are measured. [After that](decisions.md#costs-of-instructions), the simulator uses the exact m, and a comparison of two sides of a rule the average.
 
 Source: ARM7TDMI Technical Reference Manual, ARM DDI 0210C, Table 6-23 on pages 6-28 and 6-29. `bx` is from section 6.4.
 
@@ -64,12 +65,13 @@ The OR1200, the original open core.
 |---|---|---|
 | Calculations, comparisons, shifts and rotations | 1 | 1 |
 | `l.mul` and other multiplications | 3 | 3 |
-| `l.div`, `l.divu` | 32 | Not implemented |
+| `l.div`, `l.divu` | 32 | 32 |
 | Loads | 2 | 2, if the cache has the data |
 | Stores | 1 | 1, if the cache has the data |
 | Jumps and branches | 1 | "Others: 1". The delay slot counts on its own. |
+| `l.nop` | 1 | "Others: 1" |
 
-Source: OpenRISC 1200 IP Core Specification, revision 0.6 preliminary, April 2001, Table 8 on page 31, and the text on the load/store unit. This revision cannot divide. The 32 comes from the documentation of the newer mor1kx core, "Serial, 32-cycle serial division", revision `e0b2993`. The same page describes a multiplier with three cycles, like the OR1200.
+Source: OpenRISC 1200 IP Core Specification (preliminary draft) in [openrisc/or1200](https://github.com/openrisc/or1200), revision `83ac6b4`, `doc/openrisc1200_spec.pdf` (version 0.13), Table 3.2 on page 16, and sections 3.2.4 and 3.3.1 for loads and stores. All numbers were checked against it on 29 December 2026. A multiplication can also take 32 cycles if the core is built with the serial multiplier. The default is the parallel one (`rtl/verilog/or1200_defines.v`).
 
 ### Lanai
 
@@ -79,6 +81,7 @@ No public manual gives timings. The numbers come from LLVM's own Lanai backend, 
 |---|---|---|
 | Calculations, `popc`, `leadz`, `trailz`, `sel` | 1 | Latency 1 |
 | Loads | 2 | Latency 2 |
+| Loads that write the PC, such as the normal return from a function | 2 | No timing given. They are a load (2) and a jump (1), and the higher cost counts. |
 | Stores of a word | 1 | Uses the memory unit for 1 cycle |
 | Stores of 8 or 16 bits | 2 | Uses the memory unit for 2 cycles |
 | Jumps and branches | 1 | No timing given. The delay slot counts on its own. |
@@ -95,4 +98,4 @@ The numbers decide which correct code is preferred. A wrong number can make prog
 
 ## How to test
 
-Not built. The tool must refuse a table that leaves out an instruction form or names one that does not exist, and a test must show that the default is 1.
+Not built. If there are published numbers of cycles for a real processor, such as Ibex, the simulator's cycles are compared with them once, and the difference is logged. The tool must refuse a table that leaves out an instruction form or names one that does not exist, and a test must show that the default is 1.

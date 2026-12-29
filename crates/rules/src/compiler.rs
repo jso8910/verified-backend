@@ -11,6 +11,7 @@
 //! them.
 use std::{collections::BTreeMap, rc::Rc};
 
+use isa_abi::registers::Preservation;
 use isa_spec::{
     instruction_semantics::{Expr, bool_const, constant, equal as same, extract},
     isa_specification::ArchitecturalRegister,
@@ -130,6 +131,22 @@ fn equal(a: &Number, b: &Number) -> Number {
     Number::Binary(NumberOperator::Equal, a, b)
 }
 
+/// How far LLVM is with pseudo-instructions. Later, fewer rules apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// They will still be expanded, and no flag is in use between two
+    /// instructions.
+    BeforeExpansion,
+    /// `useAfterExpansion` with nothing in use. Reserved registers always are.
+    DuringExpansion,
+    /// `useAfterExpansion` at the end of a block, where LLVM knows what is in use.
+    /// That can be what the instructions of a rule pass to each other, if it is no
+    /// branch. Branches are expanded later.
+    AfterExpansion,
+    /// `useAfterExpansion` where everything can be in use.
+    InsideRule,
+}
+
 /// Which registers a selector can take, besides those that the program gives.
 #[derive(Clone, Debug)]
 pub enum Free {
@@ -137,7 +154,7 @@ pub enum Free {
     /// finds them later. `is_allocated` says that the others are chosen.
     New { is_allocated: bool },
     /// Only these, after `useOnly`.
-    Only(Vec<ArchitecturalRegister>),
+    Only(Vec<ArchitecturalRegister>, Stage),
 }
 
 /// How far a selector is: for which constants, and with which registers left.
@@ -171,6 +188,10 @@ struct Prepared<'a> {
     /// The pattern's operations that commute, by their address. The compiler
     /// numbers them in this order.
     commuting: Vec<*const Node>,
+    /// Whether its instructions stay together until LLVM expands them.
+    is_pseudo: bool,
+    /// The last stage at which it applies.
+    latest: Stage,
 }
 
 /// What the parts of a pattern stand for.
@@ -200,11 +221,9 @@ pub struct Answer {
     pub uses_branch: bool,
 }
 
-/// One use of the compiler's rules.
-struct Selector<'c> {
-    compiler: &'c Compiler<'c>,
-    /// Which rules there are.
-    is_used: &'c [bool],
+/// What a selector may do.
+#[derive(Clone, Copy, Debug)]
+struct Mode {
     makes_registers: bool,
     is_allocated: bool,
     /// The operation that uses the stack frame, if the program is one. Then
@@ -213,6 +232,15 @@ struct Selector<'c> {
     /// list are about them.
     frame_access: Option<Operation>,
     is_copying: bool,
+    stage: Stage,
+}
+
+/// One use of the compiler's rules.
+struct Selector<'c> {
+    compiler: &'c Compiler<'c>,
+    /// Which rules there are.
+    is_used: &'c [bool],
+    mode: Mode,
     /// How many copies are inside each other.
     copies: usize,
     next_register: u32,
@@ -224,7 +252,13 @@ struct Selector<'c> {
 }
 
 impl<'a> Prepared<'a> {
-    fn new(model: &TargetModel, rule: &'a Rule) -> Result<Self, String> {
+    /// `passed` has the fixed registers that can be in use between the instructions
+    /// of a rule after LLVM has expanded it.
+    fn new(
+        model: &TargetModel,
+        rule: &'a Rule,
+        passed: &[ArchitecturalRegister],
+    ) -> Result<Self, String> {
         let mut slots = vec![];
         let add = |slots: &mut Vec<String>, name: &str| {
             if slots.iter().all(|slot| slot != name) {
@@ -260,7 +294,24 @@ impl<'a> Prepared<'a> {
         }
         let commutes = |node: &&Node| matches!(node, Node::Operation(o, _) if o.commutes());
         let commuting = open.into_iter().filter(commutes);
+        let is_pseudo = rule.is_pseudo(model);
+        let changes = rule.changes(model);
+        let is_reserved = |register: &ArchitecturalRegister| {
+            let role = model.abi.registers.get(*register);
+            role.is_none_or(|role| role.preservation == Preservation::Reserved)
+        };
+        let is_passed = |register| passed.contains(register);
         Ok(Self {
+            is_pseudo,
+            latest: if is_pseudo || changes.iter().any(is_reserved) {
+                Stage::BeforeExpansion
+            } else if changes.iter().any(is_passed) {
+                Stage::DuringExpansion
+            } else if !changes.is_empty() {
+                Stage::AfterExpansion
+            } else {
+                Stage::InsideRule
+            },
             rule,
             slots,
             inputs,
@@ -469,9 +520,15 @@ fn swapped(operation: Operation) -> Operation {
 
 impl<'a> Compiler<'a> {
     pub fn new(model: &'a TargetModel, rules: &'a RuleSet) -> Result<Self, String> {
+        let is_passing = |rule: &&Rule| {
+            let is_branch = matches!(rule.pattern, Node::Operation(Operation::Branch, _));
+            rule.is_pseudo(model) && !is_branch
+        };
+        let passing = rules.rules.iter().filter(is_passing);
+        let passed: Vec<_> = passing.flat_map(|rule| rule.changes(model)).collect();
         let rules = rules.by_priority(model).into_iter();
         let prepared = rules.map(|rule| {
-            let prepared = Prepared::new(model, rule);
+            let prepared = Prepared::new(model, rule, &passed);
             prepared.map_err(|error| format!("{}: {error}", rule.name))
         });
         Ok(Self {
@@ -538,17 +595,20 @@ impl<'a> Compiler<'a> {
         result: Option<ArchitecturalRegister>,
         free: &Free,
     ) -> Result<Answer, String> {
-        let (makes_registers, is_allocated, free) = match free {
-            Free::New { is_allocated } => (true, *is_allocated, vec![]),
-            Free::Only(registers) => (false, true, registers.clone()),
+        let (makes_registers, is_allocated, free, stage) = match free {
+            Free::New { is_allocated } => (true, *is_allocated, vec![], Stage::BeforeExpansion),
+            Free::Only(registers, stage) => (false, true, registers.clone(), *stage),
         };
         let mut selector = Selector {
             compiler: self,
             is_used,
-            makes_registers,
-            is_allocated,
-            frame_access: tree.root().filter(|_| is_allocated),
-            is_copying: false,
+            mode: Mode {
+                makes_registers,
+                is_allocated,
+                frame_access: tree.root().filter(|_| is_allocated),
+                is_copying: false,
+                stage,
+            },
             copies: 0,
             next_register: 1 << 16,
             rewrites: vec![],
@@ -616,7 +676,13 @@ impl<'a> Compiler<'a> {
             return Ok(Some("no constants meet its conditions".into()));
         };
         for other in &self.rules[..index] {
-            if !other.serves(*root) || other.rule.into.is_some() || !is_wide(other.rule) {
+            // Later, when that one cannot apply any more, this one still can.
+            let is_earlier = other.latest < prepared.latest;
+            if !other.serves(*root)
+                || other.rule.into.is_some()
+                || !is_wide(other.rule)
+                || is_earlier
+            {
                 continue;
             }
             for found in other.matches(&tree)? {
@@ -749,7 +815,7 @@ impl Selector<'_> {
 
     /// `newRegister`. None if none is left.
     fn new_register(&mut self, state: &mut State) -> Option<Register> {
-        match self.makes_registers {
+        match self.mode.makes_registers {
             true => Some(self.new_virtual()),
             false if state.free.is_empty() => None,
             false => Some(Register::Physical(state.free.remove(0))),
@@ -814,8 +880,8 @@ impl Selector<'_> {
         let is_copy = matches!(*root, Tree::Operation(Operation::Copy, _));
         let is_virtual = !matches!(result, Some(Register::Physical(_)));
         let has_own_entry =
-            is_copy || is_virtual && (root.is_virtual() || root.root() != self.frame_access);
-        if self.frame_access.is_some() && self.makes_registers && has_own_entry {
+            is_copy || is_virtual && (root.is_virtual() || root.root() != self.mode.frame_access);
+        if self.mode.frame_access.is_some() && self.mode.makes_registers && has_own_entry {
             return Ok(Outcome {
                 done: vec![state],
                 failed: vec![],
@@ -827,11 +893,11 @@ impl Selector<'_> {
         }
         let start = state.clone();
         let mut outcome = self.apply_rules(&root, result, state)?;
-        if !self.is_copying && !outcome.failed.is_empty() {
+        if !self.mode.is_copying && !outcome.failed.is_empty() {
             self.fall_back(&root, result, &mut outcome)?;
         }
         // New registers never run out, so the cases need not stay apart.
-        if self.makes_registers && outcome.failed.is_empty() && !outcome.done.is_empty() {
+        if self.mode.makes_registers && outcome.failed.is_empty() && !outcome.done.is_empty() {
             outcome.done = vec![start];
         }
         self.copies -= usize::from(is_copy);
@@ -851,9 +917,9 @@ impl Selector<'_> {
         if *operation == Operation::Copy {
             let sum = vec![operands[0].clone(), Tree::small(0)];
             let sum = Rc::new(Tree::Operation(ADD, sum));
-            self.is_copying = true;
+            self.mode.is_copying = true;
             self.retry(outcome, |this, state| this.apply_rules(&sum, result, state))?;
-            self.is_copying = false;
+            self.mode.is_copying = false;
         }
         match operation {
             Operation::Compare(_) => self.retry(outcome, |this, mut state| {
@@ -962,7 +1028,10 @@ impl Selector<'_> {
         let mut outcome = Outcome::default();
         let State { mut path, free } = state;
         for (index, prepared) in compiler.rules.iter().enumerate() {
-            if !self.is_used[index] || !prepared.serves(*operation) {
+            if !self.is_used[index]
+                || !prepared.serves(*operation)
+                || prepared.latest < self.mode.stage
+            {
                 continue;
             }
             let can_write = match (prepared.rule.into, result) {
@@ -1032,9 +1101,9 @@ impl Selector<'_> {
         slots: &[Option<Register>],
         free: &[ArchitecturalRegister],
     ) -> bool {
-        let has_no_register = !self.makes_registers && free.is_empty();
+        let has_no_register = !self.mode.makes_registers && free.is_empty();
         let needs_copy = slots[..prepared.inputs].contains(&None);
-        !((self.is_copying || has_no_register) && needs_copy)
+        !((self.mode.is_copying || has_no_register) && needs_copy)
             && prepared.keeps_apart(self.compiler.model, slots)
             && !(has_no_register && slots.contains(&None))
     }
@@ -1057,7 +1126,7 @@ impl Selector<'_> {
                     next.push((state, slots));
                     continue;
                 }
-                let register = if self.makes_registers {
+                let register = if self.mode.makes_registers {
                     Some(self.new_virtual())
                 } else {
                     let fits = |register: &ArchitecturalRegister| {
@@ -1092,7 +1161,9 @@ impl Selector<'_> {
     }
 
     /// `insert`: after register allocation, an operand that an instruction
-    /// changes is copied first.
+    /// changes is copied first. Inside a pseudo-instruction that happens when it is
+    /// expanded. If LLVM knows about the operand, the copy comes earlier and can be
+    /// any, but this asks for the same copy.
     fn copy_changed(
         &mut self,
         prepared: &Prepared,
@@ -1103,10 +1174,14 @@ impl Selector<'_> {
             done: vec![state],
             failed: vec![],
         };
-        if !self.is_allocated {
+        if !self.mode.is_allocated {
             return Ok(outcome);
         }
-        for step in prepared.rule.steps() {
+        for (index, step) in prepared.rule.steps().iter().enumerate() {
+            let stage = match index {
+                0 => Stage::DuringExpansion,
+                _ => Stage::InsideRule,
+            };
             for operand in &step.operands {
                 let Operand::Register {
                     input: Some(input),
@@ -1134,8 +1209,36 @@ impl Selector<'_> {
                     ));
                 }
                 let value = Rc::new(Tree::Value(from.expect("all slots are filled")));
-                outcome = self.then(outcome, |this, state| this.select(&value, to, state))?;
+                outcome = self.then(outcome, |this, state| match prepared.is_pseudo {
+                    true => this.copy_inside(&value, to, stage, state),
+                    false => this.select(&value, to, state),
+                })?;
             }
+        }
+        Ok(outcome)
+    }
+
+    /// A copy by the selector of `RuleSelector::expand`, which has no free register.
+    fn copy_inside(
+        &mut self,
+        value: &Rc<Tree>,
+        to: Option<Register>,
+        stage: Stage,
+        mut state: State,
+    ) -> Result<Outcome, String> {
+        let mode = Mode {
+            makes_registers: false,
+            is_allocated: true,
+            frame_access: None,
+            is_copying: false,
+            stage,
+        };
+        let mode = std::mem::replace(&mut self.mode, mode);
+        let free = std::mem::take(&mut state.free);
+        let mut outcome = self.select(value, to, state)?;
+        self.mode = mode;
+        for state in outcome.done.iter_mut().chain(&mut outcome.failed) {
+            state.free.clone_from(&free);
         }
         Ok(outcome)
     }
@@ -1196,7 +1299,7 @@ impl Selector<'_> {
         self.rewrites.pop();
         // Another branch or comparison can hide that a rewrite does not work. It is
         // a mistake all the same.
-        if self.makes_registers && !self.is_allocated {
+        if self.mode.makes_registers && !self.mode.is_allocated {
             self.fail(std::mem::take(&mut outcome.failed));
         }
         Ok(outcome)

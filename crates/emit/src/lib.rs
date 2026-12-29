@@ -13,7 +13,6 @@ pub mod names;
 pub mod operands;
 mod relocations;
 mod rules;
-mod sequence;
 mod template;
 
 use std::{
@@ -26,6 +25,8 @@ use ::rules::RuleSet;
 use model::TargetModel;
 
 use crate::template::template;
+
+pub use crate::rules::check as check_rules;
 
 /// File contents by path, relative to the target's directory.
 pub type Files = BTreeMap<String, String>;

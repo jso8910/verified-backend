@@ -2,11 +2,12 @@
 //! for every rule of the target on border and random constants.
 use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
 
+use isa_spec::syntax::AsmInstruction;
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
-use rules::{Node, Operand, Rule, RuleSet, number::Constants, select::operand_value};
+use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants, select::operand_value};
 
-use crate::tools::Tools;
+use crate::tools::{Tools, decode};
 
 const RANDOM_PER_RULE: usize = 200;
 
@@ -27,6 +28,50 @@ pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
 /// `scripts/e2e.sh ISA required` says so.
 pub fn only_required() -> bool {
     std::env::var_os("VB_ONLY_REQUIRED").is_some()
+}
+
+/// The rules that change flags and have a better one for the same pattern, each
+/// with the option that makes LLVM prefer it. A wrong use of it is then noticed.
+pub fn prefer_flags(isa: &str, model: &TargetModel) -> Vec<(Rule, String)> {
+    let rules = read(isa, model).rules.into_iter();
+    let rules = rules.filter(|rule| rule.name.ends_with("_with_flags"));
+    let triple = &model.names.triple;
+    rules
+        .map(|rule| {
+            let option = format!("-{triple}-test-preferred-rule={}", rule.name);
+            (rule, option)
+        })
+        .collect()
+}
+
+/// How often the code has the instructions of a rule one after the other, with
+/// its constants.
+pub fn count_uses(model: &TargetModel, rule: &Rule, mut code: &[u8]) -> usize {
+    let mut instructions = vec![];
+    while !code.is_empty() {
+        let decoded = decode(model, code);
+        // Words between the functions are no instructions.
+        let size = decoded.as_ref().map_or_else(
+            || model.machine.instruction_alignment as usize,
+            |(_, size)| *size,
+        );
+        instructions.push(decoded.map(|(instruction, _)| instruction));
+        code = &code[size.min(code.len())..];
+    }
+    let is_step = |(step, found): (&Step, &Option<AsmInstruction>)| {
+        let Some(found) = found else { return false };
+        let mut operands = step.operands.iter().zip(&found.operands);
+        found.form == step.form
+            && operands.all(|(operand, found)| match operand {
+                Operand::Number(number) => number.evaluate(&Constants::new()) == Ok(*found),
+                _ => true,
+            })
+    };
+    let steps = rule.steps();
+    let places = instructions.windows(steps.len());
+    places
+        .filter(|found| steps.iter().zip(*found).all(is_step))
+        .count()
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {

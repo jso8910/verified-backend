@@ -11,8 +11,8 @@ use isa_spec::{
 
 use crate::{
     Address, Base, Destination, Idiom, IdiomOperand, Idioms, InstructionModel, MemoryModel, Write,
+    accesses,
     context::{Context, number},
-    does_only_its_effects,
     form::{Form, offset},
     instruction::{Facts, aligned},
 };
@@ -82,7 +82,7 @@ pub(crate) fn nop(facts: &[Facts], syntax: &ResolvedSyntax) -> Result<Idiom, Str
         model.memory.is_empty()
             && model.transfer.is_none()
             && model.delay_slots == 0
-            && does_only_its_effects(facts.form.syntax)
+            && facts.does_only_its_effects()
     };
     let mut sizes: Vec<u8> = facts.iter().map(|f| f.model.size).collect();
     sizes.sort_unstable();
@@ -116,7 +116,8 @@ pub(crate) fn nop(facts: &[Facts], syntax: &ResolvedSyntax) -> Result<Idiom, Str
     Err("no instruction does nothing, so delay slots and padding cannot be filled".into())
 }
 
-/// The form with an idiom's operands. `None` if it cannot be encoded.
+/// The form with an idiom's operands. `None` if it cannot be encoded, or if the
+/// registers seem to remove an access to memory. An idiom must not make one.
 fn choose<'a>(form: &Form<'a>, operands: &[IdiomOperand]) -> Result<Option<Form<'a>>, String> {
     let raw = operands.iter().enumerate().map(|(i, operand)| {
         Ok(match operand {
@@ -124,7 +125,11 @@ fn choose<'a>(form: &Form<'a>, operands: &[IdiomOperand]) -> Result<Option<Form<
             IdiomOperand::Argument => None,
         })
     });
-    form.with_operands(&raw.collect::<Result<Vec<_>, String>>()?)
+    let raw = raw.collect::<Result<Vec<_>, String>>()?;
+    match accesses::conditions(form.context, form.syntax, &raw) {
+        Ok(conditions) if conditions.is_empty() => form.with_operands(&raw),
+        _ => Ok(None),
+    }
 }
 
 /// Operand values worth trying, in a fixed order.
@@ -282,7 +287,7 @@ impl<'s, 'a> Search<'s, 'a> {
         };
         let forms = self.facts.iter().enumerate();
         let mut forms: Vec<_> = forms
-            .filter(|(_, facts)| does_only_its_effects(facts.form.syntax))
+            .filter(|(_, facts)| facts.does_only_its_effects())
             .filter(|(_, facts)| can_store(&facts.model))
             .flat_map(|(i, facts)| arguments(facts).into_iter().map(move |a| (i, facts, a)))
             .collect();
@@ -412,7 +417,7 @@ impl<'s, 'a> Search<'s, 'a> {
     ) -> Result<Option<Idiom>, String> {
         let forms = self.facts.iter().enumerate();
         let mut forms: Vec<_> = forms
-            .filter(|(_, f)| f.model.transfer.is_none() && does_only_its_effects(f.form.syntax))
+            .filter(|(_, f)| f.model.transfer.is_none() && f.does_only_its_effects())
             .filter(|(_, f)| suitable(&f.model))
             .collect();
         forms.sort_by_key(|(_, facts)| simplicity(facts));
@@ -496,7 +501,7 @@ impl<'s, 'a> Search<'s, 'a> {
         };
         let forms = self.facts.iter().enumerate();
         let mut forms: Vec<_> = forms
-            .filter(|(_, f)| does_only_its_effects(f.form.syntax))
+            .filter(|(_, f)| f.does_only_its_effects())
             .filter(|(_, f)| f.model.transfer.is_some() || can_load_pc(f))
             .collect();
         forms.sort_by_key(|(_, facts)| (facts.model.transfer.is_none(), simplicity(facts)));

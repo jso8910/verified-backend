@@ -200,6 +200,52 @@ fn frame_entries() {
     );
 }
 
+/// Once LLVM expands pseudo-instructions, fewer rules apply.
+#[test]
+fn entries_after_expansion() {
+    // This one changes `$t` after its first instruction, and flags are in use then.
+    let late = "select add_late";
+    let with_flags = "select copy_with_flags";
+    // All copies that change nothing else, also by adding 0.
+    let clean = ["select copy", "select add_constant", "select add_negative"];
+    let and = |others: &[&'static str]| [&clean, others].concat();
+    let adds = "select add_constant\n (add $a #c)\n if c != 0\n ADD_I rd=$dst rn=$a imm=c\n\n\
+         select add_negative\n (add $a #c)\n if c != 0\n SUB_I rd=$dst rn=$a imm=-c\n\n";
+    let symbol = "select symbol\n (value @s)\n LDR_I_PCREL rd=$dst offset=pool(@s)\n \
+         CMP_I rn=$dst imm=0";
+    let load = "select load32_offset\n (load32 (add $a #c))\n CMP_I rn=$a imm=0\n \
+         LDR_I rd=$dst rn=$a offset=c";
+    check(
+        "arm7tdmi",
+        &[
+            // No flag is in use yet when LLVM makes most copies.
+            (&and(&[late]), adds, &[]),
+            // But nothing would expand the instructions of this one.
+            (&and(&[late, with_flags]), adds, &["a copy of a register"]),
+            (
+                &clean,
+                adds,
+                &[
+                    "`add` at any distance from `sp`",
+                    "`add` at any distance from `r11`",
+                ],
+            ),
+            (&["select symbol"], symbol, &["the address of a far jump"]),
+            (
+                &["select load32_offset"],
+                load,
+                &[
+                    "loading a register near `sp`",
+                    "loading a register near `r11`",
+                ],
+            ),
+        ],
+    );
+    // No rule there has a value in flags between its instructions, except for
+    // branches.
+    check("toyshort", &[(&["select symbol"], "", &[])]);
+}
+
 #[test]
 fn optional_entries() {
     check(

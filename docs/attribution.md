@@ -9,6 +9,7 @@
 - The meanings of the operations in `crates/rules` come from LLVM's documentation: `GenericOpcode.rst`, `LangRef.md`, and comments in `ISDOpcodes.h`. Claude wrote them as expressions. The stand-in rules for OpenRISC use well-known ways to count, swap and reverse bits in parallel, and to average without overflow, written again from memory.
 - [The work list](work-list.md) is written as JSON with [serde](https://github.com/serde-rs/serde) and [serde_json](https://github.com/serde-rs/json), both under MIT or Apache-2.0.
 - The model tests, the machine-code tests and the rule tester use [rand](https://github.com/rust-random/rand), and the command line uses [anyhow](https://github.com/dtolnay/anyhow). Both are under MIT or Apache-2.0.
+- Claude wrote [crates/prover](../crates/prover) for this project. Treating products as unknown numbers first is a common technique in equivalence checking, known as uninterpreted functions.
 - [Z3](https://github.com/Z3Prover/z3), MIT license, answers the solver queries, through the `isa-spec` repository.
 - The sampler in `crates/model` mixes numbers with SplitMix64: Guy L. Steele Jr., Doug Lea and Christine H. Flood, [Fast Splittable Pseudorandom Number Generators](https://doi.org/10.1145/2660193.2660195), OOPSLA 2014. The constants are those of Sebastiano Vigna's public-domain version.
 - The C++ templates in [crates/emit](../crates/emit) were written for this project by Claude. The assembly parser started as a longer version by Gemini. They use LLVM's interfaces, and follow the structure of LLVM's Lanai target and of LLD's MSP430 code. The way that the linker finds the high part for a low part follows the RISC-V psABI and LLD's RISC-V code.
@@ -26,6 +27,6 @@
 
 Background only, nothing copied:
 
-- Sources of the proposed [instruction costs](instruction-costs.md), only the numbers: the documentation of [Ibex](https://github.com/lowRISC/ibex) (lowRISC, Apache-2.0) and [mor1kx](https://github.com/openrisc/mor1kx) (OpenRISC contributors), ARM Limited's ARM7TDMI Technical Reference Manual (ARM DDI 0210C), Damjan Lampret's OpenRISC 1200 IP Core Specification (revision 0.6), and LLVM's Lanai backend.
+- Sources of the [instruction costs](instruction-costs.md), only the numbers: the documentation of [Ibex](https://github.com/lowRISC/ibex) (lowRISC, Apache-2.0), ARM Limited's ARM7TDMI Technical Reference Manual (ARM DDI 0210C), the OpenRISC 1200 IP Core Specification (version 0.13, by Damjan Lampret and Julius Baxter, from [openrisc/or1200](https://github.com/openrisc/or1200)), the data sheet of the ARM7TDMI for the time of long multiplications, and LLVM's Lanai backend.
 - Florian Drescher and Alexis Engelke, [Synthesizing Instruction Selection Back-Ends from ISA Specifications Made Practical](https://db.in.tum.de/~drescher/paper-isel-syn.pdf). Synthesized, solver-checked GlobalISel rules for AArch64 and RISC-V.
 - Michael McLoughlin et al., [Scaling Instruction-Selection Verification against Authoritative ISA Semantics](https://doi.org/10.1145/3764383), OOPSLA 2025. Verification of Cranelift's instruction selection rules.

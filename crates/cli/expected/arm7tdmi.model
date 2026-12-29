@@ -6102,13 +6102,13 @@ LDRBT_RRX_COND: 4 bytes
   may load 8 bits at $rn
 
 STR_I: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $offset: no relocations
   stores 32 bits at $rn + $offset
 
 STR_I_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $offset: no relocations
   $cond: no relocations
@@ -6119,7 +6119,7 @@ STR_I_COND: 4 bytes
   may store 32 bits at $rn + $offset
 
 STR_R: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6127,7 +6127,7 @@ STR_R: 4 bytes
   stores 32 bits at another kind of address
 
 STR_R_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6140,7 +6140,7 @@ STR_R_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STR_RRX: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6148,7 +6148,7 @@ STR_RRX: 4 bytes
   stores 32 bits at another kind of address
 
 STR_RRX_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6160,14 +6160,14 @@ STR_RRX_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STR_I_PRE: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
   $rd and $rn must be different registers
   stores 32 bits at $rn + $offset
 
 STR_I_PRE_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
@@ -6179,7 +6179,7 @@ STR_I_PRE_COND: 4 bytes
   may store 32 bits at $rn + $offset
 
 STR_R_PRE: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6189,7 +6189,7 @@ STR_R_PRE: 4 bytes
   stores 32 bits at another kind of address
 
 STR_R_PRE_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6204,7 +6204,7 @@ STR_R_PRE_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STR_RRX_PRE: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6214,7 +6214,7 @@ STR_RRX_PRE: 4 bytes
   stores 32 bits at another kind of address
 
 STR_RRX_PRE_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6228,14 +6228,14 @@ STR_RRX_PRE_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STR_I_POST: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
   $rd and $rn must be different registers
   stores 32 bits at $rn
 
 STR_I_POST_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
@@ -6247,7 +6247,7 @@ STR_I_POST_COND: 4 bytes
   may store 32 bits at $rn
 
 STR_R_POST: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6257,7 +6257,7 @@ STR_R_POST: 4 bytes
   stores 32 bits at $rn
 
 STR_R_POST_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6272,7 +6272,7 @@ STR_R_POST_COND: 4 bytes
   may store 32 bits at $rn
 
 STR_RRX_POST: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6282,7 +6282,7 @@ STR_RRX_POST: 4 bytes
   stores 32 bits at $rn
 
 STR_RRX_POST_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6296,12 +6296,12 @@ STR_RRX_POST_COND: 4 bytes
   may store 32 bits at $rn
 
 STR_I_PCREL: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $offset: no relocations
   stores 32 bits at pc + $offset
 
 STR_I_PCREL_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $offset: no relocations
   $cond: no relocations
   implicit cpsr_n: read
@@ -6311,14 +6311,14 @@ STR_I_PCREL_COND: 4 bytes
   may store 32 bits at pc + $offset
 
 STR_R_PCREL: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   stores 32 bits at another kind of address
 
 STR_R_PCREL_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
@@ -6330,14 +6330,14 @@ STR_R_PCREL_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STR_RRX_PCREL: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   implicit cpsr_c: read
   stores 32 bits at another kind of address
 
 STR_RRX_PCREL_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
@@ -6349,7 +6349,7 @@ STR_RRX_PCREL_COND: 4 bytes
 
 STRT_I: 4 bytes
   has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
   $rd and $rn must be different registers
@@ -6357,7 +6357,7 @@ STRT_I: 4 bytes
 
 STRT_I_COND: 4 bytes
   has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
@@ -6370,7 +6370,7 @@ STRT_I_COND: 4 bytes
 
 STRT_R: 4 bytes
   has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6381,7 +6381,7 @@ STRT_R: 4 bytes
 
 STRT_R_COND: 4 bytes
   has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6397,7 +6397,7 @@ STRT_R_COND: 4 bytes
 
 STRT_RRX: 4 bytes
   has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -6408,7 +6408,7 @@ STRT_RRX: 4 bytes
 
 STRT_RRX_COND: 4 bytes
   has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -7350,7 +7350,6 @@ STRH_R_PCREL_COND: 4 bytes
   may store 16 bits at another kind of address
 
 LDM: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
@@ -7371,7 +7370,6 @@ LDM: 4 bytes
   may load 32 bits at another kind of address
 
 LDM_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
@@ -7444,7 +7442,6 @@ LDM_WB_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
@@ -7465,7 +7462,6 @@ LDMIB: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
@@ -7538,7 +7534,6 @@ LDMIB_WB_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMDA: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
@@ -7559,7 +7554,6 @@ LDMDA: 4 bytes
   may load 32 bits at $rn
 
 LDMDA_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
@@ -7632,7 +7626,6 @@ LDMDA_WB_COND: 4 bytes
   may load 32 bits at $rn
 
 LDMDB: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
@@ -7653,7 +7646,6 @@ LDMDB: 4 bytes
   may load 32 bits at $rn - 4
 
 LDMDB_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
@@ -7726,7 +7718,6 @@ LDMDB_WB_COND: 4 bytes
   may load 32 bits at $rn - 4
 
 LDM_PC: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
@@ -7748,7 +7739,6 @@ LDM_PC: 4 bytes
   loads 32 bits at another kind of address
 
 LDM_PC_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
@@ -7824,7 +7814,6 @@ LDM_WB_PC_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB_PC: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
@@ -7846,7 +7835,6 @@ LDMIB_PC: 4 bytes
   loads 32 bits at another kind of address
 
 LDMIB_PC_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
@@ -7922,7 +7910,6 @@ LDMIB_WB_PC_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMDA_PC: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
@@ -7944,7 +7931,6 @@ LDMDA_PC: 4 bytes
   loads 32 bits at $rn
 
 LDMDA_PC_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
@@ -8020,7 +8006,6 @@ LDMDA_WB_PC_COND: 4 bytes
   may load 32 bits at $rn
 
 LDMDB_PC: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
@@ -8042,7 +8027,6 @@ LDMDB_PC: 4 bytes
   loads 32 bits at $rn - 4
 
 LDMDB_PC_COND: 4 bytes
-  the manual does not define it if it updates the base register and also loads it
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
@@ -8118,12 +8102,10 @@ LDMDB_WB_PC_COND: 4 bytes
   may load 32 bits at $rn - 4
 
 STM: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   may store 32 bits at $rn
-  may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8140,17 +8122,15 @@ STM: 4 bytes
   may store 32 bits at another kind of address
 
 STM_COND: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
   implicit cpsr_v: read
   may store 32 bits at $rn
-  may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8170,9 +8150,8 @@ STM_WB: 4 bytes
   the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   may store 32 bits at $rn
-  may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8192,7 +8171,7 @@ STM_WB_COND: 4 bytes
   the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -8213,15 +8192,12 @@ STM_WB_COND: 4 bytes
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
-  may store 32 bits at another kind of address
 
 STMIB: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   may store 32 bits at $rn + 4
-  may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8238,17 +8214,15 @@ STMIB: 4 bytes
   may store 32 bits at another kind of address
 
 STMIB_COND: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
   implicit cpsr_v: read
   may store 32 bits at $rn + 4
-  may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8268,9 +8242,8 @@ STMIB_WB: 4 bytes
   the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   may store 32 bits at $rn + 4
-  may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8290,7 +8263,7 @@ STMIB_WB_COND: 4 bytes
   the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -8311,14 +8284,11 @@ STMIB_WB_COND: 4 bytes
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
-  may store 32 bits at another kind of address
 
 STMDA: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
-  $list: names 0..15=r0..pc; read
-  may store 32 bits at another kind of address
+  $list: names 0..14=r0..lr; read
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8336,16 +8306,14 @@ STMDA: 4 bytes
   may store 32 bits at $rn
 
 STMDA_COND: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
   implicit cpsr_v: read
-  may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8366,8 +8334,7 @@ STMDA_WB: 4 bytes
   the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
-  $list: names 0..15=r0..pc; read
-  may store 32 bits at another kind of address
+  $list: names 0..14=r0..lr; read
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8388,13 +8355,12 @@ STMDA_WB_COND: 4 bytes
   the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
   implicit cpsr_v: read
-  may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8412,11 +8378,9 @@ STMDA_WB_COND: 4 bytes
   may store 32 bits at $rn
 
 STMDB: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
-  $list: names 0..15=r0..pc; read
-  may store 32 bits at another kind of address
+  $list: names 0..14=r0..lr; read
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8434,16 +8398,14 @@ STMDB: 4 bytes
   may store 32 bits at $rn - 4
 
 STMDB_COND: 4 bytes
-  the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
   implicit cpsr_v: read
-  may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8464,8 +8426,7 @@ STMDB_WB: 4 bytes
   the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
-  $list: names 0..15=r0..pc; read
-  may store 32 bits at another kind of address
+  $list: names 0..14=r0..lr; read
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
@@ -8486,13 +8447,12 @@ STMDB_WB_COND: 4 bytes
   the manual does not define it if it updates the base register and stores it, but not first
   the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
-  $list: names 0..15=r0..pc; read
+  $list: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
   implicit cpsr_v: read
-  may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address
   may store 32 bits at another kind of address

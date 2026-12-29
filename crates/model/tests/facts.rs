@@ -90,6 +90,9 @@ fn or1k() {
         );
         // Split over two fields, and the ABI has no relocation for that.
         assert!(relocations(model, "SW", "offset").is_empty());
+        // It is always 0, and `NOP_K` has every other number.
+        assert!(relocations(model, "NOP", "imm").is_empty());
+        assert!(!relocations(model, "NOP_K", "imm").is_empty());
     });
 }
 

@@ -2,7 +2,7 @@
 //! LLVM's machine code text run in the simulator, which also checks the
 //! callee-saved registers, the stack pointer and the caller's stack.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fmt::Write,
     fs,
     path::Path,
@@ -1174,6 +1174,98 @@ fn check_long_jumps(tester: &Tester, tools: &Tools) {
     println!("long jumps keep {} registers", registers.len());
 }
 
+/// The flags that some rule changes.
+fn changed_flags(isa: &str, model: &TargetModel) -> BTreeSet<String> {
+    let rules = rule_files::read(isa, model).rules;
+    let steps = rules.iter().flat_map(|rule| rule.steps());
+    let implicit = steps.flat_map(|step| &model.instructions[step.form].implicit);
+    let changed = implicit
+        .filter(|(register, access)| register.width == 1 && access.write != model::Write::Never);
+    changed.map(|(flag, _)| mir_reg_of(model, *flag)).collect()
+}
+
+/// The code that LLVM inserts before it expands pseudo-instructions can change
+/// flags. So no instruction may read them until then.
+fn check_early_flags(isa: &str, tester: &Tester, tools: &Tools) {
+    for flag in changed_flags(isa, tester.model) {
+        let end = format!("    {}, implicit {flag}\n", return_mir(tester.model));
+        let end = end.replace("RETURN,", "RETURN");
+        let mir = tester.text("early", &[], 0, false, false, &end);
+        let live = tester.arguments.join(", ");
+        let mir = mir.replacen(&live, &format!("{live}, {flag}"), 1);
+        let path = tools.write("early-flags.mir", &mir);
+        let run = tools.llc(&["-start-before=prolog-epilog", "-o", "-"], &path);
+        assert_error(&run, "an instruction reads ");
+    }
+}
+
+/// What a long jump changes where every register is in use, if flags are too, or
+/// if the frame pointer is the base of the slots that save registers. Reads the
+/// code instead of running it, because most ISAs jump very far.
+fn check_changes_of_long_jumps(isa: &str, tester: &Tester, tools: &Tools) {
+    let model = tester.model;
+    let fp = mir_reg_of(model, model.abi.registers.frame_pointer);
+    let flags = changed_flags(isa, model);
+    let preferred = rule_files::prefer_flags(isa, model).into_iter();
+    let mut options: Vec<_> = preferred.map(|(_, option)| option).collect();
+    options.push("-O0".into());
+    for option in &options {
+        for (keeps_flags, is_dynamic) in [(false, false), (true, false), (false, true)] {
+            let live = tester.allocatable.iter();
+            let live = live.filter(|register| !is_dynamic || **register != fp);
+            let live = live.chain(flags.iter().filter(|_| keeps_flags));
+            let live = live.cloned().collect::<Vec<_>>().join(", ");
+            let body = format!(
+                "    successors: %bb.2\n    liveins: {live}\n    JUMP %bb.2\n\
+                 \x20 bb.1 (align {}):\n    successors: %bb.2\n    liveins: {live}\n\
+                 \x20 bb.2:\n    liveins: {live}\n{}",
+                1 << 29,
+                tester.return_results(),
+            );
+            let mir = tester.text("far", &[(4, 4)], 0, is_dynamic, false, &body);
+            let mir = mir.replacen(
+                &format!("    liveins: {}\n", tester.arguments.join(", ")),
+                "",
+                1,
+            );
+            let path = tools.write("changes-of-long-jumps.mir", &mir);
+            let own = ["-O0", "-stop-after=branch-relaxation", option, "-o", "-"];
+            let run = tools.llc(
+                &[&["-start-before=prolog-epilog"], &own[..]].concat(),
+                &path,
+            );
+            let changes_flags = |text: &str| {
+                let mut flags = flags.iter();
+                flags.any(|flag| text.contains(&format!("implicit-def {flag}")))
+            };
+            if !run.success {
+                // No rule of this ISA loads an address without changing flags.
+                assert_error(&run, "without changing others, in function far");
+                assert!(keeps_flags && isa == "toyflags", "{}", run.errors);
+                continue;
+            }
+            // The code before the jump, and the block that restores registers.
+            let blocks = run.output.split("\n  bb.").skip(1);
+            let blocks = blocks.filter(|b| !["0", "1", "2"].iter().any(|n| b.starts_with(n)));
+            let code = blocks.collect::<Vec<_>>().join("\n");
+            if code.is_empty() {
+                println!("jumps reach every address");
+                return;
+            }
+            assert!(code.contains("JUMP_REGISTER"), "{code}");
+            assert!(!(keeps_flags && changes_flags(&code)), "{code}");
+            // The preferred rule for addresses is used where it does no harm.
+            let is_preferred = option.ends_with("symbol_with_flags") && !keeps_flags;
+            assert!(!is_preferred || changes_flags(&code), "{code}");
+            assert!(
+                !(is_dynamic && code.contains(&format!("{fp} = "))),
+                "{code}"
+            );
+        }
+    }
+    println!("long jumps keep flags and the frame pointer");
+}
+
 /// An instruction in a delay slot must not change what the jump reads, which the
 /// manual of OpenRISC forbids (section 6.3.1), nor access what the jump writes,
 /// such as the return address. Returns how many slots have a useful instruction.
@@ -1382,6 +1474,8 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_alignment(&tester, tools);
     check_calls(&tester, tools);
     check_long_jumps(&tester, tools);
+    check_changes_of_long_jumps(isa, &tester, tools);
+    check_early_flags(isa, &tester, tools);
     check_call_register(&tester, tools);
     check_delay_slots(&tester, tools, &mut rng);
     check_distinct(isa, model, tools);

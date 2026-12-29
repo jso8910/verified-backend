@@ -7,7 +7,7 @@ use model::{Base, Destination, TargetModel, Write};
 
 use crate::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, number::Number,
-    operation::Operation,
+    operation::Operation, select::holds_numbers,
 };
 
 pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
@@ -19,6 +19,7 @@ pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
         return Err(format!("`${RESULT}` is the result, not an operand"));
     }
     check_nesting(&rule.pattern, true)?;
+    check_fixed(model, rule)?;
     if let Some(condition) = &rule.condition {
         bound.check_number(condition)?;
     }
@@ -35,7 +36,50 @@ pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
             }
             Ok(())
         }
+        Action::Select(steps) if steps.is_empty() => Err("it has no instructions".into()),
         Action::Select(steps) => check_steps(model, rule, operation, &bound, steps),
+    }
+}
+
+/// The registers that the rule names itself can be hard-wired. The compiler
+/// chooses the others, and never such a one.
+fn check_accesses(model: &TargetModel, step: &Step) -> Result<(), String> {
+    let known = &model.instructions[step.form].operands;
+    let syntax = &model.syntax.forms[step.form].operands;
+    let operands = step.operands.iter().zip(known).zip(syntax);
+    let chosen = operands.map(|((operand, known), syntax)| {
+        let Some(Place::Fixed(register)) = operand.register() else {
+            return Ok(None);
+        };
+        let mut named = known.registers.iter().filter(|(_, r)| r == register);
+        named
+            .next()
+            .map(|(value, _)| syntax.encode(*value))
+            .transpose()
+    });
+    let chosen = chosen.collect::<Result<Vec<_>, String>>()?;
+    model::refuse_lost_access(model, step.form, &chosen)
+}
+
+/// A flag has fewer bits than a value.
+fn check_fixed(model: &TargetModel, rule: &Rule) -> Result<(), String> {
+    let mut registers = Vec::from_iter(rule.into);
+    let mut add = |node: &Node| {
+        if let Node::Fixed(register) = node {
+            registers.push(*register);
+        }
+    };
+    rule.pattern.visit(&mut add);
+    if let Action::Rewrite(node) = &rule.action {
+        node.visit(&mut add);
+    }
+    match registers.iter().find(|register| register.width != 32) {
+        Some(register) => Err(format!(
+            "{} cannot be a value, because its width is {} and not 32",
+            name(model, *register),
+            register.width
+        )),
+        None => Ok(()),
     }
 }
 
@@ -89,6 +133,9 @@ impl Names {
                 repeated = Some(name.clone());
             }
         });
+        // Both are addresses, and one name must mean one address.
+        let repeated =
+            repeated.or_else(|| names.symbols.intersection(&names.labels).next().cloned());
         match repeated {
             Some(name) => Err(format!("the pattern has `{name}` twice")),
             None => Ok(names),
@@ -181,6 +228,13 @@ fn check_steps(
             }
         }
         check_distinct(model, step).or_else(error)?;
+        check_accesses(model, step)?;
+        // Constants from the pattern are known only when the rule is used.
+        match holds_numbers(model, step, None) {
+            Ok(true) => {}
+            Ok(false) => return error("the ISA does not allow it with these numbers".into()),
+            Err(reason) => return error(reason),
+        }
         for (register, access) in &facts.implicit {
             if access.read && !readable(&fixed, *register) {
                 return error(format!(
@@ -293,7 +347,10 @@ pub fn unusable(model: &TargetModel, form: usize) -> Option<String> {
     let resolved = &model.syntax.forms[form];
     let mut pairs = resolved.distinct.iter();
     let effect = model::undescribed_effect(resolved.form).map(|effect| format!("it has {effect}"));
-    effect.or_else(|| pairs.find_map(|pair| unequal_inputs(model, form, *pair)))
+    let effect = effect.or_else(|| pairs.find_map(|pair| unequal_inputs(model, form, *pair)));
+    // Without any register that the rule chooses.
+    let nothing = vec![None; resolved.operands.len()];
+    effect.or_else(|| model::refuse_lost_access(model, form, &nothing).err())
 }
 
 /// Why no rule can use a form with this pair of operands that must differ, if
@@ -314,7 +371,7 @@ pub fn unequal_inputs(model: &TargetModel, form: usize, pair: [usize; 2]) -> Opt
 }
 
 /// The name of a register in an error message.
-fn name(model: &TargetModel, register: ArchitecturalRegister) -> String {
+pub fn name(model: &TargetModel, register: ArchitecturalRegister) -> String {
     let role = model.abi.registers.get(register);
     role.map_or("the PC".into(), |role| format!("`{}`", role.name))
 }

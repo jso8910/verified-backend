@@ -1,0 +1,428 @@
+//! What both kinds of rules have in common: unknown inputs, assumptions, and the
+//! way from an answer of the solver to an answer about the rule.
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use isa_spec::{
+    claim::Example,
+    evaluator::{Fault, ReadState, evaluate_with_endianness},
+    instruction_semantics::{Expr, bool_const, constant, equal, extract},
+    isa_specification::ArchitecturalRegister,
+    semantic_matching::{BitWord, MachineState},
+};
+use model::{
+    TargetModel,
+    conditions::{all, any, both, choose, either, negate},
+    lost_access,
+    places::{is_multiple, number, same_number},
+    sequence::{Requirement, RequirementKind, Semantics, Sequence, Verdict},
+};
+use rules::{
+    Action, Node, Rule,
+    number::{Number, Unknowns},
+    test::Case,
+    tree::{Access, Side, Source, Tree, describe},
+};
+
+/// Why a rule is not proved.
+pub enum Failure {
+    Wrong(String),
+    Unknown(String),
+    Unsupported(String),
+    Error(String),
+}
+
+/// For a problem that no rule should cause.
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self::Error(error)
+    }
+}
+
+/// Gives any expression of a claim its value in a counterexample.
+pub type Calculate<'c> = &'c dyn Fn(&Expr) -> Result<u32, String>;
+
+/// The inputs of a rule, and what is known about them.
+pub struct Question<'q> {
+    pub model: &'q TargetModel<'q>,
+    pub semantics: &'q Semantics<'q>,
+    pub rule: &'q Rule,
+    /// The state before the rule.
+    pub before: Sequence<'q>,
+    /// Of the pattern's registers.
+    pub values: HashMap<String, Expr>,
+    pub constants: Unknowns,
+    /// Of symbols and labels.
+    pub addresses: HashMap<String, Expr>,
+    assumptions: Vec<Expr>,
+    /// Whether the numbers that the rule calculates have a value.
+    are_valid: Expr,
+    /// The width of each unknown value.
+    unknowns: Vec<u16>,
+}
+
+impl<'q> Question<'q> {
+    /// `values` still need the pattern's registers.
+    pub fn new(
+        model: &'q TargetModel<'q>,
+        semantics: &'q Semantics<'q>,
+        rule: &'q Rule,
+    ) -> Result<Self, Failure> {
+        let mut question = Self {
+            model,
+            semantics,
+            rule,
+            before: semantics.sequence(),
+            values: HashMap::new(),
+            constants: Unknowns::new(),
+            addresses: HashMap::new(),
+            assumptions: vec![],
+            are_valid: bool_const(true),
+            unknowns: vec![],
+        };
+        rule.pattern.visit(&mut |node| match node {
+            Node::Constant(name) => {
+                let value = question.unknown(32);
+                question.constants.insert(name.clone(), value);
+            }
+            Node::Symbol(name) | Node::Label(name) => {
+                let address = question.unknown(32);
+                if matches!(node, Node::Label(_)) {
+                    // A label is the address of an instruction, and the assembler
+                    // aligns those.
+                    question.assume_instruction(&address);
+                }
+                question.addresses.insert(name.clone(), address);
+            }
+            _ => {}
+        });
+        if let Some(condition) = &rule.condition {
+            // `applies` in Rules.cpp uses the rule only if the condition has a
+            // value, and that is not 0.
+            let condition = condition.calculated(&question.constants)?;
+            let is_true = negate(equal(condition.value, constant(0, 64)));
+            question.assume(both(condition.is_valid, is_true));
+        }
+        Ok(question)
+    }
+
+    /// A value that nothing is known about.
+    pub fn unknown(&mut self, width: u16) -> Expr {
+        let number = u16::try_from(self.unknowns.len()).expect("a rule has few values");
+        self.unknowns.push(width);
+        self.semantics.unknown(number, width)
+    }
+
+    /// Say at each call why this holds whenever the compiler uses the rule.
+    pub fn assume(&mut self, condition: Expr) {
+        self.assumptions.push(condition);
+    }
+
+    /// An instruction is at this address, so the assembler has aligned it.
+    pub fn assume_instruction(&mut self, address: &Expr) {
+        let alignment = self.model.machine.instruction_alignment;
+        self.assume(is_multiple(address.clone(), alignment));
+    }
+
+    /// What one side of the rule does.
+    pub fn describe(&mut self, node: &Node, side: Side) -> Result<Tree, Failure> {
+        describe(node, side, self.model.machine.strict_alignment, self)
+    }
+
+    /// A number that the rule calculates. The compiler does not check that it has
+    /// a value, so the prover must show this.
+    pub fn calculate(&mut self, number: &Number) -> Result<Expr, Failure> {
+        let number = number.calculated(&self.constants)?;
+        self.are_valid = both(self.are_valid.clone(), number.is_valid);
+        Ok(extract(number.value, 31, 0))
+    }
+
+    /// The inputs that do not depend on the kind of rule. [`Self::show`] adds the
+    /// state.
+    pub fn case(&self, calculate: Calculate) -> Result<Case, String> {
+        let named = |names: &HashMap<String, Expr>| {
+            let named = names.iter();
+            let named = named.map(|(name, value)| Ok((name.clone(), calculate(value)?)));
+            named.collect::<Result<_, String>>()
+        };
+        let constants = self.constants.iter();
+        let constants =
+            constants.map(|(name, value)| Ok((name.clone(), i64::from(calculate(value)? as i32))));
+        Ok(Case {
+            placements: vec![],
+            is_split: false,
+            values: named(&self.values)?,
+            constants: constants.collect::<Result<_, String>>()?,
+            addresses: named(&self.addresses)?,
+            before: MachineState::default(),
+        })
+    }
+
+    /// Shows that every requirement of `after` and all `parts` hold for all
+    /// inputs, and that they say something: that there are inputs for which the
+    /// pattern has a result.
+    ///
+    /// `case` turns a counterexample into the inputs for both sides. It gets a
+    /// function that calculates any expression of the claim.
+    pub fn show(
+        &self,
+        after: Option<Sequence>,
+        mut parts: Vec<Expr>,
+        has_result: &Expr,
+        deadline: Option<Instant>,
+        case: impl Fn(Calculate) -> Result<Case, String>,
+    ) -> Result<(), Failure> {
+        parts.push(self.are_valid.clone());
+        let sequences: Vec<_> = [&self.before].into_iter().chain(&after).collect();
+        let ask = |conclusion: &Expr| {
+            let left = deadline.map_or(Duration::MAX, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            });
+            let assumptions = &self.assumptions;
+            let verdict = self
+                .semantics
+                .prove(&sequences, assumptions, conclusion, left);
+            verdict.map_err(Failure::Error)
+        };
+        let unknown = |requirement: Option<(usize, Requirement)>, reason| {
+            Failure::Unknown(match requirement {
+                Some((
+                    _,
+                    Requirement {
+                        instruction, kind, ..
+                    },
+                )) => {
+                    let instruction = instruction + 1;
+                    format!("{reason} (requirement {kind:?} of instruction {instruction})")
+                }
+                None => format!("{reason}"),
+            })
+        };
+        let never = || Failure::Error(crate::NEVER.into());
+        match ask(&all(parts))? {
+            Verdict::Proved => {}
+            Verdict::Contradiction => return Err(never()),
+            // There is nothing to run, because the evaluator leaves it out too.
+            Verdict::Broken { requirement, .. }
+                if requirement.kind == RequirementKind::Accesses =>
+            {
+                let Action::Select(steps) = &self.rule.action else {
+                    unreachable!("only instructions have requirements");
+                };
+                let form = steps[requirement.instruction].form;
+                let reason = lost_access(&self.model.syntax.forms[form]);
+                return Err(Failure::Unsupported(reason));
+            }
+            Verdict::Refuted(example) | Verdict::Broken { example, .. } => {
+                return Err(self.replay(&sequences, example, case));
+            }
+            Verdict::Unknown {
+                requirement,
+                reason,
+            } => return Err(unknown(requirement, reason)),
+        }
+
+        match ask(&negate(has_result.clone()))? {
+            Verdict::Refuted(_) => Ok(()),
+            Verdict::Proved | Verdict::Contradiction => Err(never()),
+            Verdict::Broken { .. } => Err(Failure::Error(
+                "the prover has a mistake: a requirement held only once".into(),
+            )),
+            Verdict::Unknown {
+                requirement,
+                reason,
+            } => Err(unknown(requirement, reason)),
+        }
+    }
+
+    /// Runs a counterexample in the evaluator.
+    fn replay(
+        &self,
+        sequences: &[&Sequence],
+        example: Example,
+        case: impl Fn(Calculate) -> Result<Case, String>,
+    ) -> Failure {
+        let filled = Filled {
+            question: self,
+            example: &example,
+        };
+        let order = self.model.machine.data_endianness;
+        let calculate = |expr: &Expr| -> Result<u32, String> {
+            let text = |error| format!("{error}");
+            let before = sequences[0].in_state(&filled).map_err(text)?;
+            let value = match sequences.get(1) {
+                Some(after) => {
+                    let after = after.in_state(&before).map_err(text)?;
+                    evaluate_with_endianness(expr, &after, order)
+                }
+                None => evaluate_with_endianness(expr, &before, order),
+            };
+            Ok(value.map_err(text)?.value as u32)
+        };
+        let case = case(&calculate).map(|mut case| {
+            case.before = filled.state();
+            case
+        });
+        match case {
+            Ok(case) => match case.clone().mistake(self.model, self.rule) {
+                Ok(Some(mistake)) => Failure::Wrong(mistake),
+                Err(error) => Failure::Error(format!(
+                    "the evaluator cannot run a counterexample: {error}"
+                )),
+                Ok(None) => Failure::Error(format!(
+                    "the prover has a mistake: the evaluator finds nothing wrong for its \
+                     counterexample {case:?}"
+                )),
+            },
+            Err(error) => Failure::Error(format!("the counterexample has no value: {error}")),
+        }
+    }
+}
+
+impl Source for Question<'_> {
+    type Error = Failure;
+
+    fn leaf(&mut self, leaf: &Node) -> Result<Expr, Failure> {
+        Ok(match leaf {
+            Node::Register(name) => self.values[name].clone(),
+            Node::Fixed(register) => self.before.register(&number(*register), 32)?,
+            Node::Constant(name) => self.constants[name].clone(),
+            Node::Number(number) => self.calculate(number)?,
+            Node::Symbol(name) | Node::Label(name) => self.addresses[name].clone(),
+            Node::Operation(..) => unreachable!("a leaf is no operation"),
+        })
+    }
+
+    fn access(&mut self, _: &Access) -> Result<(), Failure> {
+        // All of memory is unknown.
+        Ok(())
+    }
+
+    fn shorten(&mut self, value: Expr) -> Result<Expr, Failure> {
+        Ok(self.before.name(value))
+    }
+}
+
+/// A counterexample with a value for everything. What it lacks does not matter
+/// to the part of the claim that it refutes.
+struct Filled<'e> {
+    question: &'e Question<'e>,
+    example: &'e Example,
+}
+
+impl Filled<'_> {
+    /// Every register of the ISA, and the bytes that matter.
+    fn state(&self) -> MachineState {
+        let mut state = MachineState::default();
+        let machine = &self.question.model.machine.isa;
+        for register in machine.registers.iter().chain([&machine.pc]) {
+            let value = self.architectural(*register);
+            state.registers.insert(register.identifier.into(), value);
+        }
+        for (address, byte) in &self.example.memory {
+            let byte = BitWord::new((*byte).into(), 8);
+            state.memory.insert((*address, 8), byte);
+        }
+        state
+    }
+
+    fn architectural(&self, register: ArchitecturalRegister) -> BitWord {
+        let constant = self.question.model.abi.registers.constant(register);
+        let selector = BitWord::new(register.identifier.into(), register.identifier_width.into());
+        let known = self.example.registers.get(&selector).copied();
+        let width = register.width.into();
+        match constant {
+            Some(value) => BitWord::new(value.into(), width),
+            None => known.unwrap_or(BitWord::new(0, width)),
+        }
+    }
+}
+
+impl ReadState for Filled<'_> {
+    fn read_register(&self, selector: BitWord) -> Result<BitWord, Fault> {
+        if let Some(value) = self.example.registers.get(&selector) {
+            return Ok(*value);
+        }
+        let selector = constant(selector.value, selector.width);
+        let isa = &self.question.model.machine.isa;
+        let mut registers = isa.registers.iter().chain([&isa.pc]);
+        if let Some(register) = registers.find(|register| number(**register) == selector) {
+            return Ok(self.architectural(*register));
+        }
+        let mut unknowns = (0..).zip(&self.question.unknowns);
+        let found = unknowns.find(|(number, width)| {
+            let unknown = self.question.semantics.unknown(*number, **width);
+            matches!(unknown, Expr::ReadRegister { register, .. } if *register == selector)
+        });
+        let (_, width) = found.ok_or(Fault::Unmapped)?;
+        Ok(BitWord::new(0, *width))
+    }
+
+    fn register_width(&self, selector: BitWord) -> Result<u16, Fault> {
+        self.read_register(selector).map(|value| value.width)
+    }
+
+    fn read_byte(&self, address: u128) -> Result<u8, Fault> {
+        Ok(self.example.memory.get(&address).copied().unwrap_or(0))
+    }
+
+    fn check_store(&self, _: u128) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+/// An access that happens if the condition is 1.
+pub struct Guarded {
+    pub condition: Expr,
+    pub access: Access,
+}
+
+/// Whether the actual accesses are the expected ones, each exactly once, in any
+/// order.
+pub fn same_accesses(expected: &[Access], actual: &[Guarded]) -> Expr {
+    let Some((first, others)) = expected.split_first() else {
+        return all(actual.iter().map(|actual| negate(actual.condition.clone())));
+    };
+    any((0..actual.len()).map(|index| {
+        let Guarded { condition, access } = &actual[index];
+        let is_same = match access.bytes == first.bytes {
+            true => same_number(&access.address, &first.address),
+            false => bool_const(false),
+        };
+        let without = |guarded: &Guarded| Guarded {
+            condition: guarded.condition.clone(),
+            access: guarded.access.clone(),
+        };
+        let rest = actual[..index].iter().chain(&actual[index + 1..]);
+        let rest: Vec<_> = rest.map(without).collect();
+        all([condition.clone(), is_same, same_accesses(others, &rest)])
+    }))
+}
+
+/// `then`, wherever the condition is 1.
+pub fn implies(condition: &Expr, then: Expr) -> Expr {
+    either(negate(condition.clone()), then)
+}
+
+/// The bits that an operand has for a register whose number is unknown.
+/// `candidates` are the registers that it can be, each with those bits.
+pub fn chosen_register(
+    selector: &Expr,
+    candidates: &[(u64, ArchitecturalRegister)],
+    width: u16,
+) -> Expr {
+    let is_number = |(raw, register): &(u64, ArchitecturalRegister)| {
+        number(*register) == constant((*raw).into(), width)
+    };
+    if candidates.iter().all(is_number) {
+        return selector.clone();
+    }
+    candidates
+        .iter()
+        .fold(constant(0, width), |rest, (raw, register)| {
+            let is_this = same_number(selector, &number(*register));
+            choose(is_this, constant((*raw).into(), width), rest)
+        })
+}

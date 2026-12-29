@@ -2,6 +2,7 @@
 //! results with the same calculations in Rust.
 use std::{collections::HashSet, fmt::Write, fs, ops::Range, path::PathBuf};
 
+use ::rules::Rule;
 use emit::names;
 use isa_spec::machine::Endianness;
 use model::TargetModel;
@@ -11,7 +12,7 @@ use crate::{
     calls::{low_bits, words},
     codegen::fixture,
     frames, rules, run,
-    tools::Tools,
+    tools::{ElfFile, Tools},
 };
 
 /// How many different arguments each function gets.
@@ -625,11 +626,50 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         }
     }
     check_products(isa, model, tools, &library);
+    // Copies between the instructions of a rule must keep its flags.
+    for (rule, option) in rules::prefer_flags(isa, model) {
+        check_use(model, tools, &library, &rule, &option);
+        for level in ["-O2", "-O0"] {
+            for body in [(Body::Mixed(30), 100), (Body::Products(20), 20)] {
+                let arguments = [level, "-verify-machineinstrs", &option];
+                check_functions(model, tools, &library, body, &arguments);
+            }
+        }
+    }
+}
+
+/// LLVM uses a preferred rule where it may. Without this, a test that prefers it
+/// could pass without testing anything. The function needs a frame pointer,
+/// because only code before the expansion of pseudo-instructions may use a rule
+/// that is one itself.
+fn check_use(model: &TargetModel, tools: &Tools, library: &[PathBuf], rule: &Rule, option: &str) {
+    let source = fs::read_to_string(fixture("preferred.ll")).unwrap();
+    let compile = |level, options: &[&str]| {
+        let name = format!("preferred{level}{}.ll", options.concat());
+        let arguments = [&[level, "-verify-machineinstrs"], options].concat();
+        let program = run::compile(model, tools, &name, &source, &arguments, library);
+        let found = run::call(&program, &mut program.caller(), "sum", &[24]);
+        assert_eq!(found[0], 24 + 1000, "{arguments:?}");
+        let object = ElfFile::read(&tools.path(&format!("{name}.o")));
+        rules::count_uses(model, rule, &object.text)
+    };
+    compile("-O2", &[option]);
+    // At -O2, LLVM deletes a comparison that nothing reads.
+    let uses = [&[][..], &[option]].map(|options| compile("-O0", options));
+    assert!(uses[1] > uses[0], "{option}: {uses:?}");
+    println!(
+        "{option}: used {} times, and {} without it",
+        uses[1], uses[0]
+    );
 }
 
 /// LLVM keeps an operation behind a check of its operand. The simulator stops at
 /// an instruction that the manual does not define.
-pub fn check_checks(model: &TargetModel, tools: &Tools) {
+///
+/// The rules of Lanai limit the distance of a shift, so that it is defined even
+/// if LLVM moves it. So the functions are compiled a second time without this
+/// limit. Then only LLVM's flag keeps the shift behind its check.
+pub fn check_checks(isa: &str, model: &TargetModel, tools: &Tools) {
     let library = run::library(tools, "checks-", &[]);
     let source = fs::read_to_string(fixture("checks.ll")).unwrap();
     type Calculate = fn(u32, u32) -> u32;
@@ -638,10 +678,8 @@ pub fn check_checks(model: &TargetModel, tools: &Tools) {
         ("shift_left", |a, b| a << b, [0..32, 0..21]),
         ("shift_right", |a, b| a >> b, [0..32, 0..21]),
     ];
-    for level in ["-O2", "-O0"] {
-        let arguments = [level, "-verify-machineinstrs"];
-        let name = format!("checks{level}.ll");
-        let program = run::compile(model, tools, &name, &source, &arguments, &library);
+    let run_all = |name: &str, source: &str, arguments: &[&str]| {
+        let program = run::compile(model, tools, name, source, arguments, &library);
         let mut caller = program.caller();
         for (name, calculate, [first, second]) in &functions {
             for b in [0, 1, 4, 5, 20, 21, 31, 32, 40, 1 << 31] {
@@ -656,10 +694,47 @@ pub fn check_checks(model: &TargetModel, tools: &Tools) {
                     result
                 });
                 let found = run::call(&program, &mut caller, name, &[a, b, rounds]);
-                assert_eq!(found[0], expected, "{name} {b:#x} {level}");
+                assert_eq!(found[0], expected, "{name} {b:#x} {arguments:?}");
             }
         }
+    };
+    for level in ["-O2", "-O0"] {
+        let arguments = [level, "-verify-machineinstrs"];
+        run_all(&format!("checks{level}.ll"), &source, &arguments);
+        if isa != "lanai" {
+            continue;
+        }
+        let stop = [level, "-stop-after=instruction-select", "-o", "-"];
+        let selected = tools.llc(&stop, &fixture("checks.ll"));
+        selected.succeeded();
+        let start = [&arguments[..], &["-start-after=instruction-select"]].concat();
+        let unlimited = without_limits(&selected.output);
+        run_all(&format!("unlimited{level}.mir"), &unlimited, &start);
     }
+}
+
+/// Removes the limit of the distance from the four shifts of `checks.ll` for
+/// Lanai, as if its rules did not have it.
+fn without_limits(selected: &str) -> String {
+    let mut result = String::new();
+    // The limited distance, and the one before.
+    let mut limit: Option<(&str, &str)> = None;
+    let mut removed = 0;
+    for line in selected.lines() {
+        if let Some((name, operands)) = line.split_once(" = I_AND_R ") {
+            let name = name.trim().split(':').next().unwrap();
+            limit = Some((name, operands.split(',').next().unwrap()));
+        } else if let Some((limited, distance)) = limit
+            && let Some(start) = line.strip_suffix(&format!(", {limited}"))
+        {
+            writeln!(result, "{start}, {distance}").unwrap();
+            removed += 1;
+            continue;
+        }
+        writeln!(result, "{line}").unwrap();
+    }
+    assert_eq!(removed, 4, "{selected}");
+    result
 }
 
 /// Multiplies with few free registers. The assembler and the encoder refuse

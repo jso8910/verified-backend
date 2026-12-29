@@ -22,6 +22,17 @@ select copy
   (copy $a)
   MOV_R rd=$dst rm=$a
 
+; The one above is always better. A test prefers each of these, to show that they
+; are never used where flags are in use. The second one must also be expanded.
+select copy_with_flags
+  (copy $a)
+  ADDS_I rd=$dst rn=$a imm=0
+
+select carry_copy_with_flags
+  (copy $a)
+  CMN_I rn=$a imm=0
+  ADC_I rd=$dst rn=$a imm=0
+
 ; Arithmetic
 
 select add

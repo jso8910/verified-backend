@@ -156,7 +156,7 @@ pub fn negate(expr: Expr) -> Expr {
 
 /// Whether two numbers, of registers or addresses, are the same. Those of
 /// different widths never are.
-pub(crate) fn same_number(a: &Expr, b: &Expr) -> Expr {
+pub fn same_number(a: &Expr, b: &Expr) -> Expr {
     if a == b {
         return bool_const(true);
     }
@@ -440,7 +440,7 @@ impl fmt::Display for NoAnswer {
 }
 
 /// A register's number as a constant.
-pub(crate) fn number(register: ArchitecturalRegister) -> Expr {
+pub fn number(register: ArchitecturalRegister) -> Expr {
     constant(register.identifier.into(), register.identifier_width.into())
 }
 

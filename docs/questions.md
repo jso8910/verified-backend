@@ -6,171 +6,142 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q40. A combining rule of LLVM that is wrong
+### Q90. The cost of an instruction that the processor does not have
 
-LLVM's rule `shift_of_shifted_logic_chain` moves two shifts through an `and`, `or` or `xor`. That is right for normal shifts, but LLVM also uses it for shifts that saturate (`G_USHLSAT`, `G_SSHLSAT`), where it is wrong. Tried on 29 December 2026 with RV32IM at `-O2`: for `x` = 2^30 and `y` = 2^31 + 1, `ushl.sat(ushl.sat(x, 1) ^ y, 1)` is 2. The compiler turns it into `ushl.sat(x, 2) ^ ushl.sat(y, 1)`, which is 0. No LLM or rule file is involved.
+`l.adrp` (OpenRISC) adds a constant to the page of the PC. It is in our specification, so [the table](instruction-costs.md) needs a cost for it, but the OR1200 does not have it: its opcode is not in `rtl/verilog/or1200_defines.v`, and `or1200_ctrl.v` treats every opcode that it does not list as an illegal instruction (revision `83ac6b4`). I looked at both files. The instruction has no assembly form in our specification, so no rule can use it, and its cost changes nothing today.
 
-Plain C does not seem to reach it: no pass of LLVM that we use makes saturating shifts, and a C function that saturates by hand stayed as it was. Programs in LLVM IR that use them get wrong code.
+- **a. 1, like `auipc` on RV32IM and all calculations (recommended).** A comment says that the OR1200 does not have the instruction.
+- **b. A table can say that its processor does not have an instruction,** and the simulator then stops with an error if it is counted. This is more honest, but a new part of the form that you approved. It would also raise a question about rotations: the manual gives them a cost of 1, but the core is built without them by default (`OR1200_IMPL_ALU_ROTATE`), and our rules use them.
+- **c. Only instructions with an assembly form need a cost.** This makes the check weaker.
 
-[Decided](decisions.md#a-run-uses-only-its-own-rules): LLVM's own rules stay as they are. So nothing was changed.
+Blocks only the merge of the tables in the specifications. Until then, the branch has 1, marked as provisional.
 
-- **a. Switch this rule off by name in every generated compiler (recommended).** It is one line in `Combiner.cpp`, and needs no patch. Normal shifts lose this simplification too, because it is one rule for all of them. An LLM or a rule of ours can add it again for normal shifts, with a proof. We would first measure what it costs.
-- **b. Leave it, and list it as a known problem.** This is what happens now.
-- **c. Refuse saturating shifts with an error**, so that no program gets wrong code. Then two operations of the catalogue go away.
+## Stack pointer and stored proofs
 
-Should somebody also report it to LLVM? That would be public, so only the designer can decide it.
+These two are next in the longest chain of phase A. Q98 to Q101 block [the check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule), which starts right after the merge of the prover. Q102 to Q104 block the stored proofs after it.
 
-Blocks nothing.
+### Q98. What "between its first and its last value" and "aligned" mean exactly
 
-## Provisional choices to confirm
+**Between.** The prover tries every stack pointer and every constant, also ones where the addition goes past the end of the 32 bits.
 
-### Q38. How the prover asks about a sequence of instructions
+- **a. Compare signed distances from the first value (recommended).** The distance of every step must lie between 0 and the distance of the last value. This is exact if both values are less than 2 GB apart, which docs/trust.md names as an assumption.
+- **b. Compare the addresses as unsigned numbers.** Correct rules with two steps are then refused because of cases that no program has.
 
-**Provisional since 29 December 2026.** The review of unit 2 found two ways to get a false proof by a small mistake of the caller: forgetting to show the conditions that a sequence needs, and asking with a wrong width.
+**Aligned.** ARM's ABI asks for 4 bytes at all times and 8 at calls (AAPCS32, "Universal stack constraints" and "Stack constraints at a public interface"). RISC-V asks for 16 bytes throughout a function. Our specification has one number for each ABI: 8 for ARM.
 
-1. **One method asks a question about a sequence.** It passes the definitions itself, shows every condition first, and has an answer of its own for one that fails. The alternative is to leave this to each caller, with a comment.
-2. **Some unusual instructions are refused in a sequence:** accesses that are not 1, 2, 4, 8 or 16 bytes, registers used with another width than their own, and two writes of one instruction to the same place, also if both values are equal. No ISA here needs them. The alternative is to describe them too, which is more work.
+- **a. Every step keeps this one number (recommended).** The proof assumes that the first and the last value have it, because the pattern decides the last one. For ARM this is stricter than the ABI, and needs no new data.
+- **b. A second number in the specification, for the time between calls.** Allows more rules on ARM.
 
-3. **Details of the method:**
-   - A question may not assume anything about a value that an instruction calculates. The prover or the search may need that later, and it would then be added for that one case.
-   - The time limit is for the whole question, not for each condition.
-   - An example shows only what the failing part depends on, not the whole state.
+### Q99. How `vb generate` learns which rules may write the stack pointer, before proofs are stored
 
-- **Why:** where there was a choice, this is the strictest option, which refuses more.
-- **Commit:** `70c1b4f`, `47fdc4a` and `3d20225` on the branch `one-claim`, on main as part of `8822ba6`.
-- **To undo it:** remove the method and call the parts directly. For 2, extend `crates/model/src/sequence.rs`.
+The decision says that it gets this from the prover. Until the stored proofs are built:
 
-### Q39. Unaligned accesses
+- **a. It asks the prover itself (recommended),** but only about rules with more than one step that can write the result. The reviewer counted 12 on ARM, 12 on toymixed and none on Lanai and the other toy ISAs. RV32IM and OpenRISC are not counted yet. Such a proof took about 1 second on ARM. Without an answer in time, `vb generate` stops with an error, so that the generated code never depends on the speed of the computer. Later, the stored answer replaces this.
+- **b. Build the stored proofs first.** This delays the stack pointer.
+- **c. Never allow such rules for the stack pointer.** Safe, but not the exact check that you decided.
 
-**Provisional since 29 December 2026.** A rule may do anything where [the pattern is undefined](decisions.md#prover), and an unaligned load or store counts as undefined. That is right only if none reaches the rules. The legalizer splits them if the ISA has `strict_alignment`, as all eight ISAs do. For an ISA without it, such as some of the random test ISAs, LLVM keeps unaligned accesses. A wrong rule for them could then be proved.
+### Q100. Does the random tester check the stack pointer too?
 
-- **a. An unaligned access is undefined only if the ISA has `strict_alignment` (chosen).** Otherwise a rule must be right for unaligned addresses too, or it is refused.
-- **b. Always split unaligned accesses.** Slower code on such ISAs.
-- **c. Refuse such ISAs for now.** This would also refuse test ISAs that work today.
+- **a. Yes (recommended).** `vb check-rules` and `vb prove` then answer two things: is the rule correct, and may its result be in the stack pointer? If they disagree about either, that is a contradiction, and the work stops.
+- **b. No, only the prover.** Only its own tests and the programs with interrupts could then find a mistake in this part.
 
-- **Why:** a refuses more rules than today and is exact. c refuses even more, but would take away tests that exist.
-- **Commit:** `566677a` on the branch `prover`.
-- **To undo it:** the condition is in one place, where the operations say when they are undefined.
+### Q101. When the simulated interrupt comes, and what it overwrites
 
-### Q41. Three operations that LLVM never makes
+You decided on random moments with a fixed seed. They can miss the one instruction between two steps of a stack frame that is made only once.
 
-**Provisional since 29 December 2026.** [The catalogue](decisions.md#legalization) has all operations "that LLVM can make". The review of unit 3 found that LLVM's own code never makes `G_CLMUL`, `G_ABDS` and `G_ABDU` from a program, so a rule that selects them has no effect today.
+- **a. Also after every instruction that changes the stack pointer (recommended),** and at random after about every 100 instructions. It overwrites 256 bytes below the stack pointer, or below the area that the ABI protects. The simulator stops if the stack pointer leaves the stack. All C programs run only this way, and one that fails runs again without interrupts, to show the cause. So this adds almost no time. The numbers 100 and 256 are guesses, and the cost is measured.
+- **b. The same, but every program runs both with and without interrupts.** Takes twice as long.
+- **c. Only random moments.**
 
-- **a. Keep them, say so in the documentation, and never ask for them in a work list (chosen).** A `rewrite` or `combine` rule of ours could make them later.
-- **b. Remove them.**
+### Q102. The file with the stored proofs
 
-- **Why:** they cost nothing, and their meanings are tested.
-- **Commit:** `5f01a9f` on the branch `operation-catalogue`, on main as part of `3a2bd80`.
-- **To undo it:** remove three rows of `operation.rs` and of the table in `docs/rules.md`.
+- **a. A text file beside the rules, with one line for each rule, and more only for a proof in steps (recommended),** and what all of them share at the top:
 
-### Q42. Bit fields outside their range
+  ```text
+  prover 3f9a…  isa 77c1…  abi 0b2e…  z3 5.3
+  add      a81c…  proved         0.6s  hand-written
+  add_late 51d0…  proved not-sp  0.9s  hand-written
+  remu     9e44…  unknown        60s   hand-written
+  ```
 
-**Provisional since 29 December 2026.** `bfxu` and `bfxs` take some bits out of a number. LLVM's documentation says which positions and widths are allowed, but not what happens with others. LLVM itself only makes constants inside the range, so nothing depends on this today.
+  The line also says whether bits or whole numbers worked. A proof with [intermediate steps](harnesses.md#intermediate-steps) has them in indented lines below its rule, so that it can be repeated. A changed rule changes only its own lines. If something at the top changes, all proofs of the file run again. Comments and spaces in a rule do not count, but every change in the prover's source code does.
+- **b. The same content as JSON.** Easier for other programs, but harder to read in a diff.
 
-- **a. Outside the range, the result is undefined (chosen).** So a rule for `bfxu` may give any result there, but must not trap, and a rewrite must not use such a value.
-- **b. The behavior is undefined.** A rule for `bfxu` could then trap there.
+The hashes need a new library, `sha2`, for SHA-256.
 
-- **Why:** a is stricter for the rules that select these operations. LLVM's own code also treats them as operations without side effects.
-- **Commit:** on the branch `operation-catalogue` since `2dc414f`, on main as part of `3a2bd80`.
-- **To undo it:** change the two operations in `Operation::definedness` and their rows in `docs/rules.md`.
+### Q103. What makes a stored proof invalid
 
-### Q43 to Q46. What the specifications forbid
+You decided that the hash covers everything that the proof depends on. Two details are open.
 
-**Provisional since 29 December 2026.** Unit 8 read the manuals and found cases that the specifications allow or define, although a manual does not. A later search tries every instruction, so it could use them, and a proof would then be about something that the hardware does not promise. In all four, the strictest option was chosen, because this decides what counts as valid. Each one gets a commit of its own on the branches `specification-reasons`, named here when it exists.
+**The ISA specification:**
 
-**Q43. Which ARM manual counts?** The ARM7TDMI data sheet is silent about some cases, or defines them, while ARM's later Architecture Reference Manual (DDI 0100I) calls them unpredictable. Examples are `swp` with equal registers, and loads that write back the address into the register that they load.
+- **a. The crate of this ISA, and the crates that all ISAs share (recommended).** Nothing can be forgotten, because Rust does not compile a crate that uses another one without naming it. Otherwise, adding MicroBlaze would make the proofs of all finished runs invalid.
+- **b. All of `isa-spec`.** The agent recommends this, because it is simpler. All 581 hand-written rules take about 13 minutes to prove again.
+- **c. Only the instructions that a rule uses.** Repeats the least, but if one dependency is forgotten, an old proof counts wrongly.
 
-- **a. Both, and the stricter one wins (chosen).**
-- **b. Only the data sheet,** because it describes exactly this processor.
-- **To undo it:** remove the restrictions whose source is DDI 0100I. Each one names its source.
+**The solver.** We use the Z3 that is installed on the computer, now 5.3.3. An update of the system can change it.
 
-**Q44. `ldm` and `stm` with write-back, and the base register in the list.** The data sheet defines them, and the later manual calls most of them unpredictable. `isa-spec` cannot say "this register is not in that list".
+- **a. The version counts (recommended).** After an update, all proofs run again.
+- **b. It is only written down,** with a warning if it differs.
+- **c. We build a fixed version of Z3 ourselves.** The same everywhere, but a new part of the build. This can still come later.
 
-- **a. Add such a condition to `isa-spec`.** The exact solution, but it touches everything that unit 1 touched. Recommended for later, if a rule ever needs these instructions.
-- **b. Refuse all of these instructions in rules, with this reason.**
-- **c. Allow them, as the data sheet does.**
-- **d. The same condition as in Q45, option d (chosen).** A proof must show that the base is not in the list. This is as strict as b if the base is unknown. If it is fixed, as when registers are pushed to the stack, the instruction stays usable.
-- **The same for `ldm` and `stm` that run past the top of memory.** The later manual calls that unpredictable too, so a proof must show that it does not happen. This makes it harder to prove a rule with an unknown base and more than one register.
-- **To undo it:** remove the condition from these forms.
+### Q104. When a test repeats all proofs, and what if somebody edits the file
 
-**Q45. Results that a manual calls undefined or meaningless.** The specifications give them a value today. ARM's `muls` leaves the carry flag as it was, but the manual says that it becomes meaningless. OpenRISC's `l.div` by 0 gives -1, and Lanai's shift by -32 a shift by 32, but the manuals define neither.
+You decided that a test repeats all proofs, and that proofs before a merge take at most 30 minutes.
 
-- **a. Refuse such instructions in rules.** Chosen for ARM's multiplications that set flags. It would be too strict for division and shifts, which rules need.
-- **b. A new kind of value in `isa-spec` that can be anything.** The most exact, and the most work.
-- **c. Leave it.** A false proof would be possible.
-- **d. An instruction says when its result is not defined, with a reason, and a proof must show that this never happens (chosen for division and shifts).** It works like the check for aligned addresses. A rule for division still passes, because division by 0 is undefined in the pattern too.
-- **Division of the smallest number by -1** on OpenRISC counts as undefined too, because the manual does not mention it.
-- **A condition of ARM changes nothing.** If an instruction is not executed because its condition is false, its undefined case still counts.
-- **Lanai's manual contradicts itself** about shifts by a register. One section uses only bit 31 and the lowest five bits of the amount, so only -32 is undefined. Another calls every amount outside -31 to 31 undefined. The second one is chosen, because it refuses more. To undo only this, change that one condition.
-- **To undo it:** remove the condition from the forms, and the requirement from `crates/model/src/sequence.rs`.
+- **a. Before a merge that changes the prover, rules, the specification or Z3, and at the end of each phase (recommended).** `cargo test` compares all hashes every time, and repeats a small fixed selection. If somebody writes "proved" into the file by hand, only this repetition finds it, and docs/trust.md says so.
+- **b. The same, and the file is also signed with a secret key.** The key must be on every computer that proves rules, so this helps little.
 
-**Q46. Restrictions of OpenRISC and Lanai.** `l.jalr r9` is not allowed. On Lanai, a store that uses the PC is undefined, and the manual does not say which value wins if a load also updates its result register as the base. The same is true for a store that updates the register that it stores.
+## Phase B
 
-- **a. Forbid all of them (chosen).**
-- **b. Forbid only the first two,** which the manuals name.
-- **To undo it:** remove the restriction from the form.
+[The plan](progress.md#plan-for-phase-b) needs an approval, and these answers. Q91 decides when it can start. The others can wait until the unit that they name.
 
-### Q47. Lanai's shifts by a register, for amounts of 32 or more
+### Q91. May parts of phase B start before phase A is done?
 
-**Provisional since 29 December 2026.** It follows from [Q45](#q43-to-q46-what-the-specifications-forbid). In LLVM, a shift by 32 or more has an undefined result, but it may not do anything else, such as trap. The specification now says that nothing at all is defined about Lanai's shift instruction for such an amount. So the hand-written rules for `shl`, `shru` and `shrs` on Lanai will not be proved.
+The last pieces of phase A form one chain, so some of the three writers will have nothing to do in the last hours.
 
-- **a. Keep it strict (chosen).** The three rules limit the amount to 0 to 31 first. That costs two more instructions, because Lanai's `and` with a constant cannot do it in one. The reviewer found a way for `shru` and `shrs` with only one more, but measured no gain in whole programs, so the simpler rules stay.
-- **b. A second, weaker kind of condition:** only the result is undefined. The shift then stays one instruction. This is the likely meaning of Lanai's manual, but the manual does not say it clearly.
-- **Found with it:** the simulator now stops if a program executes an undefined case. 28 of 116 runs of C programs on Lanai did, for example because LLVM makes a 64-bit shift from shifts whose result it then does not use. Real hardware may do what we assumed, but the manual does not promise it.
-- **Commit:** `0a6a97e` for the rules and `bb95a8b` for the simulator, on the branch `specification-reasons`.
-- **To undo it:** revert `0a6a97e`, and add option b to `isa-spec`.
+- **a. Yes, but only with a place that no work of phase A needs (recommended).** The state of a run (B2), the server (B4) and the runner (B5) need little from the last pieces. The end of phase A stays the same, with all tests on all ISAs and its summary.
+- **b. No.** Phase B starts after the summary of phase A.
 
-### Q48. May LLVM move an instruction that has undefined cases?
+### Q92. May the final compiler read rules from a file?
 
-**Provisional since 29 December 2026.** After selection, LLVM can execute an instruction earlier than the program does. For example, it can move a division out of a loop that checks the divisor first. If nothing is defined about a division by 0, this is not safe.
+For trials, `llc` [reads the rules from a file](harnesses.md#time-of-a-trial). Nothing in the compiler can check that such rules are proved. Blocks B1.
 
-- **a. Tell LLVM that these instructions have side effects (chosen).** LLVM should then not move, share or delete them. This makes the code slower where that would have helped. It affects OpenRISC's division and Lanai's shifts by a register. ARM's `ldm` and `stm` had this already.
-- **b. Let LLVM move them,** and list it as a known gap.
-- **Commit:** `7d79523` on the branch `specification-reasons`.
-- **To undo it:** remove the condition in `crates/emit/src/description.rs` and the one in `crates/emit/src/rules.rs` by hand. A revert has conflicts.
+- **a. Only in a separate trial build (recommended).** `vb generate` leaves the code out unless it gets an option for trials, so the final compiler can use only the rules that are built in. A test already has to compare the output of both.
+- **b. Always, as a hidden option.** Less work, but anybody can then load unproved rules into the finished compiler.
 
-### Q49 to Q51. What the prover refuses
+### Q93. Which entries go to one agent together?
 
-**Provisional since 29 December 2026.** Unit 4 found three cases that the approved text does not settle. In all three, the strictest option was chosen. The commits are on the branch `prover`: `41f968c` and `35f30d1` for Q49, `35f30d1` for Q50, and `bb2e473` for Q51. They also contain other work, so undo each one as described below.
+The design says that entries which depend on each other go to the same agent, such as all loads. It does not say who decides that. Blocks B5.
 
-**Q49. How often may a rule read or write memory?** [The approved text](prover.md) says that a rule may only read memory that the pattern reads. It does not say whether it may read it twice, or in two halves.
+- **a. A fixed table in the tool, the same for all ISAs (recommended),** with the kinds that [the evaluation](next-steps.md#what-to-evaluate) uses: constants and addresses, loads and stores, comparisons and branches, frames and copies, arithmetic, and the rest. A group has the limits of its entries together.
+- **b. One agent for each entry.** Simple, and every entry is measured alone. But agents then solve the same thing several times, such as how to make a large address.
 
-- **a. Exactly the accesses of the pattern, each once and with the same size (chosen).** Anything else would be wrong for `volatile`. The random tester checks it too.
-- **b. Allow more for accesses that are not `volatile`.** Rules cannot tell the two apart today.
-- **To undo it:** remove this part of the conclusion and of the random tester.
+### Q94. Which rules may an agent of the selection harness change?
 
-**Q50. An instruction that also writes a fixed register which LLVM uses for values.** After register allocation, `Rules.cpp` does not check whether such a register is in use.
+`remove_rule` removes a rule that an LLM added, and `submit_rule` can replace one. The design does not say whether this includes the rules of other agents. Blocks B2.
 
-- **a. Refuse such a rule as unsupported, and name the instruction and the register (chosen),** unless the rule names the register with `-> register`.
-- **b. Teach `Rules.cpp` to check it.** Useful if an ISA needs it.
-- **To undo it:** remove the check, after building b. It affects none of the 578 hand-written rules.
+- **a. Only the rules for its own entries, and nothing may get worse (recommended).** The server refuses every change that opens or breaks an entry that was covered. An agent that thinks that the rule of another one is bad can report it.
+- **b. Every rule that an LLM added.** Agents could then undo each other's work.
 
-**Q51. Division if an operand is itself undefined,** such as `(divs a (shl b c))` for `c` of 32 or more. LLVM's reference says that the behavior is undefined if the divisor is. It says nothing about the other operand.
+### Q95. How do Haiku's conversations stay under 100,000 tokens?
 
-- **a. The strict reading for each side (chosen).** In a pattern, only the result counts as undefined then. In a replacement, the behavior does, if any value of the operand could cause it.
-- **b. Undefined behavior on both sides.** It follows LLVM's text for the divisor, and accepts more rules with a division inside a larger pattern.
-- **To undo it:** use one reading for both sides in `crates/rules/src/tree.rs`.
+Longer prompts cost five times more with Haiku 5.5. `claude --help` of version 2.1.358 says that `--autocompact` needs at least 100,000 tokens, so this setting may act too late. When exactly it acts is not tested. Blocks B5.
 
-### Q52. Copies of the stack pointer, if some registers cannot take part
+- **a. The runner ends the agent at 90,000 tokens, and a new one continues with the same entry (recommended).** The new agent sees all earlier attempts and counterexamples, because they are on the server. The tokens count towards the same limit. The same rule holds for all models, with a number for each: 90,000 for Haiku, and the 150,000 that you decided for the others, where Claude Code's own compaction does it.
+- **b. Accept some calls above the limit,** and count their real price.
+- **c. A limit of tokens for each entry that is so low that no conversation gets that long.** This may stop agents that are close to a solution.
 
-**Provisional since 29 December 2026.** The new work list found that some programs do not compile for `toyshort`, such as a function with an array of variable length in a loop. LLVM can put a copy of the stack pointer into `lr`, but the instructions for that can only name `r0` to `r7`. The compiler then stops with a clear error. A real ISA of this kind is Thumb-1.
+### Q96. Who checks the specification of MicroBlaze?
 
-- **a. Choose the register for such a copy with the rules (chosen),** as for other operations. LLVM then never uses `lr` there. The required entries "a copy of `sp`" and "a copy to `sp`" stay required, but ask only for registers that LLVM can still choose.
-- **b. Reserve `lr` on `toyshort`.** The smallest change, but it hides the problem.
-- **c. Change nothing.** `vb generate` then refuses `toyshort`, and its tests cannot run.
-- **Commit:** `cb6dee0`, with a test in `624dd4a`, on the branch `work-list`.
-- **To undo it:** revert `624dd4a`, then `cb6dee0`. The work list then refuses `toyshort` again.
+I may only learn whether its tests pass, so that I cannot fit the tool to it. But every specification of a real ISA had mistakes or open cases that only a review or a comparison found. Blocks the work on MicroBlaze.
 
-## Before the search of phase B
+- **a. A reviewer who tells me nothing but "passed" or "not passed" (recommended).** The author and the reviewer talk directly to each other. All instructions are compared with QEMU, as for ARM: `qemu-microblaze` 11.2.0 is installed here. If the manual leaves something open, the author writes a question for you, and I pass it on. I would see such a question, but the tool still does not change because of it.
+- **b. No review, only the comparison with QEMU.**
 
-### Q37. Costs of instructions
+### Q97. Does the version of Claude Code stay the same during an experiment?
 
-[The proposed tables](instruction-costs.md) give each kind of instruction a cost, with the place in a manual. Until you approve them, every instruction costs 1, as decided, so nothing here is provisional.
+Claude Code updates itself, and a new version can change how agents behave. The decision only says that the log has the version. Blocks nothing before the first full run.
 
-1. **Are the processors right?** Ibex for RV32IM, ARM7TDMI for ARM, OR1200 for OpenRISC, and LLVM's own timings for Lanai, which has no public ones.
-2. **ARM's multiplications depend on the size of a factor.** Recommended: count them as for a factor of 16 bits, so `mul` costs 3. The alternative is the slowest case, 5, which would replace more multiplications with shifts and additions.
-3. **May an instruction have a second cost, for when its condition is false?** A branch that is not taken costs 1 on Ibex and ARM, and a taken one 3. On ARM, a skipped conditional instruction costs 1.
-   - **a. Yes (recommended).** The simulator knows whether the condition was true, so the numbers of the benchmark become more exact. Comparing two sides of a rule uses the higher cost, because nobody knows the condition there.
-   - **b. No, one number for each instruction.** Simpler, but a loop's last branch and every skipped instruction count too much.
-
-Blocks the search and the costs in phase B. Phase A does not need it.
+- **a. One version for all runs that are compared with each other (recommended).** The runner starts a fixed version, and refuses to continue an experiment with another one.
+- **b. Always the newest,** with the version in the log.

@@ -3,36 +3,52 @@
 //! Everything here is derived from the ISA specification, its syntax table and
 //! the ABI. Generators read this and never look at instruction effects, so
 //! that each fact is derived in one place.
+mod accesses;
 mod context;
 mod display;
 mod form;
 mod idioms;
 mod instruction;
 mod limits;
+mod products;
 mod relocation;
 pub mod sequence;
 
 /// Combines one-bit expressions, and leaves out parts that are constant.
 pub mod conditions {
-    pub use crate::context::{all, any, both, either, negate};
+    pub use crate::{
+        context::{all, any, both, either, negate},
+        form::choose,
+    };
 }
 
-pub use form::is_possible;
+/// Registers and addresses in expressions.
+pub mod places {
+    pub use crate::{
+        context::{number, same_number},
+        form::offset,
+        instruction::is_multiple,
+    };
+}
 
 use isa_abi::Abi;
 use isa_spec::{
     isa_specification::ArchitecturalRegister,
     machine::Machine,
-    syntax::{AsmForm, ResolvedForm, ResolvedSyntax},
+    syntax::{AsmForm, ResolvedSyntax},
 };
+
+pub use accesses::{refusal as lost_access, refuse_lost_access};
+pub use form::encodable;
+pub use relocation::Relocated;
 
 use crate::{context::Context, form::Form, idioms::Search, instruction::Facts};
 
 /// Whether the effects in the ISA specification are all that the instruction does,
 /// for all operands and states. If the manual leaves a case undefined, they may
 /// not be relied on there. See [`Undefined`](isa_spec::isa_specification::Undefined).
-pub fn does_only_its_effects(form: &ResolvedForm) -> bool {
-    form.form.side_effects.is_none() && form.encoding.undefined.is_empty()
+pub fn does_only_its_effects(form: &AsmForm, facts: &InstructionModel) -> bool {
+    form.side_effects.is_none() && facts.undefined.is_empty()
 }
 
 /// What an instruction does besides the effects in the ISA specification, after
@@ -88,6 +104,9 @@ pub struct InstructionModel {
     /// Whether an effect reads the PC, unless an operand names it. What the
     /// instruction does then depends on its address.
     pub reads_pc: bool,
+    /// The reasons of the cases that the manual leaves undefined. Leaves out
+    /// those that cannot happen in this form, whatever its operands are.
+    pub undefined: Vec<String>,
     pub memory: Vec<MemoryModel>,
     /// How the instruction changes the PC. `None` if it always continues with
     /// the next instruction. Leaves out writes through an operand that names
@@ -135,7 +154,8 @@ pub struct OperandModel {
     /// Indexes in `abi.elf.relocations` of those that patch exactly the bits
     /// of this operand. In a label they put the whole value. In an immediate it
     /// can be any part, such as the upper half, which the patches show, but not
-    /// bits below its [low zeros](isa_spec::syntax::Operand::low_zeros).
+    /// bits below its [low zeros](isa_spec::syntax::Operand::low_zeros). An
+    /// operand that always has the same value has none.
     pub relocations: Vec<usize>,
 }
 

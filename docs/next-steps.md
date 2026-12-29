@@ -12,6 +12,7 @@ The deterministic parts are built and tested. What is missing is the part that g
 | [4. Selection harness](#4-selection-harness) | LLMs can submit selection rules, and nothing else | [Harnesses](harnesses.md#selection-harness) | 2, 3 |
 | [5. First experiments](#5-first-experiments) | A backend whose rules all come from an LLM, with measurements | Below | 4 |
 | [6. Optimization harness](#6-optimization-harness) | Faster code for each ISA: larger patterns and `combine` rules | [Harnesses](harnesses.md#optimization-harness) | 2, 5 |
+| [7. Is a peephole step worth it?](#7-is-a-peephole-step-worth-it) | A measurement. Nothing gets built | Below | 6 |
 
 ## What exists already
 
@@ -114,11 +115,43 @@ Dollars for a million tokens, from [Anthropic's price list](https://platform.cla
 
 To add an ISA today, someone has to write its specification in Rust, and add it to `targets()` in `crates/cli/src/lib.rs`. Whether an LLM may also draft the specification is a separate question. No proof could check it, because every proof starts from it.
 
+### Before the specification of MicroBlaze
+
+Decided on 29 December 2026. This work comes after phase A:
+
+- [Two new effects in `isa-spec`](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away): a register or flag that gets an unknown value, and a load whose value is thrown away. Estimate the work for both first.
+- [Let LLVM move instructions if it is safe](decisions.md#may-llvm-move-such-instructions). Measure the gain and propose how first. Not urgent.
+
 ## 6. Optimization harness
 
 [Its design](harnesses.md#optimization-harness) includes the [experiment](harnesses.md#experiment-areas-or-a-message-board) that compares two ways for agents to work at the same time.
 
 **Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a proved rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
+
+## 7. Is a peephole step worth it?
+
+Decided on 29 December 2026. This is only a measurement, and nothing gets built.
+
+**When:** after the first full runs of the optimization harness on RV32IM and ARM, with their final rules. Not earlier, because larger selection patterns and `combine` rules remove many redundancies by themselves. It needs no new run with an LLM.
+
+**What:** a peephole rule replaces a few instructions by better ones after selection. An example is ARM's `sub` and then `cmp` with 0, which `subs` can replace. Real backends have handwritten C++ for this. Here it could be a third kind of rule, from instructions to instructions, which is proved like the others and found by the search or an LLM.
+
+**How:** look at the most executed code of the visible benchmark programs on both ISAs, after all of LLVM's own cleanup. List the redundancies between instructions of different rules. For each one, say
+
+- how many cycles it costs, as a share of the program, and
+- whether a larger selection pattern or a `combine` rule could remove it, or only a peephole rule.
+
+**Done when** the report gives the total gain that only peephole rules could reach, for each ISA. Then Claude asks the designer whether to build it, with a recommendation.
+
+## After version 1
+
+The first C features to support, in this order (decided on 29 December 2026):
+
+1. Inline assembly with text. [The workaround for empty inline assembly](decisions.md#empty-inline-assembly) then goes away.
+2. `__builtin_return_address` and `__builtin_frame_address`
+3. Small vectors as arguments and results of functions, as each ABI says. [Calculations with vectors](decisions.md#calculations-with-vectors) are only half useful without them.
+4. Division and conversion of `_BitInt` with more than 64 bits. LLVM's pass `ExpandIRInsts` can split such a division into other operations. Our compilers then stop, because they cannot count the leading zeros of a number with 128 bits. What is missing after that is not known.
+5. Local variables with more alignment than the stack has, such as `_Alignas(16)`, by aligning the stack in functions that need it. LLVM's ARM backend does this. It also allows [the alignment of vectors that ARM's ABI asks for](decisions.md#applying-rules-).
 
 ## Smaller improvements
 
