@@ -25,6 +25,8 @@ isa-or1k = { git = "https://github.com/jso8910/isa-spec", rev = "ff831262b57ab5e
 isa-riscv = { git = "https://github.com/jso8910/isa-spec", rev = "ff831262b57ab5ed0e0f217dbefde19930516ffa" }
 isa-spec = { git = "https://github.com/jso8910/isa-spec", rev = "ff831262b57ab5ed0e0f217dbefde19930516ffa" }
 isa-testing = { git = "https://github.com/jso8910/isa-spec", rev = "ff831262b57ab5ed0e0f217dbefde19930516ffa" }
+# The same Z3 as in isa-spec.
+z3 = "0.20"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

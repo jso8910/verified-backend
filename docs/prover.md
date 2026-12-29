@@ -28,6 +28,8 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 | Part | What it does |
 |---|---|
 | `crates/prover` | Turns a rule into claims, and answers into counterexamples |
+| `crates/prover/src/division.rs` | [The fact about division](#the-fact-about-division), and its proof |
+| `crates/prover/src/whole.rs` | Asks Z3 the same kind of question [with whole numbers](#whole-numbers). Only the proof of that fact uses it so far. |
 | `crates/rules/src/tree.rs` | Says what a pattern or replacement calculates, which memory it accesses, and when it is undefined. The random tester uses it too. |
 | `crates/rules/src/registers.rs` | Says which registers LLVM can choose. The random tester uses it too. |
 | [`model::sequence`](target-model.md#sequences-of-instructions) | Turns instructions into expressions. It shows that they meet their requirements, for example that no division reaches a case that the manual leaves undefined, and never assumes it. |
@@ -125,6 +127,36 @@ We made this list by looking for every use of `RuleSelector` and `BuildMI` in th
 
 Z3 can take hours to compare two products. Before it gets a claim, `crates/model/src/products.rs` gives each product, quotient and remainder a name, and the same name to those whose operands it can show to be equal. First the claim is asked for *any* values of these names. If that is proved, it holds for the real ones too. Otherwise it is asked again with their real values. Counterexamples always come from the original claim.
 
+### The fact about division
+
+With names for products, quotients and remainders, the solver no longer knows how they are related. With their real values, it does not find out in time that `a = (a / b) * b + a % b`. So the prover [tells it](decisions.md#a-fact-about-division). `remu` and `rems` of OpenRISC need this: they replace a remainder by a division, a product and a subtraction.
+
+- For each division and remainder in a pattern or replacement, the question gets the fact for exactly its operands and its kind, signed or unsigned. The fact says nothing if the divisor is 0.
+- The fact uses the same names as the rest of the claim. So it helps only if the claim divides the same numbers, and multiplies the quotient by the same divisor.
+- It is only used while products can have any value. With their real values, it says nothing new.
+
+**It is proved for all 32-bit numbers,** by tests that run with `cargo test`, for the same expressions that the prover uses. The formula is only in `division.rs`:
+
+1. **Unsigned,** with [whole numbers](#whole-numbers).
+2. **Signed,** with bits, from the unsigned fact. The question contains the definitions of signed division in `isa-spec`, with unknown values for the unsigned quotient and remainder. All that is known about these is the unsigned fact. There is one question for each of the four combinations of signs.
+
+Our code took this long on 29 December 2026, on a computer with other work. The first question of a process takes longer than the next ones:
+
+| Question | First | Later |
+|---|---|---|
+| Unsigned | 0.14 s | 0.01 s |
+| Signed, each of the four cases | 0.01 to 0.07 s | 0.005 s |
+| Signed, all four cases in one question | 12 s | 9 to 10 s |
+
+### Whole numbers
+
+Z3 sees a product of bits as a huge circuit, but knows the laws of arithmetic for whole numbers, which it calls `Int`. `whole::check` gets the same claims as `isa_spec::claim`, and gives the same answers.
+
+- **It is exact.** A value of 32 bits is a number from 0 to 2^32 - 1. Results wrap around, so a sum becomes `(x + y) mod 2^32`. Nothing assumes that there is no overflow. The same holds for other widths.
+- **It knows** `+`, `-`, `*`, unsigned division and remainder, constants, registers, `=` and unsigned `<`. A division by 0 gives what `isa-spec` says: all ones, and the dividend as the remainder.
+- **It refuses every other operation** and names it, also if the operation does not matter for the claim.
+- The evaluator replays every counterexample.
+
 ### What needs care
 
 | Subject | Why |
@@ -158,6 +190,11 @@ The prover refuses these rules although they can be correct:
 
 Both are [decided](decisions.md#details-of-proofs).
 
+Some correct rules stay unknown, because the first question, in which [products](#products) can have any value, is not asked if an assumption contains one. The fact about division does not help them:
+
+- a `select` rule in which one instruction passes a quotient or product to the next, such as `DIVU`, `MUL` and `SUB` for `remu`. The proof with [new registers for each instruction](#which-registers-a-proof-is-about) then assumes something about the register with the quotient. No hand-written rule does this: they rewrite the operation first.
+- a signed division of a signed quotient, as in `(rems (divs $a $b) $c)`. That the program never does what is undefined is then an assumption about the first quotient.
+
 ### Stored proofs
 
 **Not built:** The result is stored with a hash of everything that it depends on: the rule, the ISA specification, the ABI, the meanings of operations and the version of the prover. If one of them changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-). [Where the proofs are](decisions.md#prover) is decided.
@@ -173,6 +210,8 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | Test | What it checks |
 |---|---|
 | `cargo test -p rules --test proofs` | At least one wrong rule for each row of [the table above](#what-needs-care), for each way in which an undefined result spreads, and for each kind of thing that a rule may not change. The random tester and the prover must agree about each. Also the facts that `Rules.cpp` uses and no rule mentions. |
+| `cargo test -p prover` | [The fact about division](#the-fact-about-division) is proved, and the same proofs find an example for each of nine wrong ones. [Whole numbers](#whole-numbers) give the value of the evaluator for every operation: all pairs of values up to 5 bits, and random and extreme ones with 32, 64, 127 and 128. 1000 random claims with 2 bits get the answer that trying all states gives. Claims that are only true without wrapping around, such as `a < a + 1`, have an example. Every other operation is refused. |
+| `cargo test -p rules --test proofs remainders` | Rules like `remu` and `rems` are proved, and 46 wrong ones are not: another operand, another division, the other sign, a remainder with the sign of the divisor, a sum instead of a difference, and a divisor that can be 0. 8 of them are wrong for a single number, and there "unknown" is right too. |
 | `cargo test -p rules --test reviewed` | About 180 rules from a review, most of them wrong for few inputs, each with the right answer. The review was done by another agent (Claude), which also compared 50,997 random rules with a runner of its own. |
 | `cargo test -p rules --test rules` | The random tester's own tests. The prover gets the same rules, and must agree. |
 | `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. [Both the random tester and the solver](#comparing-random-inputs-with-the-solver) decide about each. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |

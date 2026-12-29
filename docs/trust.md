@@ -53,7 +53,8 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 | The target model, with the code for sequences, products and relocations, `crates/model` | It joins the effects of several instructions, says what each one changes, and notices an access to memory that a specification leaves out |
 | The question to the solver, `crates/prover` | That the claims together mean what "The claim" above says |
 | The translation to Z3, in `isa-spec` | |
-| The translation to whole numbers, in `crates/prover` (decided, not built) | Exactly the same value as with 32 bits, also when a result wraps around. It is right because [SMT-LIB](https://smt-lib.org/theories-FixedSizeBitVectors.shtml) defines these operations on bits by whole numbers. |
+| [The translation to whole numbers](prover.md#whole-numbers), `crates/prover/src/whole.rs` | Exactly the same value as with bits, also when a result wraps around. It is right because [SMT-LIB](https://smt-lib.org/theories-FixedSizeBitVectors.shtml) defines these operations on bits by whole numbers: a sum, for example, is the sum of both numbers modulo 2^32. Only the proof of the next row uses it so far. |
+| [The fact about division](prover.md#the-fact-about-division), `crates/prover/src/division.rs` | That it is true. It is proved in the tests for all 32-bit numbers, and `vb prove` does not repeat that. So it holds for a version of the code whose tests pass. |
 | [Intermediate steps](harnesses.md#intermediate-steps) (decided, not built) | That the steps together prove exactly the claim of the rule |
 | Z3 | That "no counterexample exists" is true. Z3 gives no proof that another program checks. |
 | Rust's compiler, its libraries and the computer | |

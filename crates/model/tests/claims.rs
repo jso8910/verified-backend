@@ -528,6 +528,54 @@ fn a_broken_requirement_is_never_a_proof() {
     assert_eq!(verdict, Verdict::Contradiction);
 }
 
+/// The fact is about the state before, and the claim about what four instructions
+/// calculate from it.
+#[test]
+fn a_fact_relates_products() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let [a, b] = [1, 2].map(|number| value(&mut sequence, &x(number)));
+    for (name, operands) in [
+        ("DIVU", [3, 1, 2]),
+        ("REMU", [4, 1, 2]),
+        ("MUL", [5, 2, 3]),
+        ("ADD", [6, 5, 4]),
+    ] {
+        push(&model, &mut sequence, name, &operands.map(x));
+    }
+    let [quotient, sum] = [3, 6].map(|number| value(&mut sequence, &x(number)));
+    let about = |quotient: Expr| {
+        let remainder = unsigned_remainder(a.clone(), b.clone());
+        equal(a.clone(), add(mul(quotient, b.clone()), remainder))
+    };
+    // With a divisor of 0, the quotient is multiplied by 0, so this is always true.
+    let fact = [about(unsigned_divide(a.clone(), b.clone()))];
+    let ask = |assumptions: &[Expr], facts: &[Expr], conclusion: &Expr| {
+        let limit = Duration::from_secs(5);
+        semantics.prove_with_facts(&[&sequence], assumptions, facts, conclusion, limit)
+    };
+    let is_a = |value: &Expr| equal(value.clone(), a.clone());
+    let is_divisor = |value| equal(b.clone(), constant(value, 32));
+    assert_eq!(ask(&[], &fact, &is_a(&sum)), Ok(Verdict::Proved));
+    // The same fact shows nothing else.
+    let verdict = ask(&[], &fact, &is_a(&quotient)).unwrap();
+    assert!(is_refuted(&verdict), "{verdict:?}");
+
+    // A contradiction stays one, also if only the real quotient shows it.
+    let verdict = ask(&[is_divisor(1), is_divisor(2)], &fact, &is_a(&sum));
+    assert_eq!(verdict, Ok(Verdict::Contradiction));
+    let real = unsigned_divide(a.clone(), b.clone());
+    let impossible = [is_divisor(1), differ(&real, &a)];
+    let verdict = ask(&impossible, &fact, &is_a(&sum));
+    assert_eq!(verdict, Ok(Verdict::Contradiction));
+
+    // Like an assumption, a fact cannot be about what an instruction calculates.
+    let error = ask(&[], &[about(quotient)], &is_a(&sum)).unwrap_err();
+    assert!(error.contains("that an instruction calculates"), "{error}");
+}
+
 /// Requirements of a sequence that is not in the list are not shown. This must
 /// be noticed also if its values are constants, registers of the state before,
 /// or common to a copy that is in the list.

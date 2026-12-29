@@ -449,6 +449,150 @@ fn divisions_by_undefined_numbers() {
     );
 }
 
+/// The prover knows that `a = (a / b) * b + a % b`. It must use this for the same
+/// numbers, the same signs and no division by 0.
+#[test]
+fn remainders_from_divisions() {
+    let rewrite = |pattern: &str, replacement: &str, signs: [&str; 2]| {
+        let [same, other] = signs;
+        let text = format!("rewrite rule\n {pattern}\n {replacement}");
+        let text = text.replace("other_div ", &format!("div{other} "));
+        let text = text.replace("other_rem ", &format!("rem{other} "));
+        let text = text.replace("div ", &format!("div{same} "));
+        text.replace("rem ", &format!("rem{same} "))
+    };
+    let signs = [["u", "s"], ["s", "u"]];
+    // `$b` is never 0 or -1 here.
+    let odd = "(or (and $b 0xffff) 1)";
+    let right = [
+        ("(rem $a $b)", "(sub $a (mul (div $a $b) $b))"),
+        ("(rem $a $b)", "(sub $a (mul $b (div $a $b)))"),
+        ("(rem $a #c)", "(sub $a (mul (div $a #c) #c))"),
+        ("(sub $a (mul (div $a $b) $b))", "(rem $a $b)"),
+        ("(mul (div $a $b) $b)", "(sub $a (rem $a $b))"),
+        (
+            "(or $a (and $b 0))",
+            "(add (mul (div $a ODD) ODD) (rem $a ODD))",
+        ),
+    ];
+    for (pattern, replacement) in right {
+        for signs in signs {
+            let replacement = replacement.replace("ODD", odd);
+            passes(toymin(), &rewrite(pattern, &replacement, signs));
+        }
+    }
+    let wrong = [
+        // Another operand in the product or the difference
+        ("(rem $a $b)", "(sub $a (mul (div $a $b) $a))"),
+        ("(rem $a $b)", "(sub $b (mul (div $a $b) $b))"),
+        ("(rem $a $b)", "(sub (mul (div $a $b) $b) $a)"),
+        // Another division
+        ("(rem $a $b)", "(sub $a (mul (other_div $a $b) $b))"),
+        ("(rem $a $b)", "(sub $a (mul (div $b $a) $b))"),
+        ("(rem $a $b)", "(sub $a (mul (div $a (or $b 1)) (or $b 1)))"),
+        (
+            "(or (rem $a $c) (and $b 0))",
+            "(sub $a (mul (div $a $b) $b))",
+        ),
+        ("(rem $a #c)", "(sub $a (mul (div $a #c) #(c + 1)))"),
+        // Another operation
+        ("(rem $a $b)", "(add $a (mul (div $a $b) $b))"),
+        ("(rem $a $b)", "(sub $a (div $a $b))"),
+        ("(rem $a $b)", "(other_rem $a $b)"),
+        // The pattern is defined if `$b` is 0. The fact would be about the right
+        // numbers.
+        (
+            "(or $a (and $b 0))",
+            "(add (mul (div $a $b) $b) (rem $a $b))",
+        ),
+        // The quotient is of other numbers than the remainder.
+        (
+            "(or $a (and $b 0))",
+            "(add (mul (div $a ODD) $b) (rem $a ODD))",
+        ),
+        (
+            "(or $a (and $b 0))",
+            "(add (mul (div $a ODD) ODD) (other_rem $a ODD))",
+        ),
+    ];
+    for (pattern, replacement) in wrong {
+        for signs in signs {
+            let replacement = replacement.replace("ODD", odd);
+            fails(toymin(), &rewrite(pattern, &replacement, signs), "for ");
+        }
+    }
+    // The remainder has the sign of the dividend, and not that of the divisor.
+    let negative = "(lts (xor $a $b) 0)";
+    for (right, flipped) in [
+        ("(rems $a $b)", "(sub 0 (rems $a $b))"),
+        (
+            "(sub $a (mul (divs $a $b) $b))",
+            "(sub (mul (divs $a $b) $b) $a)",
+        ),
+    ] {
+        let rule = format!("rewrite wrong\n (rems $a $b)\n (select {negative} {flipped} {right})");
+        fails(toymin(), &rule, "for ");
+    }
+
+    // Each is wrong for a single number, which random inputs do not find. The
+    // solver may need long for the example, but must never call it proved.
+    let [a, b] = [
+        "(select (eq $a 0x12345678) 0 $a)",
+        "(select (eq $b 0x7654321) 8 $b)",
+    ];
+    for (pattern, replacement) in [
+        ("(rem $a $b)", "(sub $a (mul (div $a $b) B))"),
+        ("(rem $a $b)", "(sub A (mul (div $a $b) $b))"),
+        ("(rem $a $b)", "(sub $a (mul (div A $b) $b))"),
+        (
+            "(rem $a #c)",
+            "(sub $a (mul (div $a #c) #(c + (c == 0x7654321))))",
+        ),
+    ] {
+        for signs in signs {
+            let replacement = replacement.replace('A', a).replace('B', b);
+            let text = rewrite(pattern, &replacement, signs);
+            let answer = toymin().with(|model| {
+                let set = RuleSet::parse(model, &text).unwrap();
+                prove(model, &set.rules[0], Duration::from_secs(3))
+            });
+            let is_open = matches!(answer, Ok(Answer::Wrong(_) | Answer::Unknown(_)));
+            assert!(is_open, "{answer:?} for {text}");
+        }
+    }
+}
+
+/// The same with instructions. Their operands are values in registers.
+#[test]
+fn remainders_from_division_instructions() {
+    let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let single = |divide: &str, instruction: &str| {
+        format!(
+            "select rule\n (sub $a (mul ({divide} $a $b) $b))\n \
+             {instruction} rd=$dst rs1=$a rs2=$b"
+        )
+    };
+    passes(riscv(), &single("divu", "REMU"));
+    passes(riscv(), &single("divs", "REM"));
+    fails(riscv(), &single("divs", "REMU"), "instead of");
+    fails(riscv(), &single("divu", "REM"), "instead of");
+    fails(riscv(), &single("divu", "DIVU"), "instead of");
+
+    for [divide, factor, subtract] in [
+        ["DIV", "$b", "SUB"],
+        ["REMU", "$b", "SUB"],
+        ["DIVU", "$a", "SUB"],
+        ["DIVU", "$q", "SUB"],
+        ["DIVU", "$b", "ADD"],
+    ] {
+        let wrong = format!(
+            "select wrong\n (remu $a $b)\n {divide} rd=$q rs1=$a rs2=$b\n \
+             MUL rd=$p rs1=$q rs2={factor}\n {subtract} rd=$dst rs1=$a rs2=$p"
+        );
+        fails(riscv(), &wrong, "instead of");
+    }
+}
+
 /// Every instruction here does what the rule needs and one thing more. The model
 /// says nothing about it, as if the model had a mistake. Without that, most of
 /// these are refused before the proof.

@@ -22,9 +22,12 @@ use model::{
 use rules::{
     Action, Node, Rule,
     number::{Number, Unknowns},
+    operation::Operation,
     test::Case,
     tree::{Access, Side, Source, Tree, describe},
 };
+
+use crate::division::{self, Fact};
 
 /// Why a rule is not proved.
 pub enum Failure {
@@ -57,6 +60,8 @@ pub struct Question<'q> {
     /// Of symbols and labels.
     pub addresses: HashMap<String, Expr>,
     assumptions: Vec<Expr>,
+    /// About the divisions of both sides. They are always true.
+    facts: Vec<Expr>,
     /// Whether the numbers that the rule calculates have a value.
     are_valid: Expr,
     /// The width of each unknown value.
@@ -79,6 +84,7 @@ impl<'q> Question<'q> {
             constants: Unknowns::new(),
             addresses: HashMap::new(),
             assumptions: vec![],
+            facts: vec![],
             are_valid: bool_const(true),
             unknowns: vec![],
         };
@@ -180,10 +186,13 @@ impl<'q> Question<'q> {
             let left = deadline.map_or(Duration::MAX, |deadline| {
                 deadline.saturating_duration_since(Instant::now())
             });
-            let assumptions = &self.assumptions;
-            let verdict = self
-                .semantics
-                .prove(&sequences, assumptions, conclusion, left);
+            let verdict = self.semantics.prove_with_facts(
+                &sequences,
+                &self.assumptions,
+                &self.facts,
+                conclusion,
+                left,
+            );
             verdict.map_err(Failure::Error)
         };
         let unknown = |requirement: Option<(usize, Requirement)>, reason| {
@@ -298,6 +307,14 @@ impl Source for Question<'_> {
     fn access(&mut self, _: &Access) -> Result<(), Failure> {
         // All of memory is unknown.
         Ok(())
+    }
+
+    fn operation(&mut self, operation: Operation, operands: &[Expr]) {
+        if let Some(fact) = division::fact(operation, operands).map(Fact::always)
+            && !self.facts.contains(&fact)
+        {
+            self.facts.push(fact);
+        }
     }
 
     fn shorten(&mut self, value: Expr) -> Result<Expr, Failure> {

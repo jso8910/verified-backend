@@ -13,9 +13,11 @@
 //! Whatever a claim assumes makes more rules look correct. So every assumption is
 //! added with [`question::Question::assume`], beside a comment that says why it
 //! always holds.
+mod division;
 mod question;
 mod rewrite;
 mod select;
+pub mod whole;
 
 use std::time::Duration;
 
