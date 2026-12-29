@@ -10,13 +10,13 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
 - **The designer is away.** [Special rules](#working-without-the-designer) hold until the next message, which gets a short summary first.
-- **In progress:** wave 1.
-  - Unit 1: its part of `isa-spec` is merged. [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25) is finished, and its last version is being reviewed.
-  - Unit 2: its part of `isa-spec` is merged. The author of [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26) closes one last hole: `prove` must notice if a sequence is missing from its list.
-  - Unit 3: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27) is reviewed and fixed, has taken over unit 1, and runs all tests again.
-  - Unit 8 of wave 2 has started early, because it mostly changes `isa-spec`.
-- **Next:** review and merge them, then the rest of wave 2.
-- **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
+- **Wave 1 is merged:** units 1, 2 and 3.
+- **In progress:** wave 2. Unit 8 merges `main` itself. The other two merge the local branch `joined-wave-1` (`87f6b23`), which has main's content and the history of the merged branches.
+  - Unit 4, the prover, on the branch `prover`.
+  - Unit 5, the work list, on the branch `work-list`. Its `crates/rules/src/fits.rs` (`371c706`) is also used by unit 4.
+  - Unit 8, on the branch `specification-reasons`: [isa-spec #15](https://github.com/jso8910/isa-spec/pull/15) is being reviewed. Its part here now adds undefined cases to `crates/model/src/sequence.rs`, which unit 4 needs.
+- **Next:** review and merge wave 2: unit 8 first, then units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
+- **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-).
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
 
 ### Plan for phase A
@@ -55,6 +55,9 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q41](questions.md#q41-three-operations-that-llvm-never-makes), provisional: three operations that LLVM never makes | Nothing for now |
 | [Q42](questions.md#q42-bit-fields-outside-their-range), provisional: bit fields outside their range | Nothing for now |
 | [Q43 to Q46](questions.md#q43-to-q46-what-the-specifications-forbid), provisional: what the specifications forbid | Nothing for now |
+| [Q47](questions.md#q47-lanais-shifts-by-a-register-for-amounts-of-32-or-more), provisional: Lanai's shifts by 32 or more | Proofs of three hand-written Lanai rules |
+| [Q48](questions.md#q48-may-llvm-move-an-instruction-that-has-undefined-cases), provisional: may LLVM move an instruction that has undefined cases | Nothing for now |
+| [Q49 to Q51](questions.md#q49-to-q51-what-the-prover-refuses), provisional: what the prover refuses | Nothing for now |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
@@ -276,6 +279,9 @@ In the order in which the designer made them, since this work began:
 
 - 29 December 2026: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), `ca62e8b`. An instruction form can require that two register fields differ, and ARM's multiplications do. One function says whether a word is a given form.
 - 29 December 2026: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), `bb1bd45`. One function asks Z3 whether an expression is always true under assumptions, with a complete example if not. In the second review, 10,046 proofs about sequences of instructions held in 3.4 million concrete runs.
+- 29 December 2026: [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25), `fedc329`. Rules respect registers that must differ or must not be shared, also after register allocation and for the stack pointer. Three reviews. `mc` passed on all eight ISAs.
+- 29 December 2026: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27), `3a2bd80`. LLVM's special integer operations in rules, with their exact meaning and when they are undefined, and a stricter check for missing rules. `mc` passed twice on all eight ISAs. The coordinator checked its last fix, a fresh reviewer everything before it.
+- 29 December 2026: [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26), `8822ba6`. `crates/model` turns a sequence of instructions into expressions, and `prove` answers a claim about it. Two reviews and a short check of the last fix. 151 tests passed on the merged version, and `mc` 18 of 18 on all eight ISAs.
 
 Committed directly to main:
 
@@ -296,7 +302,9 @@ Committed directly to main:
   - Counting zeros or ones and reversing bytes or bits of a 48-bit number cannot be legalized.
 - 29 December 2026: the second review of unit 1 found an older bug that gives silently wrong code. After registers are allocated, `Rules.cpp` applied a rule to the stack pointer without checking that the result may share a register with an operand. A correct rule for adding a large constant then destroyed the stack pointer. No rule file has such a rule, but a run could find one, and the prover would accept it. Being fixed in unit 1, with that rule as a test.
 - 29 December 2026: the specifications define some results that a manual calls undefined or meaningless, such as the carry flag after ARM's `muls`, or `l.div` by 0 on OpenRISC. A rule that relies on them would be proved, but wrong on real hardware. No hand-written rule is known to do so. Unit 8 fixes this, with [provisional choices](questions.md#q43-to-q46-what-the-specifications-forbid).
-- 29 December 2026: with unit 1, deriving ARM's target model takes about 30% longer, 13.3 s instead of 9.9 s of CPU time. The reviewer looks for a simple reason.
+- 29 December 2026: with unit 1, deriving ARM's target model takes about 30% longer, 13.3 s instead of 9.9 s of CPU time. The reviewer found the reason: `samples` in `crates/model/src/form.rs` checks every sample with `is_encoding`, but only forms with registers that must differ need it.
+- 29 December 2026: small points left from the last review of unit 1. Correct the sentence about copies of the stack pointer at `can_be_given` in `crates/rules/src/registers.rs`. Say at `becomes` in `InstructionSelector.cpp` that its limit to `GPR` keeps the stack pointer out of pseudo-instructions, which is needed for correct code. Test that two results of one instruction, the frame pointer, the return address, and the table rows of pseudo-instructions and tied operands are handled: seven deliberate mistakes there were not noticed. Perhaps keep the reviewer's brute-force test.
+- 29 December 2026: 28 of 116 runs of C programs on Lanai execute a shift that the manual does not define. See [Q47](questions.md#q47-lanais-shifts-by-a-register-for-amounts-of-32-or-more).
 
 ## 7. Summaries
 

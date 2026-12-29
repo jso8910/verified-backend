@@ -49,6 +49,10 @@ struct RuleOpInfo {
 
 const RuleOpInfo &infoOf(RuleOp Op);
 
+/// The operation of the rules that does the same as an instruction of LLVM with
+/// this opcode, whose operands are all in registers.
+std::optional<RuleOp> operationOf(unsigned Opcode);
+
 inline bool isComparison(RuleOp Op) { return infoOf(Op).Opposite != Op; }
 
 /// A part of a number's calculation, in postfix order.

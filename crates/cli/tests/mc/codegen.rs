@@ -21,6 +21,7 @@ use crate::tools::{ElfFile, Run, Tools, decode};
 
 pub fn check(model: &TargetModel, machine_number: u16, tools: &Tools) {
     check_unreachable(model, machine_number, tools);
+    check_unused(tools);
     check_regbankselect(tools);
     check_moves(model, tools);
     check_registers(model, tools);
@@ -323,6 +324,14 @@ fn check_moves(model: &TargetModel, tools: &Tools) {
     }
     assert!(moved > 0, "the test shows nothing if nothing moves");
     println!("{moved} calculations move before a check, {kept} with undefined cases do not");
+}
+
+/// Checks that the legalizer accepts large values that nothing uses.
+fn check_unused(tools: &Tools) {
+    for level in ["-O0", "-O2"] {
+        let arguments = [level, "-verify-machineinstrs", "-o", "-"];
+        tools.llc(&arguments, &fixture("unused.ll")).succeeded();
+    }
 }
 
 fn check_regbankselect(tools: &Tools) {

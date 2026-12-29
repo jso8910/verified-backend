@@ -1,0 +1,1117 @@
+//! Proves claims about sequences of instructions. Every answer must agree with
+//! runs of the real instructions.
+mod common;
+
+use std::{collections::HashMap, thread, time::Duration};
+
+use common::{Before, Checker, Step, TestState, form_index, toys::*};
+use isa_abi::Abi;
+use isa_spec::{
+    claim::{Reason, Unknown},
+    evaluator::{ReadState, evaluate_with_endianness},
+    instruction_semantics::*,
+    machine::{Endianness, Machine},
+    syntax::OperandKind,
+};
+use model::{
+    TargetModel,
+    sequence::{RequirementKind, Semantics, Sequence, Verdict},
+};
+use rand::{
+    RngExt, SeedableRng,
+    rngs::StdRng,
+    seq::{IndexedRandom, SliceRandom},
+};
+
+const LIMIT: Duration = Duration::from_secs(20);
+
+/// Adds an instruction by the name of its form, with raw operands.
+fn push(model: &TargetModel, sequence: &mut Sequence, name: &str, operands: &[Expr]) {
+    sequence.push(form_index(model, name), operands).unwrap();
+}
+
+/// The value of a 32-bit register after the sequence.
+fn value(sequence: &mut Sequence, register: &Expr) -> Expr {
+    sequence.register(register, 32).unwrap()
+}
+
+fn prove(
+    semantics: &Semantics,
+    sequences: &[&Sequence],
+    assumptions: &[Expr],
+    conclusion: &Expr,
+) -> Verdict {
+    let verdict = semantics.prove(sequences, assumptions, conclusion, LIMIT);
+    verdict.unwrap()
+}
+
+fn is_refuted(verdict: &Verdict) -> bool {
+    matches!(verdict, Verdict::Refuted(_))
+}
+
+/// Whether an address can be that of a word.
+fn is_aligned(address: Expr) -> Expr {
+    equal(extract(address, 1, 0), constant(0, 2))
+}
+
+fn differ(a: &Expr, b: &Expr) -> Expr {
+    not_expr(equal(a.clone(), b.clone()))
+}
+
+fn x(number: u128) -> Expr {
+    constant(number, 5)
+}
+
+/// Whatever the state before has in them, and also if an instruction names one
+/// as its destination.
+#[test]
+fn hard_wired_registers_keep_their_value() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let [written, read] = [0, 1].map(|number| semantics.unknown(number, 5));
+    push(&model, &mut sequence, "ADD", &[written, x(7), x(7)]);
+    let is_zero = |value| equal(value, constant(0, 32));
+    let fixed = is_zero(value(&mut sequence, &x(0)));
+    assert_eq!(
+        prove(&semantics, &[&sequence], &[], &fixed),
+        Verdict::Proved
+    );
+    let unknown = is_zero(value(&mut sequence, &read));
+    let verdict = prove(&semantics, &[&sequence], &[equal(read, x(0))], &unknown);
+    assert_eq!(verdict, Verdict::Proved);
+    assert!(is_refuted(&prove(&semantics, &[&sequence], &[], &unknown)));
+}
+
+/// A byte of a word that the sequence stores, in both byte orders, for unknown
+/// registers that can also be the same.
+#[test]
+fn a_load_gets_what_a_store_left() {
+    let targets = [
+        (isa_riscv::machine(), isa_riscv::abi::ilp32(), "LBU", 0),
+        (isa_or1k::machine(), isa_or1k::abi::abi(), "LBZ", 24),
+    ];
+    for (machine, abi, load, low) in targets {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let semantics = Semantics::new(&model);
+        let mut sequence = semantics.sequence();
+        let [stored, base, loaded, offset] =
+            [(0, 5), (1, 5), (2, 5), (3, 12)].map(|(n, width)| semantics.unknown(n, width));
+        let word = value(&mut sequence, &stored);
+        let start = value(&mut sequence, &base);
+        let zero = |width| constant(0, width);
+        // The two ISAs write their operands in different orders.
+        let (store, load_operands, address) = match machine.data_endianness {
+            Endianness::Little => (
+                [stored.clone(), offset.clone(), base.clone()],
+                [loaded.clone(), offset.clone(), base],
+                add(start, sign_extend(offset, 32)),
+            ),
+            Endianness::Big => (
+                [zero(16), base.clone(), stored.clone()],
+                [loaded.clone(), zero(16), base],
+                start,
+            ),
+        };
+        push(&model, &mut sequence, "SW", &store);
+        push(&model, &mut sequence, load, &load_operands);
+        let byte = zero_extend(extract(word, low + 7, low), 32);
+        let result = value(&mut sequence, &loaded);
+        let is_byte = equal(result, byte);
+        // Register 0 is hard-wired only in RISC-V.
+        let is_zero = equal(loaded, zero(5));
+        let right = or_expr(is_zero.clone(), is_byte.clone());
+        let prove = |assumptions: &[Expr], conclusion| {
+            prove(&semantics, &[&sequence], assumptions, conclusion)
+        };
+        let aligned = [is_aligned(address)];
+        assert_eq!(prove(&aligned, &right), Verdict::Proved);
+        let always = prove(&aligned, &is_byte) == Verdict::Proved;
+        assert_eq!(always, abi.registers.constants.is_empty());
+        assert!(is_refuted(&prove(&aligned, &is_zero)));
+        let Verdict::Broken { requirement, .. } = prove(&[], &right) else {
+            panic!("the store can be unaligned");
+        };
+        assert_eq!(requirement.kind, RequirementKind::Aligned);
+        assert_eq!(requirement.instruction, 0);
+    }
+}
+
+/// Two words at unknown addresses are the same or do not overlap, but only if
+/// both are aligned.
+#[test]
+fn stores_can_overlap_in_part() {
+    let abi = isa_riscv::abi::ilp32();
+    for strict in [true, false] {
+        let mut machine = isa_riscv::machine();
+        machine.strict_alignment = strict;
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let semantics = Semantics::new(&model);
+        let mut sequence = semantics.sequence();
+        let [first, a, second, b] = [5, 6, 7, 8].map(|n| value(&mut sequence, &x(n)));
+        let none = || constant(0, 12);
+        push(&model, &mut sequence, "SW", &[x(5), none(), x(6)]);
+        push(&model, &mut sequence, "SW", &[x(7), none(), x(8)]);
+        push(&model, &mut sequence, "LW", &[x(9), none(), x(6)]);
+        let loaded = value(&mut sequence, &x(9));
+        let aligned = [&a, &b].map(|address| is_aligned(address.clone()));
+        let is_first = equal(loaded.clone(), first);
+        let is_second = equal(loaded, second);
+        let same = equal(a.clone(), b.clone());
+        let prove = |assumptions: &[&[Expr]], conclusion| {
+            prove(&semantics, &[&sequence], &assumptions.concat(), conclusion)
+        };
+        let differ = [differ(&a, &b)];
+        assert_eq!(prove(&[&differ, &aligned], &is_first), Verdict::Proved);
+        assert_eq!(prove(&[&[same], &aligned], &is_second), Verdict::Proved);
+        assert!(is_refuted(&prove(&[&aligned], &is_first)));
+        match prove(&[&differ], &is_first) {
+            Verdict::Broken { .. } => assert!(strict),
+            verdict => assert!(!strict && is_refuted(&verdict), "{verdict:?}"),
+        }
+    }
+}
+
+/// [`Z3EquivalenceManager`](isa_spec::semantic_matching::Z3EquivalenceManager)
+/// ignores some stores below the stack pointer.
+#[test]
+fn stores_to_the_stack_count() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let sp = x(machine.isa.sp.register.identifier.into());
+    let stack = value(&mut sequence, &sp);
+    push(
+        &model,
+        &mut sequence,
+        "SW",
+        &[x(5), constant(0xffc, 12), sp],
+    );
+    assert_eq!(sequence.memory_writes().len(), 1);
+    let address = semantics.unknown(0, 32);
+    let before = read_memory(address.clone(), 8);
+    let unchanged = equal(sequence.memory(&address, 1).unwrap(), before);
+    let aligned = is_aligned(stack.clone());
+    let verdict = prove(
+        &semantics,
+        &[&sequence],
+        std::slice::from_ref(&aligned),
+        &unchanged,
+    );
+    assert!(is_refuted(&verdict));
+    // It changes nothing else.
+    let distance = sub(address, sub(stack, constant(4, 32)));
+    let outside = not_expr(unsigned_less_than(distance, constant(4, 32)));
+    let verdict = prove(&semantics, &[&sequence], &[aligned, outside], &unchanged);
+    assert_eq!(verdict, Verdict::Proved);
+}
+
+/// Every instruction reads the PC at its own address, plus the offset of the
+/// machine.
+fn check_that_the_pc_moves_on(model: &TargetModel) {
+    let semantics = Semantics::new(model);
+    let mut sequence = semantics.sequence();
+    let start = sequence.next_address();
+    let register = |number| constant(number, 4);
+    let source = semantics.unknown(0, 4);
+    for number in [0, 1] {
+        let operands = [register(number), source.clone()];
+        push(model, &mut sequence, "MOV_R", &operands);
+    }
+    let is_pc = equal(source, register(15));
+    for (number, distance) in [(0, 8), (1, 12)] {
+        let value = value(&mut sequence, &register(number));
+        let address = equal(value, add(start.clone(), constant(distance, 32)));
+        let verdict = prove(
+            &semantics,
+            &[&sequence],
+            std::slice::from_ref(&is_pc),
+            &address,
+        );
+        assert_eq!(verdict, Verdict::Proved);
+        assert!(is_refuted(&prove(&semantics, &[&sequence], &[], &address)));
+    }
+    let after = equal(sequence.next_address(), add(start, constant(8, 32)));
+    assert_eq!(
+        prove(&semantics, &[&sequence], &[], &after),
+        Verdict::Proved
+    );
+}
+
+/// ARM's multiplies need registers that differ, which no bit pattern says. The
+/// condition for a valid encoding must have every pair, also if it is unknown
+/// which registers these are.
+fn check_that_registers_must_differ(model: &TargetModel) {
+    let semantics = Semantics::new(model);
+    let [a, b, c, d] = [0, 1, 2, 3].map(|number| semantics.unknown(number, 4));
+    let r = |number| constant(number, 4);
+    let multiply = |operands: [&Expr; 3]| {
+        let mut sequence = semantics.sequence();
+        let [_, left, right] = operands.map(|register| value(&mut sequence, register));
+        sequence.push(form_index(model, "MUL"), &operands.map(Clone::clone))?;
+        let product = value(&mut sequence, operands[0]);
+        Ok::<_, String>((sequence, equal(product, mul(left, right))))
+    };
+    let is_refused = |sequence: &Sequence, assumptions: &[Expr], conclusion: &Expr| {
+        let verdict = prove(&semantics, &[sequence], assumptions, conclusion);
+        match verdict {
+            Verdict::Broken {
+                requirement,
+                example,
+                ..
+            } => {
+                assert_eq!(requirement.kind, RequirementKind::Encodable);
+                Some(example)
+            }
+            Verdict::Proved => None,
+            verdict => panic!("{verdict:?}"),
+        }
+    };
+    // No operand of a multiplication can be the PC.
+    let not_pc = [&a, &b, &c, &d].map(|register| differ(register, &r(15)));
+
+    // Equal constants, and one unknown value for both. The other source may be
+    // the destination.
+    assert!(multiply([&r(1), &r(1), &r(2)]).is_err());
+    let (constants, is_product) = multiply([&r(1), &r(2), &r(1)]).unwrap();
+    assert!(is_refused(&constants, &[], &is_product).is_none());
+    let (same, is_product) = multiply([&a, &a, &c]).unwrap();
+    assert!(is_refused(&same, &not_pc, &is_product).is_some());
+
+    // Two unknown values, or an unknown one and a constant.
+    for (destination, source) in [(&a, &b), (&a, &r(3)), (&r(3), &b)] {
+        let (sequence, is_product) = multiply([destination, source, &c]).unwrap();
+        let example = is_refused(&sequence, &not_pc, &is_product).unwrap();
+        let are_equal = evaluate_with_endianness(
+            &equal(destination.clone(), source.clone()),
+            &example,
+            model.machine.data_endianness,
+        );
+        assert_eq!(are_equal.unwrap().value, 1, "{example:?}");
+        let mut assumptions = not_pc.to_vec();
+        assumptions.push(differ(destination, source));
+        assert!(is_refused(&sequence, &assumptions, &is_product).is_none());
+    }
+
+    // Three pairs, none of which follows from the others.
+    let mut long = semantics.sequence();
+    let form = form_index(model, "UMULL");
+    let syntax = &model.syntax.forms[form];
+    long.push(form, &[&a, &b, &c, &d].map(Clone::clone))
+        .unwrap();
+    let registers = [&a, &b, &c, &d];
+    let pairs = syntax.distinct.iter();
+    let pairs = pairs.map(|pair| differ(registers[pair[0]], registers[pair[1]]));
+    let pairs: Vec<_> = pairs.collect();
+    assert_eq!(pairs.len(), 3);
+    let nothing = bool_const(true);
+    let all = [&pairs[..], &not_pc].concat();
+    assert!(is_refused(&long, &all, &nothing).is_none());
+    for missing in 0..all.len() {
+        let mut some = all.clone();
+        some.remove(missing);
+        assert!(is_refused(&long, &some, &nothing).is_some());
+    }
+}
+
+/// Without names, the last value would have 2^100 parts.
+#[test]
+fn long_sequences_stay_quick() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let addresses = (2..=20).map(|number| is_aligned(value(&mut sequence, &x(number))));
+    let aligned: Vec<_> = addresses.collect();
+    let unknown = semantics.unknown(0, 5);
+    for _ in 0..100 {
+        let operands = [unknown.clone(), unknown.clone(), unknown.clone()];
+        push(&model, &mut sequence, "ADD", &operands);
+    }
+    // 100 times a multiplication by 2, or register 0.
+    let is_zero = equal(value(&mut sequence, &unknown), constant(0, 32));
+    assert_eq!(
+        prove(&semantics, &[&sequence], &[], &is_zero),
+        Verdict::Proved
+    );
+    // Every store can be the one that the last load reads.
+    let none = || constant(0, 12);
+    for number in 1..20 {
+        push(
+            &model,
+            &mut sequence,
+            "SW",
+            &[x(number), none(), x(number + 1)],
+        );
+    }
+    push(&model, &mut sequence, "LW", &[x(31), none(), x(20)]);
+    let [loaded, stored] = [31, 19].map(|number| value(&mut sequence, &x(number)));
+    let same = equal(loaded, stored);
+    assert_eq!(
+        prove(&semantics, &[&sequence], &aligned, &same),
+        Verdict::Proved
+    );
+}
+
+/// Nothing would have written such a register or address, so it would seem to
+/// keep its value.
+#[test]
+fn a_state_with_a_wrong_width_is_an_error() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let aligned = [is_aligned(value(&mut sequence, &x(6)))];
+    push(&model, &mut sequence, "SW", &[x(5), constant(0, 12), x(6)]);
+    push(&model, &mut sequence, "ADD", &[x(5), x(6), x(7)]);
+    for (selector, width) in [
+        (x(5), 16),
+        (x(5), 1),
+        (constant(5, 8), 32),
+        (semantics.unknown(0, 8), 32),
+        (semantics.unknown(1, 32), 32),
+        (semantics.unknown(2, 5), 16),
+    ] {
+        let error = sequence.register(&selector, width).unwrap_err();
+        assert!(error.contains("names no register"), "{error}");
+    }
+    for (width, bytes, message) in [
+        (8, 1, "32 bits"),
+        (16, 1, "32 bits"),
+        (64, 1, "32 bits"),
+        (32, 0, "0 bits at once"),
+        (32, 3, "24 bits at once"),
+        (32, 32, "256 bits at once"),
+        // 8 times this is 8 in 16 bits.
+        (32, 8193, "bits at once"),
+        (32, u16::MAX, "bits at once"),
+    ] {
+        let address = semantics.unknown(width, width);
+        let error = sequence.memory(&address, bytes).unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
+    let anywhere = semantics.unknown(3, 32);
+    let mut unchanged: Vec<_> = [x(5), semantics.unknown(4, 5)]
+        .map(|register| equal(value(&mut sequence, &register), read_register(register, 32)))
+        .into();
+    let byte = sequence.memory(&anywhere, 1).unwrap();
+    unchanged.push(equal(byte, read_memory(anywhere, 8)));
+    for claim in unchanged {
+        assert!(is_refuted(&prove(
+            &semantics,
+            &[&sequence],
+            &aligned,
+            &claim
+        )));
+    }
+}
+
+/// The sequence with one more instruction, which uses `x6` and `x7`, and the
+/// value that this leaves in `x5`.
+fn after<'s>(model: &TargetModel, sequence: &Sequence<'s>, name: &str) -> (Expr, Sequence<'s>) {
+    let mut sequence = sequence.clone();
+    push(model, &mut sequence, name, &[x(5), x(6), x(7)]);
+    (value(&mut sequence, &x(5)), sequence)
+}
+
+/// `x5` after an addition and after a subtraction are different values, also if
+/// one sequence began as a copy of the other.
+#[test]
+fn claims_can_be_about_two_sequences() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let [first, second] = [(); 2].map(|()| Semantics::new(&model));
+    let start = first.sequence();
+    let mut longer = first.sequence();
+    push(&model, &mut longer, "MUL", &[x(5), x(6), x(7)]);
+    for (a, b) in [
+        (start.clone(), first.sequence()),
+        (start, second.sequence()),
+        (longer.clone(), longer),
+    ] {
+        let ((add, one), (also_add, two)) = (after(&model, &a, "ADD"), after(&model, &b, "ADD"));
+        let (sub, three) = after(&model, &b, "SUB");
+        let same = equal(add.clone(), also_add);
+        for order in [[&one, &two], [&two, &one]] {
+            assert_eq!(prove(&first, &order, &[], &same), Verdict::Proved);
+        }
+        let same = equal(add, sub);
+        assert!(is_refuted(&prove(&first, &[&one, &three], &[], &same)));
+        // A value means nothing without its sequence.
+        for missing in [&one, &three] {
+            let error = first.prove(&[missing], &[], &same, LIMIT).unwrap_err();
+            assert!(error.contains("a sequence that is not in it"), "{error}");
+        }
+    }
+
+    // One sequence can use a value of another.
+    let mut inner = first.sequence();
+    push(&model, &mut inner, "ADDI", &[x(5), x(6), constant(3, 12)]);
+    // The number of a register, which is 3 if `x6` is 0.
+    let three = extract(value(&mut inner, &x(5)), 4, 0);
+    let mut outer = first.sequence();
+    push(&model, &mut outer, "ADDI", &[x(8), three, constant(1, 12)]);
+    let result = value(&mut outer, &x(8));
+    let is_3 = [equal(read_register(x(6), 32), constant(0, 32))];
+    let x3 = read_register(x(3), 32);
+    let right = equal(result, add(x3, constant(1, 32)));
+    for order in [[&inner, &outer], [&outer, &inner]] {
+        assert_eq!(prove(&first, &order, &is_3, &right), Verdict::Proved);
+    }
+    assert!(first.prove(&[&outer], &is_3, &right, LIMIT).is_err());
+
+    let other = TargetModel::derive(&machine, &abi).unwrap();
+    let other = Semantics::new(&other);
+    let error = other.prove(&[&inner], &[], &bool_const(true), LIMIT);
+    assert!(error.unwrap_err().contains("another target"));
+}
+
+/// The addition does not run, so `x5` is not 7.
+#[test]
+fn a_broken_requirement_is_never_a_proof() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    push(&model, &mut sequence, "JAL", &[x(0), constant(64, 20)]);
+    push(
+        &model,
+        &mut sequence,
+        "ADDI",
+        &[x(5), x(0), constant(7, 12)],
+    );
+    let is_7 = equal(value(&mut sequence, &x(5)), constant(7, 32));
+    let empty = semantics.sequence();
+    let verdict = prove(&semantics, &[&empty, &sequence], &[], &is_7);
+    let Verdict::Broken {
+        sequence: 1,
+        requirement,
+        ..
+    } = verdict
+    else {
+        panic!("{verdict:?}");
+    };
+    assert_eq!(requirement.kind, RequirementKind::Continues);
+    assert_eq!(requirement.instruction, 0);
+
+    // The instruction that can break it is the last one, and the load after it
+    // seems to say that it does not.
+    let mut sequence = semantics.sequence();
+    let start = value(&mut sequence, &x(6));
+    push(&model, &mut sequence, "SW", &[x(6), constant(0, 12), x(6)]);
+    push(&model, &mut sequence, "LW", &[x(7), constant(0, 12), x(6)]);
+    let loaded = value(&mut sequence, &x(7));
+    let assumption = [is_aligned(loaded.clone())];
+    let conclusion = equal(loaded, start.clone());
+    let error = semantics.prove(&[&sequence], &assumption, &conclusion, LIMIT);
+    let error = error.unwrap_err();
+    assert!(error.contains("that an instruction calculates"), "{error}");
+    // Nor can the requirement itself be assumed.
+    let requirement = [sequence.requirements()[0].holds.clone()];
+    let error = semantics.prove(&[&sequence], &requirement, &conclusion, LIMIT);
+    assert!(error.is_err());
+    let assumption = [is_aligned(start.clone())];
+    let verdict = prove(&semantics, &[&sequence], &assumption, &conclusion);
+    assert_eq!(verdict, Verdict::Proved);
+    let contradiction = [assumption[0].clone(), equal(start, constant(1, 32))];
+    let verdict = prove(&semantics, &[&sequence], &contradiction, &conclusion);
+    assert_eq!(verdict, Verdict::Contradiction);
+}
+
+/// Requirements of a sequence that is not in the list are not shown. This must
+/// be noticed also if its values are constants, registers of the state before,
+/// or common to a copy that is in the list.
+#[test]
+fn every_value_shows_its_sequence() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let is_missing = |sequences: &[&Sequence], conclusion: &Expr| {
+        let answer = semantics.prove(sequences, &[], conclusion, LIMIT);
+        answer.is_err_and(|error| error.contains("a sequence that is not in it"))
+    };
+    let is_broken = |sequences: &[&Sequence], conclusion: &Expr| {
+        let verdict = prove(&semantics, sequences, &[], conclusion);
+        matches!(verdict, Verdict::Broken { .. })
+    };
+    let jump = |sequence: &mut Sequence| {
+        push(&model, sequence, "JAL", &[x(0), constant(64, 20)]);
+    };
+
+    // The constant 7.
+    let mut sequence = semantics.sequence();
+    jump(&mut sequence);
+    let seven = constant(7, 12);
+    push(&model, &mut sequence, "ADDI", &[x(5), x(0), seven]);
+    let is_7 = equal(value(&mut sequence, &x(5)), constant(7, 32));
+    assert!(is_missing(&[], &is_7));
+    assert!(is_missing(&[&semantics.sequence()], &is_7));
+    assert!(is_broken(&[&sequence], &is_7));
+
+    // What `x6` had before.
+    let copy = [x(5), x(6), constant(0, 12)];
+    let mut good = semantics.sequence();
+    push(&model, &mut good, "ADDI", &copy);
+    let mut bad = semantics.sequence();
+    jump(&mut bad);
+    push(&model, &mut bad, "ADDI", &copy);
+    let same = equal(value(&mut good, &x(5)), value(&mut bad, &x(5)));
+    assert!(is_missing(&[&good], &same));
+    assert!(is_missing(&[&bad], &same));
+    assert!(is_broken(&[&good, &bad], &same));
+
+    // Everything that a copy gives, also about the instructions in common.
+    let mut short = semantics.sequence();
+    push(&model, &mut short, "ADD", &[x(5), x(6), x(7)]);
+    push(&model, &mut short, "SW", &[x(5), constant(0, 12), x(6)]);
+    push(&model, &mut short, "LW", &[x(8), constant(0, 12), x(6)]);
+    let mut long = short.clone();
+    // This is always unaligned.
+    push(&model, &mut long, "SW", &[x(1), constant(1, 12), x(0)]);
+    let mut values = vec![
+        ("register", value(&mut long, &x(5))),
+        ("constant register", value(&mut long, &x(0))),
+        ("unchanged register", value(&mut long, &x(9))),
+        ("memory", long.memory(&constant(64, 32), 1).unwrap()),
+        ("next address", long.next_address()),
+    ];
+    for write in long.register_writes() {
+        values.push(("condition of a register write", write.condition));
+        values.push(("written register", write.register));
+        values.push(("written value", write.value));
+    }
+    for write in long.memory_writes() {
+        values.push(("condition of a store", write.condition));
+        values.push(("address of a store", write.address));
+        values.push(("stored value", write.value));
+    }
+    for read in long.memory_reads() {
+        values.push(("condition of a load", read.condition));
+        values.push(("address of a load", read.address));
+    }
+    for requirement in long.requirements() {
+        values.push(("requirement", requirement.holds));
+    }
+    assert_eq!(values.len(), 5 + 3 * 2 + 3 * 2 + 2 + 3);
+    for (name, value) in values {
+        let claim = equal(value.clone(), value);
+        assert!(is_missing(&[], &claim), "{name}");
+        assert!(is_missing(&[&short], &claim), "{name}");
+        assert!(is_broken(&[&short, &long], &claim), "{name}");
+        // None of them can be assumed either.
+        let error = semantics.prove(&[&long], &[claim], &bool_const(true), LIMIT);
+        let error = error.unwrap_err();
+        assert!(error.contains("that an instruction calculates"), "{name}");
+    }
+}
+
+/// The answer says what is not decided, and gives the limit of the whole claim.
+#[test]
+fn an_undecided_part_is_never_a_proof() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let start = value(&mut sequence, &x(6));
+    push(&model, &mut sequence, "SW", &[x(6), constant(0, 12), x(6)]);
+    let limit = Duration::from_millis(300);
+    let expected = |reason| match reason {
+        Unknown::Conclusion(reason) => assert_eq!(reason, Reason::TimeLimit(limit)),
+        reason => panic!("{reason:?}"),
+    };
+    let zero = [equal(start.clone(), constant(0, 32))];
+    // Finding the factors is slow.
+    let [a, b] = [0, 1].map(|n| zero_extend(semantics.unknown(n, 32), 64));
+    let product = constant(2_147_483_647 * 2_147_483_629, 64);
+    let hard = not_expr(equal(mul(a.clone(), b.clone()), product.clone()));
+    match semantics.prove(&[&sequence], &zero, &hard, limit).unwrap() {
+        Verdict::Unknown {
+            requirement: None,
+            reason,
+        } => expected(reason),
+        verdict => panic!("{verdict:?}"),
+    }
+    // The address is unaligned only if the product has these factors.
+    let is_product = zero_extend(equal(mul(a, b), product), 32);
+    let odd = [equal(start, is_product)];
+    let verdict = semantics.prove(&[&sequence], &odd, &bool_const(true), limit);
+    match verdict.unwrap() {
+        Verdict::Unknown {
+            requirement: Some((0, requirement)),
+            reason,
+        } => {
+            assert_eq!(requirement.kind, RequirementKind::Aligned);
+            expected(reason);
+        }
+        verdict => panic!("{verdict:?}"),
+    }
+}
+
+/// The conclusion is true, but whether the assumption can hold is hard to find
+/// out.
+#[test]
+fn an_undecided_assumption_is_never_a_proof() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let [a, b] = [0, 1].map(|n| zero_extend(semantics.unknown(n, 32), 64));
+    let product = constant(2_147_483_647 * 2_147_483_629, 64);
+    let hard = [equal(mul(a, b), product)];
+    // Z3 needs more than 100 seconds for the factors and a few milliseconds for
+    // the conclusion. Only a very slow computer needs more than one of these.
+    let is_undecided = [300, 3_000, 30_000].into_iter().any(|limit| {
+        let limit = Duration::from_millis(limit);
+        let verdict = semantics.prove(&[], &hard, &bool_const(true), limit);
+        let verdict = verdict.unwrap();
+        let Verdict::Unknown {
+            requirement: None,
+            reason,
+        } = verdict
+        else {
+            panic!("{verdict:?}");
+        };
+        reason == Unknown::Assumptions(Reason::TimeLimit(limit))
+    });
+    assert!(is_undecided);
+}
+
+/// Every requirement is easy and takes a few milliseconds, but there are too many
+/// for the limit. A slow computer runs out of time earlier, and only one that is
+/// 30 times faster could answer.
+#[test]
+fn the_limit_is_for_the_whole_claim() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let aligned = [is_aligned(value(&mut sequence, &x(6)))];
+    for _ in 0..1000 {
+        let operands = [x(5), constant(0, 12), x(6)];
+        push(&model, &mut sequence, "LW", &operands);
+    }
+    let limit = Duration::from_millis(100);
+    let verdict = semantics.prove(&[&sequence], &aligned, &bool_const(true), limit);
+    let verdict = verdict.unwrap();
+    let Verdict::Unknown {
+        requirement: Some(_),
+        reason: Unknown::Conclusion(reason) | Unknown::Assumptions(reason),
+    } = verdict
+    else {
+        panic!("{verdict:?}");
+    };
+    assert_eq!(reason, Reason::TimeLimit(limit));
+}
+
+/// How often each answer came up for random claims.
+#[derive(Debug, Default)]
+struct Seen {
+    proved: usize,
+    refuted: usize,
+    broken: HashMap<RequirementKind, usize>,
+    undecided: usize,
+    /// Those of the above about sequences with a form that needs registers to
+    /// differ. Only broken ones for which this form cannot be encoded count.
+    distinct: [usize; 3],
+}
+
+/// A value that the instructions have as an operand.
+#[derive(Clone)]
+struct Slot {
+    unknown: Expr,
+    width: u16,
+    is_register: bool,
+}
+
+/// Asks random claims about short random sequences, most of which access memory.
+struct Asker<'m> {
+    model: &'m TargetModel<'m>,
+    semantics: &'m Semantics<'m>,
+    checker: Checker<'m>,
+    /// Numbers of the registers that a compiler can choose, and their width.
+    usable: Vec<u8>,
+    width: u16,
+    /// Forms to choose from.
+    accesses: Vec<usize>,
+    /// Those that need registers to differ.
+    distinct: Vec<usize>,
+    all: Vec<usize>,
+    seen: Seen,
+}
+
+/// What a run does: the state after it, or the instruction that breaks a
+/// requirement.
+type Run<'m> = Result<TestState<'m>, (usize, RequirementKind)>;
+
+impl<'m> Asker<'m> {
+    fn new(model: &'m TargetModel<'m>, semantics: &'m Semantics<'m>, seed: u64) -> Self {
+        let forms = &model.syntax.forms;
+        let all = (0..forms.len()).filter(|&f| forms[f].form.side_effects.is_none());
+        let all: Vec<_> = all.collect();
+        let accesses = all.iter().copied().filter(|&form| {
+            let facts = &model.instructions[form];
+            !facts.memory.is_empty() && facts.transfer.is_none()
+        });
+        let distinct = all.iter().copied();
+        let distinct = distinct.filter(|&form| !model.syntax.forms[form].distinct.is_empty());
+        let registers = model.machine.isa.registers.iter();
+        let usable = registers.filter(|register| model.is_allocatable(**register));
+        let usable: Vec<_> = usable.collect();
+        Self {
+            model,
+            semantics,
+            checker: Checker {
+                model,
+                rng: StdRng::seed_from_u64(seed),
+            },
+            usable: usable.iter().map(|r| r.identifier).collect(),
+            width: usable[0].identifier_width.into(),
+            accesses: accesses.collect(),
+            distinct: distinct.collect(),
+            all,
+            seen: Seen::default(),
+        }
+    }
+
+    /// Raw operands of a form: constants, new unknown values and earlier ones.
+    fn operands(&mut self, form: usize, slots: &mut Vec<Slot>) -> Vec<Expr> {
+        let valid = self.checker.operands(form);
+        let operands = &self.model.syntax.forms[form].operands;
+        let operands = operands.iter().zip(valid).map(|(operand, valid)| {
+            let width = operand.bits.len() as u16;
+            let is_register = match operand.operand.kind {
+                OperandKind::Register => true,
+                OperandKind::Immediate { .. } | OperandKind::SignMagnitude => false,
+                // Many numbers are not encodings of the others.
+                _ => return constant(operand.encode(valid).unwrap().into(), width),
+            };
+            let alike = slots.iter();
+            let alike = alike.filter(|s| (s.width, s.is_register) == (width, is_register));
+            let alike: Vec<_> = alike.collect();
+            match self.checker.rng.random_range(0..6) {
+                0..=2 if !alike.is_empty() => {
+                    let slot = alike.choose(&mut self.checker.rng).unwrap();
+                    slot.unknown.clone()
+                }
+                3 if is_register => constant(operand.encode(valid).unwrap().into(), width),
+                3 | 4 if !is_register => {
+                    let small = *[0, 0, 4, 8, 1, 2].choose(&mut self.checker.rng).unwrap();
+                    constant(small & ((1 << width) - 1), width)
+                }
+                _ => {
+                    let unknown = self.semantics.unknown(slots.len() as u16, width);
+                    slots.push(Slot {
+                        unknown: unknown.clone(),
+                        width,
+                        is_register,
+                    });
+                    unknown
+                }
+            }
+        });
+        operands.collect()
+    }
+
+    /// Runs the instructions. The evaluator calculates their operands.
+    fn run(&self, steps: &[(usize, Vec<Expr>)], before: &Before<'m>) -> Run<'m> {
+        let mut state = before.state.clone();
+        for (index, (form, operands)) in steps.iter().enumerate() {
+            let raw = operands.iter().map(|e| self.evaluate(e, before) as u64);
+            let step = Step {
+                form: *form,
+                raw: raw.collect(),
+            };
+            let writes = step.writes(self.model, &state);
+            let writes = writes.map_err(|broken| (index, broken))?;
+            let jumps = state.step(&writes, self.model.instructions[*form].size);
+            if jumps && index + 1 < steps.len() {
+                return Err((index, RequirementKind::Continues));
+            }
+        }
+        Ok(state)
+    }
+
+    fn evaluate(&self, expr: &Expr, state: &impl ReadState) -> u128 {
+        let order = self.model.machine.data_endianness;
+        evaluate_with_endianness(expr, state, order).unwrap().value
+    }
+
+    /// The first register operands name different registers if `differ` is true.
+    /// Else they often name the same.
+    fn state(&mut self, slots: &[Slot], unit: i64, differ: bool) -> Before<'m> {
+        let mut registers = self.usable.clone();
+        let rng = &mut self.checker.rng;
+        let mut before = Before::new(TestState::close(self.model, unit, rng));
+        registers.shuffle(rng);
+        registers.truncate(if differ { usize::MAX } else { 3 });
+        let mut next = registers.iter().cycle();
+        for slot in slots {
+            let raw = match slot.is_register {
+                true if differ => (*next.next().unwrap()).into(),
+                true => (*registers.choose(rng).unwrap()).into(),
+                false if rng.random_ratio(1, 4) => rng.random(),
+                false => (rng.random_range(-4..=4) * unit) as u32,
+            };
+            let mask = (1 << slot.width) - 1;
+            before.set(&slot.unknown, u128::from(raw) & mask);
+        }
+        before
+    }
+
+    /// Asks about one sequence, and about what it leaves in one place.
+    fn round(&mut self) {
+        let mut slots = vec![];
+        let steps = (0..self.checker.rng.random_range(2..=4)).map(|_| {
+            let forms = match self.checker.rng.random_range(0..6) {
+                0 if !self.distinct.is_empty() => &self.distinct,
+                0..=4 if !self.accesses.is_empty() => &self.accesses,
+                _ => &self.all,
+            };
+            let form = *forms.choose(&mut self.checker.rng).unwrap();
+            (form, self.operands(form, &mut slots))
+        });
+        let mut steps: Vec<_> = steps.collect();
+        // The state before, which claims are about.
+        let mut sequence = self.semantics.sequence();
+        let width = self.width;
+        let registers = slots.iter().filter(|s| s.is_register && s.width <= width);
+        let registers = registers.map(|slot| {
+            // Short operands name only the first registers.
+            let selector = match slot.width < width {
+                true => zero_extend(slot.unknown.clone(), width),
+                false => slot.unknown.clone(),
+            };
+            let before = value(&mut sequence, &selector);
+            (selector, before)
+        });
+        let registers: Vec<_> = registers.collect();
+        let Some((target, _)) = registers.choose(&mut self.checker.rng).cloned() else {
+            return;
+        };
+        let (_, base) = registers.choose(&mut self.checker.rng).unwrap().clone();
+        let address = add(base, constant(self.checker.rng.random_range(0..4), 32));
+        let bytes = *[1, 2, 4].choose(&mut self.checker.rng).unwrap();
+        // Without any of these, most sequences break a requirement or do nothing
+        // that is easy to describe.
+        let mut assumptions = vec![];
+        if self.checker.rng.random_ratio(7, 8) {
+            let usable = |register: &Expr| {
+                let numbers = self.usable.iter().map(|n| constant((*n).into(), width));
+                let named = numbers.map(|number| equal(register.clone(), number));
+                named.reduce(or_expr).unwrap()
+            };
+            assumptions.extend(registers.iter().map(|(register, _)| usable(register)));
+        }
+        if self.checker.rng.random_ratio(3, 4) {
+            let numbers = slots.iter().filter(|s| !s.is_register && s.width > 1);
+            let numbers = numbers.map(|slot| &slot.unknown);
+            let words = registers.iter().map(|(_, value)| value).chain(numbers);
+            assumptions.extend(words.map(|word| is_aligned(word.clone())));
+        }
+        let all_differ = self.checker.rng.random();
+        if all_differ {
+            for (index, (a, _)) in registers.iter().enumerate() {
+                assumptions.extend(registers[..index].iter().map(|(b, _)| differ(a, b)));
+            }
+        }
+
+        let known = [
+            read_memory(address.clone(), 8 * bytes),
+            read_memory(address.clone(), 32),
+        ];
+        // Constant operands that the ISA does not allow are refused at once.
+        steps.retain(|(form, operands)| sequence.push(*form, operands).is_ok());
+        let has_distinct = steps.iter().any(|(form, _)| self.distinct.contains(form));
+        let in_memory = self.checker.rng.random();
+        let observed = match in_memory {
+            true => zero_extend(sequence.memory(&address, bytes).unwrap(), 32),
+            false => value(&mut sequence, &target),
+        };
+        let mut candidates = vec![constant(0, 32), known[1].clone()];
+        candidates.push(zero_extend(known[0].clone(), 32));
+        for (_, before) in &registers {
+            let part = |high, low| extract(before.clone(), high, low);
+            candidates.extend([
+                before.clone(),
+                zero_extend(part(7, 0), 32),
+                zero_extend(part(31, 24), 32),
+                zero_extend(part(15, 0), 32),
+                sign_extend(part(15, 0), 32),
+            ]);
+        }
+
+        // What a real run leaves in this place.
+        let outcome = |asker: &Self, before: &Before<'m>, after: TestState<'m>| {
+            let start = sequence.in_state(before).unwrap();
+            let after = Before::new(after);
+            let place = match in_memory {
+                true => zero_extend(
+                    read_memory(constant(asker.evaluate(&address, &start), 32), 8 * bytes),
+                    32,
+                ),
+                false => read_register(constant(asker.evaluate(&target, before), width), 32),
+            };
+            asker.evaluate(&place, &after)
+        };
+        let mut runs = vec![];
+        for index in 0..200 {
+            let before = self.state(&slots, if index % 8 == 0 { 1 } else { 4 }, all_differ);
+            let start = sequence.in_state(&before).unwrap();
+            if assumptions.iter().all(|a| self.evaluate(a, &start) == 1) {
+                let run = self.run(&steps, &before);
+                let run = run.map(|after| outcome(self, &before, after));
+                runs.push((before, run));
+            }
+        }
+        if runs.len() < 5 {
+            return;
+        }
+        for candidate in candidates {
+            let agrees = |asker: &Self, before: &Before<'m>, outcome: u128| {
+                let start = sequence.in_state(before).unwrap();
+                asker.evaluate(&candidate, &start) == outcome
+            };
+            let good = runs.iter();
+            let good = good.filter(|(b, run)| run.is_ok_and(|outcome| agrees(self, b, outcome)));
+            let good = good.count();
+            // Most others are clearly wrong.
+            if 4 * good < runs.len() && self.checker.rng.random_ratio(19, 20) {
+                continue;
+            }
+            let conclusion = equal(observed.clone(), candidate.clone());
+            let limit = Duration::from_secs(5);
+            let verdict = self
+                .semantics
+                .prove(&[&sequence], &assumptions, &conclusion, limit);
+            let text = || {
+                let names = steps
+                    .iter()
+                    .map(|(form, operands)| (&self.model.syntax.forms[*form].form.name, operands));
+                format!("{conclusion:?} after {:?}", names.collect::<Vec<_>>())
+            };
+            let mut replay = |example| {
+                // The example lacks what the claim does not depend on.
+                let mut before = self.state(&slots, 1, all_differ);
+                before.set_example(self.model, example);
+                let run = self.run(&steps, &before);
+                (run.map(|after| outcome(self, &before, after)), before)
+            };
+            match verdict.unwrap() {
+                Verdict::Proved => {
+                    assert_eq!(good, runs.len(), "a wrong proof of {}", text());
+                    self.seen.proved += 1;
+                    self.seen.distinct[0] += usize::from(has_distinct);
+                }
+                Verdict::Refuted(example) => {
+                    let (run, before) = replay(&example);
+                    let run = run.unwrap_or_else(|broken| panic!("{broken:?} in {}", text()));
+                    assert!(
+                        !agrees(self, &before, run),
+                        "a wrong example for {}",
+                        text()
+                    );
+                    self.seen.refuted += 1;
+                    self.seen.distinct[1] += usize::from(has_distinct);
+                }
+                Verdict::Broken {
+                    requirement,
+                    example,
+                    ..
+                } => {
+                    let (run, _) = replay(&example);
+                    let expected = (requirement.instruction, requirement.kind);
+                    assert_eq!(run, Err(expected), "{}", text());
+                    *self.seen.broken.entry(requirement.kind).or_default() += 1;
+                    let (form, _) = &steps[requirement.instruction];
+                    let is_distinct = requirement.kind == RequirementKind::Encodable
+                        && self.distinct.contains(form);
+                    self.seen.distinct[2] += usize::from(is_distinct);
+                    // It is the same for all conclusions.
+                    return;
+                }
+                Verdict::Contradiction => panic!("{} runs of {}", runs.len(), text()),
+                Verdict::Unknown { .. } => self.seen.undecided += 1,
+            }
+        }
+    }
+}
+
+fn check(machine: Machine, abi: Abi, rounds: usize) {
+    check_claims(&TargetModel::derive(&machine, &abi).unwrap(), rounds);
+}
+
+fn check_claims(model: &TargetModel, rounds: usize) {
+    const THREADS: usize = 4;
+    let seen = thread::scope(|scope| {
+        let threads = (0..THREADS).map(|seed| {
+            scope.spawn(move || {
+                let semantics = Semantics::new(model);
+                let mut asker = Asker::new(model, &semantics, seed as u64);
+                (0..rounds / THREADS).for_each(|_| asker.round());
+                asker.seen
+            })
+        });
+        let threads: Vec<_> = threads.collect();
+        threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let sum = |count: fn(&Seen) -> usize| seen.iter().map(count).sum::<usize>();
+    assert!(sum(|s| s.proved) > 10, "{seen:?}");
+    assert!(sum(|s| s.refuted) > 10, "{seen:?}");
+    assert!(sum(|s| s.broken.values().sum()) > 5, "{seen:?}");
+    assert!(sum(|s| s.undecided) < 10, "{seen:?}");
+    let mut forms = model.syntax.forms.iter();
+    if forms.any(|form| !form.distinct.is_empty()) {
+        assert!(sum(|s| s.distinct[0]) > 0, "{seen:?}");
+        assert!(sum(|s| s.distinct[1]) > 5, "{seen:?}");
+        assert!(sum(|s| s.distinct[2]) > 5, "{seen:?}");
+    }
+}
+
+#[test]
+fn rv32im() {
+    for strict in [true, false] {
+        let mut machine = isa_riscv::machine();
+        machine.strict_alignment = strict;
+        check(machine, isa_riscv::abi::ilp32(), 200);
+    }
+}
+
+#[test]
+fn or1k() {
+    check(isa_or1k::machine(), isa_or1k::abi::abi(), 200);
+}
+
+#[test]
+fn lanai() {
+    // Many of its forms need registers to differ, which most rounds do not give.
+    check(isa_lanai::machine(), isa_lanai::abi::abi(), 1000);
+}
+
+#[test]
+fn arm() {
+    let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    // This takes most of the time, so do it once.
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    check_that_the_pc_moves_on(&model);
+    check_that_registers_must_differ(&model);
+    check_claims(&model, 600);
+}
+
+#[test]
+fn toys() {
+    for (machine, abi) in toy_isas::all() {
+        check(machine, abi, 200);
+    }
+}
+
+/// These two allow unaligned accesses.
+#[test]
+fn toys_with_rare_features() {
+    for Target { machine, abi } in [stack16(), slots2()] {
+        check(machine, abi, 200);
+    }
+}

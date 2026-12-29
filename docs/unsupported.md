@@ -61,4 +61,17 @@ The generator refuses an ISA in either of these cases:
 | One instruction each must do nothing, jump to a label, jump to a register and return, without other effects | The generators use them, and no rule supplies them |
 | A call must be one instruction, or up to three: save the return address in a register, push it if the ABI wants it on the stack, and jump | The generators do not search for other sequences. A call through a register is optional. |
 
+## In sequences of instructions
+
+An ISA can have these instructions, but [a sequence](target-model.md#sequences-of-instructions), and so a rule, cannot use them:
+
+| Instruction | Reason |
+|---|---|
+| Has effects that the ISA does not describe | Nobody could say what the sequence does |
+| Accesses another number of bytes than 1, 2, 4, 8 or 16 at once | Values have at most 128 bits, and alignment is only defined for powers of two |
+| Uses a register with another width than its own, or an operand that can name registers of several widths | The solver would take it for two registers |
+| Writes a register or a byte twice, for the operands and the state that it runs with | The ISA does not say which value stays |
+
+## Cases with limits
+
 Two more cases are accepted, with limits. If an instruction with delay slots writes the address after them when it does not jump, and instructions differ in size, the generators cannot tell that this is a conditional branch. An address other than a base register plus an offset is accepted, but the generators cannot use it for stack slots.

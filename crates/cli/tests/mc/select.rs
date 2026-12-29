@@ -26,7 +26,7 @@ const BINARY: [&str; 13] = [
 const COMPARISONS: [&str; 10] = [
     "eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge",
 ];
-const INTRINSICS: [&str; 16] = [
+const INTRINSICS: [&str; 20] = [
     "bswap",
     "bitreverse",
     "ctpop",
@@ -41,6 +41,10 @@ const INTRINSICS: [&str; 16] = [
     "usub.sat",
     "sadd.sat",
     "ssub.sat",
+    "ushl.sat",
+    "sshl.sat",
+    "ucmp",
+    "scmp",
     "fshl",
     "fshr",
 ];
@@ -50,15 +54,12 @@ fn signed(value: u64, width: u32) -> i64 {
 }
 
 /// The result of an operation of LLVM, if it is defined.
-fn evaluate(operation: &str, width: u32, a: u64, b: u64) -> u64 {
+fn evaluate(operation: &str, width: u32, [a, b, c]: [u64; 3]) -> u64 {
     let (sa, sb) = (signed(a, width), signed(b, width));
     let (min, max) = (-1i128 << (width - 1), (1i128 << (width - 1)) - 1);
     let clamp = |value: i128| value.clamp(min, max) as u64;
-    let shift = b as u32 % width;
-    let rotated = |left: u32| match left % width {
-        0 => a,
-        left => a << left | a >> (width - left),
-    };
+    let row = u128::from(a) << width | u128::from(b);
+    let distance = c as u32 % width;
     let result = match operation {
         "add" => a.wrapping_add(b),
         "sub" => a.wrapping_sub(b),
@@ -97,9 +98,12 @@ fn evaluate(operation: &str, width: u32, a: u64, b: u64) -> u64 {
         "usub.sat" => a.saturating_sub(b),
         "sadd.sat" => clamp(i128::from(sa) + i128::from(sb)),
         "ssub.sat" => clamp(i128::from(sa) - i128::from(sb)),
-        // Both halves are the same, so these rotate.
-        "fshl" => rotated(shift),
-        "fshr" => rotated(width - shift),
+        "ushl.sat" => (u128::from(a) << b).min((1 << width) - 1) as u64,
+        "sshl.sat" => clamp(i128::from(sa) << b),
+        "ucmp" => a.cmp(&b) as u64,
+        "scmp" => sa.cmp(&sb) as u64,
+        "fshl" => (row << distance >> width) as u64,
+        "fshr" => (row >> distance) as u64,
         _ => unreachable!("{operation}"),
     };
     low_bits(result, width)
@@ -220,10 +224,18 @@ impl Function<'_> {
             true => self.constant(width),
             false => self.value(width),
         };
+        let b = self.second_operand(operation, width);
+        let text = format!("{operation} i{width} {}, {}", a.text, b.text);
+        self.define(width, &text, |input| {
+            evaluate(operation, width, [a.is[input], b.is[input], 0])
+        })
+    }
+
+    /// An operand that does not make the result undefined.
+    fn second_operand(&mut self, operation: &str, width: u32) -> Value {
         let mut b = self.operand(width);
-        // Avoids undefined results.
         let limits = match operation {
-            "shl" | "lshr" | "ashr" => Some((width as u64 - 1, 0)),
+            "shl" | "lshr" | "ashr" | "ushl.sat" | "sshl.sat" => Some((width as u64 - 1, 0)),
             "udiv" | "sdiv" | "urem" | "srem" => Some((low_bits(u64::MAX, width) >> 1, 1)),
             _ => None,
         };
@@ -243,32 +255,40 @@ impl Function<'_> {
                 }
             };
         }
-        let text = format!("{operation} i{width} {}, {}", a.text, b.text);
-        self.define(width, &text, |input| {
-            evaluate(operation, width, a.is[input], b.is[input])
-        })
+        b
     }
 
     fn compare(&mut self, operation: &str, width: u32) -> Value {
         let (a, b) = (self.value(width), self.operand(width));
         let text = format!("icmp {operation} i{width} {}, {}", a.text, b.text);
         self.define(1, &text, |input| {
-            evaluate(operation, width, a.is[input], b.is[input])
+            evaluate(operation, width, [a.is[input], b.is[input], 0])
         })
     }
 
     fn intrinsic(&mut self, name: &str, width: u32) -> Value {
-        let (a, b) = (self.value(width), self.operand(width));
+        let (a, mut b) = (self.value(width), self.second_operand(name, width));
+        let c = self.operand(width);
+        let is_funnel = matches!(name, "fshl" | "fshr");
+        if is_funnel && self.rng.random() {
+            // Rotates.
+            b = a.clone();
+        }
         let (a_text, b_text) = (&a.text, &b.text);
+        // This one can have another type than the operands.
+        let result = match name {
+            "ucmp" | "scmp" => format!(".i{width}"),
+            _ => String::new(),
+        };
         let arguments = match name {
             "bswap" | "bitreverse" | "ctpop" => format!("i{width} {a_text}"),
             "ctlz" | "cttz" | "abs" => format!("i{width} {a_text}, i1 false"),
-            "fshl" | "fshr" => format!("i{width} {a_text}, i{width} {a_text}, i{width} {b_text}"),
+            _ if is_funnel => format!("i{width} {a_text}, i{width} {b_text}, i{width} {}", c.text),
             _ => format!("i{width} {a_text}, i{width} {b_text}"),
         };
-        let text = format!("call i{width} @llvm.{name}.i{width}({arguments})");
+        let text = format!("call i{width} @llvm.{name}{result}.i{width}({arguments})");
         self.define(width, &text, |input| {
-            evaluate(name, width, a.is[input], b.is[input])
+            evaluate(name, width, [a.is[input], b.is[input], c.is[input]])
         })
     }
 
@@ -438,7 +458,7 @@ impl Function<'_> {
             3 => self.branch(COMPARISONS[next % 10], width),
             4 => self.select(width),
             5 => {
-                let mut name = INTRINSICS[next % 16];
+                let mut name = INTRINSICS[next % INTRINSICS.len()];
                 if name == "bswap" && width == 8 {
                     name = "ctpop";
                 }
@@ -476,7 +496,7 @@ impl Function<'_> {
         self.line(&format!("{product} = mul i32 {}, {}", a.text, b.text));
         let text = format!("select i1 {condition}, i32 {product}, i32 {}", a.text);
         self.define(32, &text, |input| match bit.is[input] {
-            0 => evaluate("mul", 32, a.is[input], b.is[input]),
+            0 => evaluate("mul", 32, [a.is[input], b.is[input], 0]),
             _ => a.is[input],
         })
     }

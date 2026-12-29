@@ -1,0 +1,541 @@
+//! Runs random sequences of instructions, and compares each run with what the
+//! expressions for the sequence say about it.
+mod common;
+
+use std::{
+    collections::{BTreeSet, HashSet},
+    thread,
+};
+
+use common::{Before, Checker, Step, TestState, form_index, toys::*};
+use isa_abi::Abi;
+use isa_spec::{
+    evaluator::evaluate_with_endianness,
+    instruction_semantics::*,
+    isa_specification::ArchitecturalRegister,
+    machine::{Endianness, Machine},
+    syntax::OperandKind,
+};
+use model::{
+    TargetModel, Write,
+    sequence::{RequirementKind, Semantics, Sequence},
+};
+use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+
+const THREADS: usize = 4;
+/// Numbers of the unknown values that are not operands.
+const REGISTER: u16 = 1000;
+const ADDRESS: u16 = 1001;
+
+fn number(register: ArchitecturalRegister) -> Expr {
+    constant(register.identifier.into(), register.identifier_width.into())
+}
+
+/// How often each interesting case came up.
+#[derive(Debug, Default)]
+struct Seen {
+    finished: usize,
+    /// A register operand that names the same register as an earlier one.
+    same_register: usize,
+    /// Loads of bytes that the sequence has stored: all of them, or only some.
+    loads_after_stores: usize,
+    partly_after_stores: usize,
+    /// Accesses that wrap around to address 0.
+    wrapped: usize,
+    broken: HashSet<RequirementKind>,
+}
+
+impl Seen {
+    fn add(&mut self, other: Self) {
+        self.finished += other.finished;
+        self.same_register += other.same_register;
+        self.loads_after_stores += other.loads_after_stores;
+        self.partly_after_stores += other.partly_after_stores;
+        self.wrapped += other.wrapped;
+        self.broken.extend(other.broken);
+    }
+}
+
+struct Tester<'m> {
+    model: &'m TargetModel<'m>,
+    semantics: &'m Semantics<'m>,
+    checker: Checker<'m>,
+    rng: StdRng,
+    seen: Seen,
+}
+
+impl<'m> Tester<'m> {
+    fn new(model: &'m TargetModel<'m>, semantics: &'m Semantics<'m>, seed: u64) -> Self {
+        Self {
+            model,
+            semantics,
+            checker: Checker::new(model),
+            rng: StdRng::seed_from_u64(seed),
+            seen: Seen::default(),
+        }
+    }
+
+    /// Random operands, often with registers that are used before. Small numbers
+    /// are mostly multiples of `unit`.
+    fn step(&mut self, form: usize, pool: &[u64], unit: i64) -> Step {
+        let operands = &self.model.syntax.forms[form].operands;
+        let valid: Vec<u64> = {
+            let values = self.checker.operands(form);
+            let raw = operands.iter().zip(values);
+            raw.map(|(operand, value)| operand.encode(value).unwrap())
+                .collect()
+        };
+        let is_wrong = self.rng.random_ratio(1, 30);
+        for _ in 0..10 {
+            let mut step = Step {
+                form,
+                raw: valid.clone(),
+            };
+            for (operand, raw) in operands.iter().zip(&mut step.raw) {
+                let mask = (1 << operand.bits.len()) - 1;
+                let number = match operand.operand.kind {
+                    _ if is_wrong => self.rng.random(),
+                    _ if self.rng.random_ratio(1, 4) => continue,
+                    OperandKind::Register => *pool.choose(&mut self.rng).unwrap(),
+                    OperandKind::Immediate { .. } | OperandKind::SignMagnitude => {
+                        // Small distances, so that addresses overlap.
+                        (self.rng.random_range(-3..=3) * unit) as u64
+                    }
+                    _ => continue,
+                };
+                *raw = number & mask;
+            }
+            if is_wrong || step.decoded(self.model).is_some() {
+                return step;
+            }
+        }
+        Step { form, raw: valid }
+    }
+
+    /// Runs a random sequence that contains `form`.
+    fn check(&mut self, form: usize, others: &[usize]) {
+        let length = self.rng.random_range(1..=5);
+        let position = self.rng.random_range(0..length);
+        let pool: [u64; 3] = self.rng.random();
+        let unit = *[1, 4, 4].choose(&mut self.rng).unwrap();
+        let steps = (0..length).map(|index| {
+            let other = others.choose(&mut self.rng);
+            let form = if index == position {
+                &form
+            } else {
+                other.unwrap_or(&form)
+            };
+            self.step(*form, &pool, unit)
+        });
+        let steps: Vec<_> = steps.collect();
+        let state = TestState::close(self.model, unit, &mut self.rng);
+        self.compare(&steps, state);
+    }
+
+    fn compare(&mut self, steps: &[Step], state: TestState<'m>) {
+        let machine = self.model.machine;
+        let names = steps.iter().map(|step| {
+            let name = &self.model.syntax.forms[step.form].form.name;
+            format!("{name} {:x?}", step.raw)
+        });
+        let text = names.collect::<Vec<_>>().join("; ");
+        let mut before = Before::new(state);
+        let semantics = self.semantics;
+        let mut sequence = semantics.sequence();
+
+        // Some operands are constants. The others are unknown, and equal ones
+        // sometimes share an unknown value.
+        let mut unknown: Vec<(u64, u16, Expr)> = vec![];
+        let mut registers = BTreeSet::new();
+        for step in steps {
+            let form = &self.model.syntax.forms[step.form];
+            let mut operands = vec![];
+            for (operand, &raw) in form.operands.iter().zip(&step.raw) {
+                let width = operand.bits.len() as u16;
+                if operand.operand.kind == OperandKind::Register && !registers.insert(raw) {
+                    self.seen.same_register += 1;
+                }
+                let known = unknown.iter().find(|(r, w, _)| (*r, *w) == (raw, width));
+                operands.push(match (self.rng.random_range(0..4), known) {
+                    (0 | 1, _) => constant(raw.into(), width),
+                    (2, Some((_, _, value))) => value.clone(),
+                    _ => {
+                        let value = semantics.unknown(unknown.len() as u16, width);
+                        before.set(&value, raw.into());
+                        unknown.push((raw, width, value.clone()));
+                        value
+                    }
+                });
+            }
+            if let Err(error) = sequence.push(step.form, &operands) {
+                // Only constants can be refused at once.
+                assert!(step.decoded(self.model).is_none(), "{text}: {error}");
+                return;
+            }
+        }
+        let register = semantics.unknown(
+            REGISTER,
+            u16::from(machine.isa.sp.register.identifier_width),
+        );
+        let address = semantics.unknown(ADDRESS, 32);
+        let isa = &machine.isa;
+        let finals: Vec<_> = isa
+            .registers
+            .iter()
+            .chain([&isa.pc])
+            .map(|r| (*r, sequence.register(&number(*r), r.width.into()).unwrap()))
+            .collect();
+        let selected = sequence.register(&register, 32).unwrap();
+        let [byte, word] = [1, 4].map(|bytes| sequence.memory(&address, bytes).unwrap());
+        before.set(&register, isa.sp.register.identifier.into());
+        before.set(&address, 0);
+
+        let Some(after) = self.run(steps, &mut sequence, &before, &text) else {
+            return;
+        };
+        self.seen.finished += 1;
+        let order = machine.data_endianness;
+        let values = |before: &Before, exprs: &[&Expr]| -> Vec<u32> {
+            let defined = sequence.in_state(before).unwrap();
+            let value = |expr: &&Expr| evaluate_with_endianness(expr, &defined, order).unwrap();
+            exprs.iter().map(|expr| value(expr).value as u32).collect()
+        };
+        let exprs: Vec<_> = finals.iter().map(|(_, expr)| expr).collect();
+        for ((register, _), actual) in finals.iter().zip(values(&before, &exprs)) {
+            let expected = match *register == isa.pc {
+                true => after.own_address(),
+                false => after.get(*register),
+            };
+            assert_eq!(actual, expected, "{text}: {register:?}");
+        }
+        // A register that only the state of the claim names.
+        let width = isa.sp.register.identifier_width;
+        let alike = isa.registers.iter();
+        let alike = alike.filter(|r| (r.identifier_width, r.width) == (width, 32) && **r != isa.pc);
+        let named = *alike.collect::<Vec<_>>().choose(&mut self.rng).unwrap();
+        before.set(&register, named.identifier.into());
+        assert_eq!(
+            values(&before, &[&selected]),
+            [after.get(*named)],
+            "{text}: {named:?}"
+        );
+        // Every byte that changed, and those around it.
+        let near = after
+            .stored()
+            .keys()
+            .flat_map(|a| [-3, -1, 0, 1].map(|d| a.wrapping_add_signed(d)));
+        let near: BTreeSet<u32> = near.chain([self.rng.random()]).collect();
+        for start in near {
+            before.set(&address, start.into());
+            let expected = [after.byte(start).into(), after.word(start)];
+            assert_eq!(
+                values(&before, &[&byte, &word]),
+                expected,
+                "{text}: {start:#x}"
+            );
+        }
+    }
+
+    /// Runs the instructions in the evaluator, and compares every read, write and
+    /// requirement on the way. `None` if the run breaks a requirement.
+    fn run(
+        &mut self,
+        steps: &[Step],
+        sequence: &mut Sequence,
+        before: &Before<'m>,
+        text: &str,
+    ) -> Option<TestState<'m>> {
+        let machine = self.model.machine;
+        let order = machine.data_endianness;
+        let requirements = sequence.requirements();
+        let memory_reads = sequence.memory_reads();
+        let memory_writes = sequence.memory_writes();
+        let register_writes = sequence.register_writes();
+        // This has only the names from before.
+        let defined = sequence.in_state(before).unwrap();
+        let value = |expr: &Expr| evaluate_with_endianness(expr, &defined, order).unwrap();
+        let holds = |instruction, kind| {
+            let all = requirements.iter();
+            let mut all = all.filter(|r| (r.instruction, r.kind) == (instruction, kind));
+            let holds = all.next().is_none_or(|r| value(&r.holds).value == 1);
+            assert!(all.next().is_none(), "{text}: {kind:?} is there twice");
+            holds
+        };
+        let mut state = before.state.clone();
+        for (index, step) in steps.iter().enumerate() {
+            state.take_loads();
+            let writes = step.writes(self.model, &state);
+            // Without an instruction, there is nothing else to require.
+            for kind in [
+                RequirementKind::Encodable,
+                RequirementKind::Aligned,
+                RequirementKind::DistinctWrites,
+            ] {
+                let is_broken = writes.as_ref().is_err_and(|broken| *broken == kind);
+                assert_ne!(holds(index, kind), is_broken, "{text}: {index} {kind:?}");
+                if is_broken {
+                    self.seen.broken.insert(kind);
+                    return None;
+                }
+            }
+            let writes = writes.unwrap();
+            let bytes_at = |address: &Expr, bytes: u16| {
+                let start = value(address).value as u32;
+                (0..u32::from(bytes)).map(move |i| start.wrapping_add(i))
+            };
+            let reads = memory_reads.iter();
+            let reads = reads.filter(|r| r.instruction == index && value(&r.condition).value == 1);
+            let reads: Vec<Vec<u32>> = reads
+                .map(|read| bytes_at(&read.address, read.bytes).collect())
+                .collect();
+            let all: BTreeSet<_> = reads.iter().flatten().copied().collect();
+            assert_eq!(all, state.take_loads(), "{text}: loads of {index}");
+            for read in &reads {
+                let known = read.iter().filter(|a| state.stored().contains_key(a));
+                match known.count() {
+                    0 => {}
+                    all if all == read.len() => self.seen.loads_after_stores += 1,
+                    _ => self.seen.partly_after_stores += 1,
+                }
+            }
+            let registers = register_writes.iter();
+            let registers = registers
+                .filter(|w| w.instruction == index && value(&w.condition).value == 1)
+                .map(|write| (value(&write.register), value(&write.value)));
+            assert_eq!(
+                registers.collect::<Vec<_>>(),
+                writes.registers(),
+                "{text}: {index}"
+            );
+            let memory = memory_writes.iter();
+            let memory = memory
+                .filter(|w| w.instruction == index && value(&w.condition).value == 1)
+                .flat_map(|write| {
+                    let word = value(&write.value).value;
+                    let count = usize::from(write.bytes);
+                    let byte = move |i| (word >> (8 * order.byte_position(i, count))) as u8;
+                    let addresses = bytes_at(&write.address, write.bytes);
+                    addresses
+                        .enumerate()
+                        .map(move |(i, a)| (u128::from(a), byte(i)))
+                });
+            let memory: Vec<_> = memory.collect();
+            assert_eq!(memory, writes.memory(), "{text}: {index}");
+            let accessed = reads
+                .into_iter()
+                .chain([memory.iter().map(|(a, _)| *a as u32).collect()]);
+            for bytes in accessed {
+                self.seen.wrapped += usize::from(bytes.contains(&0) && bytes.contains(&u32::MAX));
+            }
+
+            let jumps = state.step(&writes, self.model.instructions[step.form].size);
+            if index + 1 < steps.len() {
+                let continues = holds(index, RequirementKind::Continues);
+                assert_eq!(continues, !jumps, "{text}: {index}");
+                if jumps {
+                    self.seen.broken.insert(RequirementKind::Continues);
+                    return None;
+                }
+            }
+        }
+        Some(state)
+    }
+}
+
+/// Puts every form in at least `runs` sequences, and requires that the
+/// interesting cases came up.
+fn check(machine: Machine, abi: Abi, runs: usize) -> Seen {
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let seen = thread::scope(|scope| {
+        let model = &model;
+        let threads = (0..THREADS).map(|start| scope.spawn(move || check_some(model, start, runs)));
+        let threads: Vec<_> = threads.collect();
+        let mut seen = Seen::default();
+        for thread in threads {
+            seen.add(thread.join().unwrap());
+        }
+        seen
+    });
+    assert!(seen.finished > 1000, "{seen:?}");
+    assert!(seen.same_register > 1000, "{seen:?}");
+    let has = |kind| seen.broken.contains(&kind);
+    assert!(has(RequirementKind::Continues), "{seen:?}");
+    assert_eq!(machine.strict_alignment, has(RequirementKind::Aligned));
+    let accesses = model.instructions.iter().flat_map(|form| &form.memory);
+    if accesses.clone().any(|access| access.write) {
+        assert!(seen.loads_after_stores > 20, "{seen:?}");
+        // Aligned accesses of one size are the same or do not overlap.
+        let sizes: HashSet<_> = accesses.map(|access| access.bytes).collect();
+        let can_overlap = !machine.strict_alignment || sizes.len() > 1;
+        assert!(!can_overlap || seen.partly_after_stores > 5, "{seen:?}");
+    }
+    // One aligned access cannot wrap around.
+    assert!(machine.strict_alignment || seen.wrapped > 5, "{seen:?}");
+    seen
+}
+
+/// Checks the forms that belong to one thread.
+fn check_some(model: &TargetModel, start: usize, runs: usize) -> Seen {
+    let semantics = Semantics::new(model);
+    let mut tester = Tester::new(model, &semantics, start as u64);
+    let pc = model.machine.isa.pc;
+    let forms = &model.syntax.forms;
+    let forms = (0..forms.len()).filter(|&f| forms[f].form.side_effects.is_none());
+    let forms: Vec<_> = forms.collect();
+    // Few sequences are left if any of them can jump.
+    let straight = forms.iter().copied().filter(|&form| {
+        let facts = &model.instructions[form];
+        let mut operands = facts.operands.iter();
+        facts.transfer.is_none()
+            && !operands.any(|operand| {
+                operand.access.write != Write::Never
+                    && operand.registers.iter().any(|(_, r)| *r == pc)
+            })
+    });
+    let straight: Vec<_> = straight.collect();
+    let accesses = |form: &usize| !model.instructions[*form].memory.is_empty();
+    let memory: Vec<_> = straight.iter().copied().filter(accesses).collect();
+    for form in forms.iter().skip(start).step_by(THREADS) {
+        let runs = if accesses(form) { 5 * runs } else { runs };
+        for run in 0..runs {
+            let others = match run % 3 {
+                0 | 1 if accesses(form) => &memory,
+                2 => &forms,
+                _ => &straight,
+            };
+            tester.check(*form, others);
+        }
+    }
+    tester.seen
+}
+
+#[test]
+fn rv32im() {
+    check(isa_riscv::machine(), isa_riscv::abi::ilp32(), 100);
+}
+
+#[test]
+fn or1k() {
+    check(isa_or1k::machine(), isa_or1k::abi::abi(), 100);
+}
+
+#[test]
+fn lanai() {
+    check(isa_lanai::machine(), isa_lanai::abi::abi(), 50);
+}
+
+#[test]
+fn arm() {
+    check(isa_arm::machine(), isa_arm::abi::aapcs32(), 6);
+}
+
+#[test]
+fn shared_toys() {
+    for (machine, abi) in toy_isas::all() {
+        check(machine, abi, 200);
+    }
+}
+
+#[test]
+fn toys_with_rare_features() {
+    for Target { machine, abi } in [stack16(), slots2()] {
+        check(machine, abi, 200);
+    }
+}
+
+/// `stack16` with one more instruction, which has 20 bits for its fields.
+fn with_extra(name: &str, fields: &str, last: &str, effects: Vec<Effect>) -> Target {
+    let mut target = stack16();
+    let fields = format!("{fields} 0000 0010 {last} 0111");
+    target.replace(&[], [toy(name, &fields, effects)]);
+    target
+}
+
+/// Three stores in one instruction, the second only in some states. Any two can
+/// overlap, for which the ISA has no meaning.
+#[test]
+fn stores_of_one_instruction_can_clash() {
+    for order in [Endianness::Little, Endianness::Big] {
+        let is_enabled = unsigned_less_than(field("rs"), fixed(SP));
+        let half = extract(field("rs"), 15, 0);
+        let effects = vec![
+            Effect::write_memory(field("ra"), field("rs"), 32),
+            Effect::write_memory_if(is_enabled, field("rb"), half, 16),
+            Effect::write_memory(field("rc"), extract(field("rs"), 7, 0), 8),
+        ];
+        let mut target = with_extra("store_three", "%ra:4 %rb:4 %rc:4 0000", "%rs:4", effects);
+        target.machine.data_endianness = order;
+        let seen = check(target.machine, target.abi, 100);
+        assert!(seen.broken.contains(&RequirementKind::DistinctWrites));
+    }
+}
+
+/// Three destinations in one instruction. Any two can be the same register.
+#[test]
+fn register_writes_of_one_instruction_can_clash() {
+    let effects = vec![
+        set("ra", field("rs")),
+        set("rb", add(field("rs"), constant(1, 32))),
+        Effect::write_register_if(read_flag(C), register_field("rc"), field("ra")),
+    ];
+    let target = with_extra("set_three", "%ra:4 %rb:4 %rc:4 0000", "%rs:4", effects);
+    let seen = check(target.machine, target.abi, 100);
+    assert!(seen.broken.contains(&RequirementKind::DistinctWrites));
+}
+
+/// A load happens only if the conditions of all arms around it say so.
+#[test]
+fn loads_in_nested_arms_are_conditional() {
+    let load = |name| read_memory(field(name), 32);
+    let inner = select(read_flag(C), load("ra"), load("rb"));
+    let is_small = unsigned_less_than(field("rc"), fixed(SP));
+    let effects = vec![set("rd", select(is_small, inner, field("rc")))];
+    let target = with_extra("load_one", "%ra:4 %rb:4 %rc:4 0000", "%rd:4", effects);
+    check(target.machine, target.abi, 100);
+}
+
+/// The evaluator loads both sides of an `And`, also if an operand is 0 and the
+/// result does not depend on the load.
+#[test]
+fn an_operand_cannot_hide_a_load() {
+    let on = || equal(extract(immediate_field("on"), 0, 0), constant(1, 1));
+    let load = |name| equal(read_memory(field(name), 32), constant(0, 32));
+    let effects = vec![
+        set_flag(Z, and_expr(on(), load("ra"))),
+        set_flag(C, or_expr(on(), load("rb"))),
+        // An encoding without `on` does not have this effect at all.
+        Effect::write_register_if(
+            and_expr(on(), load("rc")),
+            register_field("rd"),
+            constant(1, 32),
+        ),
+    ];
+    let mut target = with_extra("probe", "on:4 %ra:4 %rb:4 %rc:4", "%rd:4", effects);
+    target.machine.strict_alignment = true;
+    let Target { machine, abi } = target;
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    for (on, loads) in [
+        (constant(0, 4), 2),
+        (constant(1, 4), 3),
+        (semantics.unknown(0, 4), 3),
+    ] {
+        let mut sequence = semantics.sequence();
+        let registers = [1, 2, 3, 4].map(|number| constant(number, 4));
+        let operands = [std::slice::from_ref(&on), &registers[..]].concat();
+        let probe = form_index(&model, "PROBE");
+        sequence.push(probe, &operands).unwrap();
+        assert_eq!(sequence.memory_reads().len(), loads, "{on:?}");
+        let kinds: Vec<_> = sequence.requirements().iter().map(|r| r.kind).collect();
+        assert_eq!(kinds, [RequirementKind::Aligned], "{on:?}");
+    }
+    check(machine, abi, 100);
+}
+
+/// The flag's number has as many bits as those of the general registers. No
+/// operand can name it.
+#[test]
+fn a_flag_can_be_numbered_like_a_register() {
+    let Target { machine, abi } = shared_numbers();
+    check(machine, abi, 200);
+}

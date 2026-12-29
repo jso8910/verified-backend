@@ -7,8 +7,8 @@ use isa_spec::{
     evaluator::{PreparedInstruction, evaluate},
     instruction_semantics::{
         Effect, Expr, OperandRef, RegisterRef, ValueName, add, and_expr, bool_const, concat,
-        constant, equal, extract, mul, or_expr, rotate_right, select, sign_extend, sub,
-        zero_extend,
+        constant, equal, extract, mul, or_expr, read_register, rotate_right, select, sign_extend,
+        sub, zero_extend,
     },
     isa_specification::{ArchitecturalRegister, DecodeMatch, DecodedInstruction},
     machine::word_to_bits,
@@ -17,7 +17,8 @@ use isa_spec::{
 };
 
 use crate::context::{
-    Context, Sample, all, any, both, constant_value, either, mix, negate, number, same_register,
+    Context, Sample, all, any, both, conjuncts, constant_value, either, is_bool, mix, negate,
+    number, same_number, visit,
 };
 
 /// Enough to refute most false claims without the solver.
@@ -129,101 +130,16 @@ impl<'a> Form<'a> {
         Ok(!self.implies(conditions, &never())?)
     }
 
-    pub fn reads(&self) -> Vec<Reached> {
-        let mut reads = vec![];
-        for (index, effect) in self.effects.iter().enumerate() {
-            let (guard, parts) = match effect {
-                Effect::WriteRegister {
-                    guard,
-                    register,
-                    value,
-                } => (guard, [register, value]),
-                Effect::WriteMemory {
-                    guard,
-                    address,
-                    value,
-                    ..
-                } => (guard, [address, value]),
-            };
-            let mut add = |read, path: &[Expr]| {
-                reads.push(Reached {
-                    read,
-                    path: path.to_vec(),
-                    effect: index,
-                });
-            };
-            self.reads_in(guard, &mut vec![], &mut add);
-            for part in parts {
-                self.reads_in(part, &mut vec![guard.clone()], &mut add);
-            }
-        }
-        reads
-    }
-
-    /// Calls `found` with each register and memory read in `expr`, and with the
-    /// conditions for reaching it.
-    pub fn reads_in(
-        &self,
-        expr: &Expr,
-        path: &mut Vec<Expr>,
-        found: &mut impl FnMut(Read, &[Expr]),
-    ) {
-        match expr {
-            Expr::Select {
-                condition,
-                when_true,
-                when_false,
-            } => {
-                self.reads_in(condition, path, found);
-                let condition = (**condition).clone();
-                for (condition, arm) in [
-                    (condition.clone(), when_true),
-                    (negate(condition), when_false),
-                ] {
-                    path.push(condition);
-                    self.reads_in(arm, path, found);
-                    path.pop();
-                }
-                return;
-            }
-            // An operand is part of the instruction, not of the state.
-            Expr::ReadRegister { .. } if !self.context.reads_state(expr) => {}
-            Expr::ReadRegister { register, width } => found(
-                Read::Register {
-                    selector: (**register).clone(),
-                    width: *width,
-                },
-                path,
-            ),
-            Expr::ReadMemory { address, width } => found(
-                Read::Memory {
-                    address: (**address).clone(),
-                    width: *width,
-                },
-                path,
-            ),
-            _ => {}
-        }
-        expr.visit_children(|child| self.reads_in(child, path, found));
-    }
-
     /// Register writes as guard, register number and value.
     pub fn register_writes(&self) -> impl Iterator<Item = (&Expr, &Expr, &Expr)> {
-        self.effects.iter().filter_map(|effect| match effect {
-            Effect::WriteRegister {
-                guard,
-                register,
-                value,
-            } => Some((guard, register, value)),
-            Effect::WriteMemory { .. } => None,
-        })
+        register_writes(&self.effects)
     }
 
     /// Finds what every register operand names, from its use as a register
     /// number. An operand that is never used as one names itself.
     fn name_registers(&mut self) -> Result<(), String> {
         let mut numbers: Vec<Expr> = self.register_writes().map(|(_, r, _)| r.clone()).collect();
-        for Reached { read, .. } in self.reads() {
+        for Reached { read, .. } in reads(self.context, &self.effects) {
             if let Read::Register { selector, .. } = read {
                 numbers.push(selector);
             }
@@ -252,7 +168,7 @@ impl<'a> Form<'a> {
                 ));
             }
             match &selectors[index] {
-                Some(known) if !self.implies(&[], &same_register(known, &number))? => {
+                Some(known) if !self.implies(&[], &same_number(known, &number))? => {
                     return Err(format!("operand `{name}` stands for several registers"));
                 }
                 _ => selectors[index] = Some(number),
@@ -348,7 +264,7 @@ impl<'a> Form<'a> {
     pub fn writes(&self, selector: &Expr) -> Expr {
         any(self
             .register_writes()
-            .map(|(guard, written, _)| both(guard.clone(), same_register(written, selector))))
+            .map(|(guard, written, _)| both(guard.clone(), same_number(written, selector))))
     }
 
     /// The address of the instruction itself.
@@ -439,7 +355,8 @@ impl<'a> Form<'a> {
                         value,
                     } => {
                         let width = value.expr_width().ok_or("a value has no width")?;
-                        let after = written_value(to, register, width);
+                        let old = read_register(register.clone(), width);
+                        let after = written_value(register_writes(to), register, width, old);
                         (guard, equal(value.clone(), after))
                     }
                     Effect::WriteMemory {
@@ -459,6 +376,101 @@ impl<'a> Form<'a> {
     }
 }
 
+fn register_writes(effects: &[Effect]) -> impl Iterator<Item = (&Expr, &Expr, &Expr)> {
+    effects.iter().filter_map(|effect| match effect {
+        Effect::WriteRegister {
+            guard,
+            register,
+            value,
+        } => Some((guard, register, value)),
+        Effect::WriteMemory { .. } => None,
+    })
+}
+
+/// Every read of the state in `effects`.
+pub(crate) fn reads(context: &Context, effects: &[Effect]) -> Vec<Reached> {
+    let mut reads = vec![];
+    for (index, effect) in effects.iter().enumerate() {
+        let (guard, parts) = match effect {
+            Effect::WriteRegister {
+                guard,
+                register,
+                value,
+            } => (guard, [register, value]),
+            Effect::WriteMemory {
+                guard,
+                address,
+                value,
+                ..
+            } => (guard, [address, value]),
+        };
+        let mut add = |read, path: &[Expr]| {
+            reads.push(Reached {
+                read,
+                path: path.to_vec(),
+                effect: index,
+            });
+        };
+        // An encoding for which a part of the guard is false does not have this
+        // effect, so it does not load the other parts.
+        let mut decided = vec![];
+        conjuncts(guard, &mut decided);
+        decided.retain(|part| !context.reads_state(part));
+        reads_in(context, guard, &mut decided, &mut add);
+        for part in parts {
+            reads_in(context, part, &mut vec![guard.clone()], &mut add);
+        }
+    }
+    reads
+}
+
+/// Calls `found` with each register and memory read in `expr`, and with the
+/// conditions for reaching it.
+pub(crate) fn reads_in(
+    context: &Context,
+    expr: &Expr,
+    path: &mut Vec<Expr>,
+    found: &mut impl FnMut(Read, &[Expr]),
+) {
+    match expr {
+        Expr::Select {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            reads_in(context, condition, path, found);
+            let condition = (**condition).clone();
+            for (condition, arm) in [
+                (condition.clone(), when_true),
+                (negate(condition), when_false),
+            ] {
+                path.push(condition);
+                reads_in(context, arm, path, found);
+                path.pop();
+            }
+            return;
+        }
+        // An operand is part of the instruction, not of the state.
+        Expr::ReadRegister { .. } if !context.reads_state(expr) => {}
+        Expr::ReadRegister { register, width } => found(
+            Read::Register {
+                selector: (**register).clone(),
+                width: *width,
+            },
+            path,
+        ),
+        Expr::ReadMemory { address, width } => found(
+            Read::Memory {
+                address: (**address).clone(),
+                width: *width,
+            },
+            path,
+        ),
+        _ => {}
+    }
+    expr.visit_children(|child| reads_in(context, child, path, found));
+}
+
 /// `value + distance` in 32 bits.
 pub(crate) fn offset(value: Expr, distance: i64) -> Expr {
     match distance {
@@ -467,27 +479,32 @@ pub(crate) fn offset(value: Expr, distance: i64) -> Expr {
     }
 }
 
-/// Value of a register after `effects`. If they do not write it, that is the
-/// old value.
-fn written_value(effects: &[Effect], register: &Expr, width: u16) -> Expr {
-    let old = Expr::ReadRegister {
-        register: Box::new(register.clone()),
-        width,
-    };
-    effects.iter().fold(old, |old, effect| match effect {
-        Effect::WriteRegister {
-            guard,
-            register: written,
-            value,
-        } if value.expr_width() == Some(width) => {
-            let here = both(guard.clone(), same_register(written, register));
-            match constant_value(&here) {
-                Some(BitWord { value: 0, .. }) => old,
-                _ => select(here, value.clone(), old),
+/// Value of a register after `writes`, which have a guard, a register number and
+/// a value each. The last one counts. Without any, that is `old`.
+pub(crate) fn written_value<'e>(
+    writes: impl IntoIterator<Item = (&'e Expr, &'e Expr, &'e Expr)>,
+    register: &Expr,
+    width: u16,
+    old: Expr,
+) -> Expr {
+    writes
+        .into_iter()
+        .fold(old, |old, (guard, written, value)| {
+            if value.expr_width() != Some(width) {
+                return old;
             }
-        }
-        _ => old,
-    })
+            let here = both(guard.clone(), same_number(written, register));
+            choose(here, value.clone(), old)
+        })
+}
+
+/// A `Select`, unless the condition is known.
+pub(crate) fn choose(condition: Expr, when_true: Expr, when_false: Expr) -> Expr {
+    match constant_value(&condition) {
+        Some(BitWord { value: 0, .. }) => when_false,
+        Some(_) => when_true,
+        None => select(condition, when_true, when_false),
+    }
 }
 
 /// Whether the only memory write in `effects` is this one.
@@ -530,18 +547,85 @@ fn required(pattern: &BitPattern) -> (u64, u64) {
 }
 
 /// Raw values of an operand that some encoding has. Checking each operand on
-/// its own can only allow more.
+/// its own can only allow more than [`encodable`], for example two equal
+/// registers of `syntax.distinct`.
 fn allowed(context: &Context, syntax: &ResolvedForm, index: usize) -> Expr {
     let width = syntax.operands[index].bits.len();
-    let raw = context.operand(index, width);
     let encodings = syntax.incomplete_patterns().iter();
-    let patterns: HashSet<_> = encodings.map(|e| pattern(syntax, e, index)).collect();
+    let patterns = encodings.map(|e| pattern(syntax, e, index)).collect();
+    matches_any(&context.operand(index, width), &patterns)
+}
+
+/// Whether the form has an encoding with these raw operands together, of which
+/// `chosen` has the constant ones.
+///
+/// This says what [`ResolvedForm::is_encoding`] says of a word, but unknown
+/// operands need an expression. So it uses the patterns and adds what they lack.
+pub(crate) fn encodable(syntax: &ResolvedForm, chosen: &[Option<u64>], raw: &[Expr]) -> Expr {
+    matches_form(syntax, syntax.incomplete_patterns(), chosen, raw)
+}
+
+/// [`encodable`], if `patterns` are the incomplete ones of the form.
+fn matches_form(
+    syntax: &ResolvedForm,
+    patterns: &[BitPattern],
+    chosen: &[Option<u64>],
+    raw: &[Expr],
+) -> Expr {
+    let encodings = patterns.iter();
+    let encodings: Vec<_> = encodings.filter(|e| fits(syntax, e, chosen)).collect();
+    if encodings.is_empty() {
+        return never();
+    }
+    // The patterns of several operands side by side, as if they were one.
+    let together = |operands: &[usize]| -> HashSet<BitPattern> {
+        let patterns = encodings.iter().map(|encoding| {
+            let bits = operands
+                .iter()
+                .flat_map(|&i| pattern(syntax, encoding, i).bits);
+            BitPattern::new(bits.collect())
+        });
+        patterns.collect()
+    };
+    let mut related: Vec<usize> = (0..raw.len()).filter(|&i| chosen[i].is_none()).collect();
+    let mut conditions = vec![];
+    // Most operands do not depend on others: each of their patterns occurs with
+    // each pattern of the others. Asking about them alone needs far fewer cases.
+    for index in related.clone() {
+        let others: Vec<_> = related.iter().copied().filter(|i| *i != index).collect();
+        let alone = together(&[index]);
+        if alone.len() * together(&others).len() == together(&related).len() {
+            conditions.push(matches_any(&raw[index], &alone));
+            related = others;
+        }
+    }
+    if !related.is_empty() {
+        let whole = concat(related.iter().map(|&i| raw[i].clone()));
+        conditions.push(matches_any(&whole, &together(&related)));
+    }
+    // The patterns also match two equal registers where the ISA forbids them.
+    let distinct = syntax.distinct.iter();
+    conditions.extend(distinct.map(|&[a, b]| negate(same_number(&raw[a], &raw[b]))));
+    all(conditions)
+}
+
+/// Whether an incomplete pattern has the chosen raw operands.
+fn fits(syntax: &ResolvedForm, encoding: &BitPattern, chosen: &[Option<u64>]) -> bool {
+    chosen.iter().enumerate().all(|(i, raw)| {
+        let (mask, value) = required(&pattern(syntax, encoding, i));
+        raw.is_none_or(|raw| raw & mask == value)
+    })
+}
+
+/// Whether the bits of `raw` match one of the patterns.
+fn matches_any(raw: &Expr, patterns: &HashSet<BitPattern>) -> Expr {
+    let width = raw.expr_width().expect("an operand has a width").into();
     let refused = patterns
         .iter()
         .fold(HashSet::from([BitPattern::variable(width)]), |rest, p| {
             rest.iter().flat_map(|r| r.cube_subtract(p)).collect()
         });
-    let matches = |patterns: HashSet<BitPattern>| {
+    let matches = |patterns: &HashSet<BitPattern>| {
         // Sorted, so that the solver always gets the same question.
         let patterns: BTreeSet<_> = patterns.iter().map(required).collect();
         any(patterns.into_iter().map(|(mask, value)| {
@@ -556,7 +640,7 @@ fn allowed(context: &Context, syntax: &ResolvedForm, index: usize) -> Expr {
     };
     // The solver is slow with many cases, and often few values are refused.
     if refused.len() <= patterns.len() {
-        negate(matches(refused))
+        negate(matches(&refused))
     } else {
         matches(patterns)
     }
@@ -575,13 +659,8 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
         .chain(registers.constants.iter().map(|(r, _)| *r))
         .map(|r| u64::from(r.identifier));
     let numbers = Vec::from_iter(numbers);
-    let fits = |&encoding: &&BitPattern| {
-        chosen.iter().enumerate().all(|(i, raw)| {
-            let (mask, value) = required(&pattern(syntax, encoding, i));
-            raw.is_none_or(|raw| raw & mask == value)
-        })
-    };
-    let encodings: Vec<_> = syntax.incomplete_patterns().iter().filter(fits).collect();
+    let encodings = syntax.incomplete_patterns().iter();
+    let encodings: Vec<_> = encodings.filter(|e| fits(syntax, e, chosen)).collect();
     if encodings.is_empty() {
         return vec![];
     }
@@ -662,8 +741,9 @@ fn prepared(
 
 type Resolved = (Vec<Effect>, Vec<Sample>);
 
-/// Effects and samples of a form with some raw operand values chosen.
-fn resolve(
+/// Effects and samples of a form with some raw operand values chosen. `None` if
+/// the ISA does not allow them together.
+pub(crate) fn resolve(
     context: &Context,
     syntax: &ResolvedForm,
     chosen: &[Option<u64>],
@@ -700,7 +780,11 @@ impl Resolver<'_> {
     fn effect(&mut self, effect: &Effect) -> Result<Option<Effect>, String> {
         let (Effect::WriteRegister { guard, .. } | Effect::WriteMemory { guard, .. }) = effect;
         let guard = self.resolve(guard)?;
-        if constant_value(&guard) == Some(BitWord::bool(false)) {
+        // The evaluator drops an effect if any part of its guard is false in this
+        // encoding. `fold` can keep such a guard, because it never drops a load.
+        let mut parts = vec![];
+        conjuncts(&guard, &mut parts);
+        if parts.iter().any(|part| is_bool(part, false)) {
             return Ok(None);
         }
         Ok(Some(match effect {
@@ -839,7 +923,10 @@ impl Resolver<'_> {
 /// Evaluates an operator with constant operands, drops neutral conditions, and
 /// drops comparisons of one bit with a constant. Equal conditions then look
 /// the same, and most claims need no solver.
-fn fold(expr: Expr) -> Result<Expr, String> {
+///
+/// Never drops a load. The evaluator makes it even if the result does not
+/// depend on it.
+pub(crate) fn fold(expr: Expr) -> Result<Expr, String> {
     let mut constant_children = true;
     expr.visit_children(|child| constant_children &= matches!(child, Expr::Const { .. }));
     if constant_children && !matches!(expr, Expr::ReadMemory { .. }) {
@@ -847,8 +934,12 @@ fn fold(expr: Expr) -> Result<Expr, String> {
         return Ok(constant(value.value, value.width));
     }
     Ok(match expr {
-        Expr::And(a, b) if a.expr_width() == Some(1) => both(*a, *b),
-        Expr::Or(a, b) if a.expr_width() == Some(1) => either(*a, *b),
+        Expr::And(a, b) if a.expr_width() == Some(1) && !hides_a_load(&a, &b, false) => {
+            both(*a, *b)
+        }
+        Expr::Or(a, b) if a.expr_width() == Some(1) && !hides_a_load(&a, &b, true) => {
+            either(*a, *b)
+        }
         Expr::Not(a) if a.expr_width() == Some(1) => negate(*a),
         Expr::Equal(a, b) if a.expr_width() == Some(1) => {
             match (constant_value(&a), constant_value(&b)) {
@@ -865,9 +956,125 @@ fn fold(expr: Expr) -> Result<Expr, String> {
     })
 }
 
+/// Whether one side decides the result by having this value, and the other side
+/// loads.
+fn hides_a_load(a: &Expr, b: &Expr, deciding: bool) -> bool {
+    let loads = |expr| {
+        let mut found = false;
+        visit(expr, &mut |part| {
+            found |= matches!(part, Expr::ReadMemory { .. })
+        });
+        found
+    };
+    is_bool(a, deciding) && loads(b) || is_bool(b, deciding) && loads(a)
+}
+
 fn is_bit(expr: Expr, value: BitWord) -> Expr {
     match value.value {
         0 => negate(expr),
         _ => expr,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TargetModel;
+    use isa_spec::instruction_semantics::{read_memory, register_field};
+
+    /// Random encodings of three operands with two free bits each, which often
+    /// depend on each other. The answer must agree with looking at every
+    /// encoding, for all values and whichever operands are constant.
+    #[test]
+    fn encodable_agrees_with_the_list_of_encodings() {
+        const BITS: usize = 2;
+        let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let context = Context::new(&machine, &abi);
+        let mut forms = model.syntax.forms.iter();
+        let add = forms.find(|form| form.form.name == "ADD").unwrap();
+        let word = |bits: &[Bit]| {
+            let ones = bits.iter().map(|bit| u64::from(*bit == Bit::High));
+            ones.fold(0, |word, bit| word << 1 | bit)
+        };
+        let mut answers = [0; 2];
+        for seed in 0..300 {
+            let mut form = add.clone();
+            let encoding = |number: u64| {
+                let mut pattern = form.pattern.clone();
+                let last = pattern.len() - 1;
+                let bits = form.operands.iter().flat_map(|o| o.bits.iter().enumerate());
+                for (place, (index, bit)) in bits.enumerate() {
+                    pattern.bits[last - bit] = match mix(seed, number * 100 + place as u64) >> 62 {
+                        _ if index >= BITS => Bit::Low,
+                        0 => Bit::Low,
+                        1 => Bit::High,
+                        _ => continue,
+                    };
+                }
+                pattern
+            };
+            let patterns: Vec<_> = (0..1 + seed % 4).map(encoding).collect();
+            // Every subset of the pairs.
+            let pairs = [[0, 1], [0, 2], [1, 2]].into_iter().enumerate();
+            let pairs = pairs.filter(|(i, _)| (seed / 4) >> i & 1 == 1);
+            form.distinct = pairs.map(|(_, pair)| pair).collect();
+            for constants in 0..8 {
+                for values in 0..64 {
+                    let values = [0, 1, 2].map(|i| values >> (i * BITS) & 3);
+                    let is_constant = |i: usize| constants >> i & 1 == 1;
+                    let chosen = [0, 1, 2].map(|i| is_constant(i).then_some(values[i]));
+                    let raw = [0, 1, 2].map(|i| match chosen[i] {
+                        Some(raw) => constant(raw.into(), 5),
+                        None => context.operand(i, 5),
+                    });
+                    let operands = values.map(|value| BitWord::new(value.into(), 5));
+                    let sample = Sample {
+                        seed: 0,
+                        operands: operands.to_vec(),
+                    };
+                    let answer =
+                        context.evaluate(&matches_form(&form, &patterns, &chosen, &raw), &sample);
+                    let operands = form.operands.iter().zip(values);
+                    let bits = operands.fold(word(&form.pattern.bits), |bits, (operand, value)| {
+                        bits | operand.insert(value)
+                    });
+                    let bits = BitPattern::new(word_to_bits(bits.into(), 32));
+                    let differ = |&[a, b]: &[usize; 2]| values[a] != values[b];
+                    let expected = patterns.iter().any(|e| e.covers(&bits))
+                        && form.distinct.iter().all(differ);
+                    assert_eq!(answer, Ok(BitWord::bool(expected)), "{chosen:?} {values:?}");
+                    answers[usize::from(expected)] += 1;
+                }
+            }
+        }
+        assert!(answers.iter().all(|count| *count > 1000), "{answers:?}");
+    }
+
+    /// The evaluator does not have such an effect at all, also if another part of
+    /// the guard loads.
+    #[test]
+    fn an_encoding_can_rule_out_an_effect() {
+        let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let context = Context::new(&machine, &abi);
+        let mut forms = model.syntax.forms.iter();
+        let mut add = forms.find(|form| form.form.name == "ADD").unwrap().clone();
+        let is_odd = equal(extract(register_field("rs1"), 0, 0), constant(1, 1));
+        let loads = equal(read_memory(constant(0, 32), 32), constant(0, 32));
+        let mut instruction = add.instruction.clone();
+        instruction.effects = vec![Effect::WriteRegister {
+            guard: and_expr(is_odd, loads),
+            register: register_field("rd"),
+            value: constant(1, 32),
+        }];
+        add.instruction = &instruction;
+        let rs1 = add.form.operands.iter().position(|o| o.fields == ["rs1"]);
+        for (raw, count) in [(Some(2), 0), (Some(3), 1), (None, 1)] {
+            let mut chosen = [None; 3];
+            chosen[rs1.unwrap()] = raw;
+            let (effects, _) = resolve(&context, &add, &chosen).unwrap().unwrap();
+            assert_eq!(effects.len(), count, "{raw:?}");
+        }
     }
 }

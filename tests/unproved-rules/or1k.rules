@@ -123,6 +123,314 @@ select zext16
   (and $a 0xffff)
   EXTHZ rd=$dst ra=$a
 
+; Special integer operations
+
+select rotr
+  (rotr $a $b)
+  ROR rd=$dst ra=$a rb=$b
+
+select rotr_constant
+  (rotr $a #c)
+  RORI rd=$dst ra=$a shamt=c & 31
+
+select rotl
+  (rotl $a $b)
+  MOVHI rd=$zero imm=0
+  SUB rd=$right ra=$zero rb=$b
+  ROR rd=$dst ra=$a rb=$right
+
+select rotl_constant
+  (rotl $a #c)
+  RORI rd=$dst ra=$a shamt=-c & 31
+
+; Shifts use the lowest five bits of the distance, which are 31 - $c in `$rest`.
+; So one bit of the other number is shifted out first.
+
+select fshl
+  (fshl $a $b $c)
+  SLL rd=$high ra=$a rb=$c
+  SRLI rd=$half ra=$b shamt=1
+  XORI rd=$rest ra=$c imm=-1
+  SRL rd=$low ra=$half rb=$rest
+  OR rd=$dst ra=$high rb=$low
+
+select fshr
+  (fshr $a $b $c)
+  SRL rd=$low ra=$b rb=$c
+  SLLI rd=$twice ra=$a shamt=1
+  XORI rd=$rest ra=$c imm=-1
+  SLL rd=$high ra=$twice rb=$rest
+  OR rd=$dst ra=$high rb=$low
+
+select mins
+  (mins $a $b)
+  SFLTS ra=$a rb=$b
+  CMOV rd=$dst ra=$a rb=$b
+
+select maxs
+  (maxs $a $b)
+  SFGTS ra=$a rb=$b
+  CMOV rd=$dst ra=$a rb=$b
+
+select minu
+  (minu $a $b)
+  SFLTU ra=$a rb=$b
+  CMOV rd=$dst ra=$a rb=$b
+
+select maxu
+  (maxu $a $b)
+  SFGTU ra=$a rb=$b
+  CMOV rd=$dst ra=$a rb=$b
+
+select abs
+  (abs $a)
+  SRAI rd=$sign ra=$a shamt=31
+  XOR rd=$flipped ra=$a rb=$sign
+  SUB rd=$dst ra=$flipped rb=$sign
+
+select abds
+  (abds $a $b)
+  SUB rd=$down ra=$a rb=$b
+  SUB rd=$up ra=$b rb=$a
+  SFGTS ra=$a rb=$b
+  CMOV rd=$dst ra=$down rb=$up
+
+select abdu
+  (abdu $a $b)
+  SUB rd=$down ra=$a rb=$b
+  SUB rd=$up ra=$b rb=$a
+  SFGTU ra=$a rb=$b
+  CMOV rd=$dst ra=$down rb=$up
+
+select avgflooru
+  (avgflooru $a $b)
+  AND rd=$both ra=$a rb=$b
+  XOR rd=$one ra=$a rb=$b
+  SRLI rd=$half ra=$one shamt=1
+  ADD rd=$dst ra=$both rb=$half
+
+select avgceilu
+  (avgceilu $a $b)
+  OR rd=$any ra=$a rb=$b
+  XOR rd=$one ra=$a rb=$b
+  SRLI rd=$half ra=$one shamt=1
+  SUB rd=$dst ra=$any rb=$half
+
+select avgfloors
+  (avgfloors $a $b)
+  AND rd=$both ra=$a rb=$b
+  XOR rd=$one ra=$a rb=$b
+  SRAI rd=$half ra=$one shamt=1
+  ADD rd=$dst ra=$both rb=$half
+
+select avgceils
+  (avgceils $a $b)
+  OR rd=$any ra=$a rb=$b
+  XOR rd=$one ra=$a rb=$b
+  SRAI rd=$half ra=$one shamt=1
+  SUB rd=$dst ra=$any rb=$half
+
+select addsatu
+  (addsatu $a $b)
+  ADD rd=$sum ra=$a rb=$b
+  MOVHI rd=$zero imm=0
+  XORI rd=$ones ra=$zero imm=-1
+  SFLTU ra=$sum rb=$a
+  CMOV rd=$dst ra=$ones rb=$sum
+
+select subsatu
+  (subsatu $a $b)
+  SUB rd=$difference ra=$a rb=$b
+  MOVHI rd=$zero imm=0
+  SFLTU ra=$a rb=$b
+  CMOV rd=$dst ra=$zero rb=$difference
+
+; `$limit` is the smallest number if $a is negative, and else the largest one.
+; A sum or a difference overflows if `$overflow` is negative.
+
+select addsats
+  (addsats $a $b)
+  ADD rd=$sum ra=$a rb=$b
+  SRAI rd=$sign ra=$a shamt=31
+  MOVHI rd=$min imm=0x8000
+  XORI rd=$max ra=$min imm=-1
+  XOR rd=$limit ra=$sign rb=$max
+  XOR rd=$from_a ra=$a rb=$sum
+  XOR rd=$from_b ra=$b rb=$sum
+  AND rd=$overflow ra=$from_a rb=$from_b
+  SFLTSI ra=$overflow imm=0
+  CMOV rd=$dst ra=$limit rb=$sum
+
+select subsats
+  (subsats $a $b)
+  SUB rd=$difference ra=$a rb=$b
+  SRAI rd=$sign ra=$a shamt=31
+  MOVHI rd=$min imm=0x8000
+  XORI rd=$max ra=$min imm=-1
+  XOR rd=$limit ra=$sign rb=$max
+  XOR rd=$from_a ra=$a rb=$difference
+  XOR rd=$signs ra=$a rb=$b
+  AND rd=$overflow ra=$from_a rb=$signs
+  SFLTSI ra=$overflow imm=0
+  CMOV rd=$dst ra=$limit rb=$difference
+
+select shlsatu
+  (shlsatu $a $b)
+  SLL rd=$shifted ra=$a rb=$b
+  SRL rd=$back ra=$shifted rb=$b
+  MOVHI rd=$zero imm=0
+  XORI rd=$ones ra=$zero imm=-1
+  SFNE ra=$back rb=$a
+  CMOV rd=$dst ra=$ones rb=$shifted
+
+select shlsats
+  (shlsats $a $b)
+  SLL rd=$shifted ra=$a rb=$b
+  SRA rd=$back ra=$shifted rb=$b
+  SRAI rd=$sign ra=$a shamt=31
+  MOVHI rd=$min imm=0x8000
+  XORI rd=$max ra=$min imm=-1
+  XOR rd=$limit ra=$sign rb=$max
+  SFNE ra=$back rb=$a
+  CMOV rd=$dst ra=$limit rb=$shifted
+
+; `l.fl1` gives the number of the highest bit that is 1, from 1 to 32, and 0 for 0.
+; `l.ff1` gives that of the lowest one.
+
+select ctlz
+  (ctlz $a)
+  FL1 rd=$last ra=$a
+  XORI rd=$flipped ra=$last imm=-1
+  ADDI rd=$dst ra=$flipped imm=33
+
+rewrite ctlznz
+  (ctlznz $a)
+  (ctlz $a)
+
+select cttz
+  (cttz $a)
+  ADDI rd=$less ra=$a imm=-1
+  XORI rd=$flipped ra=$a imm=-1
+  AND rd=$below ra=$less rb=$flipped
+  FL1 rd=$dst ra=$below
+
+select cttznz
+  (cttznz $a)
+  FF1 rd=$first ra=$a
+  ADDI rd=$dst ra=$first imm=-1
+
+rewrite ctls
+  (ctls $a)
+  (add (ctlz (xor $a (shrs $a 31))) -1)
+
+; Adds bits in groups of 2, 4 and 8, and then all bytes.
+
+rewrite ctpop
+  (ctpop $a)
+  (shru (mul (and
+    (add
+      (add
+        (and (sub $a (and (shru $a 1) 0x55555555)) 0x33333333)
+        (and (shru (sub $a (and (shru $a 1) 0x55555555)) 2) 0x33333333))
+      (shru (add
+        (and (sub $a (and (shru $a 1) 0x55555555)) 0x33333333)
+        (and (shru (sub $a (and (shru $a 1) 0x55555555)) 2) 0x33333333)) 4))
+    0x0f0f0f0f) 0x01010101) 24)
+
+rewrite bswap
+  (bswap $a)
+  (or (and (rotr $a 8) 0xff00ff00) (and (rotr $a 24) 0xff00ff))
+
+; Swaps neighbouring bits, pairs and groups of 4, and then all bytes.
+
+rewrite bitreverse
+  (bitreverse $a)
+  (bswap (or
+    (and (shru (or
+      (and (shru (or
+        (and (shru $a 1) 0x55555555)
+        (shl (and $a 0x55555555) 1)) 2) 0x33333333)
+      (shl (and (or
+        (and (shru $a 1) 0x55555555)
+        (shl (and $a 0x55555555) 1)) 0x33333333) 2)) 4) 0x0f0f0f0f)
+    (shl (and (or
+      (and (shru (or
+        (and (shru $a 1) 0x55555555)
+        (shl (and $a 0x55555555) 1)) 2) 0x33333333)
+      (shl (and (or
+        (and (shru $a 1) 0x55555555)
+        (shl (and $a 0x55555555) 1)) 0x33333333) 2)) 0x0f0f0f0f) 4)))
+
+select cmps
+  (cmps $a $b)
+  MOVHI rd=$zero imm=0
+  XORI rd=$ones ra=$zero imm=-1
+  ADDI rd=$one ra=$zero imm=1
+  SFGTS ra=$a rb=$b
+  CMOV rd=$positive ra=$one rb=$zero
+  SFLTS ra=$a rb=$b
+  CMOV rd=$dst ra=$ones rb=$positive
+
+select cmpu
+  (cmpu $a $b)
+  MOVHI rd=$zero imm=0
+  XORI rd=$ones ra=$zero imm=-1
+  ADDI rd=$one ra=$zero imm=1
+  SFGTU ra=$a rb=$b
+  CMOV rd=$positive ra=$one rb=$zero
+  SFLTU ra=$a rb=$b
+  CMOV rd=$dst ra=$ones rb=$positive
+
+; Keeps only every fourth bit of the operands. Then at most eight products of
+; bits meet at one place, and their sum does not reach the next one that counts.
+
+rewrite clmul
+  (clmul $a $b)
+  (or (or (and (xor (xor (mul (and $a 0x11111111) (and $b 0x11111111))
+    (mul (and $a 0x22222222) (and $b 0x88888888)))
+    (xor (mul (and $a 0x44444444) (and $b 0x44444444))
+    (mul (and $a 0x88888888) (and $b 0x22222222)))) 0x11111111)
+    (and (xor (xor (mul (and $a 0x11111111) (and $b 0x22222222))
+    (mul (and $a 0x22222222) (and $b 0x11111111)))
+    (xor (mul (and $a 0x44444444) (and $b 0x88888888))
+    (mul (and $a 0x88888888) (and $b 0x44444444)))) 0x22222222))
+    (or (and (xor (xor (mul (and $a 0x11111111) (and $b 0x44444444))
+    (mul (and $a 0x22222222) (and $b 0x22222222)))
+    (xor (mul (and $a 0x44444444) (and $b 0x11111111))
+    (mul (and $a 0x88888888) (and $b 0x88888888)))) 0x44444444)
+    (and (xor (xor (mul (and $a 0x11111111) (and $b 0x88888888))
+    (mul (and $a 0x22222222) (and $b 0x44444444)))
+    (xor (mul (and $a 0x44444444) (and $b 0x22222222))
+    (mul (and $a 0x88888888) (and $b 0x11111111)))) 0x88888888)))
+
+select bfxu
+  (bfxu $a $b $c)
+  MOVHI rd=$zero imm=0
+  ADD rd=$end ra=$b rb=$c
+  SUB rd=$above ra=$zero rb=$end
+  SLL rd=$top ra=$a rb=$above
+  SUB rd=$unused ra=$zero rb=$c
+  SRL rd=$dst ra=$top rb=$unused
+
+select bfxu_constant
+  (bfxu $a #l #w)
+  SLLI rd=$top ra=$a shamt=32 - l - w & 31
+  SRLI rd=$dst ra=$top shamt=32 - w & 31
+
+select bfxs
+  (bfxs $a $b $c)
+  MOVHI rd=$zero imm=0
+  ADD rd=$end ra=$b rb=$c
+  SUB rd=$above ra=$zero rb=$end
+  SLL rd=$top ra=$a rb=$above
+  SUB rd=$unused ra=$zero rb=$c
+  SRA rd=$dst ra=$top rb=$unused
+
+select bfxs_constant
+  (bfxs $a #l #w)
+  SLLI rd=$top ra=$a shamt=32 - l - w & 31
+  SRAI rd=$dst ra=$top shamt=32 - w & 31
+
 ; Memory
 
 select load8u
