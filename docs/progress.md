@@ -522,6 +522,17 @@ Committed directly to main:
 
   "Other" is a known gap or solved since then: large structures on ARM, the stack in our simulator on Lanai, a copy of the stack pointer on toyshort that the work list solves, and mostly vectors on RV32IM and OpenRISC. Only `alloca-1` on Lanai has passed again since.
 
+- 29 December 2026: the full run of all changed rules, on the final commit of the prover (`04814ea`), with 5 seconds for each. No wrong rule counts as proved, and the solver and the random tester never disagreed. OpenRISC is still running, and `cargo test` covers toymin, toyflags and toyshort. An LLM agent read the lists of rules that are still proved, and no person has.
+
+  | ISA | Changed rules | Refused before the proof | Wrong | Can never apply | Unknown | Still proved |
+  |---|---|---|---|---|---|---|
+  | RV32IM | 933 | 67 | 816 | 0 | 4 | 46 |
+  | Lanai | 1334 | 437 | 833 | 4 | 0 | 60 |
+  | ARM | 1568 | 585 | 905 | 0 | 23 | 55 |
+  | toymixed | 1203 | 154 | 1002 | 0 | 2 | 45 |
+
+  On the same commit, 578 of the 581 hand-written rules are proved. `remu`, `rems` and `clmul` on OpenRISC are unknown.
+
 ## 7. Summaries
 
 None yet.
