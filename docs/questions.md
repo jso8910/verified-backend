@@ -90,6 +90,7 @@ Blocks nothing.
 - **b. Refuse all of these instructions in rules, with this reason.**
 - **c. Allow them, as the data sheet does.**
 - **d. The same condition as in Q45, option d (chosen).** A proof must show that the base is not in the list. This is as strict as b if the base is unknown. If it is fixed, as when registers are pushed to the stack, the instruction stays usable.
+- **The same for `ldm` and `stm` that run past the top of memory.** The later manual calls that unpredictable too, so a proof must show that it does not happen. This makes it harder to prove a rule with an unknown base and more than one register.
 - **To undo it:** remove the condition from these forms.
 
 **Q45. Results that a manual calls undefined or meaningless.** The specifications give them a value today. ARM's `muls` leaves the carry flag as it was, but the manual says that it becomes meaningless. OpenRISC's `l.div` by 0 gives -1, and Lanai's shift by -32 a shift by 32, but the manuals define neither.
@@ -98,12 +99,14 @@ Blocks nothing.
 - **b. A new kind of value in `isa-spec` that can be anything.** The most exact, and the most work.
 - **c. Leave it.** A false proof would be possible.
 - **d. An instruction says when its result is not defined, with a reason, and a proof must show that this never happens (chosen for division and shifts).** It works like the check for aligned addresses. A rule for division still passes, because division by 0 is undefined in the pattern too.
+- **Division of the smallest number by -1** on OpenRISC counts as undefined too, because the manual does not mention it.
+- **A condition of ARM changes nothing.** If an instruction is not executed because its condition is false, its undefined case still counts.
 - **Lanai's manual contradicts itself** about shifts by a register. One section uses only bit 31 and the lowest five bits of the amount, so only -32 is undefined. Another calls every amount outside -31 to 31 undefined. The second one is chosen, because it refuses more. To undo only this, change that one condition.
 - **To undo it:** remove the condition from the forms, and the requirement from `crates/model/src/sequence.rs`.
 
-**Q46. Restrictions of OpenRISC and Lanai.** `l.jalr r9` is not allowed. On Lanai, a store that uses the PC is undefined, and the manual does not say which value wins if a load also updates its result register as the base.
+**Q46. Restrictions of OpenRISC and Lanai.** `l.jalr r9` is not allowed. On Lanai, a store that uses the PC is undefined, and the manual does not say which value wins if a load also updates its result register as the base. The same is true for a store that updates the register that it stores.
 
-- **a. Forbid all three (chosen).**
+- **a. Forbid all of them (chosen).**
 - **b. Forbid only the first two,** which the manuals name.
 - **To undo it:** remove the restriction from the form.
 
