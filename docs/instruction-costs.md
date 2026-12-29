@@ -1,6 +1,6 @@
 # Instruction costs
 
-**State: approved on 29 December 2026, and not built.** Until it is built, every instruction costs 1. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
+**State: approved on 29 December 2026, and built in part.** `isa-spec` has the tables, and the simulator counts cycles. The rules do not use the costs yet, so for them every instruction still costs 1. The real sizes of ARM's factors are not measured yet, and there is no comparison with published numbers of cycles. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
 
 ## What it does
 
@@ -14,6 +14,11 @@ A cost is the number of clock cycles by which the instruction makes the program 
 - Every number is the same for all operand values, except for ARM's multiplications and for instructions with a condition. Where the real time of another one depends on its operands, the table says which case was chosen.
 - A no-operation in a delay slot is an instruction of its own, so the branch does not include it.
 - Another processor with the same ISA can have very different numbers. So each table carries the name of its processor, and [an ISA can have several](decisions.md#costs-of-instructions). Today each has at most one, which is the default.
+
+The tables are in `isa-spec`, in `src/costs.rs` of each ISA's crate, and [its documentation](https://github.com/jso8910/isa-spec/blob/main/docs/costs.md) describes their form. `Machine::costs` lists them, and the first one counts.
+
+- **Running a program:** the simulator adds up the exact cost of each instruction, with its real operands and its real condition, and returns it as [`cycles`](simulator.md).
+- **Comparing two sides of a rule:** `PreparedInstruction::expected_cycles` answers for one instruction. It uses the higher cost if there is a condition, and ARM's typical m, or the real one if the factor is known.
 
 ### RV32IM
 
@@ -99,4 +104,8 @@ The numbers decide which correct code is preferred. A wrong number can make prog
 
 ## How to test
 
-Not built. If there are published numbers of cycles for a real processor, such as Ibex, the simulator's cycles are compared with them once, and the difference is logged. The tool must refuse a table that leaves out an instruction form or names one that does not exist, and a test must show that the default is 1.
+- In `isa-spec`, `cargo test --test costs` reads the tables a second time by the names of the assembly forms, and compares random words of every form. It also runs small programs whose cycles are counted by hand, and ARM's multiplications with factors at every limit.
+- `cargo test -p isa-spec --test machine` checks that the default is 1, and that a table is refused if it leaves out an instruction form or names one that does not exist.
+- `cargo test -p sim` compares the cycles of two compiled functions with numbers counted by hand.
+
+Not built: if there are published numbers of cycles for a real processor, such as Ibex, the simulator's cycles are compared with them once, and the difference is logged.
