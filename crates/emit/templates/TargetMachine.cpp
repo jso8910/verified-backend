@@ -55,6 +55,11 @@ class @ID@IRTranslator : public IRTranslator {
 public:
   using IRTranslator::IRTranslator;
 
+  bool doInitialization(Module &M) override {
+    @ID@::checkUnwinding(M);
+    return IRTranslator::doInitialization(M);
+  }
+
   bool runOnMachineFunction(MachineFunction &MF) override {
     for (Instruction &I : instructions(MF.getFunction()))
       I.dropDbgRecords();

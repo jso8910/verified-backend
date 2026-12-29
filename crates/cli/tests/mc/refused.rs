@@ -83,13 +83,13 @@ const REFUSED: &[Refused] = &[
     ),
     refused(
         "`__builtin_eh_return`",
-        "__builtin_eh_return is not supported",
+        "__builtin_eh_return is not supported, because the tables for unwinding the stack are missing",
         &[],
         "void f(int x, void *p) { __builtin_eh_return(x, p); }",
     ),
     refused(
         "`__builtin_unwind_init`",
-        "is not supported",
+        "__builtin_unwind_init is not supported, because the tables for unwinding the stack are missing",
         &[],
         "void h(void);\nvoid f(void) { __builtin_unwind_init(); h(); }",
     ),
@@ -194,6 +194,48 @@ const REFUSED: &[Refused] = &[
         "thread-local storage is not supported",
         &[],
         "_Thread_local int x;",
+    ),
+    refused(
+        "`__builtin_dwarf_cfa`",
+        "__builtin_dwarf_cfa is not supported, because the tables for unwinding the stack are missing",
+        &[],
+        "void *f(void) { return __builtin_dwarf_cfa(); }",
+    ),
+    refused(
+        "`_Unwind_`",
+        "in function f int (): _Unwind_Backtrace is not supported, because the tables for unwinding the stack are missing",
+        &[],
+        "int _Unwind_Backtrace(void *, void *);\nint f(void) { return _Unwind_Backtrace(0, 0); }",
+    ),
+    refused(
+        "`_Unwind_`",
+        "in function f ptr (): _Unwind_Resume is not supported",
+        &["-fexceptions"],
+        "void _Unwind_Resume(void *);\nvoid *f(void) { return (void *)_Unwind_Resume; }",
+    ),
+    refused(
+        "`_Unwind_`",
+        "in p: _Unwind_Resume is not supported",
+        &[],
+        "void _Unwind_Resume(void *);\nvoid (*p[2])(void *) = {0, _Unwind_Resume};",
+    ),
+    refused(
+        "Inline assembly",
+        "inline assembly is not supported",
+        &[],
+        "int f(int *p) { int i; asm goto(\"\" : \"=r\"(i) ::: other); return p[i]; other: return i + 1; }",
+    ),
+    refused(
+        "`-fdenormal-fp-math`",
+        "because they are always kept",
+        &["-fdenormal-fp-math=positive-zero"],
+        "float f(float x) { return x * 2; }",
+    ),
+    refused(
+        "`-fdenormal-fp-math`",
+        "because they are always kept",
+        &["-fdenormal-fp-math=preserve-sign"],
+        "double f(double x) { return x * 2; }",
     ),
     // These had no effect, and no message, before.
     refused(
@@ -334,6 +376,16 @@ fn check_warnings(tools: &Tools) {
     let (run, _) = compile(tools, &["-O1"], &file);
     run.succeeded();
     assert_eq!(run.errors, "");
+
+    // LLVM's own calls for `cleanup` do not count, and neither do these options.
+    let cleanup = "int h(int);\nvoid k(int *);\n\
+                   int f(int x) { __attribute__((cleanup(k))) int y; return h(x); }\n";
+    let file = tools.write("cleanup.c", cleanup);
+    for option in ["-fexceptions", "-ffast-math", "-fdenormal-fp-math=ieee"] {
+        for level in ["-O0", "-O2"] {
+            compile(tools, &[level, option], &file).0.succeeded();
+        }
+    }
 
     let interrupt = "__attribute__((interrupt)) void f(void) {}";
     let (run, _) = compile(tools, &["-O1"], &tools.write("interrupt.c", interrupt));

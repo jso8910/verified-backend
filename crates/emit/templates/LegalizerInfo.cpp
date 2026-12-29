@@ -236,6 +236,8 @@ const std::pair<Intrinsic::ID, StringLiteral> UnsupportedIntrinsics[] = {
     {Intrinsic::returnaddress, "__builtin_return_address"},
     {Intrinsic::frameaddress, "__builtin_frame_address"},
     {Intrinsic::eh_return_i32, "__builtin_eh_return"},
+    {Intrinsic::eh_unwind_init, "__builtin_unwind_init"},
+    {Intrinsic::eh_dwarf_cfa, "__builtin_dwarf_cfa"},
     {Intrinsic::clear_cache, "__builtin___clear_cache"},
 };
 
@@ -778,7 +780,10 @@ bool @ID@LegalizerInfo::legalizeIntrinsic(LegalizerHelper &Helper,
     for (const auto &[Other, Description] : UnsupportedIntrinsics)
       if (Other == ID)
         What = Description.str();
-    reportAndErase(MI, Builder, What + " is not supported");
+    What += " is not supported";
+    if (Intrinsic::getBaseName(ID).starts_with("llvm.eh."))
+      What += ", because the tables for unwinding the stack are missing";
+    reportAndErase(MI, Builder, What);
     return true;
   }
   Register To = MI.getOperand(1).getReg(), From = MI.getOperand(2).getReg();

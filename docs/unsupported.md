@@ -16,11 +16,13 @@ Each error names the feature and the function, and the line if LLVM knows it. No
 | `__builtin_flt_rounds`, the current rounding mode | An error |
 | Most [fixed-point operations](work-list.md#the-catalogue) | An error |
 | Calculations, comparisons and conversions with 128-bit floating point, which some ABIs use for `long double` | An error |
-| Inline assembly, also with an empty text | An error |
+| Inline assembly, also with an empty text and `asm goto` | An error |
 | [Calculations with vectors](#vectors-in-c), passing and returning them in registers, and vectors of `_Bool` | An error |
 | `setjmp` and `longjmp` | Clang refuses the built-in functions with an error |
 | `__builtin_return_address` and `__builtin_frame_address` | An error |
-| `__builtin_eh_return` and `__builtin_unwind_init` | An error |
+| `__builtin_eh_return`, `__builtin_unwind_init` and `__builtin_dwarf_cfa` | An error, because [the tables are missing](#unwinding-the-stack) |
+| Calling a function whose name starts with `_Unwind_`, or taking its address | The same |
+| `-fdenormal-fp-math` with another value than `ieee` | An error. Our compilers always keep denormal numbers, which are the smallest ones. LLVM's language reference (`denormal_fpenv`) wants them to be treated as zero. |
 | `__builtin___clear_cache` | An error |
 | Division, remainder and conversion of `_BitInt` with more than 64 bits | An error. The compiler cannot split them into smaller operations yet. |
 | `__fp16` | An error |
@@ -44,7 +46,7 @@ Each error names the feature and the function, and the line if LLVM knows it. No
 
 ### Unwinding the stack
 
-`-funwind-tables`, `-fasynchronous-unwind-tables` and `-fexceptions` are only a warning, once for each file: no tables are made, and functions of the attribute `cleanup` do not run if something unwinds the stack. This is [an exception](decisions.md#c-features-that-have-no-effect), because some build systems always pass these options, also for C. In C, nothing unwinds the stack unless a program or a library does so itself.
+`-funwind-tables`, `-fasynchronous-unwind-tables` and `-fexceptions` are only a warning, once for each file: no tables are made, and functions of the attribute `cleanup` do not run if something unwinds the stack. This is [an exception](decisions.md#c-features-that-have-no-effect), because some build systems always pass these options, also for C. In C, nothing unwinds the stack unless a program or a library does so itself. A file that does so with the compiler's builtins or the functions `_Unwind_...` is an error, also without these options.
 
 ### Ignored with a warning of Clang
 

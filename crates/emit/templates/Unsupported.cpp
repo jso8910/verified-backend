@@ -3,7 +3,10 @@
 #include "Unsupported.h"
 #include "MCTargetDesc/InternalError.h"
 #include "MCTargetDesc/MCTargetDesc.h"
+#include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
@@ -15,6 +18,7 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Module.h"
 #include <memory>
 #include <string>
 #include <utility>
@@ -43,9 +47,37 @@ void llvm::@ID@::checkFeatures(const Function &F) {
          "the attribute zero_call_used_regs");
   Refuse(F.hasFnAttribute("target-features") || F.hasFnAttribute("target-cpu"),
          "the attribute target");
+  // The functions for floating point do not look at this setting.
+  if (F.getDenormalFPEnv() != DenormalFPEnv::getDefault())
+    reportUnsupported(F, "treating denormal numbers as zero is not supported, "
+                         "because they are always kept (-fdenormal-fp-math)");
   for (const Instruction &I : instructions(F))
     if (auto *Call = dyn_cast<CallBase>(&I); Call && Call->isInlineAsm())
       reportUnsupported(F, "inline assembly is not supported", I.getDebugLoc());
+}
+
+void llvm::@ID@::checkUnwinding(const Module &M) {
+  for (const Function &Unwinder : M) {
+    if (!Unwinder.getName().starts_with("_Unwind_"))
+      continue;
+    std::string Message = (Unwinder.getName() + " is not supported, because "
+                           "the tables for unwinding the stack are missing")
+                              .str();
+    SmallPtrSet<const User *, 8> Seen;
+    SmallVector<const User *, 8> Users(Unwinder.users());
+    while (!Users.empty()) {
+      const User *U = Users.pop_back_val();
+      if (!Seen.insert(U).second)
+        continue;
+      if (auto *I = dyn_cast<Instruction>(U))
+        reportUnsupported(*I->getFunction(), Message, I->getDebugLoc());
+      else if (isa<GlobalValue>(U))
+        M.getContext().diagnose(DiagnosticInfoGeneric(
+            "in " + U->getName() + ": " + Message, DS_Error));
+      else
+        append_range(Users, U->users());
+    }
+  }
 }
 
 namespace {

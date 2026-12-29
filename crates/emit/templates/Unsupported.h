@@ -9,6 +9,7 @@ namespace llvm {
 
 class FunctionPass;
 class MachineFunction;
+class Module;
 
 namespace @ID@ {
 
@@ -21,6 +22,10 @@ void reportUnsupported(const Function &F, const Twine &Message,
 /// Reports what the function uses that the later passes would ignore, or only
 /// describe badly.
 void checkFeatures(const Function &F);
+
+/// Reports the uses of functions that unwind the stack. This must run before
+/// LLVM's passes, which can add such calls for `cleanup`.
+void checkUnwinding(const Module &M);
 
 /// Runs one of LLVM's passes that choose instructions. If it gives up on the
 /// function, reports the operation where it did.
