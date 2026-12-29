@@ -27,7 +27,7 @@ Loads and stores that are too large or not aligned enough are split by our own c
 
 **Vectors.** LLVM copies some structures as one vector, also in plain C. An example is a structure of five `int` with a `volatile` member. Our code loads and stores each element on its own, so a `volatile` member is accessed once and with its own size, if it is aligned and has at most 4 bytes. The other operations that such copies need are choosing between two vectors, moving elements and changing the type. They work on elements too. Calculations with vectors do not come from plain C. They are errors that name the operation and the function.
 
-**Alignment on the stack.** LLVM often chooses the alignment of a local variable itself, and it must not choose more than the stack has. So the data layout says that a vector is aligned like its elements. If the program itself asks for more than the stack has, it is an error.
+**Alignment on the stack.** LLVM often chooses the alignment of a local variable itself, and it must not choose more than the stack has. So the data layout says that a vector is aligned like its elements. If the stack is aligned to less than 8 bytes, as on OpenRISC, it also says that LLVM should prefer that alignment for structures. If the program itself asks for more than the stack has, it is an error.
 
 **Hints and debug information.** A prefetch disappears, but its operands are still calculated. With `-g`, the descriptions of variables disappear before the first pass, so the code is the same as without it.
 
@@ -91,5 +91,5 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `vector_copies` | Loads and stores of vectors with every type of element, 2 to 5 elements, and more or less alignment than an element needs. Each byte must arrive, no other may change, and each must be accessed once, in the largest pieces that are allowed. Also the other operations on vectors that work. |
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
 | `combining` | Operations that LLVM's combining rules should replace |
-| `unsupported_features` | That unsupported code is an error |
+| `unsupported_features` | That unsupported code is an error, and that LLVM never chooses more alignment for a local variable than the stack has |
 | `c_programs`, `embench` | Whole programs. See [testing](testing.md). |

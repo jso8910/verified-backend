@@ -89,6 +89,47 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
         let message = "a stack object needs more alignment than the stack has, in function f";
         assert_error(&compile(&[], &tools.write("aligned.c", &aligned)), message);
     }
+    // LLVM may choose the alignment of these, so it must choose one that the
+    // stack has. Without `align`, it takes the alignment that it prefers.
+    let mut types = vec![
+        "i1",
+        "i8",
+        "i16",
+        "i24",
+        "i32",
+        "i48",
+        "i64",
+        "i96",
+        "i128",
+        "i256",
+        "half",
+        "float",
+        "double",
+        "ptr",
+        "[3 x i8]",
+        "{ i8 }",
+        "{ i16, i16 }",
+        "{ i64, i8 }",
+        "[2 x { double }]",
+        "<2 x i8>",
+        "<4 x i32>",
+        "<5 x i64>",
+        "<8 x double>",
+        "<4 x ptr>",
+        "{ i8, <4 x i32> }",
+    ];
+    if model.abi.data.long_double.size == 16 {
+        types.push("fp128");
+    }
+    for ty in types {
+        let ir = format!(
+            "declare void @g(ptr)\ndefine void @f() {{\n\
+             %x = alloca {ty}\ncall void @g(ptr %x)\nret void\n}}\n"
+        );
+        let run = tools.llc(&["-o", "-"], &tools.write("local.ll", &ir));
+        assert!(run.success, "{ty}: {}", run.errors);
+    }
+
     let vector = "typedef int four __attribute__((vector_size(16)));\n\
                   void f(four *a, four *b) { *a = *a + *b; }";
     let run = compile(&[], &tools.write("vector.c", vector));

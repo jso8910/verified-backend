@@ -127,9 +127,14 @@ fn data_layout(abi: &Abi, order: Endianness) -> String {
         .into_iter()
         .filter(|(_, layout, default)| layout.align != *default)
         .map(|(name, layout, _)| format!("-{name}:{}", 8 * layout.align));
+    // LLVM aligns parts of structures to 8 bytes on the stack, if it can choose.
     let stack = 8 * abi.stack_alignment;
+    let aggregates = match stack < 64 {
+        true => format!("-a:0:{stack}"),
+        false => String::new(),
+    };
     format!(
-        "{order}-m:e-p:32:{}{}-ve-n32-S{stack}",
+        "{order}-m:e-p:32:{}{}{aggregates}-ve-n32-S{stack}",
         8 * data.pointer.align,
         alignments.collect::<String>(),
     )
@@ -152,6 +157,13 @@ mod tests {
         (abi.data.long_long.align, abi.data.double.align) = (4, 4);
         abi.data.pointer.align = 2;
         assert_eq!(layout(&abi), "E-m:e-p:32:16-i64:32-f64:32-ve-n32-S128");
+
+        let mut small_stack = abi.clone();
+        small_stack.stack_alignment = 4;
+        assert_eq!(
+            layout(&small_stack),
+            "E-m:e-p:32:16-i64:32-f64:32-a:0:32-ve-n32-S32"
+        );
 
         abi.elf = Elf {
             relocations: abi.elf.relocations[..1].to_vec(),
