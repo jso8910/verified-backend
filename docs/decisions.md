@@ -250,7 +250,7 @@ Compiling a program needs the parts that the LLM will supply. Until the prover e
 - One text file for each target. A rule is a pattern of operations with a sequence of assembly forms, or a rewrite into other operations.
 - The tool derives immediate ranges and clobbered registers instead of asking for them.
 - Testing a rule on random inputs is a filter for mistakes. It never replaces the proof.
-- If an instruction forbids the same register in two operands, the ISA specification says so, not the rule. The tool tells LLVM's register allocator, and the prover uses the same fact. An instruction that breaks this is not an instruction: the assembler reports an error, the disassembler does not know it, and the simulator stops. Decided on 28 December 2026 with [the rest of the design](next-steps.md#1-operands-that-must-differ), and not built.
+- If an instruction forbids the same register in two operands, the ISA specification says so, not the rule. The tool tells LLVM's register allocator, and the prover uses the same fact. An instruction that breaks this is not an instruction: the assembler reports an error, the disassembler does not know it, and the simulator stops. Decided on 28 December 2026 with [the rest of the design](next-steps.md#1-operands-that-must-differ).
 
 ## Combining †
 

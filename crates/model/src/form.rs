@@ -28,7 +28,8 @@ pub(crate) struct Form<'a> {
     pub syntax: &'a ResolvedForm<'a>,
     /// Without those whose guard is always false.
     pub effects: Vec<Effect>,
-    /// Raw operand values that the ISA allows, by operand.
+    /// Raw operand values that the ISA allows, by operand. Which of them it
+    /// allows together is in `syntax.distinct`.
     pub allowed: Vec<Expr>,
     /// For a register operand, the number of the register that it names.
     pub selectors: Vec<Option<Expr>>,
@@ -116,7 +117,10 @@ impl<'a> Form<'a> {
             used.extend(self.context.operands_in(premise));
         }
         let allowed = used.iter().map(|&i| self.allowed[i].clone());
-        let allowed: Vec<_> = allowed.collect();
+        let distinct = self.syntax.distinct.iter();
+        let distinct = distinct.filter(|pair| pair.iter().all(|i| used.contains(i)));
+        let distinct = distinct.map(|&[a, b]| negate(equal(self.raw(a), self.raw(b))));
+        let allowed: Vec<_> = allowed.chain(distinct).collect();
         let context = self.context;
         context.implies(premises, &allowed, conclusion, &self.samples)
     }
@@ -562,7 +566,8 @@ fn never() -> Expr {
     bool_const(false)
 }
 
-/// Encodings of the form with varied operands, always the same ones.
+/// Encodings of the form with varied operands, always the same ones. Empty if
+/// there are none with the chosen values.
 fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> Vec<Sample> {
     let registers = &context.abi.registers;
     let numbers = [registers.stack_pointer, context.machine.isa.pc]
@@ -580,7 +585,17 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
     if encodings.is_empty() {
         return vec![];
     }
-    (0..SAMPLES)
+    // Few choices have equal operands where the ISA forbids it, so this finds
+    // enough others.
+    let is_encoding = |sample: &Sample| {
+        let mut distinct = syntax.distinct.iter();
+        distinct.all(|&[a, b]| sample.operands[a] != sample.operands[b])
+    };
+    let seeds = match syntax.distinct.is_empty() {
+        true => 0..SAMPLES,
+        false => 0..64 * SAMPLES,
+    };
+    seeds
         .map(|seed| {
             let choice = mix(seed, 0);
             let encoding = encodings[choice as usize % encodings.len()];
@@ -606,6 +621,8 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
                 operands: operands.collect(),
             }
         })
+        .filter(is_encoding)
+        .take(SAMPLES as usize)
         .collect()
 }
 

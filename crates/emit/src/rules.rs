@@ -19,7 +19,7 @@ use model::TargetModel;
 use crate::{
     Files,
     arrays::Arrays,
-    description::{Classes, let_in},
+    description::{Classes, constraint_list, early_clobber, let_in},
     forms, names,
     sequence::Sequence,
     template::template,
@@ -102,6 +102,8 @@ struct PseudoOut {
     candidates: Vec<ArchitecturalRegister>,
     first_def: isize,
     replaces_input: Option<usize>,
+    /// Pattern registers that an instruction needs to be different.
+    distinct_inputs: Vec<usize>,
 }
 
 impl RuleLayout {
@@ -166,6 +168,10 @@ impl RuleLayout {
                 pattern_reg_classes.push(class_map[name.as_str()].clone());
             }
 
+            let slot = |name: &String| slot_index(&slots, name);
+            let distinct = regs.distinct().iter().map(|pair| pair.each_ref().map(slot));
+            let distinct: Vec<[usize; 2]> = distinct.collect();
+
             let num_steps = rule.steps().len() as isize;
             let mut def_step = vec![-1isize; slots.len()];
             let mut last_use = vec![-1isize; slots.len()];
@@ -228,6 +234,17 @@ impl RuleLayout {
                     continue;
                 }
                 let old_rep = group_of[old];
+                // Another result of this instruction may have replaced `old`, or
+                // a value of the group must differ from this one.
+                let mut others = (0..slots.len()).filter(|&other| group_of[other] == old_rep);
+                let conflicts = others.any(|other| {
+                    def_step[other] == def_step[idx]
+                        || distinct.contains(&[idx, other])
+                        || distinct.contains(&[other, idx])
+                });
+                if conflicts {
+                    continue;
+                }
                 let merged: Vec<ArchitecturalRegister> = group_cands[old_rep]
                     .iter()
                     .copied()
@@ -284,6 +301,13 @@ impl RuleLayout {
                     candidates: group_cands[rep].clone(),
                     first_def: group_first_def[rep],
                     replaces_input: group_replaces_input[rep],
+                    distinct_inputs: (0..pattern_regs.len())
+                        .filter(|&input| {
+                            distinct.iter().any(|pair| {
+                                pair.contains(&input) && pair.iter().any(|s| group_of[*s] == rep)
+                            })
+                        })
+                        .collect(),
                 });
             }
 
@@ -391,19 +415,21 @@ fn emit_rule_pseudo(
         if let Some(k) = out.replaces_input
             && layout.pattern_reg_last_use[k] <= out.first_def
             && !tied_inputs[k]
+            && !out.distinct_inputs.contains(&k)
         {
             tied_inputs[k] = true;
             tied_to = Some(k);
         }
 
         let needs_early_clobber = !out.is_result
+            || !out.distinct_inputs.is_empty()
             || layout
                 .pattern_reg_last_use
                 .iter()
                 .enumerate()
                 .any(|(m, &last)| Some(m) != tied_to && last > out.first_def);
         if needs_early_clobber {
-            constraints.push(format!("@earlyclobber ${}", out.name));
+            constraints.push(early_clobber(&out.name));
         }
         if let Some(k) = tied_to {
             constraints.push(format!("$r{k} = ${}", out.name));
@@ -459,13 +485,9 @@ fn emit_rule_pseudo(
     let list = |marker: &str, items: &[String]| {
         format!("({marker} {})", items.join(", ")).replace(" )", ")")
     };
-    let ties = if constraints.is_empty() {
-        String::new()
-    } else {
-        format!(", \"{}\"", constraints.join(", "))
-    };
+    let constraints = constraint_list(&constraints);
     Ok(format!(
-        "{properties}def {opcode} : VBPseudo<{}, {}, {}{ties}>;\n",
+        "{properties}def {opcode} : VBPseudo<{}, {}, {}{constraints}>;\n",
         rule.bytes(model),
         list("outs", &outs),
         list("ins", &ins),
@@ -887,7 +909,7 @@ mod tests {
         let cases = [
             (
                 "$c",
-                "(ins C:$r0, C:$r1, C:$r2, Label:$l0), \"@earlyclobber $t0, $r0 = $t0\">;",
+                "(ins C:$r0, C:$r1, C:$r2, Label:$l0), \"@earlyclobber $t0,$r0 = $t0\">;",
             ),
             (
                 "$a",
@@ -913,5 +935,61 @@ mod tests {
             text.contains("(outs Registers2:$t0, Registers2:$t1)"),
             "{text}"
         );
+    }
+
+    /// LLVM must keep results out of the registers of the operands that they must
+    /// differ from.
+    #[test]
+    fn keeps_registers_different() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        // The flags keep the instructions together.
+        let rules = "
+            select product
+              (mul $a $b)
+              MUL rd=$product rm=$a rs=$b
+              CMP_I rn=$product imm=0
+              MOV_I_COND rd=$product -> $dst imm=0 cond=eq
+
+            select is_zero_high
+              (eq (mulhu $a $b) 0)
+              UMULL rdlo=$low rdhi=$high rm=$a rs=$b
+              CMP_I rn=$high imm=0
+              MOV_I rd=$zero imm=0
+              MOV_I_COND rd=$zero -> $dst imm=1 cond=eq
+            ";
+        let rules = RuleSet::parse(&model, rules).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let pseudos = files.remove("Rules.td").unwrap();
+        let target = files.remove("Target.td").unwrap();
+        let expected = [
+            // Without the condition, the result could replace `$a`.
+            (
+                &pseudos,
+                "def P_PRODUCT : VBPseudo<12, (outs GPR:$dst), (ins GPR:$r0, GPR:$r1), \
+                 \"@earlyclobber $dst\">;",
+            ),
+            // TableGen refuses a space after the comma.
+            (
+                &pseudos,
+                "def P_IS_ZERO_HIGH : VBPseudo<16, (outs GPR:$dst, GPR:$t0, GPR:$t1), \
+                 (ins GPR:$r0, GPR:$r1), \"@earlyclobber $t0,@earlyclobber $t1\">;",
+            ),
+            (
+                &target,
+                "(ins Registers1:$rm, Registers1:$rs), \
+                 \"@earlyclobber $rdlo,@earlyclobber $rdhi\">;",
+            ),
+            (
+                &target,
+                "Registers1:$rm, Registers1:$rs), \"@earlyclobber $rdlo,\
+                 @earlyclobber $rdhi,$old_rdlo = $rdlo,$old_rdhi = $rdhi\">;",
+            ),
+        ];
+        for (text, expected) in expected {
+            assert!(text.contains(expected), "no {expected}");
+        }
+        // The second factor can be in the register of the result.
+        assert!(!target.contains("@earlyclobber $rs"));
     }
 }

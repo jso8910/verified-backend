@@ -160,7 +160,17 @@ fn instruction(model: &TargetModel, index: usize, classes: &mut Classes) -> Resu
     let facts = &model.instructions[index];
     let layout = layout(model, index);
     let mut operands = vec![];
-    let mut ties = vec![];
+    let mut constraints = vec![];
+    // LLVM gives two results different registers, but it can put a result into
+    // the register of an operand that it replaces.
+    let is_input = |operand| layout.positions(operand).0.is_none();
+    for result in &layout.operands[..layout.results] {
+        let mut pairs = form.distinct.iter();
+        if pairs.any(|pair| pair.contains(&result.operand) && pair.iter().any(|o| is_input(*o))) {
+            let name = &form.operands[result.operand].operand.name;
+            constraints.push(early_clobber(name));
+        }
+    }
     for operand in &layout.operands {
         let name = &form.operands[operand.operand].operand.name;
         let class = match form.operands[operand.operand].operand.kind {
@@ -179,7 +189,7 @@ fn instruction(model: &TargetModel, index: usize, classes: &mut Classes) -> Resu
         };
         match operand.tied_to {
             Some(_) => {
-                ties.push(format!("$old_{name} = ${name}"));
+                constraints.push(format!("$old_{name} = ${name}"));
                 operands.push(format!("{class}:$old_{name}"));
             }
             None => operands.push(format!("{class}:${name}")),
@@ -189,18 +199,30 @@ fn instruction(model: &TargetModel, index: usize, classes: &mut Classes) -> Resu
         format!("({marker} {})", operands.join(", ")).replace(" )", ")")
     };
     let (results, inputs) = operands.split_at(layout.results);
-    let ties = match &*ties {
-        [] => String::new(),
-        _ => format!(", \"{}\"", ties.join(", ")),
-    };
+    let constraints = constraint_list(&constraints);
     let properties = properties(model, index, facts, &layout)?;
     Ok(format!(
-        "{properties}def {} : VBInstruction<{}, {}, {}{ties}>;\n",
+        "{properties}def {} : VBInstruction<{}, {}, {}{constraints}>;\n",
         names::opcode(form.form),
         facts.size,
         list("outs", results),
         list("ins", inputs),
     ))
+}
+
+/// Keeps a result out of the registers of the instruction's operands, except one
+/// that it is tied to.
+pub(crate) fn early_clobber(result: &str) -> String {
+    format!("@earlyclobber ${result}")
+}
+
+/// The last argument of an instruction's class, if there are constraints.
+/// TableGen does not accept a space before `@earlyclobber`.
+pub(crate) fn constraint_list(constraints: &[String]) -> String {
+    match constraints {
+        [] => String::new(),
+        _ => format!(", \"{}\"", constraints.join(",")),
+    }
 }
 
 /// Assignments that describe what the instruction does besides its results.

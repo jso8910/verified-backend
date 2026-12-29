@@ -405,8 +405,8 @@ impl<'r> Run<'r> {
         let mut relocated = vec![];
         for (index, operand) in step.operands.iter().enumerate() {
             values.push(match operand {
-                Operand::Register { input, output } => {
-                    let place = output.as_ref().or(input.as_ref());
+                Operand::Register { .. } => {
+                    let place = operand.register();
                     let register = self.register(place.expect("rules are checked before"));
                     let mut named = facts.operands[index].registers.iter();
                     let named = named.find(|(_, r)| *r == register);

@@ -111,6 +111,17 @@ pub enum Place {
     Fixed(ArchitecturalRegister),
 }
 
+impl Operand {
+    /// Where the register operand of an instruction is. If it is read and
+    /// written, its old value is copied there first.
+    pub fn register(&self) -> Option<&Place> {
+        match self {
+            Self::Register { input, output } => output.as_ref().or(input.as_ref()),
+            _ => None,
+        }
+    }
+}
+
 /// The name of the place for a pattern's value.
 pub const RESULT: &str = "dst";
 

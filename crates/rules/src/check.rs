@@ -145,10 +145,7 @@ fn check_steps(
             fixed.insert(*register);
         }
     });
-    let name = |register: ArchitecturalRegister| {
-        let role = model.abi.registers.get(register);
-        role.map_or("the PC".into(), |role| format!("`{}`", role.name))
-    };
+    let name = |register| name(model, register);
     let mut has_result = false;
     for (index, step) in steps.iter().enumerate() {
         let form = &model.syntax.forms[step.form];
@@ -185,6 +182,7 @@ fn check_steps(
                 _ => {}
             }
         }
+        check_distinct(model, step).or_else(error)?;
         for (register, access) in &facts.implicit {
             if access.read && !readable(&fixed, *register) {
                 return error(format!(
@@ -259,6 +257,48 @@ fn check_steps(
         });
     }
     Ok(())
+}
+
+/// Refuses to put two operands that must differ into one register.
+fn check_distinct(model: &TargetModel, step: &Step) -> Result<(), String> {
+    let form = &model.syntax.forms[step.form];
+    for pair in &form.distinct {
+        let places = pair.map(|operand| match &step.operands[operand] {
+            // An operand that is read and written has both values in turn. If the
+            // other one is the old value, LLVM may use one register for them.
+            Operand::Register { input, output } => [input.as_ref(), output.as_ref()],
+            _ => [None, None],
+        });
+        let names = pair.map(|operand| format!("`{}`", form.operands[operand].operand.name));
+        let names = names.join(" and ");
+        let [ours, theirs] = &places;
+        if let Some(shared) = ours.iter().flatten().find(|p| theirs.contains(&Some(p))) {
+            let shared = match shared {
+                Place::Virtual(name) => format!("`${name}`"),
+                Place::Fixed(register) => name(model, *register),
+            };
+            return Err(format!(
+                "operands {names} must be different registers, but both use {shared}"
+            ));
+        }
+        // An allocator separates a result from an operand if it is asked to, but
+        // two operands can be one value, as in `x * x`.
+        let is_read = |[input, output]: &[Option<&Place>; 2]| input.is_some() && output.is_none();
+        let is_virtual = |place: &Option<&Place>| matches!(place, Some(Place::Virtual(_)));
+        if places.iter().all(is_read) && places.iter().flatten().any(is_virtual) {
+            return Err(format!(
+                "operands {names} must be different registers, which is not supported for two \
+                 operands that are only read"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The name of a register in an error message.
+fn name(model: &TargetModel, register: ArchitecturalRegister) -> String {
+    let role = model.abi.registers.get(register);
+    role.map_or("the PC".into(), |role| format!("`{}`", role.name))
 }
 
 /// Symbols need a relocation, and pools a PC-relative load.

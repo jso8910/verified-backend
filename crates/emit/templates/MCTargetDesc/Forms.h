@@ -15,6 +15,8 @@
 #include "llvm/MC/MCRegister.h"
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <utility>
 
 namespace llvm {
 class MCOperand;
@@ -165,7 +167,14 @@ struct Form {
   /// Every instruction of this form that the ISA allows matches one of these,
   /// and no instruction of another form does.
   ArrayRef<FormPattern> Encodings;
+  /// Indexes of Register operands that must be different registers. Patterns
+  /// cannot say that, so Encodings also match words where they are equal.
+  ArrayRef<std::pair<uint8_t, uint8_t>> Distinct;
 
+  /// An error message if two operands that must differ are one register.
+  /// Operands with Unknown bits do not count.
+  std::optional<std::string> equalRegisters(uint64_t Instruction,
+                                            uint64_t Unknown = 0) const;
   /// Whether the ISA allows the instruction for some value of the Unknown bits.
   bool allows(uint64_t Instruction, uint64_t Unknown = 0) const;
 };

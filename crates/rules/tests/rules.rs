@@ -1,8 +1,9 @@
 //! Good rules pass and wrong ones are refused, with the reason.
 use isa_abi::Abi;
-use isa_spec::machine::Machine;
+use isa_spec::{isa_specification::fields_differ, machine::Machine};
 use model::TargetModel;
-use rules::{RuleSet, test::test};
+use rand::{SeedableRng, rngs::StdRng};
+use rules::{RuleSet, registers::Registers, test::test};
 
 const RUNS: usize = 1000;
 
@@ -18,6 +19,10 @@ fn toyflags() -> Toy {
 
 fn toyshort() -> Toy {
     (toy_isas::toyshort::machine(), toy_isas::toyshort::abi())
+}
+
+fn arm() -> Toy {
+    (isa_arm::machine(), isa_arm::abi::aapcs32())
 }
 
 /// Reads rules and tests each one.
@@ -371,10 +376,17 @@ fn effects_besides_the_result() {
 
 #[test]
 fn two_results_and_byte_loads_on_arm() {
-    let arm = || (isa_arm::machine(), isa_arm::abi::aapcs32());
     passes(
         arm(),
-        "select mulhu\n (mulhu $a $b)\n UMULL rdlo=$low rdhi=$dst rm=$a rs=$b",
+        "
+        select mul
+          (mul $a $b)
+          MUL rd=$dst rm=$a rs=$b
+
+        select mulhu
+          (mulhu $a $b)
+          UMULL rdlo=$low rdhi=$dst rm=$a rs=$b
+        ",
     );
     // `lsr` has no name for a distance of 0, and the field's value for 32 is 0.
     passes(
@@ -386,6 +398,89 @@ fn two_results_and_byte_loads_on_arm() {
         "select wrong\n (value #c)\n LDRB_I_PCREL rd=$dst offset=pool(c)",
         "is not the distance from the PC",
     );
+}
+
+/// Every way to put two operands that must differ into one register.
+#[test]
+fn registers_that_must_differ() {
+    let same = |operands: &str, register: &str| {
+        format!("operands {operands} must be different registers, but both use {register}")
+    };
+    let cases = [
+        // The same fixed register.
+        (
+            "(add sp #c) -> sp",
+            "MUL rd=sp rm=sp rs=sp",
+            same("`rd` and `rm`", "`sp`"),
+        ),
+        // The same value.
+        (
+            "(mulhu $a $b)",
+            "UMULL rdlo=$dst rdhi=$dst rm=$a rs=$b",
+            same("`rdlo` and `rdhi`", "`$dst`"),
+        ),
+        // Two operands that are read and written, with the same old value.
+        (
+            "(mulhu $a $b)",
+            "UMLAL rdlo=$a -> $low rdhi=$a -> $dst rm=$b rs=$b",
+            same("`rdlo` and `rdhi`", "`$a`"),
+        ),
+        // An input tied to the output.
+        (
+            "(mulhu $a $b)",
+            "UMLAL rdlo=$b -> $low rdhi=$a -> $dst rm=$a rs=$b",
+            same("`rdhi` and `rm`", "`$a`"),
+        ),
+    ];
+    let (machine, abi) = arm();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    for (pattern, steps, reason) in cases {
+        let rule = format!("select wrong\n {pattern}\n {steps}");
+        let error = RuleSet::parse(&model, &rule).expect_err("no instruction does this");
+        assert!(error.contains(&reason), "{error}");
+    }
+
+    // Nothing can keep two operands apart that are only read.
+    let (mut machine, abi) = toymin();
+    require_different(&mut machine, "add", ["ra", "rb"]);
+    fails(
+        (machine, abi),
+        "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b",
+        "not supported for two operands that are only read",
+    );
+}
+
+/// Changes an instruction so that two of its fields must differ.
+fn require_different(machine: &mut Machine, name: &str, fields: [&str; 2]) {
+    let mut instructions = machine.isa.instructions.iter_mut();
+    let instruction = instructions.find(|i| i.name == name).expect(name);
+    instruction.forms[0].when = fields_differ(fields);
+}
+
+/// The test never chooses registers for which there is no instruction, and
+/// still chooses the others.
+#[test]
+fn choices_keep_registers_different() {
+    let (machine, abi) = arm();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let text = "select mulhu\n (mulhu $a $b)\n UMULL rdlo=$low rdhi=$dst rm=$a rs=$b";
+    let set = RuleSet::parse(&model, text).unwrap();
+    let registers = Registers::new(&model, &set.rules[0]).unwrap();
+    let mut distinct = registers.distinct().to_vec();
+    distinct.iter_mut().for_each(|pair| pair.sort());
+    distinct.sort();
+    let expected = [["a", "dst"], ["a", "low"], ["dst", "low"]];
+    assert_eq!(distinct, expected);
+    let mut rng = StdRng::seed_from_u64(1);
+    let mut shares_second_factor = false;
+    for _ in 0..RUNS {
+        let choice = registers.assign(&mut rng).unwrap();
+        for [a, b] in registers.distinct() {
+            assert_ne!(choice[a], choice[b], "`${a}` and `${b}`");
+        }
+        shares_second_factor |= choice["dst"] == choice["b"];
+    }
+    assert!(shares_second_factor);
 }
 
 /// A rule that never applies must not pass.
