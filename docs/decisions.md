@@ -690,7 +690,7 @@ Limits for the size of a submission are proposed with the harness. One exists al
 
 ## Test programs
 
-Decided on 29 December 2026. Not built. Besides [our own programs and Embench](testing.md#programs):
+Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests, not as a benchmark. The rest is not built. Besides [our own programs and Embench](testing.md#programs):
 
 - **[GCC's torture tests](https://github.com/llvm/llvm-test-suite)**, in LLVM's copy, test correctness. The same ones run on every ISA. A list names each test that is left out, with the reason.
   - **Left out, with the exact cause for each:** programs that expect what only GCC promises, such as one of its optimizations or its types for bit-fields. Also programs that work with only one byte order, on the ISAs with the other one. This holds for TACLeBench too.
