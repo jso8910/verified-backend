@@ -15,7 +15,7 @@ let call = program.call("add", &[2, 3], max_steps)?;
 ## How it works
 
 - **`Program::load`** checks the ELF file: 32 bits, the byte order of `machine.data_endianness`, the machine number of `abi.elf.machine`, type `ET_EXEC`, no overlapping `PT_LOAD` segments, and the symbols below. Bytes between `p_filesz` and `p_memsz` are 0.
-- **`Program::run`** starts at `e_entry` with the stack pointer at `vb_stack_top`. It runs until a 4-byte store to `vb_exit`, a fault, or `max_steps`.
+- **`Program::run`** starts at `e_entry` with the stack pointer at `vb_stack_top`, or below the return address that a call would push there, as on Lanai. It runs until a 4-byte store to `vb_exit`, a fault, or `max_steps`.
 - **Undefined cases.** Both stop with an error at an instruction that the ISA's manual does not define for these values, such as a division by 0 on OpenRISC. The specification calculates something there, but the hardware may do something else.
 - **`Program::call`** puts the arguments in the ABI's argument registers, and an unmapped address as the return address in its register or stack slot. It runs until the program counter has that address. Then it checks that the callee-saved registers, the stack pointer and the memory above the first stack pointer are unchanged.
 
@@ -27,7 +27,7 @@ The linker script defines three symbols outside all `PT_LOAD` segments:
 |---|---|
 | `vb_output` | A 1-byte store here appends the byte to `output`. |
 | `vb_exit` | A 4-byte store here ends `run` with that status. |
-| `vb_stack_top` | The first stack pointer. 1 MiB below it is the stack. |
+| `vb_stack_top` | The upper end of the stack. 1 MiB below it is the stack. |
 
 Loads from a device, stores of another size, and missing or overlapping symbols are errors.
 

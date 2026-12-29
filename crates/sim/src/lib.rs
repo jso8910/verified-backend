@@ -4,7 +4,7 @@
 //!
 //! - `vb_output`: a 1-byte store here appends to the output.
 //! - `vb_exit`: a 4-byte store here ends the program with that status.
-//! - `vb_stack_top`: the first stack pointer. 1 MiB below it is the stack.
+//! - `vb_stack_top`: the upper end of the stack. 1 MiB below it is the stack.
 //!
 //! The simulator uses the same specification as the generator, so it finds
 //! mistakes of the generator but not of the specification.
@@ -149,7 +149,11 @@ impl Program {
     pub fn run(&self, max_steps: u64) -> Result<Exit, Failure> {
         let mut state = State::new(self);
         state.set(self.machine.isa.pc, self.entry);
-        state.set(self.abi.registers.stack_pointer, self.stack_top);
+        // The entry point is a C function, which relies on the alignment that the
+        // stack pointer has after a call.
+        let registers = &self.abi.registers;
+        let pushed = registers.return_address.pushed_bytes();
+        state.set(registers.stack_pointer, self.stack_top - pushed);
         self.set_constants(&mut state);
         let (status, steps) = self.steps(&mut self.runner(), &mut state, None, max_steps)?;
         Ok(Exit {

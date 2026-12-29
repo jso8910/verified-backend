@@ -314,6 +314,20 @@ fn return_addresses_can_be_on_the_stack() {
     }
 }
 
+/// A program starts as if something had called it, so that its functions have the
+/// alignment of the stack that they expect.
+#[test]
+fn programs_start_after_a_call() {
+    let toy = Toy::new(toymin::machine());
+    for (offset, pushed) in [(0, 4), (-4, 0)] {
+        let mut abi = toymin::abi();
+        abi.registers.return_address = ReturnAddress::Stack { offset };
+        let store = Inst("SW", &[Value(14), Value(at(EXIT)), Value(13)]);
+        let exit = load(&toy, &abi, &[ZERO, store]).run(2).unwrap();
+        assert_eq!(exit.status, STACK_TOP - pushed);
+    }
+}
+
 #[test]
 fn wrong_files_are_refused() {
     let toy = Toy::new(toymin::machine());
