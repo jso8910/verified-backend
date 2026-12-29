@@ -271,10 +271,11 @@ In the order in which the designer made them, since this work began:
 
 ## 5. Merged pull requests
 
-None yet. Committed directly to main:
+- 29 December 2026: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), `ca62e8b`. An instruction form can require that two register fields differ, and ARM's multiplications do. One function says whether a word is a given form.
+
+Committed directly to main:
 
 - 28 December 2026: `scripts/fetch-llvm.sh`, with the pinned revision in `llvm/revision`. Tested with a full download, an interrupted one, an existing source and a wrong revision. The patch applied to the new download. `cargo fmt --check` and `cargo test` passed. LLVM was not built from the new download.
-- 29 December 2026: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), `ca62e8b`. An instruction form can require that two register fields differ, and ARM's multiplications do. One function says whether a word is a given form.
 
 ## 6. Problems
 
