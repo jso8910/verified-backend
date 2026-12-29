@@ -125,7 +125,7 @@ Decided on 29 December 2026. Not built. It comes after the known crashes are mer
 
 - **Integer calculations of GCC's vector extension are done element by element,** with the rules for normal integers. Comparisons and floating point with vectors stay clear errors.
 - **Tests:** each operation with 2, 3, 4 and 8 elements of 8, 16, 32 and 64 bits, compared with Clang on this computer. They include shifts, division and negative numbers.
-- **Small vectors as arguments and results of functions stay a clear error in version 1,** because they are rare in embedded C. If they are supported later, each ABI says how: passing the elements like separate arguments would contradict that of RISC-V.
+- **Small vectors as arguments and results of functions stay a clear error in version 1.** The error names the function, and says that passing vectors to functions is not supported yet. [After version 1](next-steps.md#after-version-1), they come third, because calculations with vectors are only half useful without them. If they are supported later, each ABI says how: passing the elements like separate arguments would contradict that of RISC-V.
 - **Another test:** LLVM does not turn normal loops into vectors on our ISAs at `-O2` and `-O3`. It does not do so today, and it could make programs slower.
 
 ## A run uses only its own rules
