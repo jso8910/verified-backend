@@ -57,6 +57,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q62](questions.md#q62-one-name-for-a-symbol-and-a-label-in-a-rule): one name for a symbol and a label | The merge of the prover |
 | [Q63](questions.md#q63-may-vb-prove-try-random-inputs-first): random inputs before the solver | Nothing |
 | [Q64](questions.md#q64-helping-the-solver-with-remainders): helping the solver with remainders | Proofs of `remu` and `rems` on OpenRISC |
+| [Q66](questions.md#q66-c-features-that-stop-the-compiler): C features that stop the compiler | Nothing |
 | [Q38](questions.md#q38-how-the-prover-asks-about-a-sequence-of-instructions), provisional: how the prover asks about a sequence of instructions | Nothing for now |
 | [Q39](questions.md#q39-unaligned-accesses), provisional: unaligned accesses | Nothing for now |
 | [Q41](questions.md#q41-three-operations-that-llvm-never-makes), provisional: three operations that LLVM never makes | Nothing for now |
@@ -334,6 +335,8 @@ Committed directly to main:
 - 29 December 2026: the review of the last gaps in the specifications found that `isa-spec` #16 made the assembler refuse `l.nop 0x0`. Not merged yet, and being fixed. The programs of the review are in `target/agent-tasks/review-8b`.
 - 29 December 2026, second run of GCC's tests, with fixes that are not committed yet: 5,625 of 5,749 runs pass on RV32IM and 5,742 of 5,873 on OpenRISC, in the simulator and in QEMU, without the programs on the list. The rest are known crashes, one option that the test forgot, and none is a wrong result of the compiler. TACLeBench on RV32IM: 220 of 220 in QEMU, 219 in the simulator because of its step limit. The other six ISAs have not run.
 - 29 December 2026: `susan` from TACLeBench gave another result on OpenRISC than on this computer. The reason is unknown, and it is not run again before Q61 is answered.
+- 29 December 2026: 110 small C files on RV32IM and OpenRISC show that many rare C features end in a fatal error of LLVM with a stack dump instead of a clear message. None gives wrong code. What is decided is being fixed, and [Q66](questions.md#q66-c-features-that-stop-the-compiler) asks about the rest.
+- 29 December 2026: `cargo test` failed on the prover's branch at `1cdd243`, because one list of expected results did not have a new rule. Corrected in `7295846`. The author had run only some of the tests after adding the rule.
 
 ## 7. Summaries
 

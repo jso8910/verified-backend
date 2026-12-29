@@ -88,6 +88,26 @@ The simulator stops a program after 500 million instructions. `ammunition` needs
 
 Blocks only these runs.
 
+### Q66. C features that stop the compiler
+
+110 small C files on RV32IM and OpenRISC showed which features end in LLVM's fatal error with a stack dump. For traps, fences, rare intrinsics and 128-bit floating point, [a clear error is decided](decisions.md#applying-rules-) and is being built. Vectors, prefetching and too much alignment are part of the known crashes. The rest is not decided:
+
+| Feature | When a program reaches it | Recommended |
+|---|---|---|
+| Mathematics functions, such as `sin`, `exp`, `log` and `lround` | With `-ffast-math` or `-fno-math-errno` | A call to the library function, as `pow` does today |
+| `__builtin_powi`, `frexp`, `modf`, `fminimum`, `fmaximum`, `canonicalize` | Only with the builtin | The same where a library function exists, otherwise a clear error |
+| `_BitInt` with more than 64 bits: division, and conversion from and to floating point | Rare | A clear error. compiler-rt has no functions for this on 32-bit ISAs. |
+| `__fp16` | Rare | A clear error |
+| `__builtin_return_address`, `__builtin_frame_address` | Debugging, `-finstrument-functions`, six of GCC's tests | A clear error for now |
+| `-fstack-protector`, `__clear_cache`, `__builtin_eh_return` | An option, or system code | A clear error for now |
+| Inline assembly with text, `musttail` | Already [an error](llvm-differences.md#what-is-missing), but with a stack dump | A clear error |
+
+- **a. As in the table (recommended).**
+- **b. A clear error for all of them.** Less work, but normal programs with `-ffast-math` would not compile.
+- **c. Change some rows.** Say which.
+
+Blocks nothing. The list only has what somebody thought of, so there may be more.
+
 ## Provisional choices to confirm
 
 ### Q38. How the prover asks about a sequence of instructions
