@@ -448,11 +448,14 @@ Chosen by Claude, and open to change.
 - The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
 - `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.
 
+Approved on 29 December 2026, and built:
+
+- **Vectors are aligned like their elements,** because none of our ABIs says anything about vectors. In C, this is only visible with GCC's vector extension.
+- **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
+
 Approved on 29 December 2026. Built on branches, not on main yet:
 
 - **The register for a copy of the stack pointer is chosen with the rules,** as for other operations. On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
-- **Vectors are aligned like their elements,** because none of our ABIs says anything about vectors. In C, this is only visible with GCC's vector extension.
-- **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
 ## Harnesses for the LLM
 
