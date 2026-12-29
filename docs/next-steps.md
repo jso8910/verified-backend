@@ -219,6 +219,25 @@ claude -p "PROMPT" --mcp-config vb.json --strict-mcp-config \
 
 Open: whether our own loop that calls an LLM's API should replace this for measurements. It gives full control of budget and logs, but is more code and paid API use. Both would use the same tools, which have one implementation without any LLM in it. A script that submits the hand-written rules can then test them at no cost.
 
+### Prompts
+
+The instructions for the agents are text files in `prompts/`, so that people can read and change them without reading Rust (decided on 28 December 2026):
+
+| File | For | Step |
+|---|---|---|
+| `prompts/selection/agent.md` | An agent of the selection harness | 4 |
+| `prompts/optimization/orchestrator.md` | The orchestrator | 6 |
+| `prompts/optimization/agent.md` | A subagent of the optimization harness | 6 |
+
+No instructions for an LLM are anywhere else, except the descriptions of the tools, which the MCP server sends. Proposal: `vb prompt` prints everything that an agent gets for a given ISA and entry, with these descriptions, and each run logs it.
+
+### Tests with an LLM
+
+**Nobody starts a full run while building the harnesses** (decided on 28 December 2026). The designer starts those. Two kinds of tests replace them:
+
+- **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
+- **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
+
 ### Budget, rate limits and context
 
 These hold for both harnesses. The program that starts the agents, the runner, does this work, not an LLM. Facts about Claude Code are for version 2.1.358, from its documentation or from a test with a dummy server where noted.
@@ -251,6 +270,8 @@ Drescher and Engelke already [synthesize GlobalISel rules](attribution.md) with 
 **Done when** the scripted client completes a toy ISA, and tests show that wrong, unproved and malformed submissions never reach the rules, also after a stop and restart. A run that reaches a rate limit continues without help, and one that reaches its budget stops.
 
 ## 5. First experiments
+
+These are full runs, so the designer starts them. Building the tool ends with everything ready for them.
 
 1. **`toymin`**, the smallest ISA. This tests the harness more than the LLM.
 2. **The other toy ISAs.** They were invented for this project, so no LLM can remember a backend for them. The hand-written rules are public, though, and later models could have seen them.
