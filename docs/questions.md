@@ -109,6 +109,18 @@ Blocks only these runs.
 
 Blocks the fix of `modf`. The list only has what somebody thought of, so there may be more.
 
+### Q67. Large structures passed by value
+
+This is what used up the computer's memory on 29 December. [Decided](decisions.md#c-calls-): Clang passes a structure directly as an array of 32-bit words. GCC's test `pr23135` passes one of 128 KB, so the array has 32,768 words. LLVM's normal optimizer then makes a new copy of the whole array for each word, which needs more than 30 GB. This happens only if an ABI passes large structures directly, as on ARM, and not by pointer, as on RV32IM. With the new limits, the test fails with a clear message instead.
+
+The program also uses vectors, which no version supports yet, so it does not compile either way today. But a program without vectors is slow too: a structure of 32 KB takes 12 seconds at `-O1`.
+
+- **a. Pass structures of more than 64 bytes in memory, with LLVM's `byval` (recommended).** LLVM's own ARM target does exactly this. The words end up in the same registers and stack slots as today, so nothing changes for the ABI. The backend must learn to handle `byval`, with the existing tests of C calls.
+- **b. An error for structures above some size,** such as 4 KB. Simple, but such programs are valid C.
+- **c. Leave it.** Then such programs are slow or fail at the memory limit.
+
+Blocks only the fix.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions

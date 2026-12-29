@@ -59,6 +59,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q63](questions.md#q63-may-vb-prove-try-random-inputs-first): random inputs before the solver | Nothing |
 | [Q64](questions.md#q64-helping-the-solver-with-remainders): helping the solver with remainders | Proofs of `remu` and `rems` on OpenRISC |
 | [Q66](questions.md#q66-c-features-that-stop-the-compiler): C features that stop the compiler | The fix of `modf` |
+| [Q67](questions.md#q67-large-structures-passed-by-value): large structures passed by value | The fix of what used up the memory |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
@@ -238,6 +239,14 @@ it resets. Commit and push finished work often, and keep docs/progress.md curren
 When I am back, start with a short summary: what was merged, every provisional choice to
 approve or undo, what is blocked, and which tests did not run or failed.
 ~~~
+
+### The main checkout and heavy jobs
+
+Given on 29 December 2026:
+
+- **The main checkout in `~/Research/verified-backend` is always current.** The designer reads the documents there. After every push to main and every merge, it is updated with `git pull --ff-only`. `publish.sh` and `update-main.sh` in `target/agent-tasks` do this.
+- **Links to files for the designer** are relative to the main checkout, and written while the coordinator works in it, because only short links open for them.
+- **Everything heavy has a limit** for memory and time, in the scripts and tests themselves. Only a few heavy jobs run at once, for all agents together.
 
 ## 4. Decisions
 
