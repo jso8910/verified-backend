@@ -632,7 +632,7 @@ Decided on 29 December 2026. Not built. An agent that did not write the harness 
 - **Broken input:** huge, deeply nested or cut-off, or names that contain instructions for an LLM
 - **Access:** no key, or that of another run
 
-Limits for the size of a submission are proposed with the harness.
+Limits for the size of a submission are proposed with the harness. One exists already, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
 
 ## Test programs
 
