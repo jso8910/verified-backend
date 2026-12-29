@@ -283,6 +283,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   getActionDefinitionsBuilder({G_DYN_STACKALLOC, G_STACKSAVE, G_STACKRESTORE})
       .lower();
   getActionDefinitionsBuilder(G_VASTART).customFor({p0});
+  getActionDefinitionsBuilder(G_PREFETCH).custom();
 
   getActionDefinitionsBuilder(G_BR).alwaysLegal();
   getActionDefinitionsBuilder(G_BRCOND).legalFor({s32}).minScalar(0, s32);
@@ -329,6 +330,8 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
     legalizeJumpTable(MI, Builder);
   else if (MI.getOpcode() == G_VASTART)
     legalizeVAStart(MI, Builder);
+  else if (MI.getOpcode() == G_PREFETCH)
+    ; // It is only a hint, and no rule can have it.
   else if (MI.getOpcode() == G_MERGE_VALUES) {
     if (!eraseUnusedCopies(MI))
       return false;
