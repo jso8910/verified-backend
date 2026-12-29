@@ -5,7 +5,7 @@
 // if it is aligned to 8 bytes. Clang copies its bytes in memory order. The
 // backend places the words, and knows from the array that they belong together.
 //
-// This file also refuses vectors of `_Bool`.
+// This file also refuses vectors of `_Bool`, and warns about unwind tables.
 
 #include "ABIInfoImpl.h"
 #include "CodeGenModule.h"
@@ -208,14 +208,27 @@ private:
   }
 };
 
-/// Refuses vectors of `_Bool`, also if nothing uses the type. Eight elements
+/// Warns if the user wants unwind tables, which are never made. LLVM IR does not
+/// say so for every option, and this comes once for each file.
+///
+/// Also refuses vectors of `_Bool`, even if nothing uses the type. Eight elements
 /// share a byte in memory, and Clang and LLVM disagree about the size of some.
-class @ID@VectorCheck final : public ASTConsumer {
+class @ID@SourceCheck final : public ASTConsumer {
   CompilerInstance &CI;
   size_t Checked = 0;
 
 public:
-  explicit @ID@VectorCheck(CompilerInstance &CI) : CI(CI) {}
+  explicit @ID@SourceCheck(CompilerInstance &CI) : CI(CI) {}
+
+  void Initialize(ASTContext &) override {
+    if (!CI.getLangOpts().Exceptions && !CI.getCodeGenOpts().UnwindTables)
+      return;
+    DiagnosticsEngine &Diags = CI.getDiagnostics();
+    Diags.Report(Diags.getCustomDiagID(
+        DiagnosticsEngine::Warning,
+        "unwind tables are not supported, and none are made: if something "
+        "unwinds the stack, 'cleanup' functions do not run"));
+  }
 
   /// Runs before Clang makes code for the declaration, which stops at errors.
   bool HandleTopLevelDecl(DeclGroupRef Group) override {
@@ -234,10 +247,10 @@ public:
 };
 
 /// Tells Clang to run the check.
-class @ID@VectorCheckAction final : public PluginASTAction {
+class @ID@SourceCheckAction final : public PluginASTAction {
   std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &CI,
                                                  StringRef) override {
-    return std::make_unique<@ID@VectorCheck>(CI);
+    return std::make_unique<@ID@SourceCheck>(CI);
   }
   /// Whether to run at all. Other targets in this Clang can have such vectors.
   bool ParseArgs(const CompilerInstance &CI,
@@ -247,8 +260,8 @@ class @ID@VectorCheckAction final : public PluginASTAction {
   ActionType getActionType() override { return AddBeforeMainAction; }
 };
 
-FrontendPluginRegistry::Add<@ID@VectorCheckAction>
-    RegisterVectorCheck("@ID@-vector-check", "refuse vectors of _Bool");
+FrontendPluginRegistry::Add<@ID@SourceCheckAction>
+    RegisterSourceCheck("@ID@-source-check", "report what is not supported");
 
 } // namespace
 

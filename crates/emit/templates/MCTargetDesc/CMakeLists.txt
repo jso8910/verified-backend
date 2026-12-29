@@ -5,6 +5,7 @@ add_llvm_component_library(LLVM@ID@Desc
   ELFObjectWriter.cpp
   Forms.cpp
   InstPrinter.cpp
+  InternalError.cpp
   MCTargetDesc.cpp
 
   LINK_COMPONENTS

@@ -1,6 +1,7 @@
 #include "Rules.h"
 #include "ABI.h"
 #include "MCTargetDesc/Forms.h"
+#include "MCTargetDesc/InternalError.h"
 #include "RegisterInfo.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Twine.h"
@@ -574,9 +575,8 @@ Register RuleSelector::newRegister() {
   if (MakesRegisters) {
     MachineFunction &MF = *MBB.getParent();
     if (MF.getProperties().hasNoVRegs())
-      reportFatalUsageError("a rule needs another register after register "
-                            "allocation, in function " +
-                            MF.getName());
+      internalError("a rule needs another register after register allocation",
+                    MF.getName());
     return MF.getRegInfo().createVirtualRegister(&GPRRegClass);
   }
   if (Free.empty())
@@ -704,9 +704,9 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
       return Operand.isReg() && Operand.isUse() && Operand.getReg() == Result;
     };
     if (count_if(Operands, Reads) > 1 || !select(value(Input), Result))
-      reportFatalUsageError("no rule can copy a register that an instruction "
-                            "changes without changing others, in function " +
-                            MF.getName());
+      internalError("no rule can copy a register that an instruction changes "
+                    "without changing others",
+                    MF.getName());
   }
 
   MachineInstrBuilder MI = BuildMI(MBB, Position, DL, Desc);

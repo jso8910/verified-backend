@@ -1,10 +1,12 @@
 #include "CallLowering.h"
 #include "ABI.h"
 #include "Idioms.h"
+#include "MCTargetDesc/InternalError.h"
 #include "MachineFunctionInfo.h"
 #include "Rules.h"
 #include "Subtarget.h"
 #include "TargetLowering.h"
+#include "Unsupported.h"
 #include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/CodeGen/FunctionLoweringInfo.h"
 #include "llvm/CodeGen/GlobalISel/MachineIRBuilder.h"
@@ -14,7 +16,6 @@
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
 #include "llvm/Support/Alignment.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/TargetMachine.h"
 #include <algorithm>
 
@@ -32,20 +33,15 @@ const LLT Word = LLT::scalar(32);
 
 /// Whether `F` can pass or get a value of this type.
 bool isSupported(Type *Ty, const Function &F) {
-  if (Ty->isVectorTy())
-    reportFatalUsageError(
-        "passing vectors to functions is not supported yet, in function " +
-        F.getName());
+  if (Ty->isVectorTy()) {
+    reportUnsupported(F, "passing vectors to functions is not supported yet");
+    return false;
+  }
   if (Ty->isAggregateType())
     return all_of(Ty->subtypes(),
                   [&](Type *Part) { return isSupported(Part, F); });
   return Ty->isIntegerTy() || Ty->isPointerTy() || Ty->isFloatTy() ||
          Ty->isDoubleTy() || Ty->isFP128Ty();
-}
-
-void checkConvention(CallingConv::ID CC) {
-  if (CC != CallingConv::C && CC != CallingConv::Fast)
-    reportFatalUsageError("unsupported calling convention");
 }
 
 /// Gives the words of each argument the places that `Abi::assign` in the
@@ -258,13 +254,20 @@ bool @ID@CallLowering::lowerReturn(MachineIRBuilder &MIRBuilder,
 bool @ID@CallLowering::assignArguments(ArrayRef<ArgInfo> Arguments,
                                        SmallVectorImpl<ArgInfo> &Parts,
                                        CCState &State) const {
-  checkConvention(State.getCallingConv());
-  const DataLayout &DL = State.getMachineFunction().getDataLayout();
+  const Function &F = State.getMachineFunction().getFunction();
+  CallingConv::ID CC = State.getCallingConv();
+  if (CC != CallingConv::C && CC != CallingConv::Fast) {
+    reportUnsupported(F, "this calling convention is not supported");
+    return false;
+  }
+  const DataLayout &DL = F.getDataLayout();
   ArgumentAssigner Assigner;
   for (const ArgInfo &Argument : Arguments) {
-    if (Argument.Flags[0].isByVal())
-      reportFatalUsageError("byval arguments are not supported");
-    if (!isSupported(Argument.Ty, State.getMachineFunction().getFunction()))
+    if (Argument.Flags[0].isByVal()) {
+      reportUnsupported(F, "byval arguments are not supported");
+      return false;
+    }
+    if (!isSupported(Argument.Ty, F))
       return false;
     size_t First = Parts.size();
     splitToValueTypes(Argument, Parts, DL, State.getCallingConv());
@@ -313,9 +316,12 @@ bool @ID@CallLowering::lowerFormalArguments(MachineIRBuilder &MIRBuilder,
 
 bool @ID@CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
                                  CallLoweringInfo &Info) const {
-  if (Info.IsMustTailCall)
-    reportFatalUsageError("musttail calls are not supported");
   MachineFunction &MF = MIRBuilder.getMF();
+  if (Info.IsMustTailCall) {
+    reportUnsupported(MF.getFunction(), "musttail calls are not supported",
+                      MIRBuilder.getDL());
+    return false;
+  }
   const auto &STI = MF.getSubtarget<@ID@Subtarget>();
   const TargetRegisterInfo &TRI = *STI.getRegisterInfo();
   const TargetInstrInfo &TII = *STI.getInstrInfo();
@@ -326,12 +332,16 @@ bool @ID@CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
     RuleSelector Selector(MIRBuilder.getMBB(), MIRBuilder.getInsertPt(),
                           MIRBuilder.getDL());
     if (!Selector.select(Selector.target(Info.Callee), Address))
-      reportFatalUsageError("no rule loads the address of a function");
+      internalError("no rule loads the address of a function", MF.getName());
     Info.Callee = MachineOperand::CreateReg(Address, /*isDef=*/false);
   }
   unsigned Opcode = Info.Callee.isReg() ? CALL_REGISTER : CALL;
-  if (idiomOf(Opcode).empty())
-    reportFatalUsageError("the ISA cannot call the address in a register");
+  if (idiomOf(Opcode).empty()) {
+    reportUnsupported(MF.getFunction(),
+                      "calling the address in a register is not supported",
+                      MIRBuilder.getDL());
+    return false;
+  }
 
   MachineInstrBuilder Start = MIRBuilder.buildInstr(ADJCALLSTACKDOWN);
   MachineInstrBuilder Call = MIRBuilder.buildInstrNoInsert(Opcode);

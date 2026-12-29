@@ -100,6 +100,69 @@ double pow(double x, double y) {
     return result * from_bits((uint64_t)((int)twos + BIAS) << FRACTION);
 }
 
+float modff(float x, float *whole) {
+    double part;
+    float rest = (float)modf(x, &part);
+    *whole = (float)part;
+    return rest;
+}
+double modf(double x, double *whole) {
+    int exponent = exponent_of(x);
+    uint64_t sign = bits_of(x) >> 63 << 63;
+    if (exponent >= FRACTION) { /* also infinities and NaN */
+        *whole = x;
+        return x != x ? x : from_bits(sign);
+    }
+    uint64_t fraction = ((uint64_t)1 << FRACTION) - 1;
+    *whole = exponent < 0 ? from_bits(sign)
+                          : from_bits(bits_of(x) & ~(fraction >> exponent));
+    double rest = x - *whole;
+    return rest == 0 ? from_bits(sign) : rest;
+}
+
+float frexpf(float x, int *exponent) { return (float)frexp(x, exponent); }
+double frexp(double x, int *exponent) {
+    *exponent = 0;
+    if (x == 0 || x != x || x - x != 0) {
+        return x;
+    }
+    int scaled = 0;
+    if (exponent_of(x) == -BIAS) { /* a subnormal number */
+        x *= 0x1p64;
+        scaled = 64;
+    }
+    *exponent = exponent_of(x) + 1 - scaled;
+    uint64_t others = ~((uint64_t)(2 * BIAS + 1) << FRACTION);
+    return from_bits((bits_of(x) & others) | (uint64_t)(BIAS - 1) << FRACTION);
+}
+
+/* Unlike fmin and fmax, these return NaN if an operand is NaN, and -0 is less
+   than 0. */
+double fminimum(double x, double y) {
+    if (x != x || y != y) {
+        return x + y;
+    }
+    return x < y || (x == y && bits_of(x) >> 63) ? x : y;
+}
+double fmaximum(double x, double y) {
+    if (x != x || y != y) {
+        return x + y;
+    }
+    return x > y || (x == y && !(bits_of(x) >> 63)) ? x : y;
+}
+float fminimumf(float x, float y) { return (float)fminimum(x, y); }
+float fmaximumf(float x, float y) { return (float)fmaximum(x, y); }
+
+int canonicalize(double *result, const double *x) {
+    uint64_t quiet = (uint64_t)1 << (FRACTION - 1);
+    *result = *x != *x ? from_bits(bits_of(*x) | quiet) : *x;
+    return 0;
+}
+int canonicalizef(float *result, const float *x) {
+    *result = *x != *x ? *x + *x : *x;
+    return 0;
+}
+
 /* The programs only want these of 0 and -0, which they do not change. */
 static double of_zero(double x) {
     if (x != 0) {

@@ -1,0 +1,512 @@
+//! Tests that a compiler refuses what it does not support with a clear error, and
+//! that all internal errors ask for a report in the same way.
+use std::{
+    fs,
+    io::{Read, Write as _},
+    path::Path,
+    process::{Command, Stdio},
+};
+
+use crate::{
+    codegen::assert_clear_error,
+    tools::{Run, Tools},
+};
+
+/// Where users report bugs. The build script gives it to LLVM.
+const ADDRESS: &str = include_str!("../../../emit/bug-report-url.txt");
+const DOCUMENT: &str = include_str!("../../../../docs/unsupported.md");
+
+/// A feature that the compiler refuses.
+struct Refused {
+    code: &'static str,
+    options: &'static [&'static str],
+    message: &'static str,
+    /// How docs/unsupported.md names it.
+    documented: &'static str,
+}
+
+const fn refused(
+    documented: &'static str,
+    message: &'static str,
+    options: &'static [&'static str],
+    code: &'static str,
+) -> Refused {
+    Refused {
+        code,
+        options,
+        message,
+        documented,
+    }
+}
+
+const CALL: &str = "int h(int);\nint f(int x) { return h(x) + 1; }\n";
+const WIDE: &str = "of _BitInt with more than 64 bits is not supported yet, because the \
+                    compiler cannot split it into smaller operations";
+const WIDE_ROW: &str = "Division, remainder and conversion of `_BitInt` with more than 64 bits";
+
+const REFUSED: &[Refused] = &[
+    refused(
+        "`__builtin_trap`",
+        "__builtin_trap is not supported",
+        &[],
+        "void f(void) { __builtin_trap(); }",
+    ),
+    refused(
+        "Inline assembly",
+        "inline assembly is not supported",
+        &[],
+        "void f(void) { __asm__(\"nop\"); }",
+    ),
+    refused(
+        "Inline assembly",
+        "inline assembly is not supported",
+        &[],
+        "void f(void) { __asm__ volatile(\"\" ::: \"memory\"); }",
+    ),
+    refused(
+        "`__builtin_return_address`",
+        "__builtin_return_address is not supported",
+        &[],
+        "void *f(void) { return __builtin_return_address(0); }",
+    ),
+    refused(
+        "`__builtin_frame_address`",
+        "__builtin_frame_address is not supported",
+        &[],
+        "void *f(void) { return __builtin_frame_address(0); }",
+    ),
+    refused(
+        "`__builtin___clear_cache`",
+        "__builtin___clear_cache is not supported",
+        &[],
+        "void f(char *a, char *b) { __builtin___clear_cache(a, b); }",
+    ),
+    refused(
+        "`__builtin_eh_return`",
+        "__builtin_eh_return is not supported",
+        &[],
+        "void f(int x, void *p) { __builtin_eh_return(x, p); }",
+    ),
+    refused(
+        "`__builtin_unwind_init`",
+        "is not supported",
+        &[],
+        "void h(void);\nvoid f(void) { __builtin_unwind_init(); h(); }",
+    ),
+    refused(
+        "`-fstack-protector`",
+        "-fstack-protector is not supported",
+        &["-fstack-protector-all"],
+        CALL,
+    ),
+    refused(
+        "`-fstack-protector`",
+        "-fstack-protector is not supported",
+        &["-fstack-protector"],
+        "void h(char *);\nvoid f(void) { char a[99]; h(a); }",
+    ),
+    refused(
+        "`musttail`",
+        "musttail calls are not supported",
+        &[],
+        "int h(int);\nint f(int x) { __attribute__((musttail)) return h(x); }",
+    ),
+    refused(
+        "`__fp16`",
+        "__fp16 is not supported",
+        &[],
+        "float f(__fp16 *p) { return *p; }",
+    ),
+    refused(
+        "`__fp16`",
+        "__fp16 is not supported",
+        &[],
+        "void f(__fp16 *p, float x) { *p = x; }",
+    ),
+    refused(
+        "`__fp16`",
+        "__fp16 is not supported",
+        &[],
+        "void f(__fp16 *p, double x) { *p = x; }",
+    ),
+    refused(
+        WIDE_ROW,
+        "division",
+        &[],
+        "void f(_BitInt(65) *p) { p[0] /= p[1]; }",
+    ),
+    refused(
+        WIDE_ROW,
+        "division",
+        &[],
+        "void f(unsigned _BitInt(128) *p) { p[0] /= p[1]; }",
+    ),
+    refused(
+        WIDE_ROW,
+        "division",
+        &[],
+        "void f(_BitInt(128) *p) { p[0] %= p[1]; }",
+    ),
+    refused(
+        WIDE_ROW,
+        "division",
+        &[],
+        "void f(unsigned _BitInt(100) *p) { p[0] %= p[1]; }",
+    ),
+    refused(
+        WIDE_ROW,
+        "conversion",
+        &[],
+        "void f(_BitInt(100) *p, double x) { *p = x; }",
+    ),
+    refused(
+        WIDE_ROW,
+        "conversion",
+        &[],
+        "void f(unsigned _BitInt(100) *p, float x) { *p = x; }",
+    ),
+    refused(
+        WIDE_ROW,
+        "conversion",
+        &[],
+        "double f(_BitInt(100) *p) { return *p; }",
+    ),
+    refused(
+        WIDE_ROW,
+        "conversion",
+        &[],
+        "float f(unsigned _BitInt(100) *p) { return *p; }",
+    ),
+    refused(
+        "Position-independent code",
+        "position-independent code is not supported",
+        &["-fPIC"],
+        CALL,
+    ),
+    refused(
+        "Position-independent code",
+        "position-independent code is not supported",
+        &["-fPIE"],
+        CALL,
+    ),
+    refused(
+        "Thread-local variables",
+        "thread-local storage is not supported",
+        &[],
+        "_Thread_local int x;",
+    ),
+    // These had no effect, and no message, before.
+    refused(
+        "`zero_call_used_regs`",
+        "the attribute zero_call_used_regs is not supported",
+        &[],
+        "__attribute__((zero_call_used_regs(\"all\"))) int f(void) { return 1; }",
+    ),
+    refused(
+        "`-mspeculative-load-hardening`",
+        "speculative load hardening is not supported",
+        &["-mspeculative-load-hardening"],
+        CALL,
+    ),
+    refused(
+        "`-mspeculative-load-hardening`",
+        "speculative load hardening is not supported",
+        &[],
+        "__attribute__((speculative_load_hardening)) int f(int *p) { return *p; }",
+    ),
+    refused(
+        "`-fsplit-stack`",
+        "-fsplit-stack is not supported",
+        &["-fsplit-stack"],
+        CALL,
+    ),
+    refused(
+        "`-fsanitize=safe-stack`",
+        "-fsanitize=safe-stack is not supported",
+        &["-fsanitize=safe-stack"],
+        CALL,
+    ),
+    refused(
+        "`-mregparm`",
+        "-mregparm is not supported",
+        &["-mregparm=3"],
+        CALL,
+    ),
+    refused(
+        "`-mstack-alignment`",
+        "-mstack-alignment is not supported",
+        &["-mstack-alignment=16"],
+        CALL,
+    ),
+    refused(
+        "`-mstackrealign`",
+        "-mstackrealign is not supported",
+        &["-mstackrealign"],
+        CALL,
+    ),
+    refused(
+        "`target(\"...\")`",
+        "the attribute target is not supported",
+        &[],
+        "__attribute__((target(\"foo\"))) int f(void) { return 1; }",
+    ),
+    refused(
+        "`-fms-hotpatch`",
+        "-fms-hotpatch is not supported",
+        &["-fms-hotpatch"],
+        CALL,
+    ),
+    // Clang refuses it, but only with this option.
+    refused(
+        "`interrupt`",
+        "unknown attribute 'interrupt' ignored",
+        &["-Werror=unknown-attributes"],
+        "__attribute__((interrupt)) void f(void) {}",
+    ),
+];
+
+/// Compiles with a result of an earlier run in place, and returns whether any
+/// output is there afterwards.
+fn compile(tools: &Tools, options: &[&str], file: &Path) -> (Run, bool) {
+    let output = tools.path("refused.o");
+    fs::write(&output, "an older result").unwrap();
+    let fixed = [
+        "-c",
+        "-fno-crash-diagnostics",
+        "-o",
+        output.to_str().unwrap(),
+    ];
+    let run = tools.clang(&[&fixed, options].concat(), file);
+    (run, output.exists())
+}
+
+pub fn check(tools: &Tools) {
+    for case in REFUSED {
+        let file = tools.write("refused.c", case.code);
+        for level in ["-O0", "-O2"] {
+            let options = [&[level], case.options].concat();
+            let (run, has_output) = compile(tools, &options, &file);
+            assert_clear_error(&run, case.message);
+            assert!(!run.errors.contains(ADDRESS.trim()), "{}", run.errors);
+            assert!(!has_output, "{} leaves an output file", case.message);
+            if case.documented == WIDE_ROW {
+                assert_clear_error(&run, WIDE);
+                assert_clear_error(&run, "in function f");
+            }
+        }
+        let row = format!("{} |", case.documented);
+        let is_listed = DOCUMENT
+            .lines()
+            .any(|line| line.starts_with('|') && line.contains(row.trim_end_matches(" |")));
+        assert!(
+            is_listed,
+            "docs/unsupported.md does not list {}",
+            case.documented
+        );
+    }
+    check_warnings(tools);
+    check_library(tools);
+    check_internal(tools);
+    check_crashes(tools);
+}
+
+/// Checks the features that are only a warning.
+fn check_warnings(tools: &Tools) {
+    let two = "int h(int);\nint f(int x) { return h(x); }\nint g(int x) { return h(x) + 2; }\n";
+    let file = tools.write("unwinding.c", two);
+    let text = "unwind tables are not supported, and none are made";
+    for option in [
+        "-funwind-tables",
+        "-fasynchronous-unwind-tables",
+        "-fexceptions",
+    ] {
+        let (run, has_output) = compile(tools, &["-O1", option], &file);
+        run.succeeded();
+        assert!(has_output);
+        assert_eq!(
+            run.errors.matches(text).count(),
+            1,
+            "{option}: {}",
+            run.errors
+        );
+        assert!(DOCUMENT.contains(&format!("`{option}`")), "{option}");
+    }
+    let (run, _) = compile(tools, &["-O1"], &file);
+    run.succeeded();
+    assert_eq!(run.errors, "");
+
+    let interrupt = "__attribute__((interrupt)) void f(void) {}";
+    let (run, _) = compile(tools, &["-O1"], &tools.write("interrupt.c", interrupt));
+    run.succeeded();
+    assert!(run.errors.contains("unknown attribute 'interrupt' ignored"));
+}
+
+/// Checks that operations that are the same as a function of the C library call it.
+fn check_library(tools: &Tools) {
+    let one = "sin cos tan asin acos atan sinh cosh tanh exp exp2 log log2 log10";
+    let mut calls: Vec<(String, String)> = vec![];
+    for (ty, suffix) in [("float", "f"), ("double", "")] {
+        let mut add = |function: String, result: &str, builtin: &str, arguments: &str| {
+            let code = format!(
+                "{result} f({ty} x, {ty} y, int n, int *p, {ty} *q) {{ return {builtin}({arguments}); }}"
+            );
+            calls.push((function, code));
+        };
+        for name in one.split(' ') {
+            let name = format!("{name}{suffix}");
+            add(name.clone(), ty, &format!("__builtin_{name}"), "x");
+        }
+        for (function, result, builtin, arguments) in [
+            ("atan2", ty, "atan2", "x, y"),
+            ("ldexp", ty, "ldexp", "x, n"),
+            ("frexp", ty, "frexp", "x, p"),
+            ("modf", ty, "modf", "x, q"),
+            ("lround", "long", "lround", "x"),
+            ("llround", "long long", "llround", "x"),
+            ("lrint", "long", "lrint", "x"),
+            ("llrint", "long long", "llrint", "x"),
+            ("canonicalize", ty, "canonicalize", "x"),
+        ] {
+            let builtin = format!("__builtin_{builtin}{suffix}");
+            add(format!("{function}{suffix}"), result, &builtin, arguments);
+        }
+        for (function, builtin) in [("fminimum", "minimum"), ("fmaximum", "maximum")] {
+            let builtin = format!("__builtin_elementwise_{builtin}");
+            add(format!("{function}{suffix}"), ty, &builtin, "x, y");
+        }
+        let power = ["__powisf2", "__powidf2"][usize::from(suffix.is_empty())];
+        add(power.into(), ty, &format!("__builtin_powi{suffix}"), "x, n");
+    }
+    for (function, code) in calls {
+        let file = tools.write("library-call.c", &code);
+        for options in [["-O0", "-fno-math-errno"], ["-O2", "-ffast-math"]] {
+            // With fast math, these can be the same as the simpler comparisons.
+            let is_exact = function.contains("imum") || function.contains("canonicalize");
+            if is_exact && options[1] == "-ffast-math" {
+                continue;
+            }
+            let run = tools.clang(&[&options[..], &["-S", "-o", "-"]].concat(), &file);
+            run.succeeded();
+            let names = |line: &str| {
+                let mut words = line.split(|c: char| !c.is_alphanumeric() && c != '_');
+                words.any(|word| word == function)
+            };
+            assert!(
+                run.output.lines().any(names),
+                "{code}: no {function} in {}",
+                run.output
+            );
+        }
+    }
+}
+
+/// Checks the text of internal errors, and that they leave no output.
+fn check_internal(tools: &Tools) {
+    let expected = [
+        "internal check failed in function 'f': pseudo-instruction reached",
+        "This is a bug in the compiler backend, not in your program. No output was written.",
+        &format!("Please report it at {}, with this message", ADDRESS.trim()),
+        "Target: ",
+        "verified-backend ",
+        ", LLVM 23.1.7",
+    ];
+    // LLVM has an instruction for this that no target must know.
+    let code = "define void @f() \"patchable-function-entry\"=\"3\" {\n  ret void\n}\n";
+    let file = tools.write("internal.ll", code);
+    let (run, has_output) = compile(tools, &["-O1"], &file);
+    assert!(!run.success && !has_output);
+    let output = tools.path("internal.o");
+    fs::write(&output, "an older result").unwrap();
+    let arguments = ["-filetype=obj", "-o", output.to_str().unwrap()];
+    let other = tools.llc(&arguments, &file);
+    assert!(!other.success);
+    // LLVM opens the file before it compiles, so the older result is gone too.
+    assert!(!output.exists());
+    for errors in [run.errors, other.errors] {
+        for part in expected {
+            assert!(errors.contains(part), "no {part:?} in {errors}");
+        }
+    }
+}
+
+/// Checks that LLVM's own message for a crash names our address, and not LLVM's.
+fn check_crashes(tools: &Tools) {
+    let request = format!("PLEASE submit a bug report to {}", ADDRESS.trim());
+    let file = tools.write("crash.c", "#pragma clang __debug crash\n");
+    let (run, _) = compile(tools, &["-O0"], &file);
+    assert!(!run.success);
+    assert!(run.errors.contains(&request), "{}", run.errors);
+    assert!(!run.errors.contains("llvm-project"), "{}", run.errors);
+
+    // llc waits for its input, and the signal is what a wrong access causes.
+    let mut llc = Command::new(tools.program("llc"))
+        .args(["-o", "-", "-"])
+        .env("LLVM_DISABLE_SYMBOLIZATION", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = llc.stdin.take().unwrap();
+    // More than a pipe holds, so that llc has begun to read when this returns.
+    input.write_all(&vec![b'\n'; 1 << 20]).unwrap();
+    let kill = Command::new("kill")
+        .args(["-SEGV", &llc.id().to_string()])
+        .status();
+    assert!(kill.unwrap().success());
+    let mut errors = String::new();
+    llc.stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut errors)
+        .unwrap();
+    assert!(!llc.wait().unwrap().success());
+    assert!(errors.contains(&request), "{errors}");
+}
+
+/// Checks calls with so many arguments on the stack that the compiler can no
+/// longer save registers beyond them.
+pub fn check_many_arguments(tools: &Tools) {
+    let compile = |count: usize| {
+        let list = |item: &str| vec![item; count].join(",");
+        let names: Vec<_> = (0..20).map(|n| format!("x{n}")).collect();
+        let values: Vec<_> = names.iter().map(|name| format!("{name}=v")).collect();
+        let uses: Vec<_> = names
+            .iter()
+            .map(|name| format!("v=a*{name};a+={name};"))
+            .collect();
+        // Many values are in use at the same time, so all registers are.
+        let code = format!(
+            "void many({}); extern volatile int v;\n\
+             int f(int a) {{ int {}; {} many({}); return a+{}; }}\n",
+            list("int"),
+            values.join(","),
+            uses.join(""),
+            list("a"),
+            names.join("+"),
+        );
+        let file = tools.write("many-arguments.c", &code);
+        let (run, has_output) = self::compile(tools, &["-O0"], &file);
+        if !run.success {
+            assert_clear_error(&run, "a call has too many arguments on the stack");
+            assert_clear_error(&run, "in function f");
+        }
+        assert_eq!(run.success, has_output);
+        run.success
+    };
+    let [mut works, mut fails] = [8, 1 << 15];
+    assert!(compile(works));
+    if compile(fails) {
+        println!("even {fails} arguments work");
+        return;
+    }
+    while fails - works > 1 {
+        let middle = (works + fails) / 2;
+        match compile(middle) {
+            true => works = middle,
+            false => fails = middle,
+        }
+    }
+    println!("{works} arguments work, and {fails} are refused");
+    assert!(works >= 100);
+}

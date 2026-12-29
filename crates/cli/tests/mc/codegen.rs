@@ -225,8 +225,9 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     for alignment in [2 * stack, 32] {
         let aligned =
             format!("void g(void *);\nvoid f(void) {{ _Alignas({alignment}) char x[32]; g(x); }}");
-        let message = "a stack object needs more alignment than the stack has, in function f";
-        assert_error(&compile(&[], &tools.write("aligned.c", &aligned)), message);
+        let message =
+            "in function f void (): a stack object needs more alignment than the stack has";
+        assert_clear_error(&compile(&[], &tools.write("aligned.c", &aligned)), message);
     }
     // LLVM may choose the alignment of these, so it must choose one that the
     // stack has. Without `align`, it takes the alignment that it prefers.
@@ -247,13 +248,13 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
 
     let two = "typedef int two __attribute__((vector_size(8)));";
     // Larger ones can be passed in memory, which works.
-    let call = "passing vectors to functions is not supported yet, in function f";
+    let call = "passing vectors to functions is not supported yet";
     let result = "two g(void);\nvoid f(two *a) { *a = g(); }";
     for (name, function, messages) in [
         (
             "sum",
             "void f(two *a, two *b) { *a = *a + *b; }",
-            [" = G_ADD ", "(in function: f)"],
+            [" = G_ADD ", "in function f "],
         ),
         ("argument", "void f(two a) {}", [call; 2]),
         ("result", "two f(two *a) { return *a; }", [call; 2]),
@@ -263,7 +264,7 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
         let source = tools.write(&format!("vector-{name}.c"), &format!("{two}\n{function}"));
         let run = compile(&[], &source);
         for message in messages {
-            assert_error(&run, message);
+            assert_clear_error(&run, message);
         }
     }
 
@@ -295,13 +296,13 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     let elements = "define i1 @f(ptr %p, i32 %i) {\n%v = load <8 x i1>, ptr %p\n\
                     %e = extractelement <8 x i1> %v, i32 %i\nret i1 %e\n}\n";
     let run = tools.llc(&["-o", "-"], &tools.write("vector-bits.ll", elements));
-    assert_error(&run, "unable to legalize");
+    assert_clear_error(&run, "this operation is not supported: ");
 
     let plain = tools.write("plain.c", "extern int x;\nint f(void) { return x; }");
     compile(&[], &plain).succeeded();
     for option in ["-fPIC", "-fPIE"] {
         let message = "position-independent code is not supported";
-        assert_error(&compile(&[option], &plain), message);
+        assert_clear_error(&compile(&[option], &plain), message);
     }
     let run = compile(&["-g"], &plain);
     let message = "warning: debug information is not supported, and left out";

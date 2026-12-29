@@ -184,6 +184,11 @@ impl Tools {
         self.directory.join(name)
     }
 
+    /// The path of one of LLVM's programs.
+    pub fn program(&self, name: &str) -> PathBuf {
+        self.bin.join(name)
+    }
+
     pub fn write(&self, name: &str, contents: &str) -> PathBuf {
         let path = self.path(name);
         fs::write(&path, contents).unwrap();
@@ -198,7 +203,7 @@ impl Tools {
 
     /// Returns an error if the tool crashes or exceeds a limit.
     pub fn try_run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
-        self.try_run_at(&self.bin.join(tool), arguments, files)
+        self.try_run_at(&self.program(tool), arguments, files)
     }
 
     fn try_run_at(&self, tool: &Path, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
@@ -243,7 +248,7 @@ impl Tools {
     pub fn try_clang(&self, arguments: &[&str], file: &Path) -> Result<Run, String> {
         let (clang, target) = match &self.installed_clang {
             Some(clang) => (PathBuf::from("clang"), clang.target),
-            None => (self.bin.join("clang"), &*self.triple),
+            None => (self.program("clang"), &*self.triple),
         };
         let target = format!("--target={target}");
         let arguments = [&[target.as_str()], arguments].concat();

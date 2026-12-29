@@ -33,6 +33,7 @@ add_llvm_target(@ID@CodeGen
   Subtarget.cpp
   TargetLowering.cpp
   TargetMachine.cpp
+  Unsupported.cpp
   WordPlacement.cpp
 
   LINK_COMPONENTS

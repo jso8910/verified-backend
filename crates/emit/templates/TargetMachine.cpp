@@ -3,6 +3,7 @@
 #include "MachineFunctionInfo.h"
 #include "Rules.h"
 #include "TargetInfo/TargetInfo.h"
+#include "Unsupported.h"
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
 #include "llvm/CodeGen/GlobalISel/IRTranslator.h"
@@ -17,7 +18,6 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/PassRegistry.h"
 #include "llvm/Support/Compiler.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/TargetOptions.h"
 
 using namespace llvm;
@@ -30,17 +30,17 @@ using namespace llvm;
                                      CodeGenOptLevel OL, bool JIT)
     : CodeGenTargetMachineImpl(
           T, TT.computeDataLayout(), TT, CPU, FS, Options,
-          RM.value_or(Reloc::Static),
+          Reloc::Static,
           getEffectiveCodeModel(CM, CodeModel::Small), OL),
       TLOF(std::make_unique<TargetLoweringObjectFileELF>()),
-      Subtarget(TT, CPU, FS, *this) {
-  if (getRelocationModel() != Reloc::Static)
-    reportFatalUsageError("position-independent code is not supported");
+      Subtarget(TT, CPU, FS, *this),
+      WantsPositionIndependent(RM && *RM != Reloc::Static) {
   initAsmInfo();
   setGlobalISel(true);
   setFastISel(false);
   setO0WantsFastISel(false);
-  setGlobalISelAbort(GlobalISelAbortMode::Enable);
+  // LLVM would stop as if it had crashed. Reporting makes normal errors.
+  setGlobalISelAbort(GlobalISelAbortMode::Disable);
   @ID@::maybeTestRules();
 }
 
@@ -58,6 +58,7 @@ public:
   bool runOnMachineFunction(MachineFunction &MF) override {
     for (Instruction &I : instructions(MF.getFunction()))
       I.dropDbgRecords();
+    @ID@::checkFeatures(MF.getFunction());
     return IRTranslator::runOnMachineFunction(MF);
   }
 };
@@ -77,7 +78,7 @@ public:
   }
 
   bool addIRTranslator() override {
-    addPass(new @ID@IRTranslator(getOptLevel()));
+    addPass(new @ID@::Reporting<@ID@IRTranslator>(getOptLevel()));
     return false;
   }
 
@@ -87,7 +88,7 @@ public:
   }
 
   bool addLegalizeMachineIR() override {
-    addPass(new Legalizer());
+    addPass(new @ID@::Reporting<Legalizer>());
     return false;
   }
 
@@ -97,12 +98,18 @@ public:
   }
 
   bool addRegBankSelect() override {
-    addPass(new RegBankSelect());
+    addPass(new @ID@::Reporting<RegBankSelect>());
     return false;
   }
 
   bool addGlobalInstructionSelect() override {
-    addPass(new InstructionSelect(getOptLevel()));
+    addPass(new @ID@::Reporting<InstructionSelect>(getOptLevel()));
+    return false;
+  }
+
+  /// LLVM's place for another way to select what failed. Here that is an error.
+  bool addInstSelector() override {
+    addPass(@ID@::createStandInPass());
     return false;
   }
 

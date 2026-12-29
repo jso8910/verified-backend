@@ -10,6 +10,7 @@
 #include "MachineFunctionInfo.h"
 #include "Subtarget.h"
 #include "MCTargetDesc/Forms.h"
+#include "MCTargetDesc/InternalError.h"
 #include "Rules.h"
 #include "TargetMachine.h"
 #include "llvm/ADT/STLExtras.h"
@@ -166,10 +167,9 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
     Borrowed.push_back(Reg);
   }
   if (!JumpThrough(Borrowed, RestoreBB))
-    reportFatalUsageError("no rule can load the address of a long jump with "
-                          "two registers and without changing others, in "
-                          "function " +
-                          MF.getName());
+    internalError("no rule can load the address of a long jump with two "
+                  "registers and without changing others",
+                  MF.getName());
 }
 
 namespace {

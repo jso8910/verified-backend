@@ -203,7 +203,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             let code = generic_code(tools, "no-rule", &functions);
             let input = tools.write("no-rule.mir", &code);
             let run = tools.llc(&["-start-after=irtranslator", "-o", "-"], &input);
-            assert_error(&run, "unable to legalize instruction: ");
+            assert_clear_error(&run, "this operation is not supported: ");
             assert_error(&run, &format!(" = {opcode} "));
             continue;
         }

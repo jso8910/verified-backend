@@ -1,4 +1,5 @@
 #include "InstPrinter.h"
+#include "InternalError.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/MC/MCAsmInfo.h"
@@ -49,8 +50,8 @@ void @ID@InstPrinter::printInst(const MCInst *MI, uint64_t Address,
                                 raw_ostream &OS) {
   const Form *F = formOf(MI->getOpcode());
   if (!F)
-    reportFatalInternalError("printing a pseudo-instruction: " +
-                             Twine(getOpcodeName(MI->getOpcode())));
+    internalError("printing a pseudo-instruction: " +
+                  Twine(getOpcodeName(MI->getOpcode())));
   const FormAlias *Alias = find_if(aliases(), [&](const FormAlias &A) {
     return A.Preferred && PrintAliases && applies(A, *F, *MI);
   });

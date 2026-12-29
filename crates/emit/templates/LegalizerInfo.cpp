@@ -3,6 +3,7 @@
 #include "MachineFunctionInfo.h"
 #include "Rules.h"
 #include "Subtarget.h"
+#include "Unsupported.h"
 #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
 #include "llvm/CodeGen/GlobalISel/LegalizerHelper.h"
 #include "llvm/CodeGen/GlobalISel/MachineIRBuilder.h"
@@ -12,7 +13,6 @@
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/IR/DataLayout.h"
-#include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -231,12 +231,52 @@ const std::pair<unsigned, StringLiteral> Unsupported[] = {
     {G_UDIVFIXSAT, "a fixed-point operation"},
 };
 
-/// Reports an error about the program, and goes on without the operation. LLVM's
-/// own error would look like a crash of Clang.
-void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
-  const Function &F = Builder.getMF().getFunction();
+/// The same for LLVM's intrinsics.
+const std::pair<Intrinsic::ID, StringLiteral> UnsupportedIntrinsics[] = {
+    {Intrinsic::returnaddress, "__builtin_return_address"},
+    {Intrinsic::frameaddress, "__builtin_frame_address"},
+    {Intrinsic::eh_return_i32, "__builtin_eh_return"},
+    {Intrinsic::clear_cache, "__builtin___clear_cache"},
+};
+
+bool isDivision(unsigned Opcode) {
+  return is_contained({G_SDIV, G_UDIV, G_SREM, G_UREM}, Opcode);
+}
+
+/// Whether MI divides or converts an integer that only `_BitInt` can be.
+bool usesWideInteger(const MachineInstr &MI, const MachineRegisterInfo &MRI) {
+  unsigned Opcode = MI.getOpcode();
+  auto IsWide = [&](unsigned Operand) {
+    return MRI.getType(MI.getOperand(Operand).getReg()).getSizeInBits() > 64;
+  };
+  if (Opcode == G_SITOFP || Opcode == G_UITOFP)
+    return IsWide(1);
+  return (isDivision(Opcode) || Opcode == G_FPTOSI || Opcode == G_FPTOUI) &&
+         IsWide(0);
+}
+
+/// Reports an error, and goes on without the operation.
+void reportAndErase(MachineInstr &MI, MachineIRBuilder &Builder,
+                    const Twine &Message) {
+  reportUnsupported(Builder.getMF().getFunction(), Message, MI.getDebugLoc());
+  for (const MachineOperand &Result : MI.defs())
+    Builder.buildUndef(Result.getReg());
+  MI.eraseFromParent();
+}
+
+/// The error for MI, which no rule or library function can do.
+std::string describe(const MachineInstr &MI, MachineIRBuilder &Builder) {
+  const MachineRegisterInfo &MRI = *Builder.getMRI();
   unsigned Opcode = MI.getOpcode();
   StringRef Name = Builder.getTII().getName(Opcode);
+  if (usesWideInteger(MI, MRI))
+    return ((isDivision(Opcode) ? "division"
+                                : "conversion from or to floating point") +
+            Twine(" of _BitInt with more than 64 bits is not supported yet, "
+                  "because the compiler cannot split it into smaller "
+                  "operations (") +
+            Name + ")")
+        .str();
   // These two are only errors for some sizes, like the calculations.
   bool IsFixedPoint = Opcode == G_SMULFIX || Opcode == G_UMULFIX;
   StringRef What = IsFixedPoint ? "a fixed-point operation"
@@ -244,10 +284,91 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   for (const auto &[Other, Description] : Unsupported)
     if (Other == Opcode)
       What = Description;
-  F.getContext().diagnose(DiagnosticInfoUnsupported(
-      F, What + " is not supported (" + Name + ")", MI.getDebugLoc()));
-  for (const MachineOperand &Result : MI.defs())
-    Builder.buildUndef(Result.getReg());
+  auto IsHalf = [&](unsigned Operand) {
+    return MRI.getType(MI.getOperand(Operand).getReg()) == s16;
+  };
+  if ((Opcode == G_FPEXT && IsHalf(1)) || (Opcode == G_FPTRUNC && IsHalf(0)))
+    What = "__fp16";
+  return (What + " is not supported (" + Name + ")").str();
+}
+
+/// Calls `modf` or `frexp`, which get the address for the second result. LLVM's
+/// own code for `modf` can need more alignment than the stack has.
+bool callWithSecondResult(MachineInstr &MI, LegalizerHelper &Helper,
+                          RTLIB::Libcall Function, Type *Ty,
+                          LostDebugLocObserver &LocObserver) {
+  MachineIRBuilder &Builder = Helper.MIRBuilder;
+  auto [First, Second, Value] = MI.getFirst3Regs();
+  TypeSize Size = Builder.getMRI()->getType(Second).getSizeInBytes();
+  MachinePointerInfo Info;
+  Register Address =
+      Helper.createStackTemporary(Size, SlotAlign, Info).getReg(0);
+  Type *Pointer = PointerType::getUnqual(Ty->getContext());
+  if (Helper.createLibcall(Function, {First, Ty, 0},
+                           {{Value, Ty, 0}, {Address, Pointer, 1}}, LocObserver,
+                           &MI) != LegalizerHelper::Legalized)
+    return false;
+  Builder.buildLoad(Second, Address, Info, SlotAlign);
+  return true;
+}
+
+/// Calls `canonicalize`, which gets the addresses of its result and operand.
+/// LLVM has no entry for this function.
+bool callCanonicalize(MachineInstr &MI, LegalizerHelper &Helper, Type *Ty,
+                      LostDebugLocObserver &LocObserver) {
+  MachineIRBuilder &Builder = Helper.MIRBuilder;
+  Register Result = MI.getOperand(0).getReg();
+  Type *Pointer = PointerType::getUnqual(Ty->getContext());
+  MachinePointerInfo FromInfo, ToInfo;
+  Register From = writeToStack(MI.getOperand(1).getReg(), Helper, FromInfo);
+  TypeSize Size = Builder.getMRI()->getType(Result).getSizeInBytes();
+  Register To =
+      Helper.createStackTemporary(Size, SlotAlign, ToInfo).getReg(0);
+  // It says whether the operand has a canonical form. All of ours have one.
+  Register Status = Builder.getMRI()->createGenericVirtualRegister(s32);
+  if (Helper.createLibcall(Ty->isFloatTy() ? "canonicalizef" : "canonicalize",
+                           {Status, Type::getInt32Ty(Ty->getContext()), 0},
+                           {{To, Pointer, 0}, {From, Pointer, 1}},
+                           CallingConv::C, LocObserver,
+                           &MI) != LegalizerHelper::Legalized)
+    return false;
+  Builder.buildLoad(Result, To, ToInfo, SlotAlign);
+  return true;
+}
+
+/// Calls a library function that is exactly the same as MI, for operations that
+/// LLVM does not make calls for. Returns false if there is none.
+bool callFunction(MachineInstr &MI, LegalizerHelper &Helper,
+                  LostDebugLocObserver &LocObserver) {
+  LLVMContext &Context = MI.getMF()->getFunction().getContext();
+  Register Result = MI.getOperand(0).getReg();
+  bool IsFloat = Helper.MIRBuilder.getMRI()->getType(Result) == s32;
+  Type *Ty = IsFloat ? Type::getFloatTy(Context) : Type::getDoubleTy(Context);
+  RTLIB::Libcall Function;
+  switch (MI.getOpcode()) {
+  case G_FMODF:
+    return callWithSecondResult(
+        MI, Helper, IsFloat ? RTLIB::MODF_F32 : RTLIB::MODF_F64, Ty,
+        LocObserver);
+  case G_FFREXP:
+    return callWithSecondResult(
+        MI, Helper, IsFloat ? RTLIB::FREXP_F32 : RTLIB::FREXP_F64, Ty,
+        LocObserver);
+  case G_FCANONICALIZE:
+    return callCanonicalize(MI, Helper, Ty, LocObserver);
+  case G_FMINIMUM:
+    Function = IsFloat ? RTLIB::FMINIMUM_F32 : RTLIB::FMINIMUM_F64;
+    break;
+  case G_FMAXIMUM:
+    Function = IsFloat ? RTLIB::FMAXIMUM_F32 : RTLIB::FMAXIMUM_F64;
+    break;
+  default:
+    return false;
+  }
+  return Helper.createLibcall(Function, {Result, Ty, 0},
+                              {{MI.getOperand(1).getReg(), Ty, 0},
+                               {MI.getOperand(2).getReg(), Ty, 1}},
+                              LocObserver, &MI) == LegalizerHelper::Legalized;
 }
 
 } // namespace
@@ -283,6 +404,8 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   }
   getActionDefinitionsBuilder(G_SEXT_INREG)
       .legalFor({s32})
+      // LLVM can only split a width that is a multiple of 32 bits.
+      .widenScalarToNextPow2(0)
       .clampScalar(0, s32, s32)
       .lower();
   getActionDefinitionsBuilder({G_CONSTANT, G_IMPLICIT_DEF, G_FREEZE,
@@ -338,6 +461,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
        {std::pair(G_UDIV, RuleOp::Divu), std::pair(G_SDIV, RuleOp::Divs)})
     getActionDefinitionsBuilder(Opcode)
         .legalFor(Has({Op}), {s32})
+        .customIf(LegalityPredicates::scalarWiderThan(0, 64))
         .libcallFor({s32, s64})
         .widenScalarToNextPow2(0)
         .clampScalar(0, s32, s64);
@@ -351,6 +475,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
         .lowerIf([=](const LegalityQuery &Query) {
           return HasDivision && Query.Types[0] == s32;
         })
+        .customIf(LegalityPredicates::scalarWiderThan(0, 64))
         .libcallFor({s32, s64})
         .widenScalarToNextPow2(0)
         .clampScalar(0, s32, s64);
@@ -471,18 +596,37 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
        G_FREM,       G_FMA,           G_FSQRT,         G_FMAXNUM,
        G_FMINNUM,    G_FMAXIMUMNUM,   G_FMINIMUMNUM,   G_FCEIL,
        G_FFLOOR,     G_FRINT,         G_FNEARBYINT,    G_INTRINSIC_TRUNC,
-       G_FPOW,       G_INTRINSIC_ROUND, G_INTRINSIC_ROUNDEVEN})
+       G_FPOW,       G_INTRINSIC_ROUND, G_INTRINSIC_ROUNDEVEN,
+       G_FSIN,       G_FCOS,           G_FTAN,          G_FASIN,
+       G_FACOS,      G_FATAN,          G_FATAN2,        G_FSINH,
+       G_FCOSH,      G_FTANH,          G_FEXP,          G_FEXP2,
+       G_FEXP10,     G_FLOG,           G_FLOG2,         G_FLOG10})
       .libcallFor({s32, s64})
       .customIf(Is128Bit(0));
+  // `long` has 32 bits, and `long long` 64.
+  getActionDefinitionsBuilder({G_LROUND, G_INTRINSIC_LRINT})
+      .libcallFor({{s32, s32}, {s32, s64}})
+      .customIf(Is128Bit(1));
+  getActionDefinitionsBuilder({G_LLROUND, G_INTRINSIC_LLRINT})
+      .libcallFor({{s64, s32}, {s64, s64}})
+      .customIf(Is128Bit(1));
+  getActionDefinitionsBuilder({G_FPOWI, G_FLDEXP})
+      .libcallFor({{s32, s32}, {s64, s32}})
+      .customIf(Is128Bit(0));
+  getActionDefinitionsBuilder(
+      {G_FMODF, G_FFREXP, G_FCANONICALIZE, G_FMINIMUM, G_FMAXIMUM})
+      .customIf(LegalityPredicates::typeInSet(0, {s32, s64, s128}));
   getActionDefinitionsBuilder({G_FNEG, G_FABS, G_FCONSTANT})
       .lowerFor({s32, s64})
       .customIf(Is128Bit(0));
   getActionDefinitionsBuilder({G_FCOPYSIGN, G_IS_FPCLASS, G_FMAD}).lower();
   getActionDefinitionsBuilder(G_FPTRUNC)
       .libcallFor({{s32, s64}})
+      .customIf(LegalityPredicates::typeIs(0, s16))
       .customIf(Is128Bit(1));
   getActionDefinitionsBuilder(G_FPEXT)
       .libcallFor({{s64, s32}})
+      .customIf(LegalityPredicates::typeIs(1, s16))
       .customIf(Is128Bit(0));
   getActionDefinitionsBuilder(G_FCMP)
       .customIf(Is128Bit(1))
@@ -490,11 +634,13 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
       .libcallFor({{s32, s32}, {s32, s64}});
   getActionDefinitionsBuilder({G_FPTOSI, G_FPTOUI})
       .customIf(Is128Bit(1))
+      .customIf(LegalityPredicates::scalarWiderThan(0, 64))
       .widenScalarToNextPow2(0)
       .minScalar(0, s32)
       .libcallFor({{s32, s32}, {s64, s32}, {s32, s64}, {s64, s64}});
   getActionDefinitionsBuilder({G_SITOFP, G_UITOFP})
       .customIf(Is128Bit(0))
+      .customIf(LegalityPredicates::scalarWiderThan(1, 64))
       .widenScalarToNextPow2(1)
       .minScalar(1, s32)
       .libcallFor({{s32, s32}, {s64, s32}, {s32, s64}, {s64, s64}});
@@ -502,9 +648,9 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   verify(*ST.getInstrInfo());
 }
 
-bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
-                                       MachineInstr &MI,
-                                       LostDebugLocObserver &) const {
+bool @ID@LegalizerInfo::legalizeCustom(
+    LegalizerHelper &Helper, MachineInstr &MI,
+    LostDebugLocObserver &LocObserver) const {
   MachineIRBuilder &Builder = Helper.MIRBuilder;
   if (hasPackedVector(MI, *Builder.getMRI()))
     return false;
@@ -537,8 +683,16 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
   else if (MI.getOpcode() == G_MERGE_VALUES) {
     if (!eraseUnusedCopies(MI))
       return false;
-  } else
-    reportUnsupported(MI, Builder);
+  } else if (is_contained({G_FMODF, G_FFREXP, G_FCANONICALIZE, G_FMINIMUM,
+                           G_FMAXIMUM},
+                          MI.getOpcode()) &&
+             Builder.getMRI()->getType(MI.getOperand(0).getReg()) != s128) {
+    if (!callFunction(MI, Helper, LocObserver))
+      return false;
+  } else {
+    reportAndErase(MI, Builder, describe(MI, Builder));
+    return true;
+  }
   MI.eraseFromParent();
   return true;
 }
@@ -617,10 +771,16 @@ void @ID@LegalizerInfo::legalizeVAStart(MachineInstr &MI,
 
 bool @ID@LegalizerInfo::legalizeIntrinsic(LegalizerHelper &Helper,
                                           MachineInstr &MI) const {
-  // The selector reports intrinsics that it does not support.
-  if (cast<GIntrinsic>(MI).getIntrinsicID() != Intrinsic::vacopy)
-    return true;
   MachineIRBuilder &Builder = Helper.MIRBuilder;
+  Intrinsic::ID ID = cast<GIntrinsic>(MI).getIntrinsicID();
+  if (ID != Intrinsic::vacopy) {
+    std::string What = ("the intrinsic " + Intrinsic::getBaseName(ID)).str();
+    for (const auto &[Other, Description] : UnsupportedIntrinsics)
+      if (Other == ID)
+        What = Description.str();
+    reportAndErase(MI, Builder, What + " is not supported");
+    return true;
+  }
   Register To = MI.getOperand(1).getReg(), From = MI.getOperand(2).getReg();
   auto List = Builder.buildLoad(p0, From, MachinePointerInfo(), Align(4));
   Builder.buildStore(List, To, MachinePointerInfo(), Align(4));

@@ -1141,7 +1141,10 @@ fn check_changes_of_long_jumps(isa: &str, tester: &Tester, tools: &Tools) {
             };
             if !run.success {
                 // No rule of this ISA loads an address without changing flags.
-                assert_error(&run, "without changing others, in function far");
+                assert_error(
+                    &run,
+                    "internal check failed in function 'far': a long jump needs a register",
+                );
                 assert!(keeps_flags && isa == "toyflags", "{}", run.errors);
                 continue;
             }

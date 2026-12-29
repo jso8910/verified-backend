@@ -27,6 +27,7 @@ FunctionPass *create@ID@DelaySlotFillerPass();
 class @ID@TargetMachine : public CodeGenTargetMachineImpl {
   std::unique_ptr<TargetLoweringObjectFile> TLOF;
   @ID@Subtarget Subtarget;
+  bool WantsPositionIndependent;
 
 public:
   @ID@TargetMachine(const Target &T, const Triple &TT, StringRef CPU,
@@ -39,6 +40,10 @@ public:
   const @ID@Subtarget *getSubtargetImpl(const Function &) const override {
     return &Subtarget;
   }
+
+  /// Whether the user asked for position-independent code. It is an error, so the
+  /// passes see static code.
+  bool wantsPositionIndependent() const { return WantsPositionIndependent; }
 
   TargetPassConfig *createPassConfig(PassManagerBase &PM) override;
 
