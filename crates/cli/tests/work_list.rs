@@ -270,6 +270,17 @@ fn warnings_about_unused_rules() {
         assert!(warning(&two, "sub_c").unwrap().contains("another rule"));
         let never = warning(&sub("\n if c > 5 && c < 5"), "sub_c").unwrap();
         assert!(never.contains("no constants"), "{never}");
+        // The compiler also tries operands in the other order.
+        let order = |name: &str, pattern: &str| {
+            format!("rewrite {name}\n {pattern}\n (sub (add $a $c) $b)\n")
+        };
+        let two = [
+            order("one", "(add (sub $a $b) $c)"),
+            order("other", "(add $c (sub $a $b))"),
+        ];
+        assert_eq!(warning(&two.join("\n"), "one"), None);
+        let covered = warning(&two.join("\n"), "other").unwrap_or_default();
+        assert!(covered.contains("another rule"), "{covered}");
         // Neither LLVM nor a replacement makes these.
         let clmul = "rewrite clmul\n (clmul $a $b)\n (xor $a $b)\n";
         assert!(warning(clmul, "clmul").unwrap().contains("never makes"));

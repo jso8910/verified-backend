@@ -524,7 +524,16 @@ fn rewrites_of_optional_operations_need_rules() {
         )
     };
     assert_eq!(missing(&shift("c >= 0 && c < 64")), [""; 0]);
-    assert_eq!(missing(&shift("c >= 0 && c <= 64")), ["`rotl`"]);
+    let wrong = errors(
+        &model,
+        &format!("{basic}\n{}\n", shift("c >= 0 && c <= 64")),
+    );
+    let [rotl] = &wrong[..] else {
+        panic!("{wrong:?}");
+    };
+    assert_eq!(rotl.name, "`rotl`");
+    let problem = rotl.problem.as_deref().unwrap();
+    assert!(problem.contains("shifts a number by"), "{problem}");
     // This one ends, but only after more steps than the list follows. It says so.
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n \
         (add (add $a 100000) #(c - 100000))\n";
