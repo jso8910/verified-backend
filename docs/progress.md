@@ -53,6 +53,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Questions | Block |
 |---|---|
 | [Q76](questions.md#q76-when-are-nearly-all-inputs-of-a-rule-skipped), when nearly all inputs of a rule are skipped | The merge of the prover |
+| [Q77](questions.md#q77-the-alignment-of-vectors-again-the-reason-was-wrong), the alignment of vectors, because the reason of the decision was wrong | The merge of the known crashes (#33) |
+| [Q78](questions.md#q78-small-vectors-as-arguments-and-results-of-functions), small vectors as arguments and results | Nothing |
 
 ## 3. Instructions
 
@@ -376,6 +378,8 @@ Committed directly to main:
 - 29 December 2026: on ARM, our pass that places words near the code needed 5.5 of 12.6 seconds for `long_branch`, which has one huge function. In three other programs it needed 1 to 6% of the time. Its time probably grows with the square of the size of a function. Not urgent.
 
 - 29 December 2026: TACLeBench on Lanai has no wrong result. 198 of 208 pass in the simulator. The other 10 need more than 500 million instructions: `ammunition` and `pm` at all levels, `mpeg2` and `test3` at `-O0`.
+
+- 29 December 2026: Q56 said that none of our ABIs says anything about vectors. That was wrong: those of RISC-V, ARM and OpenRISC do. Nobody had checked it before the question. Q77 asks again.
 
 ## 7. Summaries
 
