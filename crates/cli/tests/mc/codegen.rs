@@ -65,7 +65,7 @@ pub fn assert_error(run: &Run, expected: &str) {
 }
 
 /// Checks that nothing unsupported is ignored without a message.
-pub fn check_unsupported(tools: &Tools) {
+pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     let variable = tools.write(
         "thread-local.c",
         "_Thread_local int x;\nint f(void) { return x; }",
@@ -82,6 +82,13 @@ pub fn check_unsupported(tools: &Tools) {
     let message = "thread-local variables are not supported: x";
     assert_error(&tools.llc(&["-o", "-"], &variable), message);
 
+    let stack = model.abi.stack_alignment;
+    for alignment in [2 * stack, 32] {
+        let aligned =
+            format!("void g(void *);\nvoid f(void) {{ _Alignas({alignment}) char x[32]; g(x); }}");
+        let message = "a stack object needs more alignment than the stack has, in function f";
+        assert_error(&compile(&[], &tools.write("aligned.c", &aligned)), message);
+    }
     let vector = "typedef int four __attribute__((vector_size(16)));\n\
                   void f(four *a, four *b) { *a = *a + *b; }";
     let run = compile(&[], &tools.write("vector.c", vector));

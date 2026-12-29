@@ -27,6 +27,8 @@ Loads and stores that are too large or not aligned enough are split by our own c
 
 **Vectors.** LLVM copies some structures as one vector, also in plain C. An example is a structure of five `int` with a `volatile` member. Our code loads and stores each element on its own, so a `volatile` member is accessed once and with its own size, if it is aligned and has at most 4 bytes. The other operations that such copies need are choosing between two vectors, moving elements and changing the type. They work on elements too. Calculations with vectors do not come from plain C. They are errors that name the operation and the function.
 
+**Alignment on the stack.** LLVM often chooses the alignment of a local variable itself, and it must not choose more than the stack has. So the data layout says that a vector is aligned like its elements. If the program itself asks for more than the stack has, it is an error.
+
 **Hints and debug information.** A prefetch disappears, but its operands are still calculated. With `-g`, the descriptions of variables disappear before the first pass, so the code is the same as without it.
 
 ### Applying rules

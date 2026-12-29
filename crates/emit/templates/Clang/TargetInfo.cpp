@@ -44,6 +44,8 @@ public:
     MaxAtomicPromoteWidth = 0;
     MaxAtomicInlineWidth = 0;
     TLSSupported = false;
+    // Must agree with the data layout.
+    VectorsAreElementAligned = true;
   }
 
   void getTargetDefines(const LangOptions &,
