@@ -421,6 +421,28 @@ fn rewrites_of_optional_operations_need_rules() {
     assert_eq!(missing(constant), [""; 0]);
     assert_eq!(missing(rotl), ["`rotl`"]);
     assert_eq!(missing(&[general, rotl].join("\n")), [""; 0]);
+
+    // A replacement with a number needs a rule only for this number.
+    let swap = "rewrite bswap\n (bswap $a)\n (or \
+        (and (rotr $a 8) 0xff00ff00) (and (rotr $a 24) 0xff00ff))\n";
+    passes(toymin(), &[swap, constant].join("\n"));
+    assert_eq!(missing(swap), ["`bswap`"]);
+    assert_eq!(missing(&[constant, swap].join("\n")), [""; 0]);
+    let refused = [
+        // Another number, and one of the two.
+        constant.replace("(rotr $a #c)\n", "(rotr $a #c)\n if c == 9\n"),
+        constant.replace("(rotr $a #c)\n", "(rotr $a #c)\n if c == 8\n"),
+        // A replacement that needs a rule itself, also if another rule fits.
+        "rewrite rotr\n (rotr $a #c)\n (rotl $a #(-c & 31))\n".into(),
+        format!("{constant}\nrewrite rotr_8\n (rotr $a 8)\n (rotl $a 24)\n"),
+        // Two rewrites into each other.
+        "rewrite rotr\n (rotr $a #c)\n (rotl $a #(-c & 31))\n\n\
+         rewrite rotl\n (rotl $a #c)\n (rotr $a #(-c & 31))\n"
+            .into(),
+    ];
+    for rule in refused {
+        assert_eq!(missing(&format!("{rule}\n{swap}")), ["`bswap`"], "{rule}");
+    }
 }
 
 #[test]

@@ -2,8 +2,9 @@
 //! LLVM's tools compare most of them with LLVM's own code. Here are the results
 //! that its documentation gives for special operands, and separate calculations
 //! for the operations that LLVM has no code for.
+use isa_spec::instruction_semantics::constant;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
-use rules::operation::{OPERATIONS, Operation};
+use rules::operation::{Binary, Comparison, OPERATIONS, Operation, Ternary, Undefined};
 
 const MIN: u32 = 1 << 31;
 const MAX: u32 = MIN - 1;
@@ -202,9 +203,64 @@ fn operations_without_code_in_llvm() {
     }
 }
 
+/// The matcher in `Rules.cpp` swaps the operands of an operation that commutes, so
+/// this must hold for all of them. The others must have an example against it.
+#[test]
+fn only_these_commute() {
+    let special = [0, 1, 2, 5, 31, 32, MAX, MIN, MIN + 1, ONES];
+    for (name, operation, _) in OPERATIONS {
+        if !matches!(operation, Operation::Binary(_) | Operation::Compare(_)) {
+            assert!(!operation.commutes(), "{name}");
+            continue;
+        }
+        let mut pairs = special.iter().flat_map(|a| special.map(|b| (*a, b)));
+        let same = pairs.all(|(a, b)| result(name, &[a, b]) == result(name, &[b, a]));
+        assert_eq!(operation.commutes(), same, "{name}");
+    }
+}
+
+/// What the table in `docs/rules.md` says about an operation's place in gMIR, or
+/// how that starts, for those with more than one.
+fn generic_name(operation: Operation, llvm: Option<&str>) -> (String, bool) {
+    let exactly = |text: String| (text, true);
+    match operation {
+        Operation::Binary(Binary::Add | Binary::And) => {
+            (format!("`{}`. Also `G_PTR", llvm.unwrap()), false)
+        }
+        Operation::Unary(_) | Operation::Binary(_) | Operation::Ternary(_) => {
+            exactly(format!("`{}`", llvm.unwrap()))
+        }
+        Operation::SignExtend(bits) => exactly(format!("`G_SEXT_INREG` with {bits} bits")),
+        Operation::Compare(comparison) => {
+            let predicate = match comparison {
+                Comparison::Eq => "eq",
+                Comparison::Ne => "ne",
+                Comparison::LessUnsigned => "ult",
+                Comparison::LessEqualUnsigned => "ule",
+                Comparison::GreaterUnsigned => "ugt",
+                Comparison::GreaterEqualUnsigned => "uge",
+                Comparison::LessSigned => "slt",
+                Comparison::LessEqualSigned => "sle",
+                Comparison::GreaterSigned => "sgt",
+                Comparison::GreaterEqualSigned => "sge",
+            };
+            exactly(format!("`G_ICMP` with `{predicate}`"))
+        }
+        Operation::Load { bits: 32, .. } => exactly("`G_LOAD` of 32 bits".into()),
+        Operation::Load { bits, signed: true } => exactly(format!("`G_SEXTLOAD` of {bits} bits")),
+        Operation::Load { bits, .. } => exactly(format!("`G_ZEXTLOAD` or `G_LOAD` of {bits} bits")),
+        Operation::Store(bits) => exactly(format!("`G_STORE` of {bits} bits")),
+        Operation::Select => ("`G_SELECT`. ".into(), false),
+        Operation::Branch => ("`G_BRCOND`. ".into(), false),
+        Operation::Value => ("`G_CONSTANT` for a number, ".into(), false),
+        Operation::Copy => ("None. ".into(), false),
+    }
+}
+
 /// The table in `docs/rules.md`, which rule writers get, has every operation once
-/// and in order, with the same operands and the same name in LLVM. It says
-/// "undefined" exactly for operations whose result can be undefined.
+/// and in order, with its operands and its name in LLVM. It says when something
+/// is undefined, and whether that is only the result, exactly for operations
+/// where this can happen. It also says which operations LLVM never makes.
 #[test]
 fn documentation_agrees() {
     let text = include_str!("../../../docs/rules.md");
@@ -214,55 +270,33 @@ fn documentation_agrees() {
     let rows: Vec<Vec<&str>> = rows
         .map(|row| row.split('|').map(str::trim).collect())
         .collect();
-    let names = |cell: &str| -> Vec<String> {
-        let quoted = cell.split('`').skip(1).step_by(2);
-        let generic = quoted.filter(|name| name.starts_with("G_"));
-        generic.map(str::to_string).collect()
-    };
-    let singles: Vec<_> = OPERATIONS.iter().filter_map(|(_, _, llvm)| *llvm).collect();
     for (row, (name, operation, llvm)) in rows.iter().zip(OPERATIONS) {
         let ["", pattern, generic, result, undefined, ""] = row[..] else {
             panic!("{name}: a row has another number of cells: {row:?}");
         };
-        let pattern = pattern.trim_matches(['`', '(', ')']);
-        let words: Vec<_> = pattern.split(' ').collect();
-        assert_eq!(words[0], name);
-        assert_eq!(words.len() - 1, operation.operands(), "{name}");
-        assert!(!result.is_empty(), "{name}");
-        let generic_names = names(generic);
-        match llvm {
-            // Only `add` and `and` stand for more than one.
-            Some(llvm) => {
-                let expected = format!("`{llvm}`");
-                let has_others = matches!(name, "add" | "and");
-                assert!(generic.starts_with(&expected), "{name}: {generic}");
-                assert_eq!(generic == expected, !has_others, "{name}: {generic}");
-            }
-            // The text says what it corresponds to.
-            None => {
-                let is_single = generic_names
-                    .iter()
-                    .any(|name| singles.contains(&name.as_str()));
-                assert!(!generic.is_empty() && !is_single, "{name}: {generic}");
-            }
-        }
-
-        let special = [0, 1, 2, 3, 31, 32, 33, MAX, MIN, ONES];
-        let operands = special.iter().flat_map(|a| {
-            let pairs = special.iter().flat_map(|b| special.map(|c| (*b, c)));
-            pairs.map(|(b, c)| [*a, b, c])
-        });
-        let can_be_undefined = match name {
-            "load16u" | "load16s" | "load32" | "store16" | "store32" => true,
-            "load8u" | "load8s" | "store8" | "branch" => false,
-            _ => operands.into_iter().any(|all| {
-                operation
-                    .calculate(&all[..operation.operands()])
-                    .unwrap()
-                    .is_none()
-            }),
+        let operands = match operation {
+            Operation::Value => "#c",
+            Operation::Select => "$c $a $b",
+            Operation::Branch => "$c @l",
+            Operation::Ternary(Ternary::ExtractUnsigned | Ternary::ExtractSigned) => "$a $l $w",
+            _ => &"$a $b $c"[..3 * operation.operands() - 1],
         };
-        assert_eq!(!undefined.is_empty(), can_be_undefined, "{name}");
+        assert_eq!(pattern, format!("`({name} {operands})`"));
+        let (expected, is_all) = generic_name(operation, llvm);
+        assert!(generic.starts_with(&expected), "{name}: {generic}");
+        assert!(!is_all || generic == expected, "{name}: {generic}");
+        assert!(!result.is_empty(), "{name}");
+        let is_unused = result.contains("LLVM never makes this operation");
+        assert_eq!(is_unused, !operation.is_made_by_llvm(), "{name}");
+
+        let any = vec![constant(0, 32); operation.operands()];
+        let start = match operation.definedness(&any) {
+            None => "",
+            Some((_, Undefined::Result)) => "Result, ",
+            Some((_, Undefined::Behavior)) => "Behavior, ",
+        };
+        assert!(undefined.starts_with(start), "{name}: {undefined}");
+        assert_eq!(undefined.is_empty(), start.is_empty(), "{name}");
     }
     assert_eq!(rows.len(), OPERATIONS.len());
 }

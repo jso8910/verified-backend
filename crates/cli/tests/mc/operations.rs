@@ -35,7 +35,7 @@ const SPECIAL: [u32; 16] = [
     u32::MAX,
 ];
 /// Whether LLVM cannot write the operation with others. It has no way to compile
-/// it without a rule, and never makes one then.
+/// it without a rule for any operands, and never makes one then.
 fn needs_rule(operation: Operation) -> bool {
     matches!(
         operation,
@@ -173,9 +173,10 @@ fn compare(
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let set = rule_file::read(isa, model);
     let has_rule = |operation: Operation| {
-        set.rules
-            .iter()
-            .any(|rule| matches!(&rule.pattern, Node::Operation(found, _) if *found == operation))
+        set.rules.iter().any(|rule| {
+            let is_same = matches!(&rule.pattern, Node::Operation(found, _) if *found == operation);
+            is_same && rule.is_general()
+        })
     };
     // The basic operations always need a rule, and other tests cover them.
     let special = OPERATIONS.iter().filter_map(|(name, operation, opcode)| {

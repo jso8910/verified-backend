@@ -7,7 +7,7 @@ use model::TargetModel;
 
 use crate::{
     Action, Node, Operand, Rule, RuleSet,
-    number::Constants,
+    number::{Constants, Number},
     operation::{Binary, Comparison, OPERATIONS, Operation},
 };
 
@@ -84,8 +84,9 @@ impl Rule {
         Ok(true)
     }
 
-    /// Whether it applies to its operation with any operands in registers.
-    fn is_general(&self) -> bool {
+    /// Whether it applies to its operation with any operands in registers. Such a
+    /// rule makes an operation legal, as `RuleSelector::covers` in `Rules.cpp`.
+    pub fn is_general(&self) -> bool {
         let Node::Operation(operation, operands) = &self.pattern else {
             return false;
         };
@@ -145,8 +146,8 @@ impl Need {
     }
 
     /// Whether the legalizer replaces this operation if there is no rule for it:
-    /// by a library function, or by other operations. LLVM makes the few that it
-    /// cannot replace, such as averages, only where a rule makes them legal.
+    /// by a library function, or by other operations. It cannot replace a few,
+    /// such as averages, but LLVM never makes these without a rule.
     fn is_replaced(self) -> bool {
         match self {
             Self::Operation(Operation::Binary(binary)) => !matches!(
@@ -216,13 +217,7 @@ impl RuleSet {
             covered |= rule.answers(need)
                 && match &rule.action {
                     Action::Select(_) => true,
-                    Action::Rewrite(node) => {
-                        let mut all = true;
-                        for need in needs_of(node) {
-                            all &= need.has_branch() || self.covers(model, need, open)?;
-                        }
-                        all
-                    }
+                    Action::Rewrite(node) => self.covers_node(model, node, open)?,
                 };
         }
         if need == Need::Constant {
@@ -230,6 +225,73 @@ impl RuleSet {
         }
         open.pop();
         Ok(covered)
+    }
+
+    /// Whether rules cover everything in a replacement.
+    fn covers_node(
+        &self,
+        model: &TargetModel,
+        node: &Node,
+        open: &mut Vec<Need>,
+    ) -> Result<bool, String> {
+        let need = match node {
+            Node::Operation(operation, operands) => {
+                for operand in operands {
+                    if !self.covers_node(model, operand, open)? {
+                        return Ok(false);
+                    }
+                }
+                match (operation, &operands[..]) {
+                    (Operation::Value, _) => return Ok(true),
+                    (Operation::Branch, [Node::Operation(Operation::Compare(c), _), ..]) => {
+                        Need::Branch(*c)
+                    }
+                    _ => Need::Operation(*operation),
+                }
+            }
+            Node::Constant(_) | Node::Number(_) => Need::Constant,
+            Node::Symbol(_) => Need::Symbol,
+            Node::Register(_) | Node::Fixed(_) | Node::Label(_) => return Ok(true),
+        };
+        Ok(need.has_branch()
+            || self.covers(model, need, open)?
+            || self.covers_numbers(model, node, open)?)
+    }
+
+    /// Whether a rule applies to an operation with exactly these numbers, such as
+    /// a rotation by 8. Its operands must be covered.
+    fn covers_numbers(
+        &self,
+        model: &TargetModel,
+        node: &Node,
+        open: &mut Vec<Need>,
+    ) -> Result<bool, String> {
+        let Node::Operation(operation, operands) = node else {
+            return Ok(false);
+        };
+        let need = Need::Operation(*operation);
+        if open.contains(&need) {
+            return Ok(false);
+        }
+        open.push(need);
+        let mut applies = false;
+        let mut all_work = true;
+        for rule in &self.rules {
+            let Node::Operation(found, _) = &rule.pattern else {
+                continue;
+            };
+            if found != operation {
+                continue;
+            }
+            applies |= rule.applies_to(model, operands)?;
+            // The compiler does not try another rule after a rewrite. This does not
+            // work out which rule it tries first, so all rewrites must work.
+            if let Action::Rewrite(node) = &rule.action {
+                all_work &= self.covers_node(model, node, open)?;
+            }
+        }
+        open.pop();
+        Ok(applies && all_work)
     }
 
     /// A constant to which no rule applies, if one is found.
@@ -268,6 +330,35 @@ impl RuleSet {
 }
 
 impl Rule {
+    /// Whether it applies to its operation with these operands, for any values of
+    /// those that are not numbers. It can miss a case, such as a number that the
+    /// replacement calculates.
+    fn applies_to(&self, model: &TargetModel, operands: &[Node]) -> Result<bool, String> {
+        let Node::Operation(_, patterns) = &self.pattern else {
+            return Ok(false);
+        };
+        let mut constants = Constants::new();
+        let mut names = vec![];
+        for (pattern, operand) in patterns.iter().zip(operands) {
+            let fits = match (pattern, operand) {
+                (Node::Register(name), _) if !names.contains(&name) => {
+                    names.push(name);
+                    true
+                }
+                (Node::Constant(name), Node::Number(Number::Literal(number))) => {
+                    // The compiler calculates with signed constants.
+                    let number = i64::from(*number as i32);
+                    constants.insert(name.clone(), number).is_none()
+                }
+                _ => false,
+            };
+            if !fits {
+                return Ok(false);
+            }
+        }
+        Ok(self.into.is_none() && self.applies(model, &constants)?)
+    }
+
     fn answers(&self, need: Need) -> bool {
         let Node::Operation(operation, operands) = &self.pattern else {
             return false;
@@ -288,22 +379,4 @@ impl Rule {
             _ => false,
         }
     }
-}
-
-/// What the operations of a replacement need.
-fn needs_of(node: &Node) -> Vec<Need> {
-    let mut needs = vec![];
-    node.visit(&mut |node| match node {
-        Node::Operation(Operation::Branch, operands) => {
-            if let Node::Operation(Operation::Compare(comparison), _) = operands[0] {
-                needs.push(Need::Branch(comparison));
-            }
-        }
-        Node::Operation(Operation::Value, _) => {}
-        Node::Operation(operation, _) => needs.push(Need::Operation(*operation)),
-        Node::Constant(_) | Node::Number(_) => needs.push(Need::Constant),
-        Node::Symbol(_) => needs.push(Need::Symbol),
-        Node::Register(_) | Node::Fixed(_) | Node::Label(_) => {}
-    });
-    needs
 }

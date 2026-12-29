@@ -287,6 +287,16 @@ pub enum Meaning {
     Branch(Expr),
 }
 
+/// What is undefined for some operands of an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undefined {
+    /// Only the result. The operation does nothing else, so it can run if nothing
+    /// uses its result.
+    Result,
+    /// Everything. The program must never do this, and an instruction may trap.
+    Behavior,
+}
+
 impl Operation {
     pub fn named(name: &str) -> Option<Self> {
         let mut operations = OPERATIONS.iter();
@@ -397,39 +407,66 @@ impl Operation {
     /// When C and LLVM give the operation a result. A rule may do anything in
     /// other cases.
     pub fn is_defined(self, operands: &[Expr]) -> Expr {
+        let condition = self.definedness(operands);
+        condition.map_or(bool_const(true), |(is_defined, _)| is_defined)
+    }
+
+    /// When the operation is defined, and what is undefined otherwise. Returns
+    /// nothing if it is always defined.
+    pub fn definedness(self, operands: &[Expr]) -> Option<(Expr, Undefined)> {
         let operand = |i: usize| operands[i].clone();
         let is = |i: usize, value: u32| equal(operand(i), constant(value.into(), 32));
-        match self {
-            Self::Binary(Binary::DivUnsigned | Binary::RemUnsigned) => not_expr(is(1, 0)),
-            Self::Binary(Binary::DivSigned | Binary::RemSigned) => and_expr(
-                not_expr(is(1, 0)),
-                not_expr(and_expr(is(0, 1 << 31), is(1, u32::MAX))),
-            ),
+        Some(match self {
+            Self::Binary(Binary::DivUnsigned | Binary::RemUnsigned) => {
+                (not_expr(is(1, 0)), Undefined::Behavior)
+            }
+            Self::Binary(Binary::DivSigned | Binary::RemSigned) => {
+                let overflows = and_expr(is(0, 1 << 31), is(1, u32::MAX));
+                let is_defined = and_expr(not_expr(is(1, 0)), not_expr(overflows));
+                (is_defined, Undefined::Behavior)
+            }
             Self::Binary(
                 Binary::ShiftLeft
                 | Binary::ShiftRightLogical
                 | Binary::ShiftRightArithmetic
                 | Binary::ShiftLeftSaturatingUnsigned
                 | Binary::ShiftLeftSaturatingSigned,
-            ) => unsigned_less_than(operand(1), constant(32, 32)),
+            ) => {
+                let is_defined = unsigned_less_than(operand(1), constant(32, 32));
+                (is_defined, Undefined::Result)
+            }
             Self::Unary(Unary::LeadingZerosOfNonzero | Unary::TrailingZerosOfNonzero) => {
-                not_expr(is(0, 0))
+                (not_expr(is(0, 0)), Undefined::Result)
             }
             Self::Ternary(Ternary::ExtractUnsigned | Ternary::ExtractSigned) => {
                 // If the sum overflows, it is less than `lsb`.
                 let end = add(operand(1), operand(2));
-                and_expr(
+                let is_defined = and_expr(
                     unsigned_less_than(operand(1), end.clone()),
                     unsigned_less_than(end, constant(33, 32)),
-                )
+                );
+                (is_defined, Undefined::Result)
             }
             Self::Load { bits, .. } | Self::Store(bits) if bits > 8 => {
                 // Every access is aligned. The legalizer splits others.
                 let zeros = bits.ilog2() as u16 - 3;
-                equal(extract(operand(0), zeros - 1, 0), constant(0, zeros))
+                let is_defined = equal(extract(operand(0), zeros - 1, 0), constant(0, zeros));
+                (is_defined, Undefined::Behavior)
             }
-            _ => bool_const(true),
-        }
+            _ => return None,
+        })
+    }
+
+    /// Whether LLVM ever makes the operation, from LLVM IR or in its own rules for
+    /// gMIR. If not, a rule that selects it has no effect, unless another rule of
+    /// ours makes it.
+    pub fn is_made_by_llvm(self) -> bool {
+        !matches!(
+            self,
+            Self::Binary(
+                Binary::MulCarryless | Binary::DifferenceSigned | Binary::DifferenceUnsigned
+            )
+        )
     }
 }
 
