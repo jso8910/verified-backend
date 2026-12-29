@@ -59,6 +59,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q48](questions.md#q48-may-llvm-move-an-instruction-that-has-undefined-cases), provisional: may LLVM move an instruction that has undefined cases | Nothing for now |
 | [Q49 to Q51](questions.md#q49-to-q51-what-the-prover-refuses), provisional: what the prover refuses | Nothing for now |
 | [Q52](questions.md#q52-copies-of-the-stack-pointer-if-some-registers-cannot-take-part), provisional: copies of the stack pointer | Nothing for now |
+| [Q53](questions.md#q53-loads-into-a-register-that-is-always-0), provisional: loads into a register that is always 0 | Nothing for now |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
@@ -311,6 +312,7 @@ Committed directly to main:
 - 29 December 2026: 28 of 116 runs of C programs on Lanai execute a shift that the manual does not define. See [Q47](questions.md#q47-lanais-shifts-by-a-register-for-amounts-of-32-or-more).
 - 29 December 2026: the work list found programs that do not compile for `toyshort`, because LLVM copies the stack pointer to `lr`. See [Q52](questions.md#q52-copies-of-the-stack-pointer-if-some-registers-cannot-take-part).
 - 29 December 2026: with one build shared by several branches, compare the generated targets with `diff -r` first. If they are identical, the build of the other branch can be used for `mc`, with `VB_BIN`.
+- 29 December 2026: **the first version of the prover accepted a wrong rule**, found by its review before it was merged. A load into a register that is always 0 was not noticed, because `isa-spec` says that it reads nothing. The random tester missed it too. See [Q53](questions.md#q53-loads-into-a-register-that-is-always-0).
 
 ## 7. Summaries
 

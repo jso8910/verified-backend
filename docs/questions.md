@@ -161,6 +161,15 @@ Blocks nothing.
 - **Commit:** `cb6dee0`, with a test in `624dd4a`, on the branch `work-list`.
 - **To undo it:** revert `624dd4a`, then `cb6dee0`. Each has one small conflict, and the text of [verified-backend #29](https://github.com/jso8910/verified-backend/pull/29) says how to solve it. The work list then refuses `toyshort` again. Because `scripts/e2e.sh` generates all ISAs together, no end-to-end test runs until `toyshort` is solved in another way, such as b. So choosing c also needs a decision about `toyshort`.
 
+### Q53. Loads into a register that is always 0
+
+**Provisional since 29 December 2026.** The review of the prover found a wrong rule that was proved: an addition with an extra `lw` into `x0`. `isa-spec` says that such a load reads no memory. RISC-V's manual says that it still accesses the address, so it can trap or read a device. Lanai and `toymixed` have the same problem.
+
+- **a. Refuse such an instruction in every rule, with the reason (chosen).** No useful rule needs one.
+- **b. Describe it exactly in `isa-spec`:** the load happens, and its result is thrown away. The simulator would then also stop at an invalid address. Recommended for later, because it corrects the cause.
+- **Commit:** in a commit of its own on the branch `prover`, named here when it exists.
+- **To undo it:** build b first, then revert that commit.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions
