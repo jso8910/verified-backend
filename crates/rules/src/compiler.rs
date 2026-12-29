@@ -51,7 +51,7 @@ pub enum Register {
 }
 
 /// A `SelectNode`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Tree {
     Operation(Operation, Vec<Rc<Tree>>),
     Value(Register),
@@ -615,21 +615,12 @@ impl<'a> Compiler<'a> {
         is_wide: impl Fn(&Rule) -> bool,
     ) -> Result<Option<String>, String> {
         let prepared = &self.rules[index];
-        let (tree, constants) = self.program(index, &[])?;
+        let (tree, path) = self.own_program(index)?;
         let tree = Rc::new(tree);
         let Tree::Operation(root, _) = &*tree else {
             return Ok(None);
         };
-        let numbered = constants.iter().enumerate();
-        let own = Match {
-            constants: numbered
-                .map(|(index, constant)| (constant.clone(), Number::Constant(name(index))))
-                .collect(),
-            ..Match::default()
-        };
-        let [Some(mut path), _] =
-            self.split_by_rule(everything(constants.len()), prepared, &own)?
-        else {
+        let Some(mut path) = path else {
             return Ok(Some("no constants meet its conditions".into()));
         };
         for other in &self.rules[..index] {
@@ -645,11 +636,64 @@ impl<'a> Compiler<'a> {
             for found in other.matches(&tree)? {
                 match self.split_by_rule(path, other, &found)? {
                     [_, Some(rest)] => path = rest,
+                    [_, None] if self.can_reverse(index)? => return Ok(None),
                     [_, None] => return Ok(Some("another rule always comes first".into())),
                 }
             }
         }
         Ok(None)
+    }
+
+    /// The program that a rule's pattern describes, and for which constants the rule
+    /// applies to it, if there are any.
+    fn own_program(&self, index: usize) -> Result<(Tree, Option<Path>), String> {
+        let (tree, constants) = self.program(index, &[])?;
+        let path = everything(constants.len());
+        let [path, _] = self.split_by_own(path, index, &constants)?;
+        Ok((tree, path))
+    }
+
+    /// The part of the path for which a rule applies to its own program, whose
+    /// constants have these names in the rule.
+    fn split_by_own(
+        &self,
+        path: Path,
+        index: usize,
+        constants: &[String],
+    ) -> Result<[Option<Path>; 2], String> {
+        let numbered = constants.iter().enumerate();
+        let constants =
+            numbered.map(|(index, constant)| (constant.clone(), Number::Constant(name(index))));
+        let own = Match {
+            constants: constants.collect(),
+            ..Match::default()
+        };
+        self.split_by_rule(path, &self.rules[index], &own)
+    }
+
+    /// Whether `RuleSelector::oppositeBranch` can take the rule. It does when LLVM
+    /// turns around a branch that another rule selected.
+    fn can_reverse(&self, index: usize) -> Result<bool, String> {
+        let is_select = |rule: &Prepared| matches!(rule.rule.action, Action::Select(_));
+        let (tree, Some(path)) = self.own_program(index)? else {
+            return Ok(false);
+        };
+        if tree.root() != Some(Operation::Branch) || !is_select(&self.rules[index]) {
+            return Ok(false);
+        }
+        let reversed = reversed(&tree);
+        for (other, prepared) in self.rules.iter().enumerate() {
+            if !prepared.rule.serves(Operation::Branch) || !is_select(prepared) {
+                continue;
+            }
+            let (tree, constants) = self.program(other, &[])?;
+            if tree == reversed
+                && let [Some(_), _] = self.split_by_own(path.clone(), other, &constants)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The part of the path for which a rule applies to a tree that its pattern
@@ -771,13 +815,7 @@ impl Selector<'_> {
 
     /// `RuleSelector::branch`, which needs no jump after it here.
     fn branch(&mut self, tree: &Rc<Tree>, state: State) -> Result<Vec<State>, String> {
-        let Tree::Operation(operation, operands) = &**tree else {
-            unreachable!("the root is a branch");
-        };
-        let opposite = Rc::new(Tree::Operation(
-            *operation,
-            vec![opposite(&operands[0]), operands[1].clone()],
-        ));
+        let opposite = Rc::new(reversed(tree));
         let mut failed = vec![];
         for state in self.apply_rules(tree, None, state)?.failed {
             failed.extend(self.apply_rules(&opposite, None, state)?.failed);
@@ -1272,6 +1310,15 @@ fn replacement_of(node: &Node, found: &Match) -> Result<Rc<Tree>, String> {
         Node::Symbol(_) => Rc::new(Tree::Symbol),
         Node::Label(_) => Rc::new(Tree::Label),
     })
+}
+
+/// The branch that jumps exactly if this one does not.
+fn reversed(tree: &Tree) -> Tree {
+    let Tree::Operation(operation, operands) = tree else {
+        unreachable!("the root is a branch");
+    };
+    let operands = vec![opposite(&operands[0]), operands[1].clone()];
+    Tree::Operation(*operation, operands)
 }
 
 /// The comparison that is true exactly if this one is not.

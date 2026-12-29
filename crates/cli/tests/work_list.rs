@@ -145,7 +145,7 @@ fn frame_entries() {
             // Nor is one that does not reach all saved registers.
             (
                 &["select load32_offset"],
-                "select load32_offset\n (load32 (add $a #c))\n if c >= 0 && c <= 16\n \
+                "select load32_offset\n (load32 (add $a #c))\n if c >= 0 && c <= 20\n \
                  LW rd=$dst imm=c ra=$a",
                 &["loading a register near `r14`"],
             ),
@@ -156,6 +156,25 @@ fn frame_entries() {
                  MOV rd=$more ra=$high\n ORI rd=$dst ra=$more imm=reloc(\"%lo\", @s)",
                 &["the address of a far jump"],
             ),
+        ],
+    );
+    // The slots for a long jump are above those of the scavenger, and above a gap
+    // that aligns the frame to 16 bytes.
+    let up_to = |limit| {
+        format!(
+            "select load32_offset\n (load32 (add $a #c))\n if c >= 0 && c <= {limit}\n \
+             LW rd=$dst offset=c rs1=$a"
+        )
+    };
+    let near = [
+        "loading a register near `sp`",
+        "loading a register near `s0`",
+    ];
+    check(
+        "rv32im",
+        &[
+            (&["select load32_offset"], &up_to(24), &near),
+            (&["select load32_offset"], &up_to(28), &near[..1]),
         ],
     );
     check(
@@ -336,6 +355,38 @@ fn warnings_about_unused_rules() {
         assert!(warning(inside, "inside").unwrap().contains("`load32`"));
         let inside = "rewrite inside\n (add (rotl $a 3) $b)\n (add $b $a)\n";
         assert!(warning(inside, "inside").unwrap().contains("`rotl`"));
+        Ok(())
+    })
+    .unwrap();
+    // LLVM turns a branch around with the rule for the opposite comparison. The
+    // rule for `ltu` comes before the one for `gtu` otherwise.
+    with_model("or1k", |model, _| {
+        let all = text("or1k");
+        let is_unused = |text: &str, rule: &str| {
+            let list = list(model, text);
+            list.warnings.iter().any(|warning| warning.rule == rule)
+        };
+        assert!(!is_unused(&all, "branch_gtu"));
+        assert!(!is_unused(&all, "branch_geu"));
+        assert!(is_unused(
+            &without(&all, &["select branch_leu"]),
+            "branch_gtu"
+        ));
+        // Not for constants that the opposite rule does not have.
+        let equal = |name: &str, comparison: &str, condition: &str, form: &str| {
+            format!(
+                "select {name}\n (branch ({comparison} $a #c) @l)\n if {condition}\n \
+                 {form} ra=$a imm=c\n BF target=@l\n\n"
+            )
+        };
+        let few = |condition: &str| {
+            let left = without(&all, &["select branch_ne_constant"]);
+            let eq = equal("few_eq", "eq", "c > 5 && c < 9", "SFEQI");
+            let ne = equal("few_ne", "ne", condition, "SFNEI");
+            is_unused(&format!("{left}\n\n{ne}{eq}"), "few_eq")
+        };
+        assert!(!few("c == 6"));
+        assert!(few("c == 9"));
         Ok(())
     })
     .unwrap();

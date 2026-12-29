@@ -520,9 +520,7 @@ impl Wants<'_> {
         let return_address = self.return_address();
 
         // The prologue saves registers right above the stack pointer. A stack
-        // that is aligned can have a gap below them. The slots of the scavenger
-        // and for long jumps are above the frame's base too, after the arguments
-        // of calls. There are five.
+        // that is aligned can have a gap below them.
         let is_saved = |register: &ArchitecturalRegister| {
             let role = abi.registers.get(*register);
             role.is_some_and(|role| role.preservation == Preservation::Callee)
@@ -532,9 +530,14 @@ impl Wants<'_> {
         let saved = roles.filter(is_saved).count() as i64;
         let [special_fp, _] = self.special();
         let with_fp: Vec<_> = any.iter().copied().chain(special_fp).collect();
-        let near_sp = (4 * saved + alignment - 8).max(16);
+        let last_saved = 4 * saved + alignment - 8;
+        // LLVM puts the scavenger's three slots at the base of the frame, then a
+        // gap that aligns the frame, then the two for long jumps. The arguments
+        // of calls lie below all of them, and are not included here.
+        let last_slot = 3 * 4 + (alignment - 4) + 4;
+        let near_sp = last_saved.max(last_slot);
         let mut entries = vec![];
-        for (base, limit) in [(sp, near_sp), (fp, 16)] {
+        for (base, limit) in [(sp, near_sp), (fp, last_slot)] {
             let is_known = |register: &ArchitecturalRegister| {
                 *register != base && return_address != Some(*register)
             };
