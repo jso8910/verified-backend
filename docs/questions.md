@@ -6,32 +6,42 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## For phase B, the selection harness
 
-### Q26. More test programs
+### Q28. Groups of similar programs
 
-More programs than Embench are needed, [as decided](decisions.md#harnesses-for-the-llm). Which ones? Claude compiled the first two sets below for RV32IM at `-O2` with an existing build of our backend. **Nothing was run yet, and no other ISA was tried.**
+The benchmark is Embench and TACLeBench, and [a whole group is either visible or hidden](decisions.md#test-programs). These are the proposed groups. They come from what the programs do, and from a comparison of how much code they share.
 
-| Set | For | Result |
+| Group | Embench | TACLeBench |
 |---|---|---|
-| [GCC's torture tests](https://github.com/llvm/llvm-test-suite), LLVM's copy | Correctness. 1514 small programs about difficult parts of C, each of which checks itself. | 1323 compile, and 1259 of them need nothing beyond our small C library. The others mostly use what version 1 leaves out, such as inline assembly, vectors and 128-bit floating point, or extensions that Clang does not have. |
-| [TACLeBench](https://github.com/tacle/tacle-bench) | Speed and correctness. 57 programs for embedded systems, such as JPEG, GSM, H.264 and AES. | All 57 compile, and need only `memcpy`. |
-| [Csmith](https://github.com/csmith-project/csmith) | Correctness. Generates random C programs, so there is no end of them. | Not tried |
+| State machine from the same generator | `statemate` | `statemate` |
+| Petri net | `nsichneu` | `petrinet` |
+| AES | `nettle-aes` | `rijndael_enc`, `rijndael_dec` |
+| Cryptographic hashes | `md5sum`, `nettle-sha256` | `md5`, `sha` |
+| ADPCM sound |  | `adpcm_enc`, `adpcm_dec`, `g723_enc` |
+| GSM sound |  | `gsm_enc`, `gsm_dec` |
+| Huffman coding | `huffbench` | `huff_enc`, `huff_dec` |
+| Matrix multiplication | `matmult-int` | `matrix1` |
+| Linear equations and matrix inversion | `ud` | `ludcmp`, `minver` |
+| Sorting | `wikisort`, `sglib-combined` | `bsort`, `insertsort`, `bitonic`, `quicksort` |
+| The same mathematics library |  | `cosf`, `cubic`, `isqrt` |
+| Degrees and radians |  | `deg2rad`, `rad2deg` |
+| Signal filters, and the transform that `edn` also has | `edn` | `fir2dim`, `iir`, `filterbank`, `lms`, `complex_updates`, `jfdctint` |
+| Small recursive functions |  | `fac`, `recursion` |
+| Parts of the same JPEG library |  | `cjpeg_transupp`, `cjpeg_wrbmp` |
 
-- **a. The first two now, and Csmith as a unit of its own in phase B (recommended).** Embench and TACLeBench together are then the benchmark, about 76 programs, and half of all of them are hidden. A list names each program that is left out, with the reason.
-- **b. Only the first two.**
-- **c. Others**, such as BEEBS, from which much of Embench comes, or CoreMark, which is a single program.
+The other 30 programs are groups of their own, so there are 45 groups for 76 programs:
 
-Like Embench, they are downloaded at a fixed revision and stay outside this repository. TACLeBench has no license for the whole collection. Each program names its own, some of them the GPL.
+- **Embench:** `aha-mont64`, `crc32`, `depthconv`, `picojpeg`, `qrduino`, `slre`, `tarfind`, `xgboost`
+- **TACLeBench:** `lift`, `powerwindow`, `binarysearch`, `bitcount`, `countnegative`, `fft`, `pm`, `prime`, `st`, `ammunition`, `anagram`, `audiobeam`, `dijkstra`, `epic`, `fmref`, `h264_dec`, `mpeg2`, `ndes`, `susan`, `cover`, `duff`, `test3`
 
-Blocks the measurements in `compile`, and the choice of hidden programs.
+Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are left out, because they are made of several tasks. `md5sum` runs only on little-endian ISAs.
 
-### Q27. Prefetching
+Also recommended:
 
-`__builtin_prefetch` only suggests that memory will be needed soon. Today it is an error, like [other rare operations](decisions.md#applying-rules-). Six of GCC's tests use it.
+- Inside a group, the programs are first combined by their own geometric mean, so that each group counts once.
+- The programs in `tests/c` do not count in the mean. They test correctness, and agents can still see their numbers.
+- The hidden half is chosen once, for all ISAs and runs, after programs that are too slow were left out.
 
-- **a. Ignore it (recommended).** The program stays correct.
-- **b. Keep the error.**
-
-Blocks nothing.
+Blocks the choice of hidden programs, in phase B.
 
 ## For the first runs, step 5
 
