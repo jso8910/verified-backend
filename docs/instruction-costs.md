@@ -52,7 +52,7 @@ The ARM7TDMI. The manual counts sequential (S), non-sequential (N) and internal 
 | Any other instruction that writes the PC | 2 more | + S + N |
 | Any instruction whose condition is false | 1 | S |
 
-`m` depends on the last factor: 1 if it fits in 8 bits, 2 for 16, 3 for 24, and otherwise 4. A leading sign counts like leading zeros. The table shows m = 2, which is used until the real sizes are measured. [After that](decisions.md#costs-of-instructions), the simulator uses the exact m, and a comparison of two sides of a rule the average.
+`m` depends on the last factor: 1 if it fits in 8 bits, 2 for 16, 3 for 24, and otherwise 4. For `umull` and `umlal`, only leading zeros count. For the others, leading ones count too, as in a small negative number (ARM7TDMI data sheet, section 4.8.3, corrected on 29 December 2026). The table shows m = 2, which is used until the real sizes are measured. [After that](decisions.md#costs-of-instructions), the simulator uses the exact m, and a comparison of two sides of a rule the average.
 
 Source: ARM7TDMI Technical Reference Manual, ARM DDI 0210C, Table 6-23 on pages 6-28 and 6-29. `bx` is from section 6.4.
 
@@ -64,12 +64,12 @@ The OR1200, the original open core.
 |---|---|---|
 | Calculations, comparisons, shifts and rotations | 1 | 1 |
 | `l.mul` and other multiplications | 3 | 3 |
-| `l.div`, `l.divu` | 32 | Not implemented |
+| `l.div`, `l.divu` | 32 | 32 |
 | Loads | 2 | 2, if the cache has the data |
 | Stores | 1 | 1, if the cache has the data |
 | Jumps and branches | 1 | "Others: 1". The delay slot counts on its own. |
 
-Source: OpenRISC 1200 IP Core Specification, revision 0.6 preliminary, April 2001, Table 8 on page 31, and the text on the load/store unit. This revision cannot divide. The 32 comes from the documentation of the newer mor1kx core, "Serial, 32-cycle serial division", revision `e0b2993`. The same page describes a multiplier with three cycles, like the OR1200.
+Source: OpenRISC 1200 IP Core Specification (preliminary draft) in [openrisc/or1200](https://github.com/openrisc/or1200), revision `83ac6b4`, `doc/openrisc1200_spec.pdf` (version 0.13), Table 3.2 on page 16, and sections 3.2.4 and 3.3.1 for loads and stores. All numbers were checked against it on 29 December 2026. A multiplication can also take 32 cycles if the core is built with the serial multiplier. The default is the parallel one (`rtl/verilog/or1200_defines.v`).
 
 ### Lanai
 

@@ -286,6 +286,32 @@ fn registers_are_shared_only_when_free() {
     );
 }
 
+/// Expressions of any depth must not fill the stack of the program.
+#[test]
+fn deep_expressions_are_refused() {
+    let check = |pattern: &str, condition: &str| {
+        let text = format!("rewrite deep\n {pattern}\n if {condition}\n $a");
+        check(toymin(), &text)
+    };
+    let nested = |n: usize| format!("{}$a{}", "(xor ".repeat(n), " $b)".repeat(n));
+    let conditions = [
+        |n: usize| format!("{}1{}", "(".repeat(n), ")".repeat(n)),
+        |n: usize| format!("{}1", "-".repeat(n)),
+        |n: usize| format!("1{}", " + 1".repeat(n)),
+        |n: usize| format!("{}1{}", "sext(".repeat(n), ", 8)".repeat(n)),
+    ];
+    let is_too_long = |result: Result<(), String>| {
+        result.is_err_and(|error| error.contains("at most 500 are allowed"))
+    };
+    assert!(is_too_long(check(&nested(200_000), "1")));
+    // The deepest ones that are allowed.
+    assert!(!is_too_long(check(&nested(124), "1")));
+    for (condition, most) in conditions.iter().zip([249, 498, 249, 99]) {
+        assert!(is_too_long(check("(xor $a $b)", &condition(200_000))));
+        assert!(!is_too_long(check("(xor $a $b)", &condition(most))));
+    }
+}
+
 #[test]
 fn refused_before_any_test() {
     let cases = [
