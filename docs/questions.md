@@ -63,6 +63,17 @@ Blocks nothing.
 - **Commit:** `5f01a9f` on the branch `operation-catalogue`, not merged yet.
 - **To undo it:** remove three rows of `operation.rs` and of the table in `docs/rules.md`.
 
+### Q42. Bit fields outside their range
+
+**Provisional since 29 December 2026.** `bfxu` and `bfxs` take some bits out of a number. LLVM's documentation says which positions and widths are allowed, but not what happens with others. LLVM itself only makes constants inside the range, so nothing depends on this today.
+
+- **a. Outside the range, the result is undefined (chosen).** So a rule for `bfxu` may give any result there, but must not trap, and a rewrite must not use such a value.
+- **b. The behavior is undefined.** A rule for `bfxu` could then trap there.
+
+- **Why:** a is stricter for the rules that select these operations. LLVM's own code also treats them as operations without side effects.
+- **Commit:** on the branch `operation-catalogue`, since `2dc414f`.
+- **To undo it:** change the two operations in `Operation::definedness` and their rows in `docs/rules.md`.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions
