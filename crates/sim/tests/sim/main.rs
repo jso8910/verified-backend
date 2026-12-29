@@ -272,6 +272,10 @@ fn calls_must_follow_the_abi() {
         Inst("ADDI", &[Value(1), Value(1), Value(1)]),
         Inst("JR", &[Value(15)]),
         Inst("SB", &[Value(1), Value(5), Value(14)]),
+        Label("keeps_stack"),
+        Inst("LBU", &[Value(1), Value(5), Value(14)]),
+        Inst("JR", &[Value(15)]),
+        Inst("SB", &[Value(1), Value(5), Value(14)]),
         Label("exits"),
         ZERO,
         Inst("SW", &[Value(0), Value(at(EXIT)), Value(13)]),
@@ -284,11 +288,19 @@ fn calls_must_follow_the_abi() {
     let sum = call("sum", &[40, 2]).unwrap();
     assert_eq!((sum.results[0], sum.steps), (42, 7));
 
+    // Also a load and a store of the same byte.
+    let place = STACK_TOP - 256 + 5;
+    assert_eq!(
+        call("keeps_stack", &[]).unwrap().accesses,
+        [(place, 1), (place, 1)]
+    );
+    // It saves a register and restores it.
+    assert_eq!(sum.accesses, [(STACK_TOP - 260, 4); 2]);
+
     let reason = |name| call(name, &[9]).unwrap_err().reason;
     assert_eq!(reason("saved_register"), Reason::Register("r7".into()));
     assert_eq!(reason("stack_pointer"), Reason::Register("r14".into()));
-    let changed = STACK_TOP - 256 + 5;
-    assert_eq!(reason("callers_stack"), Reason::Stack(changed));
+    assert_eq!(reason("callers_stack"), Reason::Stack(place));
     assert_eq!(reason("exits"), Reason::Exited(9));
 }
 

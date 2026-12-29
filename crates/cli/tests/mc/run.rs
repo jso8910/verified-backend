@@ -466,6 +466,18 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
     let mut tests = vec![];
     for level in ["-O0", "-O1", "-O2", "-Os"] {
         let objects = compile_c(tools, &format!("program{level}-"), &files, &[level]);
+        // Debug information must not change the program.
+        for option in ["-g", "-gline-tables-only"] {
+            let debug = compile_c(tools, &format!("debug{level}-"), &files, &[level, option]);
+            for (object, debug) in objects.iter().zip(debug) {
+                // A program that does not compile fails below.
+                let Ok(object) = object else { continue };
+                let debug = debug.unwrap_or_else(|error| panic!("{error}"));
+                let name = debug.display();
+                let same = fs::read(object).unwrap() == fs::read(&debug).unwrap();
+                assert!(same, "{name} is another program with {option}");
+            }
+        }
         for ((file, object), expected) in files.iter().zip(objects).zip(&expected) {
             tests.push(Test {
                 name: format!("{}{level}", stem(file)),

@@ -14,6 +14,19 @@ If you are not sure whether something is a design decision, it is one. This hold
 
 After the designer decides, record the decision in docs/decisions.md with its date, in the same change as the code.
 
+## MicroBlaze is off limits
+
+**⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs.
+
+This holds for every agent and subagent, so repeat it in the instructions of each one:
+
+- Do not read, search for or ask about its manual, specification, tests, results or other backends, and do not use what you know about it from your training. Do not open its folders.
+- The author and the reviewer of the specification do not work on the tool, before or afterwards.
+- No details about it in commit messages, pull requests, [the progress log](docs/progress.md) or messages to other agents. Link to the file with the warning instead.
+- If you see something by accident, stop reading and report it at once. It goes in [the log of exceptions](docs/decisions.md#log-of-exceptions), and the designer hears about it.
+
+[The rules](docs/decisions.md#the-isa-that-nobody-used) have no details, so everybody may read them.
+
 ## Rules
 
 - The rule-writing LLM submits data through the tool: rules, instruction sequences and choices from fixed lists. It never writes C++, TableGen or Rust, and never edits files. This limit does not apply to agents developing the tool itself.
