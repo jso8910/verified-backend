@@ -479,6 +479,20 @@ plan for phase B and docs/trust.md. If something here contradicts another decisi
 be built this way, ask me before you change it.
 ~~~
 
+### The usage limit
+
+Given on 29 December 2026 at about 16:18, word for word:
+
+> The 5-hour limit is at 71% at 16:18, and probably runs out between 17:20 and 17:40. It resets at 18:00. The weekly limit is at 30% and resets on Thursday at 9:00.
+>
+> - By 17:15, every agent commits its work on its branch and writes down its next step.
+> - Until 18:00, start no new agents and no new large reviews. Finish #36 and what the next merges need first.
+> - Put long tests into the queue before 17:15, so that they run while the agents cannot work. They write their results to files.
+> - After 18:00, check which agents stopped, and continue them where they were. Do not start them again from the beginning.
+> - For the weekly limit: agents wait for a test with one notification instead of checking again and again, and small follow-up tasks do not get an agent of their own.
+
+The next step of each agent is in `target/agent-tasks/next-steps/` of the main checkout, one file for each branch.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
