@@ -484,7 +484,7 @@ fn check_moves(model: &TargetModel, machine_number: u16, tools: &Tools) {
         if writes {
             assert_eq!(count, 2, "{opcode} moved:\n{}", run.output);
             writes_more += 1;
-        } else if form.encoding.undefined.is_empty() {
+        } else if facts.undefined.is_empty() {
             assert_eq!(count, 1, "{opcode} did not move:\n{}", run.output);
             moved += 1;
         } else {

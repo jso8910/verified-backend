@@ -1,8 +1,10 @@
 //! Runs LLVM's tools and reads what they write.
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
 };
 
 use isa_abi::Abi;
@@ -53,6 +55,51 @@ impl Run {
     }
 }
 
+/// The most data that a program may have, in bytes.
+const MEMORY: u64 = 4 << 30;
+
+/// Runs a program that must neither use up the computer's memory nor run
+/// forever. If it does, this is an error that names the program and its
+/// arguments, and so the file that it was working on.
+///
+/// The limit is for data and not for addresses, because QEMU reserves 4 GB of
+/// addresses for a 32-bit program without using them.
+pub fn run_limited<A: AsRef<OsStr>>(
+    program: &Path,
+    arguments: impl IntoIterator<Item = A>,
+    seconds: u32,
+) -> Result<Output, String> {
+    let mut command = Command::new("timeout");
+    // Finding the names for LLVM's stack traces takes longer than all the rest.
+    command.env("LLVM_DISABLE_SYMBOLIZATION", "1");
+    command.args([
+        "--kill-after=5",
+        &seconds.to_string(),
+        "prlimit",
+        "--core=0",
+    ]);
+    command.arg(format!("--data={MEMORY}")).arg(program);
+    command.args(arguments);
+    let output = command.output().map_err(|error| error.to_string())?;
+    // `timeout` ends with this status only if the time is over.
+    match output.status.code() {
+        Some(124 | 137) => Err(format!("more than {seconds} seconds: {command:?}")),
+        _ => Ok(output),
+    }
+}
+
+#[test]
+fn programs_have_limits() {
+    let shell = |script, seconds| run_limited(Path::new("sh"), ["-c", script], seconds);
+    let limits = shell("ulimit -d; ulimit -c", 10).unwrap();
+    assert_eq!(limits.stdout, format!("{}\n0\n", MEMORY >> 10).as_bytes());
+    let error = shell("sleep 9", 1).unwrap_err();
+    assert!(error.starts_with("more than 1 seconds") && error.contains("sleep 9"));
+    // A program that a signal ends has not used up its time.
+    let killed = shell("kill -KILL $$", 10).unwrap();
+    assert_eq!(killed.status.code(), None);
+}
+
 impl Tools {
     pub fn new(model: &TargetModel, machine_number: u16) -> Self {
         let mut abi = model.abi.clone();
@@ -79,19 +126,17 @@ impl Tools {
         path
     }
 
-    /// Panics if the tool crashes.
+    /// Panics if the tool crashes or exceeds a limit.
     pub fn run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Run {
         let run = self.try_run(tool, arguments, files);
         run.unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// Returns an error if the tool crashes.
+    /// Returns an error if the tool crashes or exceeds a limit.
     pub fn try_run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
-        let mut command = Command::new(self.bin.join(tool));
-        // Finding the names for a stack trace takes longer than all the rest.
-        command.env("LLVM_DISABLE_SYMBOLIZATION", "1");
-        let output = command.args(arguments).args(files).output();
-        let output = output.unwrap_or_else(|error| panic!("{tool}: {error}"));
+        let arguments = arguments.iter().map(OsStr::new);
+        let arguments = arguments.chain(files.iter().map(|file| file.as_os_str()));
+        let output = run_limited(&self.bin.join(tool), arguments, 120)?;
         let text = |bytes| String::from_utf8(bytes).unwrap();
         let run = Run {
             success: output.status.success(),
@@ -103,7 +148,10 @@ impl Tools {
         let is_verifier = run.errors.contains("*** Bad machine code");
         let crashed = output.status.code().is_none() && !is_verifier;
         match crashed {
-            true => Err(format!("{tool} crashed: {}", run.errors)),
+            true => Err(format!(
+                "{tool} {files:?} crashed, {}: {}",
+                output.status, run.errors
+            )),
             false => Ok(run),
         }
     }

@@ -2,7 +2,11 @@
 # Checks the programs in tests/c on this machine: no warnings, no mistakes that
 # Clang's sanitizers find, and the same output from every build.
 set -eu
+[ "${VB_HEAVY-}" ] || exec "$(dirname "$0")/heavy.sh" "$0" "$@"
 cd "$(dirname "$0")/../tests/c"
+# The sanitizers reserve terabytes of memory that they never use, so a limit for
+# each process would refuse them. The one for all of them together still holds.
+ulimit -S -d unlimited
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
@@ -12,8 +16,8 @@ check() {
     build() {
         name=$out/$program.$1
         shift
-        clang -std=gnu17 -DVB_HOST -Wall -Wextra -Werror "$@" \
-            runtime.c "$program.c" -lm -o "$name" && "$name" >"$name.out"
+        timeout 120 clang -std=gnu17 -DVB_HOST -Wall -Wextra -Werror "$@" \
+            runtime.c "$program.c" -lm -o "$name" && timeout 60 "$name" >"$name.out"
     }
     build plain -O0 && build fast -O2 -funsigned-char &&
         build memory -O1 -fsanitize=memory &&

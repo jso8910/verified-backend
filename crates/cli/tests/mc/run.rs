@@ -3,7 +3,6 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -18,7 +17,7 @@ use sim::{Caller, Exit, Program};
 
 use crate::{
     codegen::return_mir,
-    tools::{ElfFile, Tools},
+    tools::{ElfFile, Tools, run_limited},
 };
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
@@ -291,9 +290,7 @@ impl Machine<'_> {
                 let mut permissions = fs::metadata(program).unwrap().permissions();
                 permissions.set_mode(0o755);
                 fs::set_permissions(program, permissions).unwrap();
-                let mut command = Command::new("timeout");
-                let run = command.args(["60", qemu.command]).arg(program).output();
-                let run = run.map_err(|error| error.to_string())?;
+                let run = run_limited(Path::new(qemu.command), [program], 60)?;
                 match run.status.code() {
                     Some(status) => Ok(Exit {
                         status: status as u32,
@@ -311,8 +308,8 @@ impl Machine<'_> {
 pub struct Test {
     pub name: String,
     pub objects: Result<Vec<PathBuf>, String>,
-    /// What it should print, if that matters.
-    pub expected: Option<Vec<u8>>,
+    /// What it should print, if that matters, or why this is not known.
+    pub expected: Option<Result<Vec<u8>, String>>,
     /// For the linker.
     pub options: &'static [&'static str],
     pub left_out: Option<LeftOut>,
@@ -324,15 +321,17 @@ impl Test {
         if exit.status != 0 {
             return Err(format!("exit status {}", exit.status));
         }
-        if let Some(expected) = &self.expected
-            && *expected != exit.output
-        {
-            let texts = [&exit.output, expected].map(|text| String::from_utf8_lossy(text));
-            let mut lines = texts[0].lines().zip(texts[1].lines());
-            let different = lines.find(|(a, b)| a != b);
-            return Err(format!("wrong output: {different:?}"));
+        let Some(expected) = &self.expected else {
+            return Ok(());
+        };
+        let expected = expected.as_ref()?;
+        if *expected == exit.output {
+            return Ok(());
         }
-        Ok(())
+        let texts = [&exit.output, expected].map(|text| String::from_utf8_lossy(text));
+        let mut lines = texts[0].lines().zip(texts[1].lines());
+        let different = lines.find(|(a, b)| a != b);
+        Err(format!("wrong output: {different:?}"))
     }
 
     /// What to report about a result, if anything.
@@ -350,7 +349,7 @@ fn bad_results_are_problems() {
     let test = |expected: Option<&[u8]>, left_out: bool| Test {
         name: String::new(),
         objects: Ok(vec![]),
-        expected: expected.map(Vec::from),
+        expected: expected.map(|output| Ok(output.to_vec())),
         options: &[],
         left_out: left_out.then(|| LeftOut {
             group: "Left out".to_owned(),
@@ -484,16 +483,28 @@ pub fn stem(file: &Path) -> &str {
 }
 
 /// Compiles C files for this machine, runs the program and returns what it prints.
-pub fn host_output(tools: &Tools, name: &str, files: &[PathBuf], options: &[&str]) -> Vec<u8> {
+pub fn host_output(
+    tools: &Tools,
+    name: &str,
+    files: &[PathBuf],
+    options: &[&str],
+) -> Result<Vec<u8>, String> {
     let program = tools.path(&format!("host-{name}"));
-    let mut clang = Command::new("clang");
-    clang.args(["-std=gnu17", "-DVB_HOST", "-O1", "-w", "-o"]);
-    clang.arg(&program).args(options).args(files);
-    clang.arg(format!("{PROGRAMS}/runtime.c")).arg("-lm");
-    assert!(clang.status().unwrap().success(), "{name}");
-    let run = Command::new(program).output().unwrap();
-    assert!(run.status.success(), "{name}: {}", run.status);
-    run.stdout
+    let runtime = format!("{PROGRAMS}/runtime.c");
+    let mut arguments = vec!["-std=gnu17", "-DVB_HOST", "-O1", "-w"];
+    arguments.extend(options);
+    arguments.extend(files.iter().map(|file| file.to_str().unwrap()));
+    arguments.extend([&runtime, "-lm", "-o", program.to_str().unwrap()]);
+    let clang = run_limited(Path::new("clang"), arguments, 120)?;
+    if !clang.status.success() {
+        let errors = String::from_utf8_lossy(&clang.stderr);
+        return Err(format!("on this machine: {errors}"));
+    }
+    let run = run_limited(&program, [""; 0], 60)?;
+    match run.status.success() {
+        true => Ok(run.stdout),
+        false => Err(format!("on this machine: {}", run.status)),
+    }
 }
 
 /// Compiles the programs in `tests/c` for the target and for this machine, and
@@ -560,7 +571,7 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) {
             tests.push(Test {
                 name: format!("{name}{level}"),
                 objects: objects.map(|objects| [objects, common.clone()].concat()),
-                expected: Some(vec![]),
+                expected: Some(Ok(vec![])),
                 options: &[],
                 left_out: None,
             });

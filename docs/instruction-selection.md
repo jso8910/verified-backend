@@ -41,7 +41,7 @@ Stack frames, spills and copies use the same class, `RuleSelector`, later in the
 
 After selection, LLVM may move an instruction to where it runs although the program would have skipped it. In a test, it moved Lanai's shift out of a loop that first checks the amount. That is wrong if the ISA's manual [does not define](rules.md#what-the-tool-works-out-itself) the instruction for some values.
 
-So the generator sets LLVM's flag `hasSideEffects` for these instructions, and for pseudo-instructions that contain one (provisional, [Q48](questions.md)). They are OpenRISC's `l.div` and `l.divu`, Lanai's 32 forms of a shift by a register, and ARM's `ldm` and `stm`, which had it before. The price is that LLVM does not move, share or delete them, nor put them into delay slots.
+So the generator sets LLVM's flag `hasSideEffects` for these instructions, and for pseudo-instructions that contain one ([decision](decisions.md#may-llvm-move-such-instructions)). They are OpenRISC's `l.div` and `l.divu`, Lanai's 27 forms of a shift by a register, and ARM's `ldm` and `stm`, which had it before. An instruction does not count if its undefined cases can never happen, such as five loads and stores of Lanai that shift by a register that is always 0. The price is that LLVM does not move, share or delete them, nor put them into delay slots.
 
 These passes of LLVM 23.1.7 can run an instruction where it did not run before. All of them respect the flag:
 
@@ -57,6 +57,7 @@ BranchFolding moves an instruction before a branch only if both following blocks
 These tests notice a missing flag:
 
 - `codegen_scaffolding` on Lanai, for MachineCSE and its shifts by a register.
+- `checks_before_operations` on Lanai, where a missing flag gives a wrong program.
 - Two unit tests in `crates/emit`, for the generated descriptions: `undefined_cases_are_side_effects` for OpenRISC's division, and `keeps_undefined_cases_behind_their_checks` for a pseudo-instruction that contains one.
 
 Check this table again when LLVM changes.
@@ -78,7 +79,7 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | Test | What it checks |
 |---|---|
 | `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. Some keep more products alive than there are registers, with three of LLVM's register allocators, and must reach every instruction of the rules whose registers must differ. |
-| `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops at an instruction that the manual does not define. This cannot notice a missing [flag](#instructions-with-undefined-cases) today: Lanai's rules limit the amount, so a shift that LLVM moves is still defined, and OpenRISC's division writes a flag, so MachineCSE does not move it. |
+| `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops at an instruction that the manual does not define. Lanai's rules limit the amount of a shift, so one that LLVM moves is still defined. So the test removes this limit after selection and runs the loops again. Then only the [flag](#instructions-with-undefined-cases) keeps them right. On OpenRISC, the test cannot notice a missing flag: the division also writes a flag of the processor, so MachineCSE does not move it. |
 | `codegen_scaffolding` | Among other things, that MachineCSE moves every calculation with two operands before a check, except those with undefined cases and those that write another register, such as flags |
 | `special_operations` | [Special integer operations](work-list.md#the-catalogue), such as counting zeros, with special and random operands. The meanings in `crates/rules` give the expected results. An operation must stay after the legalizer exactly if there is a rule. For OpenRISC and Lanai, C code must use the instructions of the rules. |
 | `fixed_point` | Fixed-point operations, which have no rules: [two give the right results, and the others are errors](work-list.md#the-catalogue) |

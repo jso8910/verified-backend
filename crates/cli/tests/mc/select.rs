@@ -629,7 +629,11 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
 
 /// LLVM keeps an operation behind a check of its operand. The simulator stops at
 /// an instruction that the manual does not define.
-pub fn check_checks(model: &TargetModel, tools: &Tools) {
+///
+/// The rules of Lanai limit the distance of a shift, so that it is defined even
+/// if LLVM moves it. So the functions are compiled a second time without this
+/// limit. Then only LLVM's flag keeps the shift behind its check.
+pub fn check_checks(isa: &str, model: &TargetModel, tools: &Tools) {
     let library = run::library(tools, "checks-", &[]);
     let source = fs::read_to_string(fixture("checks.ll")).unwrap();
     type Calculate = fn(u32, u32) -> u32;
@@ -638,10 +642,8 @@ pub fn check_checks(model: &TargetModel, tools: &Tools) {
         ("shift_left", |a, b| a << b, [0..32, 0..21]),
         ("shift_right", |a, b| a >> b, [0..32, 0..21]),
     ];
-    for level in ["-O2", "-O0"] {
-        let arguments = [level, "-verify-machineinstrs"];
-        let name = format!("checks{level}.ll");
-        let program = run::compile(model, tools, &name, &source, &arguments, &library);
+    let run_all = |name: &str, source: &str, arguments: &[&str]| {
+        let program = run::compile(model, tools, name, source, arguments, &library);
         let mut caller = program.caller();
         for (name, calculate, [first, second]) in &functions {
             for b in [0, 1, 4, 5, 20, 21, 31, 32, 40, 1 << 31] {
@@ -656,10 +658,47 @@ pub fn check_checks(model: &TargetModel, tools: &Tools) {
                     result
                 });
                 let found = run::call(&program, &mut caller, name, &[a, b, rounds]);
-                assert_eq!(found[0], expected, "{name} {b:#x} {level}");
+                assert_eq!(found[0], expected, "{name} {b:#x} {arguments:?}");
             }
         }
+    };
+    for level in ["-O2", "-O0"] {
+        let arguments = [level, "-verify-machineinstrs"];
+        run_all(&format!("checks{level}.ll"), &source, &arguments);
+        if isa != "lanai" {
+            continue;
+        }
+        let stop = [level, "-stop-after=instruction-select", "-o", "-"];
+        let selected = tools.llc(&stop, &fixture("checks.ll"));
+        selected.succeeded();
+        let start = [&arguments[..], &["-start-after=instruction-select"]].concat();
+        let unlimited = without_limits(&selected.output);
+        run_all(&format!("unlimited{level}.mir"), &unlimited, &start);
     }
+}
+
+/// Removes the limit of the distance from the four shifts of `checks.ll` for
+/// Lanai, as if its rules did not have it.
+fn without_limits(selected: &str) -> String {
+    let mut result = String::new();
+    // The limited distance, and the one before.
+    let mut limit: Option<(&str, &str)> = None;
+    let mut removed = 0;
+    for line in selected.lines() {
+        if let Some((name, operands)) = line.split_once(" = I_AND_R ") {
+            let name = name.trim().split(':').next().unwrap();
+            limit = Some((name, operands.split(',').next().unwrap()));
+        } else if let Some((limited, distance)) = limit
+            && let Some(start) = line.strip_suffix(&format!(", {limited}"))
+        {
+            writeln!(result, "{start}, {distance}").unwrap();
+            removed += 1;
+            continue;
+        }
+        writeln!(result, "{line}").unwrap();
+    }
+    assert_eq!(removed, 4, "{selected}");
+    result
 }
 
 /// Multiplies with few free registers. The assembler and the encoder refuse
