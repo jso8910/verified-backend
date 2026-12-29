@@ -9,7 +9,7 @@ use std::{
 use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, Node, Rule, RuleSet,
@@ -49,9 +49,20 @@ pub struct Entry {
     pub comment: String,
     /// Why it is not covered, if rules for it exist, or an example.
     pub problem: Option<String>,
+    #[serde(skip)]
+    root: Root,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// What a rule has in common with every entry that it is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Root {
+    /// The outermost operation.
+    operation: Operation,
+    /// The condition of a branch or a `select`: the first of [`related`].
+    comparison: Option<Comparison>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Section {
     /// Operations that LLVM cannot replace by others.
@@ -87,7 +98,43 @@ pub struct Instruction {
     pub reason: String,
 }
 
+impl Root {
+    fn new(operation: Operation, condition: Option<Comparison>) -> Self {
+        let kind = |comparison| related(comparison).into_iter().min();
+        Self {
+            operation,
+            comparison: condition.and_then(kind),
+        }
+    }
+
+    fn of(pattern: &Node) -> Option<Self> {
+        let Node::Operation(operation, operands) = pattern else {
+            return None;
+        };
+        let condition = match (operation, operands.first()) {
+            (
+                Operation::Branch | Operation::Select,
+                Some(Node::Operation(Operation::Compare(comparison), _)),
+            ) => Some(*comparison),
+            _ => None,
+        };
+        Some(Self::new(*operation, condition))
+    }
+}
+
 impl Entry {
+    /// Whether the rule is for this entry: it has the same outermost operation, and for
+    /// a branch or a `select` the same kind of comparison. One rule can be for several
+    /// entries, and need not cover any of them.
+    pub fn is_for(&self, rule: &Rule) -> bool {
+        Root::of(&rule.pattern) == Some(self.root)
+    }
+
+    /// The outermost operation of the rules for it.
+    pub fn operation(&self) -> Operation {
+        self.root.operation
+    }
+
     /// Whether the compiler would fail for some program.
     pub fn is_error(&self) -> bool {
         match self.state {
@@ -203,6 +250,22 @@ impl Need {
         }
     }
 
+    fn root(&self) -> Root {
+        let operation = |operation| Root::new(operation, None);
+        match self {
+            Self::Constant | Self::Symbol => operation(Operation::Value),
+            Self::Operation(wanted) => operation(*wanted),
+            Self::Select(wanted) => Root::new(Operation::Select, Some(*wanted)),
+            Self::Branch(wanted) => Root::new(Operation::Branch, Some(*wanted)),
+            // All tasks of an entry do the same with different registers or constants.
+            Self::Frame(tasks) => match tasks.first().map(|task| &task.tree) {
+                Some(Tree::Operation(wanted, _)) => operation(*wanted),
+                Some(Tree::Value(_)) => operation(Operation::Copy),
+                _ => operation(Operation::Value),
+            },
+        }
+    }
+
     /// The program that needs it, with any registers.
     fn programs(&self) -> Vec<Tree> {
         let register = |index| Tree::Value(Register::Virtual(index));
@@ -272,8 +335,8 @@ impl Wants<'_> {
 
     fn add(&mut self, section: Section, need: Need, name: &str, pattern: &str, comment: &str) {
         self.wanted.push(Wanted {
-            need,
             entry: Entry {
+                root: need.root(),
                 name: name.into(),
                 section,
                 is_required: section != Section::Optional,
@@ -282,6 +345,7 @@ impl Wants<'_> {
                 comment: comment.into(),
                 problem: None,
             },
+            need,
         });
     }
 

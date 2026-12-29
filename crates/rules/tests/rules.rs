@@ -1236,3 +1236,55 @@ fn few_inputs_are_no_pass() {
     let wrong = rule("c == 50", "XORI");
     assert!(matches!(wrong.tested, Err(Failure::Example(_))));
 }
+
+/// The state of a run adds and removes rules by their own text.
+#[test]
+fn splits_a_file_into_its_rules() {
+    let toymin = toymin();
+    toymin.with(|model| {
+        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+        let all = RuleSet::parse(model, text).unwrap().rules;
+        let parts = RuleSet::split(model, text).unwrap();
+        assert_eq!(parts.len(), all.len());
+        for ((part, rule), expected) in parts.iter().zip(&all) {
+            let alone = RuleSet::parse(model, part).unwrap().rules;
+            let shown = [rule, expected, &alone[0]].map(|rule| format!("{rule:?}"));
+            assert_eq!((alone.len(), &shown[0]), (1, &shown[2]));
+            assert_eq!((&rule.name, &rule.name), (&expected.name, &alone[0].name));
+            let ends = [
+                part.starts_with(char::is_alphabetic),
+                part.contains("\n\n;"),
+            ];
+            assert_eq!(ends, [true, false], "{part}");
+        }
+        assert!(RuleSet::split(model, "select x\n  (add $a $b)").is_err());
+        assert_eq!(RuleSet::split(model, "; nothing\n").unwrap().len(), 0);
+    });
+}
+
+/// Whether an entry and a rule have the same outermost operation.
+#[test]
+fn knows_the_entries_of_a_rule() {
+    let toymin = toymin();
+    toymin.with(|model| {
+        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+        let set = RuleSet::parse(model, text).unwrap();
+        let list = WorkList::new(model, &set).unwrap();
+        let entries = |name: &str| -> Vec<_> {
+            let rule = set.rules.iter().find(|rule| rule.name == name).unwrap();
+            let entries = list.entries.iter().filter(|entry| entry.is_for(rule));
+            entries.map(|entry| &*entry.name).collect()
+        };
+        assert_eq!(entries("xor_constant"), ["`xor`"]);
+        assert_eq!(entries("branch_eq"), ["a branch on `eq`"]);
+        assert_eq!(entries("eq"), ["`eq`"]);
+        assert_eq!(entries("copy")[..2], ["`copy`", "a copy of a register"]);
+        let sums = entries("add");
+        assert_eq!(sums.len(), 5, "{sums:?}");
+        assert!(sums.contains(&"adding 8 to `r14`"), "{sums:?}");
+        // Every rule is for at least one entry, so that somebody can submit it.
+        for rule in &set.rules {
+            assert!(!entries(&rule.name).is_empty(), "{}", rule.name);
+        }
+    });
+}
