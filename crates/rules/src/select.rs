@@ -119,7 +119,7 @@ impl Need {
     fn all() -> Vec<Self> {
         let operations = OPERATIONS
             .iter()
-            .filter_map(|(_, operation)| match operation {
+            .filter_map(|(_, operation, _)| match operation {
                 Operation::Value | Operation::Branch => None,
                 _ => Some(Self::Operation(*operation)),
             });
@@ -135,22 +135,32 @@ impl Need {
             .collect()
     }
 
-    /// What LLVM's code or a fixed template can do without a rule.
-    fn has_fallback(self) -> bool {
+    /// Whether the compiler can do without a rule while it selects instructions,
+    /// also for a part of a replacement: with a branch around a copy.
+    fn has_branch(self) -> bool {
+        matches!(
+            self,
+            Self::Operation(Operation::Select | Operation::Compare(_))
+        )
+    }
+
+    /// Whether the legalizer replaces this operation if there is no rule for it:
+    /// by a library function, or by other operations. LLVM makes the few that it
+    /// cannot replace, such as averages, only where a rule makes them legal.
+    fn is_replaced(self) -> bool {
         match self {
-            // Library functions.
-            Self::Operation(Operation::Binary(binary)) => matches!(
+            Self::Operation(Operation::Binary(binary)) => !matches!(
                 binary,
-                Binary::Mul
-                    | Binary::MulHighUnsigned
-                    | Binary::MulHighSigned
-                    | Binary::DivUnsigned
-                    | Binary::DivSigned
-                    | Binary::RemUnsigned
-                    | Binary::RemSigned
+                Binary::Add
+                    | Binary::Sub
+                    | Binary::And
+                    | Binary::Or
+                    | Binary::Xor
+                    | Binary::ShiftLeft
+                    | Binary::ShiftRightLogical
+                    | Binary::ShiftRightArithmetic
             ),
-            // A branch around a copy.
-            Self::Operation(Operation::Select | Operation::Compare(_)) => true,
+            Self::Operation(Operation::Unary(_) | Operation::Ternary(_)) => true,
             _ => false,
         }
     }
@@ -175,7 +185,11 @@ impl RuleSet {
     pub fn missing(&self, model: &TargetModel) -> Result<Vec<String>, String> {
         let mut missing = vec![];
         for need in Need::all() {
-            if need.has_fallback() || self.covers(model, need, &mut vec![])? {
+            // The legalizer keeps an operation that a rule answers, also if that is
+            // a rewrite into operations without rules.
+            let has_rule = self.rules.iter().any(|rule| rule.answers(need));
+            let is_optional = need.has_branch() || (need.is_replaced() && !has_rule);
+            if is_optional || self.covers(model, need, &mut vec![])? {
                 continue;
             }
             missing.push(match (need, self.constant_missing(model)?) {
@@ -205,7 +219,7 @@ impl RuleSet {
                     Action::Rewrite(node) => {
                         let mut all = true;
                         for need in needs_of(node) {
-                            all &= need.has_fallback() || self.covers(model, need, open)?;
+                            all &= need.has_branch() || self.covers(model, need, open)?;
                         }
                         all
                     }

@@ -18,7 +18,7 @@ A rule goes through these steps:
 4. **The proof.** [Not built](prover.md).
 5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules).
 
-What an operation means is in `operation.rs`, as expressions of `isa-spec`. So both sides of a rule are in the same language.
+What an operation means is in `operation.rs`, as expressions of `isa-spec`. So both sides of a rule are in the same language. The file also says when a result is undefined, and where LLVM's documentation describes each special operation.
 
 ### Example
 
@@ -53,6 +53,26 @@ rewrite sext8
 
 A rewrite can calculate constants, as in `#(c + 1)`.
 
+### Special integer operations
+
+These have names after LLVM's operations. `u` or `s` at the end stands for unsigned or signed. [The work list](work-list.md#the-catalogue) says what LLVM does without a rule for them.
+
+| Names | Result |
+|---|---|
+| `rotl`, `rotr` | Rotation. The distance counts modulo 32. |
+| `(fshl $a $b $c)`, `fshr` | The upper half of `$a` and `$b` in a row, shifted left by `$c`, or the lower half, shifted right. The distance counts modulo 32. |
+| `mins`, `minu`, `maxs`, `maxu` | The smaller or larger number |
+| `abs`, `abds`, `abdu` | The absolute value, and that of the difference. For the smallest number, `abs` gives that number. |
+| `avgflooru`, `avgfloors`, `avgceilu`, `avgceils` | The average, rounded down or up. The sum cannot overflow. |
+| `addsatu`, `addsats`, `subsatu`, `subsats`, `shlsatu`, `shlsats` | The nearest number that 32 bits can hold. Shifts by 32 and more are undefined. |
+| `ctlz`, `cttz` | How many zeros come before the first one, from the top or from the bottom. 32 for 0. |
+| `ctlznz`, `cttznz` | The same, but undefined for 0 |
+| `ctls` | How many bits after the sign bit are equal to it |
+| `ctpop`, `bswap`, `bitreverse` | The number of ones, the bytes in the other order, the bits in the other order |
+| `cmps`, `cmpu` | -1, 0 or 1, for less, equal or greater |
+| `clmul` | The low half of a product that is added without carries |
+| `(bfxu $a $l $w)`, `bfxs` | `$w` bits of `$a` from bit `$l` up. Undefined unless `$w` is at least 1 and the bits exist. |
+
 ### Instructions
 
 `FORM operand=value ...` names an assembly form and every operand of it, in any order.
@@ -73,7 +93,7 @@ Numbers are 64 bits wide while they are calculated. Constants start sign-extende
 
 - **Ranges.** A rule applies only if every number fits its operand and the ISA allows the instruction. No condition is needed for that.
 - **Clobbers.** Registers and flags that an instruction changes besides its operands come from the ISA specification. A rule may read flags only after one of its own instructions wrote them.
-- **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, and multiplication and division to library functions.
+- **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, also inside a rewrite. LLVM replaces multiplication, division and the special operations if no rule matches them for any operands. This happens before rules are applied, so a rewrite may only use an operation that has a rule.
 
 Refused with an error: instructions with effects that the ISA does not describe, jumps other than the last instruction of a `branch` rule, and writes to registers that a rule may not change.
 
@@ -83,7 +103,7 @@ The meanings of the operations, the ISA specification, and the code that turns r
 
 ## How to test
 
-- `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason.
+- `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. This includes a wrong rule for each special operation, and the results of these operations for special operands.
 - `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists operations that no rule covers.
 
 ## Known gaps

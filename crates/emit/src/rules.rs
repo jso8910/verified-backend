@@ -62,7 +62,7 @@ pub fn emit(
     files: &mut Files,
 ) -> Result<(), String> {
     let id = ("ID", &*model.names.id);
-    let operations = OPERATIONS.map(|(_, operation)| operation_name(operation));
+    let operations = OPERATIONS.map(|(_, operation, _)| operation_name(operation));
     template!("Rules.h").fill(files, &[id, ("OPERATIONS", &operations.join(", "))]);
     template!("Rules.cpp").fill(files, &[id, ("NAME", &model.names.triple)]);
     files.insert("Rules.inc".into(), emit_inc(model, rule_set)?);
@@ -462,7 +462,8 @@ fn emit_rule_pseudo(
     let ties = if constraints.is_empty() {
         String::new()
     } else {
-        format!(", \"{}\"", constraints.join(", "))
+        // TableGen accepts no space before `@earlyclobber`.
+        format!(", \"{}\"", constraints.join(","))
     };
     Ok(format!(
         "{properties}def {opcode} : VBPseudo<{}, {}, {}{ties}>;\n",
@@ -569,7 +570,7 @@ fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, S
         _ => operation,
     };
     let (mut info, mut by_operation) = (vec![], vec![]);
-    for (_, operation) in OPERATIONS {
+    for (_, operation, _) in OPERATIONS {
         let opposite = match operation {
             Operation::Compare(comparison) => Operation::Compare(comparison.opposite()),
             _ => operation,
@@ -588,14 +589,21 @@ fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, S
         let indexes = (0..rules.len()).filter(|&index| serves(rules[index]));
         by_operation.push(arrays.add("uint16_t", indexes.map(|index| index.to_string())));
     }
+    let opcodes = OPERATIONS.iter().filter_map(|(_, operation, opcode)| {
+        let name = operation_name(*operation);
+        opcode.map(|opcode| format!("{{TargetOpcode::{opcode}, RuleOp::{name}}}"))
+    });
     Ok(format!(
         "{warning}{}\n\
          constexpr RuleOpInfo OperationInfo[] = {{\n    {}}};\n\n\
+         // LLVM's operations that are the same as one of the rules.\n\
+         constexpr std::pair<unsigned, RuleOp> Opcodes[] = {{\n    {}}};\n\n\
          // The best rule is first.\n\
          constexpr ArrayRef<Rule> Rules = {rows};\n\
          constexpr ArrayRef<uint16_t> RulesByOperation[] = {{{}}};\n",
         arrays.definitions,
         info.join(",\n    "),
+        opcodes.collect::<Vec<_>>().join(",\n    "),
         by_operation.join(", "),
     ))
 }
@@ -887,7 +895,7 @@ mod tests {
         let cases = [
             (
                 "$c",
-                "(ins C:$r0, C:$r1, C:$r2, Label:$l0), \"@earlyclobber $t0, $r0 = $t0\">;",
+                "(ins C:$r0, C:$r1, C:$r2, Label:$l0), \"@earlyclobber $t0,$r0 = $t0\">;",
             ),
             (
                 "$a",
@@ -913,5 +921,7 @@ mod tests {
             text.contains("(outs Registers2:$t0, Registers2:$t1)"),
             "{text}"
         );
+        let constraints = "\"@earlyclobber $t0,$r0 = $t0,@earlyclobber $t1\"";
+        assert!(text.contains(constraints), "{text}");
     }
 }

@@ -10,6 +10,7 @@
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/RegisterBankInfo.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
@@ -21,6 +22,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include <cstdlib>
 #include <string>
+#include <utility>
 
 using namespace llvm;
 using namespace llvm::@ID@;
@@ -179,6 +181,18 @@ bool isConstant(const SelectNode &N, int64_t Number) {
 
 const RuleOpInfo &llvm::@ID@::infoOf(RuleOp Op) {
   return OperationInfo[unsigned(Op)];
+}
+
+std::optional<RuleOp> llvm::@ID@::operationOf(unsigned Opcode) {
+  // These are the same for pointers.
+  if (Opcode == TargetOpcode::G_PTR_ADD)
+    return RuleOp::Add;
+  if (Opcode == TargetOpcode::G_PTRMASK)
+    return RuleOp::And;
+  auto *Found = find_if(Opcodes, [&](auto &Pair) { return Pair.first == Opcode; });
+  if (Found == std::end(Opcodes))
+    return std::nullopt;
+  return Found->second;
 }
 
 /// What the parts of a pattern stand for.

@@ -1,6 +1,6 @@
 # Work list
 
-**State: a first version is built**, `RuleSet::missing` in `crates/rules/src/select.rs`. The rest is [step 3](next-steps.md). The design is [decided](decisions.md#legalization), except for phase 3.
+**State: a first version is built**, `RuleSet::missing` in `crates/rules/src/select.rs`. [The catalogue](#the-catalogue) of operations is built too. The rest is [step 3](next-steps.md). The design is [decided](decisions.md#legalization), except for phase 3.
 
 ## What it does
 
@@ -10,7 +10,7 @@ The LLM needs to know what to write, and the tool must know when it is finished.
 
 An entry of the list is an operation, not an instruction of LLVM's IR. LLVM translates IR into operations such as `G_ADD`, which are the same for all backends. Each backend says which ones its CPU can do, and LLVM's legalizer rewrites the others until only those are left.
 
-Today, `operation.rs` has one list for all ISAs. That is not enough (decided on 28 December 2026): OpenRISC can rotate, and Lanai can count ones and zeros, but rules cannot use these instructions directly. The list must depend on the ISA:
+`operation.rs` has one catalogue for all ISAs. The list of what an ISA should have must depend on the ISA (decided on 28 December 2026): OpenRISC can rotate, and Lanai can count ones and zeros. This is not built, so nothing reports yet that a rule for them would help:
 
 | Phase | Entries | Where they come from |
 |---|---|---|
@@ -26,6 +26,28 @@ Not solved: an instruction that adds with a carry passes a flag from one operati
 
 An entry can need several rules. The hand-written RV32IM rules use three for constants. It can also need a `rewrite` instead, if the ISA has no such instruction.
 
+### The catalogue
+
+`operation.rs` has 73 operations. 34 of them are the special ones that LLVM can make from 32-bit integers, with one 32-bit result. An ISA needs no rule for them. If there is one, the operation is legal and the rule selects it. If not, LLVM's legalizer writes it with others, exactly as before the catalogue had it. [Rule files](rules.md#special-integer-operations) says what each one gives.
+
+A test compares each meaning with LLVM's own code for the operation, for special and random operands. For seven there is no such code, and LLVM makes them only if they are legal. So their meanings are compared only with a separate calculation in Rust:
+
+| Operations of LLVM | Compared with |
+|---|---|
+| `G_ROTL`, `G_ROTR`, `G_FSHL`, `G_FSHR`, `G_SMIN`, `G_SMAX`, `G_UMIN`, `G_UMAX`, `G_ABS`, `G_ABDS`, `G_ABDU`, `G_UADDSAT`, `G_SADDSAT`, `G_USUBSAT`, `G_SSUBSAT`, `G_USHLSAT`, `G_SSHLSAT`, `G_CTLZ`, `G_CTTZ`, `G_CTLZ_ZERO_POISON`, `G_CTTZ_ZERO_POISON`, `G_CTLS`, `G_CTPOP`, `G_BSWAP`, `G_BITREVERSE`, `G_SCMP`, `G_UCMP` | LLVM's own code |
+| `G_UAVGFLOOR`, `G_UAVGCEIL`, `G_SAVGFLOOR`, `G_SAVGCEIL`, `G_CLMUL`, `G_UBFX`, `G_SBFX` | A separate calculation in Rust |
+
+LLVM also uses a rule for smaller values, by extending them first, but not for rotations, funnel shifts, `G_SCMP`, `G_UCMP` and averages: its legalizer cannot do that.
+
+Left out, with the reason:
+
+| Operations | Why |
+|---|---|
+| `G_SMULFIX`, `G_UMULFIX`, `G_SDIVFIX`, `G_UDIVFIX` and their `SAT` versions | They have a constant scale. LLVM's documentation leaves the direction of rounding open, so they have no single meaning. |
+| `G_TRUNC_SSAT_S`, `G_TRUNC_SSAT_U`, `G_TRUNC_USAT_U` | The result has fewer than 32 bits. |
+| `G_SDIVREM`, `G_UDIVREM`, and additions, subtractions and multiplications with a carry or overflow flag | Two results |
+| `G_PTRMASK`, `G_PTR_ADD` | The same as `and` and `add`, whose rules select them |
+
 ### What the first version checks
 
 It goes through the 24 entries of phase 1. An entry is covered if a rule for its operation applies to any operands. A `rewrite` counts only if everything in its replacement is covered too, and a rewrite into itself never counts. For constants, it tries many numbers. `vb check-rules` prints what is missing, and `vb generate` refuses such a rule file.
@@ -35,7 +57,7 @@ It lacks:
 - **All constants and offsets.** It tries many numbers, so it can miss one that no rule covers. Z3 can decide this for all of them.
 - **What frames, spills and copies need.** For example, a copy must not need a third register. Today such a gap appears only when LLVM compiles a program.
 - **Rules that are never used**, because another rule always wins or because LLVM never makes such a pattern. These are not wrong, but they are wasted work, and nothing reports them.
-- **What is only slow.** An operation with a fallback, such as a multiplication that calls a library function, is optional. The list should show it if the ISA might do better.
+- **What is only slow.** An operation with a fallback, such as a multiplication that calls a library function, is optional. The list should show it if the ISA might do better. It also does not say that a rule only for some operands, such as rotation by a constant, has no effect without one for all.
 - **A form that a program can read**, with the pattern that a rule needs for each entry.
 
 ## What is trusted
@@ -44,5 +66,5 @@ The list decides only whether something is missing, not whether a rule is correc
 
 ## How to test
 
-- **Now:** `cargo test -p rules` has rule sets with gaps and with rewrites that never end. `cargo test -p cli` checks that the hand-written rules are complete.
+- **Now:** `cargo test -p rules` has rule sets with gaps and with rewrites that never end, and compares the meanings of special operations with results from LLVM's documentation. `special_operations` in `scripts/e2e.sh ISA mc` compares them with LLVM's own code, or runs the rules if there are some. `cargo test -p cli` checks that the hand-written rules are complete.
 - **Later:** the tool must find operations of OpenRISC and Lanai without help, and sets of rules without optional entries must still compile all test programs.

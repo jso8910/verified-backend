@@ -176,6 +176,55 @@ fn wrong_calculations() {
     );
 }
 
+/// Likely mistakes for LLVM's special integer operations: the other signedness,
+/// the other direction, or a case that is easy to forget.
+#[test]
+fn wrong_special_operations() {
+    let rewrites = [
+        ("(rotl $a $b)", "(rotr $a $b)"),
+        ("(rotr $a $b)", "(rotl $a $b)"),
+        ("(fshl $a $b $c)", "(fshr $a $b $c)"),
+        ("(fshr $a $b $c)", "(fshr $b $a $c)"),
+        ("(mins $a $b)", "(minu $a $b)"),
+        ("(maxs $a $b)", "(maxu $a $b)"),
+        ("(minu $a $b)", "(mins $a $b)"),
+        ("(maxu $a $b)", "(maxs $a $b)"),
+        ("(abs $a)", "(maxs $a 0)"),
+        // The difference can overflow.
+        ("(abds $a $b)", "(abs (sub $a $b))"),
+        ("(abdu $a $b)", "(abs (sub $a $b))"),
+        ("(avgflooru $a $b)", "(shru (add $a $b) 1)"),
+        ("(avgceilu $a $b)", "(avgflooru $a $b)"),
+        ("(avgfloors $a $b)", "(shrs (add $a $b) 1)"),
+        ("(avgceils $a $b)", "(avgceilu $a $b)"),
+        ("(addsatu $a $b)", "(add $a $b)"),
+        ("(addsats $a $b)", "(add $a $b)"),
+        ("(subsatu $a $b)", "(sub $a $b)"),
+        ("(subsats $a $b)", "(sub $a $b)"),
+        ("(shlsatu $a $b)", "(shl $a $b)"),
+        ("(shlsats $a $b)", "(shlsatu $a $b)"),
+        ("(ctlz $a)", "(cttz $a)"),
+        // Only the results for 0 differ.
+        ("(ctlz $a)", "(ctls (shru $a 1))"),
+        ("(cttz $a)", "(sub 31 (ctlz (and $a (sub 0 $a))))"),
+        ("(ctlznz $a)", "(cttz $a)"),
+        ("(cttznz $a)", "(ctlz $a)"),
+        ("(ctls $a)", "(ctlz $a)"),
+        ("(ctpop $a)", "(sub 32 (ctlz $a))"),
+        ("(bswap $a)", "(bitreverse $a)"),
+        ("(bitreverse $a)", "(bswap $a)"),
+        ("(cmps $a $b)", "(cmpu $a $b)"),
+        ("(cmpu $a $b)", "(sub $a $b)"),
+        ("(clmul $a $b)", "(mul $a $b)"),
+        ("(bfxu $a $b $c)", "(shru $a $b)"),
+        ("(bfxs $a 4 8)", "(bfxu $a 4 8)"),
+    ];
+    for (pattern, replacement) in rewrites {
+        let rule = format!("rewrite wrong\n {pattern}\n {replacement}\n");
+        fails(toymin(), &rule, "instead of");
+    }
+}
+
 /// `$t` and `$b` cannot share a register: `$b` is read after `$t` is written.
 /// The tester must know which values can, and must try it.
 #[test]
@@ -347,6 +396,31 @@ fn coverage_needs_general_rules_that_end() {
     for name in ["`add`", "`xor`", "a branch on `eq`"] {
         assert!(missing.contains(&name.into()), "{name}: {missing:?}");
     }
+}
+
+/// An operation that LLVM replaces needs no rule. A rule for any operands makes it
+/// legal, and then a rewrite needs rules for its replacement: the legalizer has
+/// already run. A rule only for some operands leaves the operation to LLVM.
+#[test]
+fn rewrites_of_optional_operations_need_rules() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let basic = include_str!("../../../tests/unproved-rules/toymin.rules");
+    let missing = |rule: &str| {
+        let set = RuleSet::parse(&model, &format!("{basic}\n{rule}\n")).unwrap();
+        set.missing(&model).unwrap()
+    };
+    let general = "rewrite rotr\n (rotr $a $b)\n \
+        (or (shru $a (and $b 31)) (shl $a (and (sub 0 $b) 31)))\n";
+    let constant = "rewrite rotr_constant\n (rotr $a #c)\n \
+        (or (shru $a #(c & 31)) (shl $a #(-c & 31)))\n";
+    let rotl = "rewrite rotl\n (rotl $a $b)\n (rotr $a (sub 0 $b))\n";
+    passes(toymin(), &[general, constant, rotl].join("\n"));
+    assert_eq!(missing(""), [""; 0]);
+    assert_eq!(missing(general), [""; 0]);
+    assert_eq!(missing(constant), [""; 0]);
+    assert_eq!(missing(rotl), ["`rotl`"]);
+    assert_eq!(missing(&[general, rotl].join("\n")), [""; 0]);
 }
 
 #[test]

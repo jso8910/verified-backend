@@ -26,6 +26,7 @@ A test is only useful if the expected result does not come from the code that it
 | Encodings and assembly text | The syntax table, and an independent assembler where there is one |
 | Relocations and calls | `isa-abi` |
 | Random functions | The same calculations in Rust |
+| Meanings of special integer operations | LLVM's own code for them, on ISAs without a rule. [Seven](work-list.md#the-catalogue) have none, and are compared with a separate calculation in Rust. |
 | C programs | The same program on the host |
 | Embench | Each program checks its own result |
 
@@ -33,6 +34,8 @@ A test is only useful if the expected result does not come from the code that it
 
 - **[C programs](../tests/c)**, one for each topic, at four optimization levels.
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
+
+The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 
 They run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
 

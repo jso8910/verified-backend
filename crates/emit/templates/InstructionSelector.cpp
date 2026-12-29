@@ -28,45 +28,6 @@ namespace {
 /// How many operations deep the trees for rules are. Patterns are smaller.
 constexpr unsigned MaxDepth = 4;
 
-std::optional<RuleOp> operationOf(unsigned Opcode) {
-  switch (Opcode) {
-  case TargetOpcode::G_ADD:
-  case TargetOpcode::G_PTR_ADD:
-    return RuleOp::Add;
-  case TargetOpcode::G_SUB:
-    return RuleOp::Sub;
-  case TargetOpcode::G_MUL:
-    return RuleOp::Mul;
-  case TargetOpcode::G_UMULH:
-    return RuleOp::Mulhu;
-  case TargetOpcode::G_SMULH:
-    return RuleOp::Mulhs;
-  case TargetOpcode::G_UDIV:
-    return RuleOp::Divu;
-  case TargetOpcode::G_SDIV:
-    return RuleOp::Divs;
-  case TargetOpcode::G_UREM:
-    return RuleOp::Remu;
-  case TargetOpcode::G_SREM:
-    return RuleOp::Rems;
-  case TargetOpcode::G_AND:
-  case TargetOpcode::G_PTRMASK:
-    return RuleOp::And;
-  case TargetOpcode::G_OR:
-    return RuleOp::Or;
-  case TargetOpcode::G_XOR:
-    return RuleOp::Xor;
-  case TargetOpcode::G_SHL:
-    return RuleOp::Shl;
-  case TargetOpcode::G_LSHR:
-    return RuleOp::Shru;
-  case TargetOpcode::G_ASHR:
-    return RuleOp::Shrs;
-  default:
-    return std::nullopt;
-  }
-}
-
 RuleOp comparisonOf(CmpInst::Predicate Predicate) {
   switch (Predicate) {
   case CmpInst::ICMP_EQ:
@@ -217,7 +178,10 @@ RuleSelector::Node
   std::optional<RuleOp> Op = operationOf(MI.getOpcode());
   if (!Op)
     return nullptr;
-  return Selector.operation(*Op, {Operand(1), Operand(2)}, {}, Reg);
+  SmallVector<Node, 3> Operands;
+  for (unsigned Index = 1; Index < MI.getNumOperands(); ++Index)
+    Operands.push_back(Operand(Index));
+  return Selector.operation(*Op, Operands, {}, Reg);
 }
 
 RuleSelector::Node

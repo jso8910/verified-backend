@@ -1,0 +1,273 @@
+//! Compiles LLVM's special integer operations, such as `G_CTLZ`, runs them in
+//! the simulator, and compares the results with the meanings in `crates/rules`.
+//!
+//! If the target has no rule for an operation, this compares the meaning with
+//! LLVM's own code for it. Else it tests the path through the rule. Neither says
+//! whether a meaning is right if LLVM's code has the same mistake.
+use std::{collections::BTreeMap, fmt::Write, path::Path, slice};
+
+use model::TargetModel;
+use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+use rules::{
+    Node,
+    operation::{Binary, OPERATIONS, Operation, Ternary},
+};
+
+use crate::{codegen::assert_error, rules as rule_file, run, tools::Tools};
+
+/// Zero, distances up to 32 and more, and the limits of numbers.
+const SPECIAL: [u32; 16] = [
+    0,
+    1,
+    2,
+    7,
+    8,
+    16,
+    24,
+    31,
+    32,
+    33,
+    64,
+    0xff,
+    i32::MAX as u32,
+    i32::MIN as u32,
+    i32::MIN as u32 + 1,
+    u32::MAX,
+];
+/// Whether LLVM cannot write the operation with others. It has no way to compile
+/// it without a rule, and never makes one then.
+fn needs_rule(operation: Operation) -> bool {
+    matches!(
+        operation,
+        Operation::Binary(
+            Binary::AverageFloorUnsigned
+                | Binary::AverageFloorSigned
+                | Binary::AverageCeilUnsigned
+                | Binary::AverageCeilSigned
+                | Binary::MulCarryless
+        ) | Operation::Ternary(Ternary::ExtractUnsigned | Ternary::ExtractSigned)
+    )
+}
+
+/// A function that does one operation. Some operands are constants.
+struct Function {
+    name: String,
+    operation: Operation,
+    constants: Vec<Option<u32>>,
+}
+
+/// Functions with every choice of operands that are constants, except all of
+/// them, and all special numbers for each. LLVM calculates with constants alone
+/// before it makes generic code.
+fn functions(operation: Operation, rng: &mut StdRng) -> Vec<Function> {
+    let count = operation.operands();
+    let mut functions = vec![];
+    for chosen in 0..(1 << count) - 1 {
+        let numbers = match chosen {
+            0 => 1,
+            _ => SPECIAL.len(),
+        };
+        for number in 0..numbers {
+            let constants = (0..count).map(|operand| {
+                // The first chosen operand gets every number.
+                let is_first = chosen & ((1 << operand) - 1) == 0;
+                (chosen >> operand & 1 == 1).then(|| match is_first {
+                    true => SPECIAL[number],
+                    false => *SPECIAL.choose(rng).unwrap(),
+                })
+            });
+            functions.push(Function {
+                name: format!("{}_{chosen}_{number}", operation.name()),
+                operation,
+                constants: constants.collect(),
+            });
+        }
+    }
+    functions
+}
+
+/// The functions as LLVM's generic machine code. No LLVM IR makes some of the
+/// operations, so another intrinsic function with as many operands stands for
+/// each one, and its operation is replaced.
+fn generic_code(tools: &Tools, name: &str, functions: &[(&str, Function)]) -> String {
+    let mut ir = String::new();
+    for (_, function) in functions {
+        let operands = function.constants.iter().zip(["%a", "%b", "%c"]);
+        let operands = operands.map(|(constant, register)| match constant {
+            Some(constant) => format!("i32 {}", *constant as i32),
+            None => format!("i32 {register}"),
+        });
+        let operands: Vec<_> = operands.collect();
+        writeln!(
+            ir,
+            "define i32 @{}(i32 %a, i32 %b, i32 %c) {{\n  \
+             %r = call i32 @llvm.{}.i32({})\n  ret i32 %r\n}}",
+            function.name,
+            ["bswap", "umin", "fshl"][operands.len() - 1],
+            operands.join(", ")
+        )
+        .unwrap();
+    }
+    let input = tools.write(&format!("{name}.ll"), &ir);
+    // Without optimization, so that no pass before changes a function.
+    let run = tools.llc(&["-O0", "-stop-after=irtranslator", "-o", "-"], &input);
+    run.succeeded();
+    let mut opcodes = functions.iter().map(|(opcode, _)| *opcode);
+    let lines = run.output.lines().map(|line| {
+        for stand_in in ["= G_BSWAP ", "= G_UMIN ", "= G_FSHL "] {
+            if line.contains(stand_in) {
+                let opcode = opcodes.next().expect("each function has one");
+                return line.replace(stand_in, &format!("= {opcode} ")) + "\n";
+            }
+        }
+        format!("{line}\n")
+    });
+    let code = lines.collect();
+    assert_eq!(opcodes.next(), None, "a function lost its operation");
+    code
+}
+
+/// Runs a function on special and random operands. Returns how often the result
+/// was defined.
+fn compare(
+    program: &sim::Program,
+    caller: &mut sim::Caller,
+    function: &Function,
+    rng: &mut StdRng,
+) -> usize {
+    let mut inputs: Vec<[u32; 3]> = vec![];
+    // There are many functions with constants, so each gets fewer inputs.
+    let has_constants = function.constants.iter().any(Option::is_some);
+    for a in SPECIAL {
+        let seconds = match has_constants {
+            true => slice::from_ref(SPECIAL.choose(rng).unwrap()),
+            false => &SPECIAL[..],
+        };
+        inputs.extend(
+            seconds
+                .iter()
+                .map(|b| [a, *b, *SPECIAL.choose(rng).unwrap()]),
+        );
+    }
+    for _ in 0..if has_constants { 4 } else { 200 } {
+        inputs.push([rng.random(), rng.random(), rng.random()]);
+        // Distances and parts of a number that exist.
+        let part = [rng.random_range(0..33), rng.random_range(0..33)];
+        inputs.push([rng.random(), part[0], part[1]]);
+    }
+    let mut defined = 0;
+    for input in inputs {
+        let operands = function.constants.iter().zip(input);
+        let operands: Vec<_> = operands.map(|(c, value)| c.unwrap_or(value)).collect();
+        let Some(expected) = function.operation.calculate(&operands).unwrap() else {
+            continue;
+        };
+        let found = run::call(program, caller, &function.name, &input);
+        let name = &function.name;
+        assert_eq!(found[0], expected, "{name}: {operands:x?}");
+        defined += 1;
+    }
+    defined
+}
+
+pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
+    let set = rule_file::read(isa, model);
+    let has_rule = |operation: Operation| {
+        set.rules
+            .iter()
+            .any(|rule| matches!(&rule.pattern, Node::Operation(found, _) if *found == operation))
+    };
+    // The basic operations always need a rule, and other tests cover them.
+    let special = OPERATIONS.iter().filter_map(|(name, operation, opcode)| {
+        let is_basic = matches!(
+            name,
+            &"add" | &"sub" | &"and" | &"or" | &"xor" | &"shl" | &"shru" | &"shrs"
+        );
+        opcode
+            .filter(|_| !is_basic)
+            .map(|opcode| (opcode, *operation))
+    });
+    let mut rng = StdRng::seed_from_u64(16);
+    let mut all = vec![];
+    let mut by_rule = BTreeMap::new();
+    for (opcode, operation) in special {
+        let functions = functions(operation, &mut rng);
+        if !has_rule(operation) && needs_rule(operation) {
+            let functions = functions.into_iter().take(1);
+            let functions: Vec<_> = functions.map(|function| (opcode, function)).collect();
+            let code = generic_code(tools, "no-rule", &functions);
+            let input = tools.write("no-rule.mir", &code);
+            let run = tools.llc(&["-start-after=irtranslator", "-o", "-"], &input);
+            assert_error(&run, "unable to legalize instruction: ");
+            assert_error(&run, &format!(" = {opcode} "));
+            continue;
+        }
+        by_rule.insert(opcode, has_rule(operation));
+        all.extend(functions.into_iter().map(|function| (opcode, function)));
+    }
+
+    // An operation stays after the legalizer exactly if a rule selects it.
+    let code = generic_code(tools, "operations", &all);
+    let input = tools.write("operations-generic.mir", &code);
+    let stages = ["-O0", "-start-after=irtranslator", "-stop-after=legalizer"];
+    let run = tools.llc(&[&stages[..], &["-o", "-"]].concat(), &input);
+    run.succeeded();
+    for (opcode, has_rule) in &by_rule {
+        let stays = run.output.contains(&format!("= {opcode} "));
+        assert_eq!(stays, *has_rule, "{opcode}");
+    }
+
+    let library = run::library(tools, "operations-", &[]);
+    for level in ["-O0", "-O2"] {
+        let name = format!("operations{level}.mir");
+        let arguments = [level, "-start-after=irtranslator", "-verify-machineinstrs"];
+        let program = run::compile(model, tools, &name, &code, &arguments, &library);
+        let mut caller = program.caller();
+        let mut defined = BTreeMap::new();
+        for (opcode, function) in &all {
+            *defined.entry(opcode).or_insert(0) +=
+                compare(&program, &mut caller, function, &mut rng);
+        }
+        for (opcode, count) in defined {
+            assert!(count > 200, "{opcode} had only {count} defined results");
+        }
+    }
+    let names = |wanted: bool| {
+        let names = by_rule.iter().filter(|(_, has_rule)| **has_rule == wanted);
+        names.map(|(name, _)| *name).collect::<Vec<_>>().join(" ")
+    };
+    check_instructions(isa, tools);
+    println!("the same as their meaning with a rule: {}", names(true));
+    println!("the same as their meaning without a rule: {}", names(false));
+}
+
+/// Checks that C code uses the instruction of a rule. `run::check_programs` tests
+/// that the same functions give the right results.
+fn check_instructions(isa: &str, tools: &Tools) {
+    let expected: &[(&str, &str)] = match isa {
+        "or1k" => &[
+            ("rotate_right", "l.ror"),
+            ("rotate_left_by_7", "l.rori"),
+            ("leading_zeros", "l.fl1"),
+        ],
+        "lanai" => &[
+            ("count_ones", "popc"),
+            ("leading_zeros", "leadz"),
+            ("trailing_zeros", "trailz"),
+        ],
+        _ => return,
+    };
+    let program = Path::new(run::PROGRAMS).join("operations.c");
+    let options = ["-std=gnu17", "-ffreestanding", "-O2", "-S", "-o", "-"];
+    let run = tools.clang(&options, &program);
+    run.succeeded();
+    for (function, instruction) in expected {
+        let start = run.output.split_once(&format!("\n{function}:"));
+        let (_, rest) = start.expect("the program has this function");
+        let (code, _) = rest.split_once(".Lfunc_end").expect("it has an end");
+        let mut mnemonics = code
+            .lines()
+            .filter_map(|line| line.split_whitespace().next());
+        assert!(mnemonics.any(|m| m == *instruction), "{function}:{code}");
+    }
+}

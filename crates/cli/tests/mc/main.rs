@@ -7,6 +7,7 @@ mod clang;
 mod codegen;
 mod forms;
 mod frames;
+mod operations;
 mod relocations;
 mod rules;
 mod run;
@@ -63,6 +64,7 @@ checks! {
     stack_frames: |t| frames::check(t.model, t.tools);
     distances: |t| branches::check(t.model, t.tools);
     selection: |t| select::check(t.model, t.tools);
+    special_operations: |t| operations::check(t.isa, t.model, t.tools);
     round_trips: |t| forms::check(t.model, t.tools);
     objects: |t| forms::check_object(t.model, t.machine_number, t.tools);
     fixups: |t| relocations::check(t.model, t.machine_number, t.tools);

@@ -69,6 +69,21 @@ LLT typeOfParts(LLT Ty) {
   return LLT::scalar(std::max<uint64_t>(32, PowerOf2Ceil(Ty.getSizeInBits())));
 }
 
+/// Erases the copies of a result if nothing else uses it.
+bool eraseUnusedCopies(MachineInstr &MI) {
+  const MachineRegisterInfo &MRI = MI.getMF()->getRegInfo();
+  SmallVector<MachineInstr *, 4> Copies;
+  for (MachineInstr &Use : MRI.use_nodbg_instructions(MI.getOperand(0).getReg())) {
+    Register Copy = Use.isCopy() ? Use.getOperand(0).getReg() : Register();
+    if (!Copy.isVirtual() || !MRI.use_nodbg_empty(Copy))
+      return false;
+    Copies.push_back(&Use);
+  }
+  for (MachineInstr *Copy : Copies)
+    Copy->eraseFromParent();
+  return true;
+}
+
 } // namespace
 
 @ID@LegalizerInfo::@ID@LegalizerInfo(const @ID@Subtarget &ST) {
@@ -89,6 +104,12 @@ LLT typeOfParts(LLT Ty) {
   for (unsigned Op : {G_MERGE_VALUES, G_UNMERGE_VALUES}) {
     unsigned Big = Op == G_MERGE_VALUES ? 0 : 1;
     getActionDefinitionsBuilder(Op)
+        // Erases a value that only unused copies need. The others disappear with
+        // their uses.
+        .customIf([Op](const LegalityQuery &Query) {
+          return Op == G_MERGE_VALUES && Query.Types[1] == s32 &&
+                 isPowerOf2_32(Query.Types[0].getSizeInBits());
+        })
         .widenScalarToNextPow2(1 - Big, 32)
         .widenScalarToNextPow2(Big, 32)
         .clampScalar(1 - Big, s32, s32)
@@ -162,27 +183,51 @@ LLT typeOfParts(LLT Ty) {
   }
 
   // LLVM writes these with the operations above.
-  getActionDefinitionsBuilder({G_UADDE, G_UADDO, G_USUBE, G_USUBO, G_UADDSAT,
-                               G_SADDSAT, G_USUBSAT, G_SSUBSAT, G_SSHLSAT,
-                               G_USHLSAT, G_FSHL, G_FSHR, G_ROTL, G_ROTR,
-                               G_UDIVREM, G_SDIVREM, G_ABS, G_ABDS, G_ABDU,
-                               G_SMIN, G_SMAX, G_UMIN, G_UMAX, G_SCMP, G_UCMP})
+  getActionDefinitionsBuilder(
+      {G_UADDE, G_UADDO, G_USUBE, G_USUBO, G_UDIVREM, G_SDIVREM})
       .lower();
   getActionDefinitionsBuilder({G_SADDE, G_SADDO, G_SSUBE, G_SSUBO})
       .minScalar(0, s32)
       .lower();
-  getActionDefinitionsBuilder({G_BSWAP, G_BITREVERSE})
-      .maxScalar(0, s32)
+
+  // The rest is legal for 32 bits exactly if there is a rule. Then LLVM also
+  // uses it for smaller values, where it can. Without a rule, LLVM writes the
+  // operation with others.
+  auto IsCovered = [](unsigned Opcode) {
+    return RuleSelector::covers(operationOf(Opcode).value());
+  };
+  auto DefinitionsOf = [&](unsigned Opcode) -> LegalizeRuleSet & {
+    return getActionDefinitionsBuilder(Opcode).legalIf(
+        [IsLegal = IsCovered(Opcode)](const LegalityQuery &Query) {
+          return IsLegal && all_of(Query.Types, [](LLT Ty) { return Ty == s32; });
+        });
+  };
+  // LLVM cannot use a larger one of these.
+  for (unsigned Opcode : {G_FSHL, G_FSHR, G_ROTL, G_ROTR, G_SCMP, G_UCMP})
+    DefinitionsOf(Opcode).lower();
+  for (unsigned Opcode :
+       {G_UADDSAT, G_SADDSAT, G_USUBSAT, G_SSUBSAT, G_SSHLSAT, G_USHLSAT, G_ABS,
+        G_ABDS, G_ABDU, G_SMIN, G_SMAX, G_UMIN, G_UMAX})
+    DefinitionsOf(Opcode).minScalar(IsCovered(Opcode), 0, s32).lower();
+  for (unsigned Opcode : {G_BSWAP, G_BITREVERSE})
+    DefinitionsOf(Opcode)
+        .minScalar(IsCovered(Opcode), 0, s32)
+        .maxScalar(0, s32)
+        .lower();
+  DefinitionsOf(G_CTLS)
+      .minScalar(IsCovered(G_CTLS), 0, s32)
+      .minScalar(IsCovered(G_CTLS), 1, s32)
       .lower();
-  getActionDefinitionsBuilder(
-      {G_CTLZ, G_CTTZ, G_CTLZ_ZERO_POISON, G_CTTZ_ZERO_POISON})
-      .clampScalar(0, s32, s32)
-      .scalarSameSizeAs(1, 0)
-      .lower();
-  getActionDefinitionsBuilder(G_CTPOP)
-      .clampScalar(0, s32, s32)
-      .scalarSameSizeAs(1, 0)
-      .lower();
+  for (unsigned Opcode :
+       {G_CTLZ, G_CTTZ, G_CTLZ_ZERO_POISON, G_CTTZ_ZERO_POISON, G_CTPOP})
+    DefinitionsOf(Opcode)
+        .clampScalar(0, s32, s32)
+        .scalarSameSizeAs(1, 0)
+        .lower();
+  // LLVM cannot write these with others. It makes them only if they are legal.
+  for (unsigned Opcode : {G_UAVGFLOOR, G_UAVGCEIL, G_SAVGFLOOR, G_SAVGCEIL,
+                          G_CLMUL, G_SBFX, G_UBFX})
+    DefinitionsOf(Opcode);
 
   getActionDefinitionsBuilder({G_LOAD, G_STORE})
       .customIf(needsSplit)
@@ -260,7 +305,7 @@ bool @ID@LegalizerInfo::legalizeCustom(LegalizerHelper &Helper,
     legalizeJumpTable(MI, Builder);
   else if (MI.getOpcode() == G_VASTART)
     legalizeVAStart(MI, Builder);
-  else
+  else if (MI.getOpcode() != G_MERGE_VALUES || !eraseUnusedCopies(MI))
     return false;
   MI.eraseFromParent();
   return true;
