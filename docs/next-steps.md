@@ -88,3 +88,8 @@ These do not block anything above, except that step 1 needs the first:
 Ideas of the designer for later. Nobody works on them now, and they need a design first.
 
 - **A tool that finds the costs of instructions** (29 December 2026). The user describes a processor, for example by its name or the repository with its code, and an LLM agent answers with the timing of each instruction. Today, [the designer defines these numbers](decisions.md#combining-).
+- **Rules that jump over their own instructions** (29 December 2026). Only the last instruction of a rule may jump. Look at this again if many ISAs lack rules for minimum, maximum or `select`, which such a jump could write on an ISA without conditional instructions. The prover would have to follow both ways.
+
+## Future experiments
+
+- **Two profiles for the same ISA** (29 December 2026). Generate one backend for each of two [profiles](decisions.md#test-programs), and test both on the hidden programs of both. This shows whether a specialized compiler is really better at its own kind of work, and how much it loses on the other. It needs enough programs of both kinds, the profiles and the optimization harness.

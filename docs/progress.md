@@ -9,9 +9,11 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
-- **In progress:** wave 1. Unit 1 is built and in review ([isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25)). Units 2 and 3 are being built.
+- **In progress:** wave 1.
+  - Unit 1 is built and in review: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25).
+  - Unit 2 is built, and its review comes next: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist.
+  - Unit 3 is being built.
 - **Next:** review and merge them, then wave 2.
-- **After unit 1:** ARM has more instructions that forbid equal registers, such as `swp` and loads that write back the address. The specification still allows these. They must be added before the search of phase B, which tries every instruction.
 - **Also to do before phase B:** propose a table of instruction costs for each ISA. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
 
@@ -25,7 +27,8 @@ Each unit is one subagent and one pull request in each repository that it change
 | 1 | 2. Questions to the solver | 2 | both | One function for "is this always true?", with a time limit as an argument. `crates/model` changes to it, and gets the code that turns a sequence of instructions into expressions. High effort. |
 | 1 | 3. Catalogue of operations | 3 | verified-backend | The meaning of each new operation, and the C++ that makes it legal if there is a rule for it |
 | 2 | 4. Prover | 2 | verified-backend | `crates/prover` and `vb prove`: `select` and `rewrite` rules, the four answers, counterexamples checked by the evaluator, one wrong rule for each row of [the table](prover.md#what-needs-care). High effort. |
-| 2 | 5. Work list | 3 | verified-backend | All constants and offsets, what frames, spills and copies need, rules that are never used, optional entries, output for programs |
+| 2 | 5. Work list | 3 | verified-backend | All constants and offsets, what frames, spills and copies need, rules that are never used, optional entries, output for programs, instructions that no rule can use and why |
+| 2 | 8. Corrections to the specifications | 1, 2 | both | Added on 29 December 2026. A required reason for [effects that are not described](decisions.md#prover), and the error that shows it. Also ARM's other instructions that forbid equal registers, such as `swp` and loads that write back the address: the search of phase B tries every instruction, so the specification must not allow these. |
 | 3 | 6. Records and tests of the prover | 2 | verified-backend | Stored proofs, `vb generate` without `--allow-unproved`, automatic changes to correct rules, every input of a toy ISA, splitting into cases, measured times. High effort. |
 | 3 | 7. Finding operations | 3 | verified-backend | Compares every instruction form with every operation, and proves the matches |
 
@@ -43,7 +46,6 @@ All are in [questions](questions.md), with options, a recommendation and what th
 
 | Questions | Block |
 |---|---|
-| [Q29](questions.md#q29-benchmarks-for-a-kind-of-application), benchmarks for a kind of application | Nothing yet |
 | [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
 | [Q30](questions.md#q30-two-inputs-that-must-differ), two inputs that must differ | Nothing |
 
@@ -181,6 +183,7 @@ Summaries:
 - **28 December 2026, on open questions.** In the designer's words: "let me know at any point if there are any other questions which need to be dealt with later, because i want to avoid the run stopping overnight. you can ask them nonblocking (perhaps open up a file with them so i can easily see them) and ill respond. try to surface questions early if possible". So open questions now have their home in [questions](questions.md), not in the "Open" section of decisions.md, and include those of later phases.
 - **29 December 2026, on answered questions.** "once you document the responses to the questions and if the questions are fully resolved, make sure to remove them from questions.md!"
 - **29 December 2026, on test programs.** "we need more test programs than just embench. start looking for a larger and more comprehensive testsuite which would work with our setup"
+- **29 December 2026, on claims.** The benchmarks are good enough for development, "but not yet for general claims. but this should certainly be flagged in advance of any writeup or report." This applies to every summary of this work too.
 
 ## 4. Decisions
 
@@ -206,6 +209,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q26: [test programs](decisions.md#test-programs)
 - 29 December 2026, Q27: [prefetching is ignored](decisions.md#applying-rules-)
 - 29 December 2026, Q28: [groups of programs and the hidden half](decisions.md#test-programs), and evaluating whether the benchmark is representative
+- 29 December 2026, Q29: [named profiles](decisions.md#test-programs), and [an experiment with two of them](next-steps.md#future-experiments)
+- 29 December 2026, Q31: [how a sequence of instructions becomes expressions](decisions.md#prover), and clear reasons for refused instructions
 
 ## 5. Merged pull requests
 

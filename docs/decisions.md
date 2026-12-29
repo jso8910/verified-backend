@@ -131,6 +131,13 @@ Decided on 28 December 2026. Not built. [Its page](prover.md) is approved. Also 
   - "No" comes with a complete example that the evaluator can replay. "Unknown" says why.
 - **The code that turns a sequence of instructions into expressions exists once**, in this repository, preferably in `crates/model`. It reports every write to a register or to memory, handles loads after stores, and is tested against the evaluator.
 - The expected models of all eight ISAs stay identical.
+- **How a sequence of instructions becomes expressions** (29 December 2026):
+  - A value that is used several times gets a name, and the solver receives the names with their definitions.
+  - Only the last instruction of a rule may jump, so a rule cannot jump over its own instructions. [This may change later](next-steps.md#future-wishes).
+  - An instruction with an effect that the ISA specification does not describe is refused, because a proof would ignore this effect. The reason must be clear wherever that happens (not built):
+    - `.side_effects()` in `isa-spec` takes a short text, required for every marked instruction, such as "locks the memory bus between the load and the store".
+    - The error gives that text. For example: "swp cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect."
+    - The output of the work list names these instructions for each ISA with their reasons, so that a missing rule can be explained. LLM agents see the same text.
 - **Facts that `Rules.cpp` uses and no rule mentions**, such as commuted operands, swapped and opposite comparisons and an offset of 0, are proved once for all ISAs, in a test. The C++ that uses them stays trusted.
 - **Proofs are stored in a file beside each rule file, in git.** `vb generate` compares hashes and does not prove again. `vb prove` can repeat all proofs, and a test does. The version of the prover in the hash is computed from the source code of the prover and what it uses.
 
@@ -372,7 +379,14 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
   - It is made once, for all ISAs and runs, after programs were left out that execute too few instructions or are too slow. Claude measures first, then proposes both limits.
 - **The geometric mean** first combines the programs inside each group, then the groups. It is shown for all groups, and also separately for integer and floating-point groups, because the latter mostly run the same library functions.
 - **The programs in `tests/c`** do not count in the mean. They test correctness, and agents can still see their numbers.
-- **Is the benchmark representative?** The compiler gets optimized for it, so it matters a lot. Claude evaluates whether these programs are like the ones that the compiler will compile, before the first full run of the optimization harness, and proposes more if they are not. More programs can be added later too. The designer's idea for then: a setting chooses the programs by the kind of application that the backend is for. [How](questions.md#q29-benchmarks-for-a-kind-of-application) is open.
+- **Is the benchmark representative?** The compiler gets optimized for it, so it matters a lot. Claude evaluates whether these programs are like the ones that the compiler will compile, before the first full run of the optimization harness, and proposes more if they are not. More programs can be added later too. Until this is done, the programs are good enough for development, but not for general claims. Every report says so, and the [README](../README.md) says it first.
+- **Named profiles** choose what the optimization is for (decided on 29 December 2026, to be built later, when there are enough programs):
+  - A file lists the programs, each with one or more kinds of application. This file exists from the start, in phase B.
+  - A run names a profile, such as `general` or `signal-processing`, which gives each kind a weight in the geometric mean. `general` is the default and uses everything.
+  - All test programs must pass in every profile, so a profile changes only what is optimized.
+  - Each profile keeps a hidden half. A group that is hidden in one profile is hidden in all.
+  - The final report also shows the result for `general`.
+  - Different kinds of embedded work come first. Servers and inference are ideas for the future, because version 1 has no floating-point or vector instructions.
 
 ## Development †
 
