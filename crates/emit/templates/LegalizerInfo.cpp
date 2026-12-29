@@ -224,6 +224,7 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
   for (unsigned Opcode : {G_BSWAP, G_BITREVERSE})
     DefinitionsOf(Opcode)
         .minScalar(IsCovered(Opcode), 0, s32)
+        .widenScalarToNextPow2(0)
         .maxScalar(0, s32)
         .lower();
   DefinitionsOf(G_CTLS)
@@ -234,6 +235,9 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
        {G_CTLZ, G_CTTZ, G_CTLZ_ZERO_POISON, G_CTTZ_ZERO_POISON, G_CTPOP})
     DefinitionsOf(Opcode)
         .clampScalar(0, s32, s32)
+        .widenScalarToNextPow2(1)
+        // LLVM can only halve these.
+        .maxScalar(1, s64)
         .scalarSameSizeAs(1, 0)
         .lower();
   // LLVM cannot write these with others. It makes them only if they are legal.
