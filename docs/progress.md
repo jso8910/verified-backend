@@ -113,6 +113,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Question | Blocks |
 |---|---|
 | [Q90](questions.md#q90-the-cost-of-an-instruction-that-the-processor-does-not-have), the cost of `l.adrp` | The merge of the cost tables in the specifications |
+| [Q98 to Q101](questions.md#stack-pointer-and-stored-proofs), details of the check of the stack pointer | Item 5, the next in the longest chain |
+| [Q102 to Q104](questions.md#stack-pointer-and-stored-proofs), stored proofs | Item 7 |
 | [The plan for phase B](#plan-for-phase-b) | All of phase B |
 | [Q91 to Q97](questions.md#phase-b) | Parts of phase B, as each question says |
 

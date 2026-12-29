@@ -16,6 +16,82 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 Blocks only the merge of the tables in the specifications. Until then, the branch has 1, marked as provisional.
 
+## Stack pointer and stored proofs
+
+These two are next in the longest chain of phase A. Q98 to Q101 block [the check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule), which starts right after the merge of the prover. Q102 to Q104 block the stored proofs after it.
+
+### Q98. What "between its first and its last value" and "aligned" mean exactly
+
+**Between.** The prover tries every stack pointer and every constant, also ones where the addition goes past the end of the 32 bits.
+
+- **a. Compare signed distances from the first value (recommended).** The distance of every step must lie between 0 and the distance of the last value. This is exact if both values are less than 2 GB apart, which docs/trust.md names as an assumption.
+- **b. Compare the addresses as unsigned numbers.** Correct rules with two steps are then refused because of cases that no program has.
+
+**Aligned.** ARM's ABI asks for 4 bytes at all times and 8 at calls (AAPCS32, "Universal stack constraints" and "Stack constraints at a public interface"). RISC-V asks for 16 bytes throughout a function. Our specification has one number for each ABI: 8 for ARM.
+
+- **a. Every step keeps this one number (recommended).** The proof assumes that the first and the last value have it, because the pattern decides the last one. For ARM this is stricter than the ABI, and needs no new data.
+- **b. A second number in the specification, for the time between calls.** Allows more rules on ARM.
+
+### Q99. How `vb generate` learns which rules may write the stack pointer, before proofs are stored
+
+The decision says that it gets this from the prover. Until the stored proofs are built:
+
+- **a. It asks the prover itself (recommended),** but only about rules with more than one step that can write the result. The reviewer counted 12 on ARM, 12 on toymixed and none on Lanai and the other toy ISAs. RV32IM and OpenRISC are not counted yet. Such a proof took about 1 second on ARM. Without an answer in time, `vb generate` stops with an error, so that the generated code never depends on the speed of the computer. Later, the stored answer replaces this.
+- **b. Build the stored proofs first.** This delays the stack pointer.
+- **c. Never allow such rules for the stack pointer.** Safe, but not the exact check that you decided.
+
+### Q100. Does the random tester check the stack pointer too?
+
+- **a. Yes (recommended).** `vb check-rules` and `vb prove` then answer two things: is the rule correct, and may its result be in the stack pointer? If they disagree about either, that is a contradiction, and the work stops.
+- **b. No, only the prover.** Only its own tests and the programs with interrupts could then find a mistake in this part.
+
+### Q101. When the simulated interrupt comes, and what it overwrites
+
+You decided on random moments with a fixed seed. They can miss the one instruction between two steps of a stack frame that is made only once.
+
+- **a. Also after every instruction that changes the stack pointer (recommended),** and at random after about every 100 instructions. It overwrites 256 bytes below the stack pointer, or below the area that the ABI protects. The simulator stops if the stack pointer leaves the stack. All C programs run only this way, and one that fails runs again without interrupts, to show the cause. So this adds almost no time. The numbers 100 and 256 are guesses, and the cost is measured.
+- **b. The same, but every program runs both with and without interrupts.** Takes twice as long.
+- **c. Only random moments.**
+
+### Q102. The file with the stored proofs
+
+- **a. A text file beside the rules, with one line for each rule (recommended),** and what all of them share at the top:
+
+  ```text
+  prover 3f9a…  isa 77c1…  abi 0b2e…  z3 5.3
+  add      a81c…  proved         0.6s  hand-written
+  add_late 51d0…  proved not-sp  0.9s  hand-written
+  remu     9e44…  unknown        60s   hand-written
+  ```
+
+  A changed rule changes one line. If something at the top changes, all proofs of the file run again. Comments and spaces in a rule do not count, but every change in the prover's source code does.
+- **b. The same content as JSON.** Easier for other programs, but harder to read in a diff.
+
+The hashes need a new library, `sha2`, for SHA-256.
+
+### Q103. What makes a stored proof invalid
+
+You decided that the hash covers everything that the proof depends on. Two details are open.
+
+**The ISA specification:**
+
+- **a. The crate of this ISA, and the crates that all ISAs share (recommended).** Nothing can be forgotten, because Rust does not compile a crate that uses another one without naming it. Otherwise, adding MicroBlaze would make the proofs of all finished runs invalid.
+- **b. All of `isa-spec`.** The agent recommends this, because it is simpler. All 581 hand-written rules take about 13 minutes to prove again.
+- **c. Only the instructions that a rule uses.** Repeats the least, but if one dependency is forgotten, an old proof counts wrongly.
+
+**The solver.** We use the Z3 that is installed on the computer, now 5.3.3. An update of the system can change it.
+
+- **a. The version counts (recommended).** After an update, all proofs run again.
+- **b. It is only written down,** with a warning if it differs.
+- **c. We build a fixed version of Z3 ourselves.** The same everywhere, but a new part of the build. This can still come later.
+
+### Q104. When a test repeats all proofs, and what if somebody edits the file
+
+You decided that a test repeats all proofs, and that proofs before a merge take at most 30 minutes.
+
+- **a. Before a merge that changes the prover, rules, the specification or Z3, and at the end of each phase (recommended).** `cargo test` compares all hashes every time, and repeats a small fixed selection. If somebody writes "proved" into the file by hand, only this repetition finds it, and docs/trust.md says so.
+- **b. The same, and the file is also signed with a secret key.** The key must be on every computer that proves rules, so this helps little.
+
 ## Phase B
 
 [The plan](progress.md#plan-for-phase-b) needs an approval, and these answers. Q91 decides when it can start. The others can wait until the unit that they name.
