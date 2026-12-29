@@ -17,10 +17,16 @@ pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
     let text =
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
     let set = RuleSet::parse(model, &text).expect("valid rule file");
-    match std::env::var_os("VB_ONLY_REQUIRED") {
-        Some(_) => set.only_required(model).expect("complete rules"),
-        None => set,
+    match only_required() {
+        true => set.only_required(model).expect("complete rules"),
+        false => set,
     }
+}
+
+/// Whether the compiler has only the rules for required entries of the work list.
+/// `scripts/e2e.sh ISA required` says so.
+pub fn only_required() -> bool {
+    std::env::var_os("VB_ONLY_REQUIRED").is_some()
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {

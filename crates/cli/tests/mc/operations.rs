@@ -243,7 +243,8 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
 }
 
 /// Checks that C code uses the instruction of a rule. `run::check_programs` tests
-/// that the same functions give the right results.
+/// that the same functions give the right results. These rules are optional, so
+/// the compiler with only the required ones must not use the instructions.
 fn check_instructions(isa: &str, tools: &Tools) {
     let expected: &[(&str, &str)] = match isa {
         "or1k" => &[
@@ -269,7 +270,8 @@ fn check_instructions(isa: &str, tools: &Tools) {
         let mut mnemonics = code
             .lines()
             .filter_map(|line| line.split_whitespace().next());
-        assert!(mnemonics.any(|m| m == *instruction), "{function}:{code}");
+        let is_used = mnemonics.any(|m| m == *instruction);
+        assert_eq!(is_used, !rule_file::only_required(), "{function}:{code}");
     }
 }
 

@@ -156,6 +156,6 @@ The list decides only whether something is missing, not whether a rule is correc
 - `cargo test -p rules` has rule sets with gaps and with rewrites that never end, and compares the meanings of special operations with results from LLVM's documentation.
 - `cargo test -p cli --test work_list` leaves out rules for each kind of entry and expects exactly the right entries. It also checks the warnings, the JSON, and that the hand-written rules of all ISAs are complete.
 - `cargo test -p cli --test fits` compares which rules apply for unknown constants with the same for random ones, for all hand-written rules.
-- `scripts/e2e.sh ISA required` runs all machine tests with a compiler that has only the rules for required entries. `RuleSet::only_required` leaves out all others. If the list forgets something that programs need, a test program does not compile.
+- `scripts/e2e.sh ISA required` runs all machine tests with a compiler that has only the rules for required entries. `RuleSet::only_required` leaves out all others, so the compiler must then not use the instructions of optional rules either. If the list forgets something that programs need, a test program does not compile.
 - `special_operations` in `scripts/e2e.sh ISA mc` compares the meanings of special operations with LLVM's own code, or runs the rules if there are some.
 - **Later:** the tool must find operations of OpenRISC and Lanai without help.
