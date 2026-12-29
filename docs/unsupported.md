@@ -2,7 +2,9 @@
 
 ## C features
 
-A compiler that this tool generates refuses these. [Decided](decisions.md#c-features-that-are-refused) on 29 December 2026: it must never ignore or replace one silently if that could change what the program does. The list is not complete yet.
+A compiler that this tool generates refuses these. [Decided](decisions.md#c-features-that-are-refused) on 29 December 2026: it must never ignore or replace one silently if that could change what the program does or what the user asked for.
+
+Each error names the feature and the function, and the line if LLVM knows it. No output file is written, and none of an earlier run stays. The list was made by hand, from about 780 small programs, so it may be incomplete. An operation that is missing here is an error too, with LLVM's name for it.
 
 | Feature | Effect |
 |---|---|
@@ -14,16 +16,73 @@ A compiler that this tool generates refuses these. [Decided](decisions.md#c-feat
 | `__builtin_flt_rounds`, the current rounding mode | An error |
 | Most [fixed-point operations](work-list.md#the-catalogue) | An error |
 | Calculations, comparisons and conversions with 128-bit floating point, which some ABIs use for `long double` | An error |
-| Inline assembly | An error |
+| Inline assembly, also with an empty text | An error |
 | [Calculations with vectors](#vectors-in-c), passing and returning them in registers, and vectors of `_Bool` | An error |
 | `setjmp` and `longjmp` | Clang refuses the built-in functions with an error |
 | `__builtin_return_address` and `__builtin_frame_address` | An error |
+| `__builtin_eh_return` and `__builtin_unwind_init` | An error |
+| `__builtin___clear_cache` | An error |
+| Division, remainder and conversion of `_BitInt` with more than 64 bits | An error. The compiler cannot split them into smaller operations yet. |
+| `__fp16` | An error |
+| `-fstack-protector` and its variants | An error |
+| Calls with so many arguments on the stack that the compiler cannot save registers beyond them | An error. It depends on the ISA and the function: some with a few hundred arguments fail. |
+| `zero_call_used_regs` | An error. This and the next eight had no effect before, and no message. |
+| `-mspeculative-load-hardening` and the attribute `speculative_load_hardening` | An error |
+| `-fsplit-stack` | An error |
+| `-fsanitize=safe-stack` | An error |
+| `-mregparm` | An error |
+| `-mstack-alignment` | An error |
+| `-mstackrealign` | An error |
+| The attribute `target("...")` | An error |
+| `-fms-hotpatch` | An error |
 | `musttail` calls | An error. Other tail calls become normal calls. |
 | Stack objects with more alignment than the stack has | An error |
 | Position-independent code | An error |
 | Thread-local variables | An error |
 
 [Known failures](../tests/gcc-torture/known-failures.txt) of GCC's tests need some of these.
+
+### Unwinding the stack
+
+`-funwind-tables`, `-fasynchronous-unwind-tables` and `-fexceptions` are only a warning, once for each file: no tables are made, and functions of the attribute `cleanup` do not run if something unwinds the stack. This is [an exception](decisions.md#c-features-that-have-no-effect), because some build systems always pass these options, also for C. In C, nothing unwinds the stack unless a program or a library does so itself.
+
+### Ignored with a warning of Clang
+
+| Feature | What happens |
+|---|---|
+| **`interrupt`**, for functions that handle interrupts | **Such a function would destroy registers of the program that it interrupts,** because it is compiled like any other. Clang only warns that it does not know the attribute. Use `-Werror=unknown-attributes` for such code, which makes it an error. |
+| Other attributes that Clang does not know for our targets, and other calling conventions | They have no effect |
+| `-fstack-clash-protection` | It has no effect |
+
+### Ignored without a message
+
+Clang drops some options before our code sees them, such as `-pg` and `-fstack-check`. It does so for every target, and an error would need a change of Clang. This is [an approved exception](decisions.md#c-features-that-have-no-effect).
+
+These have no effect either, but a program cannot notice it. The documents are those of LLVM 23.1.7:
+
+| Feature | Why it may be ignored |
+|---|---|
+| `-mno-red-zone` | It forbids to use memory below the stack pointer. Our compilers never do, also where the ABI allows it, as for OpenRISC. (LangRef, `noredzone`) |
+| `-mstack-probe-size`, `-mno-stack-arg-probe` | They change or remove probes of the stack, and our compilers make none. (LangRef, `"stack-probe-size"` and `"no-stack-arg-probe"`: they are about the probes that `"probe-stack"` or the ABI asks for.) |
+| `-mrecip` | It allows approximate instructions for `1/x`. Our compilers use none, so the results are more exact. (Clang's User's Manual, `-mrecip`) |
+| `-mrelax-all` | It makes the assembler choose the long form of instructions. Our assembler never chooses between two forms. (Clang's User's Manual, `-mrelax-all`) |
+| `-fforce-dwarf-frame` without `-g` | It moves tables for debuggers to another section, and there are none. (LLVM's `TargetOptions.h`, `ForceDwarfFrameSection`) |
+| Hints for loops, such as `#pragma clang loop` | They are ignored if an optimization is not safe, so they never change results. (Clang's Language Extensions, "Extensions for loop hint optimizations") |
+| `__builtin_prefetch` | It is a hint, and does not change what a program does. (LangRef, `llvm.prefetch`) |
+
+### Functions of the C library
+
+LLVM has operations of its own for some functions, for example `-ffast-math` makes one of `sin`. They become a call of the library function again, so a program needs a library that has it. Each has exactly the same meaning, also for NaN, infinities, the sign of 0 and rounding:
+
+| Operation | Function | Why it is the same |
+|---|---|---|
+| `sin`, `cos`, `tan`, their inverse and hyperbolic functions, `exp`, `exp2`, `exp10`, `log`, `log2`, `log10`, `pow`, `atan2` | The same name | LangRef: the same values as the function of libm, without setting `errno` |
+| `lround`, `llround`, `lrint`, `llrint`, `ldexp`, `frexp`, `modf` | The same name | The same |
+| `__builtin_powi` | `__powidf2` and `__powisf2` of compiler-rt | Clang's documents leave the order of the multiplications open. These functions exist for this operation. |
+| `__builtin_elementwise_minimum` and `maximum` | `fminimum` and `fmaximum` of C23, never `fmin` and `fmax` | Both are `minimum` and `maximum` of IEEE 754-2019: NaN if an operand is NaN, and -0 is less than 0 |
+| `__builtin_canonicalize` | `canonicalize` of C23 | Both are the same number, and turn a signaling NaN into a quiet one |
+
+Not every C library has the functions of C23. Then the linker reports a missing symbol.
 
 ### Vectors in C
 
