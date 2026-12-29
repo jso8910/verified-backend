@@ -20,17 +20,17 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | | Work | State | Waits for |
 |---|---|---|---|
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
-| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** The end-to-end tests on the other five ISAs run on main | – |
+| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** Lanai passed after the merge. The other ISAs run together with 10 | – |
 | 3 | [Undefined values](decisions.md#undefined-values) | Written, with a test that finds the known cases in the compiler without the fix. Being built and measured | – |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Must follow the prover's changes, then review | 2 |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | 3 for its merge. Its part for the work list waits for 4 |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
 | 8 | Finding operations | Not started | 4 |
-| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications and the simulator is being built | 4, only for its second part |
-| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Built,** with ignored prefetching. Its last tests are running, then review | – |
-| 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. **Reviewed:** four points to fix, because some wrong results could go unnoticed. Its last tests wait for 10, and [a higher step limit](#6-problems) for numbers | 10 |
-| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started | 10, 11 |
+| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications is built, [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20). The simulator waits for a place for a writer | 4, only for its second part |
+| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Reviewed,** nothing left to fix. All eight ISAs run on it together with the prover, which also replaces the runs on main after #30 | – |
+| 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. **Reviewed:** four points are fixed, and the reviewer looks at them again. Its last tests wait for 10, and [a higher step limit](#6-problems) for numbers | 10 |
+| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10 | 10, 11 |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
 | 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
 
@@ -42,7 +42,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 |---|---|---|
 | [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
-| [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are in review, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work and wait for a pull request. A reader still has to compare 154 forms with the manual. |
+| [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) waits for its review. A reader still has to compare 154 forms with the manual. |
 | [The fact about division](decisions.md#a-fact-about-division), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | Started |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
@@ -705,6 +705,9 @@ Committed directly to main:
   - Two tests could overwrite each other's program file, such as `statemate` of TACLeBench and Embench. Nobody saw this happen.
 
 - 29 December 2026: the runs of Z3 for the fact about division with bits are stopped. 16 bits unsigned took 153 s, 16 bits signed gave no answer in 1800 s, and 32 bits gave none in about an hour. With whole numbers, small questions written by hand take 0.02 s for the unsigned fact and 0.02 to 0.04 s for each of the four signed cases. Z3 refuses `a + 1 > a`, as it should. This was not checked with the project's own code yet.
+
+- 29 December 2026: the review of #33 found a crash in valid C that #33 did not cause. From `-O1` on, a signed bit-field of 33 to 55 bits stops RV32IM, ARM and toymin with an error, if its width is no multiple of 8 and another member uses the free bytes behind it. It never gives wrong code, and is fixed with the clear errors.
+- 29 December 2026: two tests run at the same time and wrote the same file `crc32-Os.elf`, one for `tests/c` and one for Embench. That can make `mc` fail, or give a wrong size, without a real mistake. #34 gives them different names.
 
 ## 7. Summaries
 
