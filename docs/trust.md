@@ -16,7 +16,7 @@ They say what "correct" means. If one is wrong, the prover can prove a wrong rul
 
 | Input | If it is wrong | How it is checked today | What is missing |
 |---|---|---|---|
-| **What each instruction does**, in `isa-spec` | The rule is right for a processor that does not exist | See [below](#how-well-each-isa-is-checked) | An independent check of each instruction on ARM and Lanai |
+| **What each instruction does**, in `isa-spec` | The rule is right for a processor that does not exist | See [below](#how-well-each-isa-is-checked) | An independent check of each instruction on Lanai |
 | **When an instruction is undefined**, and what the manuals leave open | A rule relies on something that a real processor does differently | Read from the manuals, with [decisions](decisions.md#what-the-manuals-leave-open) where they are unclear | No emulator can confirm this. It shows only what one implementation does. |
 | **Encodings and assembly syntax** | The right rule becomes the wrong instruction | Compared with LLVM's assembler, for OpenRISC with GNU's | |
 | **The ABI**: register roles, relocations, registers that never change | A rule uses a register that is not free, or a symbol gets a wrong address | Compared with Clang and LLD for RV32IM and ARM, partly for Lanai | An independent check for OpenRISC |

@@ -833,6 +833,16 @@ fn registers_that_must_differ() {
         assert!(error.contains(&reason), "{error}");
     }
 
+    // On Lanai, a load that updates its base must not load its index.
+    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
+    for form in ["LD_RRM_POST", "LD_RRM_PRE", "ULDB_RRM_POST"] {
+        fails(
+            lanai(),
+            &format!("select wrong\n (add $a sp) -> sp\n {form} rs1=$a -> $t op=add rs2=sp rd=sp"),
+            &same("`rs2` and `rd`", "`sp`"),
+        );
+    }
+
     // An operand's old value can also be another operand. LLVM copies it first,
     // so the registers still differ.
     let rules = "
