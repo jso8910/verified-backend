@@ -238,6 +238,12 @@ Given on 29 December 2026:
 - **Links to files for the designer** are relative to the main checkout, and written while the coordinator works in it, because only short links open for them.
 - **Everything heavy has a limit** for memory and time, in the scripts and tests themselves. Only a few heavy jobs run at once, for all agents together.
 
+### Facts in questions
+
+Given on 29 December 2026, after [Q56](decisions.md#applying-rules-) was approved for a wrong reason:
+
+> From now on, facts in a question that my decision depends on must be checked first, with the source named, such as the section of the manual or the test that was run. If something is not checked, say so in the question.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
