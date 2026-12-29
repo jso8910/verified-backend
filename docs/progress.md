@@ -9,7 +9,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
-- **At most four agents write code,** and two review. The longest chain is 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
+- **Until Thursday, 31 December, 9:00, at most four agents write code,** and two review. Then [at most two write and one reviews](#the-usage-limit). The longest chain is 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -20,7 +20,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | | Work | State | Waits for |
 |---|---|---|---|
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
-| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** ARM, OpenRISC, toyshort and Lanai pass on it. RV32IM, toymin, toyflags and toymixed run now, together with 10 and #34 | – |
+| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** ARM, OpenRISC, toyshort and Lanai pass on it. RV32IM, toymin and toyflags pass too, together with 10 and #34. Toymixed runs now | – |
 | 3 | [Undefined values](decisions.md#undefined-values), [#36](https://github.com/jso8910/verified-backend/pull/36) | **Built, with the fixes for [values that are used twice](decisions.md#one-value-one-calculation) and for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector).** The first part passes `mc` on OpenRISC, ARM and toyshort. The tests and costs of the two fixes wait in the queue, and then their review | – |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built and reviewed.** The review found points to correct before the merge, and they are being corrected | – |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | 3 for its merge. Its part for the work list waits for 4 |
@@ -28,9 +28,9 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
 | 8 | Finding operations | Not started | 4 |
 | 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications is built, [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20), and reviewed: all costs are right, and its author fixes two small points. Waits for its last tests. The simulator counts cycles, and its tests run | 4, only for its second part |
-| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** Lanai passes too, and RV32IM, toymin, toyflags and toymixed run now | – |
+| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** Only toymixed still runs | – |
 | 11 | GCC's tests and TACLeBench | **Built and reviewed.** The last step is being done: joining main, and [the large programs](decisions.md#test-programs) | – |
-| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10, and a clear error for [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | 10, 11 |
+| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | **Being built** on top of 11. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10, and a clear error for [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | 11 for its merge |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
 | 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
 
@@ -523,6 +523,23 @@ And at about 16:32:
 > 6. Fix all findings of a review together, then build and test once. The reviewer sends one complete list, except for a serious mistake, which is reported at once.
 > 7. The task for an agent names the files, functions and decisions that it needs, so that it does not have to search the whole project.
 > 8. An agent that is stuck after two attempts at the same problem writes down what it knows and asks, instead of trying more variants.
+
+And at about 16:45:
+
+> A sustainable rhythm. This replaces earlier numbers for the pace. The weekly limit decides: it rose from 2% to 30% between 0:30 and 16:18 today, so a full week would last about two and a half days.
+>
+> Until Thursday, 9:00: up to four writers, at most 40% of the weekly limit per day. While all agents wait for tests, start a part of phase A that does not depend on them.
+>
+> From Thursday:
+>
+> - About 14% of the weekly limit per day, on average. If a day used less, the rest stays for later days.
+> - At most two writers and one reviewer at the same time. Finish and merge a part before you start a new one, unless everybody waits for tests.
+> - Long tests, deliberate mistakes and measurements run mostly at night, in one list, with results in files. In the morning, read them once and send me one summary.
+> - Jobs that a merge needs never wait behind a long measurement.
+> - Before a run of an LLM harness, tell me how much of the weekly limit it will probably use.
+> - Once a day, tell me in one line: percent used, parts finished, and what comes next.
+>
+> Quality, tests and reviews stay as they are.
 
 ## 4. Decisions
 
