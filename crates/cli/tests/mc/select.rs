@@ -614,7 +614,7 @@ fn check_products(isa: &str, model: &TargetModel, tools: &Tools, library: &[Path
     let body = (Body::Products(2 * free.count()), 20);
     let mut code = String::new();
     let stop = format!("-stop-before={}-asm-printer", model.names.triple);
-    for allocator in [&["-O2"][..], &["-O2", "-regalloc=basic"], &["-O0"]] {
+    for allocator in frames::ALLOCATORS {
         let arguments = [allocator, &["-verify-machineinstrs"]].concat();
         let functions = check_functions(model, tools, library, body, &arguments);
         let run = tools.llc(&[allocator, &[&*stop, "-o", "-"]].concat(), &functions);
