@@ -352,6 +352,8 @@ Committed directly to main:
 - 29 December 2026: the test of automatically changed rules did not notice every contradiction. If the prover said "can never apply" and random inputs found an example, it only counted that. It is a failure now, on the coming branch `random-first`. 1,571 changed rules of toymin, toyshort and toyflags show no contradiction. Random inputs find an example for 1,311 of them in 0.2 seconds together, where the solver needs about 80.
 - 29 December 2026: GCC's tests ran completely on ARM, on the branch `more-programs`, with no wrong result. 5743 of 5786 pass in QEMU and 5740 in the simulator, without the programs on the lists. What fails: prefetching and four other programs that wait for `known-crashes`, three programs with [large structures passed by value](decisions.md#large-structures-passed-by-value), and three at `-O0` that need more than 500 million instructions in the simulator, because this ARM divides with a library function. The last three need a decision on the limit, once they are measured on all ISAs.
 
+- 29 December 2026: the second review of the prover, at `1cdd243`, found no false proof except the [known one about the stack pointer](decisions.md#the-stack-pointer-inside-a-rule), with about 330 rules by hand. The random comparison for all eight ISAs and its deliberate mistakes still run. It found again that `clang -g` crashes for a function with a large frame, without wrong code.
+
 ## 7. Summaries
 
 None yet.

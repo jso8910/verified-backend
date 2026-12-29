@@ -43,6 +43,7 @@ ISA specifications, ABIs, the evaluator and the interface to Z3 are in [isa-spec
 
 Pages about the project as a whole:
 
+- [What a proof depends on](trust.md): what must be right for a proof to mean anything, and what no proof covers
 - [Decisions](decisions.md): what is decided
 - [Questions](questions.md): what is open, and waits for the designer
 - [Next steps](next-steps.md): what to build, in which order
@@ -68,7 +69,7 @@ Two principles hold everywhere:
 
 ## What is trusted
 
-Nothing in a generated target is proved yet. When the prover exists, each rule will be, but not the backend as a whole. [The prover's page](prover.md#what-is-trusted) lists what stays trusted.
+Nothing in a generated target is proved yet. When the prover exists, each rule will be, but not the backend as a whole. [What a proof depends on](trust.md) lists what stays trusted, how well it is checked, and what no proof covers.
 
 ## How to test
 
