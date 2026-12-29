@@ -9,7 +9,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
-- **At most three agents write code,** and two review. The longest chain is 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
+- **At most four agents write code,** and two review. The longest chain is 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -22,7 +22,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
 | 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** Lanai passed after the merge. The other ISAs run together with 10 | – |
 | 3 | [Undefined values](decisions.md#undefined-values) | Written, with a test that finds the known cases in the compiler without the fix. Being built and measured | – |
-| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Must follow the prover's changes, then review | 2 |
+| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Follows the prover's changes now, then review | – |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | 3 for its merge. Its part for the work list waits for 4 |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
@@ -87,12 +87,13 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 | 1 | B1. Rules from a file | One pseudo-instruction for each description, and `llc` reads the rules for a trial from a file. A test compares its output with that of the final compiler. | 3, 4 |
 | 1 | B2. State of a run | Submitting, checking and removing rules, the log, stopping and continuing, `rules/ISA/RUN/`. All tools as plain functions, and the scripted client that plays an agent in `cargo test`. | 4, 7 |
 | 1 | B3. Search | Every instruction, every sequence of two, then three, and the constants in them. It also reads single instructions as larger patterns. Costs of sequences, and `search_sequence`. High effort, but it is not trusted. | 7, 8, 9 |
-| 2 | B4. Server and prompts | The MCP server over HTTP with a key for each run, progress messages, limits for the size of a submission, `vb prompt` and `prompts/selection/agent.md` | B2 |
+| 2 | B4. Server and prompts | The MCP server over HTTP with a key for each run, progress messages, limits for the size of a submission, `vb prompt` and `prompts/selection/agent.md`. It also shows [the built-in facts](decisions.md#facts-and-the-proof-helper). | B2 |
 | 2 | B5. Runner | Starts the agents, counts weighted tokens, pauses at a rate limit, continues, gives an entry to a second agent, and stops at the budget. Small tests with Haiku 5.5 on toymin. | B2 |
 | 2 | B6. `compile` and the benchmark | The tool `compile`, the file that lists the benchmark programs and their kinds, and the hidden half, with a proposal for its two limits | B1, B2, 11 |
 | 3 | B7. Attacks | [The attacks on the harness](decisions.md#attacks-on-the-harness), by an agent that wrote none of it | B4, B5, B6 |
-| 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client | B2, B5 |
+| 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client. It also groups [proofs that stayed unknown or needed the helper](decisions.md#facts-and-the-proof-helper). | B2, B5 |
 | 3 | B9. Intermediate steps | [Five kinds of steps](harnesses.md#intermediate-steps) that an agent can use, each proved separately, and `prompts/proofs.md`. High effort. Must be finished before the first full run with an LLM (decided). | B2, and the translation to whole numbers |
+| After B9 | B11. Proof helper | [A second agent for slow proofs](decisions.md#facts-and-the-proof-helper), tested with the scripted client and an attack. The first full run does not wait for it. | B5, B9 |
 | Before the specification of MicroBlaze | B10. Protection of the unseen ISA | [What the tool prints about it, its folders, and the test for the warning](decisions.md#the-warning), tested with a toy ISA that is marked as unseen | – |
 
 The numbers without a B are the pieces in [the list for phase A](#before-phase-b).
@@ -113,7 +114,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None now.
+| Question | Blocks |
+|---|---|
+| [Q105](questions.md#q105-what-happens-in-the-optimization-harness-when-the-helper-has-proved-a-rule), [Q106](questions.md#q106-who-gets-the-facts-if-an-area-changes-hands) and [Q107](questions.md#q107-which-tool-lists-the-facts-that-an-agent-may-see), details of facts and the proof helper | B9, B11, and the list of facts in B4 |
 
 ## 3. Instructions
 
@@ -565,6 +568,9 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q98 to Q101: [details of the check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule)
 - 29 December 2026, Q102 to Q104: [stored proofs](decisions.md#stored-proofs)
 - 29 December 2026: [MicroBlaze is documented as the unseen ISA, and protected](decisions.md#the-isa-that-nobody-used), with a log of exceptions
+- 29 December 2026: [up to four agents write code at once](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026: [the fact about division stays](decisions.md#a-fact-about-division), [which facts agents see, a helper for slow proofs, and what is evaluated after a run](decisions.md#facts-and-the-proof-helper)
+- 29 December 2026: [the order of the two new effects was influenced by the unseen ISA](decisions.md#was-anything-built-or-decided-because-of-microblaze), as the designer reported
 
 ## 5. Merged pull requests
 

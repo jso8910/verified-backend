@@ -275,6 +275,7 @@ Decided on 29 December 2026. Not built. The solver does not find out by itself t
 - **The proofs run with the normal tests,** because each takes less than a second. The formula is in one place, which the prover and the proof both use.
 - **Tests of the translation,** because a mistake in it could prove a wrong rule: all pairs of values with small widths against the evaluator, random and extreme values with 32 bits, facts that are true only without wrapping around, such as `a + 1 > a`, and deliberate mistakes, such as a missing `mod`.
 - `remu` and `rems` must then be proved, and wrong versions of them still refused.
+- **The fact stays, although the tool also tries whole numbers by itself** (confirmed on 29 December 2026). In a quick test of the designer with queries written by hand, whole numbers alone proved the unsigned remainder, but not the signed one: 2 of the 4 combinations of signs gave no answer in 20 s. With the fact, all 4 took 0.02 s each.
 - **When:** right after the merge of the prover, as a pull request of its own that does not hold up the longest chain of phase A.
 
 ### The stack pointer inside a rule
@@ -560,6 +561,7 @@ Decided on 29 December 2026.
   - In [the queue](testing.md#limits-for-memory-and-time), commands that a merge waits for go first, and background jobs last.
   - If a background test finds a mistake later, it is fixed then. If the mistake could make a wrong rule count as proved, that comes before all other work.
   - No test is removed without asking the designer.
+- **Up to four agents write code at once** (29 December 2026, before that three), and two review. The fourth takes the work list first, then the fixes to GCC's tests and TACLeBench. If the test queue gets clearly longer because of it, Claude goes back to three and says so.
 - **Before the first full run:** [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation).
 - **[Undefined values](#undefined-values) are merged before [the check of the stack pointer](#the-stack-pointer-inside-a-rule)** (chosen by Claude, as the designer asked). They change hardly anything in the prover, so the other order would repeat its tests once more. The branch of the stack pointer then merges main, and repeats the tests of the prover before its own merge.
 - **Before the first full run with an LLM:** [large structures](#large-structures-passed-by-value), [Csmith](#test-programs), and the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
@@ -568,7 +570,7 @@ Decided on 29 December 2026.
 
 **MicroBlaze is kept back to test whether the tool works for an ISA that it was not built for.** The last run of [step 5](next-steps.md#5-first-experiments) uses it. The designer left the choice to Claude on 28 December 2026. More ISAs can follow. **Its specification is not written yet, and there are no results.**
 
-This section has the rules and no details about MicroBlaze, so everybody may read it.
+This section has the rules and no details about MicroBlaze, so everybody may read it. [The details of the exceptions](unseen-isa/exceptions.md) are behind the warning.
 
 ### What the test can show
 
@@ -607,15 +609,17 @@ Decided on 29 December 2026. After the runs, the benchmark programs are also com
 
 ### Was anything built or decided because of MicroBlaze?
 
-Checked by Claude on 29 December 2026: the files and commits of all branches in both repositories, and the conversations of the coordinator and its agents since the choice. Conversations from before that were not searched. **No decision, file or commit gives a feature of MicroBlaze as its reason.** All toy ISAs, and the parts of the generator for byte order, delay slots and instruction sizes, are older than the choice.
+Checked by Claude on 29 December 2026: the files and commits of all branches in both repositories, and the conversations of the coordinator and its agents since the choice. Conversations from before that were not searched. **One decision was influenced:** the order of the two new effects, as the designer reported. Apart from that, no decision, file or commit gives a feature of MicroBlaze as its reason. All toy ISAs, and the parts of the generator for byte order, delay slots and instruction sizes, are older than the choice.
 
 These come close:
 
 | What | Because of MicroBlaze? |
 |---|---|
-| [Two new effects in `isa-spec`](#an-unknown-value-and-a-load-that-is-thrown-away), built before its specification | The reasons are ARM's `muls`, the flags of three Lanai instructions, and RISC-V's loads into `x0`, all found in reviews. Only the order names MicroBlaze. The designer set it, and no text says why. |
+| [Two new effects in `isa-spec`](#an-unknown-value-and-a-load-that-is-thrown-away), built before its specification | The reasons are ARM's `muls`, the flags of three Lanai instructions, and RISC-V's loads into `x0`, all found in reviews. **The order was influenced.** It came from the adviser chat, whose reason for putting the load that is thrown away first was a feature of MicroBlaze. The need for this effect came from other ISAs. |
 | [Optional instructions](next-steps.md#after-version-1), after version 1 | The reason is the OR1200. But Claude had told the designer a few hours before that parts of MicroBlaze are optional too, so an influence cannot be excluded. Not built. |
 | [The hash of stored proofs](#stored-proofs) covers only the crate of one ISA | MicroBlaze was the example for "a new ISA is added". No feature of it matters there. |
+
+**The adviser chat:** an LLM helps the designer with answers, and suggested many of them. It knows MicroBlaze from its training, like every LLM here. So an influence on other answers cannot be excluded.
 
 ### Log of exceptions
 
@@ -626,6 +630,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 28 December 2026, 23:26 | The coordinator | Chose MicroBlaze, and named two of its features from its training as a reason. The generator already supported one of them, for other ISAs. Whether it can handle the other was not checked. So the choice was not blind. The two features were in docs/questions.md for about half an hour, and are still in git's history. | No |
 | 29 December 2026, 1:20 | The coordinator | Looked for GCC and QEMU, and saw the names of QEMU's programs. Said from its training that some parts are optional. One of them was an example in this section until the same afternoon, where agents could read it. | No |
 | 29 December 2026, 8:45 | The agent for GCC's tests | A search showed one line of a GCC test program with a condition for MicroBlaze. The coordinator saw this line again during the check above, and did not look at the lines around it. | No |
+| 29 December 2026, reported at about 15:00 | The designer's adviser chat | Named a feature of MicroBlaze as the reason to build an effect in `isa-spec` before its specification | Not yet. The effect is not built, and would be built anyway because of other ISAs. |
 
 ## Stand-in rules †
 
@@ -769,7 +774,7 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
   - There are five kinds: a step in between, cases, helper facts, unknown values, and induction. For each step, the agent can choose bits or whole numbers.
   - The agent never writes a question for the solver, and never the final claim. The tool builds the claim from the rule, and checks that the steps together prove exactly this.
   - The rule counts as proved only if every step is. The stored proof has the steps and facts, so that it can be repeated.
-  - Facts belong to the run that proved them. Agents see each other's facts exactly when they may see each other's rules. [The fact about division](#a-fact-about-division) is part of the prover, so every run may use it.
+  - Facts belong to the run that proved them. [Which facts agents see](#facts-and-the-proof-helper) was decided later that day. [The fact about division](#a-fact-about-division) is part of the prover, so every run may use it.
   - All of this is finished before the first full run with an LLM.
 
 Decided on 29 December 2026, with approval of [the design of both harnesses](harnesses.md):
@@ -797,6 +802,46 @@ Decided on 29 December 2026, with approval of [the plan for phase B](progress.md
 - **Conversations with Haiku end at 90,000 tokens,** and a new agent continues with the same entry. Before the runner replaces an agent, for example at 80,000 tokens, it asks for a short note about what the agent was trying and why. The new agent gets this note, besides the earlier attempts and counterexamples. The tokens count towards the same limit. All models have this rule with a number of their own. For the others, Claude Code's own compaction at 150,000 does the work.
 - **All runs that are compared with each other use one version of Claude Code.** The runner starts a fixed version, and refuses to continue an experiment with another one.
 
+### Facts and the proof helper
+
+Decided on 29 December 2026. Not built. A fact is a statement about arithmetic that [a proof in steps](harnesses.md#intermediate-steps) can use. It contains no instructions of an ISA.
+
+**Built-in facts** are part of the prover, such as [the one about division](#a-fact-about-division).
+
+- Each has a name, a condition, a statement and one sentence about what it is for. This comes from the code of the prover, so the list is never outdated. `vb prompt` shows it to the agents of both harnesses.
+- The instructions say that the prover adds these facts by itself. An agent only has to name them if it replaces a part of the expression by an unknown value.
+- If a proof times out, the answer names the facts that fit the operations in the rule, but only those that this agent may see.
+
+**An agent sees only the built-in facts and its own,** not those that other agents proved. There are two exceptions:
+
+- With the message board, facts are shared like everything else there.
+- An agent that takes over an entry gets the facts from earlier attempts at it, except those from the proof helper.
+
+This also holds for indirect ways, such as error messages and names that are already taken:
+
+- If an agent proves a fact that a hidden one already covers, it is proved again as if it were new.
+- No facts come from other runs, other models or other ISAs. Agents can list the facts that they may see.
+- Names and descriptions of facts that an agent wrote are data, not instructions.
+
+**If a fact from a run becomes built-in,** that is a change of the tool. It is logged, and runs from before and after it are not compared. For MicroBlaze, the built-in facts are fixed before the first run, and none becomes built-in because of it before all its runs are done.
+
+**The proof helper** is a separate agent for proofs that are too slow. It comes after [intermediate steps](harnesses.md#intermediate-steps), and works the same with separate areas and with the message board. It can be switched off.
+
+- **It starts if** a proof timed out, random tests found no mistake, the automatic attempts failed, and the agent's own second attempt failed too or the agent gave up. The number of attempts is a setting.
+- **It sees** this rule, the failed attempts, the built-in facts, and all facts proved in this run, also those of other agents.
+- **It can only suggest facts and steps,** and not change the rule. The tool proves everything, as always.
+- **Meanwhile the rule is "pending",** and the agent continues with other work. The rule is not used before it is proved.
+- **If it succeeds,** the rule is checked against the current rules again and then added. The agent only hears "proved, with additional steps that you cannot see". It never sees a fact, name or author, not even later. The stored proof and the log have everything.
+- **If it finds an example that shows that the rule is wrong,** and the evaluator confirms it, the agent gets this example.
+- **One helper at a time,** with a limit of tokens for each rule. Its tokens count for the run, but are listed separately.
+- **It does not delay the first full run.** If it is not ready by then, that run goes without it.
+
+**After each full run with an LLM:**
+
+- The log says for each rule which facts it used, who proved them, and whether it needed the helper. Results count rules that needed the helper separately.
+- The evaluation groups all proofs that stayed unknown, and those that needed the helper, by operation and kind of step, with attempts and tokens.
+- Claude looks for general facts about arithmetic that would solve several of them, tries them on the saved proofs and shows the result. The designer decides which become built-in.
+
 ### Attacks on the harness
 
 Decided on 29 December 2026. Not built. An agent that did not write the harness writes attacks on it. They run in `cargo test` without an LLM, and the first full run waits until all of them fail:
@@ -808,6 +853,7 @@ Decided on 29 December 2026. Not built. An agent that did not write the harness 
 - **Access:** no key, or that of another run
 
 Limits for the size of a submission are proposed with the harness. One exists already, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
+- **Hidden facts** (added later that day): an agent with an area of its own tries to find out which facts another one has, and an agent tries to find out what the proof helper used.
 
 ## Test programs
 
@@ -888,7 +934,7 @@ The full run of [the changed rules](#random-inputs-and-the-prover) can run the s
 
 Claude and agy workers implement separate units, at most three at once. Each unit is reviewed and tested in its own pull request.
 
-Changed on 28 December 2026 for [steps 1 to 6](next-steps.md): Claude coordinates them, with at most three subagents that write code and one that reviews, all Claude Opus 5.6. Documents and small fixes of the coordinator go directly to main. [The designer's prompt](progress.md#the-prompt) has all rules.
+Changed on 28 December 2026 for [steps 1 to 6](next-steps.md): Claude coordinates them, with at most three subagents that write code and one that reviews, all Claude Opus 5.6. Documents and small fixes of the coordinator go directly to main. [The designer's prompt](progress.md#the-prompt) has all rules. Later changed to [four and two](#order-of-the-work-and-long-tests).
 
 ## Open
 
