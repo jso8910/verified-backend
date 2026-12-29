@@ -572,7 +572,7 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
 
 ## Deliberate mistakes in our own code
 
-Decided on 29 December 2026. Not built. [cargo-mutants](https://github.com/sourcefrog/cargo-mutants) puts small mistakes into the tool's own code, and the tests must catch each one. A mistake that no test catches shows a missing test.
+Decided on 29 December 2026, and changed later that day. Not built. [cargo-mutants](https://github.com/sourcefrog/cargo-mutants) puts small mistakes into the tool's own code, and the tests must catch each one. A mistake that no test catches shows a missing test.
 
 This is about the tool's code. [Changing correct rules automatically](prover.md#how-to-test), which tests the prover, is separate. There is no long stress test, such as hours of random inputs, only for its own sake.
 
@@ -580,21 +580,25 @@ This is about the tool's code. [Changing correct rules automatically](prover.md#
 
 **When:**
 
-- After a change to one of these files, only the changed code is checked, with `--in-diff`.
-- At the end of each phase, all the files are checked, within the time limit.
+- **After each change to one of these files,** only the changed code is checked, with `--in-diff`. This takes 10 to 20 minutes at most.
+- **At the end of each phase,** only the code that changed since its last check, also in 10 to 20 minutes at most.
+- **All the files once,** in [one full run](#one-full-run). Another one only if the designer asks for it. Claude suggests one if the prover was largely rewritten.
+- A list in the repository says what was checked at which commit, so that nothing is forgotten.
 - The mistakes are made fresh from the current code in every run, and are not stored.
 
-**Time:**
+**If the changes do not fit into 20 minutes:**
 
-- A run takes 10 to 20 minutes at most, also at the end of a phase. There are no overnight runs, with [one exception](#one-long-run).
-- Before the first run, Claude lists the mistakes and times a few, without running all of them. Then it proposes how many to run at once, without overloading the computer.
-- If they do not all fit, mistakes that could make a wrong rule count as proved always run. The others are divided into parts, and each run takes the next part. The report says what did not run.
+- Mistakes that could make a wrong rule count as proved go first.
+- The rest runs in the background, and the next phase starts anyway. The report says what did not run yet.
+- If a background run later finds a mistake that no test catches and that could make a wrong rule count as proved, the missing test is added then, before other work on the prover.
+
+Before the first run, Claude lists the mistakes and times a few, without running all of them. Then it proposes how many to run at once, without overloading the computer.
 
 **Tests:**
 
 - For each file, a setting says which packages' tests run, because by default only those of the changed package do. Tests that need LLVM are left out.
 - Random tests use a fixed seed during these runs.
-- If a mistake that no test catches could make a wrong rule count as proved, the missing test is added before the phase ends. Others go on a list.
+- If a mistake that no test catches could make a wrong rule count as proved, the missing test is added before the phase ends, or as said above for a background run. Others go on a list.
 - A timeout is listed separately and does not count as caught.
 
 **Mistakes that make no real difference:**
@@ -605,11 +609,11 @@ This is about the tool's code. [Changing correct rules automatically](prover.md#
 
 Reviewers still try subtle mistakes by hand, such as a forgotten case. Each one that the tests miss becomes a test.
 
-### One long run
+### One full run
 
-Decided on 29 December 2026, as an exception for one time. Not run yet. All the files above are checked once with cargo-mutants, for at most 10 hours of running time. The normal limit stays for all other runs.
+Decided on 29 December 2026. Not run yet. All the files above are checked once with cargo-mutants, for at most 10 hours of running time.
 
-- **It starts as soon as the prover is final,** which means reviewed and with all fixes in. The merge does not wait for it, and other work continues.
+- **It starts as soon as the prover is final,** which means reviewed and with all fixes in. It blocks nothing: no merge, no other work, and not the end of phase A.
 - **Before it starts,** Claude lists the mistakes, times a few, and tells the designer how long all of them would take.
 - **It runs in the background,** with low priority, few jobs at once and the normal memory limits. It has a small fixed share of the computer, or is paused, so that it never blocks the queue for heavy jobs.
 - Mistakes that could make a wrong rule count as proved go first.
