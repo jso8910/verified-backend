@@ -74,7 +74,7 @@ fn rejects_wrong_arguments() {
 fn prints_an_answer_for_every_rule() {
     let sum = "select sum\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
     let wrong = "select wrong\n (sub $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
-    let never = "select never\n (add $a #c)\n when 0\n ADDI rd=$dst ra=$a imm=c\n";
+    let never = "select never\n (add $a #c)\n if c < 0 && c > 0\n ADDI rd=$dst ra=$a imm=c\n";
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("answers.rules");
     let prove = |text: String, seconds: &str| {
         fs::write(&file, text).unwrap();
@@ -93,10 +93,10 @@ fn prints_an_answer_for_every_rule() {
     for (rule, seconds, answer, count) in [
         (wrong, "60", "wrong: ", "1 wrong"),
         (never, "60", "error: it can never apply", "1 errors"),
-        (sum, "0", "unknown: ", "2 unknown"),
+        (wrong, "0", "unknown: ", "2 unknown"),
     ] {
         let (is_success, text, error) = prove(format!("{sum}\n{rule}"), seconds);
-        assert!(!is_success && text.contains(answer), "{text}");
+        assert!(!is_success && text.contains(answer), "{text}{error}");
         assert!(error.contains(count), "{error}");
     }
 }
