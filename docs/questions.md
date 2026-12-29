@@ -148,6 +148,16 @@ Blocks nothing.
 - **b. Undefined behavior on both sides.** It follows LLVM's text for the divisor, and accepts more rules with a division inside a larger pattern.
 - **To undo it:** use one reading for both sides in `crates/rules/src/tree.rs`.
 
+### Q52. Copies of the stack pointer, if some registers cannot take part
+
+**Provisional since 29 December 2026.** The new work list found that some programs do not compile for `toyshort`, such as a function with an array of variable length in a loop. LLVM can put a copy of the stack pointer into `lr`, but the instructions for that can only name `r0` to `r7`. The compiler then stops with a clear error. A real ISA of this kind is Thumb-1.
+
+- **a. Choose the register for such a copy with the rules (chosen),** as for other operations. LLVM then never uses `lr` there. The required entries "a copy of `sp`" and "a copy to `sp`" stay required, but ask only for registers that LLVM can still choose.
+- **b. Reserve `lr` on `toyshort`.** The smallest change, but it hides the problem.
+- **c. Change nothing.** `vb generate` then refuses `toyshort`, and its tests cannot run.
+- **Commit:** in a commit of its own on the branch `work-list`, named here when it exists.
+- **To undo it:** revert that commit.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions
