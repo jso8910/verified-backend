@@ -27,3 +27,6 @@ swp r1, r0, [r1] => rd and rn must be different registers
 ldr r1, [r1], #4 => rd and rn must be different registers
 ldr r0, [r1, r1]! => rn and rm must be different registers
 mul pc, r1, r2 => invalid operand
+str pc, [r1] => invalid operand
+strt pc, [r1], #4 => invalid operand
+stm r0, {r1, pc} => register not allowed here

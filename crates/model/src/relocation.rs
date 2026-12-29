@@ -2,11 +2,15 @@
 use isa_abi::elf::{ByteOrder, Formula, Relocation};
 use isa_spec::syntax::{OperandKind, ResolvedForm};
 
-use crate::context::Context;
+use crate::{context::Context, form::has_one_value};
 
 /// Indexes of the relocations that patch exactly the bits of an operand, and
 /// put consecutive bits of the relocated value there in the operand's order.
 pub(crate) fn matching(context: &Context, form: &ResolvedForm, operand: usize) -> Vec<usize> {
+    // The linker would put another value there, which makes another instruction.
+    if has_one_value(form, operand) {
+        return vec![];
+    }
     let operand = &form.operands[operand];
     // Other kinds do not store a number's bits as they are.
     if !matches!(

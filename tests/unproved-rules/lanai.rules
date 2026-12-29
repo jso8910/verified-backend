@@ -89,7 +89,7 @@ select add_negative
 ; One instruction shifts left by a positive distance and right by a negative one.
 ; The manual defines distances from -31 to 31 only. LLVM's shift may get a larger
 ; one, if nothing uses the result. So the rules with a distance in a register use
-; its lowest five bits (provisional, Q47 in docs/questions.md).
+; its lowest five bits (docs/decisions.md, "What the manuals leave open").
 
 select shl
   (shl $a $b)
