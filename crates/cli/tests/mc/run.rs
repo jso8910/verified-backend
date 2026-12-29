@@ -372,6 +372,10 @@ fn bad_results_are_problems() {
         let found = problem(test(Some(wrong), false), 0).unwrap();
         assert!(found.starts_with("wrong output"), "{found}");
     }
+    // Without a result of the host, nothing says that the output is right.
+    let mut unknown = test(Some(b""), false);
+    unknown.expected = Some(Err("the host failed".to_owned()));
+    assert_eq!(problem(unknown, 0), Some("the host failed".to_owned()));
     // A listed program must fail.
     assert_eq!(problem(test(None, true), 134), None);
     let works = Some("it works. Left out: a reason".to_owned());
