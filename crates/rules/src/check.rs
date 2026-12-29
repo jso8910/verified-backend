@@ -35,6 +35,7 @@ pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
             }
             Ok(())
         }
+        Action::Select(steps) if steps.is_empty() => Err("it has no instructions".into()),
         Action::Select(steps) => check_steps(model, rule, operation, &bound, steps),
     }
 }

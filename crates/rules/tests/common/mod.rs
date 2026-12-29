@@ -1,3 +1,4 @@
+#![allow(dead_code)] // Each test file uses a part of this.
 //! Rules for a target, and what the random tester and the prover say about them.
 use std::time::Duration;
 
