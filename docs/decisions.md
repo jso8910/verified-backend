@@ -506,12 +506,15 @@ Decided on 29 December 2026. Not built.
 Decided on 29 December 2026.
 
 - **What comes before phase B is a fixed list,** with the state of each item in [progress](progress.md#before-phase-b).
+  - [Large structures](#large-structures-passed-by-value) and [Csmith](#test-programs) moved beside phase B later on the same day. Neither can make a wrong rule count as proved, but a mistake that Csmith would find comes to light later.
+  - The plan and the questions for phase B are written now, and no longer while the last tests of phase A run.
 - **New work goes beside phase B or later,** unless it could make a wrong rule count as proved, or phase B needs it. If something new seems to belong before phase B, Claude asks first, and says how much it delays the start.
 - **Long tests do not hold up phase B:**
   - Before a merge or a phase, only a short version of each test runs, at most 30 minutes in total for each. This includes the random mixes of rules, Csmith and GCC's tests. Longer versions run in the background.
   - **Short versions of GCC's tests and TACLeBench** (not built). All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. For TACLeBench, the largest programs also take turns at `-O2`. A test prints what it leaves out.
   - `scripts/e2e.sh ISA mc` runs the short versions, and a new stage `mc-all` the complete ones. The complete ones also run in the background after each larger change to the C++ templates, so that a mistake is not found only at the end of the phase.
   - Before a merge, only the tests run that the change can affect. If the generated compiler for an ISA is exactly the same as before, its end-to-end tests are not repeated. All tests on all ISAs run once at the end of phase A.
+  - **End-to-end tests run on three ISAs before a merge, and on the other five directly after it:** RV32IM, ARM and toyshort before, because they are very different from each other. The others run on main while the next work goes on, so main can have a mistake on them for an hour or two. `cargo test` and everything that checks the prover still run before every merge.
   - In [the queue](testing.md#limits-for-memory-and-time), commands that a merge waits for go first, and background jobs last.
   - If a background test finds a mistake later, it is fixed then. If the mistake could make a wrong rule count as proved, that comes before all other work.
   - No test is removed without asking the designer.
@@ -608,7 +611,13 @@ Decided on 29 December 2026. Not built. The search of phase B needs it.
   - When the simulator measures a program, it knows the factors, and uses the exact cost of each multiplication.
   - A comparison of two sides of a rule uses the average cost in the visible benchmark programs, rounded. If the factor is a constant in the rule, its real size counts.
   - Until this is measured, a factor counts as 16 bits.
+  - There is one average for each of `mul`, `mla`, `umull`, `umlal`, `smull` and `smlal`. They are numbers in ARM's table, with the date and the programs in the comment, and change only if somebody measures again. So the costs of rules stay the same during a run.
 - **An instruction can have a second cost, for when its condition is false,** such as a branch that is not taken. The simulator uses the right one. A comparison of two sides of a rule uses the higher one, because nobody knows the condition there.
+- **Three costs that the tables did not have:** 1 for `fence` and `fence.tso` (RV32IM), 1 for `l.nop` (OpenRISC), and 2 for Lanai's loads that write the PC.
+- **A specification gives costs in a table of its own,** in a file beside the definitions of the instructions:
+  - A row names one or more instructions, and all their assembly forms get its cost: a number of cycles, which may depend on fields of the instruction. A row can add cycles that depend on values in registers, with a typical number for comparisons, and a cost for when the instruction has no effect.
+  - The tool refuses a table that leaves out an instruction or names one that does not exist.
+- **A table belongs to a processor, not to an ISA.** It carries the name of the processor, and one ISA can have several. Today each ISA has at most one, and it is the default. Choosing another one must not need changes to the definitions of the instructions. The form only has to allow this, and nothing more is built for it now.
 - **A check against a real processor:** if there are published numbers that the simulator's cycles can be compared with, for example for Ibex, Claude does that once and logs the difference. The simulator's result is never called a measurement of real hardware.
 
 ## Applying rules †
@@ -700,7 +709,7 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
   - The simulator allows TACLeBench more instructions than other programs, because `ammunition` needs more than 500 million at `-O0`. Each program also has a time limit. Claude measures first, then proposes the number.
   - `susan` and `epic` are left out, because their licenses allow only some uses, such as research.
   - `susan` gave another result on OpenRISC than on this computer. The cause is in the program and not in our compiler: it only knows the byte order if a macro is defined, which nothing does, and it converts numbers that do not fit their type.
-- **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own at the end of phase A (changed on 29 December 2026, before that phase B). It starts after the known crashes, the clear errors and the large structures are merged. The number of programs is proposed after measuring. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
+- **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own beside phase B (changed on 29 December 2026). It starts after the known crashes, the clear errors and the large structures are merged. The number of programs is proposed after measuring. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
 - **Every program runs on all eight ISAs before it joins the benchmark.** Compiling is not enough. The time of each one is recorded. If a submission would take too long to measure, Claude proposes which programs to leave out.
 - **The hidden half** is chosen at random and written down before the first run. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](testing.md#benchmark-programs) are decided. Also:
   - Each group is marked as mostly integer or mostly floating point, by measuring how much of its time is spent in the floating-point library functions.
