@@ -50,7 +50,9 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None.
+| Questions | Block |
+|---|---|
+| [Q76](questions.md#q76-when-are-nearly-all-inputs-of-a-rule-skipped), when nearly all inputs of a rule are skipped | The merge of the prover |
 
 ## 3. Instructions
 
