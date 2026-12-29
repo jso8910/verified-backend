@@ -872,12 +872,14 @@ ST_RM_POST: 4 bytes
   $rd: names 0..1=r0..r1, 3..31=r3..r31; read
   $imm: R_LANAI_HI16 R_LANAI_LO16
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
+  $rd and $rs1 must be different registers
   stores 32 bits at $rs1
 
 ST_RM_PRE: 4 bytes
   $rd: names 0..1=r0..r1, 3..31=r3..r31; read
   $imm: R_LANAI_HI16 R_LANAI_LO16
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
+  $rd and $rs1 must be different registers
   stores 32 bits at $rs1 + $imm
 
 LDH_SPLS_ZERO: 4 bytes
@@ -1087,12 +1089,14 @@ STH_SPLS_POST: 4 bytes
   $rd: names 0..1=r0..r1, 3..31=r3..r31; read
   $imm: no relocations
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
+  $rd and $rs1 must be different registers
   stores 16 bits at $rs1
 
 STH_SPLS_PRE: 4 bytes
   $rd: names 0..1=r0..r1, 3..31=r3..r31; read
   $imm: no relocations
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
+  $rd and $rs1 must be different registers
   stores 16 bits at $rs1 + $imm
 
 STB_SPLS_ZERO: 4 bytes
@@ -1110,12 +1114,14 @@ STB_SPLS_POST: 4 bytes
   $rd: names 0..1=r0..r1, 3..31=r3..r31; read
   $imm: no relocations
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
+  $rd and $rs1 must be different registers
   stores 8 bits at $rs1
 
 STB_SPLS_PRE: 4 bytes
   $rd: names 0..1=r0..r1, 3..31=r3..r31; read
   $imm: no relocations
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
+  $rd and $rs1 must be different registers
   stores 8 bits at $rs1 + $imm
 
 LD_RRM_SH_ZERO: 4 bytes
@@ -1267,6 +1273,7 @@ ST_RRM_SH_POST: 4 bytes
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1=r1, 3..31=r3..r31; read
+  $rd and $rs1 must be different registers
   stores 32 bits at $rs1
 
 ST_RRM_SH_PRE: 4 bytes
@@ -1275,6 +1282,7 @@ ST_RRM_SH_PRE: 4 bytes
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1=r1, 3..31=r3..r31; read
+  $rd and $rs1 must be different registers
   stores 32 bits at another kind of address
 
 LD_RRM_ZERO: 4 bytes
@@ -1420,6 +1428,7 @@ ST_RRM_POST: 4 bytes
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1=r1, 3..31=r3..r31; read
+  $rd and $rs1 must be different registers
   implicit sr_c: read
   stores 32 bits at $rs1
 
@@ -1428,6 +1437,7 @@ ST_RRM_PRE: 4 bytes
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1=r1, 3..31=r3..r31; read
+  $rd and $rs1 must be different registers
   implicit sr_c: read
   stores 32 bits at another kind of address
 
@@ -1698,6 +1708,7 @@ STH_RRM_POST: 4 bytes
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1=r1, 3..31=r3..r31; read
+  $rd and $rs1 must be different registers
   implicit sr_c: read
   stores 16 bits at $rs1
 
@@ -1706,6 +1717,7 @@ STH_RRM_PRE: 4 bytes
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1=r1, 3..31=r3..r31; read
+  $rd and $rs1 must be different registers
   implicit sr_c: read
   stores 16 bits at another kind of address
 
@@ -1728,6 +1740,7 @@ STB_RRM_POST: 4 bytes
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1=r1, 3..31=r3..r31; read
+  $rd and $rs1 must be different registers
   implicit sr_c: read
   stores 8 bits at $rs1
 
@@ -1736,6 +1749,7 @@ STB_RRM_PRE: 4 bytes
   $rs1: names 0..1=r0..r1, 3..31=r3..r31; read and written
   $op: no relocations
   $rs2: names 1=r1, 3..31=r3..r31; read
+  $rd and $rs1 must be different registers
   implicit sr_c: read
   stores 8 bits at another kind of address
 
