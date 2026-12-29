@@ -12,7 +12,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **In progress:** wave 1.
   - Unit 1 is reviewed, and its author fixes what the review found: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25).
   - Unit 2 is built and in review: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist.
-  - Unit 3 is being built.
+  - Unit 3 is built, and its review comes next: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27). It conflicts with unit 1 in four files. Unit 1 is merged first, then unit 3 takes over main and runs its tests again.
 - **Next:** review and merge them, then wave 2.
 - **Also to do before phase B:** propose a table of instruction costs for each ISA. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
 - **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
@@ -48,6 +48,9 @@ All are in [questions](questions.md), with options, a recommendation and what th
 | Questions | Block |
 |---|---|
 | [Q32](questions.md#q32-details-of-unit-1), details of unit 1 | Merging unit 1 |
+| [Q35](questions.md#q35-undefined-results-inside-a-rewrite), undefined results inside a rewrite | Unit 4, the prover |
+| [Q34](questions.md#q34-fixed-point-operations), fixed-point operations | Merging unit 3 |
+| [Q36](questions.md#q36-names-of-the-new-operations-in-rule-files), names of the new operations | Merging unit 3 |
 | [Q33](questions.md#q33-how-to-make-the-deliberate-mistakes), how to make the deliberate mistakes | Only that command |
 | [Q30](questions.md#q30-two-inputs-that-must-differ), two inputs that must differ | Nothing |
 
@@ -229,6 +232,7 @@ None yet. Committed directly to main:
 - 29 December 2026, known bug: `pr58365.c` of GCC's torture tests, at `-O2` for RV32IM, fails an assertion in LLVM (`Res.getLLTTy(*getMRI()).isScalar() == ...`). It should compile, or be refused with an error that names the problem. Found with an older build while looking for [more test programs](decisions.md#test-programs). Not analyzed yet.
 - 29 December 2026: the tests `fixups`, `objects` and `other_assembler` wrote the same temporary files at the same time, and failed at random. Unit 1 found and fixed it. Work without that fix can still hit it.
 - 29 December 2026: the review of unit 1 found two older mistakes that matter for the prover. The list of possible registers left out a choice that LLVM makes, so a proof could have missed a case. And a pseudo-instruction could lack `@earlyclobber`, so that the compiler stopped with an error. Both are being fixed in unit 1. No wrong code was found.
+- 29 December 2026: unit 3 found that Clang puts a branch for 0 around `ctlz` and `cttz`, also if the instruction of the ISA handles 0. LLVM assumes that these operations are expensive. A hook of the target could tell it otherwise. Nobody works on this yet.
 
 ## 7. Summaries
 

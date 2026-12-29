@@ -16,6 +16,35 @@ The review of [registers that must differ](next-steps.md#1-operands-that-must-di
 
 Blocks merging unit 1.
 
+### Q35. Undefined results inside a rewrite
+
+[Decided](prover.md#what-needs-care): where the pattern is undefined, a rule may do anything, but only there. So rewriting `ctlz` as `ctlznz` is wrong, because `ctlznz` is undefined for 0 and `ctlz` is not. The random tester accepts it today, and unit 4 fixes that. Open is what happens if the undefined part does not reach the result, as in this useful rule for `ctlz`:
+
+`select(a == 0, 32, ctlznz a)`
+
+- **a. Refuse if anything in the replacement is undefined.** Simple, but it refuses this rule.
+- **b. Ignore an undefined result in the value that `select` does not choose (recommended).** LLVM does the same. It needs a distinction that LLVM also makes:
+  - **Only the result is undefined:** `ctlznz` of 0, or a shift by 32 or more. This can be ignored. In return, a rule that selects such an operation may give any result there, but must not do anything else, such as trap or write to memory, because the instruction may run although nobody uses its result.
+  - **The behavior is undefined:** division by zero, or an unaligned access. The instruction may trap, and `select` computes both values. So this is always refused, also in the value that is not chosen.
+
+Blocks unit 4, the prover.
+
+### Q34. Fixed-point operations
+
+LLVM has multiplications and divisions of fixed-point numbers with one 32-bit result, such as `G_SMULFIX`. By the decision on [the catalogue](decisions.md#legalization), they would belong to it. But LLVM's documentation leaves the direction of rounding open, so they have no single meaning.
+
+- **a. Leave them out, with the reason in the documentation (recommended).** Plain C never makes them.
+- **b. Choose one direction.** Then we refuse correct rules that round the other way.
+- **c. Accept both directions in a proof.** Correct, but the prover needs operations with several allowed results.
+
+Blocks merging unit 3, which does a.
+
+### Q36. Names of the new operations in rule files
+
+Unit 3 chose names such as `mins`, `minu`, `avgflooru`, `ctlznz`, `cmps` and `bfxu`. They are LLVM's names, with `s` or `u` at the end like the existing operations. [The pull request](https://github.com/jso8910/verified-backend/pull/27) has the full table in `docs/rules.md`. Recommended: keep them. Changing them later means changing every rule file.
+
+Blocks merging unit 3.
+
 ### Q33. How to make the deliberate mistakes
 
 [A command puts mistakes into our own code](decisions.md#deliberate-mistakes-in-our-own-code), and the tests must catch them. Open is how.
