@@ -7,6 +7,7 @@ Work in progress: the deterministic parts are being built first. Start with [the
 - ISA and ABI definitions: [isa-spec](https://github.com/jso8910/isa-spec)
 - How rules are written: [rule files](docs/rules.md)
 - What the generator refuses, and why: [unsupported ISAs](docs/unsupported.md)
+- What is different from other LLVM backends: [differences](docs/llvm-differences.md)
 - Working rules: [AGENTS.md](AGENTS.md)
 - Sources: [attribution](docs/attribution.md)
 

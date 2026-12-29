@@ -12,6 +12,9 @@
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/DebugInfoMetadata.h"
+#include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/Module.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
@@ -35,6 +38,7 @@ public:
 
   StringRef getPassName() const override { return "@ID@ Assembly Printer"; }
 
+  bool doInitialization(Module &M) override;
   void emitInstruction(const MachineInstr *MI) override;
 
 private:
@@ -130,6 +134,20 @@ void @ID@AsmPrinter::emitWord(const MachineInstr &MI) {
     OutStreamer->emitIntValue(uint32_t(Value.getImm()), 4);
   else
     OutStreamer->emitValue(Value.getExpr(), 4);
+}
+
+/// Reports what the code would otherwise silently do without.
+bool @ID@AsmPrinter::doInitialization(Module &M) {
+  for (const GlobalVariable &Variable : M.globals())
+    if (Variable.isThreadLocal())
+      reportFatalUsageError("thread-local variables are not supported: " +
+                            Variable.getName());
+  if (any_of(M.debug_compile_units(), [](const DICompileUnit *Unit) {
+        return Unit->getEmissionKind() != DICompileUnit::NoDebug;
+      }))
+    M.getContext().diagnose(DiagnosticInfoGeneric(
+        "debug information is not supported, and left out", DS_Warning));
+  return AsmPrinter::doInitialization(M);
 }
 
 void @ID@AsmPrinter::emitInstruction(const MachineInstr *MI) {

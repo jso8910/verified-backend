@@ -61,6 +61,39 @@ pub fn assert_error(run: &Run, expected: &str) {
     );
 }
 
+/// Checks that nothing unsupported is ignored without a message.
+pub fn check_unsupported(tools: &Tools) {
+    let variable = tools.write(
+        "thread-local.c",
+        "_Thread_local int x;\nint f(void) { return x; }",
+    );
+    let compile = |arguments: &[&str], file: &Path| {
+        let output = tools.path("unsupported.o");
+        let fixed = ["-O1", "-c", "-o", output.to_str().unwrap()];
+        tools.clang(&[&fixed, arguments].concat(), file)
+    };
+    let message = "thread-local storage is not supported for the current target";
+    assert_error(&compile(&[], &variable), message);
+    // Other front ends do not ask Clang.
+    let variable = tools.write("thread-local.ll", "@x = thread_local global i32 0\n");
+    let message = "thread-local variables are not supported: x";
+    assert_error(&tools.llc(&["-o", "-"], &variable), message);
+
+    let plain = tools.write("plain.c", "extern int x;\nint f(void) { return x; }");
+    compile(&[], &plain).succeeded();
+    for option in ["-fPIC", "-fPIE"] {
+        let message = "position-independent code is not supported";
+        assert_error(&compile(&[option], &plain), message);
+    }
+    let run = compile(&["-g"], &plain);
+    let message = "warning: debug information is not supported, and left out";
+    assert!(
+        run.success && run.errors.contains(message),
+        "{}",
+        run.errors
+    );
+}
+
 /// Renders one `MachineInstr` in MIR syntax from `model`'s operand layout.
 pub fn format_mir(model: &TargetModel, form_idx: usize, operands: &[String]) -> String {
     let layout = layout(model, form_idx);
