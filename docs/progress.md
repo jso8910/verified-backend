@@ -53,6 +53,9 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Questions | Block |
 |---|---|
 | [Q81](questions.md#q81-programs-from-googles-lanai-backend-that-use-an-undefined-shift), undefined shifts in programs from Google's Lanai backend | Only this check |
+| [Q82](questions.md#q82-undefined-values-can-change-between-two-uses), undefined values can change between two uses | The merge of the prover |
+| [Q83](questions.md#q83-a-lanai-load-that-updates-its-base-and-loads-into-its-second-address-register), a Lanai load whose result is also its second address register | Nothing |
+| [Q84](questions.md#q84-a-lanai-shift-by-an-undefined-amount-whose-condition-is-false), a Lanai shift with a false condition | Nothing |
 
 ## 3. Instructions
 
@@ -402,6 +405,9 @@ Committed directly to main:
 - 29 December 2026: Q79 said that TrueBit's interpreter is wrong because shifts to the right never set the carry flag. That is right, and the coordinator had not looked into the manual: "Right shifts clear C" (section RR). Its real mistakes, from reading: `sel`, `subb`, flags of `and`, `or` and `xor`, `scc` with a false condition, and the addresses of two instructions.
 - 29 December 2026: auto mode refused to compile and run TrueBit's interpreter. It waits for the designer's permission, and nobody tries another way.
 - 29 December 2026: two likely bugs in Google's Lanai backend in LLVM, found by its programs. A store to a stack frame over 32 KB overwrites its own value (`LanaiRegisterInfo::eliminateFrameIndex`), and variable arguments that are small structures are read wrongly. A search in LLVM's issues found neither. They do not affect our compilers.
+
+- 29 December 2026: the reviewer of the prover found that LLVM's `undef` can have a different value at each use, so a proved rule that uses an input twice can give a wrong program. `freeze` is wrong for the same reason, also on main. Confirmed by the coordinator, see Q82.
+- 29 December 2026: a rule with each of the other 100 ARM forms that copy the SPSR was tried too. All are refused.
 
 ## 7. Summaries
 

@@ -39,7 +39,7 @@ They say what "correct" means. If one is wrong, the prover can prove a wrong rul
 - `MOVS_I_PC`, `MOVS_IR_PC`, `MOVS_R_PC`, `RRXS_PC`
 - `LSLS_I_PC`, `LSRS_I_PC`, `ASRS_I_PC`, `RORS_I_PC`
 
-**No rule can use them.** The specification marks them with an effect that it does not describe, so the rule check refuses them with this reason. On 29 December 2026, a rule with each of the 26 was tried, and each was refused. The compiler does not use them outside of rules either. For 100 other forms that copy the SPSR, only the address of the jump was compared with QEMU, and not the flags. They have the same mark.
+**No rule can use them.** The specification marks them with an effect that it does not describe, so the rule check refuses them with this reason. On 29 December 2026, a rule with each of these forms was tried, and each was refused. The compiler does not use them outside of rules either. For 100 other forms that copy the SPSR, only the address of the jump was compared with QEMU, and not the flags. They have the same mark, and rules with them were tried and refused too.
 
 ## 2. The prover
 
@@ -65,6 +65,8 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 - It says nothing about sections 1 and 3.
 
 So even after a run without a missed mistake, the prover is well tested, and not certain to be right.
+
+**Known gap: undefined values.** A proof assumes that a value of the pattern is the same in every instruction of the rule. LLVM's `undef` can differ at each use, so a proved rule that uses such a value twice can give a wrong program. [What to do is open](questions.md#q82-undefined-values-can-change-between-two-uses).
 
 ## 3. What a proof assumes about the compiler
 
