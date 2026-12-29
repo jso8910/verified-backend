@@ -346,7 +346,13 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         functions += &Writer::default().function(&name, tree, &result);
     }
     let input = tools.write("work-list.mir", &format!("{module}...\n{functions}"));
-    let options = ["-run-pass=instruction-select", "-global-isel-abort=2"];
+    // LLVM checks first whether the legalizer leaves such operations, and refuses the
+    // others. Without this check, only the rules decide.
+    let options = [
+        "-run-pass=instruction-select",
+        "-global-isel-abort=2",
+        "-disable-gisel-legality-check",
+    ];
     let run = tools.llc(&[&options[..], &["-o", "-"]].concat(), &input);
     assert!(run.success, "{}", run.errors);
     let found = selected(&run.output);
