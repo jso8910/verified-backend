@@ -551,6 +551,22 @@ And at about 16:50:
 > - These parts run "cargo test" only for their own crates while they work, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
 > - Phase A still goes first when it needs the place or the queue.
 
+### Small commits
+
+Given on 29 December 2026 at about 17:30, word for word:
+
+> B2 has almost 3,000 lines that are not committed. From now on, all agents commit in small steps:
+>
+> - One commit for each finished step, such as one module with its tests, one fix, or one point of a review. The message says what changed and why. Do not collect a whole unit in one commit.
+> - Each commit builds, and the fast tests of the changed crates pass. If work is unfinished after 30 minutes, commit it anyway, marked as "WIP" with what is missing.
+> - Push after each commit. Small commits need no full test run and no place in the queue. The full tests run once before the merge, as before.
+> - Keep separate things separate: moved code, new behavior and documentation of something else do not go into the same commit.
+> - For B2: commit what exists now, split into sensible parts if that is quick, for example the meaning of instructions, the check that accepts a rule, the log, the run, and the tests. Do not spend much time on splitting it perfectly.
+>
+> Reviewers of a correction then read only the new commits, which also saves tokens.
+>
+> #29 now blocks the merge of B2. When its tests are finished, its second review goes before the reviews of #35 and #37. B4 and B5 start as soon as the functions of B2 are stable, and do not wait for the merge.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
