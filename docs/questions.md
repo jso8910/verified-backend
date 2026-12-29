@@ -163,11 +163,11 @@ Blocks nothing.
 
 ### Q53. Loads into a register that is always 0
 
-**Provisional since 29 December 2026.** The review of the prover found a wrong rule that was proved: an addition with an extra `lw` into `x0`. `isa-spec` says that such a load reads no memory. RISC-V's manual says that it still accesses the address, so it can trap or read a device. Lanai and `toymixed` have the same problem.
+**Provisional since 29 December 2026.** The review of the prover found a wrong rule that was proved: an addition with an extra `lw` into `x0`. `isa-spec` says that such a load reads no memory. RISC-V's manual says that it still accesses the address, so it can trap or read a device. Lanai and `toymixed` have the same problem, on Lanai also for `r1`, which is always -1.
 
 - **a. Refuse such an instruction in every rule, with the reason (chosen).** No useful rule needs one.
 - **b. Describe it exactly in `isa-spec`:** the load happens, and its result is thrown away. The simulator would then also stop at an invalid address. Recommended for later, because it corrects the cause. Unit 8 proposes a third kind of effect, "read memory and throw the value away", with about 300 lines in both repositories.
-- **Commit:** in a commit of its own on the branch `prover`, named here when it exists.
+- **Commit:** `d50ac32` on the branch `prover`.
 - **To undo it:** build b first, then revert that commit.
 
 ### Q54. Copies that the compiler inserts between the instructions of a rule
