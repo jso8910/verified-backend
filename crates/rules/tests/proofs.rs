@@ -355,6 +355,13 @@ fn undefined_results() {
             "(copy $a)",
             "(select (eq $b 0) $a (select (eq $b $b) $a (divu $a $b)))",
         ),
+        // The pattern has a result where it does not choose the undefined value.
+        (
+            "(select (ltu $b 32) (shl $a $b) 7)",
+            "(select (ltu $b 32) (shl $a $b) 8)",
+        ),
+        ("(select (ltu $b 32) (shl $a $b) 7)", "(shl $a $b)"),
+        ("(select (eq $a 0) 32 (ctlznz $a))", "(ctlznz $a)"),
     ];
     for (pattern, replacement) in wrong {
         let pattern = pattern.replace("(copy $a)", "(or $a (and $b 0))");
@@ -368,6 +375,10 @@ fn undefined_results() {
         ("(shl $a $b)", "(shl $a (and $b 31))"),
         ("(ctlznz $a)", "(ctlz $a)"),
         ("(shl $a $b)", "(select (ltu $b 32) (shl $a $b) 7)"),
+        (
+            "(select (ltu $b 32) (shl $a $b) 7)",
+            "(select (ltu $b 32) (shl $a (and $b 31)) 7)",
+        ),
         // A division by 0 is undefined on both sides.
         ("(divu $a $b)", "(select (eq $b 0) 5 (divu $a $b))"),
     ];
@@ -377,6 +388,13 @@ fn undefined_results() {
             &format!("rewrite right\n {pattern}\n {replacement}"),
         );
     }
+
+    // The same for instructions. This one uses only the lowest 5 bits of `$b`, so it
+    // is wrong exactly where `shl` is undefined and not chosen.
+    let shift = |pattern: &str| format!("select shift\n {pattern}\n SLL rd=$dst ra=$a rb=$b");
+    let pattern = "(select (ltu $b 32) (shl $a $b) 0)";
+    fails(toymin(), &shift(pattern), "$b = ");
+    passes(toymin(), &shift("(shl $a $b)"));
 }
 
 /// Whether a division by an undefined number is undefined itself depends on the
