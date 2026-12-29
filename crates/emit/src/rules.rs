@@ -509,7 +509,14 @@ fn emit_rule_pseudo(
     let is_branch = is_terminator;
     let is_barrier = last_transfer.is_some_and(|t| !t.conditional);
 
+    // As for a single instruction.
+    let has_other_effects = rule
+        .steps()
+        .iter()
+        .any(|s| !model::does_only_its_effects(&model.syntax.forms[s.form]));
+
     let flags = [
+        ("hasSideEffects", has_other_effects),
         ("mayLoad", may_load),
         ("mayStore", may_store),
         ("isTerminator", is_terminator),
@@ -964,6 +971,35 @@ mod tests {
         assert!(others.all(|line| line.contains("def P_BRANCH_")), "{text}");
     }
 
+    /// Such an instruction must not run before a check of its operands, neither
+    /// alone nor with others.
+    #[test]
+    fn keeps_undefined_cases_behind_their_checks() {
+        let (machine, abi) = (isa_or1k::machine(), isa_or1k::abi::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rules = "
+            select branch_quotient
+              (branch (eq (divu (add $a $b) $b) 0) @l)
+              ADD rd=$sum ra=$a rb=$b
+              DIVU rd=$t ra=$sum rb=$b
+              SFEQI ra=$t imm=0
+              BF target=@l
+
+            select branch_sum
+              (branch (eq (add $a $b) 0) @l)
+              ADD rd=$t ra=$a rb=$b
+              SFEQI ra=$t imm=0
+              BF target=@l
+            ";
+        let rules = RuleSet::parse(&model, rules).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let text = files.remove("Rules.td").unwrap();
+        let (quotient, sum) = text.split_once("P_BRANCH_QUOTIENT").unwrap();
+        assert!(quotient.contains("hasSideEffects = true"), "{text}");
+        assert!(sum.contains("P_BRANCH_SUM"), "{text}");
+        assert!(!sum.contains("hasSideEffects"), "{text}");
+    }
+
     #[test]
     fn gives_values_in_between_their_own_registers() {
         // $t replaces $a in its register, unless $a is needed later. It must
@@ -1111,14 +1147,15 @@ mod tests {
                 "def P_IS_ZERO_HIGH : VBPseudo<16, (outs C:$dst, GPR:$t0, GPR:$t1), \
                  (ins C:$r0, C:$r1), \"@earlyclobber $t0,@earlyclobber $t1\">;",
             ),
+            // No operand of a multiplication can be the PC.
             (
                 &target,
-                "(ins Registers1:$rm, Registers1:$rs), \
+                "(ins Registers2:$rm, Registers2:$rs), \
                  \"@earlyclobber $rdlo,@earlyclobber $rdhi\">;",
             ),
             (
                 &target,
-                "Registers1:$rm, Registers1:$rs), \"@earlyclobber $rdlo,\
+                "Registers2:$rm, Registers2:$rs), \"@earlyclobber $rdlo,\
                  @earlyclobber $rdhi,$old_rdlo = $rdlo,$old_rdhi = $rdhi\">;",
             ),
         ];

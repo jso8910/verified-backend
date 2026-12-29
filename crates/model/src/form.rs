@@ -10,7 +10,7 @@ use isa_spec::{
         constant, equal, extract, mul, or_expr, read_register, rotate_right, select, sign_extend,
         sub, zero_extend,
     },
-    isa_specification::{ArchitecturalRegister, DecodeMatch, DecodedInstruction},
+    isa_specification::{ArchitecturalRegister, DecodeMatch, DecodedInstruction, Undefined},
     machine::word_to_bits,
     semantic_matching::{BitWord, MachineState},
     syntax::{OperandKind, ResolvedForm, ResolvedOperand},
@@ -29,6 +29,8 @@ pub(crate) struct Form<'a> {
     pub syntax: &'a ResolvedForm<'a>,
     /// Without those whose guard is always false.
     pub effects: Vec<Effect>,
+    /// Without those whose condition is always false.
+    pub undefined: Vec<Undefined>,
     /// Raw operand values that the ISA allows, by operand. Which of them it
     /// allows together is in `syntax.distinct`.
     pub allowed: Vec<Expr>,
@@ -59,15 +61,19 @@ pub(crate) struct Reached {
     pub read: Read,
     /// It happens if all of these hold.
     pub path: Vec<Expr>,
-    /// The effect that contains it.
-    pub effect: usize,
+    /// The effect that contains it, or `None` for an undefined case.
+    pub effect: Option<usize>,
 }
 
 impl<'a> Form<'a> {
     pub fn new(context: &'a Context<'a>, syntax: &'a ResolvedForm<'a>) -> Result<Self, String> {
         let any_value = vec![None; syntax.operands.len()];
         let resolved = resolve(context, syntax, &any_value)?;
-        let (effects, samples) = resolved.ok_or("it has no encoding")?;
+        let Resolved {
+            effects,
+            undefined,
+            samples,
+        } = resolved.ok_or("it has no encoding")?;
         // The evaluator checks widths and the registers that effects name.
         for sample in samples.iter().take(8) {
             prepared(context, syntax, sample)?;
@@ -77,6 +83,7 @@ impl<'a> Form<'a> {
             context,
             syntax,
             effects,
+            undefined,
             allowed: allowed.collect(),
             selectors: vec![],
             registers: vec![],
@@ -90,15 +97,16 @@ impl<'a> Form<'a> {
     /// allow them together.
     pub fn with_operands(&self, chosen: &[Option<u64>]) -> Result<Option<Self>, String> {
         let resolved = resolve(self.context, self.syntax, chosen)?;
-        Ok(resolved.map(|(effects, samples)| Self {
+        Ok(resolved.map(|resolved| Self {
             context: self.context,
             syntax: self.syntax,
-            effects,
+            effects: resolved.effects,
+            undefined: resolved.undefined,
             // What an operand names does not depend on the choice.
             allowed: self.allowed.clone(),
             selectors: self.selectors.clone(),
             registers: self.registers.clone(),
-            samples,
+            samples: resolved.samples,
         }))
     }
 
@@ -139,7 +147,7 @@ impl<'a> Form<'a> {
     /// number. An operand that is never used as one names itself.
     fn name_registers(&mut self) -> Result<(), String> {
         let mut numbers: Vec<Expr> = self.register_writes().map(|(_, r, _)| r.clone()).collect();
-        for Reached { read, .. } in reads(self.context, &self.effects) {
+        for Reached { read, .. } in reads(self.context, &self.effects, &self.undefined) {
             if let Read::Register { selector, .. } = read {
                 numbers.push(selector);
             }
@@ -388,8 +396,21 @@ fn register_writes(effects: &[Effect]) -> impl Iterator<Item = (&Expr, &Expr, &E
 }
 
 /// Every read of the state in `effects`.
-pub(crate) fn reads(context: &Context, effects: &[Effect]) -> Vec<Reached> {
+pub(crate) fn reads(
+    context: &Context,
+    effects: &[Effect],
+    undefined: &[Undefined],
+) -> Vec<Reached> {
     let mut reads = vec![];
+    for case in undefined {
+        reads_in(context, &case.condition, &mut vec![], &mut |read, path| {
+            reads.push(Reached {
+                read,
+                path: path.to_vec(),
+                effect: None,
+            });
+        });
+    }
     for (index, effect) in effects.iter().enumerate() {
         let (guard, parts) = match effect {
             Effect::WriteRegister {
@@ -408,7 +429,7 @@ pub(crate) fn reads(context: &Context, effects: &[Effect]) -> Vec<Reached> {
             reads.push(Reached {
                 read,
                 path: path.to_vec(),
-                effect: index,
+                effect: Some(index),
             });
         };
         // An encoding for which a part of the guard is false does not have this
@@ -742,10 +763,15 @@ fn prepared(
         .map_err(|error| error.to_string())
 }
 
-type Resolved = (Vec<Effect>, Vec<Sample>);
+/// What the fields of [`Form`] with these names have.
+pub(crate) struct Resolved {
+    pub effects: Vec<Effect>,
+    pub undefined: Vec<Undefined>,
+    pub samples: Vec<Sample>,
+}
 
-/// Effects and samples of a form with some raw operand values chosen. `None` if
-/// the ISA does not allow them together.
+/// A form with some raw operand values chosen. `None` if the ISA does not allow
+/// them together.
 pub(crate) fn resolve(
     context: &Context,
     syntax: &ResolvedForm,
@@ -766,7 +792,21 @@ pub(crate) fn resolve(
     for effect in &syntax.instruction.effects {
         effects.extend(resolver.effect(effect)?);
     }
-    Ok(Some((effects, samples)))
+    let mut undefined = vec![];
+    for case in &syntax.encoding.undefined {
+        let condition = resolver.resolve(&case.condition)?;
+        if !is_bool(&condition, false) {
+            undefined.push(Undefined {
+                condition,
+                reason: case.reason.clone(),
+            });
+        }
+    }
+    Ok(Some(Resolved {
+        effects,
+        undefined,
+        samples,
+    }))
 }
 
 struct Resolver<'a> {
@@ -1076,7 +1116,7 @@ mod tests {
         for (raw, count) in [(Some(2), 0), (Some(3), 1), (None, 1)] {
             let mut chosen = [None; 3];
             chosen[rs1.unwrap()] = raw;
-            let (effects, _) = resolve(&context, &add, &chosen).unwrap().unwrap();
+            let effects = resolve(&context, &add, &chosen).unwrap().unwrap().effects;
             assert_eq!(effects.len(), count, "{raw:?}");
         }
     }

@@ -192,8 +192,16 @@ fn everything_else_must_match() {
     assert!(!are_inverse(test("one", "00", equal), other_test));
     // An effect that the ISA does not describe.
     let mut hidden = other();
-    hidden.1.side_effects = true;
+    hidden.1.side_effects = Some("does something else".into());
     assert!(!are_inverse(one(), hidden));
+    // A case that the manual leaves undefined, even if both have it.
+    let undefined = |mut toy: Toy| {
+        toy.0 = toy.0.undefined_if(equal_registers(), "ra and rb are equal");
+        toy
+    };
+    assert!(!are_inverse(one(), undefined(other())));
+    assert!(!are_inverse(undefined(one()), other()));
+    assert!(!are_inverse(undefined(one()), undefined(other())));
 }
 
 #[test]

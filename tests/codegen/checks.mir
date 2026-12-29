@@ -1,0 +1,50 @@
+# A loop with two checks, and INSTRUCTION behind each. MachineCSE moves one of
+# them before both checks, unless a flag says that this is not safe. The test
+# replaces INSTRUCTION, and the register classes of its operands, RESULT, FIRST and
+# SECOND. The IR only gives the blocks, which MachineCSE needs.
+--- |
+  define void @checks(i1 %check) {
+  entry:
+    br label %loop
+  loop:
+    br i1 %check, label %first, label %middle
+  first:
+    br label %middle
+  middle:
+    br i1 %check, label %second, label %latch
+  second:
+    br label %latch
+  latch:
+    br i1 %check, label %loop, label %exit
+  exit:
+    ret void
+  }
+...
+---
+name: checks
+body: |
+  bb.0.entry:
+    successors: %bb.1
+    %0:FIRST = IMPLICIT_DEF
+    %1:SECOND = IMPLICIT_DEF
+    %4:gpr(s1) = IMPLICIT_DEF
+  bb.1.loop:
+    successors: %bb.2, %bb.3
+    G_BRCOND %4(s1), %bb.3
+  bb.2.first:
+    successors: %bb.3
+    %2:RESULT = INSTRUCTION
+    KILL %2
+  bb.3.middle:
+    successors: %bb.4, %bb.5
+    G_BRCOND %4(s1), %bb.5
+  bb.4.second:
+    successors: %bb.5
+    %3:RESULT = INSTRUCTION
+    KILL %3
+  bb.5.latch:
+    successors: %bb.1, %bb.6
+    G_BRCOND %4(s1), %bb.1
+  bb.6.exit:
+    KILL %0, %1
+...
