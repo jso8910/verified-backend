@@ -15,7 +15,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **In progress:** wave 2. After a merge, the other branches merge a local branch such as `joined-unit-8`, which has main's content and the history of the merged branch.
   - Unit 8 is merged. A small second part, [verified-backend #31](https://github.com/jso8910/verified-backend/pull/31), corrects what `vb model` shows and one test, and is merged too. [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16) closes four more gaps in the specifications. Its part here is on the branch `specification-gaps`. The review asked for one fix there, because the assembler refused `l.nop 0x0`. It is done in `a4ad39e`, and all 291 tests pass. The merge waits for the tests of the compiler with it. isa-spec #16 is merged first, then the branch here.
   - Unit 9 has started early: the known crashes on the branch `known-crashes`, and GCC's tests and TACLeBench on `more-programs`.
-  - Unit 4, the prover, on the branch `prover`. `vb prove` works: with a limit of 60 seconds, it proves 575 of the 578 hand-written rules. None is wrong. `remu`, `rems` and `clmul` of OpenRISC are undecided. A fresh reviewer tried to break it at `c036a77`, with 181 rules by hand and 50,997 random ones, and found two holes ([Q53](decisions.md#details-of-proofs), [Q54](decisions.md#details-of-proofs)), and some gaps in the tests. The author has fixed them, and found and fixed a third false proof. The same reviewer checks that now, at `1cdd243`. The pull request is [verified-backend #30](https://github.com/jso8910/verified-backend/pull/30). The wrong rules and the programs of the review are in `target/agent-tasks/review-prover`.
+  - Unit 4, the prover, on the branch `prover`. `vb prove` works: with a limit of 60 seconds, it proves 578 of the 581 hand-written rules, and 576 with 5 seconds. None is wrong. `remu`, `rems` and `clmul` of OpenRISC are undecided. A fresh reviewer tried to break it at `c036a77`, with 181 rules by hand and 50,997 random ones, and found two holes ([Q53](decisions.md#details-of-proofs), [Q54](decisions.md#details-of-proofs)), and some gaps in the tests. The author has fixed them, and found and fixed a third false proof. The same reviewer checks that now, at `1cdd243`. Before the merge, [random inputs come first](decisions.md#random-inputs-and-the-prover) on the branch `random-first`, and all automatically changed rules run once on the final code. The pull request is [verified-backend #30](https://github.com/jso8910/verified-backend/pull/30). The wrong rules and the programs of the review are in `target/agent-tasks/review-prover`.
   - Unit 5, the work list, is finished: [verified-backend #29](https://github.com/jso8910/verified-backend/pull/29). `vb work-list` says for all constants and offsets what is missing, and `scripts/e2e.sh ISA required` tests a compiler with only the required rules. Both pass on all eight ISAs. It must follow the changes of the prover in `Rules.cpp` first, so its review comes after the merge of the prover.
 - **Next:** review and merge units 4 and 5. Then wave 3: the tasks for units 6 and 7 are written, and one for unit 9, which has the work below for before phase B and the known crashes. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 - **Also to do in phase A,** decided on 29 December 2026: after the merge of the prover, [large structures](decisions.md#large-structures-passed-by-value) in memory. Then the exact check of [the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) with its test for whole programs, [the cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, and [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation.
@@ -52,14 +52,11 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Questions | Block |
 |---|---|
-| [Q59](questions.md#q59-which-reasons-may-leave-a-program-of-gccs-tests-out): reasons to leave out a program | The final list of GCC's tests |
-| [Q60](questions.md#q60-empty-inline-assembly): empty inline assembly | Nothing |
-| [Q61](questions.md#q61-the-licenses-of-susan-and-epic-in-taclebench): the licenses of `susan` and `epic` | Two programs of TACLeBench |
 | [Q65](questions.md#q65-the-step-limit-for-taclebench): the step limit for TACLeBench | One program at `-O0` |
-| [Q62](questions.md#q62-one-name-for-a-symbol-and-a-label-in-a-rule): one name for a symbol and a label | The merge of the prover |
-| [Q63](questions.md#q63-may-vb-prove-try-random-inputs-first): random inputs before the solver | Nothing |
+| [Q68](questions.md#q68-the-stack-pointer-as-an-ordinary-result): the stack pointer as an ordinary result | The exact check of the stack pointer |
 | [Q64](questions.md#q64-helping-the-solver-with-remainders): helping the solver with remainders | Proofs of `remu` and `rems` on OpenRISC |
 | [Q66](questions.md#q66-c-features-that-stop-the-compiler): C features that stop the compiler | The fix of `modf` |
+| [Q69](questions.md#q69-calculations-with-vectors-in-c): calculations with vectors in C | Some of GCC's test programs |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
@@ -293,6 +290,10 @@ In the order in which the designer made them, since this work began:
   - Q41, Q42: [two groups of operations](decisions.md#legalization)
   - Q52, Q56, Q57: [copies of the stack pointer, and alignment](decisions.md#applying-rules-)
 - 29 December 2026, Q67: [large structures](decisions.md#large-structures-passed-by-value) are passed in memory, after the prover is merged
+- 29 December 2026, Q59 and Q61: [which programs are left out](decisions.md#test-programs), and why
+- 29 December 2026, Q60: [empty inline assembly](decisions.md#empty-inline-assembly) as a temporary workaround
+- 29 December 2026, Q62: [one name for a symbol and a label](decisions.md#details-of-proofs) is refused
+- 29 December 2026, Q63: [random inputs before the solver](decisions.md#random-inputs-and-the-prover), and a mode that always runs both
 
 ## 5. Merged pull requests
 
@@ -344,6 +345,7 @@ Committed directly to main:
 - 29 December 2026: `cargo test` failed on the prover's branch at `1cdd243`, because one list of expected results did not have a new rule. Corrected in `7295846`. The author had run only some of the tests after adding the rule.
 - 29 December 2026: 120 small files with mathematics functions, on RV32IM and OpenRISC. Without special options, only `modf` and `modff` stop the compiler. It was only checked that the files compile. They are in `target/agent-tasks/unit-9b`, with the results.
 - 29 December 2026, 10:02: **the computer ran out of memory.** One clang process used more than 16 GB, and Linux ended it together with the coordinator and all subagents. All commits were pushed afterwards, and files that were not committed are on `backup-2026-12-29-known-crashes` and `backup-2026-12-29-more-programs`. The cause is our backend: GCC's test `pr23135` passes structures of 128 KB by value, and on ARM the time grows much faster than their size. 32 KB take 12 seconds at `-O1`, and LLVM's own ARM compiler needs no measurable time for 128 KB.
+- 29 December 2026: the second review of the prover found that the check "a rule writes the stack pointer only once" misses rules where the compiler chooses the stack pointer for `$dst`. ARM's hand-written rule `add_late` has the same gap. It matters only with interrupts. With a rule made for it, the compiler really moved the stack pointer 1024 bytes too high for a moment. Of the hand-written rules, only `add_late` is affected, and the compiler never uses it that way. See [Q68](questions.md#q68-the-stack-pointer-as-an-ordinary-result).
 
 ## 7. Summaries
 
