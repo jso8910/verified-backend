@@ -594,6 +594,8 @@ It comes before the content, never beside or after it:
 
 - **Where:** at the top of every file about MicroBlaze (specification, tests, data and results), before the steps that use it in [next steps](next-steps.md#5-first-experiments) and [the plan for phase B](progress.md#plan-for-phase-b), and as a rule in AGENTS.md of both repositories.
 - **In the tool** (not built): commands and tests print only "passed" or "not passed" for MicroBlaze. Details need an option of their own, which prints the warning first and explains it.
+- **Until that is built,** the instructions for agents say that searches must leave out `docs/unseen-isa`, with every tool that they use.
+- **Messages to agents** have only the rules about MicroBlaze. The designer and the adviser chat write no details about it to the coordinator, because their messages can be copied to agents.
 - **Folders of their own** (not built). Normal searches and test runs leave them out, and a test checks that every file there starts with the warning.
 - **No details** in titles and descriptions of pull requests, commit messages, [the progress log](progress.md) and messages between agents. They link to the file with the warning.
 
@@ -625,7 +627,7 @@ These come close:
 
 Every exception goes here: who saw what, when, and whether the tool changed afterwards. An accident is logged too, and the designer hears about it at once. The designer decides whether MicroBlaze still counts as unseen.
 
-**It still does, with the exceptions below** (decided on 29 December 2026). Every report about its results links to this list.
+**It still does, with the exceptions below** (decided on 29 December 2026, and again after the accident of 14:50). Every report about its results links to this list.
 
 | When | Who | What | Did the tool change because of it? |
 |---|---|---|---|

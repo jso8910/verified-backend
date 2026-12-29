@@ -104,7 +104,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 - [Two new effects in `isa-spec`](next-steps.md#before-the-specification-of-microblaze), after an estimate of the work
 - **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. [The rules](decisions.md#the-isa-that-nobody-used). After B10 and the two new effects: its specification, by an agent that does nothing else, its review by another one, and the comparison with GCC
 
-**Then I stop.** The report has the runs in their order, starting with only the search on all eight ISAs, a token budget for each, and the settings that need measurements first: the time for each entry in the search, the limit of tokens for each entry, the effort level, and the limits for the hidden half.
+**Then I stop.** The report asks about [a second unseen ISA](next-steps.md#5-first-experiments). It has the runs in their order, starting with only the search on all eight ISAs, a token budget for each, and the settings that need measurements first: the time for each entry in the search, the limit of tokens for each entry, the effort level, and the limits for the hidden half.
 
 **Done when** [step 4's conditions](next-steps.md#4-selection-harness) hold, all attacks fail, and everything with the deadline "before the first full run" is finished.
 
@@ -575,6 +575,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [areas of the optimization harness are checked](decisions.md#areas-of-the-optimization-harness), and what agents see of each other's rules
 - 29 December 2026, Q108 to Q110: [size, several rules and constants when costs are compared](decisions.md#costs-before-the-proof)
 - 29 December 2026, Q111: [when the orchestrator is asked about scope](decisions.md#areas-of-the-optimization-harness), rules that belong together, and the restrictions on areas as a trial
+- 29 December 2026: [MicroBlaze still counts as unseen after the accident](decisions.md#log-of-exceptions), and searches leave its folder out
 
 ## 5. Merged pull requests
 
