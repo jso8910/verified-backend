@@ -71,6 +71,8 @@ The random tester and the evaluator of `isa-spec` are not on this list. A mistak
 
 So even after a run without a missed mistake, the prover is well tested, and not certain to be right.
 
+**Known gap: undefined operations in a `rewrite`.** A proof assumes that a value of the pattern is the same at each use. The compiler breaks this if the replacement of a `rewrite` uses an operand twice, and that operand is an operation whose result is undefined, such as a shift by 40. `RuleSelector::replacement` puts the whole operation into both places. Each place can then find another rule, and these can give different numbers. So such a proved rule can give a wrong program. A review found this on 29 December 2026 with rules made for it. How to fix it is not decided. Undefined *values* are [not affected](instruction-selection.md#undefined-values): they become 0.
+
 ## 3. What a proof assumes about the compiler
 
 The prover assumes these facts. Generated C++, LLVM or the linker must make them true, and they are only tested:
@@ -99,7 +101,7 @@ Each proof is about one rule alone. Why is a whole function right then?
 
 **The argument.** A proof covers every state before the rule in which the behavior of the pattern is defined: all values in registers and flags, and all memory. A correct program never reaches another state. The proof shows that the rule gives the right result, and that nothing else changes that LLVM may rely on. So the state after one rule is always a state that the proof of the next one covers. Step by step, the instructions do what LLVM's operations do. This holds for any number of rules in any order, and no proof about pairs of rules is needed.
 
-**It also needs that a value stays the same until its last use.** LLVM does not promise this for undefined values, and has [a bug](https://github.com/llvm/llvm-project/issues/60429) because of that. So [selection replaces them by 0](instruction-selection.md#undefined-values). That no later pass of LLVM makes new ones is only tested, and read in its code.
+**It also needs that a value stays the same until its last use.** LLVM does not promise this for undefined values, and has [a bug](https://github.com/llvm/llvm-project/issues/60429) because of that. So [selection replaces them by 0](instruction-selection.md#undefined-values). That no later pass of LLVM makes new ones is only tested, and read in its code. **One hole is left:** [a `rewrite` that uses an undefined operation twice](#2-the-prover).
 
 **It needs one thing:** each rule must run as it was proved. Four causes can break that:
 
@@ -127,6 +129,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
+- A proved `rewrite` that uses an undefined operation twice [can give a wrong program](#2-the-prover).
 - A rule can move the stack pointer in several steps if the compiler puts its result `$dst` there. In between, it can be above data that is still in use, and an interrupt could overwrite this data. The prover refuses such steps only if the rule names the stack pointer. [An exact check](decisions.md#the-stack-pointer-inside-a-rule) is decided and not built.
 - Generated targets still accept rules without a proof, with an option for tests.
 - Proofs are not stored yet. Later, each has a hash of what it depends on, and runs again if that changes.

@@ -352,7 +352,7 @@ Decided on 29 December 2026. Not built.
 
 ## Undefined values
 
-Approved on 29 December 2026. [Built](instruction-selection.md#undefined-values). The reason: LLVM's undefined values can differ between two uses, so a proved rule that uses a value twice can give a wrong program, and `freeze` was wrong too.
+Approved on 29 December 2026. [Built](instruction-selection.md#undefined-values), but [a related gap](trust.md#2-the-prover) in the use of a `rewrite` is open. The reason: LLVM's undefined values can differ between two uses, so a proved rule that uses a value twice can give a wrong program, and `freeze` was wrong too.
 
 - **An undefined value becomes the constant 0.** Then one register holds one value, `freeze` is right, and no proof changes.
 - **When:** late enough that no later pass can make new undefined values that reach a rule or a `freeze`. If LLVM can still make them later, these are handled too, and a test finds any that are left.

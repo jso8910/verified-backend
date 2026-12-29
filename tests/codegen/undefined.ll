@@ -341,7 +341,8 @@ define i32 @select_shifted(i32 %a, i32 %b, i32 %t) {
 
 ; Here, an instruction calculates %shifted when the program runs, so no value is
 ; undefined in the machine code. This test also passes without the replacement
-; of undefined values by 0. It shows that a rule may read such a value twice.
+; of undefined values by 0. It shows that a `select` rule may read
+; such a value twice. A `rewrite` may not yet: see the known gap in docs/trust.md.
 define i32 @select_shifted_by_operand(i32 %a, i32 %b, i32 %t) {
   %far = or i32 %b, 32
   %shifted = shl i32 %b, %far

@@ -76,6 +76,8 @@ A pseudo-instruction for a stack address, a stack access or a `select` does not 
 
 For LLVM, each use of an undefined value may read something else. A proof gives an operand of a rule one value. So selection puts the constant 0 into a register for each `G_IMPLICIT_DEF` ([decision](decisions.md#undefined-values)). `G_FREEZE` becomes a copy, and all its uses read that one register. This also holds if its operand is the result of an operation that LLVM calls poison, such as a shift by 40: an instruction has written some number to the register.
 
+**Not solved:** a `rewrite` whose replacement uses an operand twice can calculate that operand twice, by different rules. If the operand is an undefined operation, the two can differ. This is a [known gap](trust.md#2-the-prover).
+
 Selection is late enough, because the combiner that runs after the legalizer still makes new undefined values, and no pass after selection makes one where code runs. This list comes from reading LLVM 23.1.7:
 
 | Passes | Why they make no new undefined value |
