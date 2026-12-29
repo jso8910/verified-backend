@@ -589,14 +589,19 @@ impl<'a> Compiler<'a> {
         Ok((tree_of(pattern, &constants, slots)?, constants))
     }
 
-    /// Whether the rules before this one apply whenever it does. `is_wide` says
-    /// which rules can be used with all registers that this one takes.
-    pub fn is_hidden(&self, index: usize, is_wide: impl Fn(&Rule) -> bool) -> Result<bool, String> {
+    /// Why the compiler never uses a rule for the program that its pattern
+    /// describes, if it does not. `is_wide` says which rules can be used with all
+    /// registers that this one takes.
+    pub fn why_hidden(
+        &self,
+        index: usize,
+        is_wide: impl Fn(&Rule) -> bool,
+    ) -> Result<Option<String>, String> {
         let prepared = &self.rules[index];
         let (tree, constants) = self.program(index, &[])?;
         let tree = Rc::new(tree);
         let Tree::Operation(root, _) = &*tree else {
-            return Ok(false);
+            return Ok(None);
         };
         let numbered = constants.iter().enumerate();
         let own = Match {
@@ -608,7 +613,7 @@ impl<'a> Compiler<'a> {
         let [Some(mut path), _] =
             self.split_by_rule(everything(constants.len()), prepared, &own)?
         else {
-            return Ok(true);
+            return Ok(Some("no constants meet its conditions".into()));
         };
         for other in &self.rules[..index] {
             if !other.serves(*root) || other.rule.into.is_some() || !is_wide(other.rule) {
@@ -617,11 +622,11 @@ impl<'a> Compiler<'a> {
             for found in other.matches(&tree)? {
                 match self.split_by_rule(path, other, &found)? {
                     [_, Some(rest)] => path = rest,
-                    [_, None] => return Ok(true),
+                    [_, None] => return Ok(Some("another rule always comes first".into())),
                 }
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// The part of the path for which a rule applies to a tree that its pattern

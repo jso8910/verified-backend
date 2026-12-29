@@ -835,11 +835,8 @@ impl<'a> Review<'a> {
             let (_, own) = registers(rule)?;
             let is_wide =
                 |other: &Rule| registers(other).is_ok_and(|(in_all, _)| own.iter().all(in_all));
-            let text = if self.compiler.is_hidden(index, is_wide)? {
-                "another rule always comes first".into()
-            } else if let Some(reason) = self.why_never_made(&rule.pattern, true) {
-                reason
-            } else {
+            let hidden = self.compiler.why_hidden(index, is_wide)?;
+            let Some(text) = hidden.or_else(|| self.why_never_made(&rule.pattern, true)) else {
                 continue;
             };
             warnings.push(Warning {

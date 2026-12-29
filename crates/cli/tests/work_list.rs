@@ -136,6 +136,13 @@ fn frame_entries() {
                     "storing a register near `r13`",
                 ],
             ),
+            // Nor is one that does not reach all saved registers.
+            (
+                &["select load32_offset"],
+                "select load32_offset\n (load32 (add $a #c))\n if c >= 0 && c <= 16\n \
+                 LW rd=$dst imm=c ra=$a",
+                &["loading a register near `r14`"],
+            ),
             // The address needs two registers, and a long jump has only one.
             (
                 &["select symbol"],
@@ -151,6 +158,17 @@ fn frame_entries() {
             (&["select copy"], "", &["a copy of a register"]),
             (&["select copy_from_sp"], "", &["a copy of `sp`"]),
             (&["select copy_to_sp"], "", &["a copy to `sp`"]),
+            // These work only where LLVM can still choose a register.
+            (
+                &["select copy_to_sp"],
+                "select copy_to_sp\n (copy $a) -> sp\n MOV rd=$t rs=$a\n SETSP rs=$t",
+                &["a copy to `sp`"],
+            ),
+            (
+                &["select copy_from_sp"],
+                "select copy_from_sp\n (copy sp)\n MOVSP rd=$t\n MOV rd=$dst rs=$t",
+                &["a copy of `sp`"],
+            ),
             (
                 &["select copy_from_lr"],
                 "",
@@ -244,6 +262,8 @@ fn warnings_about_unused_rules() {
             sub("\n if c > 5")
         );
         assert!(warning(&two, "sub_c").unwrap().contains("another rule"));
+        let never = warning(&sub("\n if c > 5 && c < 5"), "sub_c").unwrap();
+        assert!(never.contains("no constants"), "{never}");
         // Neither LLVM nor a replacement makes these.
         let clmul = "rewrite clmul\n (clmul $a $b)\n (xor $a $b)\n";
         assert!(warning(clmul, "clmul").unwrap().contains("never makes"));

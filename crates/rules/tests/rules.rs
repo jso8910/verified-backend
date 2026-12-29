@@ -517,6 +517,14 @@ fn rewrites_of_optional_operations_need_rules() {
     assert_eq!(missing(&[rotl_a, rotl_b].join("\n")), ["`rotl`"]);
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n (sub (rotl $a 0) #(-c))\n";
     assert!(missing(add).contains(&"`add`".into()));
+    // A calculation that fails stops the compiler. The random tester can miss it.
+    let shift = |limit: &str| {
+        format!(
+            "rewrite rotl_c\n (rotl $a #c)\n if {limit}\n (shl $a #((1 << c) & 31))\n\n{rotl_b}"
+        )
+    };
+    assert_eq!(missing(&shift("c >= 0 && c < 64")), [""; 0]);
+    assert_eq!(missing(&shift("c >= 0 && c <= 64")), ["`rotl`"]);
     // This one ends, but only after more steps than the list follows. It says so.
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n \
         (add (add $a 100000) #(c - 100000))\n";
