@@ -125,6 +125,7 @@ Decided on 29 December 2026. Not built. It comes after the known crashes are mer
 
 - **Integer calculations of GCC's vector extension are done element by element,** with the rules for normal integers. Comparisons and floating point with vectors stay clear errors.
 - **Tests:** each operation with 2, 3, 4 and 8 elements of 8, 16, 32 and 64 bits, compared with Clang on this computer. They include shifts, division and negative numbers.
+- **Small vectors as arguments and results of functions stay a clear error in version 1,** because they are rare in embedded C. If they are supported later, each ABI says how: passing the elements like separate arguments would contradict that of RISC-V.
 - **Another test:** LLVM does not turn normal loops into vectors on our ISAs at `-O2` and `-O3`. It does not do so today, and it could make programs slower.
 
 ## A run uses only its own rules
@@ -592,7 +593,12 @@ Chosen by Claude, and open to change.
 Approved on 29 December 2026. Built on branches, not on main yet:
 
 - **The register for a copy of the stack pointer is chosen with the rules,** as for other operations. On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
-- **Vectors are aligned like their elements,** because none of our ABIs says anything about vectors. This reason is wrong, and [whether the decision stays is open](questions.md#q77-the-alignment-of-vectors-again-the-reason-was-wrong). In C, this is only visible with GCC's vector extension.
+- **Vectors are aligned like their elements, except on ARM** (changed on 29 December 2026, the exception is not built). This only concerns programs that use vector extensions of GCC or Clang.
+  - **ARM aligns a vector to its size, but at most to 8,** if a trial shows that this works. Its ABI says 8 for vectors of 8 and 16 bytes. It says nothing about smaller ones, and there GCC and Clang both use the size.
+  - RISC-V's ABI says the same as our rule. OpenRISC's says 8 for vectors of 8 bytes, but its stack is only aligned to 4, so this difference is documented. For Lanai, no ABI document is known.
+  - The value comes from the ABI description in `isa-spec`.
+  - If Clang and LLVM disagree about the size of some vectors, such as five `int`, these are a clear error. **The error only affects vectors that the program itself uses, never those that LLVM makes to copy structures in normal C.**
+  - The known crashes do not wait long for this. If the trial takes more than a day, Claude asks the designer.
 - **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
 ## Harnesses for the LLM

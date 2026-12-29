@@ -50,10 +50,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Questions | Block |
-|---|---|
-| [Q77](questions.md#q77-the-alignment-of-vectors-again-the-reason-was-wrong), the alignment of vectors, because the reason of the decision was wrong | The merge of the known crashes (#33) |
-| [Q78](questions.md#q78-small-vectors-as-arguments-and-results-of-functions), small vectors as arguments and results | Nothing |
+None.
 
 ## 3. Instructions
 
@@ -308,6 +305,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: four agents may write code until one of them finishes, then three again
 - 29 December 2026, Q76: more than 1,000 skipped inputs for each one that passed are ["nearly all"](decisions.md#random-inputs-and-the-prover)
 - 29 December 2026: [better random inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions), after the merge of the prover and still in phase A
+- 29 December 2026, Q77: [ARM aligns vectors to their size, at most to 8](decisions.md#applying-rules-), if the trial works
+- 29 December 2026, Q78: [vectors as arguments and results](decisions.md#calculations-with-vectors) stay an error in version 1
 
 ## 5. Merged pull requests
 
