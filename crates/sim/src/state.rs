@@ -1,5 +1,8 @@
 //! Registers, memory and devices of a running program.
-use std::{cell::RefCell, collections::BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashSet},
+};
 
 use isa_spec::{
     bit::Bit,
@@ -17,6 +20,7 @@ pub struct State<'a> {
     registers: Vec<Option<BitWord>>,
     regions: Vec<Region>,
     pub output: Vec<u8>,
+    pub executed: HashSet<u32>,
     /// Bytes stored to the exit device, in memory order.
     exit: Vec<u8>,
     /// How many instructions ran before this one.
@@ -47,6 +51,7 @@ impl<'a> State<'a> {
             registers,
             regions,
             output: vec![],
+            executed: HashSet::new(),
             exit: vec![],
             step: 0,
             accesses: None,

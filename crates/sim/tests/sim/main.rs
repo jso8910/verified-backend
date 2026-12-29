@@ -1,5 +1,7 @@
 mod elf;
 
+use std::collections::HashSet;
+
 use isa_abi::{Abi, registers::ReturnAddress};
 use isa_spec::{
     evaluator::Fault,
@@ -324,6 +326,25 @@ fn return_addresses_can_be_on_the_stack() {
         let failure = call(offset, pop).unwrap_err();
         assert_eq!(failure.reason, Reason::Register("r14".into()));
     }
+}
+
+/// The entry point can be a compiled function, which expects the stack pointer
+/// that a call leaves.
+#[test]
+fn a_program_starts_as_after_a_call() {
+    let toy = Toy::new(toymin::machine());
+    let exit = |return_address| {
+        let mut abi = toymin::abi();
+        abi.registers.return_address = return_address;
+        let store = Inst("SW", &[Value(14), Value(at(EXIT)), Value(13)]);
+        let program = [ZERO, store, Inst("NOP", &[])];
+        load(&toy, &abi, &program).run(3).unwrap()
+    };
+    let pushed = exit(ReturnAddress::Stack { offset: 0 });
+    assert_eq!(pushed.status, STACK_TOP - 4);
+    let below = exit(ReturnAddress::Stack { offset: -4 });
+    assert_eq!(below.status, STACK_TOP);
+    assert_eq!(below.executed, HashSet::from([CODE, CODE + 4]));
 }
 
 #[test]

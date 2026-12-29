@@ -97,6 +97,12 @@ A constant is not put into a register, because all uses see the same number anyw
 
 A `select` rule needs nothing here: each of its operands has one register for the whole rule.
 
+### Indexes of vectors
+
+LLVM may read or write an element of a vector before it is clear that the program needs it. The index can be undefined then. LLVM keeps the address inside the vector with an operation such as `index & 3`, but for an undefined operand, a proved rule may give any number there.
+
+So the target's `IRTranslator` puts a `freeze` on each variable index, before LLVM translates the function ([decision](decisions.md#an-undefined-index-of-a-vector)). This is only for `extractelement` and `insertelement`, and not where LLVM can show that the index is defined, as for the parameter of a C function. All other uses of the index read the frozen one too, which saves a copy. LLVM's combining may move or remove the `freeze` later if it can show the same.
+
 [Decisions](decisions.md#applying-rules-) has the details, and [differences](llvm-differences.md#why-not-tablegens-matcher) the reasons for not using TableGen's matcher.
 
 ## What is trusted
