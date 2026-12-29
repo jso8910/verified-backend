@@ -55,7 +55,7 @@ A value can be in every register that LLVM allocates, and in the stack pointer, 
 
 ### What a proof assumes
 
-Each assumption is added by `Question::assume`, with its reason beside it. There are no others.
+All but the last are added by `Question::assume`, with the reason beside each. The last one comes from `Sequence::place`. There are no others.
 
 | Assumption | Why it holds |
 |---|---|
@@ -65,6 +65,7 @@ Each assumption is added by `Question::assume`, with its reason beside it. There
 | An instruction is at an aligned address | The assembler aligns it. Nothing is known about the distance between two instructions of a rule, because LLVM can insert others. |
 | The address of a symbol fits its relocation | The linker reports an error otherwise |
 | A word near the code is aligned, in reach, and holds the value | `WordPlacement.cpp` |
+| If two values are in one register before an instruction, they are equal | One register holds one value. This is used only after all requirements are shown. |
 
 Nothing is assumed about the values in registers. Even the alignment of the stack pointer is not used.
 
