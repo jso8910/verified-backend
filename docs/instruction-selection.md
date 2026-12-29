@@ -25,6 +25,8 @@ After it, every value has 32 bits, and every operation either has a rule or can 
 
 Loads and stores that are too large or not aligned enough are split by our own code, because LLVM's version refuses or miscompiles big-endian ones.
 
+**Debug information.** With `-g`, the descriptions of variables disappear before the first pass, so the code is the same as without it.
+
 ### Applying rules
 
 `InstructionSelector.cpp` builds a small tree for each operation, with the operations that calculate its operands. `Rules.cpp` compares it with the patterns in `Rules.inc`, and inserts the instructions of the first rule that fits.

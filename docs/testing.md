@@ -32,7 +32,7 @@ A test is only useful if the expected result does not come from the code that it
 
 ### Programs
 
-- **[C programs](../tests/c)**, one for each topic, at four optimization levels.
+- **[C programs](../tests/c)**, one for each topic, at four optimization levels. Each must also give the same object file with `-g` as without it.
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
 
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
