@@ -50,7 +50,10 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None.
+| Questions | Block |
+|---|---|
+| [Q79](questions.md#q79-an-interpreter-for-lanai-exists-after-all), an interpreter for Lanai | Nothing |
+| [Q80](questions.md#q80-large-_bitint-division-llvm-can-do-it-itself), large `_BitInt` division | Nothing |
 
 ## 3. Instructions
 
@@ -390,6 +393,8 @@ Committed directly to main:
 - 29 December 2026: the change for Q56 on `known-crashes` had a bug of its own. Clang stores a vector of 3 elements as 4, but the object had room for only 3, so the store overwrote the next 4 bytes. Its author found it before the review. Main never had it. GCC's extension does not allow such vectors, only Clang's own.
 
 - 29 December 2026, review of the prover with the random tester (ff3a23e and 1cdd243): no false proof on random rules for all eight ISAs, and no contradiction for 1,796 proved rules with 4,000 inputs each. Two mistakes of the tester were already known (Q70). A long run continues correctly after it is killed. Not noticed by any test: `CanBorrow` in `Branches.cpp` always true, and `check_stack_pointer` without implicit writes of the stack pointer. The author looks at both. Mistakes put into the Rust code are still being tried.
+
+- 29 December 2026: the reasons in all questions since 28 December were checked, after Q56. Wrong: "no emulator for Lanai exists" (Q79 asks again), and the reason about `_BitInt` was incomplete (Q80). Wrong without an effect on a decision: "no ISA that we know forbids the same register in two inputs" (Q30), although ARM's `swp` does, which no rule may use anyway. "A real ISA like toyshort is Thumb-1" (Q52), although Thumb-1 can copy the stack pointer to `lr`. The table of costs said that a leading sign shortens all of ARM's multiplications, which is wrong for `umull` and `umlal`, and is corrected. Not read again: the restrictions from the manuals of ARM and Lanai, which name their pages and were reviewed, and the manual of the OR1200.
 
 ## 7. Summaries
 

@@ -300,7 +300,7 @@ Decided on 29 December 2026.
 Decided on 29 December 2026. Not built.
 
 - **Each instruction of ARM and RV32IM is compared with QEMU,** with random and special values, as for OpenRISC. This includes all jumps of ARM and all 47 instructions of RV32IM. Results are recorded, so that the normal tests do not need QEMU.
-- **Lanai has no emulator.** Clang's own Lanai backend, by Google, compiles test programs that our simulator runs. This is weaker, and no check of single instructions. [What a proof depends on](trust.md#how-well-each-isa-is-checked) says so.
+- **Lanai has no emulator.** This is wrong, and [whether to use one is open](questions.md#q79-an-interpreter-for-lanai-exists-after-all). Clang's own Lanai backend, by Google, compiles test programs that our simulator runs. This is weaker, and no check of single instructions. [What a proof depends on](trust.md#how-well-each-isa-is-checked) says so.
 - The official Sail model for RISC-V is not used.
 
 ## Proof timeouts †

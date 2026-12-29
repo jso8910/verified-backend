@@ -52,7 +52,7 @@ The ARM7TDMI. The manual counts sequential (S), non-sequential (N) and internal 
 | Any other instruction that writes the PC | 2 more | + S + N |
 | Any instruction whose condition is false | 1 | S |
 
-`m` depends on the last factor: 1 if it fits in 8 bits, 2 for 16, 3 for 24, and otherwise 4. A leading sign counts like leading zeros. The table shows m = 2, which is used until the real sizes are measured. [After that](decisions.md#costs-of-instructions), the simulator uses the exact m, and a comparison of two sides of a rule the average.
+`m` depends on the last factor: 1 if it fits in 8 bits, 2 for 16, 3 for 24, and otherwise 4. For `umull` and `umlal`, only leading zeros count. For the others, leading ones count too, as in a small negative number (ARM7TDMI data sheet, section 4.8.3, corrected on 29 December 2026). The table shows m = 2, which is used until the real sizes are measured. [After that](decisions.md#costs-of-instructions), the simulator uses the exact m, and a comparison of two sides of a rule the average.
 
 Source: ARM7TDMI Technical Reference Manual, ARM DDI 0210C, Table 6-23 on pages 6-28 and 6-29. `bx` is from section 6.4.
 
