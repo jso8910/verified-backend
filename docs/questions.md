@@ -6,21 +6,7 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q40. A combining rule of LLVM that is wrong
-
-LLVM's rule `shift_of_shifted_logic_chain` moves two shifts through an `and`, `or` or `xor`. That is right for normal shifts, but LLVM also uses it for shifts that saturate (`G_USHLSAT`, `G_SSHLSAT`), where it is wrong. Tried on 29 December 2026 with RV32IM at `-O2`: for `x` = 2^30 and `y` = 2^31 + 1, `ushl.sat(ushl.sat(x, 1) ^ y, 1)` is 2. The compiler turns it into `ushl.sat(x, 2) ^ ushl.sat(y, 1)`, which is 0. No LLM or rule file is involved.
-
-Plain C does not seem to reach it: no pass of LLVM that we use makes saturating shifts, and a C function that saturates by hand stayed as it was. Programs in LLVM IR that use them get wrong code.
-
-[Decided](decisions.md#a-run-uses-only-its-own-rules): LLVM's own rules stay as they are. So nothing was changed.
-
-- **a. Switch this rule off by name in every generated compiler (recommended).** It is one line in `Combiner.cpp`, and needs no patch. Normal shifts lose this simplification too, because it is one rule for all of them. An LLM or a rule of ours can add it again for normal shifts, with a proof. We would first measure what it costs.
-- **b. Leave it, and list it as a known problem.** This is what happens now.
-- **c. Refuse saturating shifts with an error**, so that no program gets wrong code. Then two operations of the catalogue go away.
-
-Should somebody also report it to LLVM? That would be public, so only the designer can decide it.
-
-Blocks nothing.
+None, except for the provisional choices below and [Q37](#before-the-search-of-phase-b), which is needed before phase B.
 
 ## Provisional choices to confirm
 
@@ -177,7 +163,7 @@ Blocks nothing.
 - **a. Only use a copy that changes nothing except its result (chosen).** If an ISA has none, `vb generate` refuses the rules that could need one, and says why.
 - **b. Refuse every `copy` rule that changes flags.** Simpler, but then an ISA whose only copy changes flags cannot be used at all.
 - **c. Make these copies before the first instruction of the rule.** That needs more registers, and is not always possible.
-- **Commit:** in a commit of its own on the branch `prover`, named here when it exists.
+- **Commit:** `377055b` on the branch `prover`.
 - **To undo it:** the problem needs one of the three, so replace a by b or c.
 
 ### Q55. Four more gaps in the specifications

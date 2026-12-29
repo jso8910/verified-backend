@@ -9,7 +9,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
-- **The designer is away.** [Special rules](#working-without-the-designer) hold until the next message, which gets a short summary first.
+- **The designer is back** since 09:10 on 29 December 2026, so the [special rules](#working-without-the-designer) have ended. New questions wait for an answer again. Q38 to Q58 still have provisional choices that need one.
 - **Wave 1 is merged:** units 1, 2 and 3.
 - **In progress:** wave 2. After a merge, the other branches merge a local branch such as `joined-unit-8`, which has main's content and the history of the merged branch.
   - Unit 8 is merged. A small second part, [verified-backend #31](https://github.com/jso8910/verified-backend/pull/31), corrects what `vb model` shows and one test, and waits for its review. [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16) closes four more gaps in the specifications. Its part here is on the branch `specification-gaps`, on top of #31. All three are finished, and their review has started.
@@ -50,7 +50,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Questions | Block |
 |---|---|
-| [Q40](questions.md#q40-a-combining-rule-of-llvm-that-is-wrong), a combining rule of LLVM that is wrong | Nothing |
 | [Q38](questions.md#q38-how-the-prover-asks-about-a-sequence-of-instructions), provisional: how the prover asks about a sequence of instructions | Nothing for now |
 | [Q39](questions.md#q39-unaligned-accesses), provisional: unaligned accesses | Nothing for now |
 | [Q41](questions.md#q41-three-operations-that-llvm-never-makes), provisional: three operations that LLVM never makes | Nothing for now |
@@ -282,6 +281,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q35: [how an undefined result spreads](decisions.md#prover)
 - 29 December 2026, Q30: [two operands that are only read and must differ](decisions.md#rule-files-) are refused with a clear reason
 - 29 December 2026: [the table of operations shows LLVM's names](decisions.md#legalization), and a test checks it
+- 29 December 2026, Q40: [LLVM's wrong combining rule](decisions.md#a-wrong-combining-rule-in-llvm) is not applied to saturating shifts
 
 ## 5. Merged pull requests
 
@@ -308,7 +308,7 @@ Committed directly to main:
 - 29 December 2026: the review of unit 2 found no wrong answer of the solver function, in 4,473 random claims about real instructions. But callers could get a false proof in two easy ways: two sequences used the same names for different values, and a question with a wrong width was answered with the state before the sequence. Both are being fixed. The tests had missed 9 of the reviewer's 26 deliberate mistakes that matter, so tests are added too.
 - 29 December 2026, known gaps after unit 1: no test catches it if `keepsDistinct` is removed from `fillSlot` or from `oppositeBranch` in the C++ templates. Its author found no program that needs them. And `registers.rs` leaves out that equal values can share a register, which unit 4 must handle in the prover.
 - 29 December 2026: the review of unit 3 found older problems that this unit did not cause:
-  - [A combining rule of LLVM](questions.md#q40-a-combining-rule-of-llvm-that-is-wrong) gives wrong results for saturating shifts.
+  - [A combining rule of LLVM](decisions.md#a-wrong-combining-rule-in-llvm) gives wrong results for saturating shifts.
   - `-g` with a 64-bit variable stops the compiler at `-O1` and `-O2`: "unable to map instruction: DBG_VALUE". For example, `long long f(int a){ long long x=a; x*=3; return x; }`. `-g` should only give a warning. To fix together with the `volatile` structures.
   - Counting zeros or ones and reversing bytes or bits of a 48-bit number cannot be legalized.
 - 29 December 2026: the second review of unit 1 found an older bug that gives silently wrong code. After registers are allocated, `Rules.cpp` applied a rule to the stack pointer without checking that the result may share a register with an operand. A correct rule for adding a large constant then destroyed the stack pointer. No rule file has such a rule, but a run could find one, and the prover would accept it. Being fixed in unit 1, with that rule as a test.
