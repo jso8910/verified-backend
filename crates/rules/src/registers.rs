@@ -56,8 +56,7 @@ pub struct Overlap {
 /// Whether the generated compiler can apply rules to a value in this register.
 /// Besides the registers that LLVM allocates, these are the stack pointer, which
 /// it moves, copies and uses as the base of addresses, the frame pointer, and the
-/// return address, which it saves. LLVM can also read the stack pointer in place
-/// of a copy of it. No other register is given to a rule.
+/// return address, which it saves. No other register is given to a rule.
 pub fn can_be_given(model: &TargetModel, register: ArchitecturalRegister) -> bool {
     let abi = &model.abi.registers;
     model.is_allocatable(register)

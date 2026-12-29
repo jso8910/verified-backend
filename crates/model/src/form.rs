@@ -769,7 +769,10 @@ fn samples(context: &Context, syntax: &ResolvedForm, chosen: &[Option<u64>]) -> 
     }
     // Few choices have equal operands where the ISA forbids it, so this finds
     // enough others.
-    let is_encoding = |sample: &Sample| syntax.is_encoding(word(syntax, sample));
+    // Every sample fits a pattern, so only such an operand can make it invalid.
+    // This is called very often, so skip the slow check for all other forms.
+    let is_encoding =
+        |sample: &Sample| syntax.distinct.is_empty() || syntax.is_encoding(word(syntax, sample));
     let seeds = match syntax.distinct.is_empty() {
         true => 0..SAMPLES,
         false => 0..64 * SAMPLES,
