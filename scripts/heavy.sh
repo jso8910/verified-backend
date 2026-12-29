@@ -4,7 +4,7 @@
 #   scripts/heavy.sh COMMAND [ARGUMENT...]
 #
 # - Only VB_SLOTS such commands run at once, for all worktrees together. The
-#   others wait.
+#   others wait, and get their turn in the order in which they came.
 # - The command and everything that it starts get VB_MEMORY together. If they
 #   need more, Linux ends one of them, and nothing outside.
 # - Each process alone gets at most 4 GB of data.
@@ -26,10 +26,15 @@ set -euo pipefail
 [[ -z ${VB_HEAVY-} ]] || exec "$@"
 export VB_HEAVY=1
 
-# The lock ends with the last process that has the file open, also if it is
-# killed. So nothing has to be cleaned up.
+# A lock ends with the last process that has the file open, also if it is killed.
+# So nothing has to be cleaned up. Only the first in the queue looks for a free
+# slot, and Linux gives the queue to those who wait for it in their order.
 mkdir -p "$VB_ROOT/build"
-waited=
+exec 7>"$VB_ROOT/build/queue"
+flock --nonblock 7 || {
+    echo "waiting for other heavy commands" >&2
+    flock 7
+}
 while true; do
     for ((slot = 1; slot <= VB_SLOTS; slot++)); do
         exec 8>"$VB_ROOT/build/slot-$slot"
@@ -37,10 +42,9 @@ while true; do
             break 2
         fi
     done
-    [[ $waited ]] || echo "waiting, because $VB_SLOTS heavy commands are running" >&2
-    waited=1
-    sleep 1
+    sleep 0.5
 done
+exec 7>&-
 
 ulimit -c 0
 # Only the soft limit, so that a script can lift it where that makes no sense.
