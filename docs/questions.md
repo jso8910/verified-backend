@@ -55,7 +55,7 @@ Blocks nothing.
 - **b. Remove them.**
 
 - **Why:** they cost nothing, and their meanings are tested.
-- **Commit:** on the branch `operation-catalogue`. It will be named here.
+- **Commit:** `5f01a9f` on the branch `operation-catalogue`, not merged yet.
 - **To undo it:** remove three rows of `operation.rs` and of the table in `docs/rules.md`.
 
 ## Before the search of phase B
