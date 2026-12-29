@@ -311,7 +311,9 @@ fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[T
         };
         let found = in_parallel(tests, |test| {
             let objects = test.objects.as_ref()?;
-            let program = link(tools, &test.name, objects, &library, &[]);
+            // Both kinds have a `crc32`, and they run at the same time.
+            let name = format!("{kind}-{}", test.name);
+            let program = link(tools, &name, objects, &library, &[]);
             let exit = machine.run(tools, &program)?;
             if exit.status != 0 {
                 return Err(format!("exit status {}", exit.status));
