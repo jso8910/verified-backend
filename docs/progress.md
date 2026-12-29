@@ -50,7 +50,10 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None.
+| Questions | Block |
+|---|---|
+| [Q70](questions.md#q70-the-random-tester-contradicts-the-prover-may-it-be-corrected), a contradiction between tester and prover | The merge of the prover |
+| [Q71](questions.md#q71-comparing-the-isa-specifications-with-an-independent-source) to [Q74](questions.md#q74-attacks-on-the-harness-before-its-first-full-run), more testing strategies | Nothing yet. Q74 before the first full run. |
 
 ## 3. Instructions
 
@@ -353,6 +356,10 @@ Committed directly to main:
 - 29 December 2026: GCC's tests ran completely on ARM, on the branch `more-programs`, with no wrong result. 5743 of 5786 pass in QEMU and 5740 in the simulator, without the programs on the lists. What fails: prefetching and four other programs that wait for `known-crashes`, three programs with [large structures passed by value](decisions.md#large-structures-passed-by-value), and three at `-O0` that need more than 500 million instructions in the simulator, because this ARM divides with a library function. The last three need a decision on the limit, once they are measured on all ISAs.
 
 - 29 December 2026: the second review of the prover, at `1cdd243`, found no false proof except the [known one about the stack pointer](decisions.md#the-stack-pointer-inside-a-rule), with about 330 rules by hand. The random comparison for all eight ISAs and its deliberate mistakes still run. It found again that `clang -g` crashes for a function with a large frame, without wrong code.
+
+- 29 December 2026: a trial compared ARM's instructions with QEMU, 17,191 random cases, and found no mistake in the specification. [Q71](questions.md#q71-comparing-the-isa-specifications-with-an-independent-source) has the details. The program is in `target/agent-tasks/arm-qemu` of the main checkout, and is no permanent test.
+- 29 December 2026: cargo-mutants finds 1,072 mistakes in the critical files here. The sample was stopped early, because others needed its place. The tests without a mistake take 371 seconds in the background share, and the one mistake that was tried needed 229 seconds. At this speed, all would take about 34 hours with two at once, and not 10.
+- 29 December 2026, for the fact about division: Z3 proved it for unsigned numbers of 16 bits in 153 seconds, and did not finish for signed ones in 30 minutes. 32 bits still run.
 
 ## 7. Summaries
 
