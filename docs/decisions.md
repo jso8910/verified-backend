@@ -109,7 +109,7 @@ Decided on 28 December 2026. Not built. A run for an ISA is the whole process: f
 - A run starts with no rules. The optimization harness starts with the rules that the search and the selection harness of the same run produced.
 - If a rule is missing, the tool reports the missing entry. It never fills the gap with a rule from elsewhere, not even for a moment to compile a test program.
 - Every rule records where it came from: the search or an LLM agent, and which run. A real run refuses any other rule, and a test checks this.
-- LLVM's own combining and legalization rules are part of LLVM and stay as they are.
+- LLVM's own combining and legalization rules are part of LLVM and stay as they are. There is [one exception](#a-wrong-combining-rule-in-llvm), for a bug.
 
 Decided on 29 December 2026:
 
@@ -120,6 +120,17 @@ Decided on 29 December 2026:
 - **The origin of a rule is in the file with its proof**, which only the tool writes. The rule stays exactly what the search or the LLM submitted.
 
 **Hand-written rules are never used for a real backend.** They may only test the tool, be compared with the results after a run, and show the format in a prompt for another ISA.
+
+### A wrong combining rule in LLVM
+
+Decided on 29 December 2026. Not built. LLVM's rule `shift_of_shifted_logic_chain` moves two shifts through an `and`, `or` or `xor`. LLVM 23 also does that for shifts that saturate (`G_USHLSAT`, `G_SSHLSAT`), where it is wrong. With RV32IM at `-O2`, for `x` = 2^30 and `y` = 2^31 + 1, `ushl.sat(ushl.sat(x, 1) ^ y, 1)` is 2, but the compiler calculates `ushl.sat(x, 2) ^ ushl.sat(y, 1)`, which is 0.
+
+- LLVM fixed it on 12 November 2026 in [pull request 241191](https://github.com/llvm/llvm-project/pull/241191), for [issue 241100](https://github.com/llvm/llvm-project/issues/241100), but not in the 23.x releases. So nobody needs to report it.
+- **Until we use a version with the fix, our `Combiner.cpp` does not apply LLVM's combining rules to `G_USHLSAT` and `G_SSHLSAT`.** Normal shifts keep all rules.
+- `CombineAllMethodName` in `Combiner.td`, as AArch64 uses it, should allow this without a patch. If it does not work, ask the designer before doing something else.
+- This is an exception only for this bug. The code and the documentation say that it can go away with the fixed version.
+- Tests: the example above for both operations, and that normal shifts are still combined.
+- **When something looks like a bug in LLVM, first search LLVM's issues and its main branch.**
 
 ## Prover
 
