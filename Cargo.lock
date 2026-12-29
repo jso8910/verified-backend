@@ -91,6 +91,7 @@ dependencies = [
  "isa-testing",
  "model",
  "object",
+ "prover",
  "rand",
  "rules",
  "sim",
@@ -365,6 +366,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "prover"
+version = "0.1.0"
+dependencies = [
+ "isa-abi",
+ "isa-arm",
+ "isa-lanai",
+ "isa-or1k",
+ "isa-riscv",
+ "isa-spec",
+ "model",
+ "rules",
+ "toy-isas",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -463,6 +479,7 @@ dependencies = [
  "isa-riscv",
  "isa-spec",
  "model",
+ "prover",
  "rand",
  "toy-isas",
 ]

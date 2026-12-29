@@ -1,9 +1,11 @@
-//! Good rules pass and wrong ones are refused, with the reason.
-use std::sync::LazyLock;
+//! Good rules pass and wrong ones are refused, with the reason. The random tester
+//! and the prover must agree about all of them.
+use std::{sync::LazyLock, time::Duration};
 
 use isa_abi::Abi;
 use isa_spec::{isa_specification::fields_differ, machine::Machine};
 use model::TargetModel;
+use prover::{Answer, prove};
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
     RuleSet,
@@ -12,6 +14,7 @@ use rules::{
 };
 
 const RUNS: usize = 1000;
+const LIMIT: Duration = Duration::from_secs(60);
 
 type Toy = (Machine, Abi);
 
@@ -52,12 +55,26 @@ impl Target for &TargetModel<'_> {
     }
 }
 
-/// Reads rules and tests each one.
+/// Reads rules, and tests and proves each one. The error is the tester's.
+#[track_caller]
 fn check(target: impl Target, text: &str) -> Result<(), String> {
     target.with(|model| {
         let set = RuleSet::parse(model, text)?;
         let mut rules = set.rules.iter();
-        rules.try_for_each(|rule| test(model, rule, RUNS))
+        rules.try_for_each(|rule| {
+            let tested = test(model, rule, RUNS);
+            let proved = prove(model, rule, LIMIT);
+            match (&tested, &proved) {
+                (Ok(()), Ok(Answer::Proved)) => {}
+                (Err(_), Ok(Answer::Wrong(_) | Answer::Unsupported(_))) => {}
+                (Err(error), Err(never))
+                    if error.contains("applied to none") && never.contains("never apply") => {}
+                // Both read the rule in the same way.
+                (Err(error), Err(same)) if error == same => {}
+                _ => panic!("{}: tested {tested:?}, proved {proved:?}", rule.name),
+            }
+            tested
+        })
     })
 }
 

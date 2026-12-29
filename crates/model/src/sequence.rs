@@ -20,8 +20,8 @@ use isa_spec::{
     claim::{Answer, Claim, Defined, Definition, Example, Reason, Unknown},
     evaluator::{EvalError, ReadState},
     instruction_semantics::{
-        Effect, Expr, bool_const, concat, constant, extract, read_memory, read_register, sub,
-        unsigned_less_than,
+        Effect, Expr, bool_const, concat, constant, equal, extract, read_memory, read_register,
+        sub, unsigned_less_than,
     },
     isa_specification::ArchitecturalRegister,
     semantic_matching::BitWord,
@@ -30,11 +30,21 @@ use isa_spec::{
 
 use crate::{
     TargetModel,
-    context::{Context, all, any, both, constant_value, either, negate, number, same_number},
-    form::{Reached, Read, choose, chosen, encodable, fold, offset, reads, resolve, written_value},
+    context::{
+        Context, all, any, both, conjuncts, constant_value, either, negate, number, same_number,
+    },
+    form::{
+        Reached, Read, choose, chosen, encodable, encodable_after_linking, fold, offset, reads,
+        resolve, written_value,
+    },
     instruction::is_multiple,
+    products::{self, Shared},
     relocation::{Relocated, relocated},
 };
+
+/// For showing that the factors of two products are equal. This takes milliseconds
+/// or does not work.
+const FACTORS: Duration = Duration::from_secs(2);
 
 /// What the instructions of a target do, for sequences of them.
 pub struct Semantics<'a> {
@@ -104,8 +114,10 @@ impl<'a> Semantics<'a> {
     /// them leave the same value in a register.
     ///
     /// First shows, under the assumptions, that every sequence meets its
-    /// [requirements](Sequence::requirements). `limit` is for all of this
-    /// together.
+    /// [requirements](Sequence::requirements). Then asks about each part of the
+    /// conclusion by itself, if it is a conjunction. `limit` is for all of this
+    /// together. The conclusion is only about what a compiler can do with
+    /// [`Sequence::place`].
     ///
     /// These are errors:
     ///
@@ -147,9 +159,21 @@ impl<'a> Semantics<'a> {
             let all = sequence.requirements.iter();
             all.map(move |requirement| (Some((index, requirement)), &requirement.holds))
         });
-        let parts: Vec<_> = requirements.chain([(None, conclusion)]).collect();
+        let mut conclusions = vec![];
+        conjuncts(conclusion, &mut conclusions);
+        if conclusions.is_empty() {
+            // It is always true, but the assumptions can still be a contradiction.
+            conclusions.push(conclusion.clone());
+        }
+        let conclusions = conclusions.iter().map(|part| (None, part));
+        let parts: Vec<_> = requirements.chain(conclusions).collect();
+        // These have values that instructions calculate. So they can only be
+        // assumptions once the requirements hold. Each requirement already says
+        // that it is about what was possible up to its instruction.
+        let possible = sequences.iter().map(|sequence| sequence.possible.clone());
+        let possible: Vec<_> = assumptions.iter().cloned().chain(possible).collect();
         let needed = |parts: &[&Expr]| {
-            let used: Vec<_> = assumptions
+            let used: Vec<_> = possible
                 .iter()
                 .chain(parts.iter().copied())
                 .cloned()
@@ -162,16 +186,59 @@ impl<'a> Semantics<'a> {
         needed(&Vec::from_iter(parts.iter().map(|(_, part)| *part)))?;
         for (requirement, part) in parts {
             let definitions = needed(&[part])?;
-            let claim = Claim {
-                definitions: &definitions,
-                assumptions,
-                conclusion: part,
-                data_endianness: self.model.machine.data_endianness,
+            let assumptions = match requirement {
+                Some(_) => assumptions,
+                None => &possible,
             };
-            let left = deadline.map_or(limit, |deadline| {
-                deadline.saturating_duration_since(Instant::now())
-            });
-            let answer = claim.check(left).map_err(|error| error.to_string())?;
+            let left = || {
+                deadline.map_or(limit, |deadline| {
+                    deadline.saturating_duration_since(Instant::now())
+                })
+            };
+            let check = |definitions: &[Definition], conclusion: &Expr, limit| {
+                let claim = Claim {
+                    definitions,
+                    assumptions,
+                    conclusion,
+                    data_endianness: self.model.machine.data_endianness,
+                };
+                claim.check(limit).map_err(|error| error.to_string())
+            };
+            let shared = Shared::new(
+                &definitions,
+                part,
+                || self.context.new_name(),
+                |conditions, a, b| {
+                    // These can have names of other products already. Nothing is
+                    // known about those here, so this shows more than needed.
+                    let applies = all(conditions.iter().cloned());
+                    let are_equal = either(negate(applies), equal(a.clone(), b.clone()));
+                    let answer = check(&definitions, &are_equal, left().min(FACTORS));
+                    answer == Ok(Answer::AlwaysTrue)
+                },
+            );
+            let answer = match shared {
+                None => check(&definitions, part, left())?,
+                Some(shared) => {
+                    let conclusion = &shared.conclusion;
+                    // Whether the assumptions can be true must not depend on
+                    // products that nothing is known about.
+                    let is_general = !products::are_in(assumptions, &needed(&[])?);
+                    let general = is_general.then(|| {
+                        let definitions = shared.without_products();
+                        check(&definitions, conclusion, left() / 2)
+                    });
+                    match general.transpose()? {
+                        Some(Answer::AlwaysTrue) => Answer::AlwaysTrue,
+                        _ => match check(&shared.definitions, conclusion, left())? {
+                            // The products are only equal where the assumptions are
+                            // true. So an example must come from the claim itself.
+                            Answer::Counterexample(_) => check(&definitions, part, left())?,
+                            answer => answer,
+                        },
+                    }
+                }
+            };
             let requirement = requirement.map(|(index, requirement)| (index, requirement.clone()));
             return Ok(match (answer, requirement) {
                 (Answer::AlwaysTrue, _) => continue,
@@ -351,7 +418,8 @@ pub struct Sequence<'s> {
     given: Option<usize>,
     /// The name of each value that has one.
     names: HashMap<Expr, Expr>,
-    /// See [`Self::possible`].
+    /// Whether every register gets only one value in each [`Self::place`]. The
+    /// [requirements](Self::requirements) and conclusions are only about this case.
     possible: Expr,
     /// In the order in which they happen.
     register_writes: Vec<RegisterWrite>,
@@ -506,6 +574,18 @@ impl Sequence<'_> {
     ///
     /// After an error, the sequence is as before.
     pub fn push(&mut self, form: usize, operands: &[Expr]) -> Result<(), String> {
+        self.push_linked(form, operands, &[])
+    }
+
+    /// Like [`Self::push`], for an instruction in which the linker has filled the
+    /// operands with the positions in `linked`. Those can have a value that the
+    /// assembler would write as another instruction.
+    pub fn push_linked(
+        &mut self,
+        form: usize,
+        operands: &[Expr],
+        linked: &[usize],
+    ) -> Result<(), String> {
         let model = self.semantics.model;
         let context = &self.semantics.context;
         let syntax = &model.syntax.forms[form];
@@ -533,10 +613,7 @@ impl Sequence<'_> {
         let instruction = self.length;
         let operands = operands.iter().map(|operand| self.name(operand.clone()));
         let operands: Vec<_> = operands.collect();
-        let encodable = encodable(
-            syntax,
-            &operands.iter().cloned().map(Some).collect::<Vec<_>>(),
-        );
+        let encodable = encodable_after_linking(context, syntax, &operands, linked);
         self.require(instruction, RequirementKind::Encodable, encodable);
 
         // All reads are from the state before the instruction, so its own writes
@@ -621,7 +698,7 @@ impl Sequence<'_> {
     /// there already.
     ///
     /// Two of the numbers can be the same, but the compiler never puts different
-    /// values into one register. [`Self::possible`] says so.
+    /// values into one register. So nothing has to hold where that would happen.
     ///
     /// What the inserted instructions do otherwise must not matter: to the
     /// compiler, only the registers with these numbers are in use.
@@ -664,13 +741,6 @@ impl Sequence<'_> {
         self.start = self.name(address.clone());
         self.size = 0;
         Ok(())
-    }
-
-    /// Whether every register gets only one value in each [`Self::place`]. The
-    /// [requirements](Self::requirements) need to hold only if this is so, and the
-    /// same is true for whatever a caller concludes.
-    pub fn possible(&mut self) -> Expr {
-        self.result(self.possible.clone())
     }
 
     fn require(&mut self, instruction: usize, kind: RequirementKind, holds: Expr) {

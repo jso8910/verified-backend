@@ -1,18 +1,27 @@
 //! `vb list` prints the names of the known ISAs.
 //! `vb model <isa>` prints what the generators know about a target.
 //! `vb check-rules <isa> <file>` tests hand-written rules on random inputs.
+//! `vb prove <isa> <file> --seconds <limit>` decides for each rule whether it is
+//! correct for all inputs. The limit is for one rule.
 //! `vb generate <directory> [--rules <directory> --allow-unproved] <isa>...` writes
 //! LLVM targets. Only with rules can they compile programs.
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use cli::{targets, with_model};
 use model::TargetModel;
+use prover::Answer;
 use rules::RuleSet;
 
 const USAGE: &str = "usage: vb list\n       \
     vb model <isa>\n       \
     vb check-rules <isa> <file>\n       \
+    vb prove <isa> <file> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> --allow-unproved] <isa>...";
 
 fn main() -> Result<()> {
@@ -33,6 +42,15 @@ fn main() -> Result<()> {
             let text = fs::read_to_string(file).with_context(|| format!("cannot read {file}"))?;
             check_rules(model, &text).map_err(|error| anyhow!("{file}: {error}"))
         }),
+        ["prove", isa, file, "--seconds", limit] => {
+            let limit = limit.parse().context("the limit must be whole seconds")?;
+            with_model(isa, |model, _| {
+                let text =
+                    fs::read_to_string(file).with_context(|| format!("cannot read {file}"))?;
+                prove(model, &text, Duration::from_secs(limit))
+                    .map_err(|error| anyhow!("{file}: {error}"))
+            })
+        }
         [
             "generate",
             directory,
@@ -101,5 +119,35 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
         ),
         false => return Err(problems.join("\n")),
     }
+    Ok(())
+}
+
+/// Prints an answer for every rule. It is an error if one is not proved.
+fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String> {
+    let set = RuleSet::parse(model, text)?;
+    let mut counts = [0; 5];
+    for rule in &set.rules {
+        let start = Instant::now();
+        let answer = prover::prove(model, rule, limit);
+        let (kind, answer) = match answer {
+            Ok(Answer::Proved) => (0, "proved".into()),
+            Ok(Answer::Wrong(example)) => (1, format!("wrong: {example}")),
+            Ok(Answer::Unknown(reason)) => (2, format!("unknown: {reason}")),
+            Ok(Answer::Unsupported(reason)) => (3, format!("unsupported: {reason}")),
+            Err(error) => (4, format!("error: {error}")),
+        };
+        counts[kind] += 1;
+        let time = start.elapsed().as_secs_f64();
+        println!("{} ({time:.2} s): {answer}", rule.name);
+    }
+    let [proved, wrong, unknown, unsupported, errors] = counts;
+    let summary = format!(
+        "{proved} proved, {wrong} wrong, {unknown} unknown, {unsupported} unsupported, \
+         {errors} errors, with a limit of {limit:?} for each rule"
+    );
+    if proved < set.rules.len() {
+        return Err(summary);
+    }
+    println!("{summary}");
     Ok(())
 }

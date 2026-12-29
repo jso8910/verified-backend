@@ -9,6 +9,7 @@ mod form;
 mod idioms;
 mod instruction;
 mod limits;
+mod products;
 mod relocation;
 pub mod sequence;
 

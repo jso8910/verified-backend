@@ -565,6 +565,75 @@ pub(crate) fn encodable(syntax: &ResolvedForm, raw: &[Option<Expr>]) -> Expr {
     matches_form(syntax, syntax.incomplete_patterns(), raw)
 }
 
+/// [`encodable`], but the linker has filled the operands in `linked`. It changes
+/// only bits. So they can also have a value that the form leaves out because
+/// the assembler writes it in another way, if the ISA has the same instruction
+/// with it. For example, LLVM never writes Lanai's `or` with a high half of 0,
+/// but the linker can put this 0 there.
+pub(crate) fn encodable_after_linking(
+    context: &Context,
+    syntax: &ResolvedForm,
+    raw: &[Expr],
+    linked: &[usize],
+) -> Expr {
+    let mut patterns = syntax.incomplete_patterns().to_vec();
+    for &index in linked {
+        for value in left_out(context, syntax, index) {
+            let others = patterns.iter().cloned();
+            let others = others.map(|pattern| with_operand(syntax, pattern, index, value));
+            let others: Vec<_> = others.collect();
+            patterns.extend(others);
+        }
+    }
+    let raw: Vec<_> = raw.iter().cloned().map(Some).collect();
+    matches_form(syntax, &patterns, &raw)
+}
+
+/// Raw values of an operand that the ISA allows and the form does not. Only those
+/// are found that are one value for the whole operand.
+///
+/// The ISA's conditions are about one field each, or say that two registers differ,
+/// which [`matches_form`] adds. So one instruction with the value shows that it is
+/// allowed with everything else that the form allows.
+fn left_out(context: &Context, syntax: &ResolvedForm, index: usize) -> Vec<u64> {
+    let fields = &syntax.operands[index].operand.fields;
+    let except = syntax.form.except.iter();
+    let values = except.filter(|(field, value)| {
+        fields[..] == [field.clone()] && value.bits.iter().all(Bit::is_concrete)
+    });
+    let values = values.map(|(_, value)| value.to_int() as u64);
+    let is_allowed = |value: &u64| {
+        let samples = samples(context, syntax, &vec![None; syntax.operands.len()]);
+        samples.into_iter().any(|mut sample| {
+            let raw = &mut sample.operands[index];
+            *raw = BitWord::new((*value).into(), raw.width);
+            let bits = word_to_bits(word(syntax, &sample).into(), syntax.pattern.len());
+            let found = context.machine.isa.decode(&bits);
+            found.is_some_and(|found| {
+                found.name == syntax.instruction.name && found.form == *syntax.encoding
+            })
+        })
+    };
+    values.filter(is_allowed).collect()
+}
+
+/// The pattern with one value for an operand.
+fn with_operand(
+    syntax: &ResolvedForm,
+    mut encoding: BitPattern,
+    index: usize,
+    value: u64,
+) -> BitPattern {
+    let last = encoding.len() - 1;
+    for (place, bit) in syntax.operands[index].bits.iter().enumerate() {
+        encoding.bits[last - bit] = match value >> place & 1 {
+            0 => Bit::Low,
+            _ => Bit::High,
+        };
+    }
+    encoding
+}
+
 /// [`encodable`], if `patterns` are the incomplete ones of the form.
 fn matches_form(syntax: &ResolvedForm, patterns: &[BitPattern], raw: &[Option<Expr>]) -> Expr {
     let chosen: Vec<_> = raw

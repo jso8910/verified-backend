@@ -13,6 +13,7 @@ anyhow = "1"
 emit = { path = "crates/emit" }
 model = { path = "crates/model" }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf"] }
+prover = { path = "crates/prover" }
 rand = "0.10.2"
 rules = { path = "crates/rules" }
 sim = { path = "crates/sim" }

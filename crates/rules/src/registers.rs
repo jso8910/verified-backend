@@ -56,7 +56,7 @@ pub struct Overlap {
 /// it moves, copies and uses as the base of addresses, the frame pointer, and the
 /// return address, which it saves. LLVM can also read the stack pointer in place
 /// of a copy of it. No other register is given to a rule.
-fn can_be_given(model: &TargetModel, register: ArchitecturalRegister) -> bool {
+pub fn can_be_given(model: &TargetModel, register: ArchitecturalRegister) -> bool {
     let abi = &model.abi.registers;
     model.is_allocatable(register)
         || [abi.stack_pointer, abi.frame_pointer].contains(&register)
