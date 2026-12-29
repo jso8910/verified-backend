@@ -55,7 +55,9 @@ These passes of LLVM 23.1.7 can run an instruction where it did not run before. 
 
 MachineSink only moves an instruction to where it runs less often. Tail duplication copies a block only into blocks that always continue there. The schedulers stay inside a block and never cross a call. Our own code for delay slots takes only instructions from right before the jump, which run in any case, and also skips those with the flag.
 
-Before selection, LLVM moves operations by its own rules. A division never runs before its check, but a shift can, because LLVM says that only its result is undefined. [This affects Lanai](rules.md#known-gaps).
+Check this table again when LLVM changes.
+
+Before selection, LLVM moves operations by its own rules. A division never runs before its check, but a shift can, because LLVM says that only its result is undefined. So a rule must also be harmless [for such inputs](rules.md#known-gaps).
 
 A pseudo-instruction for a stack address, a stack access or a `select` does not have the flag, because its instructions are chosen later. They come from rules for operations that are always defined, so a proof of such a rule must show that no undefined case can happen.
 
@@ -72,7 +74,8 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | Test | What it checks |
 |---|---|
 | `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. Some keep more products alive than there are registers, with three of LLVM's register allocators, and must reach every instruction of the rules whose registers must differ. |
-| `checks_before_operations` | Loops that check an operand before a division or a shift. LLVM must not move the operation before the check. On Lanai, the test fails without the flag. On OpenRISC, LLVM does not move the divisions even without it, because they also write the carry flag. |
+| `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops if LLVM moved one to where the manual does not define it. |
+| `codegen_scaffolding` | Among other things, that MachineCSE moves every calculation with two operands before a check, except those with undefined cases |
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
 | `combining` | Operations that LLVM's combining rules should replace |
 | `unsupported_features` | That unsupported code is an error |

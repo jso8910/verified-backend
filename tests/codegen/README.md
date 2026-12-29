@@ -7,4 +7,5 @@
 - `combining.ll`: operations that LLVM's combining rules replace.
 - `checks.ll`: loops that check an operand before they use it. The simulator runs the result, and
   stops if LLVM moved an instruction to where the manual does not define it.
+- `checks.mir`: the same loop as machine code, for one pass of LLVM and every instruction.
 - `regbankselect.mir`: register banks of generic instructions.
