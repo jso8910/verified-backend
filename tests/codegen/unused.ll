@@ -8,6 +8,7 @@ define i32 @loaded() {
 }
 
 define i32 @calculated() {
+  %first = udiv i64 0, 1
   %unused = call i64 @llvm.umin.i64(i64 0, i64 0)
   ret i32 0
 }
