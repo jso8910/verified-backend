@@ -1,5 +1,5 @@
 target VBOr1k, triple vbor1k
-nop: NOP
+nop: NOP imm=0
 jump: J target=<argument>
 jump to register: JR rb=<argument>
 call: JAL target=<argument>
@@ -373,6 +373,7 @@ MOVHI: 4 bytes
   $imm: R_OR32_CONST R_OR32_CONSTH
 
 NOP: 4 bytes
+  $imm: no relocations
 
 NOP_K: 4 bytes
   has an effect that the ISA does not describe: it can have a meaning in a simulator, such as ending the program

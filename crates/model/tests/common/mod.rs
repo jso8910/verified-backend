@@ -620,6 +620,8 @@ impl<'m> Checker<'m> {
             let bits = order.bits_from_bytes(bytes);
             isa_spec::bit::BitPattern::new(bits).to_int() as u64
         };
+        // The linker can change an operand only if the form has other values of it.
+        let samples: Vec<_> = (0..40).map(|_| self.operands(form)).collect();
         for (index, relocation) in self.model.abi.elf.relocations.iter().enumerate() {
             let endianness = match relocation.byte_order {
                 ByteOrder::Data => machine.data_endianness,
@@ -665,7 +667,8 @@ impl<'m> Checker<'m> {
                 } else {
                     first >= operand.operand.low_zeros.into()
                 };
-                let expected = fits && linear && bits == patched && whole;
+                let varies = samples.iter().any(|values| values[i] != samples[0][i]);
+                let expected = fits && linear && varies && bits == patched && whole;
                 assert_eq!(listed, expected, "{context}");
                 if !listed {
                     continue;

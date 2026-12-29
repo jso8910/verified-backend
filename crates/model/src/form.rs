@@ -572,9 +572,20 @@ fn required(pattern: &BitPattern) -> (u64, u64) {
 /// registers of `syntax.distinct`.
 fn allowed(context: &Context, syntax: &ResolvedForm, index: usize) -> Expr {
     let width = syntax.operands[index].bits.len();
+    matches_any(&context.operand(index, width), &patterns(syntax, index))
+}
+
+/// Patterns of the raw values of an operand that some encoding has.
+fn patterns(syntax: &ResolvedForm, index: usize) -> HashSet<BitPattern> {
     let encodings = syntax.incomplete_patterns().iter();
-    let patterns = encodings.map(|e| pattern(syntax, e, index)).collect();
-    matches_any(&context.operand(index, width), &patterns)
+    encodings.map(|e| pattern(syntax, e, index)).collect()
+}
+
+/// Whether an operand always has the same value, such as the number of a plain
+/// no-operation.
+pub(crate) fn has_one_value(syntax: &ResolvedForm, index: usize) -> bool {
+    let patterns = patterns(syntax, index);
+    patterns.len() == 1 && patterns.iter().all(|p| p.bits.iter().all(Bit::is_concrete))
 }
 
 /// Whether the form has an encoding with these raw operands together, of which
