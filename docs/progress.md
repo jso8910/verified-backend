@@ -6,11 +6,14 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 ## 1. Current state
 
-*28 December 2026*
+*29 December 2026*
 
-- **Phase:** A, steps 1 to 3. The designer answered Q1 to Q9 and the three older questions.
-- **In progress:** wave 1, units 1 to 3.
-- **Next:** wave 2. Unit 4, the prover, needs an answer to the rest of [Q2](questions.md#q2-three-things-that-a-proof-assumes). Unit 5 does not.
+- **Phase:** A, steps 1 to 3. All questions that block it are answered.
+- **In progress:** wave 1. Unit 1 is built and in review ([isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25)). Units 2 and 3 are being built.
+- **Next:** review and merge them, then wave 2.
+- **After unit 1:** ARM has more instructions that forbid equal registers, such as `swp` and loads that write back the address. The specification still allows these. They must be added before the search of phase B, which tries every instruction.
+- **Also to do before phase B:** propose a table of instruction costs for each ISA. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
+- **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
 
 ### Plan for phase A
 
@@ -40,11 +43,9 @@ All are in [questions](questions.md), with options, a recommendation and what th
 
 | Questions | Block |
 |---|---|
-| [Q2](questions.md#q2-three-things-that-a-proof-assumes), three assumptions of a proof | Unit 4, in wave 2 |
-| [Q10 and Q11](questions.md#q10-what-stops-hand-written-rules-from-being-used), hand-written rules and the origin of rules | Unit 6, in wave 3 |
-| [Q12 to Q17](questions.md#for-phase-b-the-selection-harness), the selection harness | Phase B |
-| [Q18](questions.md#q18-models-and-repetitions-for-step-5), models and repetitions | Step 5 |
-| [Q19 to Q23](questions.md#for-phase-c-the-optimization-harness), the optimization harness | Phase C |
+| [Q29](questions.md#q29-benchmarks-for-a-kind-of-application), benchmarks for a kind of application | Nothing yet |
+| [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
+| [Q30](questions.md#q30-two-inputs-that-must-differ), two inputs that must differ | Nothing |
 
 ## 3. Instructions
 
@@ -178,6 +179,8 @@ Summaries:
 ### Later instructions
 
 - **28 December 2026, on open questions.** In the designer's words: "let me know at any point if there are any other questions which need to be dealt with later, because i want to avoid the run stopping overnight. you can ask them nonblocking (perhaps open up a file with them so i can easily see them) and ill respond. try to surface questions early if possible". So open questions now have their home in [questions](questions.md), not in the "Open" section of decisions.md, and include those of later phases.
+- **29 December 2026, on answered questions.** "once you document the responses to the questions and if the questions are fully resolved, make sure to remove them from questions.md!"
+- **29 December 2026, on test programs.** "we need more test programs than just embench. start looking for a larger and more comprehensive testsuite which would work with our setup"
 
 ## 4. Decisions
 
@@ -193,6 +196,16 @@ In the order in which the designer made them, since this work began:
 - 28 December 2026: [Claude Code runs the agents](decisions.md#harnesses-for-the-llm), also for measurements
 - 28 December 2026: [rules that undo each other, and the cost of library functions](decisions.md#combining-)
 - 28 December 2026, Q9: [MicroBlaze](decisions.md#the-isa-that-nobody-used) is the ISA that nobody used
+- 29 December 2026, the rest of Q2: [what a proof assumes](decisions.md#prover)
+- 29 December 2026, Q10 and Q11: [hand-written rules, the origin of rules, and what may be kept between runs](decisions.md#a-run-uses-only-its-own-rules)
+- 29 December 2026, Q12 to Q17 and Q24: [the selection harness](decisions.md#harnesses-for-the-llm), its server, search, tools, division of work and storage
+- 29 December 2026, Q19 to Q21: [library functions, costs of instructions, and rules that undo each other](decisions.md#combining-)
+- 29 December 2026, Q22 and Q23: [what the server refuses, how results are shown, and hidden programs](decisions.md#harnesses-for-the-llm)
+- 29 December 2026, Q25: [who defines the costs of instructions, and when](decisions.md#combining-)
+- 29 December 2026: [a future wish](next-steps.md#future-wishes), a tool that finds these costs. Not to be built now.
+- 29 December 2026, Q26: [test programs](decisions.md#test-programs)
+- 29 December 2026, Q27: [prefetching is ignored](decisions.md#applying-rules-)
+- 29 December 2026, Q28: [groups of programs and the hidden half](decisions.md#test-programs), and evaluating whether the benchmark is representative
 
 ## 5. Merged pull requests
 
@@ -202,7 +215,8 @@ None yet. Committed directly to main:
 
 ## 6. Problems
 
-None yet.
+- 29 December 2026, known bug: `pr58365.c` of GCC's torture tests, at `-O2` for RV32IM, fails an assertion in LLVM (`Res.getLLTTy(*getMRI()).isScalar() == ...`). It should compile, or be refused with an error that names the problem. Found with an older build while looking for [more test programs](decisions.md#test-programs). Not analyzed yet.
+- 29 December 2026: the tests `fixups`, `objects` and `other_assembler` wrote the same temporary files at the same time, and failed at random. Unit 1 found and fixed it. Work without that fix can still hit it.
 
 ## 7. Summaries
 

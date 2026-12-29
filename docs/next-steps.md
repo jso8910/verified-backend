@@ -82,3 +82,9 @@ These do not block anything above, except that step 1 needs the first:
 - `loops_goto` at `-Os` became slower with the combiner on `toyshort` and `toyflags`, for unknown reasons.
 - Loads could be part of larger patterns, for ISAs with arithmetic on memory.
 - A model of the CPU's timing, inline assembly and debug information.
+
+## Future wishes
+
+Ideas of the designer for later. Nobody works on them now, and they need a design first.
+
+- **A tool that finds the costs of instructions** (29 December 2026). The user describes a processor, for example by its name or the repository with its code, and an LLM agent answers with the timing of each instruction. Today, [the designer defines these numbers](decisions.md#combining-).

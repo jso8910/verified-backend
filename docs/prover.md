@@ -1,6 +1,6 @@
 # Prover
 
-**State: not built.** It is [step 2](next-steps.md). Nothing here is built, except where the text says so. The design is [decided](decisions.md#prover), except for [three assumptions](questions.md#q2-three-things-that-a-proof-assumes).
+**State: not built.** It is [step 2](next-steps.md). Nothing here is built, except where the text says so. The design is [decided](decisions.md#prover).
 
 ## What it does
 
@@ -25,9 +25,9 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 |---|---|
 | Shared registers | `$a`, `$b` and `$dst` may be the same register or not. The rule must hold for every choice that LLVM can make. `registers.rs` already works out these choices for the tester. |
 | Constants | They are unknown in the proof, limited by the rule's condition and by what the operands can hold. One proof then covers all of them. |
-| Addresses of symbols | Unknown too. The proof uses the relocation's formula, so it also shows that `%hi` and `%lo` fit together. A value out of range is an error in the linker, not a wrong program ([open](questions.md#q2-three-things-that-a-proof-assumes)). |
-| Words near the code | [Open](questions.md#q2-three-things-that-a-proof-assumes). The proof may assume that the word holds the value. `WordPlacement.cpp` is trusted to put it there. |
-| Delay slots | [Open](questions.md#q2-three-things-that-a-proof-assumes). The proof assumes a no-operation in them. The pass that fills them is trusted. |
+| Addresses of symbols | Unknown too. The proof uses the relocation's formula, so it also shows that `%hi` and `%lo` fit together. A value out of range is an error in the linker, not a wrong program. |
+| Words near the code | The proof may assume that the word holds the value. `WordPlacement.cpp` is trusted to put it there. |
+| Delay slots | The proof assumes a no-operation in them. The pass that fills them is trusted. |
 | Fixed facts | Registers such as RISC-V's `x0` have a known value, and the stack pointer is aligned. The proof may use only facts that the ABI states. |
 | Undefined results | Division by zero, shifts by 32 or more, and unaligned accesses. A rule may do anything there, but only if the *pattern* is undefined. |
 
@@ -48,7 +48,7 @@ A proof has one of four answers, and only the first one lets a rule be used:
 
 A rule that can never apply, because its condition is never true or no operand can hold its numbers, would be proved without saying anything. It is refused as an error.
 
-The result is stored with a hash of everything that it depends on: the rule, the ISA specification, the ABI, the meanings of operations and the version of the prover. If one of them changes, the proof runs again. `vb generate` accepts only rules with a valid proof, and `--allow-unproved` stays for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-). [Where the proofs are](decisions.md#prover) is decided.
+The result is stored with a hash of everything that it depends on: the rule, the ISA specification, the ABI, the meanings of operations and the version of the prover. If one of them changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-). [Where the proofs are](decisions.md#prover) is decided.
 
 ## What is trusted
 
@@ -56,7 +56,7 @@ A proof is about one rule, not about the backend. These parts are only tested:
 
 - the ISA specification, the ABI and the meanings of operations
 - `Rules.cpp`, which matches rules, and the Rust code that writes its tables. It also uses commuted operands, swapped and opposite comparisons, and offsets of 0, which no rule mentions. A test proves these few facts once for all ISAs.
-- frames, calls, branches and all other templates
+- frames, calls, branches and all other templates, among them those that place words near the code, fill delay slots and check addresses in the linker
 - LLVM itself, Z3 and the prover's own code
 
 ## How to test

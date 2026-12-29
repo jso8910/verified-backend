@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: not built.** They are steps 4 and 6 of the [next steps](next-steps.md). Nothing here is built, except where the text says so. What is not marked as decided, here or in [decisions](decisions.md), is Claude's proposal, and an open question until the designer approves it.
+**State: not built.** They are steps 4 and 6 of the [next steps](next-steps.md). Nothing here is built, except where the text says so. The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -44,7 +44,7 @@ These are all that a worker has: no shell, no files, no network, no direct acces
 | `compile` | Compiles sample programs with the current rules. Shows the assembly, the size, the number of executed instructions, and which rules were used. |
 | `report_problem` | [Reports](#reports-from-agents) anything that gets in the way: the specification, the rule format, the harness itself, or a general complaint. Also gives up on an entry, with a reason. |
 
-The first version can do without `search_sequence` and `compile`.
+[All eight](decisions.md#harnesses-for-the-llm) are built with this harness.
 
 - The prompt has the [rule format](rules.md), with examples from another ISA.
 - `check` is the prover, called without submitting. A second checker would drift away from the first.
@@ -76,13 +76,13 @@ Submitting and accepting are separate (decided on 28 December 2026):
 3. The tool compiles and runs many programs with and without the change, and reports executed instructions and size for each program. No LLM can forget this, and it costs no tokens.
 4. The subagent submits other versions, then accepts the best one by its number. Only this changes the rules.
 
-It can accept only one submission, so what it accepts is always exactly what was measured. Rules that belong together go in one submission.
+It can accept only one submission, so what it accepts is always exactly what was measured. Rules that belong together go in one submission. [Decisions](decisions.md#harnesses-for-the-llm) says what the server refuses, and a submission can also [switch off a combining rule of LLVM](decisions.md#combining-).
 
 Subagents do not start subagents (decided on 28 December 2026). If an area is too large, a subagent tells the orchestrator, which divides it. Then one agent knows all areas, and the budget has one owner.
 
 **Several rounds** (decided on 28 December 2026). When all agents of a round are finished, new ones start, with new areas. They know the rules that exist, but neither [notes](#notes) nor experiments of earlier rounds, so they look at the rules with fresh eyes. It ends after a number of rounds that can be set, when the [budget](#budget-rate-limits-and-context) is used up, or when a round improves the programs by less than a limit. Several agents in the same area at once are possible as a setting, but they get in each other's way, and all start from the same rules. A later round starts from better ones.
 
-New agents will repeat old attempts. The server remembers every proof and measurement. If the rules and their basis are the same, it answers at once, which reveals nothing that the agent did not think of itself.
+New agents will repeat old attempts. The server remembers every proof and measurement. If the rules and their basis are the same, it does not calculate again. It [does not say](decisions.md#a-run-uses-only-its-own-rules) that the answer was stored (decided on 29 December 2026). Only proofs may be kept for other runs.
 
 **The orchestrator does not pass on experiments.** Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write the final report. That includes a summary of the [reports from agents](#reports-from-agents). Accepted rules are visible to everybody, because all measurements start from them.
 
@@ -102,7 +102,7 @@ Each subagent can write notes about its experiments. The server stores them by n
 
 An idea is handed over if its rule waited because of its [cost](#costs), became worthwhile, and its author is gone. The agent that now has the area gets the submission with its results and its note. So the note must make sense alone, and should not describe other experiments, which the new agent is not supposed to know.
 
-Proposal: the server keeps a copy of the note as it was when the idea was submitted, so that it always fits the rules that were measured.
+The server keeps a copy of the note as it was when the idea was submitted, so that it always fits the rules that were measured.
 
 #### Costs
 
@@ -149,7 +149,7 @@ Another difficulty: the cost must be lower for all constants that the rule allow
 
 Two problems need different solutions.
 
-**Two agents change the same rule.** The server always prevents this, without any messages. Each submission remembers the version of the rules that it was measured with. If a rule that it replaces or removes has changed since, accepting fails and shows the new version. If only other rules have changed, the benchmark runs again first.
+**Two agents change the same rule.** The server always prevents this, without any messages. Each submission remembers the version of the rules that it was measured with. If a rule that it replaces or removes has changed since, accepting fails and shows the new version. If only other rules have changed, the benchmark runs again first, and the change is accepted if the result is at least as good.
 
 **Agents repeat work or miss ideas of others.** Both of these are built, as options (decided on 28 December 2026):
 
@@ -234,15 +234,15 @@ Measured on 28 December 2026, on a computer with 16 threads that was also runnin
 - The model of an ISA does not depend on the rules, so a server derives it once.
 - Clang's own output does not depend on the rules either. A trial needs only `llc`, on saved bitcode.
 
-**`llc` reads the rules from a file for trials** (decided on 28 December 2026). One build then serves all workers at once, which matters more than the seconds. It should cost little speed, because the fixed C++ code already searches a table of rules at run time, and only reading the file is new. Proposal: the final backend keeps compiled tables, and a test compares the output of both.
+**`llc` reads the rules from a file for trials** (decided on 28 December 2026). One build then serves all workers at once, which matters more than the seconds. It should cost little speed, because the fixed C++ code already searches a table of rules at run time, and only reading the file is new. The final backend keeps compiled tables, and a test compares the output of both.
 
-Pseudo-instructions need a change first. LLVM needs a description of each one, with its operands and the flags that it changes, and TableGen compiles these into LLVM. Today every such rule has a pseudo-instruction of its own, but most have the same description: ARM's 40 have 4 different ones, and RV32IM's 6 have one. So proposal: one pseudo-instruction for each description, with the number of the rule as an operand. The tool computes a rule's description from its pattern and the ISA specification: results, inputs with the registers that each allows, constants, changed flags, and which registers must be equal or different. If LLVM was built with the same description, the rule uses that pseudo-instruction. Otherwise the tool adds one and builds LLVM again. The size of a pseudo-instruction then comes from the rule, not from LLVM's table.
+Pseudo-instructions need a change first. LLVM needs a description of each one, with its operands and the flags that it changes, and TableGen compiles these into LLVM. Today every such rule has a pseudo-instruction of its own, but most have the same description: ARM's 40 have 4 different ones, and RV32IM's 6 have one. So there will be one pseudo-instruction for each description, with the number of the rule as an operand. The tool computes a rule's description from its pattern and the ISA specification: results, inputs with the registers that each allows, constants, changed flags, and which registers must be equal or different. If LLVM was built with the same description, the rule uses that pseudo-instruction. Otherwise the tool adds one and builds LLVM again. The size of a pseudo-instruction then comes from the rule, not from LLVM's table.
 
 A rule with several instructions needs no pseudo-instruction, unless they pass a value in flags or a fixed register. The code makes a new virtual register for each value in between.
 
 #### Connection to the LLM
 
-Each harness has an MCP server of its own, and the command that starts it names which (decided on 28 December 2026), for example `vb mcp selection` or `vb mcp optimization`. Tools that both have share their code. Claude Code runs without any others. Tested with version 2.1.358 and a dummy server: the model then had only the server's tool.
+Each harness has an MCP server of its own, and the command that starts it names which (decided on 28 December 2026), for example `vb mcp selection` or `vb mcp optimization`. Tools that both have share their code. The runner starts one server for each run, and all agents connect to it [over HTTP](decisions.md#harnesses-for-the-llm). Claude Code runs without any others. Tested with version 2.1.358 and a dummy server: the model then had only the server's tool.
 
 ```sh
 claude -p "PROMPT" --mcp-config vb.json --strict-mcp-config \
@@ -267,7 +267,7 @@ The instructions for the agents are text files in `prompts/`, so that people can
 | `prompts/optimization/orchestrator.md` | The orchestrator | 6 |
 | `prompts/optimization/agent.md` | A subagent of the optimization harness | 6 |
 
-No instructions for an LLM are anywhere else, except the descriptions of the tools, which the MCP server sends. Proposal: `vb prompt` prints everything that an agent gets for a given ISA and entry, with these descriptions, and each run logs it.
+No instructions for an LLM are anywhere else, except the descriptions of the tools, which the MCP server sends. `vb prompt` prints everything that an agent gets for a given ISA and entry, with these descriptions, and each run logs it.
 
 #### Budget, rate limits and context
 
