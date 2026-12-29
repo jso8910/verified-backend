@@ -24,6 +24,7 @@ A compiler with a mistake can need all memory of the computer, and then Linux ma
 - **Each program that a test starts** gets at most 4 GB of data and a time limit: 120 seconds for a compiler or linker, and 60 seconds for a compiled program. If it needs more, the test fails and names the program and its files. `run_limited` in `crates/cli/tests/mc/tools.rs` does this. Our simulator is part of the test and has a limit of 500 million instructions instead.
 - **`scripts/heavy.sh COMMAND`** runs a heavy command. Only two of them run at once, for all worktrees together, and the others wait. Each has 8 GB for all its processes, and 4 GB for each of them. If it needs more, Linux ends a process of this command and nothing else.
 - `scripts/e2e.sh ISA mc`, `scripts/build-llvm.sh` and `scripts/check-c-tests.sh` use it themselves. Start other long commands with it by hand, such as all of `cargo test`, or `vb prove` for all rules, because the solver runs inside those programs.
+- **With `VB_BACKGROUND=1`,** `heavy.sh` runs a command of many hours beside the two others, one at a time. It gets at most 4 processors with the lowest priority, and 6 GB.
 
 The limit for a whole command needs systemd. Without it, only the limits for single processes hold, and the script says so.
 

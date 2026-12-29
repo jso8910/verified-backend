@@ -237,7 +237,7 @@ Decided on 29 December 2026. Not built. The solver does not find out by itself t
 Decided on 29 December 2026. Not built. An interrupt can come after every instruction and use the memory below the stack pointer.
 
 - **After every instruction of a rule, the stack pointer must be between its first and its last value, and aligned as the ABI requires.** Too high would expose data that is still needed. Far too low, an interrupt would write to memory outside the stack.
-- **This holds for every register that the compiler can choose,** also if a rule only writes `$dst` and the compiler puts that in the stack pointer. A rule that is wrong only then stays, but the compiler never puts its result in the stack pointer. `vb generate` gets this from the prover.
+- **This holds for every register that the compiler can choose,** also if a rule only writes `$dst` and the compiler puts that in the stack pointer. A copy that the compiler inserts itself counts too. A rule that is wrong only then stays, but the compiler never puts its result in the stack pointer. `vb generate` gets this from the prover.
 - **The work list** counts only rules that may be used for the stack pointer in its entries for moving it. Otherwise an ISA could look complete without a safe way to do it.
 - **When:** directly after the merge of the prover, and finished before the search and the harness of phase B, so before anything but the tool's developers writes rules.
 - Until this is built, a rule that names the stack pointer may write it only once. The gap is documented: the check misses a result that the compiler puts there.
@@ -575,7 +575,7 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
 
 ## Deliberate mistakes in our own code
 
-Decided on 29 December 2026. Not built. [cargo-mutants](https://github.com/sourcefrog/cargo-mutants) puts small mistakes into the tool's own code, and the tests must catch each one. A mistake that no test catches shows a missing test.
+Decided on 29 December 2026, and changed later that day. Not built. [cargo-mutants](https://github.com/sourcefrog/cargo-mutants) puts small mistakes into the tool's own code, and the tests must catch each one. A mistake that no test catches shows a missing test.
 
 This is about the tool's code. [Changing correct rules automatically](prover.md#how-to-test), which tests the prover, is separate. There is no long stress test, such as hours of random inputs, only for its own sake.
 
@@ -583,21 +583,19 @@ This is about the tool's code. [Changing correct rules automatically](prover.md#
 
 **When:**
 
-- After a change to one of these files, only the changed code is checked, with `--in-diff`.
-- At the end of each phase, all the files are checked, within the time limit.
+- **Once, all the files,** in [one full run](#one-full-run) in the background. There is no other full run unless the designer asks for it.
+- **After that, only when code in one of these files changes.** Just the changed lines are checked, with `--in-diff`, before the change is merged. This takes 10 to 20 minutes at most. What does not fit runs in the background afterwards, and [the progress log](progress.md) says what is left.
+- There is no separate check at the end of a phase.
+- Mistakes that could make a wrong rule count as proved always go first.
 - The mistakes are made fresh from the current code in every run, and are not stored.
 
-**Time:**
-
-- A run takes 10 to 20 minutes at most, also at the end of a phase. There are no overnight runs.
-- Before the first run, Claude lists the mistakes and times a few, without running all of them. Then it proposes how many to run at once, without overloading the computer.
-- If they do not all fit, mistakes that could make a wrong rule count as proved always run. The others are divided into parts, and each run takes the next part. The report says what did not run.
+Before the first run, Claude lists the mistakes and times a few, without running all of them. Then it proposes how many to run at once, without overloading the computer.
 
 **Tests:**
 
 - For each file, a setting says which packages' tests run, because by default only those of the changed package do. Tests that need LLVM are left out.
 - Random tests use a fixed seed during these runs.
-- If a mistake that no test catches could make a wrong rule count as proved, the missing test is added before the phase ends. Others go on a list.
+- If a mistake that no test catches could make a wrong rule count as proved, the missing test is added before the phase ends. If a background run finds it later, the test is added then, before other work on the prover. Others go on a list.
 - A timeout is listed separately and does not count as caught.
 
 **Mistakes that make no real difference:**
@@ -607,6 +605,20 @@ This is about the tool's code. [Changing correct rules automatically](prover.md#
 - At the end of each phase, a list says how many mistakes each pattern skips.
 
 Reviewers still try subtle mistakes by hand, such as a forgotten case. Each one that the tests miss becomes a test.
+
+### One full run
+
+Decided on 29 December 2026. Not run yet. All the files above are checked once with cargo-mutants, for at most 10 hours of running time.
+
+- **It starts as soon as the prover is final,** which means reviewed and with all fixes in. It blocks nothing: no merge, no other work, and not the end of phase A.
+- **Before it starts,** Claude lists the mistakes, times a few, and tells the designer how long all of them would take.
+- **It runs in the background,** with low priority, few jobs at once and the normal memory limits. It has a small fixed share of the computer, or is paused, so that it never blocks the queue for heavy jobs.
+- Mistakes that could make a wrong rule count as proved go first.
+- Results are saved as they come, so that the run can continue after a crash.
+- A timeout does not count as caught. Those are repeated at the end, when the computer is less busy.
+- **The report** says how many were caught, missed, timed out and did not run. Tests are added for the missed ones that could make a wrong rule count as proved. Then only the missed mistakes are repeated.
+
+The full run of [the changed rules](#random-inputs-and-the-prover) can run the same way, with a limit of 10 hours of its own.
 
 ## Development †
 
