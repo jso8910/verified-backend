@@ -6,4 +6,4 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-None now. The next one is Q124.
+None now. The next one is Q138.
