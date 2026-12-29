@@ -548,7 +548,28 @@ fn check_asm_printer(model: &TargetModel, tools: &Tools) {
     assert!(!elf.text.is_empty());
     assert!(elf.relocations > 0, "expected relocations in .text");
 
-    // 5. A pseudo-instruction reaching AsmPrinter must report an error.
+    // 5. Registers that must differ. The assembly parser finds them before the
+    // encoder, so only machine code text can test it.
+    for (index, form) in model.syntax.forms.iter().enumerate() {
+        let (Some([a, b]), Some(mut operands)) =
+            (form.distinct.first(), default_operands(model, index))
+        else {
+            continue;
+        };
+        operands[*b] = operands[*a].clone();
+        let line = format_mir(model, index, &operands);
+        let mir = format!("---\nname: equal\nbody: |\n  bb.0:\n    {line}\n...\n");
+        let path = tools.write("equal-registers.mir", &mir);
+        let output = tools.path("equal-registers.o");
+        let output = ["-filetype=obj", "-o", output.to_str().unwrap()];
+        let run = tools.llc(&[&[&*pass], &output[..]].concat(), &path);
+        let [a, b] = [a, b].map(|operand| &form.operands[*operand].operand.name);
+        assert_error(&run, &format!("{a} and {b} must be different registers"));
+        println!("equal registers are not encoded: {line}");
+        break;
+    }
+
+    // 6. A pseudo-instruction reaching AsmPrinter must report an error.
     let sp = mir_reg_of(model, model.abi.registers.stack_pointer);
     let pseudo_mir = format!(
         "---\nname: pseudo_err\nbody: |\n  bb.0:\n    \

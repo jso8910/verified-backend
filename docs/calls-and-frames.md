@@ -45,6 +45,6 @@ The ABI, the idioms that the model found, and all of this C++. It is tested, not
 |---|---|
 | `clang_calls` | The IR that Clang writes for random C calls, compared with the ABI |
 | `lowered_calls` | LLVM's code for random calls and functions, run in a small interpreter. Every word must be where `Abi::assign` puts it. |
-| `stack_frames` | Random functions in LLVM's machine code text, run in the simulator. It also checks saved registers, the stack pointer and the caller's stack, as well as copies, long jumps and delay slots. |
+| `stack_frames` | Random functions in LLVM's machine code text, run in the simulator. It also checks saved registers, the stack pointer and the caller's stack, as well as copies, long jumps and delay slots. If a rule adds a constant with an instruction whose registers must differ, it checks stack addresses with it. A function with an array of 100,004 bytes is compiled with each of LLVM's three register allocators. |
 | `distances` | Branches and loads of nearby words, close to the limit of their reach |
 | `codegen_scaffolding`, `single_function` | That the simplest functions compile and run |

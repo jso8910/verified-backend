@@ -40,6 +40,21 @@ pub fn valid_words(model: &TargetModel) -> Vec<Vec<u8>> {
     words
 }
 
+/// Words of every form with one pair of operands made equal that must differ.
+fn equal_words(model: &TargetModel) -> Vec<Vec<u8>> {
+    let mut words = vec![];
+    random_words(&model.syntax, WORDS_PER_FORM, |index, word| {
+        let form = &model.syntax.forms[index];
+        for pair in &form.distinct {
+            let [a, b] = pair.map(|operand| &form.operands[operand]);
+            let equal = word & !b.insert(u64::MAX) | b.insert(a.extract(word));
+            assert!(!form.is_encoding(equal));
+            words.push(stored(model, index, equal));
+        }
+    });
+    words
+}
+
 /// Changes operands of a word until the alias can spell it, if possible.
 fn spell(model: &TargetModel, alias: &ResolvedAlias, word: u64) -> Option<Vec<u8>> {
     let form = &model.syntax.forms[alias.target];
@@ -111,6 +126,11 @@ pub fn check(model: &TargetModel, tools: &Tools) {
     let mut inputs = valid_words(model);
     let valid = inputs.len();
     inputs.extend(damaged_words(&inputs, sizes.max().unwrap()));
+    let equal = equal_words(model);
+    let refuses = |word: &Vec<u8>| decode(model, word).is_none();
+    assert!(equal.iter().all(refuses), "equal registers are accepted");
+    println!("{} words with equal registers", equal.len());
+    inputs.extend(equal);
 
     // The tool stops at the first bytes in brackets that are no instruction,
     // then goes on with the next line.

@@ -108,6 +108,23 @@ struct PatternNode {
   ArrayRef<ExprOp> Number;
 };
 
+/// Where an instruction finds or leaves a value.
+struct RulePlace {
+  /// Whether Index is a register. Otherwise it is a slot, or NoSlot.
+  bool IsFixed;
+  uint16_t Index;
+};
+
+/// Two places that must not be one register, because the values in them are
+/// needed at the same time.
+struct RuleOverlap {
+  RulePlace Written;
+  RulePlace Other;
+  /// If this has the same register as Other, there is no conflict: then the copy
+  /// to Written, which would overwrite Other, is not needed. Can be NoSlot.
+  RulePlace Copied;
+};
+
 /// An operand of an instruction, in the order of the form's operands.
 struct StepOperand {
   enum KindTy : uint8_t {
@@ -122,14 +139,11 @@ struct StepOperand {
     PoolSymbol,
   };
   KindTy Kind;
-  /// Whether Input and Output are registers. Otherwise they are slots.
-  bool InputIsFixed;
-  bool OutputIsFixed;
   /// See FormRelocation.
   uint8_t Specifier;
   /// The register read, or the index of a symbol or label.
-  uint16_t Input;
-  uint16_t Output;
+  RulePlace Input;
+  RulePlace Output;
   ArrayRef<ExprOp> Expr;
 };
 
@@ -156,6 +170,7 @@ struct Rule {
   uint8_t NumSlots;
   /// The pseudo-instruction's operand for each slot.
   ArrayRef<uint8_t> PseudoOperands;
+  ArrayRef<RuleOverlap> Overlaps;
   ArrayRef<PatternNode> Pattern;
   ArrayRef<ExprOp> Condition;
   ArrayRef<RuleStep> Steps;
@@ -238,14 +253,16 @@ private:
   Node opposite(Node Comparison);
   bool match(const Rule &R, unsigned Index, Node N, Match &M);
   Node replacement(const Rule &R, unsigned Index, const Match &M);
-  bool emit(const Rule &R, const Match &M, Register Result);
+  /// Inserts the rule's instructions. Slots has the registers that are known.
+  bool emit(const Rule &R, const Match &M, MutableArrayRef<Register> Slots);
   void emitSteps(const Rule &R, ArrayRef<Register> Slots, const Match &M);
   void insert(const MCInstrDesc &Desc, SmallVectorImpl<MachineOperand> &Operands,
               const Match &M);
-  Register registerFor(const Rule &R, unsigned Slot, Node N);
-  /// Fits a slot of a rule, if there is one. Returns no register if none is
-  /// left.
-  Register newRegister(const Rule *R = nullptr, unsigned Slot = 0);
+  /// Returns no register if none is left.
+  Register newRegister();
+  /// Chooses a new register for a slot that the rule can use there with those of
+  /// the other slots. Returns false if none is left.
+  bool fillSlot(const Rule &R, unsigned Slot, MutableArrayRef<Register> Slots);
   Node add(SelectNode N);
 
   MachineBasicBlock &MBB;
