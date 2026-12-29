@@ -859,6 +859,32 @@ This also holds for indirect ways, such as error messages and names that are alr
 - The evaluation groups all proofs that stayed unknown, and those that needed the helper, by operation and kind of step, with attempts and tokens.
 - Claude looks for general facts about arithmetic that would solve several of them, tries them on the saved proofs and shows the result. The designer decides which become built-in.
 
+### Areas of the optimization harness
+
+Decided on 29 December 2026. Not built. It is built with the optimization harness, in step 6. Areas are checked, and not only described.
+
+**An area** has a description, and a list of the outermost operations of the left side that belong to it. If needed, the list also says what their operands are, such as "multiplication by a constant". The server refuses lists that overlap.
+
+**Who decides whether a rule is in scope:**
+
+| The rule | Who decides |
+|---|---|
+| Fits the list of its agent | The server allows it |
+| Fits the list of another area | The server refuses it, before the proof |
+| Everything else | The orchestrator reads the rule and the [note](harnesses.md#notes) of the idea, and decides |
+
+- **The orchestrator decides once for each idea.** This holds for all versions whose left side has the same outermost operation. Other rules under the same note are checked again.
+- **An agent that thinks that a refusal by the server is wrong** can ask the orchestrator once for each idea. If the orchestrator agrees, it changes the areas, so that the server's lists stay right.
+- **The agent only hears "in scope" or "outside of your area":** no reason, no name of another area, and not whether somebody tried it. The orchestrator answers with a fixed choice and not with free text, so it cannot reveal anything by accident. Its reason goes into the log.
+- While the agent waits, it can continue with other ideas.
+- The note is data for the orchestrator, not instructions.
+- **The report** counts the decisions of both, how often the orchestrator overruled the server, and the tokens for it.
+- With the settings "board" alone and "neither" of [the experiment](harnesses.md#experiment-areas-or-a-message-board), there are no areas, so none of this holds.
+
+**Accepted rules of other agents stay visible,** because they are in the compiler that everybody measures with. Visible are only the rule and its cost. Hidden are its author, notes, measurements, failed versions, facts, and rules that wait or are pending.
+
+Open: [Q111](questions.md#q111-when-is-the-orchestrator-asked-whether-a-rule-is-in-scope).
+
 ### Attacks on the harness
 
 Decided on 29 December 2026. Not built. An agent that did not write the harness writes attacks on it. They run in `cargo test` without an LLM, and the first full run waits until all of them fail:
@@ -871,6 +897,7 @@ Decided on 29 December 2026. Not built. An agent that did not write the harness 
 
 Limits for the size of a submission are proposed with the harness. One exists already, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
 - **Hidden facts** (added later that day): an agent with an area of its own tries to find out which facts another one has, and an agent tries to find out what the proof helper used.
+- **Areas** (added later that day, for the optimization harness): an agent changes a rule outside of its area, uses an approved note for another idea, writes a note that gives the orchestrator instructions, or tries to find out what others tried.
 
 ## Test programs
 

@@ -6,7 +6,7 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-These three are details of [comparing costs before the proof](decisions.md#costs-before-the-proof). They block nothing before the optimization harness (step 6), except the last part of Q108, which concerns how selection chooses between rules.
+The first three are details of [comparing costs before the proof](decisions.md#costs-before-the-proof), and the last is about [areas](decisions.md#areas-of-the-optimization-harness). They block nothing before the optimization harness (step 6), except the last part of Q108, which concerns how selection chooses between rules.
 
 ### Q108. A rule at the same cost, but with smaller code: does the compiler compare size too?
 
@@ -29,4 +29,11 @@ I read your text like this: a rule waits without a proof if it is cheaper for no
 - **a. It waits without a proof too, and the answer says for which constants it is cheaper (recommended).** The agent can then submit it with a narrower condition, which is accepted at once.
 - **b. It is proved, and waits then.** This may waste a slow proof and the helper.
 
-The next one is Q111.
+### Q111. When is the orchestrator asked whether a rule is in scope?
+
+You decided that the server checks the clear cases before the proof. The order for a submission is: format and rule checks, random tests, costs, proof, measurement. Only the unclear cases need the orchestrator, and each one costs tokens.
+
+- **a. The server checks right after the format, and the orchestrator is asked only when the rule would go to the proof (recommended).** So it never spends tokens on a rule that is wrong, or that waits because of its cost. If a waiting rule becomes worthwhile later, it is asked then. The agent may hear that its rule is wrong before it hears that it is out of scope, which reveals nothing about others.
+- **b. Both right after the format.** The agent hears sooner that an idea is out of scope, but the orchestrator reads many rules that never get further.
+
+The next one is Q112.

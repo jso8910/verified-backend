@@ -153,7 +153,7 @@ Two problems need different solutions.
 
 **Agents repeat work or miss ideas of others.** Both of these are built, as options (decided on 28 December 2026):
 
-- **Areas**, the default. Each agent may change only the rules of its own area. The orchestrator gives out the areas, and moves a rule to another agent if needed. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else.
+- **Areas**, the default. Each agent may change only the rules of its own area, and [this is checked](decisions.md#areas-of-the-optimization-harness). The orchestrator gives out the areas, and moves a rule to another agent if needed. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else.
 - **Message board.** Agents post what they try and find, and read what others posted. This allows the most exchange, and uses the most tokens.
 
 A third option, that agents hear about conflicts and send each other messages, is not planned.
@@ -164,10 +164,10 @@ Those of the selection harness, with these differences:
 
 - `work_list` shows accepted rules, and the subagent's own area and results.
 - `submit_change` replaces `submit_rule` and `remove_rule`, so that removing a rule is measured too.
-- `list_rules` shows the rules in the agent's area, with their costs and how often the benchmark uses them. It can also show the other rules, which the agent cannot change.
+- `list_rules` shows the rules in the agent's area, with their costs and how often the benchmark uses them. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). The agent cannot change these.
 - `accept` applies one submission to the rules, by its number.
 - `write_notes` and `read_notes` keep [notes](#notes) about experiments and ideas.
-- `ask_orchestrator` asks for a smaller area.
+- `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused.
 - `post` and `read_board` exist only with the message board.
 
 Claude Code can do this with `--tools "Agent"` and a definition of the subagent in `--agents` that lists only the tools of our server. Tested with a dummy server: the subagent had only its tool.
