@@ -198,7 +198,7 @@ fn border_constants() -> Vec<i64> {
     set.into_iter().collect()
 }
 
-fn random_const(rng: &mut StdRng) -> i64 {
+pub fn random_constant(rng: &mut StdRng) -> i64 {
     let w: u32 = rng.random();
     let word = match rng.random_range(0..6) {
         0 => (w as i32 >> rng.random_range(0..32)) as u32,
@@ -215,7 +215,7 @@ fn constant_tuples(arity: usize, borders: &[i64], rng: &mut StdRng) -> Vec<Vec<i
         1 => borders
             .iter()
             .copied()
-            .chain((0..RANDOM_PER_RULE).map(|_| random_const(rng)))
+            .chain((0..RANDOM_PER_RULE).map(|_| random_constant(rng)))
             .map(|v| vec![v])
             .collect(),
         n => (0..RANDOM_PER_RULE)
@@ -225,7 +225,7 @@ fn constant_tuples(arity: usize, borders: &[i64], rng: &mut StdRng) -> Vec<Vec<i
                         if i < 32 {
                             borders[(i + j * 7) % borders.len()]
                         } else {
-                            random_const(rng)
+                            random_constant(rng)
                         }
                     })
                     .collect()

@@ -80,7 +80,7 @@ After LLVM has chosen registers, a rule often cannot get another one. So these e
 | A copy of any register that LLVM allocates. If they are special registers of their own, also a copy of the frame pointer and of the return address. | None |
 | A copy of the stack pointer, and one to it | None between it and the frame pointer. For all others, the rule itself [limits the choice](instruction-selection.md#applying-rules). |
 | Moving the stack pointer by its alignment, down and up. Other distances can take several steps. | None |
-| Storing and loading a register near the stack pointer or the frame pointer, for every offset that saved registers and the compiler's own slots can have | None |
+| Storing and loading a register near the stack pointer or the frame pointer, for every offset that saved registers and the compiler's own slots can have, without [arguments of calls](#what-it-does-not-decide) | None |
 | The same for the return address, near the stack pointer | One |
 | An address, and every load and store, at any distance from both | As many as they need |
 | The address of a far jump | One |
@@ -110,14 +110,14 @@ An entry has one of three states:
 For every rewrite that LLVM can lead to, the list also checks the program that the rewrite is for, also with constants as operands. The compiler tries no other rule after a rewrite, so one that does not work breaks the entry, even if another rule covers it.
 
 - **Rewrites that never end** are an error, if the same rewrite happens again and again with the same constants.
-- **Rewrites that may end** are followed for 20 steps. After that the list warns that it could not decide. An example is an addition of a large constant that becomes many of small ones.
+- **Rewrites that may end** are followed for 20 steps inside each other, and 40 for one question. After that the list could not decide. A required entry is then open, and its reason shows the chain of rewrites where it gave up. An optional entry only gets a warning with this chain. An example is an addition of a large constant that becomes many of small ones. So `vb generate` also refuses rules that are right but need more steps.
 
-If a rule changes an operand in the middle of a pseudo-instruction, the operand must be copied there without changing anything else. The list asks for such a copy only for the rules that frame entries use. `vb check-rules` and `vb generate` check it for all rules, and [refuse](rules.md#what-the-tool-works-out-itself) those that need a copy that is not there. So `vb work-list` alone can call a list complete that `vb generate` refuses. Whether the list should show this too is open ([question 112](questions.md)).
+If a rule changes an operand in the middle of a pseudo-instruction, the operand must be copied there without changing anything else. This is no entry, because programs in general do not need this copy. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and says at the end why they [refuse](rules.md#what-the-tool-works-out-itself) the rules.
 
 ### Warnings
 
-- **A rule that is never used**, because other rules always come before it, or because LLVM never makes its pattern and no rewrite does. The first is decided for all constants, but only for the rule's own pattern and for rules that can use the same registers. So some of these rules are not found.
-- **A rewrite that may never end**, see above.
+- **A rule that is never used**, because other rules always come before it, or because LLVM never makes its pattern and no rewrite does. The first is decided for all constants, but only for the rule's own pattern and for rules that can use the same registers. So some of these rules are not found. For a rule for a branch, there is no warning if another one is for the opposite comparison, because LLVM can turn a branch around and then uses its opposite.
+- **A rewrite that may never end**, with the chain of rewrites where the list gave up, see above.
 
 If there are only rules for some operands of an optional operation, such as rotation by a constant, they have no effect. LLVM replaces the operation before it looks at them. The entry says so and names them.
 
@@ -143,6 +143,7 @@ It also names those that rules can only use with care, because the manual leaves
 | `entries` | A list of all entries, also those that are covered |
 | `warnings` | A list of objects with `rule`, its name, and `text` |
 | `instructions` | A list of objects with `name`, `is_usable` and `reason`. Instructions that are not in it have nothing special. |
+| `refused` | Why `vb generate` refuses the rules although they may cover every entry, or `null` |
 
 An entry has:
 
@@ -158,6 +159,7 @@ An entry has:
 
 ### What it does not decide
 
+- **Calls with very many arguments.** The arguments on the stack lie below the compiler's own slots. With very many, no load or store reaches a slot, and compiling stops with an error. No rule can solve this, so no entry includes it. It will be [fixed later](decisions.md#calls-with-very-many-arguments).
 - **What is only slow.** An optional entry is shown as open, but not whether this ISA could do better.
 - **Pseudo-instructions after register allocation.** The generator tells LLVM a little more about which of their registers must differ than the list knows. So a frame entry could count as covered with such a rule, and the compiler still reports an error.
 - **Many registers at once.** The compiler keeps three slots in the stack frame for registers that an address needs. The list does not count how many a rule needs at the same time.
@@ -173,5 +175,6 @@ The list decides only whether something is missing, not whether a rule is correc
 - `cargo test -p cli --test work_list` leaves out rules for each kind of entry and expects exactly the right entries. It also checks the warnings, the JSON, and that the hand-written rules of all ISAs are complete.
 - `cargo test -p cli --test fits` compares which rules apply for unknown constants with the same for random ones, for all hand-written rules.
 - `scripts/e2e.sh ISA required` runs all machine tests with a compiler that has only the rules for required entries. `RuleSet::only_required` leaves out all others, so the compiler must then not use the instructions of optional rules either. If the list forgets something that programs need, a test program does not compile.
+- `work_list` in both stages gives the compiler random operations and constants, right before it selects instructions. It must use the instructions of the same rules as `compiler.rs`, or fail if that fails. This compares only what happens before register allocation, and only with complete rules.
 - `special_operations` in `scripts/e2e.sh ISA mc` compares the meanings of special operations with LLVM's own code, or runs the rules if there are some.
 - **Later:** the tool must find operations of OpenRISC and Lanai without help.

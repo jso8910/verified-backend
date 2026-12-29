@@ -779,10 +779,6 @@ Approved on 29 December 2026, and built:
   - **Vectors of `_Bool` are a clear error,** also if nothing uses the type. Only Clang has them, and Clang and LLVM do not agree about their size.
 - **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
-Approved on 29 December 2026. Built on branches, not on main yet:
-
-- **The register for a copy of the stack pointer is chosen with the rules,** as for other operations. On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
-
 ## Harnesses for the LLM
 
 Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the details.

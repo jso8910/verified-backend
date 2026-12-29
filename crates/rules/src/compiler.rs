@@ -412,7 +412,9 @@ impl<'a> Prepared<'a> {
                 if is_target {
                     return Ok(vec![]);
                 }
-                // An offset of 0 is left out.
+                // An offset of 0 is left out. The compiler does this only for additions
+                // that it makes itself. One in the program stays, and the list has an
+                // entry for it.
                 let mut choices = vec![(None, tree.clone())];
                 if let Tree::Operation(ADD, operands) = &**tree
                     && let Tree::Constant(offset) = &*operands[1]
