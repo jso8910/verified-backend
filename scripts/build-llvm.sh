@@ -8,7 +8,8 @@
 #
 # Output goes to $VB_ROOT/build/NAME. Use one name per git worktree, so that
 # concurrent work never shares a build. All builds share one LLVM source and
-# the compiler cache, and a lock lets only one of them run at a time.
+# the compiler cache, and a lock lets only one of them run at a time. heavy.sh
+# limits its memory.
 #
 # VB_ROOT  where LLVM and its builds live
 # VB_JOBS  parallel compile jobs
@@ -16,6 +17,7 @@ set -eu
 : "${VB_ROOT:=$HOME/Research/compiler/llvm-verified-backend}"
 : "${VB_JOBS:=6}"
 export VB_ROOT
+[ "${VB_HEAVY-}" ] || exec "$(dirname "$0")/heavy.sh" "$0" "$@"
 usage="usage: build-llvm.sh [--targets DIR] NAME [NINJA TARGET...]"
 targets=
 if [ "${1-}" = --targets ]; then
