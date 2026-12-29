@@ -106,21 +106,18 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
         assert!(run.success, "{ty}: {}", run.errors);
     }
 
-    let four = "typedef int four __attribute__((vector_size(16)));";
+    // Larger ones can be passed in memory, which works.
+    let two = "typedef int two __attribute__((vector_size(8)));";
     for (name, function, message) in [
         (
             "sum",
-            "void f(four *a, four *b) { *a = *a + *b; }",
+            "void f(two *a, two *b) { *a = *a + *b; }",
             " = G_ADD ",
         ),
-        ("argument", "void f(four a) {}", "unable to lower arguments"),
-        (
-            "result",
-            "four f(four *a) { return *a; }",
-            "instruction: ret",
-        ),
+        ("argument", "void f(two a) {}", "unable to lower arguments"),
+        ("result", "two f(two *a) { return *a; }", "instruction: ret"),
     ] {
-        let source = tools.write(&format!("vector-{name}.c"), &format!("{four}\n{function}"));
+        let source = tools.write(&format!("vector-{name}.c"), &format!("{two}\n{function}"));
         let run = compile(&[], &source);
         assert_error(&run, message);
         assert_error(&run, "(in function: f)");

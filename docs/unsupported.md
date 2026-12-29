@@ -66,7 +66,7 @@ The generator refuses an ISA in either of these cases:
 Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for every target. It is not part of any ABI here:
 
 - Vectors can be copied, and their elements read and written.
-- Calculations with vectors are errors. So are functions that get or return a vector. The error names the operation or the type, and the function.
+- Calculations with vectors are errors. So are functions that get or return a vector in registers, as most ABIs do for small ones. The error names the operation, and the function.
 - `_Alignof` of a vector is the size of one element. With GCC it is often the size of the whole vector.
 - So a structure with a vector can have another layout than with another compiler. Code from two compilers should not share it.
 
