@@ -850,8 +850,9 @@ fn a_shift_needs_a_small_distance() {
     }
 }
 
-/// ARM's `ldm` that updates a base from its own list. Its operands decide, not
-/// the state.
+/// ARM's `ldm` that updates a base from its own list, for which its operands
+/// decide, or that goes on at address 0 after the end of memory, for which the
+/// state does.
 fn check_that_a_list_lacks_its_base(model: &TargetModel) {
     let semantics = Semantics::new(model);
     let nothing = bool_const(true);
@@ -875,13 +876,22 @@ fn check_that_a_list_lacks_its_base(model: &TargetModel) {
         let mut before = semantics.sequence();
         // The PC cannot be the base.
         let mut all = vec![differ(&base, &constant(15, 4))];
-        all.push(is_aligned(value(&mut before, &base)));
+        let address = value(&mut before, &base);
+        all.push(is_aligned(address.clone()));
         all.extend(assumptions);
         let mut sequence = semantics.sequence();
         push(model, &mut sequence, "LDM_WB", &[base, list.clone()]);
+        let without_limit = prove(&semantics, &[&before, &sequence], &all, &nothing);
+        // The last word is at the base plus 4.
+        let last = constant(0xffff_fffc, 32);
+        all.push(unsigned_less_than(address, last));
         let verdict = prove(&semantics, &[&before, &sequence], &all, &nothing);
         match is_defined {
-            true => assert_eq!(verdict, Verdict::Proved),
+            true => {
+                assert_eq!(verdict, Verdict::Proved);
+                let reason = "it runs over the top of the address space";
+                assert_eq!(undefined(&without_limit), (0, reason));
+            }
             false => assert_eq!(undefined(&verdict), (0, reason)),
         }
     }
@@ -1092,7 +1102,8 @@ impl<'m> Asker<'m> {
             let words = registers.iter().map(|(_, value)| value).chain(numbers);
             assumptions.extend(words.map(|word| is_aligned(word.clone())));
         }
-        let all_differ = self.checker.rng.random();
+        // Many forms need registers to differ, and are no instruction otherwise.
+        let all_differ = self.checker.rng.random_ratio(3, 4);
         if all_differ {
             for (index, (a, _)) in registers.iter().enumerate() {
                 assumptions.extend(registers[..index].iter().map(|(b, _)| differ(a, b)));
@@ -1271,8 +1282,7 @@ fn or1k() {
 
 #[test]
 fn lanai() {
-    // Many of its forms need registers to differ, which most rounds do not give.
-    check(isa_lanai::machine(), isa_lanai::abi::abi(), 1000);
+    check(isa_lanai::machine(), isa_lanai::abi::abi(), 600);
 }
 
 #[test]
@@ -1283,13 +1293,13 @@ fn arm() {
     check_that_the_pc_moves_on(&model);
     check_that_registers_must_differ(&model);
     check_that_a_list_lacks_its_base(&model);
-    check_claims(&model, 600);
+    check_claims(&model, 1000);
 }
 
 #[test]
 fn toys() {
     for (machine, abi) in toy_isas::all() {
-        check(machine, abi, 200);
+        check(machine, abi, 400);
     }
 }
 
