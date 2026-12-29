@@ -27,4 +27,25 @@ You decided that a row names one or more instructions, and that all their assemb
 
 Blocks the merge of [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20).
 
-The next one is Q114.
+### Q114. May the translation to whole numbers know AND, OR and NOT of conditions?
+
+After a timeout, the prover will try whole numbers by itself. You decided [which operations](decisions.md#a-fact-about-division) this translation knows. AND, OR and NOT are not among them, and it refuses everything else. But the prover itself uses them for the assumptions of rules, such as "the divisor is not 0" (`crates/model/src/context.rs`).
+
+The agent tried one rule in a throwaway copy, which divides after subtracting the remainder. With the decided list, it is refused because of NOT. With the three operations added, its two open questions took 0.03 s each, after 6 s in total without an answer from bits. I checked the code, but did not repeat these times.
+
+- **a. Yes, but only for values of one bit (recommended).** This is exact, because a condition is only 0 or 1. The same tests as for the other operations apply. For wider values, the three stay refused.
+- **b. As a, and choices and cutting out and extending bits come now too,** instead of [with the intermediate steps](harnesses.md#intermediate-steps) (B9). A division by 10 through `mulhu` and the signed version of the rule above are refused without them. How many rules this helps is not measured.
+- **c. No.** Then whole numbers after a timeout do nothing for such rules until B9.
+
+Blocks the second part of the division work, and not [#35](https://github.com/jso8910/verified-backend/pull/35).
+
+### Q115. How long may whole numbers take, after bits have used up the time limit?
+
+`vb prove --seconds LIMIT` is for one rule. All of its questions share this limit (`crates/prover/src/question.rs`), so nothing is left after a timeout with bits.
+
+- **a. Whole numbers get the same limit again (recommended).** Every rule that bits prove today stays proved. A rule can take twice the limit, and the documentation of `--seconds` says so.
+- **b. Both share the limit,** for example half each. The total stays the same, but a rule that needs more than half of it with bits can become unknown.
+
+Blocks the same part as Q114.
+
+The next one is Q116.

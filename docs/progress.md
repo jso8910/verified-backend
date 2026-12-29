@@ -118,6 +118,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 |---|---|
 | [Q112](questions.md#q112-does-the-work-list-show-a-copy-that-only-one-rule-needs), a copy that only one rule needs | One detail of #29 |
 | [Q113](questions.md#q113-may-a-row-in-a-table-of-costs-name-a-single-form-of-an-instruction), rows for single forms | The merge of the cost tables in the specifications |
+| [Q114](questions.md#q114-may-the-translation-to-whole-numbers-know-and-or-and-not-of-conditions), AND, OR and NOT as whole numbers | The second part of the division work, before B3 |
+| [Q115](questions.md#q115-how-long-may-whole-numbers-take-after-bits-have-used-up-the-time-limit), the time for whole numbers | The same |
 
 ## 3. Instructions
 
