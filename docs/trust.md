@@ -29,7 +29,7 @@ They say what "correct" means. If one is wrong, the prover can prove a wrong rul
 |---|---|---|
 | RV32IM | A second description, written from the manual inside the tests | Simulator and QEMU |
 | OpenRISC | QEMU, 1,387 cases, every instruction. Two flags differ, and there the manual counts. | Simulator and QEMU |
-| ARM7TDMI | **None in this project** | Simulator and QEMU, but only the instructions that programs contain |
+| ARM7TDMI | **No permanent check.** A [trial with QEMU](questions.md#q71-comparing-the-isa-specifications-with-an-independent-source) found no mistake, but did not cover jumps. | Simulator and QEMU, but only the instructions that programs contain |
 | Lanai | A second description, written from the manual inside the tests. Both could share a misunderstanding, because no emulator exists. | Simulator only, which uses the same specification |
 | Toy ISAs | They are defined by their specification, so it cannot be wrong | Simulator |
 
