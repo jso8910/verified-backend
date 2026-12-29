@@ -1,0 +1,98 @@
+# Instruction costs
+
+**State: a proposal, not approved and not built.** Until the designer approves these numbers, [every instruction costs 1](decisions.md#combining-). Approval is question [Q37](questions.md#q37-costs-of-instructions).
+
+## What it does
+
+Gives each kind of instruction a cost, so that the tool can compare two ways to write the same expression, and weight the executed instructions of the benchmark programs. [Costs](harnesses.md#costs) says where the numbers are used.
+
+## How it works
+
+A cost is the number of clock cycles by which the instruction makes the program longer, on one published processor for each ISA. All tables assume:
+
+- Memory answers without waiting, and a cache always has the data.
+- Every number is the same for all operand values. Where the real time depends on them, the table says which case was chosen.
+- A no-operation in a delay slot is an instruction of its own, so the branch does not include it.
+- Another processor with the same ISA can have very different numbers.
+
+### RV32IM
+
+The [Ibex](https://github.com/lowRISC/ibex) core in its default configuration: two pipeline stages, the "fast" multiplier, and no separate adder for branch targets. An instruction that stalls for X cycles takes X + 1.
+
+| Instructions | Cost | Stall in the manual |
+|---|---|---|
+| Calculations, `lui`, `auipc`, CSR | 1 | 0 |
+| Loads and stores | 2 | At least 1 |
+| `mul` | 3 | 2 |
+| `mulh`, `mulhu`, `mulhsu` | 4 | 3 |
+| `div`, `divu`, `rem`, `remu` | 38 | 37, or 1 for a division by zero |
+| `jal`, `jalr` | 2 | At least 1 |
+| Branch, taken | 3 | At least 2 |
+| Branch, not taken | 1 | 0 |
+
+Source: `doc/03_reference/pipeline_details.rst`, "Multi- and Single-Cycle Instructions", revision `35c95d7`. Another page of the same manual says that a division takes 37 cycles in all, so 37 is possible too.
+
+### ARM
+
+The ARM7TDMI. The manual counts sequential (S), non-sequential (N) and internal (I) cycles. Without waiting for memory, each is one clock cycle.
+
+| Instructions | Cost | In the manual |
+|---|---|---|
+| Calculations, also with a shift by a constant, `mrs`, `msr` | 1 | S |
+| Calculations with a shift by a register | 2 | S + I |
+| `mul` | 3 | S + mI |
+| `mla`, `umull`, `smull` | 4 | S + (m+1)I |
+| `umlal`, `smlal` | 5 | S + (m+2)I |
+| `ldr` and other loads | 3 | S + N + I |
+| `str` and other stores | 2 | 2N |
+| `ldm` of n registers | n + 2 | nS + N + I |
+| `stm` of n registers | n + 1 | (n-1)S + 2N |
+| `swp` | 4 | S + 2N + I |
+| `b`, `bl`, `bx`, `swi` | 3 | 2S + N |
+| Any other instruction that writes the PC | 2 more | + S + N |
+| Any instruction whose condition is false | 1 | S |
+
+`m` depends on the last factor: 1 if it fits in 8 bits, 2 for 16, 3 for 24, and otherwise 4. A leading sign counts like leading zeros. The table uses m = 2, because small factors are common in programs. That is an assumption and not a measurement. With m = 4, each multiplication costs 2 more.
+
+Source: ARM7TDMI Technical Reference Manual, ARM DDI 0210C, Table 6-23 on pages 6-28 and 6-29. `bx` is from section 6.4.
+
+### OpenRISC
+
+The OR1200, the original open core.
+
+| Instructions | Cost | In the manual |
+|---|---|---|
+| Calculations, comparisons, shifts and rotations | 1 | 1 |
+| `l.mul` and other multiplications | 3 | 3 |
+| `l.div`, `l.divu` | 32 | Not implemented |
+| Loads | 2 | 2, if the cache has the data |
+| Stores | 1 | 1, if the cache has the data |
+| Jumps and branches | 1 | "Others: 1". The delay slot counts on its own. |
+
+Source: OpenRISC 1200 IP Core Specification, revision 0.6 preliminary, April 2001, Table 8 on page 31, and the text on the load/store unit. This revision cannot divide. The 32 comes from the documentation of the newer mor1kx core, "Serial, 32-cycle serial division", revision `e0b2993`. The same page describes a multiplier with three cycles, like the OR1200.
+
+### Lanai
+
+No public manual gives timings. The numbers come from LLVM's own Lanai backend, which Google wrote.
+
+| Instructions | Cost | In LLVM |
+|---|---|---|
+| Calculations, `popc`, `leadz`, `trailz`, `sel` | 1 | Latency 1 |
+| Loads | 2 | Latency 2 |
+| Stores of a word | 1 | Uses the memory unit for 1 cycle |
+| Stores of 8 or 16 bits | 2 | Uses the memory unit for 2 cycles |
+| Jumps and branches | 1 | No timing given. The delay slot counts on its own. |
+
+Source: `LanaiSchedule.td` and `LanaiInstrInfo.td` in LLVM 23.1.7. The file gives stores latencies of 2 and 4, but nothing waits for the result of a store, so the table uses how long they occupy the memory unit.
+
+### Toy ISAs
+
+Every instruction costs 1. They have no processor.
+
+## What is trusted
+
+The numbers decide which correct code is preferred. A wrong number can make programs slower, but never wrong.
+
+## How to test
+
+Not built. The tool must refuse a table that leaves out an instruction form or names one that does not exist, and a test must show that the default is 1.

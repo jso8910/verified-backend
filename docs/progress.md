@@ -9,9 +9,14 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. All questions that block it are answered.
-- **In progress:** wave 1, units 1 to 3, each with a subagent.
+- **The designer is away.** [Special rules](#working-without-the-designer) hold until the next message, which gets a short summary first.
+- **In progress:** wave 1.
+  - Unit 1 is reviewed, and its author fixes what the review found: [isa-spec #13](https://github.com/jso8910/isa-spec/pull/13), [verified-backend #25](https://github.com/jso8910/verified-backend/pull/25).
+  - Unit 2 is reviewed, and its author fixes what the review found: [isa-spec #14](https://github.com/jso8910/isa-spec/pull/14), [verified-backend #26](https://github.com/jso8910/verified-backend/pull/26). Together with unit 1, `encodable` in `crates/model/src/form.rs` must include the condition that fields differ. Otherwise a proof could cover instructions that do not exist. A test must show this.
+  - Unit 3 is built and in review: [verified-backend #27](https://github.com/jso8910/verified-backend/pull/27). Programs with fixed-point operations now compile (32-bit multiplications) or give a clear error (all others), and a tested table has LLVM's name of each operation. It conflicts with unit 1 in four files. Unit 1 is merged first, then unit 3 takes over main and runs its tests again.
 - **Next:** review and merge them, then wave 2.
-- **Also to do before phase B:** propose a table of instruction costs for each ISA, and add test programs after an answer to [Q26](questions.md#q26-more-test-programs).
+- **Also to do before phase B:** [a table of instruction costs for each ISA](instruction-costs.md) is proposed and needs approval. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
+- **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
 
 ### Plan for phase A
 
@@ -22,11 +27,13 @@ Each unit is one subagent and one pull request in each repository that it change
 | 1 | 1. Registers that must differ | 1 | both | The condition in `isa-spec`, `@earlyclobber`, the rule check, the tester, `mul`, `mulhu` and `mulhs` for ARM. Also the space in TableGen's constraints, which two such results need. |
 | 1 | 2. Questions to the solver | 2 | both | One function for "is this always true?", with a time limit as an argument. `crates/model` changes to it, and gets the code that turns a sequence of instructions into expressions. High effort. |
 | 1 | 3. Catalogue of operations | 3 | verified-backend | The meaning of each new operation, and the C++ that makes it legal if there is a rule for it |
-| 2 | 4. Prover | 2 | verified-backend | `crates/prover` and `vb prove`: `select` and `rewrite` rules, the four answers, counterexamples checked by the evaluator, one wrong rule for each row of [the table](prover.md#what-needs-care). High effort. |
-| 2 | 5. Work list | 3 | verified-backend | All constants and offsets, what frames, spills and copies need, rules that are never used, optional entries, output for programs |
+| 2 | 4. Prover | 2 | verified-backend | `crates/prover` and `vb prove`: `select` and `rewrite` rules, the four answers, counterexamples checked by the evaluator, one wrong rule for each row of [the table](prover.md#what-needs-care). One definition of [undefined results](decisions.md#prover) for the prover and the random tester. High effort. |
+| 2 | 5. Work list | 3 | verified-backend | All constants and offsets, what frames, spills and copies need, rules that are never used, optional entries, output for programs, instructions that no rule can use and why |
+| 2 | 8. Corrections to the specifications | 1, 2 | both | Added on 29 December 2026. A required reason for [effects that are not described](decisions.md#prover), and the error that shows it. Also ARM's other instructions that forbid equal registers, such as `swp` and loads that write back the address: the search of phase B tries every instruction, so the specification must not allow these. |
 | 3 | 6. Records and tests of the prover | 2 | verified-backend | Stored proofs, `vb generate` without `--allow-unproved`, automatic changes to correct rules, every input of a toy ISA, splitting into cases, measured times. High effort. |
 | 3 | 7. Finding operations | 3 | verified-backend | Compares every instruction form with every operation, and proves the matches |
 
+- At the end of the phase, [deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests.
 - Unit 7 finds only what one instruction does. Sequences belong to the search in step 4.
 - The default timeout is a question for later: the times of unit 6 come first, then a proposal.
 - Two things in existing code must not reach the prover. `Z3EquivalenceManager` ignores some writes to the stack, and the prover must report every write. The random tester skips inputs for which a replacement is undefined, and unit 4 fixes that.
@@ -37,13 +44,13 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 ## 2. Open questions
 
-All are in [questions](questions.md), with options, a recommendation and what they block.
+New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
 | Questions | Block |
 |---|---|
-| [Q26](questions.md#q26-more-test-programs), more test programs | The tool `compile` in phase B |
-| [Q27](questions.md#q27-prefetching), prefetching | Nothing |
-| [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
+| [Q38](questions.md#q38-how-the-prover-asks-about-a-sequence-of-instructions), provisional: how the prover asks about a sequence of instructions | Nothing for now |
+| [Q39](questions.md#q39-unaligned-accesses), provisional: unaligned accesses | Nothing for now |
+| [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions
 
@@ -179,6 +186,49 @@ Summaries:
 - **28 December 2026, on open questions.** In the designer's words: "let me know at any point if there are any other questions which need to be dealt with later, because i want to avoid the run stopping overnight. you can ask them nonblocking (perhaps open up a file with them so i can easily see them) and ill respond. try to surface questions early if possible". So open questions now have their home in [questions](questions.md), not in the "Open" section of decisions.md, and include those of later phases.
 - **29 December 2026, on answered questions.** "once you document the responses to the questions and if the questions are fully resolved, make sure to remove them from questions.md!"
 - **29 December 2026, on test programs.** "we need more test programs than just embench. start looking for a larger and more comprehensive testsuite which would work with our setup"
+- **29 December 2026, on claims.** The benchmarks are good enough for development, "but not yet for general claims. but this should certainly be flagged in advance of any writeup or report." This applies to every summary of this work too.
+
+### Working without the designer
+
+Given on 29 December 2026, word for word. It holds until the designer's next message, and then ends:
+
+~~~text
+I'm going to sleep for a few hours. Until my next message, work without waiting for me.
+This is a temporary exception to the rule on design decisions in AGENTS.md. Do not change
+that rule, and pass this exception on to subagents only as "ask the coordinator".
+
+If a new question comes up:
+- If the choice is easy to undo, use your recommended option for now. If it affects what
+  counts as proved or valid, use the strictest option, which refuses more.
+- Keep the question open in docs/questions.md, marked "provisional", with what you chose,
+  why, the commit, and how to undo it. Put it in a commit of its own if possible. It is
+  not a decision until I approve it.
+- If it is hard to undo, or you are unsure, stop only that part and work on something else.
+
+You may:
+- finish wave 1, and continue with waves 2 and 3 of phase A
+- merge pull requests after a fresh review and all their tests pass, isa-spec first
+- then do the other work listed for before phase B, such as adding GCC's tests and
+  TACLeBench, and ignoring prefetching
+
+You may not:
+- change or reinterpret a decision that I already made
+- start phase B or any full LLM run. If phase A is done, write its summary and the plan
+  and questions for phase B, then stop
+- change llvm/fixed.patch
+- weaken, skip or delete a test to make it pass
+- force-push, rewrite history, or delete branches, worktrees or files that you or your
+  subagents did not create
+- change anything outside verified-backend, isa-spec and their build folders
+- use paid services, or install system packages
+
+If something fails three times for the same reason, write down what you tried and move on.
+Do not end your turn while allowed work is left. If you hit a usage limit, continue after
+it resets. Commit and push finished work often, and keep docs/progress.md current.
+
+When I am back, start with a short summary: what was merged, every provisional choice to
+approve or undo, what is blocked, and which tests did not run or failed.
+~~~
 
 ## 4. Decisions
 
@@ -201,6 +251,21 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q22 and Q23: [what the server refuses, how results are shown, and hidden programs](decisions.md#harnesses-for-the-llm)
 - 29 December 2026, Q25: [who defines the costs of instructions, and when](decisions.md#combining-)
 - 29 December 2026: [a future wish](next-steps.md#future-wishes), a tool that finds these costs. Not to be built now.
+- 29 December 2026, Q26: [test programs](decisions.md#test-programs)
+- 29 December 2026, Q27: [prefetching is ignored](decisions.md#applying-rules-)
+- 29 December 2026, Q28: [groups of programs and the hidden half](decisions.md#test-programs), and evaluating whether the benchmark is representative
+- 29 December 2026, Q29: [named profiles](decisions.md#test-programs), and [an experiment with two of them](next-steps.md#future-experiments)
+- 29 December 2026, Q31: [how a sequence of instructions becomes expressions](decisions.md#prover), and clear reasons for refused instructions
+- 29 December 2026, Q18: [the first full runs](next-steps.md#5-first-experiments), their stages, models, evaluation and costs, and [an experiment that starts with Haiku](next-steps.md#future-experiments)
+- 29 December 2026: [MicroBlaze is also compared with GCC](decisions.md#the-isa-that-nobody-used)
+- 29 December 2026: correction to Q18. Starting with a cheaper model is [an idea for the product](next-steps.md#future-wishes), not only an experiment, and [stage 3](next-steps.md#is-a-cheaper-model-first-worth-it) decides about it
+- 29 December 2026: [deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests, and there is no long stress test
+- 29 December 2026, Q32: [details of registers that must differ](decisions.md#rule-files-)
+- 29 December 2026, Q33: [how the deliberate mistakes are made](decisions.md#deliberate-mistakes-in-our-own-code), with cargo-mutants and a time limit
+- 29 December 2026, Q34 and Q36: [fixed-point operations are left out, and the names of the new operations stay](decisions.md#legalization)
+- 29 December 2026, Q35: [how an undefined result spreads](decisions.md#prover)
+- 29 December 2026, Q30: [two operands that are only read and must differ](decisions.md#rule-files-) are refused with a clear reason
+- 29 December 2026: [the table of operations shows LLVM's names](decisions.md#legalization), and a test checks it
 
 ## 5. Merged pull requests
 
@@ -210,7 +275,12 @@ None yet. Committed directly to main:
 
 ## 6. Problems
 
-- 29 December 2026, known bug: `pr58365.c` of GCC's torture tests, at `-O2` for RV32IM, fails an assertion in LLVM (`Res.getLLTTy(*getMRI()).isScalar() == ...`). It should compile, or be refused with an error that names the problem. Found with an older build while looking for [more test programs](questions.md#q26-more-test-programs). Not analyzed yet.
+- 29 December 2026, known bug: `pr58365.c` of GCC's torture tests, at `-O2` for RV32IM, fails an assertion in LLVM (`Res.getLLTTy(*getMRI()).isScalar() == ...`). It should compile, or be refused with an error that names the problem. Found with an older build while looking for [more test programs](decisions.md#test-programs). Not analyzed yet.
+- 29 December 2026: the tests `fixups`, `objects` and `other_assembler` wrote the same temporary files at the same time, and failed at random. Unit 1 found and fixed it. Work without that fix can still hit it.
+- 29 December 2026: the review of unit 1 found two older mistakes that matter for the prover. The list of possible registers left out a choice that LLVM makes, so a proof could have missed a case. And a pseudo-instruction could lack `@earlyclobber`, so that the compiler stopped with an error. Both are being fixed in unit 1. No wrong code was found.
+- 29 December 2026: unit 3 found that Clang puts a branch for 0 around `ctlz` and `cttz`, also if the instruction of the ISA handles 0. LLVM assumes that these operations are expensive. A hook of the target could tell it otherwise. Nobody works on this yet.
+- 29 December 2026: the cause of the crash with `pr58365.c`. LLVM's optimizer copies a structure with a `volatile` member as one vector, such as `<5 x i32>`, also in plain C. `splitStore` in `LegalizerInfo.cpp` treats it as a scalar, and an assertion fails. Tried from `-O1` up for RV32IM, ARM and Lanai. A vector of 4 words gives the error "unable to legalize instruction", which does not name the problem either. `-O0` works. The fix waits for unit 3, which changes the same file.
+- 29 December 2026: the review of unit 2 found no wrong answer of the solver function, in 4,473 random claims about real instructions. But callers could get a false proof in two easy ways: two sequences used the same names for different values, and a question with a wrong width was answered with the state before the sequence. Both are being fixed. The tests had missed 9 of the reviewer's 26 deliberate mistakes that matter, so tests are added too.
 
 ## 7. Summaries
 

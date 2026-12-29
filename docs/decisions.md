@@ -84,6 +84,8 @@ The catalogue of operations (28 December 2026) has all 32-bit integer operations
 - Tests cover the special cases on purpose, such as counting the zeros of 0, rotating by 0 or by 32 and more, and the absolute value of the smallest number.
 - A test compares each meaning with LLVM's own expansion. If LLVM has none, it compares with a separate calculation in Rust, and [the work list's page](work-list.md) lists the operation as such.
 - An operation without a rule behaves exactly as before, on all eight ISAs.
+- Fixed-point operations such as `G_SMULFIX` are left out (29 December 2026). LLVM's documentation leaves their rounding open, so they have no single meaning, and plain C never makes them. Programs that use one must still compile with LLVM's own expansion, or give a clear error. A test shows which one happens.
+- The operations in rule files are those of LLVM's Generic Machine IR. Their short names are ours, and follow LLVM's with `s` or `u` at the end (29 December 2026). [The table](rules.md) shows LLVM's `G_` name next to each one, or what it corresponds to, and a test checks that it agrees with `operation.rs`. Agents get the table with the meanings, including when a result is undefined.
 
 ## Version 1
 
@@ -131,6 +133,20 @@ Decided on 28 December 2026. Not built. [Its page](prover.md) is approved. Also 
   - "No" comes with a complete example that the evaluator can replay. "Unknown" says why.
 - **The code that turns a sequence of instructions into expressions exists once**, in this repository, preferably in `crates/model`. It reports every write to a register or to memory, handles loads after stores, and is tested against the evaluator.
 - The expected models of all eight ISAs stay identical.
+- **How a sequence of instructions becomes expressions** (29 December 2026):
+  - A value that is used several times gets a name, and the solver receives the names with their definitions.
+  - Only the last instruction of a rule may jump, so a rule cannot jump over its own instructions. [This may change later](next-steps.md#future-wishes).
+  - An instruction with an effect that the ISA specification does not describe is refused, because a proof would ignore this effect. The reason must be clear wherever that happens (not built):
+    - `.side_effects()` in `isa-spec` takes a short text, required for every marked instruction, such as "locks the memory bus between the load and the store".
+    - The error gives that text. For example: "swp cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect."
+    - The output of the work list names these instructions for each ISA with their reasons, so that a missing rule can be explained. LLM agents see the same text.
+- **How an undefined result spreads** (29 December 2026, not built). LLVM makes the same distinction between a result and behavior.
+  - **Only the result is undefined**, as for `ctlznz` of 0 or a shift by 32 or more. Every calculation that uses this value is undefined too, even if the value seems not to matter, as in `x & 0`. The only exception is a `select` that does not choose it. If the condition of a `select` is undefined, so is its result. So `select(a == 0, 32, ctlznz a)` is a correct rewrite of `ctlz`.
+  - An undefined value must never decide a branch, be an address or be stored to memory, unless the pattern is undefined for the same inputs. Such a rule is refused.
+  - **The behavior is undefined**, as for division by zero or an unaligned access. The instruction may trap, and `select` computes both values. So the rule is refused, also if the value is not chosen, unless the pattern is undefined for the same inputs.
+  - A rule that selects an operation whose result is undefined for some inputs may give any result there. It must not do anything else, such as trap or write to memory, because the instruction may run although nobody uses its result.
+  - The prover and the random tester use the same definition, from one place in the code.
+  - Each point is tested with a wrong rule that must be refused, and with rules like the one above that must be accepted.
 - **Facts that `Rules.cpp` uses and no rule mentions**, such as commuted operands, swapped and opposite comparisons and an offset of 0, are proved once for all ISAs, in a test. The C++ that uses them stays trusted.
 - **Proofs are stored in a file beside each rule file, in git.** `vb generate` compares hashes and does not prove again. `vb prove` can repeat all proofs, and a test does. The version of the prover in the hash is computed from the source code of the prover and what it uses.
 
@@ -237,6 +253,12 @@ Chosen by Claude, and open to change.
 
 The last run of [step 5](next-steps.md#5-first-experiments) uses MicroBlaze. The designer left the choice to Claude on 28 December 2026. More ISAs can follow. A subagent writes its specification from the manual during phase B, in `isa-spec`. The coordinator learns only whether its tests pass, and the tool is not changed because of it.
 
+**Compared with GCC** (29 December 2026). After the runs, the benchmark programs are also compared with GCC's MicroBlaze backend: executed instructions in our simulator, and code size.
+
+- Both use the same C library, and the same floating-point library functions where possible. The report lists the differences, also in the options for the processor, such as whether it has a multiplier.
+- GCC optimizes in many places that this project does not touch. So this shows the distance to a mature compiler, not the quality of single rules.
+- It is prepared in phase B. Before the runs, only the subagent that writes the specification may see GCC's output. No LLM in a run ever sees it.
+
 ## Stand-in rules †
 
 Once they are proved, they move to `tests/hand-written-rules` with their proofs (decided on 28 December 2026), and are still [never used for a real backend](#a-run-uses-only-its-own-rules). If a rule in a file cannot be proved, that file still needs `--allow-unproved`, and the documents list the rule and the reason.
@@ -250,7 +272,12 @@ Compiling a program needs the parts that the LLM will supply. Until the prover e
 - One text file for each target. A rule is a pattern of operations with a sequence of assembly forms, or a rewrite into other operations.
 - The tool derives immediate ranges and clobbered registers instead of asking for them.
 - Testing a rule on random inputs is a filter for mistakes. It never replaces the proof.
-- If an instruction forbids the same register in two operands, the ISA specification says so, not the rule. The tool tells LLVM's register allocator, and the prover uses the same fact. An instruction that breaks this is not an instruction: the assembler reports an error, the disassembler does not know it, and the simulator stops. Decided on 28 December 2026 with [the rest of the design](next-steps.md#1-operands-that-must-differ).
+- If an instruction forbids the same register in two operands, the ISA specification says so, not the rule. The tool tells LLVM's register allocator, and the prover uses the same fact. An instruction that breaks this is not an instruction: the assembler reports an error, the disassembler does not know it, and the simulator stops. Decided on 28 December 2026 with [the rest of the design](next-steps.md#1-operands-that-must-differ), and not built. Its details (29 December 2026):
+  - In `isa-spec`, one function answers "is this word this instruction form?". It checks the patterns and the pairs that must differ, and code uses it wherever it can. Code that needs the raw patterns gets them from a function whose name says that they are incomplete.
+  - A test shows that the prover's condition for a valid encoding includes the pairs, once units 1 and 2 are together.
+  - After registers are allocated, `Rules.cpp` skips a rule whose registers would be equal and tries the next one. If none is left, that is an error.
+  - Two branches count as opposites only if the same pairs must differ in both.
+  - A rule is refused if its instruction needs two different registers for operands that it only reads, because both may be the same value and LLVM cannot keep them apart. The error says this and names the two operands. The output of the work list shows these instructions for each ISA with this reason, like those with [effects that the ISA does not describe](#prover). If an ISA needs such an instruction for a required entry, the designer looks again at the alternative: the generator copies one of the two into a register of its own.
 
 ## Combining †
 
@@ -314,6 +341,7 @@ Chosen by Claude, and open to change.
 - Every value is legalized to 32 bits first. An operation that no rule covers becomes others in LLVM's code, or a call to compiler-rt. The tool splits loads and stores itself, because LLVM's version refuses or miscompiles big-endian ones.
 - A comparison or `select` without a rule becomes the opposite comparison or a branch.
 - A load is never part of a larger pattern, so ISAs with arithmetic on memory get slower code than they could.
+- Prefetching (`__builtin_prefetch`) is ignored, because it is only a hint (29 December 2026, not built).
 - Not supported, with an error: traps, fences and other rare intrinsics, and calculations with 128-bit floating point.
 - The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
 - `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.
@@ -332,7 +360,8 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Subagents** cannot start subagents. They can ask the orchestrator to divide their area, and keep notes that it can read. It must not tell one subagent about the experiments of another, except that an agent that takes over an area gets the notes about it.
 - **Each submitted idea has a note of its own**, which the submission names. If the idea becomes worthwhile after its author is gone, the agent that then has the area gets this note.
 - **Several rounds.** New agents start in each round. They know the rules, but not the notes or experiments of earlier rounds. The highest number of rounds is a setting.
-- **Compaction** of an agent's conversation starts at 150,000 tokens, until measurements show a better value.
+- **Compaction** of an agent's conversation starts at 150,000 tokens, until measurements show a better value. Haiku 5.5 needs [less than 100,000](next-steps.md#costs-of-the-models) (29 December 2026).
+- **The first full runs** have [stages, rules and an evaluation](next-steps.md#5-first-experiments), decided on 29 December 2026.
 - **The budget is a number of weighted tokens.** A rate limit pauses a run, which continues by itself after the limit resets.
 - **Trials read the rules from a file**, so that LLVM is not built again for each one.
 - **Prompts** are text files in `prompts/`.
@@ -355,7 +384,65 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 - **Results always show every program**, not only the mean, and code size the same way as a separate number. The final report has both for the hidden programs.
 - **If other rules changed since the measurement**, the benchmark runs again. If the result is still at least as good, the change is accepted. Otherwise nothing changes, and the agent sees the new result and decides again.
 - **LLVM's combining rules belong to no area.** An agent needs the orchestrator's permission to switch one off, because it affects everybody.
-- **Hidden programs:** agents see measurements of `tests/c` and half of Embench. The other half is only for the final result. The halves are chosen at random and written down before the first run. More programs than Embench are needed.
+- **Hidden programs:** agents see measurements of `tests/c` and half of Embench. The other half is only for the final result. [Test programs](#test-programs) says how they are chosen.
+
+## Test programs
+
+Decided on 29 December 2026. Not built. Besides [our own programs and Embench](testing.md#programs):
+
+- **[GCC's torture tests](https://github.com/llvm/llvm-test-suite)**, in LLVM's copy, test correctness. The same ones run on every ISA. A list names each test that is left out, with the reason.
+- **[TACLeBench](https://github.com/tacle/tacle-bench)** joins Embench as the benchmark. The documentation names its licenses, and its programs are not copied into this repository.
+- **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own in phase B. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
+- **Every program runs on all eight ISAs before it joins the benchmark.** Compiling is not enough. The time of each one is recorded. If a submission would take too long to measure, Claude proposes which programs to leave out.
+- **The hidden half** is chosen at random and written down before the first run. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](testing.md#benchmark-programs) are decided. Also:
+  - Each group is marked as mostly integer or mostly floating point, by measuring how much of its time is spent in the floating-point library functions.
+  - The choice is random, but both halves have about the same number of each kind, and a similar mix of short and long programs. The random seed is recorded.
+  - It is made once, for all ISAs and runs, after programs were left out that execute too few instructions or are too slow. Claude measures first, then proposes both limits.
+- **The geometric mean** first combines the programs inside each group, then the groups. It is shown for all groups, and also separately for integer and floating-point groups, because the latter mostly run the same library functions.
+- **The programs in `tests/c`** do not count in the mean. They test correctness, and agents can still see their numbers.
+- **Is the benchmark representative?** The compiler gets optimized for it, so it matters a lot. Claude evaluates whether these programs are like the ones that the compiler will compile, before the first full run of the optimization harness, and proposes more if they are not. More programs can be added later too. Until this is done, the programs are good enough for development, but not for general claims. Every report says so, and the [README](../README.md) says it first.
+- **Named profiles** choose what the optimization is for (decided on 29 December 2026, to be built later, when there are enough programs):
+  - A file lists the programs, each with one or more kinds of application. This file exists from the start, in phase B.
+  - A run names a profile, such as `general` or `signal-processing`, which gives each kind a weight in the geometric mean. `general` is the default and uses everything.
+  - All test programs must pass in every profile, so a profile changes only what is optimized.
+  - Each profile keeps a hidden half. A group that is hidden in one profile is hidden in all.
+  - The final report also shows the result for `general`.
+  - Different kinds of embedded work come first. Servers and inference are ideas for the future, because version 1 has no floating-point or vector instructions.
+
+## Deliberate mistakes in our own code
+
+Decided on 29 December 2026. Not built. [cargo-mutants](https://github.com/sourcefrog/cargo-mutants) puts small mistakes into the tool's own code, and the tests must catch each one. A mistake that no test catches shows a missing test.
+
+This is about the tool's code. [Changing correct rules automatically](prover.md#how-to-test), which tests the prover, is separate. There is no long stress test, such as hours of random inputs, only for its own sake.
+
+**Which files:** only those that decide whether a rule is correct. These are the solver function in `isa-spec`, the code for sequences and registers, the rule check, the random tester and the prover.
+
+**When:**
+
+- After a change to one of these files, only the changed code is checked, with `--in-diff`.
+- At the end of each phase, all the files are checked, within the time limit.
+- The mistakes are made fresh from the current code in every run, and are not stored.
+
+**Time:**
+
+- A run takes 10 to 20 minutes at most, also at the end of a phase. There are no overnight runs.
+- Before the first run, Claude lists the mistakes and times a few, without running all of them. Then it proposes how many to run at once, without overloading the computer.
+- If they do not all fit, mistakes that could make a wrong rule count as proved always run. The others are divided into parts, and each run takes the next part. The report says what did not run.
+
+**Tests:**
+
+- For each file, a setting says which packages' tests run, because by default only those of the changed package do. Tests that need LLVM are left out.
+- Random tests use a fixed seed during these runs.
+- If a mistake that no test catches could make a wrong rule count as proved, the missing test is added before the phase ends. Others go on a list.
+- A timeout is listed separately and does not count as caught.
+
+**Mistakes that make no real difference:**
+
+- They are excluded in cargo-mutants' settings file, by a pattern with the function and the exact change, and a comment with the reason. There are no patterns for a whole file, and none for a whole function without the designer's approval.
+- When an excluded function changes, its exclusions are checked again.
+- At the end of each phase, a list says how many mistakes each pattern skips.
+
+Reviewers still try subtle mistakes by hand, such as a forgotten case. Each one that the tests miss becomes a test.
 
 ## Development †
 

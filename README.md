@@ -1,8 +1,20 @@
 # verified-backend
 
+> **⚠ The benchmarks do not support general claims yet.** The optimization will tune compilers for [a fixed set of programs](docs/testing.md#benchmark-programs), mostly small ones for embedded systems. That is good enough for development. Nobody has checked yet whether they represent the programs that people will compile. **Any report about speed or size must say this**, until [that evaluation](docs/decisions.md#test-programs) is done.
+
 Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code generates everything that follows mechanically from the inputs. An LLM supplies the rest as rules and instruction sequences, and each one is proved before it is accepted.
 
 Work in progress: the deterministic parts are built. The prover and the LLM are not. Start with [the architecture](docs/architecture.md), which links to a page about each part.
+
+## Why: compilers for one purpose
+
+**This is a goal, not a result.** If a compiler backend is easy to generate, nobody has to share one that is a compromise for all programs. The same CPU could have several, each optimized for a different kind of work, such as signal processing or control code. Each could then make faster code for its own programs than a general one.
+
+A specialized compiler can make other programs slower, but its rules cannot make them wrong, because each rule must be proved for all inputs before it is used. This holds for the rules only. The rest of the backend is [trusted and tested, not proved](docs/prover.md#what-is-trusted), and the prover itself is not built yet.
+
+A [profile](docs/decisions.md#test-programs) will choose the kind of work, and [an experiment](docs/next-steps.md#future-experiments) will test the idea. Version 1 is for 32-bit integer CPUs, so work that needs floating-point or vector instructions, such as inference, has to wait.
+
+## Where to read more
 
 - What is decided, what is open and what to build next: [decisions](docs/decisions.md), [questions](docs/questions.md) and [next steps](docs/next-steps.md)
 - ISA and ABI definitions: [isa-spec](https://github.com/jso8910/isa-spec)
