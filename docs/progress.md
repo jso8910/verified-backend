@@ -44,6 +44,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is reviewed, joined with 10, and all eight ISAs run on it. A reader still has to compare 154 forms with the manual. |
 | [The fact about division](decisions.md#a-fact-about-division), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | The fact is built, [#35](https://github.com/jso8910/verified-backend/pull/35), and waits for its last tests and a review. `remu` and `rems` are proved. |
+| [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Not started |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
 | [LLVM's wrong rule for saturating shifts](decisions.md#a-wrong-combining-rule-in-llvm) | Any time | Started on a branch, paused |
@@ -584,6 +585,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q116: [large test programs](decisions.md#test-programs), and [what happens if the short version takes too long](decisions.md#order-of-the-work-and-long-tests)
 - 29 December 2026, Q117: [entries that the work list cannot decide are open](decisions.md#legalization)
 - 29 December 2026, Q118: [calls with very many arguments](decisions.md#calls-with-very-many-arguments) get a clear error first, and work later
+- 29 December 2026: [shorter waiting for tests, and a faster simulator](decisions.md#order-of-the-work-and-long-tests)
 
 ## 5. Merged pull requests
 
@@ -737,6 +739,7 @@ Committed directly to main:
 - 29 December 2026: the test queue got long because too many commands claimed priority. Now only the units on the longest chain may do that.
 - 29 December 2026: a call with very many arguments stops the generated compilers, such as one with 257 on toyshort. [It is fixed later](decisions.md#calls-with-very-many-arguments). RV32IM fails in one program with 600, and Lanai in one with 8,300. The review of #29 found it.
 - 29 December 2026: #33 and #34 passed their tests alone, but one test failed on Lanai with both. #33 checks that `-g` does not change the object file, and #34 runs the same programs with the installed Clang, which does write debug information. The check now applies only to our own compiler.
+- 29 December 2026: where the time in the test queue goes, from systemd's log of 174 heavy commands between 11:00 and 15:55. Together they used about 53% of the processors. While it runs, a command uses only 2.9 of 16, because the end-to-end tests start only 4 threads (`in_parallel` in `crates/cli/tests/mc/run.rs`). Of 123 commands of more than a minute, half stayed below 1.5 GB, 90% below 3.7 GB, and 8 needed more than 4 GB. Linux also shows 20 to 40% waiting for the disk, but the disk is idle, so this is free time too.
 
 ## 7. Summaries
 

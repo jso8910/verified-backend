@@ -16,17 +16,28 @@
 # and takes none of their places. It gets at most 4 processors, only what others
 # leave of them, and less memory. Only one such command runs at once.
 #
+# With VB_SMALL=1, for a command that builds no part of LLVM and needs little
+# memory, such as `cargo test`: it has a place of its own beside the others. It
+# starts only if VB_FREE stays available even when it uses all of its memory. If it
+# needs more, it fails and says so. Then run it again without VB_SMALL.
+#
 # A command that is already inside such a command starts at once. The long
 # stages of e2e.sh and build-llvm.sh use this script themselves.
 #
 # VB_SLOTS   how many run at once. It must be the same everywhere. Default: 2
-# VB_MEMORY  the memory for one of them. Default: 8G, in the background 6G
+# VB_MEMORY  the memory for one of them. Default: 8G, in the background 6G,
+#            with VB_SMALL 4G
+# VB_FREE    the memory in MiB that a command with VB_SMALL leaves. Default: 4096
 # VB_ROOT    where the files are that count them, as in build-llvm.sh
 set -euo pipefail
 if [[ -n ${VB_BACKGROUND-} ]]; then
     VB_SLOTS=1 queue=background-queue place=background priority=19
     share=(-p CPUQuota=400% -p CPUWeight=idle)
     : "${VB_MEMORY:=6G}"
+elif [[ -n ${VB_SMALL-} ]]; then
+    VB_SLOTS=1 queue=small-queue place=small priority=10 share=()
+    : "${VB_MEMORY:=4G}" "${VB_FREE:=4096}"
+    export VB_SMALL
 else
     queue=queue place=slot priority=10 share=()
     [[ -z ${VB_FIRST-} ]] || queue=first-queue
@@ -68,6 +79,12 @@ while true; do
     exec 9>&-
     sleep 0.5
 done
+if [[ $place == small ]]; then
+    available() { awk '/^MemAvailable/ {print int($2 / 1024)}' /proc/meminfo; }
+    limit=$(($(numfmt --from=iec "$VB_MEMORY") / 1024 / 1024))
+    (($(available) >= limit + VB_FREE)) || echo "waiting for free memory" >&2
+    until (($(available) >= limit + VB_FREE)); do sleep 5; done
+fi
 exec 7>&- 9>&-
 
 ulimit -c 0
@@ -78,5 +95,18 @@ group=(systemd-run --user --scope --quiet --expand-environment=no
 if ! "${group[@]}" true 2>/dev/null; then
     echo "no systemd: only each process has a memory limit, not all together" >&2
     group=()
+fi
+if [[ $place == small && ${#group[@]} -gt 0 ]]; then
+    # Linux may end only one process, and the command could go on without it.
+    # shellcheck disable=SC2016 # the inner shell expands this
+    group+=(bash -c '
+        "$@" && code=0 || code=$?
+        events=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/memory.events
+        if ! grep -qx "oom_kill 0" "$events"; then
+            echo "heavy.sh: this needs more than $VB_MEMORY. Run it without VB_SMALL." >&2
+            code=137
+        fi
+        exit "$code"' heavy.sh)
+    export VB_MEMORY
 fi
 exec nice -n "$priority" "${group[@]}" "$@"

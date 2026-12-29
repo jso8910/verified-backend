@@ -573,6 +573,12 @@ Decided on 29 December 2026.
   - In [the queue](testing.md#limits-for-memory-and-time), commands that a merge waits for go first, and background jobs last.
   - If a background test finds a mistake later, it is fixed then. If the mistake could make a wrong rule count as proved, that comes before all other work.
   - No test is removed without asking the designer.
+- **Shorter waiting for tests** (29 December 2026). No test is removed or weakened by this.
+  - **Bundles:** reviewed branches that are ready at about the same time are joined, tested together once, and then merged. No branch waits more than 20 minutes for another one. If a bundle fails, the branch that causes it is found, and the others are merged without it. Changes to the prover stay in a bundle of their own.
+  - **A third place in `heavy.sh`,** only for commands that do not build LLVM, with 4 GB for all of their processes. A command that needs more goes to the normal places. If less than 4 GB of memory are free, the place is removed again. This replaces Claude's earlier answer that a third place does not work.
+  - **Deliberate mistakes, changed rules and measurements run in the background,** unless a merge really needs their result. If several of them wait and a processor is free, Claude proposes how to run more than one.
+  - **`cargo test` runs once on the joined version** if several agents wait for it on versions that will be joined anyway.
+- **A faster simulator,** beside phase B and before the benchmark of the harness (B6). It looks up each instruction and walks through its expressions again at every step. Claude measures where the time goes, and proposes how to make it faster. The slow version stays as the reference, and both must agree after every instruction in the tests.
 - **Up to four agents write code at once** (29 December 2026, before that three), and two review. The fourth takes the work list first, then the fixes to GCC's tests and TACLeBench. If the test queue gets clearly longer because of it, Claude goes back to three and says so.
 - **Before the first full run:** [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation).
 - **[Undefined values](#undefined-values) are merged before [the check of the stack pointer](#the-stack-pointer-inside-a-rule)** (chosen by Claude, as the designer asked). They change hardly anything in the prover, so the other order would repeat its tests once more. The branch of the stack pointer then merges main, and repeats the tests of the prover before its own merge.
