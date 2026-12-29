@@ -208,6 +208,55 @@ fn wrong_calculations() {
     );
 }
 
+/// Likely mistakes for LLVM's special integer operations: the other signedness,
+/// the other direction, or a case that is easy to forget.
+#[test]
+fn wrong_special_operations() {
+    let rewrites = [
+        ("(rotl $a $b)", "(rotr $a $b)"),
+        ("(rotr $a $b)", "(rotl $a $b)"),
+        ("(fshl $a $b $c)", "(fshr $a $b $c)"),
+        ("(fshr $a $b $c)", "(fshr $b $a $c)"),
+        ("(mins $a $b)", "(minu $a $b)"),
+        ("(maxs $a $b)", "(maxu $a $b)"),
+        ("(minu $a $b)", "(mins $a $b)"),
+        ("(maxu $a $b)", "(maxs $a $b)"),
+        ("(abs $a)", "(maxs $a 0)"),
+        // The difference can overflow.
+        ("(abds $a $b)", "(abs (sub $a $b))"),
+        ("(abdu $a $b)", "(abs (sub $a $b))"),
+        ("(avgflooru $a $b)", "(shru (add $a $b) 1)"),
+        ("(avgceilu $a $b)", "(avgflooru $a $b)"),
+        ("(avgfloors $a $b)", "(shrs (add $a $b) 1)"),
+        ("(avgceils $a $b)", "(avgceilu $a $b)"),
+        ("(addsatu $a $b)", "(add $a $b)"),
+        ("(addsats $a $b)", "(add $a $b)"),
+        ("(subsatu $a $b)", "(sub $a $b)"),
+        ("(subsats $a $b)", "(sub $a $b)"),
+        ("(shlsatu $a $b)", "(shl $a $b)"),
+        ("(shlsats $a $b)", "(shlsatu $a $b)"),
+        ("(ctlz $a)", "(cttz $a)"),
+        // Only the results for 0 differ.
+        ("(ctlz $a)", "(ctls (shru $a 1))"),
+        ("(cttz $a)", "(sub 31 (ctlz (and $a (sub 0 $a))))"),
+        ("(ctlznz $a)", "(cttz $a)"),
+        ("(cttznz $a)", "(ctlz $a)"),
+        ("(ctls $a)", "(ctlz $a)"),
+        ("(ctpop $a)", "(sub 32 (ctlz $a))"),
+        ("(bswap $a)", "(bitreverse $a)"),
+        ("(bitreverse $a)", "(bswap $a)"),
+        ("(cmps $a $b)", "(cmpu $a $b)"),
+        ("(cmpu $a $b)", "(sub $a $b)"),
+        ("(clmul $a $b)", "(mul $a $b)"),
+        ("(bfxu $a $b $c)", "(shru $a $b)"),
+        ("(bfxs $a 4 8)", "(bfxu $a 4 8)"),
+    ];
+    for (pattern, replacement) in rewrites {
+        let rule = format!("rewrite wrong\n {pattern}\n {replacement}\n");
+        fails(toymin(), &rule, "instead of");
+    }
+}
+
 /// `$t` and `$b` cannot share a register: `$b` is read after `$t` is written.
 /// The tester must know which values can, and must try it.
 #[test]
@@ -379,6 +428,145 @@ fn coverage_needs_general_rules_that_end() {
     for name in ["`add`", "`xor`", "a branch on `eq`"] {
         assert!(missing.contains(&name.into()), "{name}: {missing:?}");
     }
+}
+
+/// An operation that LLVM replaces needs no rule. A rule for any operands makes it
+/// legal, and then a rewrite needs rules for its replacement: the legalizer has
+/// already run. A rule only for some operands leaves the operation to LLVM.
+#[test]
+fn rewrites_of_optional_operations_need_rules() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let basic = include_str!("../../../tests/unproved-rules/toymin.rules");
+    let missing = |rule: &str| {
+        let set = RuleSet::parse(&model, &format!("{basic}\n{rule}\n")).unwrap();
+        set.missing(&model).unwrap()
+    };
+    let general = "rewrite rotr\n (rotr $a $b)\n \
+        (or (shru $a (and $b 31)) (shl $a (and (sub 0 $b) 31)))\n";
+    let constant = "rewrite rotr_constant\n (rotr $a #c)\n \
+        (or (shru $a #(c & 31)) (shl $a #(-c & 31)))\n";
+    let rotl = "rewrite rotl\n (rotl $a $b)\n (rotr $a (sub 0 $b))\n";
+    passes(toymin(), &[general, constant, rotl].join("\n"));
+    assert_eq!(missing(""), [""; 0]);
+    assert_eq!(missing(general), [""; 0]);
+    assert_eq!(missing(constant), [""; 0]);
+    assert_eq!(missing(rotl), ["`rotl`"]);
+    assert_eq!(missing(&[general, rotl].join("\n")), [""; 0]);
+
+    // A replacement with a number needs a rule only for this number.
+    let swap = "rewrite bswap\n (bswap $a)\n (or \
+        (and (rotr $a 8) 0xff00ff00) (and (rotr $a 24) 0xff00ff))\n";
+    passes(toymin(), &[swap, constant].join("\n"));
+    assert_eq!(missing(swap), ["`bswap`"]);
+    assert_eq!(missing(&[constant, swap].join("\n")), [""; 0]);
+    let refused = [
+        // Another number, and one of the two.
+        constant.replace("(rotr $a #c)\n", "(rotr $a #c)\n if c == 9\n"),
+        constant.replace("(rotr $a #c)\n", "(rotr $a #c)\n if c == 8\n"),
+        // A replacement that needs a rule itself, also if another rule fits.
+        "rewrite rotr\n (rotr $a #c)\n (rotl $a #(-c & 31))\n".into(),
+        format!("{constant}\nrewrite rotr_8\n (rotr $a 8)\n (rotl $a 24)\n"),
+        // Two rewrites into each other.
+        "rewrite rotr\n (rotr $a #c)\n (rotl $a #(-c & 31))\n\n\
+         rewrite rotl\n (rotl $a #c)\n (rotr $a #(-c & 31))\n"
+            .into(),
+    ];
+    for rule in refused {
+        assert_eq!(missing(&format!("{rule}\n{swap}")), ["`bswap`"], "{rule}");
+    }
+    // The compiler calculates with signed constants, and does not use a rule for
+    // a fixed register for another result.
+    let last = "rewrite bswap\n (bswap $a)\n (rotr $a 0xffffffff)\n";
+    let below = |sign: &str| constant.replace("#c)\n", &format!("#c)\n if c {sign} 0\n"));
+    assert_eq!(missing(&format!("{}\n{last}", below("<"))), [""; 0]);
+    assert_eq!(missing(&format!("{}\n{last}", below(">"))), ["`bswap`"]);
+    let select = |into: &str, result: &str| {
+        let rule = format!("select rotr\n (rotr $a #c){into}\n ADDI rd={result} ra=$a imm=0\n");
+        missing(&format!("{rule}\n{last}"))
+    };
+    assert_eq!(select("", "$dst"), [""; 0]);
+    assert_eq!(select(" -> sp", "sp"), ["`bswap`"]);
+
+    // The compiler tries no other rule after a rewrite, so one that does not work
+    // spoils an operation with a rule for any operands.
+    let rotr_8 = "rewrite rotr_8\n (rotr $a 8)\n (rotl $a 24)\n";
+    let found = missing(&[general, rotr_8, swap].join("\n"));
+    assert_eq!(found, ["`rotr`", "`bswap`"]);
+    let rotl_a = "rewrite rotl_a\n (rotl $a $b)\n (fshl $a $a $b)\n";
+    let rotl_b = "rewrite rotl_b\n (rotl $a $b)\n \
+        (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))\n";
+    assert_eq!(missing(rotl_b), [""; 0]);
+    assert_eq!(missing(&[rotl_a, rotl_b].join("\n")), ["`rotl`"]);
+    let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n (sub (rotl $a 0) #(-c))\n";
+    assert!(missing(add).contains(&"`add`".into()));
+    // This one would end, but nothing checks that.
+    let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n \
+        (add (add $a 100000) #(c - 100000))\n";
+    assert!(missing(add).contains(&"`add`".into()));
+}
+
+/// The same for constants, symbols, comparisons and branches.
+#[test]
+fn other_rewrites_need_rules() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let basic = include_str!("../../../tests/unproved-rules/toymin.rules");
+    let missing = |rule: &str| {
+        let set = RuleSet::parse(&model, &format!("{basic}\n{rule}\n")).unwrap();
+        set.missing(&model).unwrap()
+    };
+    let contains = |rule: &str, name: &str| {
+        let found = missing(rule);
+        assert!(
+            found.iter().any(|n| n.starts_with(name)),
+            "{rule}: {found:?}"
+        );
+    };
+    // A constant from two others. Only one of them has a rule for its operation.
+    let halves = "rewrite halves\n (value #c)\n if (c & 0xffff) != 0 && c > 0xffff\n ";
+    let good = format!("{halves}(or #(c & 0xffff0000) #(c & 0xffff))\n");
+    assert_eq!(missing(&good), [""; 0]);
+    contains(
+        &format!("{halves}(rotl #(c & 0xffff0000) #(c & 0xffff))\n"),
+        "a constant",
+    );
+    // Into itself, and into one that leads back.
+    contains(
+        "rewrite same\n (value #c)\n if c > 0xffff\n (or #c 0)\n",
+        "the constant",
+    );
+    contains(
+        "rewrite pair\n (value #c)\n if c > 0xffff\n (xor #(c ^ 1) 1)\n",
+        "the constant",
+    );
+
+    contains(
+        "rewrite bad_symbol\n (value @s)\n (rotl @s 0)\n",
+        "the address of a symbol",
+    );
+    contains(
+        "rewrite bad_ltu\n (ltu $a $b)\n (ltu (rotl $a 0) $b)\n",
+        "`ltu`",
+    );
+    contains(
+        "rewrite bad_select\n (select (ltu $a $b) $c $d)\n (select (ltu $a $b) (rotl $c 0) $d)\n",
+        "`select`",
+    );
+    let branch = "rewrite other_branch\n (branch (ltu $a #c) @l)\n ";
+    assert_eq!(
+        missing(&format!("{branch}(branch (ne (ltu $a #c) 0) @l)\n")),
+        [""; 0]
+    );
+    contains(
+        &format!("{branch}(branch (ne (rotl $a #c) 0) @l)\n"),
+        "a branch on `ltu`",
+    );
+    // The compiler can swap the operands, so this never ends.
+    contains(
+        &format!("{branch}(branch (gtu #c $a) @l)\n"),
+        "a branch on `ltu`",
+    );
 }
 
 #[test]
