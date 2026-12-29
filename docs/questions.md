@@ -51,19 +51,21 @@ Blocks the fix of `modf`. The list only has what somebody thought of, so there m
 
 ### Q68. The stack pointer as an ordinary result
 
-The second review of the prover found a gap in the check that a rule writes the stack pointer only once. It sees only rules that name the stack pointer. But the compiler can also choose it as the register for `$dst`. In ARM's hand-written rule `add_late`, the first instruction loads a constant into `$dst` and the second one adds to it. If `$dst` is the stack pointer, it holds that constant in between, and an interrupt would write there. Without interrupts, the result is right.
+The second review of the prover found a gap in the check that a rule writes the stack pointer only once. It sees only rules that name the stack pointer. But the compiler can also choose it as the register for `$dst`, above all when it moves the stack pointer at the start and end of a function.
 
-The prover allows this choice of register. Nobody has seen the real compiler make it yet, and the reviewer is trying to.
+- **It really happens, with a rule made for it.** An ARM rule adds 1024 first and then subtracts more. The prover accepts it. In a function with an array of 523,248 bytes, the compiler used it at `-O0` and `-O2`. After the first step, the stack pointer was 1024 bytes too high, so an interrupt would have overwritten the caller's data.
+- **The hand-written rules are safe.** Of all 581, only ARM's `add_late` could do this by the prover's rules, and the compiler never uses it that way, because of another restriction.
+- Without interrupts, the results are right.
 
 [The exact check](decisions.md#the-stack-pointer-inside-a-rule) must therefore look at every register that the compiler can choose. What happens to a rule that is only wrong if its result is in the stack pointer?
 
-- **a. The rule stays, and the compiler never puts its result in the stack pointer (recommended).** `vb generate` gets this from the prover. The code for stack frames then uses another rule or another register. The C++ that obeys this is trusted, and the test with interrupts covers it.
-- **b. The rule is refused.** Simpler, but it probably refuses most of ARM's rules for `select`, because they write their result in two steps. Nobody ever wants such a result in the stack pointer.
+- **a. The rule stays, and the compiler never puts its result in the stack pointer (recommended, also by the reviewer).** `vb generate` gets this from the prover. The code for stack frames then uses another rule or another register. The C++ that obeys this is trusted, and the test with interrupts covers it.
+- **b. The rule is refused.** Simpler, with nothing new to trust. Of the hand-written rules, only `add_late` would go. But an LLM would lose correct rules for ordinary values.
 
 When should the exact check be built?
 
-- **c. Directly after the merge of the prover, and the gap is documented until then (recommended).** The prover is already much stricter than what is on main today, where nothing checks this.
-- **d. Before the merge.** Safer for the text of the documentation, but everything that waits for the prover waits longer.
+- **c. Directly after the merge of the prover, and the gap is documented until then (recommended).** Only a new rule could use the gap, and no LLM writes rules before phase B.
+- **d. Before the merge.** Then everything that waits for the prover waits longer.
 
 Blocks the exact check, and with d also the merge of the prover.
 
