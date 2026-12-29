@@ -28,7 +28,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Choosing instructions | `Rules.cpp`, `LegalizerInfo.cpp` and others in `crates/emit/templates` | [Instruction selection](instruction-selection.md) | Built |
 | Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
-| Work list | `crates/rules/src/select.rs` | [Work list](work-list.md) | A first version |
+| Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built, except for finding out what an ISA can do |
 | Prover | `crates/model/src/sequence.rs` and `isa_spec::claim` are its base | [Prover](prover.md) | Only the base |
 | LLM harnesses | | [Harnesses](harnesses.md) | Not built |
 | Instruction costs | | [Instruction costs](instruction-costs.md) | Proposed |

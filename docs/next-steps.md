@@ -18,7 +18,7 @@ The deterministic parts are built and tested. What is missing is the part that g
 - **The rule format** and its parser, in `crates/rules`. See [rule files](rules.md).
 - **The meaning of every operation** in a rule, in `operation.rs`, as `isa-spec` expressions. The instructions have such expressions too, so both sides of a rule can go to Z3.
 - **A random tester**, `vb check-rules`. It is a quick filter before a proof, and its error messages show the kind of counterexample that the LLM should see.
-- **A list of missing operations**, `RuleSet::missing`.
+- **[The work list](work-list.md)**, `vb work-list`: what the rules do not cover, for all constants, and which rules and instructions cannot be used.
 - **Hand-written rules** for all eight ISAs, in [tests/unproved-rules](../tests/unproved-rules). They are the first test of the prover: it should prove them, or find mistakes in them.
 
 ## 1. Operands that must differ
@@ -40,9 +40,9 @@ This design is decided (28 December 2026). The restriction belongs to the instru
 
 ## 3. Work list
 
-[Its design](work-list.md) makes the list depend on the ISA.
+**State: the list is built.** What is left makes it [depend on the ISA](work-list.md#how-it-works).
 
-**Done when** the tool finds, without help, that OpenRISC can rotate and that Lanai can count ones and zeros, and compiled programs use these instructions. Also, a set of rules without required entries compiles all test programs, and removing any needed rule from it adds an entry.
+**Done when** the tool finds, without help, that OpenRISC can rotate and that Lanai can count ones and zeros, and compiled programs use these instructions. Also, a set of rules only for required entries compiles all test programs, and removing any needed rule from it adds an entry (built).
 
 ## 4. Selection harness
 
