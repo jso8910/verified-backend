@@ -36,6 +36,35 @@ A test is only useful if the expected result does not come from the code that it
 
 They run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
 
+### Benchmark programs
+
+**State: not built.** [Decided](decisions.md#test-programs) on 29 December 2026. The optimization harness improves the code of these programs: Embench and TACLeBench, 76 programs in 44 groups. A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share.
+
+| Group | Embench | TACLeBench |
+|---|---|---|
+| State machine from the same generator | `statemate` | `statemate` |
+| Petri net | `nsichneu` | `petrinet` |
+| AES | `nettle-aes` | `rijndael_enc`, `rijndael_dec` |
+| Cryptographic hashes | `md5sum`, `nettle-sha256` | `md5`, `sha` |
+| ADPCM sound |  | `adpcm_enc`, `adpcm_dec`, `g723_enc` |
+| GSM sound |  | `gsm_enc`, `gsm_dec` |
+| Huffman coding | `huffbench` | `huff_enc`, `huff_dec` |
+| Matrix multiplication | `matmult-int` | `matrix1` |
+| Linear equations and matrix inversion | `ud` | `ludcmp`, `minver` |
+| Sorting | `wikisort`, `sglib-combined` | `bsort`, `insertsort`, `bitonic`, `quicksort` |
+| The same mathematics library |  | `cosf`, `cubic`, `isqrt` |
+| Degrees and radians |  | `deg2rad`, `rad2deg` |
+| Signal filters, and the transform that `edn` also has | `edn` | `fir2dim`, `iir`, `filterbank`, `lms`, `complex_updates`, `jfdctint`, `fmref` |
+| Small recursive functions |  | `fac`, `recursion` |
+| Parts of the same JPEG library |  | `cjpeg_transupp`, `cjpeg_wrbmp` |
+
+The other 29 programs are groups of their own:
+
+- **Embench:** `aha-mont64`, `crc32`, `depthconv`, `picojpeg`, `qrduino`, `slre`, `tarfind`, `xgboost`
+- **TACLeBench:** `lift`, `powerwindow`, `binarysearch`, `bitcount`, `countnegative`, `fft`, `pm`, `prime`, `st`, `ammunition`, `anagram`, `audiobeam`, `dijkstra`, `epic`, `h264_dec`, `mpeg2`, `ndes`, `susan`, `cover`, `duff`, `test3`
+
+Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are left out, because they are made of several tasks. `md5sum` runs only on little-endian ISAs.
+
 ### Speed and size
 
 These tests also write the number of executed instructions and the size of each program to `*.quality` files. `scripts/compare-quality.sh BEFORE AFTER` compares two runs. Executed instructions are not time.

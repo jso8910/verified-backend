@@ -366,7 +366,13 @@ Decided on 29 December 2026. Not built. Besides [our own programs and Embench](t
 - **[TACLeBench](https://github.com/tacle/tacle-bench)** joins Embench as the benchmark. The documentation names its licenses, and its programs are not copied into this repository.
 - **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own in phase B. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
 - **Every program runs on all eight ISAs before it joins the benchmark.** Compiling is not enough. The time of each one is recorded. If a submission would take too long to measure, Claude proposes which programs to leave out.
-- **The hidden half** is chosen at random and written down before the first run. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](questions.md#q28-groups-of-similar-programs) are open.
+- **The hidden half** is chosen at random and written down before the first run. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](testing.md#benchmark-programs) are decided. Also:
+  - Each group is marked as mostly integer or mostly floating point, by measuring how much of its time is spent in the floating-point library functions.
+  - The choice is random, but both halves have about the same number of each kind, and a similar mix of short and long programs. The random seed is recorded.
+  - It is made once, for all ISAs and runs, after programs were left out that execute too few instructions or are too slow. Claude measures first, then proposes both limits.
+- **The geometric mean** first combines the programs inside each group, then the groups. It is shown for all groups, and also separately for integer and floating-point groups, because the latter mostly run the same library functions.
+- **The programs in `tests/c`** do not count in the mean. They test correctness, and agents can still see their numbers.
+- **Is the benchmark representative?** The compiler gets optimized for it, so it matters a lot. Claude evaluates whether these programs are like the ones that the compiler will compile, before the first full run of the optimization harness, and proposes more if they are not. More programs can be added later too.
 
 ## Development †
 

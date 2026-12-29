@@ -12,6 +12,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **In progress:** wave 1, units 1 to 3, each with a subagent.
 - **Next:** review and merge them, then wave 2.
 - **Also to do before phase B:** propose a table of instruction costs for each ISA. Add [GCC's tests and TACLeBench](decisions.md#test-programs), and [ignore prefetching](decisions.md#applying-rules-), after unit 3, which changes the same files.
+- **Also to do before phase C:** evaluate [whether the benchmark is representative](decisions.md#test-programs), and propose limits for programs that are too short or too slow.
 
 ### Plan for phase A
 
@@ -41,7 +42,6 @@ All are in [questions](questions.md), with options, a recommendation and what th
 
 | Questions | Block |
 |---|---|
-| [Q28](questions.md#q28-groups-of-similar-programs), groups of similar programs | The choice of hidden programs, in phase B |
 | [Q18](questions.md#q18-models-and-repetitions), models and repetitions | Step 5. The designer put it off. |
 
 ## 3. Instructions
@@ -202,6 +202,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [a future wish](next-steps.md#future-wishes), a tool that finds these costs. Not to be built now.
 - 29 December 2026, Q26: [test programs](decisions.md#test-programs)
 - 29 December 2026, Q27: [prefetching is ignored](decisions.md#applying-rules-)
+- 29 December 2026, Q28: [groups of programs and the hidden half](decisions.md#test-programs), and evaluating whether the benchmark is representative
 
 ## 5. Merged pull requests
 
