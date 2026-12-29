@@ -411,10 +411,9 @@ impl Wants<'_> {
 
     /// `copyRegister` in `FrameLowering.cpp` needs instructions that use no other
     /// register. LLVM makes most of these copies while it expands
-    /// pseudo-instructions. The one for the frame pointer is part of the
-    /// prologue and the epilogue. `selectCopy` in `InstructionSelector.cpp` still can choose
-    /// registers for copies of the stack pointer, so those only copy it to and from
-    /// the frame pointer later.
+    /// pseudo-instructions. `selectCopy` in `InstructionSelector.cpp` still can
+    /// choose registers for copies of the stack pointer, so those only copy it to
+    /// and from the frame pointer later, in the prologue and epilogue.
     fn copies(&mut self) {
         let registers = &self.model.abi.registers;
         let (sp, fp) = (registers.stack_pointer, registers.frame_pointer);

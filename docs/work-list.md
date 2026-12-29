@@ -85,6 +85,16 @@ After LLVM has chosen registers, a rule often cannot get another one. So these e
 | An address, and every load and store, at any distance from both | As many as they need |
 | The address of a far jump | One |
 
+Before LLVM expands pseudo-instructions, a rule may change flags, because none are in use between two instructions. [Later, fewer rules apply](prover.md#what-the-compiler-relies-on-besides-the-proofs), and the list follows this too:
+
+| Entry | When | Which rules do not count |
+|---|---|---|
+| A copy of a register, except those of the stack pointer | While LLVM expands pseudo-instructions | Those that become a pseudo-instruction, or that change a reserved register besides their result |
+| The address of a far jump, and storing and loading the registers that it borrows | After that | These, and those that change a flag which some rule passes between its instructions |
+| All others | Before | None |
+
+A far jump borrows the first two registers that are not reserved. So the frame pointer is only borrowed in functions that do not need one.
+
 An entry has one of three states:
 
 - **Covered:** the compiler can always do it with these rules.
@@ -102,6 +112,8 @@ For every rewrite that LLVM can lead to, the list also checks the program that t
 - **Rewrites that never end** are an error, if the same rewrite happens again and again with the same constants.
 - **Rewrites that may end** are followed for 20 steps. After that the list warns that it could not decide. An example is an addition of a large constant that becomes many of small ones.
 
+If a rule changes an operand in the middle of a pseudo-instruction, the operand must be copied there without changing anything else. The list asks for such a copy only for the rules that frame entries use. `vb check-rules` and `vb generate` check it for all rules, and [refuse](rules.md#what-the-tool-works-out-itself) those that need a copy that is not there. So `vb work-list` alone can call a list complete that `vb generate` refuses. Whether the list should show this too is open ([question 112](questions.md)).
+
 ### Warnings
 
 - **A rule that is never used**, because other rules always come before it, or because LLVM never makes its pattern and no rewrite does. The first is decided for all constants, but only for the rule's own pattern and for rules that can use the same registers. So some of these rules are not found.
@@ -115,6 +127,7 @@ The list names those that no rule can use, with the reason:
 
 - **It has an effect that the ISA specification does not describe.** The reason gives this effect, such as "it locks the memory bus between the load and the store".
 - **It needs two different registers for operands that it only reads.** LLVM cannot guarantee that. No known ISA has such an instruction.
+- **It accesses memory, but the specification leaves this out** whatever registers a rule uses, because [a register that never changes](target-model.md#accesses-that-a-specification-leaves-out) is part of its encoding. No known ISA has such an instruction. If only some registers do this, rules can use it with others, and the list does not mention it.
 
 It also names those that rules can only use with care, because the manual leaves some cases undefined, such as a division by 0 on OpenRISC. A rule must [avoid these cases](rules.md#what-the-tool-works-out-itself).
 
@@ -146,6 +159,7 @@ An entry has:
 ### What it does not decide
 
 - **What is only slow.** An optional entry is shown as open, but not whether this ISA could do better.
+- **Pseudo-instructions after register allocation.** The generator tells LLVM a little more about which of their registers must differ than the list knows. So a frame entry could count as covered with such a rule, and the compiler still reports an error.
 - **Many registers at once.** The compiler keeps three slots in the stack frame for registers that an address needs. The list does not count how many a rule needs at the same time.
 - **Which larger patterns are useful.** That is phase 3.
 

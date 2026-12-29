@@ -4,7 +4,9 @@ mod common;
 
 use std::{collections::BTreeMap, sync::LazyLock};
 
+use isa_abi::{Abi, registers::Preservation};
 use isa_spec::{
+    bit::Bit,
     evaluator::State,
     isa_specification::fields_differ,
     machine::Machine,
@@ -861,6 +863,94 @@ fn registers_that_must_differ() {
         "`ADD`: it needs two different registers for `ra` and `rb`, which it only reads. LLVM \
          cannot guarantee this, because both can be the same value",
     );
+}
+
+/// A form can lose its access to memory whatever a rule writes, if the register that
+/// never changes is part of its encoding.
+#[test]
+fn the_work_list_names_lost_accesses() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let mut model = TargetModel::derive(&machine, &abi).unwrap();
+    let reason = |model: &TargetModel| {
+        let list = WorkList::new(model, &RuleSet::parse(model, "").unwrap()).unwrap();
+        let mut instructions = list.instructions.into_iter();
+        let load = instructions.find(|instruction| instruction.name == "LW")?;
+        assert!(!load.is_usable);
+        Some(load.reason)
+    };
+    assert_eq!(reason(&model), None);
+    let mut forms = model.syntax.forms.iter_mut();
+    let load = forms.find(|form| form.form.name == "LW").unwrap();
+    let mut operands = load.operands.iter();
+    let rd = operands.position(|o| o.operand.name == "rd").unwrap();
+    let last = load.pattern.len() - 1;
+    for bit in load.operands.remove(rd).bits {
+        load.pattern.bits[last - bit] = Bit::Low;
+    }
+    let expected = model::lost_access(load);
+    assert_eq!(reason(&model), Some(expected));
+}
+
+/// What the compiler can use after LLVM has expanded pseudo-instructions depends on
+/// the roles of registers.
+#[test]
+fn rules_after_expansion() {
+    let text = include_str!("../../../tests/unproved-rules/toyshort.rules");
+    let instead_of = |names: &[&str], rules: &str| {
+        let is_named = |rule: &&str| rule.lines().any(|line| names.contains(&line));
+        let others = text.split("\n\n").filter(|rule| !is_named(rule));
+        format!("{}\n\n{rules}\n", others.collect::<Vec<_>>().join("\n\n"))
+    };
+    let (machine, abi) = toyshort();
+    let list = |abi: &Abi, text: &str| {
+        let model = TargetModel::derive(&machine, abi).unwrap();
+        (missing(&model, text), warnings(&model, text))
+    };
+
+    // LLVM does not know when a reserved flag is in use.
+    let with_flags = "select copy_with_flags\n (copy $a)\n MOV rd=$dst rs=$a\n CMP rs=$a rb=$a\n\n";
+    let copy = instead_of(&["select copy"], with_flags);
+    let mut reserved = abi.clone();
+    let flags = reserved.registers.roles.iter_mut();
+    for role in flags.filter(|role| role.register.width == 1) {
+        role.preservation = Preservation::Reserved;
+    }
+    assert_eq!(list(&abi, &copy).0, [""; 0]);
+    assert_eq!(list(&reserved, &copy).0, ["a copy of a register"]);
+
+    // A rule that always comes later is needed all the same if the first one
+    // cannot be used everywhere.
+    let clean = "select copy_twice\n (copy $a)\n MOV rd=$t rs=$a\n MOV rd=$dst rs=$t\n\n";
+    let is_unused = |rules: [&str; 2], name: &str| {
+        let (_, warnings) = list(&abi, &instead_of(&["select copy"], &rules.concat()));
+        warnings.iter().any(|warning| warning.rule == name)
+    };
+    assert!(!is_unused([with_flags, clean], "copy_twice"));
+    assert!(is_unused([clean, with_flags], "copy_with_flags"));
+
+    // A far jump borrows the first two registers. The first gets the address. In
+    // a function with a frame pointer, that one is not borrowed.
+    let one = |register: &str| {
+        format!(
+            "select symbol_{register}\n (value @s) -> {register}\n \
+             LDPC rd={register} target=pool(@s)\n\n"
+        )
+    };
+    let any = "select symbol\n (value @s)\n LDPC rd=$t target=pool(@s)\n \
+         MOV rd=$u rs=$t\n MOV rd=$dst rs=$u\n\n";
+    let symbols = |rules: &str| {
+        let rules = [any, rules].concat();
+        instead_of(&["select symbol", "select symbol_with_flags"], &rules)
+    };
+    let mut fp_first = abi.clone();
+    fp_first.registers.roles[..8].rotate_right(1);
+    let far_jump = "the address of a far jump";
+    assert_eq!(list(&abi, &symbols(&one("r0"))).0, [""; 0]);
+    assert_eq!(list(&abi, &symbols(&one("r7"))).0, [far_jump]);
+    assert_eq!(list(&fp_first, &symbols(&one("r0"))).0, [far_jump]);
+    assert_eq!(list(&fp_first, &symbols(&one("r7"))).0, [far_jump]);
+    let both = [one("r0"), one("r7")].concat();
+    assert_eq!(list(&fp_first, &symbols(&both)).0, [""; 0]);
 }
 
 /// Changes an instruction so that two of its fields must differ.
