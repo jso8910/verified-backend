@@ -129,7 +129,7 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
     let mut counts = [0; 5];
     for rule in &set.rules {
         let start = Instant::now();
-        let answer = prover::prove(model, rule, limit);
+        let answer = prover::decide(model, rule, limit);
         let (kind, answer) = match answer {
             Ok(Answer::Proved) => (0, "proved".into()),
             Ok(Answer::Wrong(example)) => (1, format!("wrong: {example}")),
@@ -144,7 +144,7 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
     let [proved, wrong, unknown, unsupported, errors] = counts;
     let summary = format!(
         "{proved} proved, {wrong} wrong, {unknown} unknown, {unsupported} unsupported, \
-         {errors} errors, with a limit of {limit:?} for each rule"
+         {errors} errors, with a limit of {limit:?} for the solver and each rule"
     );
     if proved < set.rules.len() {
         return Err(summary);

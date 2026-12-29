@@ -1,12 +1,17 @@
 #![allow(dead_code)] // Each test file uses a part of this.
 //! Rules for a target, and what the random tester and the prover say about them.
-use std::time::Duration;
+pub mod results;
+
+use std::time::{Duration, Instant};
 
 use isa_abi::Abi;
 use isa_spec::{isa_specification::Instruction, machine::Machine};
 use model::TargetModel;
 use prover::{Answer, prove};
-use rules::{RuleSet, test::test};
+use rules::{
+    Rule, RuleSet,
+    test::{Failure, test},
+};
 
 pub const RUNS: usize = 1000;
 pub const LIMIT: Duration = Duration::from_secs(60);
@@ -42,6 +47,57 @@ impl Target for &TargetModel<'_> {
     }
 }
 
+/// The prover's error if no inputs fit a rule.
+pub const NEVER: &str = "it can never apply";
+
+/// What the random tester and the solver say about a rule, and how long each took.
+pub struct Both {
+    pub tested: Result<(), Failure>,
+    pub proved: Result<Answer, String>,
+    pub times: [Duration; 2],
+}
+
+/// Asks the random tester and the solver about a rule. Both always run, so
+/// that each shows mistakes of the other. The error says how they contradict each
+/// other. Then one of them is wrong, and `docs/prover.md` says what to do.
+pub fn both(
+    model: &TargetModel,
+    rule: &Rule,
+    runs: usize,
+    limit: Duration,
+) -> Result<Both, String> {
+    let start = Instant::now();
+    let tested = test(model, rule, runs);
+    let middle = Instant::now();
+    let proved = prove(model, rule, limit);
+    let times = [middle - start, middle.elapsed()];
+    match contradiction(&tested, &proved) {
+        Some(what) => Err(format!(
+            "{what}: tested {tested:?}, proved {proved:?}, {rule:?}"
+        )),
+        None => Ok(Both {
+            tested,
+            proved,
+            times,
+        }),
+    }
+}
+
+/// Why both answers cannot be right.
+pub fn contradiction(
+    tested: &Result<(), Failure>,
+    proved: &Result<Answer, String>,
+) -> Option<&'static str> {
+    match (tested, proved) {
+        (Err(Failure::Example(_)), Ok(Answer::Proved)) => Some("a proved rule is wrong"),
+        (Err(Failure::Error(_)), Ok(Answer::Proved)) => Some("the tester cannot run a proved rule"),
+        (Ok(()) | Err(Failure::Example(_)), Err(never)) if never == NEVER => {
+            Some("a rule that can never apply did")
+        }
+        _ => None,
+    }
+}
+
 /// Reads rules, and tests and proves each one. The error is the tester's.
 #[track_caller]
 pub fn check(target: impl Target, text: &str) -> Result<(), String> {
@@ -49,18 +105,19 @@ pub fn check(target: impl Target, text: &str) -> Result<(), String> {
         let set = RuleSet::parse(model, text)?;
         let mut rules = set.rules.iter();
         rules.try_for_each(|rule| {
-            let tested = test(model, rule, RUNS);
-            let proved = prove(model, rule, LIMIT);
+            let Both { tested, proved, .. } = both(model, rule, RUNS, LIMIT).unwrap();
             match (&tested, &proved) {
                 (Ok(()), Ok(Answer::Proved)) => {}
-                (Err(_), Ok(Answer::Wrong(_) | Answer::Unsupported(_))) => {}
-                (Err(error), Err(never))
-                    if error.contains("applied to none") && never.contains("never apply") => {}
+                (
+                    Err(Failure::Example(_) | Failure::NeverApplied(_)),
+                    Ok(Answer::Wrong(_) | Answer::Unsupported(_)),
+                ) => {}
+                (Err(Failure::NeverApplied(_)), Err(never)) if never == NEVER => {}
                 // Both read the rule in the same way.
-                (Err(error), Err(same)) if error == same => {}
+                (Err(Failure::Error(error)), Err(same)) if error == same => {}
                 _ => panic!("{}: tested {tested:?}, proved {proved:?}", rule.name),
             }
-            tested
+            tested.map_err(|failure| failure.to_string())
         })
     })
 }

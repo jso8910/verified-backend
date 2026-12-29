@@ -1,6 +1,6 @@
 # Prover
 
-**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file. The limit is for one rule. It has no default yet.
+**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file. The limit is for the solver and one rule. It has no default yet.
 
 Not built: stored proofs, and with them `vb generate` without `--allow-unproved`, `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-).
 
@@ -32,6 +32,16 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 | `crates/rules/src/registers.rs` | Says which registers LLVM can choose. The random tester uses it too. |
 | [`model::sequence`](target-model.md#sequences-of-instructions) | Turns instructions into expressions. It shows that they meet their requirements, for example that no division reaches a case that the manual leaves undefined, and never assumes it. |
 | [`isa_spec::claim`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md) | Asks Z3 whether an expression is always true, under assumptions and within a time limit |
+
+### Random inputs come first
+
+`vb prove` first runs a rule on up to 1000 random inputs, for at most one second. It uses the [random tester](rules.md) with a fixed seed, so a rule always gets the same inputs. If they show that the rule is wrong, the answer is that example, and the solver does not run. This finds most mistakes in milliseconds.
+
+Random inputs never make a rule count as proved. In all other cases the solver decides, also if the rule applied to none of the inputs or the second was over. If the tester cannot run a rule at all, and the solver calls it proved, the answer is an error.
+
+On a busy computer, the second can be over before all 1000 inputs. Then the same wrong rule can be "wrong" in one run, and "unknown" in another in which the solver has too little time as well. This can never turn an answer into "proved". In the tests that [compare both](#comparing-random-inputs-with-the-solver), only the number of inputs counts, and not the time.
+
+`decide` in `crates/prover` does this. `prove` is the solver alone.
 
 ### What a proof of a `select` rule shows
 
@@ -132,7 +142,7 @@ Z3 can take hours to compare two products. Before it gets a claim, `crates/model
 An attempt has one of four answers, and only the first one lets a rule be used:
 
 - **Proved.**
-- **Wrong**, with a counterexample: registers, constants, memory, and what each side gave. The tool runs the counterexample in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
+- **Wrong**, with a counterexample: registers, constants, memory, and what each side gave. It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
 - **Unknown**, because of a timeout. The [steps for timeouts](decisions.md#proof-timeouts-) come next.
 - **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
 
@@ -169,11 +179,60 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | `cargo test -p rules --test proofs` | At least one wrong rule for each row of [the table above](#what-needs-care), for each way in which an undefined result spreads, and for each kind of thing that a rule may not change. The random tester and the prover must agree about each. Also the facts that `Rules.cpp` uses and no rule mentions. |
 | `cargo test -p rules --test reviewed` | About 180 rules from a review, most of them wrong for few inputs, each with the right answer. The review was done by another agent (Claude), which also compared 50,997 random rules with a runner of its own. |
 | `cargo test -p rules --test rules` | The random tester's own tests. The prover gets the same rules, and must agree. |
-| `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. A proved one must pass the random tester. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |
+| `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. [Both the random tester and the solver](#comparing-random-inputs-with-the-solver) decide about each. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |
 | `cargo test -p cli --test generate` | A rule set in which every copy changes flags is refused if a rule needs a copy between its instructions |
 | `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. Long jumps also keep the frame pointer. An instruction that reads flags too early is an error. |
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
+
+### Comparing random inputs with the solver
+
+In these tests, the random tester and the solver always both run, and `both` in `crates/rules/tests/common` compares them. The most important one is `changes`: it gets the hand-written rules with one small change each, most of them wrong. A test fails if
+
+- random inputs show that a rule is wrong, and the solver calls it proved,
+- a rule applied to random inputs, and the solver says that it can never apply, or
+- the tester cannot run a rule that the solver calls proved.
+
+**Then stop all other work and tell the designer.** Either the prover or the tester has a mistake. Find out which one, but [change neither before the designer answers](decisions.md#random-inputs-and-the-prover).
+
+`changes` prints how often each pair of answers came. If the solver was too slow, its answer is "unknown", which never counts as agreement and has a line of its own.
+
+A fixed selection runs with the normal tests. Run all changes whenever the prover, the solver or the model of the instructions changes, one ISA at a time:
+
+`VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test changes ISA::all_changed_rules -- --ignored --nocapture`
+
+This run writes a line with both answers for each changed rule to `target/changed-rules/ISA.txt`, as soon as it has them. If it was stopped, the same command continues there. The file belongs to one commit, one seed and the same limits, and is refused for any other. So everything must be committed first. After a contradiction, no new rule starts, and the run also does not continue later.
+
+**This cannot find mistakes in what both sides share.** Both would be wrong in the same way:
+
+| Shared part | Where |
+|---|---|
+| What each instruction does, and when it is undefined | The ISA specifications in `isa-spec` |
+| Registers, relocations and conventions of the ABI | `isa-abi`, and the ABI in each ISA specification |
+| Which registers an instruction names and writes, its size, delay slots and operands | The [target model](target-model.md) |
+| How a rule file is read, and which rules are refused | `parse.rs`, `check.rs` |
+| What operations mean | `operation.rs` |
+| When a pattern or replacement is undefined, and what it accesses | `tree.rs` |
+| Which registers LLVM can choose | `registers.rs` |
+| Where a word near the code can be | `pool_address` in `check.rs` |
+| What a rule may change besides its result | The implicit writes in the target model |
+
+These parts exist twice, so the comparison tests them:
+
+| Part | Random tester | Solver |
+|---|---|---|
+| Calculating an expression | The evaluator of `isa-spec` | The translation to Z3, and Z3 |
+| Conditions and numbers in a rule | `Number::evaluate` | `Unknowns` in `number.rs` |
+| Which numbers an operand can hold | `select.rs` | `fits.rs` |
+| Bits of an instruction and its operands | Encodes and decodes it | `crates/model/src/form.rs` |
+| What the linker writes | `Relocation::apply` in `isa-abi` | `crates/model/src/relocation.rs` |
+| Several instructions after each other | Runs them | `crates/model/src/sequence.rs` |
+
+Some mistakes only the solver can see. The random tester keeps each value in one register, so it never tries [new registers for each instruction](#which-registers-a-proof-is-about). Its stack pointer is always aligned. It also rarely finds a mistake for a few inputs among billions.
+
+The evaluator also confirms each counterexample of the solver. So if the evaluator is wrong, a wrong counterexample can look right. This never makes a rule count as proved.
+
+### Results
 
 On 29 December 2026, 578 of the 581 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. On a very busy computer, the median time of a proof was 0.4 seconds, and the slowest took 6.6. With a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 

@@ -93,7 +93,8 @@ fn prints_an_answer_for_every_rule() {
     for (rule, seconds, answer, count) in [
         (wrong, "60", "wrong: ", "1 wrong"),
         (never, "60", "error: it can never apply", "1 errors"),
-        (wrong, "0", "unknown: ", "2 unknown"),
+        // Random inputs show the mistake without the solver, but prove nothing.
+        (wrong, "0", "wrong: ", "0 proved, 1 wrong, 1 unknown"),
     ] {
         let (is_success, text, error) = prove(format!("{sum}\n{rule}"), seconds);
         assert!(!is_success && text.contains(answer), "{text}{error}");

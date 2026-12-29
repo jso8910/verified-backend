@@ -267,8 +267,11 @@ impl<'q> Question<'q> {
         });
         match case {
             Ok(case) => match case.clone().mistake(self.model, self.rule) {
-                Some(mistake) => Failure::Wrong(mistake),
-                None => Failure::Error(format!(
+                Ok(Some(mistake)) => Failure::Wrong(mistake),
+                Err(error) => Failure::Error(format!(
+                    "the evaluator cannot run a counterexample: {error}"
+                )),
+                Ok(None) => Failure::Error(format!(
                     "the prover has a mistake: the evaluator finds nothing wrong for its \
                      counterexample {case:?}"
                 )),

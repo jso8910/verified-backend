@@ -10,13 +10,17 @@ use isa_spec::instruction_semantics::{
     read_fixed_register, read_memory, read_register_field, register_field, select, sub,
 };
 use model::TargetModel;
-use prover::{Answer, prove};
+use prover::{Answer, decide, prove};
 use rules::{
     RuleSet,
     operation::{OPERATIONS, Operation},
+    test::{Failure, test, test_within},
 };
 
-use common::{LIMIT, Target, fails, instruction, passes, toyflags, toymin, toyshort};
+use common::{
+    LIMIT, NEVER, RUNS, Target, contradiction, fails, instruction, passes, toyflags, toymin,
+    toyshort,
+};
 
 /// The prover's answer about one rule.
 #[track_caller]
@@ -795,4 +799,75 @@ fn loads_that_a_specification_leaves_out() {
         riscv(),
         &add("ADD rd=zero rs1=$a rs2=$b", "ADD rd=$dst rs1=$a rs2=$b"),
     );
+}
+
+/// Random inputs answer first, but never say that a rule is right.
+#[test]
+fn random_inputs_come_first() {
+    let answer = |text: &str, limit| {
+        toymin().with(|model| {
+            let set = RuleSet::parse(model, text).unwrap();
+            let rule = &set.rules[0];
+            let tested = test(model, rule, RUNS);
+            // The inputs are the same ones every time.
+            assert_eq!(tested, test(model, rule, RUNS));
+            let hurried = test_within(model, rule, RUNS, Duration::ZERO);
+            assert_eq!(hurried, Err(Failure::Timeout));
+            (tested, decide(model, rule, limit).unwrap())
+        })
+    };
+
+    // Without time for the solver, there is an answer only if the rule is wrong.
+    let wrong = "select wrong\n (sub $a $b)\n ADD rd=$dst ra=$a rb=$b";
+    let (tested, decided) = answer(wrong, Duration::ZERO);
+    let Err(Failure::Example(example)) = tested else {
+        panic!("{tested:?}");
+    };
+    assert_eq!(decided, Answer::Wrong(example));
+    let right = "select right\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
+    let (tested, decided) = answer(right, Duration::ZERO);
+    assert_eq!(tested, Ok(()));
+    assert!(matches!(decided, Answer::Unknown(_)), "{decided:?}");
+    assert_eq!(answer(right, LIMIT), (Ok(()), Answer::Proved));
+
+    // Random inputs miss this one, and the solver does not.
+    let rare = "rewrite rare\n (add $a $b)\n (select (eq $a 0x12345678) 0 (add $a $b))";
+    let (tested, decided) = answer(rare, LIMIT);
+    assert_eq!(tested, Ok(()));
+    is_wrong(Ok(decided), &["$a = 0x12345678"]);
+}
+
+/// What must stop all work, because the tester or the prover has a mistake.
+#[test]
+fn contradictions() {
+    let passed = Ok(());
+    let example = Err(Failure::Example("example".into()));
+    let never_applied = Err(Failure::NeverApplied("range".into()));
+    let error = Err(Failure::Error("stuck".into()));
+    let proved = Ok(Answer::Proved);
+    let wrong = Ok(Answer::Wrong("example".into()));
+    let unknown = Ok(Answer::Unknown("time".into()));
+    let never = Err(NEVER.to_owned());
+
+    for (tested, answer) in [
+        (&example, &proved),
+        (&error, &proved),
+        (&example, &never),
+        (&passed, &never),
+    ] {
+        let found = contradiction(tested, answer);
+        assert!(found.is_some(), "{tested:?} {answer:?}");
+    }
+    // Random inputs can miss a mistake, and the solver can be too slow.
+    for (tested, answer) in [
+        (&passed, &proved),
+        (&never_applied, &proved),
+        (&passed, &wrong),
+        (&passed, &unknown),
+        (&example, &wrong),
+        (&example, &unknown),
+        (&never_applied, &never),
+    ] {
+        assert_eq!(contradiction(tested, answer), None);
+    }
 }

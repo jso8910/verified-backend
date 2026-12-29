@@ -6,13 +6,15 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     fmt::{self, Display, Formatter},
+    time::{Duration, Instant},
 };
 
 use isa_abi::elf::{ByteOrder, Formula};
 use isa_spec::{
     bit::BitPattern,
     evaluator::{
-        Fault, PcConvention, PreparedInstruction, ReadState, State, evaluate_with_endianness,
+        EvalError, Fault, PcConvention, PreparedInstruction, ReadState, State,
+        evaluate_with_endianness,
     },
     instruction_semantics::{Expr, constant, read_memory},
     isa_specification::{ArchitecturalRegister, DecodeIndex},
@@ -26,7 +28,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 use crate::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step,
     check::pool_address,
-    number::Constants,
+    number::{Constants, Number},
     operation::Meaning,
     registers::{Assignment, Registers},
     select::{allows, operand_value},
@@ -36,36 +38,85 @@ use crate::{
 /// How many random inputs to try for each one that a rule applies to.
 const ATTEMPTS: usize = 5000;
 
+/// Every run gets the same inputs.
+pub const SEED: u64 = 1;
+
+/// Why a rule did not pass. Only an example says that the rule is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The rule is wrong for the inputs in this text.
+    Example(String),
+    /// It applied to none of the inputs.
+    NeverApplied(String),
+    /// The time was up before the last run.
+    Timeout,
+    /// The tester could not calculate something. Neither side is to blame.
+    Error(String),
+}
+
+impl Display for Failure {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match self {
+            Self::Example(text) => f.write_str(text),
+            Self::NeverApplied(reason) => {
+                write!(f, "it applied to none of {ATTEMPTS} inputs: {reason}")
+            }
+            Self::Timeout => f.write_str("the random tests took too long"),
+            Self::Error(error) => write!(f, "the random tester cannot run it: {error}"),
+        }
+    }
+}
+
 /// Why a run gave no result.
 enum Stop {
     /// The rule does not apply to these inputs.
     Skip(String),
+    /// The rule is wrong for these inputs.
     Mistake(String),
+    /// See [`Failure::Error`].
+    Error(String),
 }
 
+/// Whatever fails without a word about the rule is an error of the tester.
 impl From<String> for Stop {
-    fn from(mistake: String) -> Self {
-        Self::Mistake(mistake)
+    fn from(error: String) -> Self {
+        Self::Error(error)
     }
 }
 
 /// Runs a rule on `runs` inputs. The error describes the first difference.
-pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<(), String> {
-    let registers = Registers::new(model, rule)?;
+pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<(), Failure> {
+    test_within(model, rule, runs, Duration::MAX)
+}
+
+/// Like [`test`], but stops after about `limit`. The inputs are the same ones every
+/// time, but how many of them there is time for depends on the computer.
+pub fn test_within(
+    model: &TargetModel,
+    rule: &Rule,
+    runs: usize,
+    limit: Duration,
+) -> Result<(), Failure> {
+    let start = Instant::now();
+    let registers = Registers::new(model, rule).map_err(Failure::Error)?;
     let decoder = model.machine.isa.decode_index();
-    let mut rng = StdRng::seed_from_u64(1);
+    let mut rng = StdRng::seed_from_u64(SEED);
     for _ in 0..runs {
         let mut skips = 0;
         loop {
-            let assignment = registers.assign(&mut rng)?;
+            if start.elapsed() >= limit {
+                return Err(Failure::Timeout);
+            }
+            let assignment = registers.assign(&mut rng).map_err(Failure::Error)?;
             let case = Case::random(model, rule, assignment, &mut rng);
             let Err(stop) = case.run(model, &decoder, rule, &mut rng) else {
                 break;
             };
             match stop {
-                Stop::Mistake(mistake) => return Err(mistake),
+                Stop::Mistake(mistake) => return Err(Failure::Example(mistake)),
+                Stop::Error(error) => return Err(Failure::Error(error)),
                 Stop::Skip(reason) if skips == ATTEMPTS => {
-                    return Err(format!("it applied to none of {ATTEMPTS} inputs: {reason}"));
+                    return Err(Failure::NeverApplied(reason));
                 }
                 Stop::Skip(_) => skips += 1,
             }
@@ -194,12 +245,13 @@ impl Case {
     }
 
     /// What a rule does wrong here, in words. `None` if both sides agree, or if
-    /// the rule does not apply.
-    pub fn mistake(self, model: &TargetModel, rule: &Rule) -> Option<String> {
+    /// the rule does not apply. The error is one of the tester.
+    pub fn mistake(self, model: &TargetModel, rule: &Rule) -> Result<Option<String>, String> {
         let decoder = model.machine.isa.decode_index();
-        match self.run(model, &decoder, rule, &mut StdRng::seed_from_u64(1)) {
-            Err(Stop::Mistake(mistake)) => Some(mistake),
-            Err(Stop::Skip(_)) | Ok(()) => None,
+        match self.run(model, &decoder, rule, &mut StdRng::seed_from_u64(SEED)) {
+            Err(Stop::Mistake(mistake)) => Ok(Some(mistake)),
+            Err(Stop::Skip(_)) | Ok(()) => Ok(None),
+            Err(Stop::Error(error)) => Err(error),
         }
     }
 }
@@ -325,6 +377,14 @@ impl Run<'_> {
         inputs.join(", ")
     }
 
+    /// A rule must not use a number that has no value, such as a shift by 64.
+    fn number(&self, number: &Number) -> Result<u32, Stop> {
+        let value = number.evaluate(&self.case.constants);
+        let value =
+            value.map_err(|error| Stop::Mistake(format!("{error}, for {}", self.inputs())))?;
+        Ok(value as u32)
+    }
+
     fn name(&self, register: ArchitecturalRegister) -> &str {
         let role = self.model.abi.registers.get(register);
         role.map_or("the PC", |role| &role.name)
@@ -431,10 +491,10 @@ impl Run<'_> {
             let bits = word_to_bits(word.into(), form.pattern.len());
             let decoded = self.decoder.decode(&bits).ok_or_else(|| {
                 let name = &form.form.name;
-                format!(
+                Stop::Mistake(format!(
                     "`{name}`: {word:#x} is not an instruction, for {}",
                     self.inputs()
-                )
+                ))
             })?;
             let prepared = PreparedInstruction::for_machine(&decoded, machine);
             let prepared = prepared.map_err(|e| e.to_string())?;
@@ -445,15 +505,24 @@ impl Run<'_> {
             };
             let text = || format!("`{}` for {}", form.form.name, self.inputs());
             // The behavior of the pattern is defined for these inputs.
+            let failed = |error: EvalError| {
+                let message = format!("{}: {error}", text());
+                match error {
+                    // It uses other memory than the pattern or a wrong address, or
+                    // the instruction makes no sense for these operands.
+                    EvalError::Memory { .. }
+                    | EvalError::ConflictingMemoryWrite { .. }
+                    | EvalError::ConflictingRegisterWrite { .. } => Stop::Mistake(message),
+                    _ => Stop::Error(message),
+                }
+            };
             let undefined = convention.undefined(&prepared, &state);
-            if let Some(reason) = undefined.map_err(|e| format!("{}: {e}", text()))? {
+            if let Some(reason) = undefined.map_err(failed)? {
                 let mistake = format!("the manual does not define {} if {reason}", text());
                 return Err(Stop::Mistake(mistake));
             }
             let mut watched = Watched::new(&mut state);
-            target = convention
-                .step(&prepared, &mut watched)
-                .map_err(|e| format!("{}: {e}", text()))?;
+            target = convention.step(&prepared, &mut watched).map_err(failed)?;
             let Watched {
                 registers: changed,
                 accesses,
@@ -574,7 +643,7 @@ impl Run<'_> {
                 }
                 Operand::Pool(value) => {
                     let value = match value {
-                        PoolValue::Number(number) => number.evaluate(&self.case.constants)? as u32,
+                        PoolValue::Number(number) => self.number(number)?,
                         PoolValue::Symbol(symbol) => self.case.addresses[symbol],
                     };
                     let (number, address) =
@@ -584,7 +653,7 @@ impl Run<'_> {
                 }
             });
         }
-        let word = form.encode(&values).map_err(Stop::Mistake)?;
+        let word = form.encode(&values)?;
         let word = relocated
             .into_iter()
             .try_fold(word, |word, (index, operator, address)| {
@@ -633,7 +702,7 @@ impl Run<'_> {
             Formula::Absolute => address,
             Formula::PcRelative => address.wrapping_sub(own).wrapping_sub(offset as u32),
             Formula::SameAsHighPart => {
-                return Err(Stop::Mistake(
+                return Err(Stop::Error(
                     "a rule cannot use the address of a high part".into(),
                 ));
             }
@@ -707,7 +776,7 @@ impl Source for Run<'_> {
             Node::Register(name) => case.values[name],
             Node::Fixed(register) => get(&case.before, *register),
             Node::Constant(name) => case.constants[name] as u32,
-            Node::Number(number) => number.evaluate(&case.constants)? as u32,
+            Node::Number(number) => self.number(number)?,
             Node::Symbol(name) | Node::Label(name) => case.addresses[name],
             Node::Operation(..) => unreachable!("a leaf is no operation"),
         };

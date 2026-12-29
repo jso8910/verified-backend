@@ -3,10 +3,10 @@
 mod common;
 
 use model::TargetModel;
-use prover::{Answer, prove};
-use rules::{RuleSet, test::test};
+use prover::Answer;
+use rules::RuleSet;
 
-use common::{LIMIT, RUNS, Target, Toy};
+use common::{LIMIT, NEVER, RUNS, Target, Toy, both};
 
 /// Compares every answer. The comment before each rule is the right one, with a
 /// part of the reason if the rule is refused or unsupported.
@@ -36,18 +36,16 @@ fn answer(model: &TargetModel, text: &str) -> (&'static str, String) {
     let [rule] = &set.rules[..] else {
         panic!("one rule at a time: {text}");
     };
-    match prove(model, rule, LIMIT) {
-        // The random tester can miss a mistake, but it never invents one.
-        Ok(Answer::Proved) => match test(model, rule, RUNS) {
-            Ok(()) => ("proved", String::new()),
-            // It found no inputs, so it says nothing.
-            Err(error) if error.contains("applied to none") => ("proved", error),
-            Err(mistake) => ("proved by mistake", mistake),
-        },
+    let answer = match both(model, rule, RUNS, LIMIT) {
+        Ok(both) => both.proved,
+        Err(contradiction) => return ("contradiction", contradiction),
+    };
+    match answer {
+        Ok(Answer::Proved) => ("proved", String::new()),
         Ok(Answer::Wrong(example)) => ("wrong", example),
         Ok(Answer::Unknown(reason)) => ("unknown", reason),
         Ok(Answer::Unsupported(reason)) => ("unsupported", reason),
-        Err(error) if error.contains("never apply") => ("never applies", error),
+        Err(error) if error == NEVER => ("never applies", error),
         Err(error) => ("error", error),
     }
 }

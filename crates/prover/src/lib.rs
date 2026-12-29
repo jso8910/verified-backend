@@ -1,6 +1,7 @@
 //! Decides whether a rule is correct for all inputs.
 //!
-//! [`prove`] is the only way in. `docs/prover.md` says what a proof means and what
+//! [`decide`] tries random inputs first, and then calls [`prove`]. Tests of the
+//! solver call `prove` alone. `docs/prover.md` says what a proof means and what
 //! it trusts. This crate only puts the claim together:
 //!
 //! - `model::sequence` says what instructions do, and asks the solver.
@@ -19,7 +20,10 @@ mod select;
 use std::time::Duration;
 
 use model::TargetModel;
-use rules::{Action, Rule, check};
+use rules::{
+    Action, Rule, check,
+    test::{self, test_within},
+};
 
 use question::Failure;
 
@@ -36,7 +40,40 @@ pub enum Answer {
     Unsupported(String),
 }
 
-/// Decides about one rule, in about `limit` at most.
+/// How many random inputs a rule gets before the solver.
+const RUNS: usize = 1000;
+/// For all of them together.
+const RANDOM_LIMIT: Duration = Duration::from_secs(1);
+
+/// Decides about one rule. The solver only runs if random inputs show nothing
+/// wrong, and has about `limit` for its part.
+///
+/// Random inputs never make a rule count as proved.
+pub fn decide(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Answer, String> {
+    check(model, rule)?;
+    let tested = test_within(model, rule, RUNS, RANDOM_LIMIT);
+    combine(tested, || prove(model, rule, limit))
+}
+
+/// The answer after random inputs. Asks the solver if they show nothing wrong.
+fn combine(
+    tested: Result<(), test::Failure>,
+    solve: impl FnOnce() -> Result<Answer, String>,
+) -> Result<Answer, String> {
+    match tested {
+        Err(test::Failure::Example(example)) => Ok(Answer::Wrong(example)),
+        // The solver may have an answer of its own, but not that all is well.
+        Err(test::Failure::Error(error)) => match solve()? {
+            Answer::Proved => Err(format!(
+                "the solver calls it proved, but the random tester cannot run it: {error}"
+            )),
+            answer => Ok(answer),
+        },
+        Ok(()) | Err(test::Failure::NeverApplied(_) | test::Failure::Timeout) => solve(),
+    }
+}
+
+/// Decides about one rule with the solver alone, in about `limit` at most.
 ///
 /// An error means that there is no answer: the rule can never apply, it is not a
 /// rule at all, or the prover itself has a mistake.
@@ -52,5 +89,33 @@ pub fn prove(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Answer
         Err(Failure::Unknown(reason)) => Ok(Answer::Unknown(reason)),
         Err(Failure::Unsupported(reason)) => Ok(Answer::Unsupported(reason)),
         Err(Failure::Error(error)) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_solver_proves() {
+        let unknown = || Ok(Answer::Unknown("time".into()));
+        let proved = || Ok(Answer::Proved);
+        for undecided in [
+            Ok(()),
+            Err(test::Failure::NeverApplied("range".into())),
+            Err(test::Failure::Timeout),
+        ] {
+            assert_eq!(combine(undecided.clone(), unknown), unknown());
+            assert_eq!(combine(undecided, proved), proved());
+        }
+
+        let example = Err(test::Failure::Example("example".into()));
+        let answer = combine(example, || panic!("the solver has nothing to do"));
+        assert_eq!(answer, Ok(Answer::Wrong("example".into())));
+
+        let error = || Err(test::Failure::Error("stuck".into()));
+        assert_eq!(combine(error(), unknown), unknown());
+        let answer = combine(error(), proved);
+        assert!(answer.is_err_and(|text| text.contains("stuck")));
     }
 }

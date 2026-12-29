@@ -2,19 +2,33 @@
 //! that is still proved shows either a harmless change or a hole in the prover.
 mod common;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
 
 use isa_spec::syntax::ResolvedForm;
 use model::TargetModel;
-use prover::{Answer, prove};
+use prover::Answer;
 use rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, check,
     number::{Number, NumberOperator},
     operation::{OPERATIONS, Operation},
-    test::test,
+    test::{Failure, SEED},
 };
 
-use common::{Target, toyflags, toymin, toyshort};
+use common::{
+    NEVER, Target, both,
+    results::{Results, commit},
+    toyflags, toymin, toyshort,
+};
 
 /// Other instructions to try for each one of a rule.
 const FORMS: usize = 6;
@@ -22,6 +36,7 @@ const FORMS: usize = 6;
 const RUNS: usize = 300;
 /// For each proof. Few changes need more, and those stay unknown.
 const LIMIT: Duration = Duration::from_secs(5);
+const PROVED: &str = "proved";
 
 /// Every rule that differs from this one in a single place, with what differs.
 fn changed(model: &TargetModel, rule: &Rule) -> Vec<(String, Rule)> {
@@ -76,6 +91,20 @@ fn changed(model: &TargetModel, rule: &Rule) -> Vec<(String, Rule)> {
                         });
                     }
                 }
+                let inputs = step.operands.iter().enumerate();
+                let inputs: Vec<_> = inputs.filter(|(_, o)| input(o).is_some()).collect();
+                for (i, (first, a)) in inputs.iter().enumerate() {
+                    for (second, b) in &inputs[i + 1..] {
+                        let [a_name, b_name] =
+                            [first, second].map(|i| &form.operands[*i].operand.name);
+                        add(at(&format!("{a_name} and {b_name} swapped")), &|rule| {
+                            step_of(rule, &|step| {
+                                *input_mut(&mut step.operands[*first]) = input(b).cloned();
+                                *input_mut(&mut step.operands[*second]) = input(a).cloned();
+                            });
+                        });
+                    }
+                }
                 for operand in &step.operands {
                     if let Operand::Register {
                         output: Some(Place::Virtual(name)),
@@ -96,6 +125,20 @@ fn changed(model: &TargetModel, rule: &Rule) -> Vec<(String, Rule)> {
         }
     }
     all
+}
+
+fn input(operand: &Operand) -> Option<&Place> {
+    match operand {
+        Operand::Register { input, .. } => input.as_ref(),
+        _ => None,
+    }
+}
+
+fn input_mut(operand: &mut Operand) -> &mut Option<Place> {
+    match operand {
+        Operand::Register { input, .. } => input,
+        _ => unreachable!("only registers have inputs"),
+    }
 }
 
 /// Whether both have operands with the same names and kinds, so that one can
@@ -189,43 +232,261 @@ fn other_nodes(node: &Node) -> Vec<(String, Node)> {
     all
 }
 
-/// The changed rules that are still proved, of every `step`th change. Whatever is
-/// proved must pass the random tester.
+/// What came out for one changed rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Outcome {
+    /// Of the random tester, then of the solver.
+    answers: [String; 2],
+    times: [Duration; 2],
+    /// Of the tester or the prover, not of the rule.
+    mistake: Option<String>,
+}
+
+impl Outcome {
+    fn new(answers: [&str; 2], times: [Duration; 2], mistake: Option<String>) -> Self {
+        let answers = answers.map(str::to_owned);
+        Self {
+            answers,
+            times,
+            mistake,
+        }
+    }
+
+    /// One line of a file, with what was changed.
+    fn line(&self, what: &str) -> String {
+        let [tested, proved] = &self.answers;
+        let [testing, proving] = self.times.map(|time| time.as_micros());
+        let mistake = self.mistake.as_deref().unwrap_or_default();
+        format!("{what}\t{tested}\t{testing}\t{proved}\t{proving}\t{mistake}")
+    }
+
+    fn from_line(line: &str, what: &str) -> Self {
+        let parts: Vec<_> = line.splitn(6, '\t').collect();
+        let [saved, tested, testing, proved, proving, mistake] = parts[..] else {
+            panic!("{line} is no result");
+        };
+        assert_eq!(saved, what);
+        let time = |text: &str| Duration::from_micros(text.parse().expect(line));
+        let mistake = (!mistake.is_empty()).then(|| mistake.to_owned());
+        Self::new([tested, proved], [time(testing), time(proving)], mistake)
+    }
+}
+
+fn outcome(model: &TargetModel, changed: &Rule) -> Outcome {
+    if check(model, changed).is_err() {
+        return Outcome::new(["not run", "refused before"], [Duration::ZERO; 2], None);
+    }
+    let both = match both(model, changed, RUNS, LIMIT) {
+        Ok(both) => both,
+        Err(contradiction) => {
+            let answers = ["contradiction"; 2];
+            return Outcome::new(answers, [Duration::ZERO; 2], Some(contradiction));
+        }
+    };
+    let mut mistake = None;
+    let tested = match both.tested {
+        Ok(()) => "no example",
+        Err(Failure::Example(_)) => "example",
+        Err(Failure::NeverApplied(_)) => "never applied",
+        Err(failure @ (Failure::Timeout | Failure::Error(_))) => {
+            mistake = Some(failure.to_string());
+            "error"
+        }
+    };
+    let proved = match both.proved {
+        Ok(Answer::Proved) => PROVED,
+        Ok(Answer::Wrong(_)) => "wrong",
+        Ok(Answer::Unknown(_)) => "unknown",
+        Ok(Answer::Unsupported(_)) => "unsupported",
+        Err(error) if error == NEVER => "can never apply",
+        Err(error) => {
+            mistake = Some(error);
+            "error"
+        }
+    };
+    Outcome::new([tested, proved], both.times, mistake)
+}
+
+/// Calculates what is not in `saved` yet, `jobs` at once, and saves each result.
+/// Nothing new starts after a mistake. Returns all results in order.
+fn work(
+    count: usize,
+    jobs: usize,
+    saved: BTreeMap<usize, Outcome>,
+    save: impl Fn(usize, &Outcome) + Sync,
+    calculate: impl Fn(usize) -> Outcome + Sync,
+) -> BTreeMap<usize, Outcome> {
+    let must_stop = AtomicBool::new(saved.values().any(|outcome| outcome.mistake.is_some()));
+    let next = AtomicUsize::new(0);
+    let new = || {
+        let mut new = vec![];
+        while !must_stop.load(Ordering::Relaxed) {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= count {
+                break;
+            }
+            if saved.contains_key(&index) {
+                continue;
+            }
+            let outcome = calculate(index);
+            save(index, &outcome);
+            if outcome.mistake.is_some() {
+                must_stop.store(true, Ordering::Relaxed);
+            }
+            new.push((index, outcome));
+        }
+        new
+    };
+    let new: Vec<_> = thread::scope(|scope| {
+        let workers: Vec<_> = (0..jobs).map(|_| scope.spawn(new)).collect();
+        let workers = workers.into_iter();
+        workers.flat_map(|worker| worker.join().unwrap()).collect()
+    });
+    saved.into_iter().chain(new).collect()
+}
+
+/// The changed rules that are still proved, of every `step`th change. Fails if the
+/// random tester and the solver contradict each other about any of them.
 fn still_proved(target: impl Target, text: &str, step: usize) -> Vec<String> {
     target.with(|model| {
-        let set = RuleSet::parse(model, text).unwrap();
-        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut proved = vec![];
-        let changes = set.rules.iter().flat_map(|rule| {
-            let changes = changed(model, rule).into_iter();
-            changes.map(|(what, changed)| (format!("{}: {what}", rule.name), changed))
-        });
-        for (what, changed) in changes.step_by(step) {
-            let kind = if check(model, &changed).is_err() {
-                "refused before the proof"
-            } else {
-                let tested = test(model, &changed, RUNS);
-                match prove(model, &changed, LIMIT) {
-                    Ok(Answer::Proved) => {
-                        assert_eq!(tested, Ok(()), "{what} is proved");
-                        proved.push(what);
-                        "still proved"
-                    }
-                    Ok(Answer::Wrong(_)) if tested.is_ok() => "wrong, but not for the tester",
-                    Ok(Answer::Wrong(_)) => "wrong",
-                    Ok(Answer::Unknown(_)) => "unknown",
-                    Ok(Answer::Unsupported(_)) => "unsupported",
-                    Err(error) => {
-                        assert_eq!(error, "it can never apply", "{what}");
-                        "never applies"
-                    }
-                }
-            };
-            *counts.entry(kind).or_default() += 1;
-        }
-        println!("{}: {counts:?}", model.machine.name);
-        proved
+        let changes = all_changes(model, text).into_iter().step_by(step);
+        let changes: Vec<_> = changes.collect();
+        let calculate = |index: usize| outcome(model, &changes[index].1);
+        let outcomes = work(changes.len(), 1, BTreeMap::new(), |_, _| {}, calculate);
+        summary(model, &changes, &outcomes)
     })
+}
+
+/// Like [`still_proved`], for every change. Saves each result in a file, and
+/// continues there if it was stopped.
+fn still_proved_of_all(target: impl Target, text: &str) -> Vec<String> {
+    target.with(|model| {
+        let changes = all_changes(model, text);
+        let name = &model.machine.name;
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/changed-rules");
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(format!("{name}.txt"));
+        let commit = commit();
+        let count = changes.len();
+        let run = format!(
+            "{name}, {count} changes, commit {commit}, seed {SEED}, {RUNS} inputs, {LIMIT:?} \
+             for the solver"
+        );
+        let (results, saved) = Results::open(&path, &run).unwrap_or_else(|error| panic!("{error}"));
+        println!(
+            "{} of {count} results are in {}",
+            saved.len(),
+            path.display()
+        );
+        let saved = saved
+            .into_iter()
+            .map(|(index, line)| (index, Outcome::from_line(&line, &changes[index].0)));
+        let save =
+            |index: usize, outcome: &Outcome| results.save(index, &outcome.line(&changes[index].0));
+        let calculate = |index: usize| outcome(model, &changes[index].1);
+        let outcomes = work(count, JOBS, saved.collect(), save, calculate);
+        summary(model, &changes, &outcomes)
+    })
+}
+
+fn all_changes(model: &TargetModel, text: &str) -> Vec<(String, Rule)> {
+    let set = RuleSet::parse(model, text).unwrap();
+    let changes = set.rules.iter().flat_map(|rule| {
+        let changes = changed(model, rule).into_iter();
+        changes.map(|(what, changed)| (format!("{}: {what}", rule.name), changed))
+    });
+    changes.collect()
+}
+
+/// Prints how often each pair of answers came, and how long it took. Returns what
+/// is still proved. An unknown answer agrees with nothing, and is a line of its own.
+fn summary(
+    model: &TargetModel,
+    changes: &[(String, Rule)],
+    outcomes: &BTreeMap<usize, Outcome>,
+) -> Vec<String> {
+    let mut counts: BTreeMap<_, (usize, [Duration; 2])> = BTreeMap::new();
+    let mut proved = vec![];
+    let mut mistakes = vec![];
+    for (index, outcome) in outcomes {
+        let what = &changes[*index].0;
+        let (count, times) = counts.entry(&outcome.answers).or_default();
+        *count += 1;
+        for (sum, time) in times.iter_mut().zip(outcome.times) {
+            *sum += time;
+        }
+        if outcome.answers[1] == PROVED {
+            proved.push(what.clone());
+        }
+        let mistake = outcome.mistake.iter();
+        mistakes.extend(mistake.map(|mistake| format!("{what}: {mistake}")));
+    }
+    println!("{}: random inputs, solver", model.machine.name);
+    for ([tested, answer], (count, [testing, proving])) in counts {
+        println!("{count:6} {tested} ({testing:.0?}), {answer} ({proving:.0?})");
+    }
+    assert!(
+        mistakes.is_empty(),
+        "stop and tell the designer, see docs/prover.md:\n{}",
+        mistakes.join("\n")
+    );
+    assert_eq!(outcomes.len(), changes.len());
+    proved
+}
+
+/// A run that was stopped continues, and never uses the results of another one.
+#[test]
+fn saved_results() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("results.txt");
+    let _ = fs::remove_file(&path);
+    let agree = Outcome::new(["example", "wrong"], [Duration::from_micros(3); 2], None);
+    let contradiction = Outcome::new(
+        ["contradiction"; 2],
+        [Duration::ZERO; 2],
+        Some("both".into()),
+    );
+    let run = |header: &str, mistake: Option<usize>| {
+        let (results, saved) = Results::open(&path, header)?;
+        let saved = saved.into_iter();
+        let saved = saved.map(|(index, line)| (index, Outcome::from_line(&line, "change")));
+        let calculated = Mutex::new(vec![]);
+        let outcomes = work(
+            5,
+            1,
+            saved.collect(),
+            |index, outcome| results.save(index, &outcome.line("change")),
+            |index| {
+                calculated.lock().unwrap().push(index);
+                match mistake == Some(index) {
+                    true => contradiction.clone(),
+                    false => agree.clone(),
+                }
+            },
+        );
+        Ok::<_, String>((calculated.into_inner().unwrap(), outcomes))
+    };
+
+    let (calculated, outcomes) = run("one", None).unwrap();
+    assert_eq!(calculated, [0, 1, 2, 3, 4]);
+    assert!(outcomes.values().all(|outcome| *outcome == agree));
+    // A crash after two results, and while the third was written.
+    let text = fs::read_to_string(&path).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    fs::write(&path, format!("{}\n2\tchan", lines[..3].join("\n"))).unwrap();
+    let (calculated, outcomes) = run("one", None).unwrap();
+    assert_eq!(calculated, [2, 3, 4]);
+    assert_eq!(outcomes.len(), 5);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    assert!(run("other", None).unwrap_err().contains("another run"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+    // Nothing runs after a contradiction, also not in the next attempt.
+    fs::remove_file(&path).unwrap();
+    for calculates in [&[0, 1][..], &[]] {
+        let (calculated, outcomes) = run("one", Some(1)).unwrap();
+        assert_eq!(calculated, calculates);
+        assert_eq!(outcomes[&1], contradiction);
+    }
 }
 
 macro_rules! rules_of {
@@ -249,6 +510,11 @@ fn changed_rules_of_toymin() {
         "constant_small: no condition",
         // The other operand is 0.
         "constant_small: 1 ADDI: XORI",
+        // These commute, here and below.
+        "add: 0 ADD: ra and rb swapped",
+        "and: 0 AND: ra and rb swapped",
+        "or: 0 OR: ra and rb swapped",
+        "xor: 0 XOR: ra and rb swapped",
         EXTENSIONS[0],
         EXTENSIONS[1],
         EXTENSIONS[2],
@@ -266,6 +532,8 @@ fn changed_rules_of_toymin() {
         // The sign is extended afterwards, so the load may do it already.
         "load8s: load8u to load8s",
         "load16s: load16u to load16s",
+        "branch_eq: 0 BEQ: ra and rb swapped",
+        "branch_ne: 0 BNE: ra and rb swapped",
     ];
     assert_eq!(proved, harmless);
 }
@@ -277,9 +545,16 @@ fn changed_rules_of_toyshort() {
         // The comparison is only there to change the flags. Without it, this is
         // the rule `symbol`.
         "symbol_with_flags: 1 CMP: left out",
+        // These commute.
+        "add: 0 ADD: rd and rs swapped",
+        "and: 0 AND: rd and rs swapped",
+        "or: 0 OR: rd and rs swapped",
+        "xor: 0 XOR: rd and rs swapped",
         EXTENSIONS[0],
         EXTENSIONS[1],
         EXTENSIONS[2],
+        "branch_eq: 0 CMP: rs and rb swapped",
+        "branch_ne: 0 CMP: rs and rb swapped",
     ];
     assert_eq!(proved, harmless);
 }
@@ -287,8 +562,23 @@ fn changed_rules_of_toyshort() {
 #[test]
 fn changed_rules_of_toyflags() {
     let proved = still_proved(toyflags(), rules_of!("toyflags"), 1);
-    assert_eq!(proved, EXTENSIONS);
+    let harmless = [
+        // These commute.
+        "add: 0 ADD: ra and rb swapped",
+        "and: 0 AND: ra and rb swapped",
+        "or: 0 OR: ra and rb swapped",
+        "xor: 0 XOR: ra and rb swapped",
+        EXTENSIONS[0],
+        EXTENSIONS[1],
+        EXTENSIONS[2],
+        "branch_eq: 0 CMP: ra and rb swapped",
+        "branch_ne: 0 CMP: ra and rb swapped",
+    ];
+    assert_eq!(proved, harmless);
 }
+
+/// How many rules `all_changed_rules` works on at once.
+const JOBS: usize = 4;
 
 /// These have more changes than anyone wants to wait for in every test run.
 macro_rules! samples {
@@ -303,9 +593,9 @@ macro_rules! samples {
 
             /// Prints what is still proved, so that it can be checked by hand.
             #[test]
-            #[ignore = "takes up to an hour"]
+            #[ignore = "takes long, see docs/prover.md"]
             fn all_changed_rules() {
-                for rule in still_proved($target, rules_of!($file), 1) {
+                for rule in still_proved_of_all($target, rules_of!($file)) {
                     println!("{rule}");
                 }
             }
