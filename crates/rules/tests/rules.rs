@@ -427,6 +427,49 @@ fn a_rewrite_keeps_the_kind_of_operation() {
     fails(toymin(), text, "only one side has a value");
 }
 
+/// The specification still calculates something there, which may not be what the
+/// hardware does.
+#[test]
+fn cases_that_the_manual_does_not_define() {
+    let or1k = || (isa_or1k::machine(), isa_or1k::abi::abi());
+    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
+    // The pattern is undefined in the same cases. For `shl` that is only its
+    // result, so the rule must be refused. The prover (unit 4) makes this stricter.
+    check(
+        or1k(),
+        "select divs\n (divs $a $b)\n DIV rd=$dst ra=$a rb=$b",
+    )
+    .unwrap();
+    check(
+        lanai(),
+        "select shl\n (shl $a $b)\n SH_R rs1=$a rs2=$b rd=$dst",
+    )
+    .unwrap();
+    // Although nothing uses the result.
+    fails(
+        or1k(),
+        "select wrong\n (copy $a)\n DIVU rd=$t ra=$a rb=$a\n ORI rd=$dst ra=$a imm=0",
+        "the manual does not define `DIVU` for $a = 0x0 in",
+    );
+    fails(
+        or1k(),
+        "select wrong\n (copy $a)\n DIVU rd=$t ra=$a rb=$a\n ORI rd=$dst ra=$a imm=0",
+        "if the divisor in rB is 0",
+    );
+    // Only one of the two cases is undefined in the pattern.
+    fails(
+        or1k(),
+        "select wrong\n (divu $a $b)\n DIV rd=$t ra=$a rb=$b\n DIVU rd=$dst ra=$a rb=$b",
+        "if it divides the smallest number by -1",
+    );
+    // The specification uses the lowest bits, as `shl` does.
+    fails(
+        lanai(),
+        "select wrong\n (shl $a (and $b 31))\n SH_R rs1=$a rs2=$b rd=$dst",
+        "if the shift amount in Rs2 is not from -31 to 31",
+    );
+}
+
 #[test]
 fn coverage_needs_general_rules_that_end() {
     let (machine, abi) = toymin();
@@ -629,11 +672,39 @@ fn effects_besides_the_result() {
         "select wrong\n (add $a $b)\n ADDSP imm=8\n ADD rd=$a -> $dst rs=$b",
         "it changes `sp`",
     );
+}
+
+/// The text says why, because a person or an LLM that writes a rule reads it.
+#[test]
+fn effects_that_the_isa_does_not_describe() {
+    fn refused(target: impl Target, instructions: &str, name: &str, effect: &str) {
+        let expected = format!(
+            "line 1: wrong: `{name}` cannot be used in a rule. It has an effect that the ISA \
+             specification does not describe: it {effect}. A proof would ignore this effect."
+        );
+        let text = format!("select wrong\n (add $a $b)\n {instructions}");
+        fails(target, &text, &expected);
+    }
+    refused(
+        arm(),
+        "SWP rd=$dst rm=$a rn=$b",
+        "SWP",
+        "locks the memory bus between the load and the store",
+    );
+    refused(
+        arm(),
+        "MULS rd=$dst rm=$a rs=$b",
+        "MULS",
+        "sets the carry flag to a meaningless value",
+    );
+    // Also if it is not the first instruction, and if nothing else is wrong.
     let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
-    fails(
+    refused(
         riscv,
-        "select wrong\n (copy $a)\n FENCE_TSO\n ADDI rd=$dst rs1=$a imm=0",
-        "effects that the ISA does not describe",
+        "ADD rd=$dst rs1=$a rs2=$b\n FENCE_TSO",
+        "FENCE_TSO",
+        "keeps the memory accesses before and after it in order, as other harts see them, except \
+         that a load may still come before an earlier store",
     );
 }
 

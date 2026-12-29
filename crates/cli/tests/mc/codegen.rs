@@ -2,6 +2,7 @@
 use std::{
     collections::{BTreeSet, HashSet},
     fmt::Write as _,
+    fs,
     path::{Path, PathBuf},
     slice,
 };
@@ -22,13 +23,14 @@ pub fn check(model: &TargetModel, machine_number: u16, tools: &Tools) {
     check_unreachable(model, machine_number, tools);
     check_unused(tools);
     check_regbankselect(tools);
+    check_moves(model, machine_number, tools);
     check_registers(model, tools);
     check_asm_printer(model, tools);
     check_idioms(model, tools);
     println!("codegen scaffolding checked");
 }
 
-fn fixture(name: &str) -> PathBuf {
+pub fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/codegen")
         .join(name)
@@ -281,6 +283,94 @@ fn check_unreachable(model: &TargetModel, machine_number: u16, tools: &Tools) {
             elf.symbols
         );
     }
+}
+
+/// LLVM moves a calculation before a check, unless the manual leaves some of its
+/// cases undefined. This tries every form that calculates one register from two,
+/// also those that no rule uses. One of the two may be the result's register.
+///
+/// LLVM never moves an instruction that writes another register too, such as
+/// flags. Nothing else may explain that no calculation of an ISA moves.
+fn check_moves(model: &TargetModel, machine_number: u16, tools: &Tools) {
+    let files = emit::emit(model, machine_number, None).unwrap();
+    let description = &files["Target.td"];
+    let source = fs::read_to_string(fixture("checks.mir")).unwrap();
+    let mut kept = 0;
+    let mut moved = 0;
+    let mut writes_more = 0;
+    let mut not_tried = vec![];
+    for (index, form) in model.syntax.forms.iter().enumerate() {
+        let facts = &model.instructions[index];
+        let layout = layout(model, index);
+        let mut operands = facts.operands.iter();
+        // Other passes may handle these in another way.
+        let is_calculation = operands.all(|operand| operand.registers.len() > 1)
+            && layout.results == 1
+            && layout.operands.len() == 3
+            && facts.memory.is_empty()
+            && facts.transfer.is_none()
+            && !facts.reads_pc;
+        if !is_calculation {
+            continue;
+        }
+        let opcode = names::opcode(form.form);
+        let mut implicit = facts.implicit.iter();
+        let writes = implicit.any(|(_, access)| access.write != Write::Never);
+        // An implicit register that is only read has no value in the test's code.
+        if form.form.side_effects.is_some() || !writes && !facts.implicit.is_empty() {
+            not_tried.push(opcode);
+            continue;
+        }
+        let input = |operand| match layout.positions(operand).1 {
+            Some(position) => format!("%{}", position - layout.results),
+            None => String::new(),
+        };
+        let operands: Vec<_> = (0..facts.operands.len()).map(input).collect();
+        let line = format_mir(model, index, &operands);
+        let (_, instruction) = line.split_once(" = ").expect("it has a result");
+        // The register classes of the result and of both inputs.
+        let mut definitions = description.lines();
+        let definition = definitions.find(|line| line.contains(&format!("def {opcode} : ")));
+        let words = definition.expect("it is defined").split([' ', '(']);
+        let classes = words.filter_map(|word| Some(word.split_once(":$")?.0.to_lowercase()));
+        let [result, first, second] = &classes.collect::<Vec<_>>()[..] else {
+            panic!("{opcode} does not have three operands");
+        };
+        let mir = source
+            .replace("RESULT", result)
+            .replace("FIRST", first)
+            .replace("SECOND", second)
+            .replace("INSTRUCTION", instruction);
+        let path = tools.write("checks.mir", &mir);
+        let run = tools.llc(&["-run-pass=machine-cse", "-o", "-"], &path);
+        run.succeeded();
+        let count = run.output.matches(&format!("{opcode} %0")).count();
+        if writes {
+            assert_eq!(count, 2, "{opcode} moved:\n{}", run.output);
+            writes_more += 1;
+        } else if form.encoding.undefined.is_empty() {
+            assert_eq!(count, 1, "{opcode} did not move:\n{}", run.output);
+            moved += 1;
+        } else {
+            assert_eq!(count, 2, "{opcode} moved:\n{}", run.output);
+            kept += 1;
+        }
+    }
+    if moved == 0 {
+        assert!(
+            writes_more > 0 && kept == 0 && not_tried.is_empty(),
+            "the test shows nothing if nothing moves: {kept} have undefined cases, \
+             not tried: {not_tried:?}"
+        );
+        println!(
+            "no calculation can move before a check: all {writes_more} write another register"
+        );
+        return;
+    }
+    println!(
+        "{moved} calculations move before a check, {kept} with undefined cases do not, \
+         {writes_more} write another register"
+    );
 }
 
 /// Checks that the legalizer accepts large values that nothing uses.

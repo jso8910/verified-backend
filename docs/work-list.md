@@ -109,14 +109,16 @@ For every rewrite that LLVM can lead to, the list also checks the program that t
 
 If there are only rules for some operands of an optional operation, such as rotation by a constant, they have no effect. LLVM replaces the operation before it looks at them. The entry says so and names them.
 
-### Instructions that no rule can use
+### Instructions that need attention
 
-The list names them for each ISA, with the reason:
+The list names those that no rule can use, with the reason:
 
-- The instruction has effects that the ISA specification does not describe.
-- It needs two different registers for operands that it only reads. LLVM cannot guarantee that.
+- **It has an effect that the ISA specification does not describe.** The reason gives this effect, such as "it locks the memory bus between the load and the store".
+- **It needs two different registers for operands that it only reads.** LLVM cannot guarantee that. No known ISA has such an instruction.
 
-`unusable` in `check.rs` gives the reason, and the same text is the error if a rule uses the instruction. An instruction can also be usable, but with something to take care of, such as a result that is undefined in some cases. The list has a place for this (`is_usable`), but no ISA specification says it yet ([questions 43 to 46](questions.md)).
+It also names those that rules can only use with care, because the manual leaves some cases undefined, such as a division by 0 on OpenRISC. A rule must [avoid these cases](rules.md#what-the-tool-works-out-itself).
+
+`unusable` in `check.rs` gives the reasons of the first kind. If a rule uses such an instruction, the error has the same words.
 
 ### JSON
 

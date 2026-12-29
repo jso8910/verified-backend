@@ -36,7 +36,7 @@ These are all that a worker has: no shell, no files, no network, no direct acces
 | Tool | What it does |
 |---|---|
 | `work_list` | Shows what is missing, optionally only one phase. For one entry, also earlier attempts, counterexamples and the current rules for it. |
-| `find_instructions` | Finds instructions by operation, operands, or registers and flags that they change, and shows their exact meaning. ARM has 1059 forms, too many for a prompt. |
+| `find_instructions` | Finds instructions by operation, operands, or registers and flags that they change, and shows their exact meaning. ARM has 915 forms, too many for a prompt. |
 | `check` | Compares a pattern or instructions with other instructions, without submitting. Can also run them on given values and show each step. |
 | `submit_rule` | Runs all checks and the proof, then adds the rule. Can replace a rule of the LLM in one step. Can take [intermediate steps](#intermediate-steps). |
 | `remove_rule` | Removes a rule that an LLM added |

@@ -136,7 +136,7 @@ Decided on 28 December 2026. Only its base is built. [Its page](prover.md) is ap
 - **How a sequence of instructions becomes expressions** (29 December 2026):
   - A value that is used several times gets a name, and the solver receives the names with their definitions.
   - Only the last instruction of a rule may jump, so a rule cannot jump over its own instructions. [This may change later](next-steps.md#future-wishes).
-  - An instruction with an effect that the ISA specification does not describe is refused, because a proof would ignore this effect. The reason must be clear wherever that happens (not built):
+  - An instruction with an effect that the ISA specification does not describe is refused, because a proof would ignore this effect. The reason must be clear wherever that happens (built):
     - `.side_effects()` in `isa-spec` takes a short text, required for every marked instruction, such as "locks the memory bus between the load and the store".
     - The error gives that text. For example: "swp cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect."
     - The output of the work list names these instructions for each ISA with their reasons, so that a missing rule can be explained. LLM agents see the same text.
@@ -272,7 +272,7 @@ Compiling a program needs the parts that the LLM will supply. Until the prover e
 - One text file for each target. A rule is a pattern of operations with a sequence of assembly forms, or a rewrite into other operations.
 - The tool derives immediate ranges and clobbered registers instead of asking for them.
 - Testing a rule on random inputs is a filter for mistakes. It never replaces the proof.
-- If an instruction forbids the same register in two operands, the ISA specification says so, not the rule. The tool tells LLVM's register allocator, and the prover uses the same fact. An instruction that breaks this is not an instruction: the assembler reports an error, the disassembler does not know it, and the simulator stops. Decided on 28 December 2026 with [the rest of the design](next-steps.md#1-operands-that-must-differ). Built, except for the test of the prover's condition and the output of the work list. Its details (29 December 2026):
+- If an instruction forbids the same register in two operands, the ISA specification says so, not the rule. The tool tells LLVM's register allocator, and the prover uses the same fact. An instruction that breaks this is not an instruction: the assembler reports an error, the disassembler does not know it, and the simulator stops. Decided on 28 December 2026 with [the rest of the design](next-steps.md#1-operands-that-must-differ). Built, except for the test of the prover's condition. Its details (29 December 2026):
   - In `isa-spec`, one function answers "is this word this instruction form?". It checks the patterns and the pairs that must differ, and code uses it wherever it can. Code that needs the raw patterns gets them from a function whose name says that they are incomplete.
   - A test shows that the prover's condition for a valid encoding includes the pairs, once units 1 and 2 are together.
   - After registers are allocated, `Rules.cpp` skips a rule whose registers would be equal and tries the next one. If none is left, that is an error.

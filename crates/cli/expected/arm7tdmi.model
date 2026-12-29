@@ -86,17 +86,17 @@ SUB_RSI_COND: 4 bytes
 
 SUB_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
 
 SUB_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -202,10 +202,10 @@ SUBS_RSI_COND: 4 bytes
 
 SUBS_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: written
@@ -213,10 +213,10 @@ SUBS_RSR: 4 bytes
 
 SUBS_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -301,33 +301,14 @@ SUB_RSI_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-SUB_RSR_PC: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-SUB_RSR_PC_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 SUBS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 SUBS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -338,13 +319,13 @@ SUBS_I_PC_COND: 4 bytes
   may go to another kind of target
 
 SUBS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 SUBS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -355,13 +336,13 @@ SUBS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 SUBS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   goes to another kind of target
 
 SUBS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -372,14 +353,14 @@ SUBS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 SUBS_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 SUBS_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -390,38 +371,17 @@ SUBS_RRX_PC_COND: 4 bytes
   may go to another kind of target
 
 SUBS_RSI_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
   goes to another kind of target
 
 SUBS_RSI_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-SUBS_RSR_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-SUBS_RSR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -509,17 +469,17 @@ RSB_RSI_COND: 4 bytes
 
 RSB_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
 
 RSB_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -625,10 +585,10 @@ RSBS_RSI_COND: 4 bytes
 
 RSBS_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: written
@@ -636,10 +596,10 @@ RSBS_RSR: 4 bytes
 
 RSBS_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -724,33 +684,14 @@ RSB_RSI_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-RSB_RSR_PC: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-RSB_RSR_PC_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 RSBS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 RSBS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -761,13 +702,13 @@ RSBS_I_PC_COND: 4 bytes
   may go to another kind of target
 
 RSBS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 RSBS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -778,13 +719,13 @@ RSBS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 RSBS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   goes to another kind of target
 
 RSBS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -795,14 +736,14 @@ RSBS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 RSBS_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 RSBS_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -813,38 +754,17 @@ RSBS_RRX_PC_COND: 4 bytes
   may go to another kind of target
 
 RSBS_RSI_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
   goes to another kind of target
 
 RSBS_RSI_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-RSBS_RSR_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-RSBS_RSR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -932,17 +852,17 @@ ADD_RSI_COND: 4 bytes
 
 ADD_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
 
 ADD_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -1048,10 +968,10 @@ ADDS_RSI_COND: 4 bytes
 
 ADDS_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: written
@@ -1059,10 +979,10 @@ ADDS_RSR: 4 bytes
 
 ADDS_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -1147,33 +1067,14 @@ ADD_RSI_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-ADD_RSR_PC: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-ADD_RSR_PC_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 ADDS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to $rn + $imm
 
 ADDS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -1184,13 +1085,13 @@ ADDS_I_PC_COND: 4 bytes
   may go to $rn + $imm
 
 ADDS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 ADDS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -1201,13 +1102,13 @@ ADDS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 ADDS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   goes to another kind of target
 
 ADDS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -1218,14 +1119,14 @@ ADDS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 ADDS_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 ADDS_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -1236,38 +1137,17 @@ ADDS_RRX_PC_COND: 4 bytes
   may go to another kind of target
 
 ADDS_RSI_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
   goes to another kind of target
 
 ADDS_RSI_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-ADDS_RSR_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-ADDS_RSR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -1359,18 +1239,18 @@ ADC_RSI_COND: 4 bytes
 
 ADC_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_c: read
 
 ADC_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -1476,10 +1356,10 @@ ADCS_RSI_COND: 4 bytes
 
 ADCS_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
@@ -1487,10 +1367,10 @@ ADCS_RSR: 4 bytes
 
 ADCS_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -1579,35 +1459,15 @@ ADC_RSI_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-ADC_RSR_PC: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  implicit cpsr_c: read
-  goes to another kind of target
-
-ADC_RSR_PC_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 ADCS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   implicit cpsr_c: read
   goes to another kind of target
 
 ADCS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -1618,14 +1478,14 @@ ADCS_I_PC_COND: 4 bytes
   may go to another kind of target
 
 ADCS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   implicit cpsr_c: read
   goes to another kind of target
 
 ADCS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -1636,14 +1496,14 @@ ADCS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 ADCS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 ADCS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -1654,14 +1514,14 @@ ADCS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 ADCS_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 ADCS_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -1672,7 +1532,7 @@ ADCS_RRX_PC_COND: 4 bytes
   may go to another kind of target
 
 ADCS_RSI_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
@@ -1680,32 +1540,10 @@ ADCS_RSI_PC: 4 bytes
   goes to another kind of target
 
 ADCS_RSI_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-ADCS_RSR_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  implicit cpsr_c: read
-  goes to another kind of target
-
-ADCS_RSR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -1797,18 +1635,18 @@ SBC_RSI_COND: 4 bytes
 
 SBC_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_c: read
 
 SBC_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -1914,10 +1752,10 @@ SBCS_RSI_COND: 4 bytes
 
 SBCS_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
@@ -1925,10 +1763,10 @@ SBCS_RSR: 4 bytes
 
 SBCS_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -2017,35 +1855,15 @@ SBC_RSI_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-SBC_RSR_PC: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  implicit cpsr_c: read
-  goes to another kind of target
-
-SBC_RSR_PC_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 SBCS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   implicit cpsr_c: read
   goes to another kind of target
 
 SBCS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -2056,14 +1874,14 @@ SBCS_I_PC_COND: 4 bytes
   may go to another kind of target
 
 SBCS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   implicit cpsr_c: read
   goes to another kind of target
 
 SBCS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -2074,14 +1892,14 @@ SBCS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 SBCS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 SBCS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -2092,14 +1910,14 @@ SBCS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 SBCS_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 SBCS_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -2110,7 +1928,7 @@ SBCS_RRX_PC_COND: 4 bytes
   may go to another kind of target
 
 SBCS_RSI_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
@@ -2118,32 +1936,10 @@ SBCS_RSI_PC: 4 bytes
   goes to another kind of target
 
 SBCS_RSI_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-SBCS_RSR_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  implicit cpsr_c: read
-  goes to another kind of target
-
-SBCS_RSR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -2235,18 +2031,18 @@ RSC_RSI_COND: 4 bytes
 
 RSC_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_c: read
 
 RSC_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -2352,10 +2148,10 @@ RSCS_RSI_COND: 4 bytes
 
 RSCS_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
@@ -2363,10 +2159,10 @@ RSCS_RSR: 4 bytes
 
 RSCS_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -2455,35 +2251,15 @@ RSC_RSI_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-RSC_RSR_PC: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  implicit cpsr_c: read
-  goes to another kind of target
-
-RSC_RSR_PC_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 RSCS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   implicit cpsr_c: read
   goes to another kind of target
 
 RSCS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -2494,14 +2270,14 @@ RSCS_I_PC_COND: 4 bytes
   may go to another kind of target
 
 RSCS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   implicit cpsr_c: read
   goes to another kind of target
 
 RSCS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -2512,14 +2288,14 @@ RSCS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 RSCS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 RSCS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -2530,14 +2306,14 @@ RSCS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 RSCS_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 RSCS_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -2548,7 +2324,7 @@ RSCS_RRX_PC_COND: 4 bytes
   may go to another kind of target
 
 RSCS_RSI_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
@@ -2556,32 +2332,10 @@ RSCS_RSI_PC: 4 bytes
   goes to another kind of target
 
 RSCS_RSI_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-RSCS_RSR_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  implicit cpsr_c: read
-  goes to another kind of target
-
-RSCS_RSR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -2669,17 +2423,17 @@ AND_RSI_COND: 4 bytes
 
 AND_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
 
 AND_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -2780,20 +2534,20 @@ ANDS_RSI_COND: 4 bytes
 
 ANDS_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
 
 ANDS_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -2878,33 +2632,14 @@ AND_RSI_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-AND_RSR_PC: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-AND_RSR_PC_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 ANDS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 ANDS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -2915,13 +2650,13 @@ ANDS_I_PC_COND: 4 bytes
   may go to another kind of target
 
 ANDS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 ANDS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -2932,13 +2667,13 @@ ANDS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 ANDS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   goes to another kind of target
 
 ANDS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -2949,14 +2684,14 @@ ANDS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 ANDS_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 ANDS_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -2967,38 +2702,17 @@ ANDS_RRX_PC_COND: 4 bytes
   may go to another kind of target
 
 ANDS_RSI_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
   goes to another kind of target
 
 ANDS_RSI_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-ANDS_RSR_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-ANDS_RSR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -3086,17 +2800,17 @@ EOR_RSI_COND: 4 bytes
 
 EOR_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
 
 EOR_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -3197,20 +2911,20 @@ EORS_RSI_COND: 4 bytes
 
 EORS_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
 
 EORS_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -3295,33 +3009,14 @@ EOR_RSI_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-EOR_RSR_PC: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-EOR_RSR_PC_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 EORS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 EORS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -3332,13 +3027,13 @@ EORS_I_PC_COND: 4 bytes
   may go to another kind of target
 
 EORS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 EORS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -3349,13 +3044,13 @@ EORS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 EORS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   goes to another kind of target
 
 EORS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -3366,14 +3061,14 @@ EORS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 EORS_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 EORS_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -3384,38 +3079,17 @@ EORS_RRX_PC_COND: 4 bytes
   may go to another kind of target
 
 EORS_RSI_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
   goes to another kind of target
 
 EORS_RSI_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-EORS_RSR_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-EORS_RSR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -3503,17 +3177,17 @@ ORR_RSI_COND: 4 bytes
 
 ORR_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
 
 ORR_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -3614,20 +3288,20 @@ ORRS_RSI_COND: 4 bytes
 
 ORRS_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
 
 ORRS_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -3712,33 +3386,14 @@ ORR_RSI_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-ORR_RSR_PC: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-ORR_RSR_PC_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 ORRS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 ORRS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -3749,13 +3404,13 @@ ORRS_I_PC_COND: 4 bytes
   may go to another kind of target
 
 ORRS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 ORRS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -3766,13 +3421,13 @@ ORRS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 ORRS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   goes to another kind of target
 
 ORRS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -3783,14 +3438,14 @@ ORRS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 ORRS_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 ORRS_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -3801,38 +3456,17 @@ ORRS_RRX_PC_COND: 4 bytes
   may go to another kind of target
 
 ORRS_RSI_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
   goes to another kind of target
 
 ORRS_RSI_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-ORRS_RSR_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-ORRS_RSR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -3920,17 +3554,17 @@ BIC_RSI_COND: 4 bytes
 
 BIC_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
 
 BIC_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -4031,20 +3665,20 @@ BICS_RSI_COND: 4 bytes
 
 BICS_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
 
 BICS_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -4129,33 +3763,14 @@ BIC_RSI_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-BIC_RSR_PC: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-BIC_RSR_PC_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 BICS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 BICS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -4166,13 +3781,13 @@ BICS_I_PC_COND: 4 bytes
   may go to another kind of target
 
 BICS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   goes to another kind of target
 
 BICS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $imm: no relocations
   $cond: no relocations
@@ -4183,13 +3798,13 @@ BICS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 BICS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   goes to another kind of target
 
 BICS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -4200,14 +3815,14 @@ BICS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 BICS_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 BICS_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
@@ -4218,38 +3833,17 @@ BICS_RRX_PC_COND: 4 bytes
   may go to another kind of target
 
 BICS_RSI_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
   goes to another kind of target
 
 BICS_RSI_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rn: names 0..15=r0..pc; read
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-BICS_RSR_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-BICS_RSR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -4327,13 +3921,13 @@ LSL_I_COND: 4 bytes
 
 LSL_R: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
 
 LSL_R_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -4357,13 +3951,13 @@ LSR_I_COND: 4 bytes
 
 LSR_R: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
 
 LSR_R_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -4387,13 +3981,13 @@ ASR_I_COND: 4 bytes
 
 ASR_R: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
 
 ASR_R_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -4417,13 +4011,13 @@ ROR_I_COND: 4 bytes
 
 ROR_R: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
 
 ROR_R_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -4514,16 +4108,16 @@ LSLS_I_COND: 4 bytes
 
 LSLS_R: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
 
 LSLS_R_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -4550,16 +4144,16 @@ LSRS_I_COND: 4 bytes
 
 LSRS_R: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
 
 LSRS_R_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -4586,16 +4180,16 @@ ASRS_I_COND: 4 bytes
 
 ASRS_R: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
 
 ASRS_R_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -4622,16 +4216,16 @@ RORS_I_COND: 4 bytes
 
 RORS_R: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
 
 RORS_R_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -4706,21 +4300,6 @@ LSL_I_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-LSL_R_PC: 4 bytes
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-LSL_R_PC_COND: 4 bytes
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 LSR_I_PC: 4 bytes
   $rm: names 0..15=r0..pc; read
   $amount: no relocations
@@ -4729,21 +4308,6 @@ LSR_I_PC: 4 bytes
 LSR_I_PC_COND: 4 bytes
   $rm: names 0..15=r0..pc; read
   $amount: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-LSR_R_PC: 4 bytes
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-LSR_R_PC_COND: 4 bytes
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -4766,21 +4330,6 @@ ASR_I_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-ASR_R_PC: 4 bytes
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-ASR_R_PC_COND: 4 bytes
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 ROR_I_PC: 4 bytes
   $rm: names 0..15=r0..pc; read
   $amount: no relocations
@@ -4796,28 +4345,13 @@ ROR_I_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-ROR_R_PC: 4 bytes
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-ROR_R_PC_COND: 4 bytes
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 MOVS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $imm: no relocations
   goes to another kind of target
 
 MOVS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $imm: no relocations
   $cond: no relocations
   implicit cpsr_n: read
@@ -4827,12 +4361,12 @@ MOVS_I_PC_COND: 4 bytes
   may go to another kind of target
 
 MOVS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $imm: no relocations
   goes to another kind of target
 
 MOVS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $imm: no relocations
   $cond: no relocations
   implicit cpsr_n: read
@@ -4842,12 +4376,12 @@ MOVS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 MOVS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   goes to $rm
 
 MOVS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
@@ -4857,13 +4391,13 @@ MOVS_R_PC_COND: 4 bytes
   may go to $rm
 
 RRXS_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 RRXS_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
@@ -4873,32 +4407,15 @@ RRXS_PC_COND: 4 bytes
   may go to another kind of target
 
 LSLS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $amount: no relocations
   goes to another kind of target
 
 LSLS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $amount: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-LSLS_R_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-LSLS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -4907,32 +4424,15 @@ LSLS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 LSRS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $amount: no relocations
   goes to another kind of target
 
 LSRS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $amount: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-LSRS_R_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-LSRS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -4941,32 +4441,15 @@ LSRS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 ASRS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $amount: no relocations
   goes to another kind of target
 
 ASRS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $amount: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-ASRS_R_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-ASRS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -4975,32 +4458,15 @@ ASRS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 RORS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $amount: no relocations
   goes to another kind of target
 
 RORS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $amount: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-RORS_R_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-RORS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -5078,15 +4544,15 @@ MVN_RSI_COND: 4 bytes
 
 MVN_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rm: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
 
 MVN_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rm: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -5177,18 +4643,18 @@ MVNS_RSI_COND: 4 bytes
 
 MVNS_RSR: 4 bytes
   $rd: names 0..14=r0..lr; written
-  $rm: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
 
 MVNS_RSR_COND: 4 bytes
   $rd: names 0..14=r0..lr; may be written
-  $rm: names 0..15=r0..pc; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -5263,30 +4729,13 @@ MVN_RSI_PC_COND: 4 bytes
   implicit cpsr_v: read
   may go to another kind of target
 
-MVN_RSR_PC: 4 bytes
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-MVN_RSR_PC_COND: 4 bytes
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
 MVNS_I_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $imm: no relocations
   goes to another kind of target
 
 MVNS_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $imm: no relocations
   $cond: no relocations
   implicit cpsr_n: read
@@ -5296,12 +4745,12 @@ MVNS_I_PC_COND: 4 bytes
   may go to another kind of target
 
 MVNS_IR_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $imm: no relocations
   goes to another kind of target
 
 MVNS_IR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $imm: no relocations
   $cond: no relocations
   implicit cpsr_n: read
@@ -5311,12 +4760,12 @@ MVNS_IR_PC_COND: 4 bytes
   may go to another kind of target
 
 MVNS_R_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   goes to another kind of target
 
 MVNS_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
@@ -5326,13 +4775,13 @@ MVNS_R_PC_COND: 4 bytes
   may go to another kind of target
 
 MVNS_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   implicit cpsr_c: read
   goes to another kind of target
 
 MVNS_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
@@ -5342,34 +4791,15 @@ MVNS_RRX_PC_COND: 4 bytes
   may go to another kind of target
 
 MVNS_RSI_PC: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
   goes to another kind of target
 
 MVNS_RSI_PC_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it copies the saved program status register (SPSR) to the CPSR
   $rm: names 0..15=r0..pc; read
   $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may go to another kind of target
-
-MVNS_RSR_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
-  goes to another kind of target
-
-MVNS_RSR_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rm: names 0..15=r0..pc; read
-  $shift: no relocations
-  $rs: names 0..15=r0..pc; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -5460,19 +4890,19 @@ TST_RSI_COND: 4 bytes
   implicit cpsr_v: read
 
 TST_RSR: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
 
 TST_RSR_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -5562,19 +4992,19 @@ TEQ_RSI_COND: 4 bytes
   implicit cpsr_v: read
 
 TEQ_RSR: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: read and written
 
 TEQ_RSR_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -5669,20 +5099,20 @@ CMP_RSI_COND: 4 bytes
   implicit cpsr_v: read, may be written
 
 CMP_RSR: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: written
   implicit cpsr_v: written
 
 CMP_RSR_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -5777,20 +5207,20 @@ CMN_RSI_COND: 4 bytes
   implicit cpsr_v: read, may be written
 
 CMN_RSR: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   implicit cpsr_n: written
   implicit cpsr_z: written
   implicit cpsr_c: written
   implicit cpsr_v: written
 
 CMN_RSR_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
-  $rm: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
+  $rm: names 0..14=r0..lr; read
   $shift: no relocations
-  $rs: names 0..15=r0..pc; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read, may be written
   implicit cpsr_z: read, may be written
@@ -5859,6 +5289,7 @@ LDR_I_PRE: 4 bytes
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 32 bits at $rn + $offset
 
 LDR_I_PRE_COND: 4 bytes
@@ -5866,6 +5297,7 @@ LDR_I_PRE_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -5878,6 +5310,8 @@ LDR_R_PRE: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 32 bits at another kind of address
 
 LDR_R_PRE_COND: 4 bytes
@@ -5887,6 +5321,8 @@ LDR_R_PRE_COND: 4 bytes
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -5898,6 +5334,8 @@ LDR_RRX_PRE: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   loads 32 bits at another kind of address
 
@@ -5907,6 +5345,8 @@ LDR_RRX_PRE_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -5917,6 +5357,7 @@ LDR_I_POST: 4 bytes
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 32 bits at $rn
 
 LDR_I_POST_COND: 4 bytes
@@ -5924,6 +5365,7 @@ LDR_I_POST_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -5936,6 +5378,8 @@ LDR_R_POST: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 32 bits at $rn
 
 LDR_R_POST_COND: 4 bytes
@@ -5945,6 +5389,8 @@ LDR_R_POST_COND: 4 bytes
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -5956,6 +5402,8 @@ LDR_RRX_POST: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   loads 32 bits at $rn
 
@@ -5965,6 +5413,8 @@ LDR_RRX_POST_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6024,18 +5474,20 @@ LDR_RRX_PCREL_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDRT_I: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 32 bits at $rn
 
 LDRT_I_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; may be written
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6043,22 +5495,26 @@ LDRT_I_COND: 4 bytes
   may load 32 bits at $rn
 
 LDRT_R: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 32 bits at $rn
 
 LDRT_R_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; may be written
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6066,21 +5522,25 @@ LDRT_R_COND: 4 bytes
   may load 32 bits at $rn
 
 LDRT_RRX: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   loads 32 bits at $rn
 
 LDRT_RRX_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; may be written
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6167,6 +5627,7 @@ LDR_R_PRE_PC: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rn and $rm must be different registers
   loads 32 bits at another kind of address
   goes to the value of memory access 0
 
@@ -6176,6 +5637,7 @@ LDR_R_PRE_PC_COND: 4 bytes
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6187,6 +5649,7 @@ LDR_RRX_PRE_PC: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   loads 32 bits at another kind of address
   goes to the value of memory access 0
@@ -6196,6 +5659,7 @@ LDR_RRX_PRE_PC_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6225,6 +5689,7 @@ LDR_R_POST_PC: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rn and $rm must be different registers
   loads 32 bits at $rn
   goes to the value of memory access 0
 
@@ -6234,6 +5699,7 @@ LDR_R_POST_PC_COND: 4 bytes
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6245,6 +5711,7 @@ LDR_RRX_POST_PC: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   loads 32 bits at $rn
   goes to the value of memory access 0
@@ -6254,6 +5721,7 @@ LDR_RRX_POST_PC_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6311,70 +5779,6 @@ LDR_RRX_PCREL_PC_COND: 4 bytes
   implicit cpsr_c: read
   implicit cpsr_v: read
   may load 32 bits at another kind of address
-  may go to the value of memory access 0
-
-LDRT_I_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read and written
-  $offset: no relocations
-  loads 32 bits at $rn
-  goes to the value of memory access 0
-
-LDRT_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read, may be written
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 32 bits at $rn
-  may go to the value of memory access 0
-
-LDRT_R_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  loads 32 bits at $rn
-  goes to the value of memory access 0
-
-LDRT_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 32 bits at $rn
-  may go to the value of memory access 0
-
-LDRT_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  implicit cpsr_c: read
-  loads 32 bits at $rn
-  goes to the value of memory access 0
-
-LDRT_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 32 bits at $rn
   may go to the value of memory access 0
 
 LDRB_I: 4 bytes
@@ -6439,6 +5843,7 @@ LDRB_I_PRE: 4 bytes
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 8 bits at $rn + $offset
 
 LDRB_I_PRE_COND: 4 bytes
@@ -6446,6 +5851,7 @@ LDRB_I_PRE_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6458,6 +5864,8 @@ LDRB_R_PRE: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 8 bits at another kind of address
 
 LDRB_R_PRE_COND: 4 bytes
@@ -6467,6 +5875,8 @@ LDRB_R_PRE_COND: 4 bytes
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6478,6 +5888,8 @@ LDRB_RRX_PRE: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   loads 8 bits at another kind of address
 
@@ -6487,6 +5899,8 @@ LDRB_RRX_PRE_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6497,6 +5911,7 @@ LDRB_I_POST: 4 bytes
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 8 bits at $rn
 
 LDRB_I_POST_COND: 4 bytes
@@ -6504,6 +5919,7 @@ LDRB_I_POST_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6516,6 +5932,8 @@ LDRB_R_POST: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 8 bits at $rn
 
 LDRB_R_POST_COND: 4 bytes
@@ -6525,6 +5943,8 @@ LDRB_R_POST_COND: 4 bytes
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6536,6 +5956,8 @@ LDRB_RRX_POST: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   loads 8 bits at $rn
 
@@ -6545,6 +5967,8 @@ LDRB_RRX_POST_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6604,18 +6028,20 @@ LDRB_RRX_PCREL_COND: 4 bytes
   may load 8 bits at another kind of address
 
 LDRBT_I: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 8 bits at $rn
 
 LDRBT_I_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; may be written
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6623,22 +6049,26 @@ LDRBT_I_COND: 4 bytes
   may load 8 bits at $rn
 
 LDRBT_R: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 8 bits at $rn
 
 LDRBT_R_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; may be written
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -6646,316 +6076,30 @@ LDRBT_R_COND: 4 bytes
   may load 8 bits at $rn
 
 LDRBT_RRX: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   loads 8 bits at $rn
 
 LDRBT_RRX_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..14=r0..lr; may be written
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
   implicit cpsr_v: read
   may load 8 bits at $rn
-
-LDRB_I_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $offset: no relocations
-  loads 8 bits at $rn + $offset
-  goes to another kind of target
-
-LDRB_I_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn + $offset
-  may go to another kind of target
-
-LDRB_R_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  loads 8 bits at another kind of address
-  goes to another kind of target
-
-LDRB_R_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at another kind of address
-  may go to another kind of target
-
-LDRB_RRX_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  implicit cpsr_c: read
-  loads 8 bits at another kind of address
-  goes to another kind of target
-
-LDRB_RRX_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at another kind of address
-  may go to another kind of target
-
-LDRB_I_PRE_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $offset: no relocations
-  loads 8 bits at $rn + $offset
-  goes to another kind of target
-
-LDRB_I_PRE_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn + $offset
-  may go to another kind of target
-
-LDRB_R_PRE_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  loads 8 bits at another kind of address
-  goes to another kind of target
-
-LDRB_R_PRE_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at another kind of address
-  may go to another kind of target
-
-LDRB_RRX_PRE_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  implicit cpsr_c: read
-  loads 8 bits at another kind of address
-  goes to another kind of target
-
-LDRB_RRX_PRE_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at another kind of address
-  may go to another kind of target
-
-LDRB_I_POST_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $offset: no relocations
-  loads 8 bits at $rn
-  goes to another kind of target
-
-LDRB_I_POST_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn
-  may go to another kind of target
-
-LDRB_R_POST_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  loads 8 bits at $rn
-  goes to another kind of target
-
-LDRB_R_POST_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn
-  may go to another kind of target
-
-LDRB_RRX_POST_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  implicit cpsr_c: read
-  loads 8 bits at $rn
-  goes to another kind of target
-
-LDRB_RRX_POST_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn
-  may go to another kind of target
-
-LDRB_I_PCREL_PC: 4 bytes
-  $offset: no relocations
-  loads 8 bits at pc + $offset
-  goes to another kind of target
-
-LDRB_I_PCREL_PC_COND: 4 bytes
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at pc + $offset
-  may go to another kind of target
-
-LDRB_R_PCREL_PC: 4 bytes
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  loads 8 bits at another kind of address
-  goes to another kind of target
-
-LDRB_R_PCREL_PC_COND: 4 bytes
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at another kind of address
-  may go to another kind of target
-
-LDRB_RRX_PCREL_PC: 4 bytes
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  implicit cpsr_c: read
-  loads 8 bits at another kind of address
-  goes to another kind of target
-
-LDRB_RRX_PCREL_PC_COND: 4 bytes
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at another kind of address
-  may go to another kind of target
-
-LDRBT_I_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read and written
-  $offset: no relocations
-  loads 8 bits at $rn
-  goes to another kind of target
-
-LDRBT_I_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read, may be written
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn
-  may go to another kind of target
-
-LDRBT_R_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  loads 8 bits at $rn
-  goes to another kind of target
-
-LDRBT_R_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $shift: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn
-  may go to another kind of target
-
-LDRBT_RRX_PC: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  implicit cpsr_c: read
-  loads 8 bits at $rn
-  goes to another kind of target
-
-LDRBT_RRX_PC_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn
-  may go to another kind of target
 
 STR_I: 4 bytes
   $rd: names 0..15=r0..pc; read
@@ -7019,6 +6163,7 @@ STR_I_PRE: 4 bytes
   $rd: names 0..15=r0..pc; read
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   stores 32 bits at $rn + $offset
 
 STR_I_PRE_COND: 4 bytes
@@ -7026,6 +6171,7 @@ STR_I_PRE_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7038,6 +6184,8 @@ STR_R_PRE: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   stores 32 bits at another kind of address
 
 STR_R_PRE_COND: 4 bytes
@@ -7047,6 +6195,8 @@ STR_R_PRE_COND: 4 bytes
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7058,6 +6208,8 @@ STR_RRX_PRE: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   stores 32 bits at another kind of address
 
@@ -7067,6 +6219,8 @@ STR_RRX_PRE_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7077,6 +6231,7 @@ STR_I_POST: 4 bytes
   $rd: names 0..15=r0..pc; read
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   stores 32 bits at $rn
 
 STR_I_POST_COND: 4 bytes
@@ -7084,6 +6239,7 @@ STR_I_POST_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7096,6 +6252,8 @@ STR_R_POST: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   stores 32 bits at $rn
 
 STR_R_POST_COND: 4 bytes
@@ -7105,6 +6263,8 @@ STR_R_POST_COND: 4 bytes
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7116,6 +6276,8 @@ STR_RRX_POST: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   stores 32 bits at $rn
 
@@ -7125,6 +6287,8 @@ STR_RRX_POST_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7184,18 +6348,20 @@ STR_RRX_PCREL_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STRT_I: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..15=r0..pc; read
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   stores 32 bits at $rn
 
 STRT_I_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..15=r0..pc; read
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7203,22 +6369,26 @@ STRT_I_COND: 4 bytes
   may store 32 bits at $rn
 
 STRT_R: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..15=r0..pc; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   stores 32 bits at $rn
 
 STRT_R_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..15=r0..pc; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7226,21 +6396,25 @@ STRT_R_COND: 4 bytes
   may store 32 bits at $rn
 
 STRT_RRX: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..15=r0..pc; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   stores 32 bits at $rn
 
 STRT_RRX_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
   $rd: names 0..15=r0..pc; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7248,13 +6422,13 @@ STRT_RRX_COND: 4 bytes
   may store 32 bits at $rn
 
 STRB_I: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $offset: no relocations
   stores 8 bits at $rn + $offset
 
 STRB_I_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $offset: no relocations
   $cond: no relocations
@@ -7265,7 +6439,7 @@ STRB_I_COND: 4 bytes
   may store 8 bits at $rn + $offset
 
 STRB_R: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -7273,7 +6447,7 @@ STRB_R: 4 bytes
   stores 8 bits at another kind of address
 
 STRB_R_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -7286,7 +6460,7 @@ STRB_R_COND: 4 bytes
   may store 8 bits at another kind of address
 
 STRB_RRX: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -7294,7 +6468,7 @@ STRB_RRX: 4 bytes
   stores 8 bits at another kind of address
 
 STRB_RRX_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -7306,16 +6480,18 @@ STRB_RRX_COND: 4 bytes
   may store 8 bits at another kind of address
 
 STRB_I_PRE: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   stores 8 bits at $rn + $offset
 
 STRB_I_PRE_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7323,20 +6499,24 @@ STRB_I_PRE_COND: 4 bytes
   may store 8 bits at $rn + $offset
 
 STRB_R_PRE: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   stores 8 bits at another kind of address
 
 STRB_R_PRE_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7344,19 +6524,23 @@ STRB_R_PRE_COND: 4 bytes
   may store 8 bits at another kind of address
 
 STRB_RRX_PRE: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   stores 8 bits at another kind of address
 
 STRB_RRX_PRE_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7364,16 +6548,18 @@ STRB_RRX_PRE_COND: 4 bytes
   may store 8 bits at another kind of address
 
 STRB_I_POST: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   stores 8 bits at $rn
 
 STRB_I_POST_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7381,20 +6567,24 @@ STRB_I_POST_COND: 4 bytes
   may store 8 bits at $rn
 
 STRB_R_POST: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   stores 8 bits at $rn
 
 STRB_R_POST_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7402,19 +6592,23 @@ STRB_R_POST_COND: 4 bytes
   may store 8 bits at $rn
 
 STRB_RRX_POST: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   stores 8 bits at $rn
 
 STRB_RRX_POST_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7422,12 +6616,12 @@ STRB_RRX_POST_COND: 4 bytes
   may store 8 bits at $rn
 
 STRB_I_PCREL: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $offset: no relocations
   stores 8 bits at pc + $offset
 
 STRB_I_PCREL_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $offset: no relocations
   $cond: no relocations
   implicit cpsr_n: read
@@ -7437,14 +6631,14 @@ STRB_I_PCREL_COND: 4 bytes
   may store 8 bits at pc + $offset
 
 STRB_R_PCREL: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   stores 8 bits at another kind of address
 
 STRB_R_PCREL_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
@@ -7456,14 +6650,14 @@ STRB_R_PCREL_COND: 4 bytes
   may store 8 bits at another kind of address
 
 STRB_RRX_PCREL: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   implicit cpsr_c: read
   stores 8 bits at another kind of address
 
 STRB_RRX_PCREL_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
@@ -7474,18 +6668,20 @@ STRB_RRX_PCREL_COND: 4 bytes
   may store 8 bits at another kind of address
 
 STRBT_I: 4 bytes
-  has effects that the ISA does not describe
-  $rd: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   stores 8 bits at $rn
 
 STRBT_I_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rd: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7493,22 +6689,26 @@ STRBT_I_COND: 4 bytes
   may store 8 bits at $rn
 
 STRBT_R: 4 bytes
-  has effects that the ISA does not describe
-  $rd: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   stores 8 bits at $rn
 
 STRBT_R_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rd: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $shift: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7516,21 +6716,25 @@ STRBT_R_COND: 4 bytes
   may store 8 bits at $rn
 
 STRBT_RRX: 4 bytes
-  has effects that the ISA does not describe
-  $rd: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_c: read
   stores 8 bits at $rn
 
 STRBT_RRX_COND: 4 bytes
-  has effects that the ISA does not describe
-  $rd: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it accesses memory without privileges, even in a privileged mode
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7577,6 +6781,7 @@ LDRH_I_PRE: 4 bytes
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 16 bits at $rn + $offset
 
 LDRH_I_PRE_COND: 4 bytes
@@ -7584,6 +6789,7 @@ LDRH_I_PRE_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7595,6 +6801,8 @@ LDRH_R_PRE: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 16 bits at another kind of address
 
 LDRH_R_PRE_COND: 4 bytes
@@ -7603,6 +6811,8 @@ LDRH_R_PRE_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7613,6 +6823,7 @@ LDRH_I_POST: 4 bytes
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 16 bits at $rn
 
 LDRH_I_POST_COND: 4 bytes
@@ -7620,6 +6831,7 @@ LDRH_I_POST_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7631,6 +6843,8 @@ LDRH_R_POST: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 16 bits at $rn
 
 LDRH_R_POST_COND: 4 bytes
@@ -7639,6 +6853,8 @@ LDRH_R_POST_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7676,146 +6892,6 @@ LDRH_R_PCREL_COND: 4 bytes
   implicit cpsr_c: read
   implicit cpsr_v: read
   may load 16 bits at another kind of address
-
-LDRH_I_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $offset: no relocations
-  loads 16 bits at $rn + $offset
-  goes to another kind of target
-
-LDRH_I_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at $rn + $offset
-  may go to another kind of target
-
-LDRH_R_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 16 bits at another kind of address
-  goes to another kind of target
-
-LDRH_R_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at another kind of address
-  may go to another kind of target
-
-LDRH_I_PRE_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $offset: no relocations
-  loads 16 bits at $rn + $offset
-  goes to another kind of target
-
-LDRH_I_PRE_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at $rn + $offset
-  may go to another kind of target
-
-LDRH_R_PRE_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 16 bits at another kind of address
-  goes to another kind of target
-
-LDRH_R_PRE_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at another kind of address
-  may go to another kind of target
-
-LDRH_I_POST_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $offset: no relocations
-  loads 16 bits at $rn
-  goes to another kind of target
-
-LDRH_I_POST_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at $rn
-  may go to another kind of target
-
-LDRH_R_POST_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 16 bits at $rn
-  goes to another kind of target
-
-LDRH_R_POST_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at $rn
-  may go to another kind of target
-
-LDRH_I_PCREL_PC: 4 bytes
-  $offset: no relocations
-  loads 16 bits at pc + $offset
-  goes to another kind of target
-
-LDRH_I_PCREL_PC_COND: 4 bytes
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at pc + $offset
-  may go to another kind of target
-
-LDRH_R_PCREL_PC: 4 bytes
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 16 bits at another kind of address
-  goes to another kind of target
-
-LDRH_R_PCREL_PC_COND: 4 bytes
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at another kind of address
-  may go to another kind of target
 
 LDRSB_I: 4 bytes
   $rd: names 0..14=r0..lr; written
@@ -7857,6 +6933,7 @@ LDRSB_I_PRE: 4 bytes
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 8 bits at $rn + $offset
 
 LDRSB_I_PRE_COND: 4 bytes
@@ -7864,6 +6941,7 @@ LDRSB_I_PRE_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7875,6 +6953,8 @@ LDRSB_R_PRE: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 8 bits at another kind of address
 
 LDRSB_R_PRE_COND: 4 bytes
@@ -7883,6 +6963,8 @@ LDRSB_R_PRE_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7893,6 +6975,7 @@ LDRSB_I_POST: 4 bytes
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 8 bits at $rn
 
 LDRSB_I_POST_COND: 4 bytes
@@ -7900,6 +6983,7 @@ LDRSB_I_POST_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7911,6 +6995,8 @@ LDRSB_R_POST: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 8 bits at $rn
 
 LDRSB_R_POST_COND: 4 bytes
@@ -7919,6 +7005,8 @@ LDRSB_R_POST_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -7956,146 +7044,6 @@ LDRSB_R_PCREL_COND: 4 bytes
   implicit cpsr_c: read
   implicit cpsr_v: read
   may load 8 bits at another kind of address
-
-LDRSB_I_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $offset: no relocations
-  loads 8 bits at $rn + $offset
-  goes to another kind of target
-
-LDRSB_I_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn + $offset
-  may go to another kind of target
-
-LDRSB_R_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 8 bits at another kind of address
-  goes to another kind of target
-
-LDRSB_R_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at another kind of address
-  may go to another kind of target
-
-LDRSB_I_PRE_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $offset: no relocations
-  loads 8 bits at $rn + $offset
-  goes to another kind of target
-
-LDRSB_I_PRE_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn + $offset
-  may go to another kind of target
-
-LDRSB_R_PRE_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 8 bits at another kind of address
-  goes to another kind of target
-
-LDRSB_R_PRE_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at another kind of address
-  may go to another kind of target
-
-LDRSB_I_POST_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $offset: no relocations
-  loads 8 bits at $rn
-  goes to another kind of target
-
-LDRSB_I_POST_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn
-  may go to another kind of target
-
-LDRSB_R_POST_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 8 bits at $rn
-  goes to another kind of target
-
-LDRSB_R_POST_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at $rn
-  may go to another kind of target
-
-LDRSB_I_PCREL_PC: 4 bytes
-  $offset: no relocations
-  loads 8 bits at pc + $offset
-  goes to another kind of target
-
-LDRSB_I_PCREL_PC_COND: 4 bytes
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at pc + $offset
-  may go to another kind of target
-
-LDRSB_R_PCREL_PC: 4 bytes
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 8 bits at another kind of address
-  goes to another kind of target
-
-LDRSB_R_PCREL_PC_COND: 4 bytes
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 8 bits at another kind of address
-  may go to another kind of target
 
 LDRSH_I: 4 bytes
   $rd: names 0..14=r0..lr; written
@@ -8137,6 +7085,7 @@ LDRSH_I_PRE: 4 bytes
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 16 bits at $rn + $offset
 
 LDRSH_I_PRE_COND: 4 bytes
@@ -8144,6 +7093,7 @@ LDRSH_I_PRE_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -8155,6 +7105,8 @@ LDRSH_R_PRE: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 16 bits at another kind of address
 
 LDRSH_R_PRE_COND: 4 bytes
@@ -8163,6 +7115,8 @@ LDRSH_R_PRE_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -8173,6 +7127,7 @@ LDRSH_I_POST: 4 bytes
   $rd: names 0..14=r0..lr; written
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   loads 16 bits at $rn
 
 LDRSH_I_POST_COND: 4 bytes
@@ -8180,6 +7135,7 @@ LDRSH_I_POST_COND: 4 bytes
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -8191,6 +7147,8 @@ LDRSH_R_POST: 4 bytes
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   loads 16 bits at $rn
 
 LDRSH_R_POST_COND: 4 bytes
@@ -8199,6 +7157,8 @@ LDRSH_R_POST_COND: 4 bytes
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -8237,154 +7197,14 @@ LDRSH_R_PCREL_COND: 4 bytes
   implicit cpsr_v: read
   may load 16 bits at another kind of address
 
-LDRSH_I_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $offset: no relocations
-  loads 16 bits at $rn + $offset
-  goes to another kind of target
-
-LDRSH_I_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at $rn + $offset
-  may go to another kind of target
-
-LDRSH_R_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 16 bits at another kind of address
-  goes to another kind of target
-
-LDRSH_R_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at another kind of address
-  may go to another kind of target
-
-LDRSH_I_PRE_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $offset: no relocations
-  loads 16 bits at $rn + $offset
-  goes to another kind of target
-
-LDRSH_I_PRE_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at $rn + $offset
-  may go to another kind of target
-
-LDRSH_R_PRE_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 16 bits at another kind of address
-  goes to another kind of target
-
-LDRSH_R_PRE_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at another kind of address
-  may go to another kind of target
-
-LDRSH_I_POST_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $offset: no relocations
-  loads 16 bits at $rn
-  goes to another kind of target
-
-LDRSH_I_POST_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at $rn
-  may go to another kind of target
-
-LDRSH_R_POST_PC: 4 bytes
-  $rn: names 0..14=r0..lr; read and written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 16 bits at $rn
-  goes to another kind of target
-
-LDRSH_R_POST_PC_COND: 4 bytes
-  $rn: names 0..14=r0..lr; read, may be written
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at $rn
-  may go to another kind of target
-
-LDRSH_I_PCREL_PC: 4 bytes
-  $offset: no relocations
-  loads 16 bits at pc + $offset
-  goes to another kind of target
-
-LDRSH_I_PCREL_PC_COND: 4 bytes
-  $offset: no relocations
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at pc + $offset
-  may go to another kind of target
-
-LDRSH_R_PCREL_PC: 4 bytes
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  loads 16 bits at another kind of address
-  goes to another kind of target
-
-LDRSH_R_PCREL_PC_COND: 4 bytes
-  $sign: no relocations
-  $rm: names 0..14=r0..lr; read
-  $cond: no relocations
-  implicit cpsr_n: read
-  implicit cpsr_z: read
-  implicit cpsr_c: read
-  implicit cpsr_v: read
-  may load 16 bits at another kind of address
-  may go to another kind of target
-
 STRH_I: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $offset: no relocations
   stores 16 bits at $rn + $offset
 
 STRH_I_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $offset: no relocations
   $cond: no relocations
@@ -8395,14 +7215,14 @@ STRH_I_COND: 4 bytes
   may store 16 bits at $rn + $offset
 
 STRH_R: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   stores 16 bits at another kind of address
 
 STRH_R_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
@@ -8414,16 +7234,18 @@ STRH_R_COND: 4 bytes
   may store 16 bits at another kind of address
 
 STRH_I_PRE: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   stores 16 bits at $rn + $offset
 
 STRH_I_PRE_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -8431,18 +7253,22 @@ STRH_I_PRE_COND: 4 bytes
   may store 16 bits at $rn + $offset
 
 STRH_R_PRE: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   stores 16 bits at another kind of address
 
 STRH_R_PRE_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -8450,16 +7276,18 @@ STRH_R_PRE_COND: 4 bytes
   may store 16 bits at another kind of address
 
 STRH_I_POST: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $offset: no relocations
+  $rd and $rn must be different registers
   stores 16 bits at $rn
 
 STRH_I_POST_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $offset: no relocations
   $cond: no relocations
+  $rd and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -8467,18 +7295,22 @@ STRH_I_POST_COND: 4 bytes
   may store 16 bits at $rn
 
 STRH_R_POST: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read and written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   stores 16 bits at $rn
 
 STRH_R_POST_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read, may be written
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rn and $rm must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -8486,12 +7318,12 @@ STRH_R_POST_COND: 4 bytes
   may store 16 bits at $rn
 
 STRH_I_PCREL: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $offset: no relocations
   stores 16 bits at pc + $offset
 
 STRH_I_PCREL_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $offset: no relocations
   $cond: no relocations
   implicit cpsr_n: read
@@ -8501,13 +7333,13 @@ STRH_I_PCREL_COND: 4 bytes
   may store 16 bits at pc + $offset
 
 STRH_R_PCREL: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   stores 16 bits at another kind of address
 
 STRH_R_PCREL_COND: 4 bytes
-  $rd: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; read
   $sign: no relocations
   $rm: names 0..14=r0..lr; read
   $cond: no relocations
@@ -8518,6 +7350,8 @@ STRH_R_PCREL_COND: 4 bytes
   may store 16 bits at another kind of address
 
 LDM: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
   may load 32 bits at $rn
@@ -8537,6 +7371,8 @@ LDM: 4 bytes
   may load 32 bits at another kind of address
 
 LDM_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
   $cond: no relocations
@@ -8561,6 +7397,8 @@ LDM_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDM_WB: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..14=r0..lr; written
   may load 32 bits at $rn
@@ -8580,6 +7418,8 @@ LDM_WB: 4 bytes
   may load 32 bits at another kind of address
 
 LDM_WB_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..14=r0..lr; may be written
   $cond: no relocations
@@ -8604,6 +7444,8 @@ LDM_WB_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
   may load 32 bits at $rn + 4
@@ -8623,6 +7465,8 @@ LDMIB: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
   $cond: no relocations
@@ -8647,6 +7491,8 @@ LDMIB_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB_WB: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..14=r0..lr; written
   may load 32 bits at $rn + 4
@@ -8666,6 +7512,8 @@ LDMIB_WB: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB_WB_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..14=r0..lr; may be written
   $cond: no relocations
@@ -8690,6 +7538,8 @@ LDMIB_WB_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMDA: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
   may load 32 bits at another kind of address
@@ -8709,6 +7559,8 @@ LDMDA: 4 bytes
   may load 32 bits at $rn
 
 LDMDA_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
   $cond: no relocations
@@ -8733,6 +7585,8 @@ LDMDA_COND: 4 bytes
   may load 32 bits at $rn
 
 LDMDA_WB: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..14=r0..lr; written
   may load 32 bits at another kind of address
@@ -8752,6 +7606,8 @@ LDMDA_WB: 4 bytes
   may load 32 bits at $rn
 
 LDMDA_WB_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..14=r0..lr; may be written
   $cond: no relocations
@@ -8776,6 +7632,8 @@ LDMDA_WB_COND: 4 bytes
   may load 32 bits at $rn
 
 LDMDB: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; written
   may load 32 bits at another kind of address
@@ -8795,6 +7653,8 @@ LDMDB: 4 bytes
   may load 32 bits at $rn - 4
 
 LDMDB_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..14=r0..lr; may be written
   $cond: no relocations
@@ -8819,6 +7679,8 @@ LDMDB_COND: 4 bytes
   may load 32 bits at $rn - 4
 
 LDMDB_WB: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..14=r0..lr; written
   may load 32 bits at another kind of address
@@ -8838,6 +7700,8 @@ LDMDB_WB: 4 bytes
   may load 32 bits at $rn - 4
 
 LDMDB_WB_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..14=r0..lr; may be written
   $cond: no relocations
@@ -8862,6 +7726,8 @@ LDMDB_WB_COND: 4 bytes
   may load 32 bits at $rn - 4
 
 LDM_PC: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
   may load 32 bits at $rn
@@ -8882,6 +7748,8 @@ LDM_PC: 4 bytes
   loads 32 bits at another kind of address
 
 LDM_PC_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
   $cond: no relocations
@@ -8907,6 +7775,8 @@ LDM_PC_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDM_WB_PC: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..15=r0..pc; written
   may load 32 bits at $rn
@@ -8927,6 +7797,8 @@ LDM_WB_PC: 4 bytes
   loads 32 bits at another kind of address
 
 LDM_WB_PC_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..15=r0..pc; may be written
   $cond: no relocations
@@ -8952,6 +7824,8 @@ LDM_WB_PC_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB_PC: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
   may load 32 bits at $rn + 4
@@ -8972,6 +7846,8 @@ LDMIB_PC: 4 bytes
   loads 32 bits at another kind of address
 
 LDMIB_PC_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
   $cond: no relocations
@@ -8997,6 +7873,8 @@ LDMIB_PC_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMIB_WB_PC: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..15=r0..pc; written
   may load 32 bits at $rn + 4
@@ -9017,6 +7895,8 @@ LDMIB_WB_PC: 4 bytes
   loads 32 bits at another kind of address
 
 LDMIB_WB_PC_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..15=r0..pc; may be written
   $cond: no relocations
@@ -9042,6 +7922,8 @@ LDMIB_WB_PC_COND: 4 bytes
   may load 32 bits at another kind of address
 
 LDMDA_PC: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
   may load 32 bits at another kind of address
@@ -9062,6 +7944,8 @@ LDMDA_PC: 4 bytes
   loads 32 bits at $rn
 
 LDMDA_PC_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
   $cond: no relocations
@@ -9087,6 +7971,8 @@ LDMDA_PC_COND: 4 bytes
   may load 32 bits at $rn
 
 LDMDA_WB_PC: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..15=r0..pc; written
   may load 32 bits at another kind of address
@@ -9107,6 +7993,8 @@ LDMDA_WB_PC: 4 bytes
   loads 32 bits at $rn
 
 LDMDA_WB_PC_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..15=r0..pc; may be written
   $cond: no relocations
@@ -9132,6 +8020,8 @@ LDMDA_WB_PC_COND: 4 bytes
   may load 32 bits at $rn
 
 LDMDB_PC: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; written
   may load 32 bits at another kind of address
@@ -9152,6 +8042,8 @@ LDMDB_PC: 4 bytes
   loads 32 bits at $rn - 4
 
 LDMDB_PC_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; may be written
   $cond: no relocations
@@ -9177,6 +8069,8 @@ LDMDB_PC_COND: 4 bytes
   may load 32 bits at $rn - 4
 
 LDMDB_WB_PC: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..15=r0..pc; written
   may load 32 bits at another kind of address
@@ -9197,6 +8091,8 @@ LDMDB_WB_PC: 4 bytes
   loads 32 bits at $rn - 4
 
 LDMDB_WB_PC_COND: 4 bytes
+  the manual does not define it if it updates the base register and also loads it
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..15=r0..pc; may be written
   $cond: no relocations
@@ -9222,6 +8118,8 @@ LDMDB_WB_PC_COND: 4 bytes
   may load 32 bits at $rn - 4
 
 STM: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
   may store 32 bits at $rn
@@ -9242,6 +8140,8 @@ STM: 4 bytes
   may store 32 bits at another kind of address
 
 STM_COND: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
   $cond: no relocations
@@ -9267,6 +8167,8 @@ STM_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STM_WB: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..15=r0..pc; read
   may store 32 bits at $rn
@@ -9287,6 +8189,8 @@ STM_WB: 4 bytes
   may store 32 bits at another kind of address
 
 STM_WB_COND: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..15=r0..pc; read
   $cond: no relocations
@@ -9312,6 +8216,8 @@ STM_WB_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STMIB: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
   may store 32 bits at $rn + 4
@@ -9332,6 +8238,8 @@ STMIB: 4 bytes
   may store 32 bits at another kind of address
 
 STMIB_COND: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
   $cond: no relocations
@@ -9357,6 +8265,8 @@ STMIB_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STMIB_WB: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..15=r0..pc; read
   may store 32 bits at $rn + 4
@@ -9377,6 +8287,8 @@ STMIB_WB: 4 bytes
   may store 32 bits at another kind of address
 
 STMIB_WB_COND: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..15=r0..pc; read
   $cond: no relocations
@@ -9402,6 +8314,8 @@ STMIB_WB_COND: 4 bytes
   may store 32 bits at another kind of address
 
 STMDA: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
   may store 32 bits at another kind of address
@@ -9422,6 +8336,8 @@ STMDA: 4 bytes
   may store 32 bits at $rn
 
 STMDA_COND: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
   $cond: no relocations
@@ -9447,6 +8363,8 @@ STMDA_COND: 4 bytes
   may store 32 bits at $rn
 
 STMDA_WB: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..15=r0..pc; read
   may store 32 bits at another kind of address
@@ -9467,6 +8385,8 @@ STMDA_WB: 4 bytes
   may store 32 bits at $rn
 
 STMDA_WB_COND: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..15=r0..pc; read
   $cond: no relocations
@@ -9492,6 +8412,8 @@ STMDA_WB_COND: 4 bytes
   may store 32 bits at $rn
 
 STMDB: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
   may store 32 bits at another kind of address
@@ -9512,6 +8434,8 @@ STMDB: 4 bytes
   may store 32 bits at $rn - 4
 
 STMDB_COND: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read
   $list: names 0..15=r0..pc; read
   $cond: no relocations
@@ -9537,6 +8461,8 @@ STMDB_COND: 4 bytes
   may store 32 bits at $rn - 4
 
 STMDB_WB: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read and written
   $list: names 0..15=r0..pc; read
   may store 32 bits at another kind of address
@@ -9557,6 +8483,8 @@ STMDB_WB: 4 bytes
   may store 32 bits at $rn - 4
 
 STMDB_WB_COND: 4 bytes
+  the manual does not define it if it updates the base register and stores it, but not first
+  the manual does not define it if it runs over the top of the address space
   $rn: names 0..14=r0..lr; read, may be written
   $list: names 0..15=r0..pc; read
   $cond: no relocations
@@ -9582,15 +8510,15 @@ STMDB_WB_COND: 4 bytes
   may store 32 bits at $rn - 4
 
 MUL: 4 bytes
-  $rd: names 0..15=r0..pc; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $rd and $rm must be different registers
 
 MUL_COND: 4 bytes
-  $rd: names 0..15=r0..pc; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   $rd and $rm must be different registers
   implicit cpsr_n: read
@@ -9599,17 +8527,19 @@ MUL_COND: 4 bytes
   implicit cpsr_v: read
 
 MULS: 4 bytes
-  $rd: names 0..15=r0..pc; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry flag to a meaningless value
+  $rd: names 0..14=r0..lr; written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $rd and $rm must be different registers
   implicit cpsr_n: written
   implicit cpsr_z: written
 
 MULS_COND: 4 bytes
-  $rd: names 0..15=r0..pc; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry flag to a meaningless value
+  $rd: names 0..14=r0..lr; may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   $rd and $rm must be different registers
   implicit cpsr_n: read, may be written
@@ -9618,17 +8548,17 @@ MULS_COND: 4 bytes
   implicit cpsr_v: read
 
 MLA: 4 bytes
-  $rd: names 0..15=r0..pc; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  $rn: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
+  $rn: names 0..14=r0..lr; read
   $rd and $rm must be different registers
 
 MLA_COND: 4 bytes
-  $rd: names 0..15=r0..pc; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  $rn: names 0..15=r0..pc; read
+  $rd: names 0..14=r0..lr; may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
+  $rn: names 0..14=r0..lr; read
   $cond: no relocations
   $rd and $rm must be different registers
   implicit cpsr_n: read
@@ -9637,19 +8567,21 @@ MLA_COND: 4 bytes
   implicit cpsr_v: read
 
 MLAS: 4 bytes
-  $rd: names 0..15=r0..pc; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  $rn: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry flag to a meaningless value
+  $rd: names 0..14=r0..lr; written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
+  $rn: names 0..14=r0..lr; read
   $rd and $rm must be different registers
   implicit cpsr_n: written
   implicit cpsr_z: written
 
 MLAS_COND: 4 bytes
-  $rd: names 0..15=r0..pc; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
-  $rn: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry flag to a meaningless value
+  $rd: names 0..14=r0..lr; may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
+  $rn: names 0..14=r0..lr; read
   $cond: no relocations
   $rd and $rm must be different registers
   implicit cpsr_n: read, may be written
@@ -9658,19 +8590,19 @@ MLAS_COND: 4 bytes
   implicit cpsr_v: read
 
 UMULL: 4 bytes
-  $rdlo: names 0..15=r0..pc; written
-  $rdhi: names 0..15=r0..pc; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rdlo: names 0..14=r0..lr; written
+  $rdhi: names 0..14=r0..lr; written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
   $rdhi and $rm must be different registers
 
 UMULL_COND: 4 bytes
-  $rdlo: names 0..15=r0..pc; may be written
-  $rdhi: names 0..15=r0..pc; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rdlo: names 0..14=r0..lr; may be written
+  $rdhi: names 0..14=r0..lr; may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
@@ -9681,10 +8613,11 @@ UMULL_COND: 4 bytes
   implicit cpsr_v: read
 
 UMULLS: 4 bytes
-  $rdlo: names 0..15=r0..pc; written
-  $rdhi: names 0..15=r0..pc; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry and overflow flags to meaningless values
+  $rdlo: names 0..14=r0..lr; written
+  $rdhi: names 0..14=r0..lr; written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
   $rdhi and $rm must be different registers
@@ -9692,10 +8625,11 @@ UMULLS: 4 bytes
   implicit cpsr_z: written
 
 UMULLS_COND: 4 bytes
-  $rdlo: names 0..15=r0..pc; may be written
-  $rdhi: names 0..15=r0..pc; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry and overflow flags to meaningless values
+  $rdlo: names 0..14=r0..lr; may be written
+  $rdhi: names 0..14=r0..lr; may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
@@ -9706,19 +8640,19 @@ UMULLS_COND: 4 bytes
   implicit cpsr_v: read
 
 UMLAL: 4 bytes
-  $rdlo: names 0..15=r0..pc; read and written
-  $rdhi: names 0..15=r0..pc; read and written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rdlo: names 0..14=r0..lr; read and written
+  $rdhi: names 0..14=r0..lr; read and written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
   $rdhi and $rm must be different registers
 
 UMLAL_COND: 4 bytes
-  $rdlo: names 0..15=r0..pc; read, may be written
-  $rdhi: names 0..15=r0..pc; read, may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rdlo: names 0..14=r0..lr; read, may be written
+  $rdhi: names 0..14=r0..lr; read, may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
@@ -9729,10 +8663,11 @@ UMLAL_COND: 4 bytes
   implicit cpsr_v: read
 
 UMLALS: 4 bytes
-  $rdlo: names 0..15=r0..pc; read and written
-  $rdhi: names 0..15=r0..pc; read and written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry and overflow flags to meaningless values
+  $rdlo: names 0..14=r0..lr; read and written
+  $rdhi: names 0..14=r0..lr; read and written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
   $rdhi and $rm must be different registers
@@ -9740,10 +8675,11 @@ UMLALS: 4 bytes
   implicit cpsr_z: written
 
 UMLALS_COND: 4 bytes
-  $rdlo: names 0..15=r0..pc; read, may be written
-  $rdhi: names 0..15=r0..pc; read, may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry and overflow flags to meaningless values
+  $rdlo: names 0..14=r0..lr; read, may be written
+  $rdhi: names 0..14=r0..lr; read, may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
@@ -9754,19 +8690,19 @@ UMLALS_COND: 4 bytes
   implicit cpsr_v: read
 
 SMULL: 4 bytes
-  $rdlo: names 0..15=r0..pc; written
-  $rdhi: names 0..15=r0..pc; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rdlo: names 0..14=r0..lr; written
+  $rdhi: names 0..14=r0..lr; written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
   $rdhi and $rm must be different registers
 
 SMULL_COND: 4 bytes
-  $rdlo: names 0..15=r0..pc; may be written
-  $rdhi: names 0..15=r0..pc; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rdlo: names 0..14=r0..lr; may be written
+  $rdhi: names 0..14=r0..lr; may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
@@ -9777,10 +8713,11 @@ SMULL_COND: 4 bytes
   implicit cpsr_v: read
 
 SMULLS: 4 bytes
-  $rdlo: names 0..15=r0..pc; written
-  $rdhi: names 0..15=r0..pc; written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry and overflow flags to meaningless values
+  $rdlo: names 0..14=r0..lr; written
+  $rdhi: names 0..14=r0..lr; written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
   $rdhi and $rm must be different registers
@@ -9788,10 +8725,11 @@ SMULLS: 4 bytes
   implicit cpsr_z: written
 
 SMULLS_COND: 4 bytes
-  $rdlo: names 0..15=r0..pc; may be written
-  $rdhi: names 0..15=r0..pc; may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry and overflow flags to meaningless values
+  $rdlo: names 0..14=r0..lr; may be written
+  $rdhi: names 0..14=r0..lr; may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
@@ -9802,19 +8740,19 @@ SMULLS_COND: 4 bytes
   implicit cpsr_v: read
 
 SMLAL: 4 bytes
-  $rdlo: names 0..15=r0..pc; read and written
-  $rdhi: names 0..15=r0..pc; read and written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rdlo: names 0..14=r0..lr; read and written
+  $rdhi: names 0..14=r0..lr; read and written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
   $rdhi and $rm must be different registers
 
 SMLAL_COND: 4 bytes
-  $rdlo: names 0..15=r0..pc; read, may be written
-  $rdhi: names 0..15=r0..pc; read, may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  $rdlo: names 0..14=r0..lr; read, may be written
+  $rdhi: names 0..14=r0..lr; read, may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
@@ -9825,10 +8763,11 @@ SMLAL_COND: 4 bytes
   implicit cpsr_v: read
 
 SMLALS: 4 bytes
-  $rdlo: names 0..15=r0..pc; read and written
-  $rdhi: names 0..15=r0..pc; read and written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry and overflow flags to meaningless values
+  $rdlo: names 0..14=r0..lr; read and written
+  $rdhi: names 0..14=r0..lr; read and written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
   $rdhi and $rm must be different registers
@@ -9836,10 +8775,11 @@ SMLALS: 4 bytes
   implicit cpsr_z: written
 
 SMLALS_COND: 4 bytes
-  $rdlo: names 0..15=r0..pc; read, may be written
-  $rdhi: names 0..15=r0..pc; read, may be written
-  $rm: names 0..15=r0..pc; read
-  $rs: names 0..15=r0..pc; read
+  has an effect that the ISA does not describe: it sets the carry and overflow flags to meaningless values
+  $rdlo: names 0..14=r0..lr; read, may be written
+  $rdhi: names 0..14=r0..lr; read, may be written
+  $rm: names 0..14=r0..lr; read
+  $rs: names 0..14=r0..lr; read
   $cond: no relocations
   $rdlo and $rdhi must be different registers
   $rdlo and $rm must be different registers
@@ -9963,11 +8903,11 @@ BL_COND: 4 bytes
   return address in lr
 
 BX: 4 bytes
-  $rn: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
   goes to $rn
 
 BX_COND: 4 bytes
-  $rn: names 0..15=r0..pc; read
+  $rn: names 0..14=r0..lr; read
   $cond: no relocations
   implicit cpsr_n: read
   implicit cpsr_z: read
@@ -9976,19 +8916,23 @@ BX_COND: 4 bytes
   may go to $rn
 
 SWP: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it locks the memory bus between the load and the store
   $rd: names 0..14=r0..lr; written
   $rm: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rm and $rn must be different registers
   loads 32 bits at $rn
   stores 32 bits at $rn
 
 SWP_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it locks the memory bus between the load and the store
   $rd: names 0..14=r0..lr; may be written
   $rm: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rm and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read
@@ -9997,19 +8941,23 @@ SWP_COND: 4 bytes
   may store 32 bits at $rn
 
 SWPB: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it locks the memory bus between the load and the store
   $rd: names 0..14=r0..lr; written
   $rm: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
+  $rd and $rn must be different registers
+  $rm and $rn must be different registers
   loads 8 bits at $rn
   stores 8 bits at $rn
 
 SWPB_COND: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it locks the memory bus between the load and the store
   $rd: names 0..14=r0..lr; may be written
   $rm: names 0..14=r0..lr; read
   $rn: names 0..14=r0..lr; read
   $cond: no relocations
+  $rd and $rn must be different registers
+  $rm and $rn must be different registers
   implicit cpsr_n: read
   implicit cpsr_z: read
   implicit cpsr_c: read

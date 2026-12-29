@@ -889,10 +889,17 @@ impl WorkList {
         warnings.extend(undecided);
         let forms = model.syntax.forms.iter().enumerate();
         let instructions = forms.filter_map(|(index, form)| {
+            let reason = unusable(model, index);
+            let cases = form.encoding.undefined.iter().map(|case| &*case.reason);
+            let cases: Vec<_> = cases.collect();
+            let care = format!(
+                "the manual does not define it if {}",
+                cases.join(", or if ")
+            );
             Some(Instruction {
                 name: form.form.name.clone(),
-                is_usable: false,
-                reason: unusable(model, index)?,
+                is_usable: reason.is_none(),
+                reason: reason.or((!cases.is_empty()).then_some(care))?,
             })
         });
         Ok(Self {
@@ -964,10 +971,10 @@ impl fmt::Display for WorkList {
         let reasons = instructions.map(|i| ((i.is_usable, &i.reason), &*i.name));
         for ((is_usable, reason), names) in grouped(reasons) {
             let title = match is_usable {
-                true => "Instructions to use with care",
+                true => "Instructions that rules can only use with care",
                 false => "Instructions that no rule can use",
             };
-            writeln!(f, "\n{title}, because {reason}: {}.", names.join(", "))?;
+            writeln!(f, "\n{title}: {}.\n  Reason: {reason}.", names.join(", "))?;
         }
         Ok(())
     }

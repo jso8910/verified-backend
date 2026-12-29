@@ -26,7 +26,7 @@ The order of these passes matters:
 2. **Words near the code** are placed. The pass assumes that every branch grows as much as it can, so later passes cannot move a word out of reach.
 3. **Branch relaxation**, LLVM's own pass, makes branches longer that do not reach their target.
 4. **Branches expand** into their instructions.
-5. **Delay slots** are filled, if the ISA has them.
+5. **Delay slots** are filled, if the ISA has them. Only instructions from right before the jump go there. One that changes a register or flag that the jump reads, or that uses a register that the jump writes, stays where it is. OpenRISC's manual requires the first (section 6.3.1).
 6. **Printing** writes the instructions of calls, returns and jumps, and no-operations in free slots.
 
 An instruction's size includes its free delay slots from the start, so distances stay correct.
@@ -45,6 +45,6 @@ The ABI, the idioms that the model found, and all of this C++. It is tested, not
 |---|---|
 | `clang_calls` | The IR that Clang writes for random C calls, compared with the ABI |
 | `lowered_calls` | LLVM's code for random calls and functions, run in a small interpreter. Every word must be where `Abi::assign` puts it. |
-| `stack_frames` | Random functions in LLVM's machine code text, run in the simulator. It also checks saved registers, the stack pointer and the caller's stack, as well as copies, long jumps and delay slots. If a rule adds a constant with an instruction whose registers must differ, it checks stack addresses with it. Functions with [arrays of variable length](../tests/codegen/stack_pointer.c), and one with an array of 100,004 bytes, are compiled with each of LLVM's three register allocators. No value that is copied to or from the stack pointer may have a register class with it. |
+| `stack_frames` | Random functions in LLVM's machine code text, run in the simulator. It also checks saved registers, the stack pointer and the caller's stack, as well as copies, long jumps and delay slots. It decodes the code, too, and checks that no slot changes what its jump reads. If a rule adds a constant with an instruction whose registers must differ, it checks stack addresses with it. Functions with [arrays of variable length](../tests/codegen/stack_pointer.c), and one with an array of 100,004 bytes, are compiled with each of LLVM's three register allocators. No value that is copied to or from the stack pointer may have a register class with it. |
 | `distances` | Branches and loads of nearby words, close to the limit of their reach |
 | `codegen_scaffolding`, `single_function` | That the simplest functions compile and run |

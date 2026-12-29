@@ -151,9 +151,7 @@ fn check_steps(
         let form = &model.syntax.forms[step.form];
         let facts = &model.instructions[step.form];
         let error = |message: String| Err(format!("`{}`: {message}", form.form.name));
-        if let Some(reason) = undescribed(model, step.form) {
-            return error(reason);
-        }
+        model::refuse_undescribed_effect(&form.form)?;
         check_transfer(model, operation, bound, step, index + 1 == steps.len()).or_else(error)?;
 
         for (operand, facts) in step.operands.iter().zip(&facts.operands) {
@@ -292,14 +290,10 @@ fn check_distinct(model: &TargetModel, step: &Step) -> Result<(), String> {
 
 /// Why no rule can use a form at all, if there is a reason.
 pub fn unusable(model: &TargetModel, form: usize) -> Option<String> {
-    let mut pairs = model.syntax.forms[form].distinct.iter();
-    undescribed(model, form).or_else(|| pairs.find_map(|pair| unequal_inputs(model, form, *pair)))
-}
-
-/// Why a proof about the form would not be enough.
-fn undescribed(model: &TargetModel, form: usize) -> Option<String> {
-    let has_effects = model.syntax.forms[form].form.side_effects;
-    has_effects.then(|| "it has effects that the ISA does not describe".into())
+    let resolved = &model.syntax.forms[form];
+    let mut pairs = resolved.distinct.iter();
+    let effect = model::undescribed_effect(&resolved.form).map(|effect| format!("it has {effect}"));
+    effect.or_else(|| pairs.find_map(|pair| unequal_inputs(model, form, *pair)))
 }
 
 /// Why no rule can use a form with this pair of operands that must differ, if

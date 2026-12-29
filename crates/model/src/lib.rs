@@ -21,10 +21,41 @@ pub use form::is_possible;
 
 use isa_abi::Abi;
 use isa_spec::{
-    isa_specification::ArchitecturalRegister, machine::Machine, syntax::ResolvedSyntax,
+    isa_specification::ArchitecturalRegister,
+    machine::Machine,
+    syntax::{AsmForm, ResolvedForm, ResolvedSyntax},
 };
 
 use crate::{context::Context, form::Form, idioms::Search, instruction::Facts};
+
+/// Whether the effects in the ISA specification are all that the instruction does,
+/// for all operands and states. If the manual leaves a case undefined, they may
+/// not be relied on there. See [`Undefined`](isa_spec::isa_specification::Undefined).
+pub fn does_only_its_effects(form: &ResolvedForm) -> bool {
+    form.form.side_effects.is_none() && form.encoding.undefined.is_empty()
+}
+
+/// What an instruction does besides the effects in the ISA specification, after
+/// "it has".
+///
+/// This is the only text of this reason, because a person or an LLM that writes
+/// a rule must see it wherever it matters.
+pub fn undescribed_effect(form: &AsmForm) -> Option<String> {
+    let effect = form.side_effects.as_ref()?;
+    Some(format!(
+        "an effect that the ISA specification does not describe: it {effect}"
+    ))
+}
+
+/// Refuses an instruction whose effects are not all in the ISA specification.
+pub fn refuse_undescribed_effect(form: &AsmForm) -> Result<(), String> {
+    undescribed_effect(form).map_or(Ok(()), |effect| {
+        Err(format!(
+            "`{}` cannot be used in a rule. It has {effect}. A proof would ignore this effect.",
+            form.name
+        ))
+    })
+}
 
 pub struct TargetModel<'a> {
     pub machine: &'a Machine,

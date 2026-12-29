@@ -3,7 +3,7 @@
 **State: not built, except for its base.** It is [step 2](next-steps.md). These parts exist, and nothing uses them for rules yet:
 
 - [`isa_spec::claim`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md) asks Z3 whether an expression is always true, under assumptions and within a time limit.
-- [`model::sequence`](target-model.md#sequences-of-instructions) turns a sequence of instructions into expressions, and proves claims about sequences. It shows that they meet their requirements, for example that accesses are aligned, and never assumes it.
+- [`model::sequence`](target-model.md#sequences-of-instructions) turns a sequence of instructions into expressions, and proves claims about sequences. It shows that they meet their requirements, for example that accesses are aligned and that no division reaches a case that the manual leaves undefined. It never assumes it.
 
 The design is [decided](decisions.md#prover).
 

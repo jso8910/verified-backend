@@ -39,6 +39,30 @@ Loads and stores that are too large or not aligned enough are split by our own c
 
 Stack frames, spills and copies use the same class, `RuleSelector`, later in the compiler. See [calls and frames](calls-and-frames.md).
 
+### Instructions with undefined cases
+
+After selection, LLVM may move an instruction to where it runs although the program would have skipped it. In a test, it moved Lanai's shift out of a loop that first checks the amount. That is wrong if the ISA's manual [does not define](rules.md#what-the-tool-works-out-itself) the instruction for some values.
+
+So the generator sets LLVM's flag `hasSideEffects` for these instructions, and for pseudo-instructions that contain one (provisional, [Q48](questions.md)). They are OpenRISC's `l.div` and `l.divu`, Lanai's 32 forms of a shift by a register, and ARM's `ldm` and `stm`, which had it before. The price is that LLVM does not move, share or delete them, nor put them into delay slots.
+
+These passes of LLVM 23.1.7 can run an instruction where it did not run before. All of them respect the flag:
+
+| Pass | Where it checks the flag |
+|---|---|
+| MachineCSE, which also moves two equal instructions before a branch | `isCSECandidate` |
+| MachineLICM, which moves instructions out of loops | `isSafeToMove` |
+| BranchFolding, which moves the common start of two blocks before their branch | `isSafeToMove` |
+| Early if-conversion and if-conversion. Our targets do not use them | `isSafeToMove` |
+| Register allocation, which can repeat a calculation | Only for instructions with another flag, which we never set |
+
+MachineSink only moves an instruction to where it runs less often. Tail duplication copies a block only into blocks that always continue there. The schedulers stay inside a block and never cross a call. Our own code for delay slots takes only instructions from right before the jump, which run in any case, and also skips those with the flag.
+
+Check this table again when LLVM changes.
+
+Before selection, LLVM moves operations by its own rules. A division never runs before its check, but a shift can, because LLVM says that only its result is undefined. So a rule must also be harmless [for such inputs](rules.md#known-gaps).
+
+A pseudo-instruction for a stack address, a stack access or a `select` does not have the flag, because its instructions are chosen later. They come from rules for operations that are always defined, so a proof of such a rule must show that no undefined case can happen.
+
 [Decisions](decisions.md#applying-rules-) has the details, and [differences](llvm-differences.md#why-not-tablegens-matcher) the reasons for not using TableGen's matcher.
 
 ## What is trusted
@@ -52,6 +76,8 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | Test | What it checks |
 |---|---|
 | `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. Some keep more products alive than there are registers, with three of LLVM's register allocators, and must reach every instruction of the rules whose registers must differ. |
+| `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops if LLVM moved one to where the manual does not define it. |
+| `codegen_scaffolding` | Among other things, that MachineCSE moves every calculation with two operands before a check, except those with undefined cases and those that write another register, such as flags |
 | `special_operations` | [Special integer operations](work-list.md#the-catalogue), such as counting zeros, with special and random operands. The meanings in `crates/rules` give the expected results. An operation must stay after the legalizer exactly if there is a rule. For OpenRISC and Lanai, C code must use the instructions of the rules. |
 | `fixed_point` | Fixed-point operations, which have no rules: [two give the right results, and the others are errors](work-list.md#the-catalogue) |
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |

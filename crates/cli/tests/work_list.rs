@@ -346,6 +346,12 @@ fn json() {
         let output = command.args(["work-list", isa, &file, "--json"]).output();
         serde_json::from_slice(&output.unwrap().stdout).unwrap()
     };
+    let instruction = |list: &serde_json::Value, name: &str| {
+        let mut all = list["instructions"].as_array().unwrap().iter();
+        let found = all.find(|i| i["name"] == name)?;
+        let reason = found["reason"].as_str().unwrap().to_string();
+        Some((found["is_usable"].as_bool().unwrap(), reason))
+    };
     let list = print("arm7tdmi");
     assert_eq!(list["isa"], "arm7tdmi");
     let entries = list["entries"].as_array().unwrap();
@@ -368,15 +374,15 @@ fn json() {
     let warning = &list["warnings"][0];
     assert!(warning["rule"].is_string() && warning["text"].is_string());
 
-    let instructions = list["instructions"].as_array().unwrap();
-    let reason = |name: &str| {
-        let mut found = instructions.iter().filter(|i| i["name"] == name);
-        found
-            .next()
-            .map(|i| (i["is_usable"].clone(), i["reason"].clone()))
-    };
-    let (is_usable, text) = reason("SWP").unwrap();
-    assert_eq!(is_usable, false);
-    assert!(text.as_str().unwrap().contains("does not describe"));
-    assert_eq!(reason("ADD_R"), None);
+    // The same words as in the error if a rule uses it.
+    let effect = "it has an effect that the ISA specification does not describe: it locks the \
+                  memory bus between the load and the store";
+    let swp = instruction(&list, "SWP").unwrap();
+    assert_eq!(swp, (false, effect.into()));
+    assert_eq!(instruction(&list, "ADD_R"), None);
+    // Rules can use this one if they avoid both cases.
+    let cases = "the manual does not define it if the divisor in rB is 0, or if it divides the \
+                 smallest number by -1";
+    let divide = instruction(&print("or1k"), "DIV").unwrap();
+    assert_eq!(divide, (true, cases.into()));
 }

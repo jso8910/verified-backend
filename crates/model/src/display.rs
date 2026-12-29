@@ -77,8 +77,14 @@ impl TargetModel<'_> {
             write!(f, ", delay slots: {}", model.delay_slots)?;
         }
         writeln!(f)?;
-        if resolved.form.side_effects {
-            writeln!(f, "  has effects that the ISA does not describe")?;
+        if let Some(effect) = &resolved.form.side_effects {
+            writeln!(
+                f,
+                "  has an effect that the ISA does not describe: it {effect}"
+            )?;
+        }
+        for case in &resolved.encoding.undefined {
+            writeln!(f, "  the manual does not define it if {}", case.reason)?;
         }
         for (operand, facts) in resolved.operands.iter().zip(&model.operands) {
             let mut parts = vec![];
