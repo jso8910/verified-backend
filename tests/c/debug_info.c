@@ -37,6 +37,21 @@ again:
     return total + last;
 }
 
+/* Moving the stack pointer needs free registers if the frame is large. */
+static VB_NOINLINE void fill(char *at) {
+    *at = (char)calls++;
+}
+
+static VB_NOINLINE int large_frame(int n) {
+    char big[100000];
+    int k = n * 3;
+    big[5] = 1;
+    fill(big);
+    int j = k + big[5];
+    fill(big + j);
+    return j + big[0] * 16 + big[j] * 256;
+}
+
 int main(void) {
     static uint32_t values[] = {1, 20, 300, 4000};
     call_if(vb_i32(0));
@@ -46,5 +61,6 @@ int main(void) {
     vb_hex32_nl((uint32_t)product);
     vb_hex32_nl((uint32_t)(product >> 32));
     vb_hex32_nl(sum(vb_ptr(values), 4));
+    vb_hex32_nl((uint32_t)large_frame(vb_i32(30)));
     return 0;
 }
