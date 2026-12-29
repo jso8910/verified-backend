@@ -29,8 +29,8 @@ They say what "correct" means. If one is wrong, the prover can prove a wrong rul
 |---|---|---|
 | RV32IM | A second description, written from the manual inside the tests | Simulator and QEMU |
 | OpenRISC | QEMU, 1,387 cases, every instruction. Two flags differ, and there the manual counts. | Simulator and QEMU |
-| ARM7TDMI | **No permanent check.** A [trial with QEMU](questions.md#q71-comparing-the-isa-specifications-with-an-independent-source) found no mistake, but did not cover jumps. | Simulator and QEMU, but only the instructions that programs contain |
-| Lanai | A second description, written from the manual inside the tests. Both could share a misunderstanding, because no emulator exists. | Simulator only, which uses the same specification |
+| ARM7TDMI | **No permanent check.** A [trial with QEMU](decisions.md#independent-checks-of-the-isa-specifications) found no mistake, but did not cover jumps. | Simulator and QEMU, but only the instructions that programs contain |
+| Lanai | A second description, written from the manual inside the tests. Both could share a misunderstanding. **No independent check of single instructions exists,** because there is no emulator. | Simulator only, which uses the same specification |
 | Toy ISAs | They are defined by their specification, so it cannot be wrong | Simulator |
 
 ## 2. The prover
@@ -70,7 +70,7 @@ The prover assumes these facts. Generated C++, LLVM or the linker must make them
 - C++ also uses rules for swapped operands of operations that commute, for swapped and opposite comparisons, and for an address without an offset. A test proves once for all ISAs that these are equal. That C++ uses them correctly is only tested.
 - If the ISA needs aligned accesses, the legalizer splits all others before a rule applies.
 - The tables in the compiler describe the same rule that was proved, and the assembler writes the instructions that the tables name.
-- Whatever LLVM or generated C++ inserts between the instructions of a rule changes nothing that is in use. Proofs of single rules do not show that rules work together. [The prover's page](prover.md#what-the-compiler-relies-on-besides-the-proofs) lists every place that inserts code. Nothing proves that this list is complete.
+- Whatever LLVM or generated C++ inserts between the instructions of a rule changes nothing that is in use. [The next section](#why-proved-rules-also-work-together) is about this.
 - Instructions of a rule that pass a value in flags or in a fixed register stay together.
 - The instruction in a delay slot of a rule has no effect on the rule. The pass that fills these slots must keep this true.
 - Instructions and the labels of branches are at aligned addresses.
@@ -79,6 +79,25 @@ The prover assumes these facts. Generated C++, LLVM or the linker must make them
 - A program never does what LLVM's documentation calls undefined.
 
 **The world of a proof is simple.** It has one processor core, and memory that only the program changes. There are no interrupts, no other threads, no memory protection and no code that changes itself. Time, energy and what an attacker could learn from them play no role.
+
+### Why proved rules also work together
+
+Each proof is about one rule alone. Why is a whole function right then?
+
+**The argument.** A proof covers every state before the rule in which the behavior of the pattern is defined: all values in registers and flags, and all memory. A correct program never reaches another state. The proof shows that the rule gives the right result, and that nothing else changes that LLVM may rely on. So the state after one rule is always a state that the proof of the next one covers. Step by step, the instructions do what LLVM's operations do. This holds for any number of rules in any order, and no proof about pairs of rules is needed.
+
+**It needs one thing:** each rule must run as it was proved. Four causes can break that:
+
+| Cause | What prevents it | What is only trusted | Would [the check](decisions.md#the-check-at-the-end-of-each-compilation) notice? |
+|---|---|---|---|
+| **a. Something is inserted, moved or replaced in the middle of a rule** | If instructions pass flags or fixed registers, they stay one instruction until all of LLVM's passes that change registers are done. After that, only a few passes run. Other rules are proved for this case: each instruction gets new registers, and only the values stay. | LLVM, and [the list of places](prover.md#what-the-compiler-relies-on-besides-the-proofs) where our C++ inserts code | Yes, for rules that stay together. No for others. |
+| **b. The registers are not what the proof assumed** | LLVM gets the classes and restrictions of each operand. Where our backend adds code after that, and where it reverses a branch, `Rules.cpp` checks the registers itself. Nothing checks them again when a rule is expanded. | LLVM's register allocation | Yes, for rules that stay together, also for two values in one register. No for others. |
+| **c. LLVM is told the wrong side effects** | They come from the ISA specification, through the target model. The proof shows that no instruction writes another register than those in the model. | The Rust code that writes them down for LLVM. The placeholders for stack accesses and for moving SP in `Target.td` are written by hand. | Yes, for flags and registers after registers are allocated, because the check does not use what LLVM was told. No before that. |
+| **d. A mistake in the C++ code that applies the rules** | Tests, and the random mixes that are planned | `Rules.cpp`: matching, conditions, and calculated numbers | Only if it leads to a wrong register. A rule used in the wrong place, or with a wrong constant, looks fine to it. |
+
+**For rules that do not stay together, we trust LLVM's register allocation.** Between their instructions, LLVM can put others, also from other rules. Their values are in virtual registers, and LLVM tracks each one until it has a real register. They cannot pass flags or fixed registers from one instruction to the next: `check.rs` refuses a rule that reads a register without a known value, and `Sequence::passes_value` turns every rule that does pass one into a single instruction. LLVM also keeps the order of loads and stores that could touch the same memory. It knows from the ISA specification which instructions access memory. Which memory it is comes from its own description of the access, and `Rules.cpp` passes that on. No rule can take a load into a calculation: the compiler uses rules for loads and stores only for the access itself.
+
+**LLVM can also run an instruction where the program would not,** for example before a loop that never runs. Then the behavior of the pattern may be undefined, and the proof says nothing. Two things make this harmless. If the manual leaves a case of an instruction undefined, LLVM is told that the instruction has side effects, and leaves it in its place. All other instructions only write registers that LLVM knows about, whatever the values are, and nobody uses their result. LLVM itself decides when it may move a load. Tests in `crates/emit` check that LLVM gets these marks.
 
 ## 4. What no proof covers
 

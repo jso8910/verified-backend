@@ -14,7 +14,7 @@ A rule goes through these steps:
 
 1. **Parsing** (`parse.rs`). An error names the line.
 2. **Checks** (`check.rs`) that hold whatever the rule calculates. For example, every name must be defined, and an instruction may not change a register that the rule does not mention, unless the ABI allows it.
-3. **The random tester** (`test.rs`), in `vb check-rules` and [first in `vb prove`](prover.md#random-inputs-come-first). For each rule it chooses registers as LLVM's allocator or the generated compiler may, constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern (`tree.rs`), runs the instructions through the ISA specification, and compares the results and everything else that changed.
+3. **The random tester** (`test.rs`), in `vb check-rules` and [first in `vb prove`](prover.md#random-inputs-come-first). For each rule it chooses registers as LLVM's allocator or the generated compiler may, constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern (`tree.rs`), runs the instructions through the ISA specification, and compares the results and everything else that changed. [Some inputs are skipped](#random-inputs).
 4. **The proof**, only in `vb prove`. [The prover](prover.md) decides whether the rule is correct for all inputs. The generator does not ask for it yet.
 5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules).
 
@@ -174,13 +174,29 @@ The error for an undescribed effect gives the reason from the specification: "`S
 
 **Undefined cases.** A manual leaves some cases undefined, such as a division by 0 on OpenRISC. The specification still calculates something there. A proof about instructions [must show that none of these cases happens](target-model.md#sequences-of-instructions). The random tester reports a rule that reaches such a case with inputs for which the behavior of the pattern is defined. This includes inputs for which only its result is undefined, such as a shift by 32 or more. LLVM may still run the instructions there and drop the result, so they [must not do anything else](decisions.md#prover) ([decision](decisions.md#what-the-manuals-leave-open)). `vb model ISA` lists the cases as "the manual does not define it if".
 
+### Random inputs
+
+A rule gets random inputs until it has passed for 1000. An input is skipped, and counted with the reason, if
+
+- a constant does not meet the rule's condition or does not fit an operand,
+- the behavior of the pattern is not defined, or its result is not. Without a defined result, everything else is still tested,
+- the linker would refuse the distance to a label or symbol, or
+- a word near the code is not aligned, or lies where the pattern or another such word has other bytes. The compiler gives each word a place of its own.
+
+A rule that was hardly tested must not look like one that passed. So there are two more answers, which say neither that the rule is right nor that it is wrong:
+
+- **It applied to none of the inputs:** 5000 were skipped, and none passed.
+- **Nearly all inputs were skipped:** more than 1000 for each one that passed. The limit is one constant, `NEARLY_ALL` in `test.rs`.
+
+For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 581 hand-written rules, 241 skip nothing. All others except one skip at most 88 inputs for each one that passes. `add_inverted` on ARM skips 252, because its constant must fit after inverting all bits. A rule with `if c == 50` on RV32IM skips over 3000 (measured on 29 December 2026).
+
 ## What is trusted
 
 The meanings of the operations, the ISA specification, and the code that turns rules into tables. The random tester finds mistakes but proves nothing. A rule that passes is still unproved.
 
 ## How to test
 
-- `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code, and which operations commute.
+- `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. Rules that apply to few inputs, or that load words near the code, have tests of their own. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code, and which operations commute.
 - `cargo test -p cli --test fits`: which numbers an operand can hold is decided in two ways. `select.rs` does it for known constants, and `fits.rs` for unknown ones, as an expression for the solver. The test compares both for every operand of every ISA.
 - `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists operations that no rule covers.
 

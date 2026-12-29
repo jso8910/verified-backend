@@ -37,7 +37,7 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 
 `vb prove` first runs a rule on up to 1000 random inputs, for at most one second. It uses the [random tester](rules.md) with a fixed seed, so a rule always gets the same inputs. If they show that the rule is wrong, the answer is that example, and the solver does not run. This finds most mistakes in milliseconds.
 
-Random inputs never make a rule count as proved. In all other cases the solver decides, also if the rule applied to none of the inputs or the second was over. If the tester cannot run a rule at all, and the solver calls it proved, the answer is an error.
+Random inputs never make a rule count as proved. In all other cases the solver decides, also if the rule applied to none or [nearly none](rules.md#random-inputs) of the inputs, or the second was over. `vb prove` then prints the reason below the answer, with how many inputs passed and were skipped. This is only a notice: a proof counts without any random input. If the tester cannot run a rule at all, and the solver calls it proved, the answer is an error.
 
 On a busy computer, the second can be over before all 1000 inputs. Then the same wrong rule can be "wrong" in one run, and "unknown" in another in which the solver has too little time as well. This can never turn an answer into "proved". In the tests that [compare both](#comparing-random-inputs-with-the-solver), only the number of inputs counts, and not the time.
 
@@ -186,12 +186,14 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 In these tests, the random tester and the solver always both run, and `both` in `crates/rules/tests/common` compares them. The most important one is `changes`: it gets the hand-written rules with one small change each, most of them wrong. A test fails if
 
 - random inputs show that a rule is wrong, and the solver calls it proved,
-- a rule applied to random inputs, and the solver says that it can never apply, or
+- a rule applied to some random input, and the solver says that it can never apply, or
 - the tester cannot run a rule that the solver calls proved.
+
+If a rule applied to none or nearly none of the inputs, that is an answer of its own, and agrees with everything else that the solver says.
 
 **Then stop all other work and tell the designer.** Either the prover or the tester has a mistake. Find out which one, but [change neither before the designer answers](decisions.md#random-inputs-and-the-prover).
 
-`changes` prints how often each pair of answers came. If the solver was too slow, its answer is "unknown", which never counts as agreement and has a line of its own.
+`changes` prints how often each pair of answers came, also "never applied" and "nearly all skipped". If the solver was too slow, its answer is "unknown", which never counts as agreement and has a line of its own.
 
 A fixed selection runs with the normal tests. Run all changes whenever the prover, the solver or the model of the instructions changes, one ISA at a time:
 

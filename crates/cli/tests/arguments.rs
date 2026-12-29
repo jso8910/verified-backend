@@ -151,6 +151,10 @@ fn stand_in_rules_are_complete() {
             scope.spawn(move || {
                 let output = vb(&["check-rules", isa.to_str().unwrap(), file.to_str().unwrap()]);
                 assert!(output.status.success(), "{output:?}");
+                let text = String::from_utf8(output.stdout).unwrap();
+                assert!(text.contains("\nMost inputs skipped: "), "{text}");
+                let most = "skipped: add_inverted, 1000 passed, ";
+                assert_eq!(text.contains(most), isa == "arm7tdmi", "{text}");
             });
         }
     });

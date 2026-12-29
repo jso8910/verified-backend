@@ -932,6 +932,13 @@ fn few_inputs_are_no_pass() {
     };
     assert_eq!(inputs.passed, 0);
     assert_eq!(rarer.proved, Ok(Answer::Proved));
+    // This one is still below the limit. It is the hand-written rule that skips the
+    // most inputs.
+    let text = include_str!("../../../tests/unproved-rules/arm7tdmi.rules");
+    let set = RuleSet::parse(arm(), text).unwrap();
+    let inverted = set.rules.iter().find(|rule| rule.name == "add_inverted");
+    let inputs = test(arm(), inverted.unwrap(), RUNS).unwrap();
+    assert!(inputs.skipped() > 200 * inputs.passed, "{inputs}");
     // An example is an example, however rare the inputs are.
     let wrong = rule("c == 50", "XORI");
     assert!(matches!(wrong.tested, Err(Failure::Example(_))));
