@@ -63,6 +63,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q53](questions.md#q53-loads-into-a-register-that-is-always-0), provisional: loads into a register that is always 0 | Nothing for now |
 | [Q54](questions.md#q54-copies-that-the-compiler-inserts-between-the-instructions-of-a-rule), provisional: copies that the compiler inserts | Nothing for now |
 | [Q55](questions.md#q55-a-lanai-load-that-updates-its-base-if-the-base-is-the-pc), provisional: a Lanai load that updates the PC | Nothing for now |
+| [Q56](questions.md#q56-the-alignment-of-vectors), provisional: the alignment of vectors | Nothing for now |
 | [Q37](questions.md#q37-costs-of-instructions), costs of instructions | The search of phase B |
 
 ## 3. Instructions

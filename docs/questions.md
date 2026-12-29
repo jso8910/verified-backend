@@ -189,6 +189,16 @@ Blocks nothing.
 - **Commit:** on the branch `specification-gaps` of `isa-spec`, named here when it exists.
 - **To undo it:** remove the restriction from the form.
 
+### Q56. The alignment of vectors
+
+**Provisional since 29 December 2026.** LLVM turns a local copy of a structure with a `volatile` member into a vector, and aligns it to its size, such as 32 bytes. No stack of our ISAs is aligned like that, so valid C is refused.
+
+- **a. Vectors are aligned like their elements (chosen).** In C, this is only visible with GCC's vector extension: `_Alignof` of a vector of four `int` is 4 instead of 16. None of our ABIs says anything about vectors.
+- **b. Give every object on the stack at most the alignment of the stack.** This would silently break `_Alignas(32)`, which is an error today.
+- **c. Leave the error.** Then some valid C stays refused.
+- **Commit:** in a commit of its own on the branch `known-crashes`, named here when it exists.
+- **To undo it:** revert that commit.
+
 ## Before the search of phase B
 
 ### Q37. Costs of instructions
