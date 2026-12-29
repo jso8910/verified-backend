@@ -568,6 +568,16 @@ Given on 29 December 2026 at about 17:30, word for word:
 >
 > #29 now blocks the merge of B2. When its tests are finished, its second review goes before the reviews of #35 and #37. B4 and B5 start as soon as the functions of B2 are stable, and do not wait for the merge.
 
+### No runs that show nothing new
+
+Given on 29 December 2026 at about 17:55. The first rule was the coordinator's: try one ISA first, and end a run whose result no longer matters. The designer corrected it, word for word:
+
+> A small correction to the rule "one ISA first, stop at the first failure":
+> - On the first ISA, all tests run to the end, so that the agent sees every failure at once and corrects them together. Only the other ISAs do not start if something failed.
+> - The exception is a failure that makes the rest useless, such as a compiler that does not build.
+> - While working on a correction, run only the tests that failed. The complete run comes once at the end.
+> - What must pass before a merge stays the same.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
