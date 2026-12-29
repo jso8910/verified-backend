@@ -249,7 +249,10 @@ fn properties(
         |target: &Destination| matches!(target, Destination::Label(_) | Destination::Absolute(_));
     let flags = [
         // LLVM cannot see the registers of a list.
-        ("hasSideEffects", form.form.side_effects || has_list),
+        (
+            "hasSideEffects",
+            form.form.side_effects.is_some() || has_list,
+        ),
         ("mayLoad", facts.memory.iter().any(|m| !m.write)),
         ("mayStore", facts.memory.iter().any(|m| m.write)),
         ("isCall", is_call),
@@ -406,7 +409,7 @@ mod tests {
         let (mut machine, abi) = toy_isas::all().swap_remove(0);
         let forms = &mut machine.syntax.forms;
         let form = forms.iter_mut().find(|form| form.name == "XOR").unwrap();
-        form.side_effects = true;
+        form.side_effects = Some("does something else".into());
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let text = described(&model).unwrap();
         assert!(text.contains("let hasSideEffects = true in\n  def I_XOR : "));

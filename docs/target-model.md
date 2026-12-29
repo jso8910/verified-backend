@@ -14,6 +14,7 @@ For each assembly form, the model says:
 - which other form branches in exactly the opposite cases
 - which relocations fill its operands
 - which operands must be different registers
+- which effects the ISA specification does not describe, and when the manual does not define the instruction
 
 It also names the instructions with a fixed role: do nothing, jump, call and return. These are called **idioms**.
 
@@ -28,6 +29,8 @@ An ISA specification describes an instruction's effects as expressions over the 
 3. **Derive the facts** (`instruction.rs`). Many follow directly from the expressions. For others, the code makes a claim, such as "this register is always written". Random states refute most wrong claims quickly, and Z3 decides the rest (`context.rs`).
 4. **Find opposite branches.** Two forms are opposites if Z3 shows that, for the same operands and state, exactly one of them jumps and everything else is the same.
 5. **Search for the idioms** (`idioms.rs`). The code tries forms with simple operand values, and compares the effects with those that the role requires, for all states. Forms that reach furthest come first, then simple ones. A call can take several instructions.
+
+An instruction with an effect that the specification does not describe, or with a case that the manual leaves undefined, never becomes an idiom or half of a pair of opposite branches.
 
 A query that Z3 does not answer within five seconds is an error, never a guess.
 

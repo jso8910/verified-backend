@@ -151,9 +151,7 @@ fn check_steps(
         let form = &model.syntax.forms[step.form];
         let facts = &model.instructions[step.form];
         let error = |message: String| Err(format!("`{}`: {message}", form.form.name));
-        if form.form.side_effects {
-            return error("it has effects that the ISA does not describe".into());
-        }
+        model::refuse_undescribed_effect(&form.form)?;
         check_transfer(model, operation, bound, step, index + 1 == steps.len()).or_else(error)?;
 
         for (operand, facts) in step.operands.iter().zip(&facts.operands) {

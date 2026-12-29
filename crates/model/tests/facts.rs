@@ -105,7 +105,7 @@ fn a_call_in_steps() {
         )
     };
     let mut fenced = address("fenced", "0010");
-    fenced.1.side_effects = true;
+    fenced.1.side_effects = Some("does something else".into());
     let far = vec![set_fixed(PC, signed("target", 0))];
     let far = toy("jump_absolute", "target:28 1111", far);
     let mut target = stack16();

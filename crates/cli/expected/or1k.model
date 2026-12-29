@@ -61,12 +61,15 @@ MULU: 4 bytes
   implicit sr_cy: written
 
 DIV: 4 bytes
+  the manual does not define it if the divisor in rB is 0
+  the manual does not define it if it divides the smallest number by -1
   $rd: names 0..31=r0..r31; written
   $ra: names 0..31=r0..r31; read
   $rb: names 0..31=r0..r31; read
   implicit sr_ov: written
 
 DIVU: 4 bytes
+  the manual does not define it if the divisor in rB is 0
   $rd: names 0..31=r0..r31; written
   $ra: names 0..31=r0..r31; read
   $rb: names 0..31=r0..r31; read
@@ -360,7 +363,7 @@ JR: 4 bytes, delay slots: 1
   goes to $rb
 
 JALR: 4 bytes, delay slots: 1
-  $rb: names 0..31=r0..r31; read
+  $rb: names 0..8=r0..r8, 10..31=r10..r31; read
   implicit r9: written
   goes to $rb
   return address in r9

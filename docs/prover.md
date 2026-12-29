@@ -36,6 +36,7 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 - `Z3EquivalenceManager` in `isa-spec` compares two programs with fixed encodings. A rule has unknown operands, and its left side is not a program. `crates/model/src/context.rs` already proves claims for all operand values, by treating an operand as a virtual register. Both will use [one function in `isa-spec`](decisions.md#prover).
 - `Z3EquivalenceManager` stops after five seconds, whatever limit it is given. The prover needs a [longer limit](decisions.md#proof-timeouts-), so the new function takes the limit as an argument.
 - **The random tester misses a kind of mistake.** It skips inputs for which the *replacement* has no defined result, although they are mistakes. It accepts `(shl $a $b)` to `(shl (shl $a 1) (sub $b 1))`, which is wrong for `$b` = 0. The tester should report this too.
+- **Nothing shows that a rule stays out of undefined cases.** For some register values, a manual does not say what an instruction does, such as a division by 0 on OpenRISC. `isa-spec` marks these cases with `undefined_if`, but still calculates something there, so a proof could rely on it. The code that turns a sequence into expressions must require that no such case happens, and name the reason if this is not shown. **This must exist before any proof counts.** Only the random tester looks at these cases today. (Provisional, [Q44 and Q45](questions.md).)
 
 ### Answers and records
 

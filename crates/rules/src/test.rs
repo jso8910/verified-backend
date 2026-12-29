@@ -324,6 +324,12 @@ impl<'r> Run<'r> {
                 instruction_bytes: facts.size.into(),
             };
             let text = || format!("`{}` for {}", form.form.name, self.inputs());
+            // The inputs are some for which the pattern is defined.
+            let undefined = convention.undefined(&prepared, &state);
+            if let Some(reason) = undefined.map_err(|e| format!("{}: {e}", text()))? {
+                let mistake = format!("the manual does not define {} if {reason}", text());
+                return Err(Stop::Mistake(mistake));
+            }
             target = convention
                 .step(&prepared, &mut state)
                 .map_err(|e| format!("{}: {e}", text()))?;

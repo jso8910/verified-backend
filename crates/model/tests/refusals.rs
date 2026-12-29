@@ -374,9 +374,25 @@ fn missing_idioms() {
     // Hidden effects make a form unusable.
     let mut hidden = plain_with(vec![]);
     for form in &mut hidden.machine.syntax.forms {
-        form.side_effects = form.name == "NOTHING";
+        form.side_effects = (form.name == "NOTHING").then(|| "does something else".into());
     }
     refuse(&hidden, &["does nothing"]);
+    // So does a case that the manual leaves undefined, for every role.
+    for (name, message) in [
+        ("nothing", "does nothing"),
+        ("jump", "jumps to a label"),
+        ("call", "calls a label"),
+        ("jump_register", "jumps to the address in a register"),
+    ] {
+        let mut target = plain_with(vec![]);
+        for instruction in &mut target.machine.isa.instructions {
+            if instruction.name == name {
+                let undefined = equal(fixed(LINK), c32(1));
+                *instruction = instruction.clone().undefined_if(undefined, "the link is 1");
+            }
+        }
+        refuse(&target, &[message]);
+    }
 }
 
 #[test]

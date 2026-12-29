@@ -76,7 +76,11 @@ Numbers are 64 bits wide while they are calculated. Constants start sign-extende
 - **Registers that must differ.** Some instructions forbid the same register in two operands, such as the result and the first factor of ARM's `mul`. The ISA specification says so, and LLVM then chooses different registers. A rule is refused if it forces one register on both, which means the same `$name` or fixed register. In `rd=$a -> $dst rm=$a` only `$dst` counts for `rd`, because LLVM copies `$a` to another register first.
 - **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, and multiplication and division to library functions.
 
-Refused with an error: instructions with effects that the ISA does not describe, jumps other than the last instruction of a `branch` rule, and writes to registers that a rule may not change.
+Refused with an error: instructions with an effect that the ISA specification does not describe, jumps other than the last instruction of a `branch` rule, and writes to registers that a rule may not change.
+
+The error for an undescribed effect gives the reason from the specification: "`SWP` cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect." `vb model ISA` shows the reason of every such instruction.
+
+**Undefined cases.** A manual leaves some cases undefined, such as a division by 0 on OpenRISC. The specification still calculates something there. The random tester reports a rule that reaches such a case with inputs for which the pattern is defined. `vb model ISA` lists the cases as "the manual does not define it if".
 
 ## What is trusted
 
@@ -90,4 +94,6 @@ The meanings of the operations, the ISA specification, and the code that turns r
 ## Known gaps
 
 - The random tester skips inputs for which a replacement has no defined result, so it accepts some wrong rewrites. [Details](prover.md#what-the-current-code-lacks).
+- **No proof looks at undefined cases yet.** The check belongs to the code that turns a sequence of instructions into expressions. [It must exist before any proof counts](prover.md#what-the-current-code-lacks).
+- **Lanai's three hand-written rules for shifts by a register reach an undefined case**: `shl`, `shru` and `shrs`, if the amount is 32 or more. Lanai's manual defines amounts from -31 to 31. For `shl`, the undefined amounts are 32 to 2^32 - 32, because higher ones mean -31 to -1. For the two others, which negate the amount first, they are the same. LLVM's shift has an undefined result there, but a rule [must not do anything else](decisions.md#prover), and `undefined_if` says that nothing about the instruction may be relied on. So these rules cannot be proved as they are, and need an instruction that masks the amount (provisional, [Q47](questions.md)). The random tester does not report them, because it skips inputs for which the pattern has no defined result.
 - A rule cannot use an instruction that needs two different registers for operands that it only reads. LLVM cannot guarantee this, because both can be the same value. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).
