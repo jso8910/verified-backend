@@ -21,7 +21,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 |---|---|---|---|
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
 | 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** ARM, OpenRISC, toyshort and Lanai pass on it. The other four run now, together with 10 and #34 | – |
-| 3 | [Undefined values](decisions.md#undefined-values) | **Built, and `mc` passes on OpenRISC, ARM and toyshort.** Not merged: the review found a related mistake, and [its fix](decisions.md#one-value-one-calculation) comes with it. Q122 must be answered too | – |
+| 3 | [Undefined values](decisions.md#undefined-values) | **Built, and `mc` passes on OpenRISC, ARM and toyshort.** Not merged: the review found a related mistake, and [its fix](decisions.md#one-value-one-calculation) is being built with it | – |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built and reviewed.** The review found points to correct before the merge, and they are being corrected | – |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | 3 for its merge. Its part for the work list waits for 4 |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
@@ -45,6 +45,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is reviewed, joined with 10, and all eight ISAs run on it. A reader still has to compare 154 forms with the manual. |
 | [The fact about division](decisions.md#a-fact-about-division), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | The fact is built, [#35](https://github.com/jso8910/verified-backend/pull/35), and waits for its last tests and a review. `remu` and `rems` are proved. |
 | [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Not started |
+| [Calculating constants again](decisions.md#undefined-values) instead of storing them on the stack: measure with a small trial, then tell the designer | Any time, not urgent | Not started, waits for 3 |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
 | [LLVM's wrong rule for saturating shifts](decisions.md#a-wrong-combining-rule-in-llvm) | Any time | Started on a branch, paused |
@@ -117,7 +118,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q122](questions.md#q122-is-the-cost-of-the-fix-for-undefined-values-accepted), the cost of the fix | The merge of 3 |
 | [Q123](questions.md#q123-what-happens-to-rules-for-frames-that-need-more-than-three-new-registers-at-once), rules that need many registers in frames | Nothing now |
 
 ## 3. Instructions
@@ -590,6 +590,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q119: [the lowest bits and zeros in front as whole numbers](decisions.md#a-fact-about-division)
 - 29 December 2026, Q120: [seven large programs take turns on three ISAs only](decisions.md#order-of-the-work-and-long-tests), until the simulator is faster
 - 29 December 2026, Q121: [a value that a replacement uses twice is calculated once](decisions.md#one-value-one-calculation)
+- 29 December 2026, Q122: [the cost of the fix for undefined values](decisions.md#undefined-values) is accepted, and calculating constants again is measured later
 
 ## 5. Merged pull requests
 

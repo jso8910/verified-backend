@@ -359,7 +359,10 @@ Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM'
 - **An undefined value becomes the constant 0.** Then one register holds one value, `freeze` is right, and no proof changes.
 - **When:** late enough that no later pass can make new undefined values that reach a rule or a `freeze`. If LLVM can still make them later, these are handled too, and a test finds any that are left.
 - **Tests on all ISAs:** `(a * b) xor x xor x` with a frozen undefined `x`, and the proved `select` rule that uses a value twice.
-- **The cost** in instructions and code size is measured. The designer hears about it if it is more than 0.1%.
+- **The cost** in instructions and code size is measured. The designer hears about it if it is more than 0.1%. The cost on OpenRISC, ARM and toyshort is accepted (29 December 2026): over all programs, at most 0.06% more instructions. Two single levels are at 0.11% and 0.12%, each because of one program that then has too few registers. If another ISA is above 0.1% over all programs, Claude asks again.
+- **Calculating a constant again,** instead of storing it on the stack, is a unit of its own beside phase B, and not urgent (29 December 2026). The generator does not tell LLVM today that this is possible.
+  - Claude first measures how much it brings on all programs, and tells the designer before building more than a small trial.
+  - LLVM may only calculate a constant again if the instructions change nothing else, such as flags.
 - **When the project moves to an LLVM version with the operation `FREEZE`,** check whether this is still needed.
 - **Order:** the prover may be merged first, because the mistake is not in the prover and main has it already. The fix comes directly afterwards, before anything but our own agents writes rules.
 
