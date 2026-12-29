@@ -692,6 +692,35 @@ index 000000000000..cdb0c39ecfe1
 +} // namespace llvm::VB
 +
 +#endif // LLVM_TARGETPARSER_VBTARGETS_H
+diff --git a/llvm/lib/CodeGen/GlobalISel/CombinerHelper.cpp b/llvm/lib/CodeGen/GlobalISel/CombinerHelper.cpp
+index b1a1f6de79c6..8cad328b7ed5 100644
+--- a/llvm/lib/CodeGen/GlobalISel/CombinerHelper.cpp
++++ b/llvm/lib/CodeGen/GlobalISel/CombinerHelper.cpp
+@@ -1029,6 +1029,12 @@ bool CombinerHelper::matchCombineLoadWithAndMask(MachineInstr &MI,
+   if (MaskSizeBits < 8 || !isPowerOf2_32(MaskSizeBits))
+     return false;
+ 
++  // The narrower load has the same address, where a big-endian machine has the
++  // upper bits.
++  if (MaskSizeBits < LoadSizeBits &&
++      MI.getMF()->getDataLayout().isBigEndian())
++    return false;
++
+   const MachineMemOperand &MMO = LoadMI->getMMO();
+   LegalityQuery::MemDesc MemDesc(MMO);
+ 
+@@ -1152,6 +1158,11 @@ bool CombinerHelper::matchSextInRegOfLoad(
+   if (!isPowerOf2_32(NewSizeBits))
+     return false;
+ 
++  // The narrower load has the same address, where a big-endian machine has the
++  // upper bits.
++  if (NewSizeBits < MemBits && MI.getMF()->getDataLayout().isBigEndian())
++    return false;
++
+   const MachineMemOperand &MMO = LoadDef->getMMO();
+   LegalityQuery::MemDesc MMDesc(MMO);
+ 
 diff --git a/llvm/lib/Object/ELF.cpp b/llvm/lib/Object/ELF.cpp
 index 5dbdecc9915b..cc791cfcddc6 100644
 --- a/llvm/lib/Object/ELF.cpp

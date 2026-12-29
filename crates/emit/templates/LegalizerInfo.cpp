@@ -132,11 +132,12 @@ LLT typeOfParts(LLT Ty) {
       .libcallFor(!HasMul || !HasMulhu, {s64})
       .widenScalarToNextPow2(0)
       .clampScalar(0, s32, HasMul && HasMulhu ? s32 : s64);
-  getActionDefinitionsBuilder(G_UMULH).legalFor(HasMulhu, {s32}).lowerFor(
-      {s32});
+  // LLVM writes these as a product of twice the size.
+  getActionDefinitionsBuilder(G_UMULH).legalFor(HasMulhu, {s32}).lowerIf(
+      LegalityPredicates::scalarNarrowerThan(0, 33));
   getActionDefinitionsBuilder(G_SMULH)
       .legalFor(Has({RuleOp::Mulhs}), {s32})
-      .lowerFor({s32});
+      .lowerIf(LegalityPredicates::scalarNarrowerThan(0, 33));
   getActionDefinitionsBuilder({G_UMULO, G_SMULO}).minScalar(0, s32).lower();
   for (auto [Opcode, Op] :
        {std::pair(G_UDIV, RuleOp::Divu), std::pair(G_SDIV, RuleOp::Divs)})

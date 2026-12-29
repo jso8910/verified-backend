@@ -75,6 +75,8 @@ Use the real number, such as 92 for OpenRISC, only when other tools must read th
 - Library calls: LLVM's defaults for a 32-bit CPU. These include the compiler-rt integer and soft-float functions, `memcpy` and its relatives, atomics and libm. The list says what LLVM may call, not what a runtime library provides.
 - Clang's bare-metal driver: static code, no host headers, `ld.lld` and compiler-rt.
 
+The patch also corrects two of LLVM's combining rules, `load_and_mask` and `sext_inreg_of_load`. They replace a load of which only the low part is used by a smaller load from the same address. On a big-endian machine, that reads the upper part. LLVM's main branch still did this on 2026-12-28.
+
 Not supported: link-time optimization, thread-local storage in LLD, and choosing the target by `ld.lld -m` or `OUTPUT_FORMAT`. LLD takes the target from the first object file.
 
 ## How it works

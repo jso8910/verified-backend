@@ -13,6 +13,10 @@ class FunctionPass;
 class PassRegistry;
 
 void initialize@ID@AsmPrinterPass(PassRegistry &);
+void initialize@ID@PreLegalizerCombinerPass(PassRegistry &);
+FunctionPass *create@ID@PreLegalizerCombinerPass();
+void initialize@ID@PostLegalizerCombinerPass(PassRegistry &);
+FunctionPass *create@ID@PostLegalizerCombinerPass();
 void initialize@ID@WordPlacementPass(PassRegistry &);
 FunctionPass *create@ID@WordPlacementPass();
 void initialize@ID@ExpandBranchesPass(PassRegistry &);

@@ -38,7 +38,7 @@ Decided by Jason Rosenzweig on 27 December 2026. Decisions marked † were made 
 | IR translation | LLVM's own code. No target-specific part except call lowering. |
 | Call lowering | Deterministic |
 | Legalization | LLVM's code splits types and calls library functions. The LLM supplies proved rules for operations. † See below. |
-| Combining | LLM |
+| Combining | LLVM's rules, in a fixed pass. The LLM can add rules of its own, with proofs. Only the first part is built. † See below. |
 | Register bank selection | Deterministic. One bank so far, see [unsupported ISAs](unsupported.md). |
 | Instruction selection | LLM, with proofs † |
 | Constant loading | LLM |
@@ -187,6 +187,30 @@ Compiling a program needs the parts that the LLM will supply. Until the prover e
 - The tool derives immediate ranges and clobbered registers instead of asking for them.
 - Testing a rule on random inputs is a filter for mistakes. It never replaces the proof.
 
+## Combining †
+
+Combining replaces operations by better ones before instructions are chosen. For example, a multiplication by 2 becomes a shift, and a load with a sign extension becomes a sign-extending load. The decision is a mix of LLVM's rules and rules from the LLM.
+
+| | LLVM's rules | The LLM's rules |
+|---|---|---|
+| What for | Improvements for any ISA | Improvements that depend on the ISA, or that LLVM lacks |
+| Written in | LLVM's `Combine.td` | Rule files |
+| Trust | Trusted and tested, not proved | Used only after a proof |
+| State | **Built** | **Not built** |
+
+**LLVM's rules.** Two passes apply them, one before the legalizer and one after it. The details are chosen by Claude, and open to change. `Combiner.td` lists the rules, which are the same for every ISA:
+
+- Before the legalizer, all rules that LLVM has for every target. The legalizer can still change what they make.
+- After it, a shorter list, because these rules must make only legal operations.
+- LLVM's code asks the legalizer what the ISA can do, and the legalizer asks the rule files. A division by a constant becomes a multiplication only if there are rules for `mul` and `mulhu`.
+- Without optimization (`-O0`), nothing is combined.
+
+**The LLM's rules.** Claude's proposal for later. No code reads such rules yet.
+
+- A third kind of rule in rule files, `combine NAME`, with a pattern and a replacement made of operations, like `rewrite`. A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has, where the replacement is better.
+- Our code applies them from a table in `Rules.inc`, in the pass after the legalizer. All values have 32 bits there, as the operations in rule files assume.
+- The proof shows that both sides are equal for all values, and for all constants that the condition allows. It does not need the ISA.
+
 ## Applying rules †
 
 Chosen by Claude, and open to change.
@@ -198,7 +222,6 @@ Chosen by Claude, and open to change.
 - Every value is legalized to 32 bits first. An operation that no rule covers becomes others in LLVM's code, or a call to compiler-rt. The tool splits loads and stores itself, because LLVM's version refuses or miscompiles big-endian ones.
 - A comparison or `select` without a rule becomes the opposite comparison or a branch.
 - A load is never part of a larger pattern, so ISAs with arithmetic on memory get slower code than they could.
-- Nothing combines operations yet, because the LLM will supply rules for that. Until then the code is correct but slow. For example, an array index is multiplied by the size of an element even if that is 2, and a sign-extending load becomes a load and two shifts.
 - Not supported, with an error: traps, fences and other rare intrinsics, and calculations with 128-bit floating point.
 - The same code chooses instructions before and after register allocation. For values in between, it makes virtual registers, and LLVM finds free ones.
 - `vb generate` refuses rule files unless it gets `--allow-unproved`, since nothing can prove rules yet. Without rules, the target has only an assembler and linker.
@@ -209,4 +232,7 @@ Claude and agy workers implement separate units, at most three at once. Each uni
 
 ## Open
 
-None.
+For the LLM's combining rules, before they are built:
+
+- How does the tool decide that a replacement is better? A proof shows only that it is equal.
+- How does the tool make sure that combining ends? Two rules could undo each other, or undo one of LLVM's.

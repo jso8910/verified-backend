@@ -5,6 +5,11 @@ tablegen(LLVM @ID@GenInstrInfo.inc -gen-instr-info)
 tablegen(LLVM @ID@GenRegisterBank.inc -gen-register-bank)
 tablegen(LLVM @ID@GenRegisterInfo.inc -gen-register-info)
 tablegen(LLVM @ID@GenSubtargetInfo.inc -gen-subtarget)
+set(LLVM_TARGET_DEFINITIONS Combiner.td)
+foreach(stage PreLegalizer PostLegalizer)
+  tablegen(LLVM @ID@Gen${stage}Combiner.inc -gen-global-isel-combiner
+    -combiners=@ID@${stage}Combiner)
+endforeach()
 add_public_tablegen_target(@ID@CommonTableGen)
 
 # The subdirectories include the files that TableGen writes here.
@@ -20,6 +25,8 @@ add_llvm_target(@ID@CodeGen
   InstrInfo.cpp
   InstructionSelector.cpp
   LegalizerInfo.cpp
+  PostLegalizerCombiner.cpp
+  PreLegalizerCombiner.cpp
   RegisterBankInfo.cpp
   RegisterInfo.cpp
   Rules.cpp

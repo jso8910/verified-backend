@@ -22,6 +22,8 @@ rewrite sext8
 - `if EXPRESSION` may follow the pattern. The rule applies only if the expression, made of the pattern's constants, is not 0.
 - `(add sp #c) -> sp` puts the result in a fixed register instead of `$dst`.
 
+`combine`, for improvements such as a multiplication that becomes a shift, is planned and [not built](decisions.md#combining-).
+
 ## Patterns
 
 | Text | Matches |

@@ -55,6 +55,7 @@ checks! {
     lowered_calls: |t| calls::check(t.model, t.tools);
     codegen_scaffolding: |t| codegen::check(t.model, t.machine_number, t.tools);
     unsupported_features: |t| codegen::check_unsupported(t.tools);
+    combining: |t| codegen::check_combining(t.model, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
     single_function: |t| run::check(t.model, t.tools);
     c_programs: |t| run::check_programs(t.isa, t.model, t.tools);
