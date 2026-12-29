@@ -2,7 +2,7 @@
 
 The deterministic parts are built and tested. What is missing is the part that gives the project its purpose: an LLM that writes the rules, and a prover that decides whether to use them. This page says what to build, in which order, and how to know that each step is done. The designs are on pages of their own.
 
-[Decisions](decisions.md) has what is already decided. What is not marked as decided, there or here, is Claude's proposal, and an open question until the designer approves it.
+[Decisions](decisions.md) has what is already decided. What is not marked as decided, there or here, is Claude's proposal, and an open question until the designer approves it. [Questions](questions.md) lists what is open, and [progress](progress.md) what is in progress.
 
 | Step | Result | Design | Needs |
 |---|---|---|---|
@@ -25,9 +25,9 @@ The deterministic parts are built and tested. What is missing is the part that g
 
 Some instructions forbid the same register in two places. On the ARM7TDMI, `mul` must not have `Rd` = `Rm`, and `RdHi`, `RdLo` and `Rm` of `mull` must all differ (manual 4.7.1 and 4.8.1). `isa-spec` cannot say this yet, and accepts such instructions as valid.
 
-The restriction belongs to the instruction, so it goes in the ISA specification and [not in the rules](decisions.md#rule-files-).
+This design is decided (28 December 2026). The restriction belongs to the instruction, so it goes in the ISA specification and [not in the rules](decisions.md#rule-files-).
 
-1. **`isa-spec`:** a condition that two fields differ, used by ARM's multiplications.
+1. **`isa-spec`:** a condition that two fields differ, used by ARM's multiplications. Encodings that break it are not instructions.
 2. **Generator:** marks the result `@earlyclobber`. LLVM's register allocator then never gives it the register of an input. This is slightly stricter than ARM needs, and LLVM's ARM backend does the same. The generator sometimes reuses the register of an input for a result on purpose, and must not do that here.
 3. **Rule check:** refuses a rule that forces two such operands into one register, for example by naming the same fixed register for both.
 4. **Random tester and prover:** leave out assignments of registers that cannot happen.
@@ -59,9 +59,9 @@ These are full runs. The agent that develops the tool runs them, but only when t
 1. **`toymin`**, the smallest ISA. This tests the harness more than the LLM.
 2. **The other toy ISAs.** They were invented for this project, so no LLM can remember a backend for them. The hand-written rules are public, though, and later models could have seen them.
 3. **RV32IM, OpenRISC, Lanai and ARM.** Compare with the hand-written rules, and RV32IM also with LLVM's own backend.
-4. **An ISA that nobody used while building the tool.** This is the real test of the goal. Choose it early, and do not look at its results while changing the tool.
+4. **[MicroBlaze](decisions.md#the-isa-that-nobody-used), an ISA that nobody used while building the tool.** This is the real test of the goal. Do not look at its results while changing the tool.
 
-The LLM must not see the hand-written rules of the ISA that it works on.
+The LLM must not see the hand-written rules of the ISA that it works on, and [a run uses only its own rules](decisions.md#a-run-uses-only-its-own-rules).
 
 Measure for each run: how much of the work list is proved, unknown or missing, the number of attempts for each rule, tokens, cost and time, whether all program tests pass, and the size and speed of Embench. Repeat runs, because an LLM's answers vary. The comparison is what [the search](harnesses.md#the-search-runs-first) finds without an LLM. It shows what the LLM adds.
 

@@ -42,7 +42,8 @@ ISA specifications, ABIs, the evaluator and the interface to Z3 are in [isa-spec
 
 Pages about the project as a whole:
 
-- [Decisions](decisions.md): what is decided, and what is open
+- [Decisions](decisions.md): what is decided
+- [Questions](questions.md): what is open, and waits for the designer
 - [Next steps](next-steps.md): what to build, in which order
 - [Progress](progress.md): the log of building them, and what is in progress
 - [Deterministic or LLM](deterministic-or-llm.md): who does what

@@ -27,7 +27,7 @@ The ISA specification and the ABI, in [isa-spec](https://github.com/jso8910/isa-
 
 ## Writing the rules
 
-Until the parts below exist, tests use [hand-written rules](../tests/unproved-rules).
+Until the parts below exist, tests use [hand-written rules](../tests/unproved-rules). A real backend [never does](decisions.md#a-run-uses-only-its-own-rules).
 
 | Part | Who | Built | [Step](next-steps.md) |
 |---|---|---|---|

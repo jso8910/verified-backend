@@ -8,9 +8,9 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 *28 December 2026*
 
-- **Phase:** A, steps 1 to 3. The plan below waits for the designer's approval and for answers to the open questions. Nothing of it is started.
-- **Done before the phases:** `scripts/fetch-llvm.sh`, and this page.
-- **Next:** after the approval, record the answers, then start units 1 to 3.
+- **Phase:** A, steps 1 to 3. The designer answered Q1 to Q9 and the three older questions.
+- **In progress:** wave 1, units 1 to 3.
+- **Next:** wave 2. Unit 4, the prover, needs an answer to the rest of [Q2](questions.md#q2-three-things-that-a-proof-assumes). Unit 5 does not.
 
 ### Plan for phase A
 
@@ -19,7 +19,7 @@ Each unit is one subagent and one pull request in each repository that it change
 | Wave | Unit | Step | Repository | Content |
 |---|---|---|---|---|
 | 1 | 1. Registers that must differ | 1 | both | The condition in `isa-spec`, `@earlyclobber`, the rule check, the tester, `mul`, `mulhu` and `mulhs` for ARM. Also the space in TableGen's constraints, which two such results need. |
-| 1 | 2. Questions to the solver | 2 | both | One function for "is this always true?", with a time limit as an argument. `crates/model` changes to it. |
+| 1 | 2. Questions to the solver | 2 | both | One function for "is this always true?", with a time limit as an argument. `crates/model` changes to it, and gets the code that turns a sequence of instructions into expressions. High effort. |
 | 1 | 3. Catalogue of operations | 3 | verified-backend | The meaning of each new operation, and the C++ that makes it legal if there is a rule for it |
 | 2 | 4. Prover | 2 | verified-backend | `crates/prover` and `vb prove`: `select` and `rewrite` rules, the four answers, counterexamples checked by the evaluator, one wrong rule for each row of [the table](prover.md#what-needs-care). High effort. |
 | 2 | 5. Work list | 3 | verified-backend | All constants and offsets, what frames, spills and copies need, rules that are never used, optional entries, output for programs |
@@ -36,21 +36,15 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 ## 2. Open questions
 
-All are in [decisions](decisions.md#open), with options and a recommendation.
+All are in [questions](questions.md), with options, a recommendation and what they block.
 
-| Question | Blocks |
+| Questions | Block |
 |---|---|
-| [Q1. Equal registers where the ISA forbids them](decisions.md#q1-equal-registers-where-the-isa-forbids-them) | Unit 1 |
-| [Q2. The design of the prover](decisions.md#q2-the-design-of-the-prover) | Units 4 and 6 |
-| [Q3. How to ask the solver](decisions.md#q3-how-to-ask-the-solver) | Units 2, 4, 5, 7 |
-| [Q4. Where proofs are stored](decisions.md#q4-where-proofs-are-stored) | Unit 6 |
-| [Q5. The hand-written rules once they are proved](decisions.md#q5-the-hand-written-rules-once-they-are-proved) | Unit 6 |
-| [Q6. Other solvers](decisions.md#q6-other-solvers) | Part of unit 6 |
-| [Q7. The design of the work list](decisions.md#q7-the-design-of-the-work-list) | Unit 5 |
-| [Q8. Which operations are in the catalogue](decisions.md#q8-which-operations-are-in-the-catalogue) | Units 3 and 7 |
-| [Q9. The ISA that nobody used](decisions.md#q9-the-isa-that-nobody-used) | The last run of step 5 |
-| [Our own loop for measurements](decisions.md#our-own-loop-for-measurements) | Nothing yet. Asked again before phase B. |
-| [Endless combining with LLVM's rules, and the cost of library calls](decisions.md#for-the-llms-combining-rules) | Phase C |
+| [Q2](questions.md#q2-three-things-that-a-proof-assumes), three assumptions of a proof | Unit 4, in wave 2 |
+| [Q10 and Q11](questions.md#q10-what-stops-hand-written-rules-from-being-used), hand-written rules and the origin of rules | Unit 6, in wave 3 |
+| [Q12 to Q17](questions.md#for-phase-b-the-selection-harness), the selection harness | Phase B |
+| [Q18](questions.md#q18-models-and-repetitions-for-step-5), models and repetitions | Step 5 |
+| [Q19 to Q23](questions.md#for-phase-c-the-optimization-harness), the optimization harness | Phase C |
 
 ## 3. Instructions
 
@@ -183,13 +177,22 @@ Summaries:
 
 ### Later instructions
 
-None yet.
+- **28 December 2026, on open questions.** In the designer's words: "let me know at any point if there are any other questions which need to be dealt with later, because i want to avoid the run stopping overnight. you can ask them nonblocking (perhaps open up a file with them so i can easily see them) and ill respond. try to surface questions early if possible". So open questions now have their home in [questions](questions.md), not in the "Open" section of decisions.md, and include those of later phases.
 
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
 
 - 28 December 2026: [who builds steps 1 to 6, and what needs a pull request](decisions.md#development-)
+- 28 December 2026, Q1: [registers that must differ](next-steps.md#1-operands-that-must-differ), and [instructions that break this](decisions.md#rule-files-)
+- 28 December 2026, most of Q2, Q3 and Q4: [the prover](decisions.md#prover), how to ask the solver, writes to the stack, and where proofs are stored
+- 28 December 2026, Q5: [the hand-written rules](decisions.md#stand-in-rules-) move once they are proved
+- 28 December 2026, Q6: [other solvers](decisions.md#proof-timeouts-)
+- 28 December 2026, Q7 and Q8: [the work list and the catalogue](decisions.md#legalization)
+- 28 December 2026, a new decision: [a run uses only its own rules](decisions.md#a-run-uses-only-its-own-rules)
+- 28 December 2026: [Claude Code runs the agents](decisions.md#harnesses-for-the-llm), also for measurements
+- 28 December 2026: [rules that undo each other, and the cost of library functions](decisions.md#combining-)
+- 28 December 2026, Q9: [MicroBlaze](decisions.md#the-isa-that-nobody-used) is the ISA that nobody used
 
 ## 5. Merged pull requests
 

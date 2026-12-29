@@ -1,6 +1,6 @@
 # Work list
 
-**State: a first version is built**, `RuleSet::missing` in `crates/rules/src/select.rs`. The rest is [step 3](next-steps.md). What is not marked as decided, here or in [decisions](decisions.md), is Claude's proposal, and an open question until the designer approves it.
+**State: a first version is built**, `RuleSet::missing` in `crates/rules/src/select.rs`. The rest is [step 3](next-steps.md). The design is [decided](decisions.md#legalization), except for phase 3.
 
 ## What it does
 
@@ -15,7 +15,7 @@ Today, `operation.rs` has one list for all ISAs. That is not enough (decided on 
 | Phase | Entries | Where they come from |
 |---|---|---|
 | 1. Core | 24: any constant, the address of a symbol, `copy`, 8 for arithmetic and shifts, 2 sign extensions, 5 loads, 3 stores and 3 branches | The same for every ISA. LLVM rewrites the others into these, so they must exist. |
-| 2. More operations | Multiplication, division, comparisons, `select`, rotation, minimum, counting zeros and so on | A catalogue of all operations that LLVM can make, reduced to those that this ISA can do. |
+| 2. More operations | Multiplication, division, comparisons, `select`, rotation, minimum, counting zeros and so on | [A catalogue](decisions.md#legalization) of all 32-bit integer operations with one result that LLVM can make, reduced to those that this ISA can do. |
 | 3. Larger patterns, in the [optimization harness](harnesses.md#optimization-harness) | Several operations in one instruction, or a special case, such as adding a constant, a load with an offset, or a shift and an addition | Open. Depends on the ISA. |
 
 **Finding out what an ISA can do needs no LLM** (decided on 28 December 2026). The specification says what each instruction does, and the catalogue what each operation means. The tool compares every form with every operation, for all values, and lists the matches. `crates/model` already finds jumps, calls and returns this way. An operation then becomes legal exactly if there is a proved rule for it, as it is for multiplication today. An LLM can still suggest an operation that takes two or three instructions, if that is better than what LLVM would write.

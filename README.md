@@ -4,7 +4,7 @@ Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code 
 
 Work in progress: the deterministic parts are built. The prover and the LLM are not. Start with [the architecture](docs/architecture.md), which links to a page about each part.
 
-- What is decided, and what to build next: [decisions](docs/decisions.md) and [next steps](docs/next-steps.md)
+- What is decided, what is open and what to build next: [decisions](docs/decisions.md), [questions](docs/questions.md) and [next steps](docs/next-steps.md)
 - ISA and ABI definitions: [isa-spec](https://github.com/jso8910/isa-spec)
 - What is deterministic, and what an LLM does: [overview](docs/deterministic-or-llm.md)
 - How rules are written: [rule files](docs/rules.md)

@@ -11,7 +11,7 @@ A harness lets LLMs write rules for a backend, and nothing else. There are two, 
 | [Selection](#selection-harness) | A backend that works | Phases 1 and 2 |
 | [Optimization](#optimization-harness) | A backend that makes faster programs | Phase 3, without a list |
 
-Every rule goes through the [prover](prover.md) first. [What an LLM does](deterministic-or-llm.md) lists which parts are deterministic.
+Every rule goes through the [prover](prover.md) first, and [a run uses only its own rules](decisions.md#a-run-uses-only-its-own-rules). [What an LLM does](deterministic-or-llm.md) lists which parts are deterministic.
 
 ## How it works
 
@@ -177,8 +177,8 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 - **Rules influence each other**, also in different areas. So the comparison is always with all rules accepted so far.
 - **Rules can fit the benchmark too well.** Some programs stay hidden from the LLMs, and are used only for the final result.
 - **Executed instructions are not time.** The simulator counts them exactly, so there is no noise. The benchmark should use the same costs of instructions as above.
-- **Endless loops between a rule of the LLM and one of LLVM's** (open). LLVM's rules do not follow our costs. Proposal: the same limit as in [Costs](#costs). Reaching it stops combining, which is safe.
-- **Cost of a call to a library function** (open). Proposal: the ISA specification may give it. Otherwise it is a fixed high number, so that avoiding the call is always better.
+- **Endless loops between a rule of the LLM and one of LLVM's.** LLVM's rules do not follow our costs. The same limit as in [Costs](#costs) stops combining, which is safe, and [our tests fail](decisions.md#combining-) (decided on 28 December 2026).
+- **Cost of a call to a library function.** The ISA specification may give it. Otherwise it is [measured](decisions.md#combining-) (decided on 28 December 2026).
 
 ### Both harnesses
 
@@ -255,7 +255,7 @@ claude -p "PROMPT" --mcp-config vb.json --strict-mcp-config \
 - They do not limit the server itself. Its tools must not accept paths of files.
 - By default, Claude Code stops a call after 30 minutes without an answer or a progress message, according to its documentation. The server must report progress during long proofs.
 
-Open: whether our own loop that calls an LLM's API should replace this for measurements. It gives full control of budget and logs, but is more code and paid API use. Both would use the same tools, which have one implementation without any LLM in it. A script that submits the hand-written rules can then test them at no cost.
+Claude Code also runs the measurements (decided on 28 December 2026). Our own loop that calls an LLM's API would give full control of budget and logs, but is more code and paid API use. It can be considered later. The tools have one implementation without any LLM in it, so a script that submits rules can test them at no cost.
 
 #### Prompts
 
