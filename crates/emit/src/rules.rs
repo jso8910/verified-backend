@@ -1102,14 +1102,15 @@ mod tests {
                 "def P_IS_ZERO_HIGH : VBPseudo<16, (outs C:$dst, GPR:$t0, GPR:$t1), \
                  (ins C:$r0, C:$r1), \"@earlyclobber $t0,@earlyclobber $t1\">;",
             ),
+            // No operand of a multiplication can be the PC.
             (
                 &target,
-                "(ins Registers1:$rm, Registers1:$rs), \
+                "(ins Registers2:$rm, Registers2:$rs), \
                  \"@earlyclobber $rdlo,@earlyclobber $rdhi\">;",
             ),
             (
                 &target,
-                "Registers1:$rm, Registers1:$rs), \"@earlyclobber $rdlo,\
+                "Registers2:$rm, Registers2:$rs), \"@earlyclobber $rdlo,\
                  @earlyclobber $rdhi,$old_rdlo = $rdlo,$old_rdhi = $rdhi\">;",
             ),
         ];
