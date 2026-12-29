@@ -17,6 +17,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use cli::{targets, with_model};
+use harness::{missing, work_list};
 use model::TargetModel;
 use prover::{Answer, Decision};
 use rules::{
@@ -103,11 +104,7 @@ fn print_work_list(
 ) -> Result<()> {
     with_model(isa, |model, _| {
         let text = read(file)?;
-        let list = RuleSet::parse(model, &text).and_then(|rules| {
-            let mut list = WorkList::new(model, &rules)?;
-            list.refused = emit::check_rules(model, &rules).err();
-            Ok(list)
-        });
+        let list = RuleSet::parse(model, &text).and_then(|rules| work_list(model, &rules));
         let list = list.map_err(|error| anyhow!("{file}: {error}"))?;
         std::io::stdout().write_all(print(&list)?.as_bytes())?;
         Ok(())
@@ -166,19 +163,6 @@ fn read_rules(
     Ok(rules)
 }
 
-/// What the compiler would fail for.
-fn missing(list: &WorkList) -> Vec<String> {
-    let missing = list.errors().map(|entry| {
-        let problem = entry.problem.iter().map(|problem| format!(": {problem}"));
-        format!(
-            "no rule covers {}{}",
-            entry.name,
-            problem.collect::<String>()
-        )
-    });
-    missing.collect()
-}
-
 /// Tests every rule on random inputs, and lists what the rules do not cover. Also
 /// names the rule that skipped the most inputs, so that nobody mistakes a rule that
 /// was hardly tested for one that passed easily.
@@ -192,8 +176,8 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
             Err(failure) => problems.push(format!("{}: {failure}", rule.name)),
         }
     }
-    problems.extend(emit::check_rules(model, &set).err());
-    let list = WorkList::new(model, &set)?;
+    let list = work_list(model, &set)?;
+    problems.extend(list.refused.clone());
     problems.extend(missing(&list));
     for warning in &list.warnings {
         eprintln!("{warning}");
