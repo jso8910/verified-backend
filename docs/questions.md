@@ -8,66 +8,6 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 [Q37](#before-the-search-of-phase-b) waits too.
 
-### Q59. Which reasons may leave a program of GCC's tests out?
-
-[Decided](decisions.md#test-programs): a list names each program that is left out, with the reason. The first run on RV32IM and OpenRISC found programs for which no agreed reason fits:
-
-1. **The program expects something that only GCC promises:** an optimization of GCC, or its types for bit-fields. Clang on a normal computer fails too.
-2. **The program needs something that our compilers do not support yet,** such as `setjmp` (20 programs), `long double` with 128 bits (35) or inline assembly (61, see Q60).
-3. **The program only works with one byte order.** This is about TACLeBench: `isqrt`, `rijndael_enc` and `rijndael_dec` fail on OpenRISC, and fail the same way with LLVM's own MIPS compiler if it stores the highest byte first.
-
-- **a. The first and third kinds are left out, with the exact cause for each program, and the third only on ISAs with the other byte order. The second kind goes on a separate list of known failures, with a link to [what is not supported](unsupported.md) (recommended).** So every gap of ours stays visible.
-- **b. All kinds are left out with their reason.** Simpler, but our own gaps look like problems of the programs.
-
-Blocks only the final list.
-
-### Q60. Empty inline assembly
-
-[Decided](decisions.md#version-1): inline assembly comes later. 61 programs of GCC's tests use it. 60 of them have only an empty `asm("")`, which stops the compiler from optimizing across it and creates no instruction:
-
-| What the empty `asm` has | Programs |
-|---|---|
-| Nothing else | 12 |
-| Only a "memory" clobber | 14 |
-| Operands, in a register, in memory, or in either | 34 |
-
-- **a. Support only empty inline assembly now, with the operands in the table (recommended).** All 60 programs could then be tested, and benchmarks often use it too. Any other text stays a clear error.
-- **b. Leave it for later,** together with all inline assembly.
-
-Blocks nothing.
-
-### Q61. The licenses of `susan` and `epic` in TACLeBench
-
-Both allow only some uses. We would only download and compile them, and [not copy them into this repository](decisions.md#test-programs).
-
-- **`susan`:** "for research purposes only", must not be sold, or passed on without its header. It also names a patent.
-- **`epic`:** use, copying and changes "for educational and research purposes only and without fee". Anything else, also passing on parts of it, needs permission from M.I.T.
-
-The notes of the other 55 programs that we use have no such limit.
-
-- **a. Use both as tests and in the benchmark.** This fits if the project stays research.
-- **b. Leave both out (recommended).** Then nobody has to ask what counts as research if the tool is used commercially one day.
-
-Until there is an answer, neither is compiled. Before the question came up, a test on OpenRISC had already compiled and run both. `susan` gave another result there than on this computer. Nobody knows the reason yet, so it could be a mistake of ours, or the byte order as in Q59. With b, we would not find out.
-
-### Q62. One name for a symbol and a label in a rule
-
-If a rule used the same name for a symbol and a label, the prover took both for one address. A branch that never happens was proved because of that. The author of the prover fixed it (`2bde06c` on the branch `prover`), and had to choose how:
-
-- **a. The rule check refuses one name for both (recommended, and what the branch does now).** Simple, and a reader cannot mix them up either. No hand-written rule is affected.
-- **b. Keep two separate lists of names,** so that `value @l` and the label `@l` are different things.
-
-Blocks the merge of the prover, because one of the two is needed.
-
-### Q63. May `vb prove` try random inputs first?
-
-For some wrong rules, the solver finds no example within 60 seconds, but the random tester finds one at once. An example is a wrong rule for ARM's `umlal`. Then the answer is "unknown" instead of "wrong, with this example".
-
-- **a. Yes, run the random tester before the solver (recommended).** It costs little and can only turn an answer into "wrong", never into "proved". An LLM learns more from an example than from "unknown".
-- **b. No, keep the two apart,** and leave it to the caller to run both.
-
-Blocks nothing.
-
 ### Q64. Helping the solver with remainders
 
 OpenRISC's `remu` and `rems` stay unknown. The solver would have to find out by itself that `a = (a / b) * b + a % b`. [Splitting into cases](decisions.md#proof-timeouts-) probably does not help much here.
@@ -108,6 +48,34 @@ Blocks only these runs.
 - **c. Change some rows.** Say which.
 
 Blocks the fix of `modf`. The list only has what somebody thought of, so there may be more.
+
+### Q68. The stack pointer as an ordinary result
+
+The second review of the prover found a gap in the check that a rule writes the stack pointer only once. It sees only rules that name the stack pointer. But the compiler can also choose it as the register for `$dst`. In ARM's hand-written rule `add_late`, the first instruction loads a constant into `$dst` and the second one adds to it. If `$dst` is the stack pointer, it holds that constant in between, and an interrupt would write there. Without interrupts, the result is right.
+
+The prover allows this choice of register. Nobody has seen the real compiler make it yet, and the reviewer is trying to.
+
+[The exact check](decisions.md#the-stack-pointer-inside-a-rule) must therefore look at every register that the compiler can choose. What happens to a rule that is only wrong if its result is in the stack pointer?
+
+- **a. The rule stays, and the compiler never puts its result in the stack pointer (recommended).** `vb generate` gets this from the prover. The code for stack frames then uses another rule or another register. The C++ that obeys this is trusted, and the test with interrupts covers it.
+- **b. The rule is refused.** Simpler, but it probably refuses most of ARM's rules for `select`, because they write their result in two steps. Nobody ever wants such a result in the stack pointer.
+
+When should the exact check be built?
+
+- **c. Directly after the merge of the prover, and the gap is documented until then (recommended).** The prover is already much stricter than what is on main today, where nothing checks this.
+- **d. Before the merge.** Safer for the text of the documentation, but everything that waits for the prover waits longer.
+
+Blocks the exact check, and with d also the merge of the prover.
+
+### Q69. Calculations with vectors in C
+
+[Decided](decisions.md#version-1): version 1 has no vectors. Normal C still needs to copy them, because LLVM makes such copies by itself, and that is being fixed with the known crashes. GCC's vector extension can also calculate with them, as in `a + b` for two vectors of four `int`. 23 of GCC's test programs use vectors, and `pr23135`, which used up the memory, is one of them. It is not counted yet how many of them calculate.
+
+- **a. Integer calculations are done element by element, with the rules for normal integers (recommended).** It needs no vector instructions, no patch and no new rules, only about one line in the compiler for each group of operations. Comparisons and floating point with vectors stay clear errors.
+- **b. Everything, also comparisons and floating point.** More work, and more to test.
+- **c. All calculations stay a clear error.** The programs that need them stay on the list of known failures.
+
+Blocks only these test programs.
 
 ## Before the search of phase B
 
