@@ -506,6 +506,24 @@ A few minutes later, at 16:25, this replaced the pause:
 > 5. An agent that has finished its task gets no unrelated new one. A fresh agent with a short written handover is cheaper than a long history. Reviewers of a correction keep theirs.
 > 6. Check the usage about once an hour with: `claude -p "/usage" < /dev/null`. If it is too fast, start less work at the same time, but do not cut tests or reviews.
 
+And at about 16:32:
+
+> More ways to save tokens, without cutting tests or reviews:
+>
+> For you:
+>
+> 1. Handle several notifications together. If one arrives that changes nothing, do not report it or start new checks. Report to me for questions, merges, problems and corrections.
+> 2. Collect small changes to progress.md, and commit them together. Decisions are still recorded at once.
+> 3. Trust an agent's result if a log or a test proves it. Check important claims yourself (proofs, wrong programs, merges), but not every number again.
+>
+> For agents:
+>
+> 4. Test scripts print one line if all is well, and only the failures otherwise. Full output goes to a file. This also helps every later run, so it is worth a small change to the scripts.
+> 5. Deliberate mistakes and long comparisons run in one script, with one notification at the end and a short table, not one for each mistake.
+> 6. Fix all findings of a review together, then build and test once. The reviewer sends one complete list, except for a serious mistake, which is reported at once.
+> 7. The task for an agent names the files, functions and decisions that it needs, so that it does not have to search the whole project.
+> 8. An agent that is stuck after two attempts at the same problem writes down what it knows and asks, instead of trying more variants.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
