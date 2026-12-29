@@ -50,11 +50,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Questions | Block |
-|---|---|
-| [Q76](questions.md#q76-when-are-nearly-all-inputs-of-a-rule-skipped), when nearly all inputs of a rule are skipped | The merge of the prover |
-| [Q77](questions.md#q77-the-alignment-of-vectors-again-the-reason-was-wrong), the alignment of vectors, because the reason of the decision was wrong | The merge of the known crashes (#33) |
-| [Q78](questions.md#q78-small-vectors-as-arguments-and-results-of-functions), small vectors as arguments and results | Nothing |
+None.
 
 ## 3. Instructions
 
@@ -307,6 +303,10 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [a measurement after step 6](next-steps.md#7-is-a-peephole-step-worth-it) shows whether peephole rules are worth it
 - 29 December 2026, Q75: [the check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) is always switched on, if it costs at most 2%
 - 29 December 2026: four agents may write code until one of them finishes, then three again
+- 29 December 2026, Q76: more than 1,000 skipped inputs for each one that passed are ["nearly all"](decisions.md#random-inputs-and-the-prover)
+- 29 December 2026: [better random inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions), after the merge of the prover and still in phase A
+- 29 December 2026, Q77: [ARM aligns vectors to their size, at most to 8](decisions.md#applying-rules-), if the trial works
+- 29 December 2026, Q78: [vectors as arguments and results](decisions.md#calculations-with-vectors) stay an error in version 1
 
 ## 5. Merged pull requests
 
@@ -382,6 +382,8 @@ Committed directly to main:
 - 29 December 2026: Q56 said that none of our ABIs says anything about vectors. That was wrong: those of RISC-V, ARM and OpenRISC do. Nobody had checked it before the question. Q77 asks again.
 
 - 29 December 2026: the change for Q56 on `known-crashes` had a bug of its own. Clang stores a vector of 3 elements as 4, but the object had room for only 3, so the store overwrote the next 4 bytes. Its author found it before the review. Main never had it. GCC's extension does not allow such vectors, only Clang's own.
+
+- 29 December 2026, review of the prover with the random tester (ff3a23e and 1cdd243): no false proof on random rules for all eight ISAs, and no contradiction for 1,796 proved rules with 4,000 inputs each. Two mistakes of the tester were already known (Q70). A long run continues correctly after it is killed. Not noticed by any test: `CanBorrow` in `Branches.cpp` always true, and `check_stack_pointer` without implicit writes of the stack pointer. The author looks at both. Mistakes put into the Rust code are still being tried.
 
 ## 7. Summaries
 

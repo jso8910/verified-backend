@@ -125,6 +125,7 @@ Decided on 29 December 2026. Not built. It comes after the known crashes are mer
 
 - **Integer calculations of GCC's vector extension are done element by element,** with the rules for normal integers. Comparisons and floating point with vectors stay clear errors.
 - **Tests:** each operation with 2, 3, 4 and 8 elements of 8, 16, 32 and 64 bits, compared with Clang on this computer. They include shifts, division and negative numbers.
+- **Small vectors as arguments and results of functions stay a clear error in version 1,** because they are rare in embedded C. If they are supported later, each ABI says how: passing the elements like separate arguments would contradict that of RISC-V.
 - **Another test:** LLVM does not turn normal loops into vectors on our ISAs at `-O2` and `-O3`. It does not do so today, and it could make programs slower.
 
 ## A run uses only its own rules
@@ -217,9 +218,22 @@ Decided on 29 December 2026. Only the changed rules are built, on the branch `pr
 - **A second mode always runs both,** to test the prover. It gets wrong rules, made from the hand-written ones with one small change each, such as another constant, another instruction or swapped operands. Some of these are still correct, which is fine.
 - **If random inputs find an example and the prover says "proved", the test fails.** Then Claude finds out which of the two is wrong, and tells the designer. This holds everywhere, not only in this test: work stops, because the prover may have a mistake.
 - **The random tester was corrected with the designer's approval,** after it contradicted the prover about two correct rules. It skips an input if a word near the code would overlap another word, or memory of the pattern, with other bytes. It says "applied to no input" only if that is true.
-- **Skipped inputs are counted.** If nearly all inputs of a rule are skipped, the tester says so instead of reporting a pass. The number for "nearly all" is proposed after measuring.
+- **Skipped inputs are counted.** If nearly all inputs of a rule are skipped, the tester says so instead of reporting a pass. That is the case with more than 1,000 skipped inputs for each one that passed. For comparison, the highest hand-written rule has 252. The message is clearly different from "wrong": the rule could hardly be tested. It shows both counts, and why inputs were skipped: the condition was false, or the result is not defined. In `vb check-rules` this is an error. In `vb prove` the solver still decides.
 - A small, fixed selection runs with the normal tests. All of them run whenever the prover, the solver or the model of the instructions changes, and once before the prover is merged.
 - The random tester and the prover share some code and the ISA specification. The documentation says that this test cannot find mistakes in those parts.
+
+### Random inputs for narrow conditions
+
+Decided on 29 December 2026. Not built. It comes after the merge of the prover, still in phase A.
+
+Random inputs rarely meet narrow conditions, and are skipped where the result is undefined. So they are weakest where the prover is most likely to have a mistake.
+
+1. **The random tester also tries the constants of the rule and its condition, and the numbers next to them,** such as 49, 50 and 51 for `c == 50`. Normal runs do this too. Then the skipped inputs of all hand-written rules are measured again.
+2. **The tests that compare the tester with the prover report how many inputs counted** for each rule that was proved. They list all rules with fewer than 100.
+3. **For those rules, the solver finds inputs** for which the condition is true and the result is defined, several different ones for each rule. The evaluator checks that they really meet the condition, and then checks the rule with them. This is only for the tests of the prover, not for normal runs, and has no limit of 1 second.
+4. **New wrong rules are made for this weakness:** a condition that is slightly too wide, such as `c <= 32` instead of `c < 32`, and results that are wrong only next to an undefined case.
+5. **Reviewers of the prover look at conditions and undefined results first.**
+6. [What a proof depends on](trust.md) lists the weakness until it is solved.
 
 ### A fact about division
 
@@ -579,7 +593,12 @@ Chosen by Claude, and open to change.
 Approved on 29 December 2026. Built on branches, not on main yet:
 
 - **The register for a copy of the stack pointer is chosen with the rules,** as for other operations. On `toyshort`, LLVM then never uses `lr` for it. The entries of the work list for such copies ask only for registers that LLVM can still choose.
-- **Vectors are aligned like their elements,** because none of our ABIs says anything about vectors. This reason is wrong, and [whether the decision stays is open](questions.md#q77-the-alignment-of-vectors-again-the-reason-was-wrong). In C, this is only visible with GCC's vector extension.
+- **Vectors are aligned like their elements, except on ARM** (changed on 29 December 2026, the exception is not built). This only concerns programs that use vector extensions of GCC or Clang.
+  - **ARM aligns a vector to its size, but at most to 8,** if a trial shows that this works. Its ABI says 8 for vectors of 8 and 16 bytes. It says nothing about smaller ones, and there GCC and Clang both use the size.
+  - RISC-V's ABI says the same as our rule. OpenRISC's says 8 for vectors of 8 bytes, but its stack is only aligned to 4, so this difference is documented. For Lanai, no ABI document is known.
+  - The value comes from the ABI description in `isa-spec`.
+  - If Clang and LLVM disagree about the size of some vectors, such as five `int`, these are a clear error. **The error only affects vectors that the program itself uses, never those that LLVM makes to copy structures in normal C.**
+  - The known crashes do not wait long for this. If the trial takes more than a day, Claude asks the designer.
 - **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
 ## Harnesses for the LLM
