@@ -443,8 +443,14 @@ impl Run<'_> {
                 read_offset: machine.pc_read_offset,
                 instruction_bytes: facts.size.into(),
             };
-            let mut watched = Watched::new(&mut state);
             let text = || format!("`{}` for {}", form.form.name, self.inputs());
+            // The behavior of the pattern is defined for these inputs.
+            let undefined = convention.undefined(&prepared, &state);
+            if let Some(reason) = undefined.map_err(|e| format!("{}: {e}", text()))? {
+                let mistake = format!("the manual does not define {} if {reason}", text());
+                return Err(Stop::Mistake(mistake));
+            }
+            let mut watched = Watched::new(&mut state);
             target = convention
                 .step(&prepared, &mut watched)
                 .map_err(|e| format!("{}: {e}", text()))?;

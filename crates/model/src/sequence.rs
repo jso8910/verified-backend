@@ -34,11 +34,12 @@ use crate::{
         Context, all, any, both, conjuncts, constant_value, either, negate, number, same_number,
     },
     form::{
-        Reached, Read, choose, chosen, encodable, encodable_after_linking, fold, offset, reads,
-        resolve, written_value,
+        Reached, Read, Resolved, choose, chosen, encodable, encodable_after_linking, fold, offset,
+        reads, resolve, written_value,
     },
     instruction::is_multiple,
     products::{self, Shared},
+    refuse_undescribed_effect,
     relocation::{Relocated, relocated},
 };
 
@@ -368,7 +369,7 @@ pub struct Requirement {
     pub holds: Expr,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RequirementKind {
     /// The ISA has an encoding with these operands.
     Encodable,
@@ -382,6 +383,12 @@ pub enum RequirementKind {
     Aligned,
     /// No value is [placed](Sequence::place) in the PC before the instruction.
     Placed,
+    /// A manual defines what the instruction does, for the operands and the state
+    /// that it gets. Otherwise nothing about its effects may be relied on, even if
+    /// nobody uses its result. The text says when it is not defined, such as "the
+    /// divisor in rB is 0". An instruction can have several of these. See
+    /// [`Undefined`](isa_spec::isa_specification::Undefined).
+    Defined(String),
 }
 
 /// Instructions that run one after another, and what they do.
@@ -590,17 +597,17 @@ impl Sequence<'_> {
         let context = &self.semantics.context;
         let syntax = &model.syntax.forms[form];
         let at = |problem: &str| format!("{}: {problem}", syntax.form.name);
-        if syntax.form.side_effects {
-            return Err(at("it has effects that the ISA does not describe"));
-        }
+        refuse_undescribed_effect(syntax.form)?;
         let widths = syntax.operands.iter().map(|o| Some(o.bits.len() as u16));
         if !widths.eq(operands.iter().map(Expr::expr_width)) {
             return Err(at("the operands do not have the widths of its fields"));
         }
         let chosen: Vec<_> = operands.iter().map(chosen).collect();
-        let (effects, _) = resolve(context, syntax, &chosen)?
-            .ok_or_else(|| at("the ISA does not allow these operands"))?;
-        let reads = reads(context, &effects);
+        let resolved = resolve(context, syntax, &chosen)?;
+        let Resolved {
+            effects, undefined, ..
+        } = resolved.ok_or_else(|| at("the ISA does not allow these operands"))?;
+        let reads = reads(context, &effects, &undefined);
         let operands_named = |index: usize| {
             let kind = &syntax.operands[index].operand.kind;
             let registers = &model.instructions[form].operands[index].registers;
@@ -683,6 +690,13 @@ impl Sequence<'_> {
                 either(negate(condition.clone()), aligned)
             });
             self.require(instruction, RequirementKind::Aligned, all(aligned));
+        }
+        // They are about the state before the instruction, which does not have
+        // its writes yet.
+        for case in undefined {
+            let condition = self.insert(&case.condition, &operands);
+            let kind = RequirementKind::Defined(case.reason);
+            self.require(instruction, kind, negate(condition));
         }
         self.memory_reads.extend(accesses);
         self.register_writes.extend(registers);
@@ -1017,7 +1031,7 @@ mod tests {
         let check = |effect| {
             let effects = [effect];
             let named = |index| [Some(&named[..]), Some(&with_flag[..]), None][index];
-            check_widths(&context, named, &effects, &reads(&context, &effects))
+            check_widths(&context, named, &effects, &reads(&context, &effects, &[]))
         };
         for effect in good {
             assert_eq!(check(effect.clone()), Ok(()), "{effect:?}");
@@ -1037,7 +1051,7 @@ mod tests {
         let address = sequence.end();
         let forms = &model.syntax.forms;
         let find = |found: fn(&AsmForm) -> bool| forms.iter().position(|form| found(form.form));
-        let with_effects = find(|form| form.side_effects).unwrap();
+        let with_effects = find(|form| form.side_effects.is_some()).unwrap();
         let copy = find(|form| form.name == "MOV_R").unwrap();
         let register = |number| constant(number, 4);
         for (form, operands, why) in [

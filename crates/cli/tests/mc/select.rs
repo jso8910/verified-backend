@@ -1,6 +1,6 @@
 //! Compiles random functions, runs them in the simulator, and compares the
 //! results with the same calculations in Rust.
-use std::{collections::HashSet, fmt::Write, path::PathBuf};
+use std::{collections::HashSet, fmt::Write, fs, ops::Range, path::PathBuf};
 
 use emit::names;
 use isa_spec::machine::Endianness;
@@ -9,6 +9,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 use crate::{
     calls::{low_bits, words},
+    codegen::fixture,
     frames, rules, run,
     tools::Tools,
 };
@@ -624,6 +625,41 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         }
     }
     check_products(isa, model, tools, &library);
+}
+
+/// LLVM keeps an operation behind a check of its operand. The simulator stops at
+/// an instruction that the manual does not define.
+pub fn check_checks(model: &TargetModel, tools: &Tools) {
+    let library = run::library(tools, "checks-", &[]);
+    let source = fs::read_to_string(fixture("checks.ll")).unwrap();
+    type Calculate = fn(u32, u32) -> u32;
+    let functions: [(&str, Calculate, [Range<u32>; 2]); 3] = [
+        ("divide", |a, b| a / b, [1..u32::MAX, 5..u32::MAX]),
+        ("shift_left", |a, b| a << b, [0..32, 0..21]),
+        ("shift_right", |a, b| a >> b, [0..32, 0..21]),
+    ];
+    for level in ["-O2", "-O0"] {
+        let arguments = [level, "-verify-machineinstrs"];
+        let name = format!("checks{level}.ll");
+        let program = run::compile(model, tools, &name, &source, &arguments, &library);
+        let mut caller = program.caller();
+        for (name, calculate, [first, second]) in &functions {
+            for b in [0, 1, 4, 5, 20, 21, 31, 32, 40, 1 << 31] {
+                let (a, rounds) = (0x8765_4321, 3);
+                let expected = (0..rounds).fold(0_u32, |mut result, _| {
+                    if first.contains(&b) {
+                        result = result.wrapping_add(calculate(a, b));
+                    }
+                    if second.contains(&b) {
+                        result ^= calculate(a, b);
+                    }
+                    result
+                });
+                let found = run::call(&program, &mut caller, name, &[a, b, rounds]);
+                assert_eq!(found[0], expected, "{name} {b:#x} {level}");
+            }
+        }
+    }
 }
 
 /// Multiplies with few free registers. The assembler and the encoder refuse

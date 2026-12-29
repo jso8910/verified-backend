@@ -151,6 +151,7 @@ version = "0.1.0"
 dependencies = [
  "isa-abi",
  "isa-arm",
+ "isa-or1k",
  "isa-spec",
  "model",
  "rules",
@@ -198,7 +199,7 @@ dependencies = [
 [[package]]
 name = "isa-abi"
 version = "0.1.0"
-source = "git+https://github.com/jso8910/isa-spec?rev=bb1bd4519176dfee29f7720997f7cfbfa64b38f5#bb1bd4519176dfee29f7720997f7cfbfa64b38f5"
+source = "git+https://github.com/jso8910/isa-spec?rev=89e2b4f4534e641266a55207c6a216d68f2f2a62#89e2b4f4534e641266a55207c6a216d68f2f2a62"
 dependencies = [
  "isa-spec",
 ]
@@ -206,7 +207,7 @@ dependencies = [
 [[package]]
 name = "isa-arm"
 version = "0.1.0"
-source = "git+https://github.com/jso8910/isa-spec?rev=bb1bd4519176dfee29f7720997f7cfbfa64b38f5#bb1bd4519176dfee29f7720997f7cfbfa64b38f5"
+source = "git+https://github.com/jso8910/isa-spec?rev=89e2b4f4534e641266a55207c6a216d68f2f2a62#89e2b4f4534e641266a55207c6a216d68f2f2a62"
 dependencies = [
  "isa-abi",
  "isa-spec",
@@ -215,7 +216,7 @@ dependencies = [
 [[package]]
 name = "isa-lanai"
 version = "0.1.0"
-source = "git+https://github.com/jso8910/isa-spec?rev=bb1bd4519176dfee29f7720997f7cfbfa64b38f5#bb1bd4519176dfee29f7720997f7cfbfa64b38f5"
+source = "git+https://github.com/jso8910/isa-spec?rev=89e2b4f4534e641266a55207c6a216d68f2f2a62#89e2b4f4534e641266a55207c6a216d68f2f2a62"
 dependencies = [
  "isa-abi",
  "isa-spec",
@@ -224,7 +225,7 @@ dependencies = [
 [[package]]
 name = "isa-or1k"
 version = "0.1.0"
-source = "git+https://github.com/jso8910/isa-spec?rev=bb1bd4519176dfee29f7720997f7cfbfa64b38f5#bb1bd4519176dfee29f7720997f7cfbfa64b38f5"
+source = "git+https://github.com/jso8910/isa-spec?rev=89e2b4f4534e641266a55207c6a216d68f2f2a62#89e2b4f4534e641266a55207c6a216d68f2f2a62"
 dependencies = [
  "isa-abi",
  "isa-spec",
@@ -233,7 +234,7 @@ dependencies = [
 [[package]]
 name = "isa-riscv"
 version = "0.1.0"
-source = "git+https://github.com/jso8910/isa-spec?rev=bb1bd4519176dfee29f7720997f7cfbfa64b38f5#bb1bd4519176dfee29f7720997f7cfbfa64b38f5"
+source = "git+https://github.com/jso8910/isa-spec?rev=89e2b4f4534e641266a55207c6a216d68f2f2a62#89e2b4f4534e641266a55207c6a216d68f2f2a62"
 dependencies = [
  "anyhow",
  "isa-abi",
@@ -244,7 +245,7 @@ dependencies = [
 [[package]]
 name = "isa-spec"
 version = "0.1.0"
-source = "git+https://github.com/jso8910/isa-spec?rev=bb1bd4519176dfee29f7720997f7cfbfa64b38f5#bb1bd4519176dfee29f7720997f7cfbfa64b38f5"
+source = "git+https://github.com/jso8910/isa-spec?rev=89e2b4f4534e641266a55207c6a216d68f2f2a62#89e2b4f4534e641266a55207c6a216d68f2f2a62"
 dependencies = [
  "regex",
  "rhai",
@@ -255,7 +256,7 @@ dependencies = [
 [[package]]
 name = "isa-testing"
 version = "0.1.0"
-source = "git+https://github.com/jso8910/isa-spec?rev=bb1bd4519176dfee29f7720997f7cfbfa64b38f5#bb1bd4519176dfee29f7720997f7cfbfa64b38f5"
+source = "git+https://github.com/jso8910/isa-spec?rev=89e2b4f4534e641266a55207c6a216d68f2f2a62#89e2b4f4534e641266a55207c6a216d68f2f2a62"
 dependencies = [
  "isa-spec",
  "rand",
@@ -476,6 +477,8 @@ version = "0.1.0"
 dependencies = [
  "isa-abi",
  "isa-arm",
+ "isa-lanai",
+ "isa-or1k",
  "isa-riscv",
  "isa-spec",
  "model",

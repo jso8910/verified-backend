@@ -253,9 +253,9 @@ JAL: 4 bytes
   return address in $rd
 
 FENCE: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it keeps the memory and device accesses that `pred` and `succ` name in order, as other harts and devices see them
   $pred: no relocations
   $succ: no relocations
 
 FENCE_TSO: 4 bytes
-  has effects that the ISA does not describe
+  has an effect that the ISA does not describe: it keeps the memory accesses before and after it in order, as other harts see them, except that a load may still come before an earlier store

@@ -167,7 +167,11 @@ Numbers are 64 bits wide while they are calculated. Constants start sign-extende
 - **Registers that must differ.** Some instructions forbid the same register in two operands, such as the result and the first factor of ARM's `mul`. The ISA specification says so, and LLVM then chooses different registers. A rule is refused if it forces one register on both, which means the same `$name` or fixed register. In `rd=$a -> $dst rm=$a` only `$dst` counts for `rd`, because LLVM copies `$a` to another register first.
 - **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, also inside a rewrite. LLVM replaces multiplication, division and the special operations if no rule matches them for any operands. This happens before rules are applied, so a rewrite may only use an operation that has a rule.
 
-Refused with an error: instructions with effects that the ISA does not describe, jumps other than the last instruction of a `branch` rule, and writes to registers that a rule may not change.
+Refused with an error: instructions with an effect that the ISA specification does not describe, jumps other than the last instruction of a `branch` rule, and writes to registers that a rule may not change.
+
+The error for an undescribed effect gives the reason from the specification: "`SWP` cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect." `vb model ISA` shows the reason of every such instruction.
+
+**Undefined cases.** A manual leaves some cases undefined, such as a division by 0 on OpenRISC. The specification still calculates something there. A proof about instructions [must show that none of these cases happens](target-model.md#sequences-of-instructions). The random tester reports a rule that reaches such a case with inputs for which the pattern is defined. `vb model ISA` lists the cases as "the manual does not define it if".
 
 ## What is trusted
 
@@ -182,4 +186,5 @@ The meanings of the operations, the ISA specification, and the code that turns r
 ## Known gaps
 
 - The random tester skips inputs for which a replacement has no defined result, so it accepts some wrong rewrites. [Details](prover.md#what-the-current-code-lacks).
+- **The random tester does not try inputs for which the pattern has no defined result.** A shift by 32 or more is an example. LLVM may still run the instructions there and drop the result, so they [must not do anything else](decisions.md#prover). On Lanai, 28 of 116 test programs reached a shift that the manual does not define, until the hand-written rules limited the distance (provisional, [Q47](questions.md)). The [simulator](simulator.md) found this, because it stops at such a case.
 - A rule cannot use an instruction that needs two different registers for operands that it only reads. LLVM cannot guarantee this, because both can be the same value. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).

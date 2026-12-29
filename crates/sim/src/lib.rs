@@ -109,6 +109,8 @@ pub enum Reason {
     Device(Device),
     /// The specification cannot run the instruction.
     Step(String),
+    /// The manual does not define the instruction if this holds, as it does.
+    Undefined(String),
     StepLimit,
     /// A called function ended the program.
     Exited(u32),
@@ -268,10 +270,18 @@ impl Program {
             if stop == Some(state.get(self.machine.isa.pc)) {
                 return Ok((None, steps));
             }
-            if steps < max_steps
-                && let Err(error) = runner.step(state)
-            {
-                return Err(self.failure(self.reason(error), state, steps));
+            if steps == max_steps {
+                break;
+            }
+            let pc = state.get(self.machine.isa.pc);
+            let reason = match runner.step(state) {
+                // The hardware may do something else than the specification.
+                Ok(step) => step.undefined.map(Reason::Undefined),
+                Err(error) => Some(self.reason(error)),
+            };
+            if let Some(reason) = reason {
+                state.set(self.machine.isa.pc, pc);
+                return Err(self.failure(reason, state, steps));
             }
         }
         Err(self.failure(Reason::StepLimit, state, max_steps))
@@ -378,6 +388,9 @@ impl fmt::Display for Reason {
                 write!(f, "`{name}` accepts only stores of {bytes} bytes")
             }
             Self::Step(message) => f.write_str(message),
+            Self::Undefined(case) => {
+                write!(f, "the manual does not define the instruction if {case}")
+            }
             Self::StepLimit => f.write_str("the program did not finish"),
             Self::Exited(status) => write!(f, "the function exited with status {status}"),
             Self::Register(name) => write!(f, "the function did not restore {name}"),

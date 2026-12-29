@@ -50,7 +50,7 @@ fn arm() {
     });
     assert_eq!(target("ADD_I_PC"), sum);
     // The shift can be any amount, so this is no address with a constant.
-    assert_eq!(target("ADD_RSR_PC"), Destination::Other);
+    assert_eq!(target("ADD_RSI_PC"), Destination::Other);
     // A sign and a magnitude, and the base also changes.
     let load = form(&model, "LDR_I_PRE");
     let address = load.memory[0].address.clone().unwrap();

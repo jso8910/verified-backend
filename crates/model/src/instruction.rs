@@ -28,7 +28,7 @@ impl<'a> Facts<'a> {
     pub fn new(form: Form<'a>) -> Result<Self, String> {
         let context = form.context;
         check_windows(&form)?;
-        let reads = reads(context, &form.effects);
+        let reads = reads(context, &form.effects, &form.undefined);
         let accesses = Accesses::new(&form, &reads)?;
         let (memory, addresses) = memory(&form, &reads)?;
         let (taken, transfer) = transfer(&form, &memory, &addresses)?;
@@ -102,6 +102,8 @@ impl<'a> Facts<'a> {
             && self.model.size == other.model.size
             && self.model.delay_slots == other.model.delay_slots
             && self.form.syntax.form.side_effects == other.form.syntax.form.side_effects
+            && self.form.syntax.encoding.undefined.is_empty()
+            && other.form.syntax.encoding.undefined.is_empty()
             && self.form.syntax.operands.len() == other.form.syntax.operands.len()
             && self.form.syntax.distinct == other.form.syntax.distinct;
         if !same_shape {
@@ -342,8 +344,16 @@ fn memory(form: &Form, reads: &[Reached]) -> Result<(Vec<MemoryModel>, Vec<Expr>
         }
     };
     let kept = bool_const(true);
+    for reached in reads.iter().filter(|r| r.effect.is_none()) {
+        if let Read::Memory { address, width } = &reached.read
+            && form.possible(&reached.path)?
+        {
+            let path = all(reached.path.clone());
+            record(false, address, *width, path, kept.clone());
+        }
+    }
     for (index, effect) in form.effects.iter().enumerate() {
-        for reached in reads.iter().filter(|r| r.effect == index) {
+        for reached in reads.iter().filter(|r| r.effect == Some(index)) {
             if let Read::Memory { address, width } = &reached.read
                 && form.possible(&reached.path)?
             {

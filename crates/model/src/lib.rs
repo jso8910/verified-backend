@@ -32,12 +32,36 @@ pub mod places {
 
 use isa_abi::Abi;
 use isa_spec::{
-    isa_specification::ArchitecturalRegister, machine::Machine, syntax::ResolvedSyntax,
+    isa_specification::ArchitecturalRegister,
+    machine::Machine,
+    syntax::{AsmForm, ResolvedForm, ResolvedSyntax},
 };
 
 pub use relocation::Relocated;
 
 use crate::{context::Context, form::Form, idioms::Search, instruction::Facts};
+
+/// Whether the effects in the ISA specification are all that the instruction does,
+/// for all operands and states. If the manual leaves a case undefined, they may
+/// not be relied on there. See [`Undefined`](isa_spec::isa_specification::Undefined).
+pub fn does_only_its_effects(form: &ResolvedForm) -> bool {
+    form.form.side_effects.is_none() && form.encoding.undefined.is_empty()
+}
+
+/// Refuses an instruction whose effects are not all in the ISA specification.
+///
+/// This is the only text of this refusal, because a person or an LLM that writes
+/// a rule must see the reason wherever it happens.
+pub fn refuse_undescribed_effect(form: &AsmForm) -> Result<(), String> {
+    let Some(effect) = &form.side_effects else {
+        return Ok(());
+    };
+    Err(format!(
+        "`{}` cannot be used in a rule. It has an effect that the ISA specification does not \
+         describe: it {effect}. A proof would ignore this effect.",
+        form.name
+    ))
+}
 
 pub struct TargetModel<'a> {
     pub machine: &'a Machine,

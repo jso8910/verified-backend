@@ -269,8 +269,8 @@ fn check_that_registers_must_differ(model: &TargetModel) {
             verdict => panic!("{verdict:?}"),
         }
     };
-    // The PC would be read with an offset.
-    let not_pc = [&a, &b, &c].map(|register| differ(register, &r(15)));
+    // No operand of a multiplication can be the PC.
+    let not_pc = [&a, &b, &c, &d].map(|register| differ(register, &r(15)));
 
     // Equal constants, and one unknown value for both. The other source may be
     // the destination.
@@ -307,9 +307,10 @@ fn check_that_registers_must_differ(model: &TargetModel) {
     let pairs: Vec<_> = pairs.collect();
     assert_eq!(pairs.len(), 3);
     let nothing = bool_const(true);
-    assert!(is_refused(&long, &pairs, &nothing).is_none());
-    for missing in 0..3 {
-        let mut some = pairs.clone();
+    let all = [&pairs[..], &not_pc].concat();
+    assert!(is_refused(&long, &all, &nothing).is_none());
+    for missing in 0..all.len() {
+        let mut some = all.clone();
         some.remove(missing);
         assert!(is_refused(&long, &some, &nothing).is_some());
     }
@@ -703,6 +704,189 @@ fn the_limit_is_for_the_whole_claim() {
     assert_eq!(reason, Reason::TimeLimit(limit));
 }
 
+/// What the verdict says about an undefined case: the instruction and the reason.
+fn undefined(verdict: &Verdict) -> (usize, &str) {
+    match verdict {
+        Verdict::Broken { requirement, .. } => match &requirement.kind {
+            RequirementKind::Defined(reason) => (requirement.instruction, reason),
+            kind => panic!("{kind:?}"),
+        },
+        _ => panic!("{verdict:?}"),
+    }
+}
+
+/// A division by 0 is no proof, whoever uses the quotient. What the divisor was
+/// before the division counts.
+#[test]
+fn a_divisor_must_not_be_0() {
+    let (machine, abi) = (isa_or1k::machine(), isa_or1k::abi::abi());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let (nothing, imm) = (bool_const(true), |n| constant(n, 16));
+    let reason = "the divisor in rB is 0";
+    let start = |number| read_register(x(number), 32);
+    let is_not_0 = |value: Expr| differ(&value, &constant(0, 32));
+
+    let mut one = semantics.sequence();
+    push(&model, &mut one, "DIVU", &[x(3), x(4), x(5)]);
+    let quotient = value(&mut one, &x(3));
+    let is_quotient = equal(quotient, unsigned_divide(start(4), start(5)));
+    for conclusion in [&nothing, &is_quotient] {
+        let verdict = prove(&semantics, &[&one], &[], conclusion);
+        assert_eq!(undefined(&verdict), (0, reason));
+        let not_the_dividend = [is_not_0(start(4))];
+        let verdict = prove(&semantics, &[&one], &not_the_dividend, conclusion);
+        assert_eq!(undefined(&verdict), (0, reason));
+        let assumption = [is_not_0(start(5))];
+        let verdict = prove(&semantics, &[&one], &assumption, conclusion);
+        assert_eq!(verdict, Verdict::Proved);
+    }
+
+    // The quotient replaces the divisor, which was not 0. It can be 0 itself.
+    let mut two = semantics.sequence();
+    push(&model, &mut two, "DIVU", &[x(5), x(4), x(5)]);
+    let assumption = [is_not_0(start(5))];
+    let verdict = prove(&semantics, &[&two], &assumption, &nothing);
+    assert_eq!(verdict, Verdict::Proved);
+    push(&model, &mut two, "DIVU", &[x(3), x(4), x(5)]);
+    let verdict = prove(&semantics, &[&two], &assumption, &nothing);
+    assert_eq!(undefined(&verdict), (1, reason));
+
+    // The instruction before decides.
+    for (name, number, holds) in [("ORI", 4, true), ("ORI", 0, false), ("ANDI", 4, false)] {
+        let mut sequence = semantics.sequence();
+        push(&model, &mut sequence, name, &[x(6), x(7), imm(number)]);
+        push(&model, &mut sequence, "DIVU", &[x(3), x(4), x(6)]);
+        // No one needs the quotient.
+        push(&model, &mut sequence, "ORI", &[x(3), x(4), imm(0)]);
+        let unchanged = equal(value(&mut sequence, &x(3)), start(4));
+        let verdict = prove(&semantics, &[&sequence], &[], &unchanged);
+        match holds {
+            true => assert_eq!(verdict, Verdict::Proved),
+            false => assert_eq!(undefined(&verdict), (1, reason)),
+        }
+        let assumption = [equal(start(7), constant(4, 32))];
+        let verdict = prove(&semantics, &[&sequence], &assumption, &unchanged);
+        assert_eq!(verdict, Verdict::Proved);
+    }
+
+    // The signed division has two cases, and the error names the right one.
+    let mut signed = semantics.sequence();
+    push(&model, &mut signed, "DIV", &[x(3), x(4), x(5)]);
+    let is = |number, value: i32| equal(start(number), constant(value as u32 as u128, 32));
+    let overflows = "it divides the smallest number by -1";
+    for (assumptions, expected) in [
+        (vec![], Some(reason)),
+        (vec![is_not_0(start(5))], Some(overflows)),
+        (vec![is(4, i32::MIN), is(5, -1)], Some(overflows)),
+        (vec![is(4, i32::MIN), is(5, 1)], None),
+        (vec![is(4, i32::MAX), is(5, -1)], None),
+        (vec![is(4, i32::MIN), is(5, 0)], Some(reason)),
+    ] {
+        let verdict = prove(&semantics, &[&signed], &assumptions, &nothing);
+        match expected {
+            Some(expected) => assert_eq!(undefined(&verdict), (0, expected)),
+            None => assert_eq!(verdict, Verdict::Proved),
+        }
+    }
+
+    // A copy has the requirement too. A claim needs every sequence that it uses.
+    let mut copy = one.clone();
+    let same = equal(value(&mut copy, &x(3)), value(&mut one, &x(3)));
+    let empty = semantics.sequence();
+    let verdict = prove(&semantics, &[&empty, &copy, &one], &[], &same);
+    assert_eq!(undefined(&verdict), (0, reason));
+    assert!(matches!(verdict, Verdict::Broken { sequence: 1, .. }));
+    let assumption = [is_not_0(start(5))];
+    let verdict = prove(&semantics, &[&copy, &one], &assumption, &same);
+    assert_eq!(verdict, Verdict::Proved);
+    for missing in [&one, &copy] {
+        let verdict = semantics.prove(&[&empty, missing], &assumption, &same, LIMIT);
+        assert!(verdict.unwrap_err().contains("a sequence that is not in"));
+    }
+    // Nor may a claim assume that the instruction is defined.
+    let holds = [one.requirements()[0].holds.clone()];
+    let verdict = semantics.prove(&[&one], &holds, &nothing, LIMIT);
+    assert!(verdict.is_err());
+}
+
+/// The distance of Lanai's shifts is from -31 to 31.
+#[test]
+fn a_shift_needs_a_small_distance() {
+    let (machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let nothing = bool_const(true);
+    let reason = "the shift amount in Rs2 is not from -31 to 31";
+    let mut sequence = semantics.sequence();
+    push(&model, &mut sequence, "SH_R", &[x(6), x(7), x(8)]);
+    let verdict = prove(&semantics, &[&sequence], &[], &nothing);
+    assert_eq!(undefined(&verdict), (0, reason));
+    let distance = read_register(x(7), 32);
+    for (number, is_defined) in [(31, true), (-31, true), (32, false), (-32, false)] {
+        let number = constant(number as u32 as u128, 32);
+        let assumption = [equal(distance.clone(), number)];
+        let verdict = prove(&semantics, &[&sequence], &assumption, &nothing);
+        match is_defined {
+            true => assert_eq!(verdict, Verdict::Proved),
+            false => assert_eq!(undefined(&verdict), (0, reason)),
+        }
+    }
+
+    for (mask, is_defined) in [(31, true), (63, false)] {
+        let mut sequence = semantics.sequence();
+        push(&model, &mut sequence, "SLI", &[constant(mask, 21), x(9)]);
+        push(&model, &mut sequence, "AND_R", &[x(7), x(9), x(9)]);
+        push(&model, &mut sequence, "SH_R", &[x(6), x(9), x(8)]);
+        let shifted = value(&mut sequence, &x(8));
+        let masked = and_expr(distance.clone(), constant(31, 32));
+        let expected = shift_left(read_register(x(6), 32), masked);
+        let conclusion = equal(shifted, expected);
+        let verdict = prove(&semantics, &[&sequence], &[], &conclusion);
+        match is_defined {
+            true => assert_eq!(verdict, Verdict::Proved),
+            false => assert_eq!(undefined(&verdict), (2, reason)),
+        }
+    }
+}
+
+/// ARM's `ldm` that updates a base from its own list. Its operands decide, not
+/// the state.
+fn check_that_a_list_lacks_its_base(model: &TargetModel) {
+    let semantics = Semantics::new(model);
+    let nothing = bool_const(true);
+    let reason = "it updates the base register and also loads it";
+    let form = &model.syntax.forms[form_index(model, "LDM_WB")];
+    let names: Vec<_> = form.operands.iter().map(|o| &*o.operand.name).collect();
+    assert_eq!(names, ["rn", "list"]);
+    let list = constant(0b110, form.operands[1].bits.len() as u16);
+    let unknown = semantics.unknown(0, 4);
+    let not = |number| differ(&unknown, &constant(number, 4));
+    let is_1 = equal(unknown.clone(), constant(1, 4));
+    for (base, assumptions, is_defined) in [
+        (unknown.clone(), vec![], false),
+        (unknown.clone(), vec![not(1)], false),
+        (unknown.clone(), vec![is_1], false),
+        (unknown.clone(), vec![not(1), not(2)], true),
+        (constant(3, 4), vec![], true),
+        (constant(1, 4), vec![], false),
+        (constant(2, 4), vec![], false),
+    ] {
+        let mut before = semantics.sequence();
+        // The PC cannot be the base.
+        let mut all = vec![differ(&base, &constant(15, 4))];
+        all.push(is_aligned(value(&mut before, &base)));
+        all.extend(assumptions);
+        let mut sequence = semantics.sequence();
+        push(model, &mut sequence, "LDM_WB", &[base, list.clone()]);
+        let verdict = prove(&semantics, &[&before, &sequence], &all, &nothing);
+        match is_defined {
+            true => assert_eq!(verdict, Verdict::Proved),
+            false => assert_eq!(undefined(&verdict), (0, reason)),
+        }
+    }
+}
+
 /// How often each answer came up for random claims.
 #[derive(Debug, Default)]
 struct Seen {
@@ -745,8 +929,8 @@ type Run<'m> = Result<TestState<'m>, (usize, RequirementKind)>;
 
 impl<'m> Asker<'m> {
     fn new(model: &'m TargetModel<'m>, semantics: &'m Semantics<'m>, seed: u64) -> Self {
-        let all =
-            (0..model.syntax.forms.len()).filter(|&f| !model.syntax.forms[f].form.side_effects);
+        let forms = &model.syntax.forms;
+        let all = (0..forms.len()).filter(|&f| forms[f].form.side_effects.is_none());
         let all: Vec<_> = all.collect();
         let accesses = all.iter().copied().filter(|&form| {
             let facts = &model.instructions[form];
@@ -972,7 +1156,8 @@ impl<'m> Asker<'m> {
                 asker.evaluate(&candidate, &start) == outcome
             };
             let good = runs.iter();
-            let good = good.filter(|(b, run)| run.is_ok_and(|outcome| agrees(self, b, outcome)));
+            let good =
+                good.filter(|(b, run)| run.as_ref().is_ok_and(|after| agrees(self, b, *after)));
             let good = good.count();
             // Most others are clearly wrong.
             if 4 * good < runs.len() && self.checker.rng.random_ratio(19, 20) {
@@ -1019,13 +1204,13 @@ impl<'m> Asker<'m> {
                     ..
                 } => {
                     let (run, _) = replay(&example);
-                    let expected = (requirement.instruction, requirement.kind);
+                    let expected = (requirement.instruction, requirement.kind.clone());
                     assert_eq!(run, Err(expected), "{}", text());
-                    *self.seen.broken.entry(requirement.kind).or_default() += 1;
                     let (form, _) = &steps[requirement.instruction];
                     let is_distinct = requirement.kind == RequirementKind::Encodable
                         && self.distinct.contains(form);
                     self.seen.distinct[2] += usize::from(is_distinct);
+                    *self.seen.broken.entry(requirement.kind).or_default() += 1;
                     // It is the same for all conclusions.
                     return;
                 }
@@ -1086,7 +1271,8 @@ fn or1k() {
 
 #[test]
 fn lanai() {
-    check(isa_lanai::machine(), isa_lanai::abi::abi(), 300);
+    // Many of its forms need registers to differ, which most rounds do not give.
+    check(isa_lanai::machine(), isa_lanai::abi::abi(), 1000);
 }
 
 #[test]
@@ -1096,7 +1282,8 @@ fn arm() {
     let model = TargetModel::derive(&machine, &abi).unwrap();
     check_that_the_pc_moves_on(&model);
     check_that_registers_must_differ(&model);
-    check_claims(&model, 320);
+    check_that_a_list_lacks_its_base(&model);
+    check_claims(&model, 600);
 }
 
 #[test]

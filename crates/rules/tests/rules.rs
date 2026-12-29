@@ -1,11 +1,11 @@
 //! Good rules pass and wrong ones are refused, with the reason. The random tester
 //! and the prover must agree about all of them.
-use std::{sync::LazyLock, time::Duration};
+mod common;
 
-use isa_abi::Abi;
+use std::sync::LazyLock;
+
 use isa_spec::{isa_specification::fields_differ, machine::Machine};
 use model::TargetModel;
-use prover::{Answer, prove};
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
     RuleSet,
@@ -13,22 +13,7 @@ use rules::{
     test::test,
 };
 
-const RUNS: usize = 1000;
-const LIMIT: Duration = Duration::from_secs(60);
-
-type Toy = (Machine, Abi);
-
-fn toymin() -> Toy {
-    (toy_isas::toymin::machine(), toy_isas::toymin::abi())
-}
-
-fn toyflags() -> Toy {
-    (toy_isas::toyflags::machine(), toy_isas::toyflags::abi())
-}
-
-fn toyshort() -> Toy {
-    (toy_isas::toyshort::machine(), toy_isas::toyshort::abi())
-}
+use common::{RUNS, Target, Toy, check, fails, instruction, passes, toyflags, toymin, toyshort};
 
 /// Shared, because deriving this model takes seconds.
 fn arm() -> &'static TargetModel<'static> {
@@ -36,58 +21,6 @@ fn arm() -> &'static TargetModel<'static> {
     static MODEL: LazyLock<TargetModel> =
         LazyLock::new(|| TargetModel::derive(&MACHINE.0, &MACHINE.1).unwrap());
     &MODEL
-}
-
-/// A model, or what it can be derived from.
-trait Target {
-    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R;
-}
-
-impl Target for Toy {
-    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R {
-        work(&TargetModel::derive(&self.0, &self.1).expect("the toys are supported"))
-    }
-}
-
-impl Target for &TargetModel<'_> {
-    fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R {
-        work(self)
-    }
-}
-
-/// Reads rules, and tests and proves each one. The error is the tester's.
-#[track_caller]
-fn check(target: impl Target, text: &str) -> Result<(), String> {
-    target.with(|model| {
-        let set = RuleSet::parse(model, text)?;
-        let mut rules = set.rules.iter();
-        rules.try_for_each(|rule| {
-            let tested = test(model, rule, RUNS);
-            let proved = prove(model, rule, LIMIT);
-            match (&tested, &proved) {
-                (Ok(()), Ok(Answer::Proved)) => {}
-                (Err(_), Ok(Answer::Wrong(_) | Answer::Unsupported(_))) => {}
-                (Err(error), Err(never))
-                    if error.contains("applied to none") && never.contains("never apply") => {}
-                // Both read the rule in the same way.
-                (Err(error), Err(same)) if error == same => {}
-                _ => panic!("{}: tested {tested:?}, proved {proved:?}", rule.name),
-            }
-            tested
-        })
-    })
-}
-
-#[track_caller]
-fn passes(target: impl Target, text: &str) {
-    assert_eq!(check(target, text), Ok(()));
-}
-
-/// The error must contain `reason`.
-#[track_caller]
-fn fails(target: impl Target, text: &str, reason: &str) {
-    let error = check(target, text).expect_err("the rule is wrong");
-    assert!(error.contains(reason), "{error}");
 }
 
 #[test]
@@ -421,6 +354,55 @@ fn a_rewrite_keeps_the_kind_of_operation() {
     fails(toymin(), text, "only one side has a value");
 }
 
+/// The specification still calculates something there, which may not be what the
+/// hardware does.
+#[test]
+fn cases_that_the_manual_does_not_define() {
+    let or1k = || (isa_or1k::machine(), isa_or1k::abi::abi());
+    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
+    // The pattern is undefined in the same cases.
+    check(
+        or1k(),
+        "select divs\n (divs $a $b)\n DIV rd=$dst ra=$a rb=$b",
+    )
+    .unwrap();
+    // Here only the pattern's result is undefined, but the instruction could do
+    // anything. It must not, because it can run although nobody uses the result.
+    fails(
+        lanai(),
+        "select wrong\n (shl $a $b)\n SH_R rs1=$a rs2=$b rd=$dst",
+        "if the shift amount in Rs2 is not from -31 to 31",
+    );
+    passes(
+        lanai(),
+        "select shl\n (shl $a $b)\n SLI imm=31 rd=$m\n AND_R rs1=$b rs2=$m rd=$t\n \
+         SH_R rs1=$a rs2=$t rd=$dst",
+    );
+    // Although nothing uses the result.
+    fails(
+        or1k(),
+        "select wrong\n (copy $a)\n DIVU rd=$t ra=$a rb=$a\n ORI rd=$dst ra=$a imm=0",
+        "the manual does not define `DIVU` for $a = 0x0,",
+    );
+    fails(
+        or1k(),
+        "select wrong\n (copy $a)\n DIVU rd=$t ra=$a rb=$a\n ORI rd=$dst ra=$a imm=0",
+        "if the divisor in rB is 0",
+    );
+    // Only one of the two cases is undefined in the pattern.
+    fails(
+        or1k(),
+        "select wrong\n (divu $a $b)\n DIV rd=$t ra=$a rb=$b\n DIVU rd=$dst ra=$a rb=$b",
+        "if it divides the smallest number by -1",
+    );
+    // The specification uses the lowest bits, as `shl` does.
+    fails(
+        lanai(),
+        "select wrong\n (shl $a (and $b 31))\n SH_R rs1=$a rs2=$b rd=$dst",
+        "if the shift amount in Rs2 is not from -31 to 31",
+    );
+}
+
 #[test]
 fn coverage_needs_general_rules_that_end() {
     let (machine, abi) = toymin();
@@ -598,11 +580,39 @@ fn effects_besides_the_result() {
         "select wrong\n (add $a $b)\n ADDSP imm=8\n ADD rd=$a -> $dst rs=$b",
         "it changes `sp`",
     );
+}
+
+/// The text says why, because a person or an LLM that writes a rule reads it.
+#[test]
+fn effects_that_the_isa_does_not_describe() {
+    fn refused(target: impl Target, instructions: &str, name: &str, effect: &str) {
+        let expected = format!(
+            "line 1: wrong: `{name}` cannot be used in a rule. It has an effect that the ISA \
+             specification does not describe: it {effect}. A proof would ignore this effect."
+        );
+        let text = format!("select wrong\n (add $a $b)\n {instructions}");
+        fails(target, &text, &expected);
+    }
+    refused(
+        arm(),
+        "SWP rd=$dst rm=$a rn=$b",
+        "SWP",
+        "locks the memory bus between the load and the store",
+    );
+    refused(
+        arm(),
+        "MULS rd=$dst rm=$a rs=$b",
+        "MULS",
+        "sets the carry flag to a meaningless value",
+    );
+    // Also if it is not the first instruction, and if nothing else is wrong.
     let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
-    fails(
+    refused(
         riscv,
-        "select wrong\n (copy $a)\n FENCE_TSO\n ADDI rd=$dst rs1=$a imm=0",
-        "effects that the ISA does not describe",
+        "ADD rd=$dst rs1=$a rs2=$b\n FENCE_TSO",
+        "FENCE_TSO",
+        "keeps the memory accesses before and after it in order, as other harts see them, except \
+         that a load may still come before an earlier store",
     );
 }
 
@@ -713,9 +723,7 @@ fn registers_that_must_differ() {
 
 /// Changes an instruction so that two of its fields must differ.
 fn require_different(machine: &mut Machine, name: &str, fields: [&str; 2]) {
-    let mut instructions = machine.isa.instructions.iter_mut();
-    let instruction = instructions.find(|i| i.name == name).expect(name);
-    instruction.forms[0].when = fields_differ(fields);
+    instruction(machine, name).forms[0].when = fields_differ(fields);
 }
 
 /// The test never chooses registers for which there is no instruction, and

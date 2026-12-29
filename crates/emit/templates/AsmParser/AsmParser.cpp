@@ -394,8 +394,10 @@ void @ID@AsmParser::finish(const Form &F, const FormAlias *Alias,
       Bits |= Operand.insert(*Operand.encode(*Operand.valueOf(Value)));
     }
   }
+  // This counts as a later mistake than all others, because every operand fits.
+  // So the message for `push {sp}` is not about a list of several registers.
   if (auto Problem = F.equalRegisters(Bits))
-    return void(fail(Tokens.size(), *Problem));
+    return void(fail(Tokens.size() + 1, *Problem));
   // Whether a symbol gives an allowed instruction is known only when linking.
   if (!HasSymbol && !F.allows(Bits))
     return void(fail(Tokens.size(), "the ISA does not allow these operands together"));

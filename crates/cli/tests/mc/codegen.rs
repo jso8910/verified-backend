@@ -2,6 +2,7 @@
 use std::{
     collections::{BTreeSet, HashSet},
     fmt::Write as _,
+    fs,
     path::{Path, PathBuf},
     slice,
 };
@@ -22,13 +23,14 @@ pub fn check(model: &TargetModel, machine_number: u16, tools: &Tools) {
     check_unreachable(model, machine_number, tools);
     check_unused(tools);
     check_regbankselect(tools);
+    check_moves(model, tools);
     check_registers(model, tools);
     check_asm_printer(model, tools);
     check_idioms(model, tools);
     println!("codegen scaffolding checked");
 }
 
-fn fixture(name: &str) -> PathBuf {
+pub fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/codegen")
         .join(name)
@@ -281,6 +283,47 @@ fn check_unreachable(model: &TargetModel, machine_number: u16, tools: &Tools) {
             elf.symbols
         );
     }
+}
+
+/// LLVM moves a calculation before a check, unless the manual leaves some of its
+/// cases undefined. This tries every form that calculates one register from two,
+/// also those that no rule uses.
+fn check_moves(model: &TargetModel, tools: &Tools) {
+    let source = fs::read_to_string(fixture("checks.mir")).unwrap();
+    let mut kept = 0;
+    let mut moved = 0;
+    for (index, form) in model.syntax.forms.iter().enumerate() {
+        let facts = &model.instructions[index];
+        let layout = layout(model, index);
+        let mut operands = facts.operands.iter();
+        // Other passes may handle these in another way.
+        let is_calculation = operands.len() == 3
+            && operands.all(|operand| operand.registers.len() > 1)
+            && layout.results == 1
+            && layout.operands.len() == 3
+            && facts.implicit.is_empty()
+            && facts.memory.is_empty()
+            && facts.transfer.is_none()
+            && !facts.reads_pc;
+        if !is_calculation || form.form.side_effects.is_some() {
+            continue;
+        }
+        let opcode = names::opcode(form.form);
+        let mir = source.replace("INSTRUCTION", &format!("{opcode} %0, %1"));
+        let path = tools.write("checks.mir", &mir);
+        let run = tools.llc(&["-run-pass=machine-cse", "-o", "-"], &path);
+        run.succeeded();
+        let count = run.output.matches(&format!("{opcode} %0, %1")).count();
+        if form.encoding.undefined.is_empty() {
+            assert_eq!(count, 1, "{opcode} did not move:\n{}", run.output);
+            moved += 1;
+        } else {
+            assert_eq!(count, 2, "{opcode} moved:\n{}", run.output);
+            kept += 1;
+        }
+    }
+    assert!(moved > 0, "the test shows nothing if nothing moves");
+    println!("{moved} calculations move before a check, {kept} with undefined cases do not");
 }
 
 /// Checks that the legalizer accepts large values that nothing uses.

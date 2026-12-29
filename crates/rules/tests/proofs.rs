@@ -1,0 +1,447 @@
+//! What only the prover can find: mistakes for a few inputs among billions, for
+//! registers that LLVM chooses later, and in a model of the target.
+mod common;
+
+use std::time::Duration;
+
+use isa_spec::instruction_semantics::{
+    Effect, Expr, OperandRef, Register, add, constant, equal, extract, fixed_register, not_expr,
+    read_fixed_register, read_memory, read_register_field, register_field, select, sub,
+};
+use model::TargetModel;
+use prover::{Answer, prove};
+use rules::RuleSet;
+
+use common::{LIMIT, Target, fails, instruction, passes, toyflags, toymin, toyshort};
+
+/// The prover's answer about one rule.
+#[track_caller]
+fn answer(target: impl Target, text: &str) -> Result<Answer, String> {
+    target.with(|model| answer_in(model, text))
+}
+
+#[track_caller]
+fn answer_in(model: &TargetModel, text: &str) -> Result<Answer, String> {
+    let set = RuleSet::parse(model, text).expect(text);
+    let [rule] = &set.rules[..] else {
+        panic!("one rule at a time: {text}");
+    };
+    prove(model, rule, LIMIT)
+}
+
+/// The counterexample must contain all of these texts.
+#[track_caller]
+fn is_wrong(answer: Result<Answer, String>, reasons: &[&str]) {
+    let Ok(Answer::Wrong(example)) = &answer else {
+        panic!("{answer:?} should be wrong");
+    };
+    for reason in reasons {
+        assert!(example.contains(reason), "{example} has no {reason}");
+    }
+}
+
+fn number_of(field: &str) -> Expr {
+    Expr::Operand(OperandRef::ImmediateField(field.into()))
+}
+
+/// `add` that gives something else if both operands are in the same register.
+fn toymin_that_compares_numbers() -> common::Toy {
+    let (mut machine, abi) = toymin();
+    let sum = add(read_register_field("ra", 32), read_register_field("rb", 32));
+    let same = equal(number_of("ra"), number_of("rb"));
+    let result = select(same, constant(0, 32), sum);
+    instruction(&mut machine, "add").effects =
+        vec![Effect::write_register(register_field("rd"), result)];
+    (machine, abi)
+}
+
+/// LLVM can put two equal values in one register, or a value and its copy.
+#[test]
+fn shared_registers() {
+    fails(
+        toymin_that_compares_numbers(),
+        "select wrong\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b",
+        "gives 0x0 instead of",
+    );
+    // With one register for each value, `$t` and `$a` always differ here, because
+    // `$a` is read after `$t` is written.
+    let double = "select wrong\n (shl $a 1)\n MOV rd=$t ra=$a\n ADD rd=$dst ra=$t rb=$a";
+    is_wrong(
+        answer(toymin_that_compares_numbers(), double),
+        &["gives 0x0 instead of"],
+    );
+    passes(toymin(), double);
+}
+
+/// Each of these is wrong for a single constant.
+#[test]
+fn constants() {
+    let cases = [
+        (
+            "(and $a #c)\n if c >= 0 && c <= 0x10000",
+            "ANDI rd=$dst ra=$a imm=zext(c, 16)",
+            "#c = 0x10000",
+        ),
+        (
+            "(add $a #c)",
+            "ADDI rd=$dst ra=$a imm=c + (c == -7)",
+            "#c = 0xfffffff9",
+        ),
+        // 0x8000 is negative for `addi`.
+        (
+            "(add $a #c)\n if c >= 0 && c <= 0x8000",
+            "ADDI rd=$dst ra=$a imm=sext(c, 16)",
+            "#c = 0x8000",
+        ),
+    ];
+    for (pattern, steps, constant) in cases {
+        let rule = format!("select wrong\n {pattern}\n {steps}");
+        is_wrong(answer(toymin(), &rule), &["instead of", constant]);
+    }
+}
+
+/// `%hi` and `%lo` only fit together if both know how `%lo` is extended.
+#[test]
+fn addresses_of_symbols() {
+    let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let rule = |low: &str| {
+        format!(
+            "select symbol\n (value @s)\n LUI rd=$h imm=reloc(\"%hi\", @s)\n \
+             {low} rd=$dst rs1=$h imm=reloc(\"%lo\", @s)"
+        )
+    };
+    passes(riscv(), &rule("ADDI"));
+    fails(riscv(), &rule("ORI"), "@s = 0x");
+    // The other symbol.
+    fails(
+        toymin(),
+        "select wrong\n (sub @s @t)\n LUI rd=$h imm=reloc(\"%hi\", @s)\n \
+         ORI rd=$dst ra=$h imm=reloc(\"%lo\", @t)",
+        "instead of",
+    );
+}
+
+#[test]
+fn words_near_the_code() {
+    let rule = |pattern: &str, word: &str| {
+        format!("select wrong\n {pattern}\n LDPC rd=$dst target=pool({word})")
+    };
+    passes(toyshort(), &rule("(value #c)", "c"));
+    passes(toyshort(), &rule("(value @s)", "@s"));
+    is_wrong(
+        answer(toyshort(), &rule("(value #c)", "c + (c == 123456789)")),
+        &["#c = 0x75bcd15"],
+    );
+    // The word is not the pattern's own memory.
+    fails(
+        toyshort(),
+        "select wrong\n (load32 $a)\n LDPC rd=$t target=pool(1)\n LW rd=$dst imm=0 rb=$a\n \
+         LW rd=$u imm=0 rb=$a",
+        "instead of",
+    );
+}
+
+/// A branch that is not taken continues after its delay slot.
+#[test]
+fn delay_slots() {
+    let branch = |bytes: u32| {
+        let (mut machine, abi) = toyflags();
+        let pc = machine.isa.pc;
+        let width = pc.identifier_width.into();
+        let address = read_fixed_register(Register(pc.identifier), width, 32);
+        let branch = instruction(&mut machine, "beq");
+        let [Effect::WriteRegister { guard, value, .. }] = &branch.effects[..] else {
+            panic!("a branch has one effect");
+        };
+        let next = add(address, constant(bytes.into(), 32));
+        let target = select(guard.clone(), value.clone(), next);
+        branch.effects = vec![Effect::write_register(
+            fixed_register(Register(pc.identifier), width),
+            target,
+        )];
+        (machine, abi)
+    };
+    let rule = "select branch_eq\n (branch (eq $a $b) @l)\n CMP ra=$a rb=$b\n BEQ target=@l";
+    passes(toyflags(), rule);
+    let (machine, abi) = toyflags();
+    let original = TargetModel::derive(&machine, &abi).unwrap();
+    // The first two run the slot twice or skip an instruction.
+    for (bytes, is_right) in [(4, false), (12, false), (8, true)] {
+        let (machine, abi) = branch(bytes);
+        let mut model = TargetModel::derive(&machine, &abi).unwrap();
+        // The new model does not see that this is still a branch.
+        model.instructions = original.instructions.clone();
+        let answer = answer_in(&model, rule);
+        match is_right {
+            true => assert_eq!(answer, Ok(Answer::Proved)),
+            false => is_wrong(answer, &["instead of"]),
+        }
+    }
+    // Nothing of a rule can stand in the slot.
+    fails(
+        toyflags(),
+        &format!("{rule}\n ADD rd=$t ra=$a rb=$b"),
+        "it changes the PC",
+    );
+}
+
+/// Nothing says that the stack pointer is aligned here, or what is in a register
+/// that is usually 0.
+#[test]
+fn fixed_facts() {
+    // The random tester only has aligned stack pointers.
+    is_wrong(
+        answer(toymin(), "select wrong\n (and sp -4)\n MOV rd=$dst ra=sp"),
+        &["instead of"],
+    );
+    let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    passes(
+        riscv(),
+        "select small\n (value #c)\n ADDI rd=$dst rs1=zero imm=c",
+    );
+    fails(
+        riscv(),
+        "select wrong\n (add sp #c)\n ADDI rd=$dst rs1=zero imm=c",
+        "instead of",
+    );
+}
+
+/// Each point of "How an undefined result spreads" in docs/decisions.md.
+#[test]
+fn undefined_results() {
+    let wrong = [
+        // The replacement is undefined for `$b` = 0, and the pattern is not.
+        ("(shl $a $b)", "(shl (shl $a 1) (sub $b 1))"),
+        // A value that seems not to matter spreads too.
+        ("(copy $a)", "(or $a (and (shl $a 32) 0))"),
+        // `select` computes its condition,
+        ("(copy $a)", "(select (eq (shl $a 32) 0) $a $a)"),
+        // and here it chooses the undefined value.
+        ("(ctlz $a)", "(select (eq $a 1) 31 (ctlznz $a))"),
+        // An undefined value as an address or to store,
+        ("(load8u $a)", "(load8u (add $a (and (shl $a 32) 0)))"),
+        (
+            "(store32 $a $b)",
+            "(store32 $a (or $b (and (shl $b 32) 0)))",
+        ),
+        (
+            "(store32 $a $b)",
+            "(store32 (or $a (and (shl $b 32) 0)) $b)",
+        ),
+        // and to decide a branch.
+        (
+            "(branch (eq $a $b) @l)",
+            "(branch (eq (shru $a 32) (shru $b 32)) @l)",
+        ),
+        // A division traps, also if its result is not chosen.
+        (
+            "(copy $a)",
+            "(select (eq $b 0) $a (select (eq $b $b) $a (divu $a $b)))",
+        ),
+    ];
+    for (pattern, replacement) in wrong {
+        let pattern = pattern.replace("(copy $a)", "(or $a (and $b 0))");
+        let rule = format!("rewrite wrong\n {pattern}\n {replacement}");
+        fails(toymin(), &rule, "for ");
+    }
+    let right = [
+        ("(ctlz $a)", "(select (eq $a 0) 32 (ctlznz $a))"),
+        ("(cttz $a)", "(select (eq $a 0) 32 (cttznz $a))"),
+        // Any result will do where that of the pattern is undefined.
+        ("(shl $a $b)", "(shl $a (and $b 31))"),
+        ("(ctlznz $a)", "(ctlz $a)"),
+        ("(shl $a $b)", "(select (ltu $b 32) (shl $a $b) 7)"),
+        // A division by 0 is undefined on both sides.
+        ("(divu $a $b)", "(select (eq $b 0) 5 (divu $a $b))"),
+    ];
+    for (pattern, replacement) in right {
+        passes(
+            toymin(),
+            &format!("rewrite right\n {pattern}\n {replacement}"),
+        );
+    }
+}
+
+/// Whether a division by an undefined number is undefined itself depends on the
+/// side: each assumes the worst for the rule.
+#[test]
+fn divisions_by_undefined_numbers() {
+    let undefined = "(divu $a (shl 1 $b))";
+    // Where `$b` is 32, the pattern only has no defined result. So the replacement
+    // must not divide by 0.
+    fails(
+        toymin(),
+        &format!("rewrite wrong\n {undefined}\n (divu $a (select (ltu $b 32) (shl 1 $b) 0))"),
+        "for ",
+    );
+    // The replacement might divide by 0, because `shl` can give anything.
+    fails(
+        toymin(),
+        &format!("rewrite wrong\n (shru $a $b)\n {undefined}"),
+        "for ",
+    );
+    passes(
+        toymin(),
+        &format!("rewrite right\n {undefined}\n (shru $a (and $b 31))"),
+    );
+    // For `$b` = 32 and `$c` = 0, LLVM only says that the result is undefined.
+    fails(
+        toymin(),
+        "rewrite wrong\n (divu (shl $a $b) $c)\n (divu (shl $a (and $b 31)) $c)",
+        "for ",
+    );
+}
+
+/// Every instruction here does what the rule needs and one thing more. The model
+/// says nothing about it, as if the model had a mistake. Without that, most of
+/// these are refused before the proof.
+#[test]
+fn one_thing_too_many() {
+    let sum = || add(read_register_field("ra", 32), read_register_field("rb", 32));
+    let rule = "select wrong\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
+    let hides = |target: common::Toy, name: &str, rule: &str, extra: &str| {
+        let (machine, abi) = target;
+        let mut model = TargetModel::derive(&machine, &abi).unwrap();
+        let forms = &model.syntax.forms;
+        let form = forms.iter().position(|form| form.form.name == name);
+        let implicit = &mut model.instructions[form.unwrap()].implicit;
+        let known = implicit.len();
+        implicit.retain(|(register, _)| {
+            let role = abi.registers.get(*register);
+            role.is_none_or(|role| role.name != extra)
+        });
+        assert_eq!(implicit.len(), known - 1, "{extra}");
+        is_wrong(answer_in(&model, rule), &["it changed", extra]);
+    };
+    // Each flag on its own.
+    for flag in ["flag_z", "flag_n", "flag_c", "flag_v"] {
+        hides(toyflags(), "ADD", rule, flag);
+    }
+    let or1k = || (isa_or1k::machine(), isa_or1k::abi::abi());
+    // Its number has as many bits as those of the 32-bit registers.
+    for flag in ["sr_cy", "sr_ov"] {
+        let rule = "select wrong\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
+        hides(or1k(), "ADD", rule, flag);
+    }
+    // The stack pointer, the return address, one that a function must keep, and
+    // one that it need not keep.
+    for number in [14, 15, 10, 3] {
+        let (mut machine, abi) = toymin();
+        let register = fixed_register(Register(number), 4);
+        let is_other = not_expr(equal(number_of("rd"), constant(number.into(), 4)));
+        let changed = add(
+            read_fixed_register(Register(number), 4, 32),
+            constant(1, 32),
+        );
+        instruction(&mut machine, "add").effects = vec![
+            Effect::write_register(register_field("rd"), sum()),
+            // Nothing may write the result twice.
+            Effect::write_register_if(is_other, register, changed),
+        ];
+        let role = abi.registers.roles.iter();
+        let mut role = role.filter(|role| u32::from(role.register.identifier) == u32::from(number));
+        let actual = role.next().unwrap().name.clone();
+        hides((machine, abi), "ADD", rule, &actual);
+    }
+}
+
+/// The same for single bytes of memory, which no model of the target mentions.
+#[test]
+fn one_byte_too_many() {
+    let store = "select wrong\n (store32 $a $v)\n SW rs=$v imm=0 ra=$a";
+    let sp = || read_fixed_register(Register(14), 4, 32);
+    let base = || read_register_field("ra", 32);
+    let byte = |address| Effect::write_memory(address, constant(0, 8), 8);
+    let beside = [
+        byte(add(base(), constant(4, 32))),
+        byte(sub(base(), constant(1, 32))),
+        byte(sub(sp(), constant(1, 32))),
+        byte(constant(0x1000, 32)),
+        // What is there already is still an access.
+        Effect::write_memory(
+            add(base(), constant(8, 32)),
+            read_memory(add(base(), constant(8, 32)), 8),
+            8,
+        ),
+    ];
+    for extra in beside {
+        let (mut machine, abi) = toymin();
+        instruction(&mut machine, "sw").effects.push(extra);
+        fails((machine, abi), store, "");
+    }
+    // Half of the word is right.
+    let (mut machine, abi) = toymin();
+    let half = extract(read_register_field("rs", 32), 15, 0);
+    instruction(&mut machine, "sw").effects = vec![Effect::write_memory(base(), half, 16)];
+    fails((machine, abi), store, "");
+    // A load that nobody asked for can trap or reach a device.
+    fails(
+        toymin(),
+        "select wrong\n (add $a $b)\n LW rd=$t imm=0 ra=$a\n ADD rd=$dst ra=$a rb=$b",
+        "",
+    );
+}
+
+/// An instruction that writes a register which LLVM may use for another value.
+#[test]
+fn implicit_writes_are_unsupported() {
+    let (mut machine, abi) = toymin();
+    let register = fixed_register(Register(3), 4);
+    let effect = Effect::write_register(register, constant(0, 32));
+    instruction(&mut machine, "add").effects.push(effect);
+    let rule = "select wrong\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
+    let answer = answer((machine, abi), rule);
+    let Ok(Answer::Unsupported(reason)) = &answer else {
+        panic!("{answer:?}");
+    };
+    assert!(reason.contains("`ADD` writes r3"), "{reason}");
+}
+
+#[test]
+fn rules_that_never_apply() {
+    for text in [
+        "select never\n (value #c)\n if c < 0 && c > 0\n LUI rd=$dst imm=c",
+        // No constant like this fits in the instruction.
+        "select never\n (add $a #c)\n if c > 0x10000\n ADDI rd=$dst ra=$a imm=c",
+    ] {
+        fails(toymin(), text, "applied to none");
+    }
+    // Every shift by 32 or more has no result, so there is nothing to compare.
+    assert_eq!(
+        answer(toymin(), "rewrite never\n (shl $a 32)\n (sub $a $a)"),
+        Err("it can never apply".into())
+    );
+}
+
+/// A limit that is reached is never a proof.
+#[test]
+fn a_timeout_is_not_a_proof() {
+    toymin().with(|model| {
+        let text = "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
+        let set = RuleSet::parse(model, text).unwrap();
+        let answer = prove(model, &set.rules[0], Duration::ZERO);
+        assert!(matches!(answer, Ok(Answer::Unknown(_))), "{answer:?}");
+    });
+}
+
+/// A counterexample names every input and what each side gave.
+#[test]
+fn counterexamples_are_complete() {
+    is_wrong(
+        answer(
+            toymin(),
+            "select wrong\n (add (load32 $a) #c)\n LW rd=$t imm=0 ra=$a\n \
+             ADDI rd=$dst ra=$t imm=c + (c == 5)",
+        ),
+        &[
+            "gives",
+            "instead of",
+            "$a = ",
+            "#c = 0x5",
+            "memory",
+            "$a in r",
+            "$dst in r",
+            "code at",
+        ],
+    );
+}

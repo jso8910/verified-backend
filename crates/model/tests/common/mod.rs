@@ -904,7 +904,7 @@ impl Step {
     ) -> Result<WriteSet, RequirementKind> {
         let decoded = self.decoded(model).ok_or(RequirementKind::Encodable)?;
         let prepared = PreparedInstruction::for_machine(&decoded, model.machine).unwrap();
-        prepared.writes(state).map_err(|error| match error {
+        let writes = prepared.writes(state).map_err(|error| match error {
             EvalError::Memory {
                 fault: Fault::Misaligned,
                 ..
@@ -912,7 +912,11 @@ impl Step {
             EvalError::ConflictingRegisterWrite { .. }
             | EvalError::ConflictingMemoryWrite { .. } => RequirementKind::DistinctWrites,
             _ => panic!("{decoded:?}: {error}"),
-        })
+        })?;
+        match writes.undefined() {
+            Some(reason) => Err(RequirementKind::Defined(reason.into())),
+            None => Ok(writes),
+        }
     }
 }
 
