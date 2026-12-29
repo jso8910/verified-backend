@@ -153,6 +153,8 @@ The first C features to support, in this order (decided on 29 December 2026):
 4. Division and conversion of `_BitInt` with more than 64 bits. LLVM's pass `ExpandIRInsts` can split such a division into other operations. Our compilers then stop, because they cannot count the leading zeros of a number with 128 bits. What is missing after that is not known.
 5. Local variables with more alignment than the stack has, such as `_Alignas(16)`, by aligning the stack in functions that need it. LLVM's ARM backend does this. It also allows [the alignment of vectors that ARM's ABI asks for](decisions.md#applying-rules-).
 
+**Optional instructions** (decided on 29 December 2026). A specification can say which instructions are optional, and a run says which of them its target has. Rules cannot use the others, and the simulator stops with an error if a program contains one. Today, [OpenRISC](unsupported.md#openrisc-chips-without-optional-instructions) needs a chip with all of those that its rules use.
+
 ## Smaller improvements
 
 These do not block anything above:

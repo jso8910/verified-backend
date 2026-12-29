@@ -19,7 +19,7 @@ Every rule goes through the [prover](prover.md) first, and [a run uses only its 
 
 #### Structure
 
-A swarm. Rust code starts one LLM process for each entry of the work list, several at once, and no LLM coordinates them. Entries that depend on each other go to the same worker, such as all loads.
+A swarm. Rust code starts one LLM process for each entry of the work list, several at once, and no LLM coordinates them. Entries that depend on each other go to the same worker, such as all loads. [A fixed table](decisions.md#harnesses-for-the-llm) says which these are, and a setting limits the size of a group.
 
 None of the tools below has to be trusted, except the prover. A search with a mistake or a confused worker wastes time, but cannot make a wrong rule acceptable.
 
@@ -38,8 +38,8 @@ These are all that a worker has: no shell, no files, no network, no direct acces
 | `work_list` | Shows what is missing, optionally only one phase. For one entry, also earlier attempts, counterexamples and the current rules for it. |
 | `find_instructions` | Finds instructions by operation, operands, or registers and flags that they change, and shows their exact meaning. ARM has 915 forms, too many for a prompt. |
 | `check` | Compares a pattern or instructions with other instructions, without submitting. Can also run them on given values and show each step. |
-| `submit_rule` | Runs all checks and the proof, then adds the rule. Can replace a rule of the LLM in one step. Can take [intermediate steps](#intermediate-steps). |
-| `remove_rule` | Removes a rule that an LLM added |
+| `submit_rule` | Runs all checks and the proof, then adds the rule. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
+| `remove_rule` | Removes a rule for one of the agent's own entries, if no entry gets worse |
 | `search_sequence` | The superoptimizer. Searches for a cheaper sequence, or fills the gaps in one, such as "`LUI`, then `ADDI`: find the constants". |
 | `compile` | Compiles sample programs with the current rules. Shows the assembly, the size, the number of executed instructions, and which rules were used. |
 | `report_problem` | [Reports](#reports-from-agents) anything that gets in the way: the specification, the rule format, the harness itself, or a general complaint. Also gives up on an entry, with a reason. |
@@ -248,7 +248,7 @@ Measured on 28 December 2026, on a computer with 16 threads that was also runnin
 - The model of an ISA does not depend on the rules, so a server derives it once.
 - Clang's own output does not depend on the rules either. A trial needs only `llc`, on saved bitcode.
 
-**`llc` reads the rules from a file for trials** (decided on 28 December 2026). One build then serves all workers at once, which matters more than the seconds. It should cost little speed, because the fixed C++ code already searches a table of rules at run time, and only reading the file is new. The final backend keeps compiled tables, and a test compares the output of both.
+**`llc` reads the rules from a file for trials** (decided on 28 December 2026). One build then serves all workers at once, which matters more than the seconds. It should cost little speed, because the fixed C++ code already searches a table of rules at run time, and only reading the file is new. The final backend keeps compiled tables, and a test compares the output of both. Only [a separate trial build](decisions.md#harnesses-for-the-llm) can read rules from a file.
 
 Pseudo-instructions need a change first. LLVM needs a description of each one, with its operands and the flags that it changes, and TableGen compiles these into LLVM. Today every such rule has a pseudo-instruction of its own, but most have the same description: ARM's 40 have 4 different ones, and RV32IM's 6 have one. So there will be one pseudo-instruction for each description, with the number of the rule as an operand. The tool computes a rule's description from its pattern and the ISA specification: results, inputs with the registers that each allows, constants, changed flags, and which registers must be equal or different. If LLVM was built with the same description, the rule uses that pseudo-instruction. Otherwise the tool adds one and builds LLVM again. The size of a pseudo-instruction then comes from the rule, not from LLVM's table.
 
@@ -306,6 +306,8 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 - Little is lost. The rules, results, counterexamples and notes are on the server, and an agent can ask for them again.
 
 So the agents start with `--autocompact 150000`. The minimum is 100,000. For subagents, the definition in `--agents` has a setting of its own, `autoCompactWindow`, according to the documentation. A test then compares 100,000, 150,000, 250,000 and the default with the same token budget, and the best one stays. The instructions tell agents to write notes after each experiment, because they do not know when compaction comes.
+
+**Haiku** costs five times more above 100,000 tokens, which is also the minimum of `--autocompact`. So [the runner replaces the agent](decisions.md#harnesses-for-the-llm) before that, after it has asked for a short note.
 
 ## What is trusted
 

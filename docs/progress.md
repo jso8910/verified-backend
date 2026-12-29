@@ -8,9 +8,9 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 *29 December 2026*
 
-- **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is, and section 2 has the open questions.
+- **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
 - **At most three agents write code,** and two review. The longest chain is 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
-- **[The plan for phase B](#plan-for-phase-b)** is written, with its questions, and waits for the designer. Phase B starts only when the designer approves it.
+- **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
 ### Before phase B
@@ -23,7 +23,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** The end-to-end tests on the other five ISAs run on main | – |
 | 3 | [Undefined values](decisions.md#undefined-values) | Written, with a test that finds the known cases in the compiler without the fix. Being built and measured | – |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Must follow the prover's changes, then review | 2 |
-| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | Started, with what depends on none of Q98 to Q101 | 3 for its merge. Its part for the work list waits for 4 |
+| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | 3 for its merge. Its part for the work list waits for 4 |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
 | 8 | Finding operations | Not started | 4 |
@@ -80,7 +80,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 ### Plan for phase B
 
-**State: a proposal, not approved.** Phase B is [step 4](next-steps.md#4-selection-harness), and the preparation of [step 5](next-steps.md#5-first-experiments). [Harnesses](harnesses.md) has the approved design. Each unit is one agent and one pull request, reviewed by another agent. No unit starts a full run with an LLM.
+**State: approved on 29 December 2026,** with [these additions](decisions.md#harnesses-for-the-llm). Phase B is [step 4](next-steps.md#4-selection-harness), and the preparation of [step 5](next-steps.md#5-first-experiments). [Harnesses](harnesses.md) has the approved design. Each unit is one agent and one pull request, reviewed by another agent. No unit starts a full run with an LLM.
 
 | Wave | Unit | Content | Needs |
 |---|---|---|---|
@@ -111,13 +111,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q90](questions.md#q90-the-cost-of-an-instruction-that-the-processor-does-not-have), the cost of `l.adrp` | The merge of the cost tables in the specifications |
-| [Q98 to Q101](questions.md#stack-pointer-and-stored-proofs), details of the check of the stack pointer | Item 5, the next in the longest chain |
-| [Q102 to Q104](questions.md#stack-pointer-and-stored-proofs), stored proofs | Item 7 |
-| [The plan for phase B](#plan-for-phase-b) | All of phase B |
-| [Q91 to Q97](questions.md#phase-b) | Parts of phase B, as each question says |
+None now.
 
 ## 3. Instructions
 
@@ -562,6 +556,12 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q88 and Q89: [three missing costs, the form of the tables, and tables that belong to a processor](decisions.md#costs-of-instructions), which adds to Q37
 - 29 December 2026: [a shorter way to phase B](decisions.md#order-of-the-work-and-long-tests). A second reviewer, end-to-end tests on three ISAs before a merge and on five after it, large structures and Csmith beside phase B, and the plan for phase B now
 - 29 December 2026: [the fact about division is proved with whole numbers](decisions.md#a-fact-about-division), which replaces the attempts of Q64, and [stronger intermediate steps](harnesses.md#intermediate-steps)
+- 29 December 2026: [the plan for phase B](#plan-for-phase-b) is approved
+- 29 December 2026, Q90: [the cost of `l.adrp`](decisions.md#costs-of-instructions), [what an OpenRISC chip needs](unsupported.md#openrisc-chips-without-optional-instructions), and [optional instructions after version 1](next-steps.md#after-version-1)
+- 29 December 2026, Q91 to Q95 and Q97: [details of the harnesses](decisions.md#harnesses-for-the-llm)
+- 29 December 2026, Q96: [who checks the specification of the unseen ISA](decisions.md#the-isa-that-nobody-used)
+- 29 December 2026, Q98 to Q101: [details of the check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule)
+- 29 December 2026, Q102 to Q104: [stored proofs](decisions.md#stored-proofs)
 
 ## 5. Merged pull requests
 
