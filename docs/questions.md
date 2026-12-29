@@ -238,7 +238,7 @@ Until there is an answer, it is not compiled.
 - **a. A rule may write the stack pointer only once (chosen).** Others are refused as unsupported, with this reason.
 - **b. Several steps are allowed if none is above both the first and the last value.** More exact, and useful for an ISA whose instructions can only add small constants.
 - **c. Ignore interrupts,** and say so in the documentation.
-- **Commit:** on the branch `prover`, named here when it exists.
+- **Commit:** `53d7477` on the branch `prover`. It refuses no hand-written rule on seven ISAs. OpenRISC is still being checked.
 - **To undo it:** remove this one check.
 
 ## Before the search of phase B
