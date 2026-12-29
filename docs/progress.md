@@ -118,6 +118,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Question | Blocks |
 |---|---|
 | [Q122](questions.md#q122-is-the-cost-of-the-fix-for-undefined-values-accepted), the cost of the fix | The merge of 3 |
+| [Q123](questions.md#q123-what-happens-to-rules-for-frames-that-need-more-than-three-new-registers-at-once), rules that need many registers in frames | Nothing now |
 
 ## 3. Instructions
 
