@@ -1,0 +1,191 @@
+//! What the number in an instruction can be.
+use isa_spec::syntax::{OperandKind, ResolvedOperand};
+use rules::number::{Number, NumberOperator};
+
+/// A number that an instruction gets from a constant of the pattern.
+pub struct Template {
+    pub number: Number,
+    /// What must be true for the constant, because the number does not have all
+    /// of it.
+    pub condition: Option<Number>,
+    inverse: Inverse,
+}
+
+/// How to find a constant that gives a number.
+#[derive(Clone, Copy)]
+enum Inverse {
+    /// The constant is `factor * number + summand`.
+    Linear { factor: i64, summand: i64 },
+    /// Any bits above the lowest five are possible.
+    Modulo32,
+    /// The number above this many lower bits.
+    High { bits: u32, low: u32 },
+}
+
+impl Template {
+    /// A constant for which the instruction gets this number. `noise` chooses one
+    /// if there are several.
+    pub fn constant_for(&self, number: i64, noise: u32) -> u32 {
+        match self.inverse {
+            Inverse::Linear { factor, summand } => {
+                number.wrapping_mul(factor).wrapping_add(summand) as u32
+            }
+            Inverse::Modulo32 => (number as u32 & 31) | noise << 5,
+            Inverse::High { bits, low } => (number as u32) << bits | low,
+        }
+    }
+}
+
+/// Every way to calculate an operand from a constant. None of them is for one
+/// ISA: which of them fit an operand and give the right result is tried out.
+pub fn templates(constant: &str, operand: &ResolvedOperand) -> Vec<Template> {
+    let c = || Box::new(Number::Constant(constant.into()));
+    let literal = |value| Box::new(Number::Literal(value));
+    let binary = |operator, a, b| Number::Binary(operator, a, b);
+    let linear = |number, factor, summand| Template {
+        number,
+        condition: None,
+        inverse: Inverse::Linear { factor, summand },
+    };
+    let mut all = vec![
+        linear(*c(), 1, 0),
+        linear(Number::Negate(c()), -1, 0),
+        linear(Number::Not(c()), -1, -1),
+        // Comparisons with "or equal".
+        linear(binary(NumberOperator::Add, c(), literal(1)), 1, -1),
+        linear(binary(NumberOperator::Subtract, c(), literal(1)), 1, 1),
+        // Shifts in the other direction.
+        linear(binary(NumberOperator::Subtract, literal(32), c()), -1, 32),
+    ];
+    // An operand that is the upper part of a number holds no distance but 0.
+    let is_named = matches!(operand.operand.kind, OperandKind::Names(_));
+    if is_named || (1..32).any(|distance| operand.encode(distance).is_ok()) {
+        all.extend([
+            Template {
+                number: binary(NumberOperator::And, c(), literal(31)),
+                condition: None,
+                inverse: Inverse::Modulo32,
+            },
+            Template {
+                number: binary(
+                    NumberOperator::And,
+                    Box::new(Number::Negate(c())),
+                    literal(31),
+                ),
+                condition: None,
+                inverse: Inverse::Linear {
+                    factor: -1,
+                    summand: 0,
+                },
+            },
+        ]);
+    }
+    // An instruction can put its number into the upper bits of a register, with
+    // zeros or ones below.
+    let width = operand.bits.len();
+    if let OperandKind::Immediate { signed } = operand.operand.kind
+        && (8..32).contains(&width)
+        // Otherwise the operand's own value has these bits already.
+        && operand.operand.low_zeros == 0
+    {
+        let bits = 32 - width as u32;
+        let mask = (1i64 << bits) - 1;
+        for low in [0, mask] {
+            let part = Box::new(binary(NumberOperator::And, c(), literal(mask)));
+            all.push(Template {
+                number: Number::Extend {
+                    signed,
+                    bits: width as u8,
+                    number: Box::new(binary(
+                        NumberOperator::ShiftRight,
+                        c(),
+                        literal(bits.into()),
+                    )),
+                },
+                condition: Some(binary(NumberOperator::Equal, part, literal(low))),
+                inverse: Inverse::High {
+                    bits,
+                    low: low as u32,
+                },
+            });
+        }
+    }
+    all
+}
+
+/// The numbers that names of an operand stand for, with the values of the operand.
+/// The names of ARM's distances are such numbers.
+pub fn named_numbers<'o>(
+    operand: &'o ResolvedOperand,
+    prefix: &'o str,
+) -> impl Iterator<Item = (i64, i64)> + 'o {
+    let names = match &operand.operand.kind {
+        OperandKind::Names(names) => &names[..],
+        _ => &[],
+    };
+    names.iter().filter_map(move |(value, name)| {
+        let number = name.strip_prefix(prefix)?.parse().ok()?;
+        Some(((*value).into(), number))
+    })
+}
+
+/// Fixed numbers that an operand can hold: all of them if it has few bits, and
+/// otherwise those that have one group of ones.
+pub fn literals(operand: &ResolvedOperand) -> Vec<i64> {
+    let bits = operand.bits.len();
+    if bits <= 5 || matches!(operand.operand.kind, OperandKind::Names(_)) {
+        let raw = 0..1u64 << bits;
+        return raw.filter_map(|raw| operand.decode(raw).ok()).collect();
+    }
+    let powers = (0..32).map(|bit| 1i64 << bit);
+    let mut all: Vec<_> = powers
+        .flat_map(|power| [power, power - 1, !power, -power])
+        .chain([32, 0xffff_ffff])
+        .filter(|value| operand.encode(*value).is_ok())
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rules::number::Constants;
+
+    /// Leaving one out makes no found rule wrong, only missing.
+    #[test]
+    fn makes_these_numbers() {
+        let machine = toy_isas::toymin::machine();
+        let syntax = machine.syntax.resolve(&machine.isa).unwrap();
+        let form = syntax.forms.iter().find(|form| form.form.name == "LUI");
+        let templates = templates("c", &form.unwrap().operands[1]);
+        let constants = Constants::from([("c".into(), 0x5_0027)]);
+        let numbers = templates
+            .iter()
+            .map(|t| t.number.evaluate(&constants).unwrap());
+        let c = 0x5_0027;
+        let expected = [c, -c, -c - 1, c + 1, c - 1, 32 - c, 7, 25, 5, 5];
+        assert_eq!(numbers.collect::<Vec<_>>(), expected);
+    }
+
+    /// Otherwise the samples of a template would never meet its operand.
+    #[test]
+    fn inverses() {
+        let machine = toy_isas::toymin::machine();
+        let syntax = machine.syntax.resolve(&machine.isa).unwrap();
+        let form = syntax.forms.iter().find(|form| form.form.name == "LUI");
+        let operand = &form.unwrap().operands[1];
+        let templates = templates("c", operand);
+        assert_eq!(templates.len(), 10);
+        for template in templates {
+            for number in [0, 1, 7, 31] {
+                let constant = template.constant_for(number, 0x123_4567);
+                let constants = Constants::from([("c".into(), (constant as i32).into())]);
+                let evaluate = |number: &Number| number.evaluate(&constants).unwrap();
+                assert_eq!(evaluate(&template.number), number, "{:?}", template.number);
+                assert!(template.condition.iter().all(|c| evaluate(c) == 1));
+            }
+        }
+    }
+}

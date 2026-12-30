@@ -60,6 +60,21 @@ fn rejects_wrong_arguments() {
             &["prove", "toymin", "no file", "--seconds", "1"],
             "cannot read",
         ),
+        (&["find-operations"], "usage"),
+        (&["find-operations", "toymin", "--seconds"], "usage"),
+        (
+            &["find-operations", "toymin", "--seconds", "x"],
+            "whole seconds",
+        ),
+        (&["work-list", "toymin", "file", "--seconds"], "usage"),
+        (
+            &["work-list", "toymin", "file", "--seconds", "x"],
+            "whole seconds",
+        ),
+        (
+            &["work-list", "toymin", "file", "--json", "--seconds", "1"],
+            "usage",
+        ),
         (&[], "usage"),
     ] {
         let output = vb(arguments);
@@ -67,6 +82,18 @@ fn rejects_wrong_arguments() {
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(message), "{error}");
     }
+}
+
+#[test]
+fn finds_operations_without_a_given_limit() {
+    let output = vb(&["find-operations", "toyshort"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success());
+    assert!(
+        text.contains("0 candidates were not decided, with 60 seconds for each."),
+        "{text}"
+    );
+    assert!(text.contains("\n  (add $a $b)\n  ADD "), "{text}");
 }
 
 /// Only a file whose rules are all proved is a success, however many others are.

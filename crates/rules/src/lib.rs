@@ -16,10 +16,11 @@ pub mod select;
 pub mod sequence;
 pub mod stack_pointer;
 pub mod test;
+mod text;
 pub mod tree;
 pub mod work_list;
 
-pub use check::{check, name as register_name, pool_address, unequal_inputs};
+pub use check::{check, name as register_name, pool_address, unequal_inputs, unusable};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
