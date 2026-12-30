@@ -128,6 +128,8 @@ The list names those that no rule can use, with the reason:
 
 - **It has an effect that the ISA specification does not describe.** The reason gives this effect, such as "it locks the memory bus between the load and the store".
 - **It needs two different registers for operands that it only reads.** LLVM cannot guarantee that. No known ISA has such an instruction.
+- **It has a list of registers as an operand,** as ARM's `LDM`. Rules cannot write one.
+- **It jumps, but not to a label,** such as a jump to a register. A rule can only jump to the label of its pattern. A call to a label is not in the list: a rule can use it, if the proof succeeds.
 - **It accesses memory, but the specification leaves this out** whatever registers a rule uses, because [a register that never changes](target-model.md#accesses-that-a-specification-leaves-out) is part of its encoding. No known ISA has such an instruction. If only some registers do this, rules can use it with others, and the list does not mention it.
 
 It also names those that rules can only use with care, because the manual leaves some cases undefined, such as a division by 0 on OpenRISC. A rule must [avoid these cases](rules.md#what-the-tool-works-out-itself).

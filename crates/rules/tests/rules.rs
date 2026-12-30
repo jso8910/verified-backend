@@ -1004,6 +1004,56 @@ fn the_work_list_names_lost_accesses() {
     assert_eq!(reason(&model), Some(expected));
 }
 
+/// The list never offers an instruction that no rule can use, and gives the same reason
+/// as the error for a rule that uses it. Jumps to a label stay usable.
+#[test]
+fn the_work_list_names_what_no_rule_can_use() {
+    let label = "it jumps, but not to a label";
+    let lists = "rules cannot use register lists";
+    let toymin = toymin();
+    toymin.with(|model| {
+        check_unusable(
+            model,
+            &[("JR ra=$a", label), ("CALLR ra=$a", label)],
+            &["BEQ", "CALL", "LW"],
+        );
+    });
+    let unusable = [
+        ("BX rn=$a", label),
+        ("LDR_I_PC rn=$a offset=0", label),
+        ("LDM rn=$a list=1", lists),
+        ("STM_WB rn=$a -> $dst list=1", lists),
+    ];
+    check_unusable(arm(), &unusable, &["B", "BL", "BL_COND", "LDR_I", "STR_I"]);
+}
+
+fn check_unusable(model: &TargetModel, unusable: &[(&str, &str)], usable: &[&str]) {
+    let list = WorkList::new(model, &RuleSet::parse(model, "").unwrap()).unwrap();
+    let find = |name: &str| {
+        assert!(
+            model.syntax.forms.iter().any(|f| f.form.name == name),
+            "{name}"
+        );
+        list.instructions.iter().find(|i| i.name == name)
+    };
+    for (step, reason) in unusable {
+        let found = find(step.split(' ').next().unwrap()).unwrap();
+        assert_eq!(
+            (found.is_usable, &*found.reason),
+            (false, *reason),
+            "{step}"
+        );
+        for pattern in ["(add $a $b)", "(branch (eq $a $b) @l)"] {
+            let error = RuleSet::parse(model, &format!("select x\n {pattern}\n {step}"));
+            let error = error.unwrap_err();
+            assert!(error.contains(reason), "{step}: {error}");
+        }
+    }
+    for name in usable {
+        assert!(find(name).is_none_or(|i| i.is_usable), "{name}");
+    }
+}
+
 /// What the compiler can use after LLVM has expanded pseudo-instructions depends on
 /// the roles of registers.
 #[test]
@@ -1518,16 +1568,11 @@ fn check_operands(model: &TargetModel) -> usize {
     let mut count = 0;
     for (form, resolved) in model.syntax.forms.iter().enumerate() {
         let name = &resolved.form.name;
-        // A rule can only jump to its label.
-        let transfer = &model.instructions[form].transfer;
-        let is_label =
-            |target: &_| matches!(target, Destination::Label(_) | Destination::Absolute(_));
         let kinds = resolved
             .operands
             .iter()
             .map(|operand| &operand.operand.kind);
-        let has_list = kinds.clone().any(|kind| *kind == OperandKind::RegisterList);
-        if !is_usable(name) || has_list || transfer.as_ref().is_some_and(|t| !is_label(&t.target)) {
+        if !is_usable(name) {
             continue;
         }
         let is_refused = |operand, value: &str| refused(model, &texts, form, operand, value);
