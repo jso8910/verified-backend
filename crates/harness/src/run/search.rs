@@ -15,10 +15,7 @@ use std::{
     fs::{self, File},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -28,7 +25,7 @@ use rules::{
     operation::Operation,
     work_list::{Search, WorkList},
 };
-use search::{Found, in_parallel};
+use search::{Found, try_in_parallel};
 
 use super::{Run, State};
 use crate::{
@@ -239,28 +236,22 @@ impl<'m> Run<'m> {
     /// Proves the rules, several at the same time. The search has proved them before, so one
     /// that is wrong now is a contradiction, and ends the run.
     fn prove_found(&self, texts: &[&str]) -> Result<Outcome<'m>, String> {
-        let has_stopped = AtomicBool::new(false);
-        let results = in_parallel(texts.len(), Vec::new, |results, index| {
-            if !has_stopped.load(Ordering::Relaxed) {
-                let mut questions = Questions::default();
-                let result = self.prove_one(texts[index], &mut questions);
-                has_stopped.fetch_or(result.is_err(), Ordering::Relaxed);
-                results.push((index, result, questions));
-            }
-        });
-        let mut results: Vec<_> = results.into_iter().flatten().collect();
-        results.sort_by_key(|(index, ..)| *index);
+        let results = try_in_parallel(texts, |text| {
+            let mut questions = Questions::default();
+            let result = self.prove_one(text, &mut questions)?;
+            Ok::<_, String>((result, questions))
+        })?;
         let mut outcome = Outcome {
             proved: vec![],
             left_out: vec![],
             questions: Questions::default(),
         };
         let mut names = BTreeSet::new();
-        for (index, result, questions) in results {
+        for (text, (result, questions)) in texts.iter().zip(results) {
             outcome.questions.proofs.extend(questions.proofs);
             let answers = questions.stack_pointer;
             outcome.questions.stack_pointer.extend(answers);
-            let result = result?.and_then(|rule| {
+            let result = result.and_then(|rule| {
                 match names.insert(rule.marked().rule().name.clone()) {
                     true => Ok(rule),
                     // Only if somebody changed the saved file.
@@ -270,7 +261,7 @@ impl<'m> Run<'m> {
             match result {
                 Ok(rule) => outcome.proved.push(rule),
                 Err(reason) => outcome.left_out.push(LeftOut {
-                    rule: texts[index].into(),
+                    rule: (*text).into(),
                     reason,
                 }),
             }

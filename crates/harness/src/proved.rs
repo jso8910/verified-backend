@@ -29,6 +29,7 @@ use rules::{
     test::{About, Failure, Inputs},
     work_list::WorkList,
 };
+use search::try_in_parallel;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -401,7 +402,8 @@ impl<'m> Rules<'m> {
     }
 
     /// The rules after the changes in a log. For each one that is left, both questions
-    /// are asked again, and the log gets the answers.
+    /// are asked again, several at the same time, and the log gets the answers in the order
+    /// of the rules.
     pub fn restore(
         model: &'m TargetModel<'m>,
         lines: &[Line],
@@ -416,7 +418,7 @@ impl<'m> Rules<'m> {
         model: &'m TargetModel<'m>,
         lines: &[Line],
         settings: &Settings,
-        mark: impl Fn(&str, Duration) -> Result<Marked<'m>, NotProved>,
+        mark: impl Fn(&str, Duration) -> Result<Marked<'m>, NotProved> + Sync,
     ) -> Result<(Self, Questions), NotAgain> {
         // Name, text and number.
         let mut texts: Vec<(String, String, u64)> = vec![];
@@ -437,18 +439,21 @@ impl<'m> Rules<'m> {
             texts = exchange(texts, |(name, ..)| name, &change.removed, added).map_err(explain)?;
             version += 1;
         }
-        let mut rules = Self::new(model);
-        let mut questions = Questions::default();
-        for (name, text, number) in texts {
+        let proved = try_in_parallel(&texts, |(name, text, _)| {
             let marked = with_more_time(
                 settings.stack_pointer_limit,
-                |limit| mark(&text, limit),
+                |limit| mark(text, limit),
                 |marked| marked.as_ref().is_ok_and(Marked::is_late),
             );
-            let marked = marked.map_err(|why| unproved(&name, &text, why))?;
-            questions.stack_pointer.extend(marked.question());
-            let prove = |limit| prove(&marked, limit);
-            let (rule, proof) = prove_again(settings.proof_limit, &name, &text, prove)?;
+            let marked = marked.map_err(|why| unproved(name, text, why))?;
+            prove_again(settings.proof_limit, name, text, |limit| {
+                prove(&marked, limit)
+            })
+        })?;
+        let mut rules = Self::new(model);
+        let mut questions = Questions::default();
+        for ((.., number), (rule, proof)) in texts.into_iter().zip(proved) {
+            questions.stack_pointer.extend(rule.marked().question());
             questions.proofs.push(proof);
             let added = rules.replace(number, &[], vec![rule]);
             added.map_err(NotAgain::Unproved)?;
@@ -460,15 +465,17 @@ impl<'m> Rules<'m> {
         Ok((rules, questions))
     }
 
-    /// Proves all rules again, and returns them as the text of a rule file, and what the
-    /// log says about the proofs.
+    /// Proves all rules again, several at the same time. Returns them as the text of a rule
+    /// file, and what the log says about the proofs, both in the order of the rules.
     pub fn prove_again(&self, limit: Duration) -> Result<(String, Questions), NotAgain> {
-        let mut texts = vec![];
-        let mut questions = Questions::default();
-        for Accepted { rule, .. } in &self.rules {
+        let proved = try_in_parallel(&self.rules, |Accepted { rule, .. }| {
             let marked = rule.marked();
             let prove = |limit| prove(marked, limit);
-            let (rule, proof) = prove_again(limit, &marked.rule.name, &marked.text, prove)?;
+            prove_again(limit, &marked.rule.name, &marked.text, prove)
+        })?;
+        let mut texts = vec![];
+        let mut questions = Questions::default();
+        for (rule, proof) in proved {
             texts.push(rule.0.text);
             questions.proofs.push(proof);
         }
@@ -579,7 +586,7 @@ fn exchange<T>(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::{cell::RefCell, sync::Mutex, thread};
 
     use prover::Method;
     use rules::test::{Failure, Inputs, Notice};
@@ -788,7 +795,7 @@ mod tests {
         let mut settings = settings(LIMIT);
         settings.stack_pointer_limit = Duration::from_secs(1);
         let try_with = |sub: &str, enough: u64, why: Option<fn(String) -> NotProved>| {
-            let limits = RefCell::new(vec![]);
+            let limits = Mutex::new(vec![]);
             let mut line = line.clone();
             if let Event::Changed(change) = &mut line.event {
                 change.added[1] = sub.into();
@@ -797,7 +804,7 @@ mod tests {
                 if text == ADD {
                     return Marked::new(model, text, limit);
                 }
-                limits.borrow_mut().push(limit.as_secs());
+                limits.lock().unwrap().push(limit.as_secs());
                 if let Some(why) = why {
                     return Err(why("text".into()));
                 }
@@ -809,7 +816,7 @@ mod tests {
                     Ok(Some((answer, Times::default())))
                 })
             });
-            (rules, limits.into_inner())
+            (rules, limits.into_inner().unwrap())
         };
         let try_until = |enough, why| try_with(SUB, enough, why);
         // The answers in the log, by rule.
@@ -980,6 +987,57 @@ mod tests {
         assert_eq!(prove_again(&rules, LIMIT), Ok((both, 2)));
         let late = prove_again(&rules, Duration::ZERO);
         assert!(matches!(late, Err(NotAgain::Unproved(_))), "{late:?}");
+    }
+
+    /// The proofs end in another order, and the log and the rules still have that of the
+    /// change. Of two errors, the first in this order counts.
+    #[test]
+    fn proofs_at_the_same_time_keep_the_order() {
+        let model = model("toymin");
+        let texts: Vec<_> = (0..8)
+            .map(|index| ADD.replacen("add", &format!("add{index}"), 1))
+            .collect();
+        let restore = |unknown: &[usize]| {
+            let line = Line {
+                number: 3,
+                milliseconds: 0,
+                event: Event::Changed(Change {
+                    call: 2,
+                    removed: vec![],
+                    added: texts.clone(),
+                }),
+            };
+            Rules::restore_with(model, &[line], &settings(LIMIT), |text, _| {
+                let index = texts.iter().position(|other| other == text).unwrap();
+                thread::sleep(Duration::from_millis(50 * (8 - index as u64)));
+                match unknown.contains(&index) {
+                    true => Err(NotProved::Error("text".into())),
+                    // Without this answer, there is no question about this rule.
+                    false => Marked::with(model, text, |_| {
+                        Ok(Some((Answer::Proved, Times::default())))
+                    }),
+                }
+            })
+        };
+        let names: Vec<_> = (0..8).map(|index| format!("add{index}")).collect();
+        let of = |questions: Questions| -> Vec<_> {
+            let proofs = questions.proofs.into_iter();
+            proofs.map(|proof| proof.rule).collect()
+        };
+        let (rules, questions) = restore(&[]).unwrap_or_else(|why| panic!("{why:?}"));
+        let restored: Vec<_> = rules.views().map(|view| view.text.to_owned()).collect();
+        assert_eq!(restored, texts);
+        let asked = questions.stack_pointer.iter().map(|asked| &asked.rule);
+        assert!(asked.eq(&names));
+        assert_eq!(of(questions), names);
+        let (text, questions) = rules.prove_again(LIMIT).unwrap();
+        assert_eq!(text, texts.join("\n\n") + "\n");
+        assert_eq!(of(questions), names);
+
+        let Err(NotAgain::Unproved(error)) = restore(&[2, 5]) else {
+            panic!("a rule without a proof must not be there");
+        };
+        assert!(error.contains("`add2`"), "{error}");
     }
 
     /// A rule whose question about the stack pointer has no answer.

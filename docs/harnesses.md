@@ -27,7 +27,7 @@ None of the tools below has to be trusted, except the prover. A search with a mi
 
 Decided on 28 December 2026. Before an LLM starts, the tool searches for selection rules itself, with a short time limit for each entry. It tries all instructions, then short sequences, and proves the ones that do the same as the operation. For larger patterns, it goes the other way: it reads the meaning of each instruction as a pattern. The LLM gets the results, and whatever the search could not solve.
 
-**Built: the run with only the search.** `vb run search ISA RUN [--continue] [--seconds LIMIT]` needs no LLM, no server and no key ([decided](decisions.md#the-search-inside-a-run)). `LIMIT` is for the solver and one rule, in the search and in the proofs after it. Without the option, it is 60 seconds. The command ends the run for good, writes its rules to `rules/ISA/RUN`, and prints a report, which is also in `report.txt` beside the log. After an error or a stop, `--continue` goes on. It refuses a run that has agents, because it would end that one too. **Not built:** the runner does not search yet, so agents still start without the rules of the search, and `work_list` says `not_searched` to them.
+**Built: the run with only the search.** `vb run search ISA RUN [--continue] [--seconds LIMIT]` needs no LLM, no server and no key ([decided](decisions.md#the-search-inside-a-run)). `LIMIT` is for the solver and one rule, in the search and in the proofs after it. Without the option, it is 60 seconds. The command ends the run for good, writes its rules to `rules/ISA/RUN`, and prints a report, which is also in `report.txt` beside the log. After an error or a stop, `--continue` goes on. It refuses a run that has agents, because it would end that one too. `vb run selection --continue` refuses a run of `vb run search`: the runner writes `began` before everything else, and continues only a run that has it. **Not built:** the runner does not search yet, so agents still start without the rules of the search, and `work_list` says `not_searched` to them.
 
 `Run::search` in `crates/harness/src/run/search.rs` does the work:
 
@@ -94,7 +94,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 - A line is on the disk before anybody sees what follows from it. If the program is killed while it writes a line, the next start removes this incomplete line. A call without an answer then gets an error as its answer.
 - A line is only written if it can be read again. What agents can nest deeply, such as arguments and messages of Claude Code, is JSON as text, because `serde_json` reads at most 127 levels.
 - Only one program at a time can use a run. It locks the log.
-- Continuing a run proves all its rules again, because [proofs are not stored yet](decisions.md#stored-proofs). It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
+- Continuing a run proves all its rules again, several at once, because [proofs are not stored yet](decisions.md#stored-proofs). It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
 - A log from before this question existed is read too. Nothing in it counts as proved, so its rules go through the checks of today. An entry that only an unsafe rule covered is open then, and a rule that the tool refuses today stops the run with an error that names the line.
 
 **A submission** goes through these steps, and the first one that fails refuses all of it:
@@ -127,7 +127,7 @@ A rule is named by its name and a number, which is the line of the call that add
 - It refuses only what cannot run: wrong operands, one register that needs two values, also if a new value has the name of another input, two operands that must differ, and a jump before the end. It also refuses instructions with effects that the ISA specification leaves out, because the answer would leave them out too.
 - Different names are in different registers in each instruction, and a name keeps its value between them. So it does not show what happens if the compiler puts two names in one register.
 
-**The end:** `Run::finish` proves all rules again and writes `rules/ISA/RUN/ISA.rules`. If required entries are missing, `INCOMPLETE.txt` beside it lists them.
+**The end:** `Run::finish` proves all rules again, several at once, and writes `rules/ISA/RUN/ISA.rules`. If required entries are missing, `INCOMPLETE.txt` beside it lists them.
 
 ##### Times and methods are only in the log
 
