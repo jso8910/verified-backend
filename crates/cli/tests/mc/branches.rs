@@ -176,6 +176,7 @@ pub fn check_turned(isa: &str, model: &TargetModel, tools: &Tools) {
     }
     let reach = format!("-{}-test-reach=256", model.names.triple);
     let numbers = RuleNumbers::get(isa, model);
+    let mut turned = 0;
     for level in ["-O0", "-O2"] {
         let arguments = [level, "-verify-machineinstrs", &reach];
         let name = format!("turned{level}.ll");
@@ -191,7 +192,6 @@ pub fn check_turned(isa: &str, model: &TargetModel, tools: &Tools) {
                 }
             }
         }
-        // Without this, the test would pass if LLVM turned nothing around.
         let input = tools.path(&name);
         let branches = |place: &str| {
             let place = format!("-stop-{place}=branch-relaxation");
@@ -211,8 +211,11 @@ pub fn check_turned(isa: &str, model: &TargetModel, tools: &Tools) {
             "{count} of {} branches changed only their number {level}",
             before.len()
         );
-        assert!(count > 0 || rules::only_required(), "{before:?}\n{after:?}");
+        turned += count;
     }
+    // Otherwise the test would pass if LLVM turned nothing around. With optimization, it can
+    // do that before the pass that this looks at.
+    assert!(turned > 0 || rules::only_required());
 }
 
 /// A branch at its limit whose rule needs a copy, which is only inserted after LLVM has
