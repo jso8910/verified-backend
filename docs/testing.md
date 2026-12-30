@@ -23,7 +23,7 @@ It checks that a generated target makes correct programs. `vb prove` can prove s
 
 A compiler with a mistake can need all memory of the computer, and then Linux may end other programs too. So there are limits for everything heavy:
 
-- **Each program that a test starts** gets at most 4 GB of data and a time limit: 120 seconds for a compiler or linker, and 60 seconds for a compiled program. If it needs more, the test fails and names the program and its files. `run_limited` in `crates/cli/tests/mc/tools.rs` does this. Our simulator is part of the test and has a limit of 500 million instructions instead, or of 4000 million and 45 minutes for the [large programs](../tests/tacle-bench/large.txt).
+- **Each program that a test starts** gets at most 4 GB of data and a time limit: 120 seconds for a compiler or linker, and 60 seconds for a compiled program. If it needs more, the test fails and names the program and its files. `run_limited` in `crates/cli/tests/mc/tools.rs` does this. Our simulator is part of the test and has a limit of 500 million instructions instead, or of 4000 million and 45 minutes for the [large programs](../tests/tacle-bench/large.txt) that need more.
 - **`scripts/heavy.sh COMMAND`** runs a heavy command. Two of them run at once, for all worktrees together, and the others wait. Each has 8 GB for all its processes, and 4 GB for each of them. If it needs more, Linux ends a process of this command and nothing else.
 - `scripts/e2e.sh ISA mc`, `scripts/build-llvm.sh` and `scripts/check-c-tests.sh` use it themselves. Start other long commands with it by hand, such as all of `cargo test`, or `vb prove` for all rules, because the solver runs inside those programs.
 - **With `VB_FIRST=1`,** a command that a merge waits for goes before all others that wait for a normal place, also if it has `VB_SMALL=1` too. It does not stop one that already runs.
@@ -57,14 +57,16 @@ A test is only useful if the expected result does not come from the code that it
 - **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Four set an optimization level themselves, which then replaces ours.
 - **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.
 
-`scripts/fetch-programs.sh` downloads the last three. The tests fail if a program of the last two is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` compares with the host's.
+`scripts/fetch-programs.sh` downloads the last three. The tests fail if a program of the last two is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` and `library_wide.c` compare with the host's.
+
+In the machine code of all these programs, no instruction may read or make an undefined value, because proved rules rely on that.
 
 **Programs that do not count.** There are [two kinds](decisions.md#test-programs):
 
 - **Left out,** in a list for [GCC's tests](../tests/gcc-torture/left-out.txt) and one for [TACLeBench](../tests/tacle-bench/left-out.txt): the program itself cannot work, for example because only GCC does what it expects. "It fails" is not a reason.
 - **[Known failures](../tests/gcc-torture/known-failures.txt)** need something that [our compilers do not support yet](unsupported.md#c-features).
 
-The tests compile and run these programs too, and print both lists with the reasons. Each group in a list names texts of the expected error. A test fails if a listed program works in the simulator, or fails with another error. So the lists stay true, and a new mistake of ours cannot hide behind an old reason. If a compilation is known to need far too much time or memory, the list says so, and the compiler gets only 5 seconds of processor time.
+The tests compile and run these programs too, and print both lists with the reasons. Each group in a list names texts of the expected error. A test fails if a listed program works in the simulator, or fails with another error. So the lists stay true. A text can be as general as `exit status 134`, which means that the program called `abort`. Then a new mistake of ours stays hidden if it also ends in `abort`. At each level, a program can be in only one group. If a compilation is known to need far too much time or memory, the list says so, and the compiler gets only 5 seconds of processor time.
 
 ### Short and complete versions
 
@@ -100,8 +102,8 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 - **Undefined shifts.** When compiling 64-bit shifts, Google's backend can emit shifts by amounts that the manual leaves undefined, and then leave the result unused. The simulator stops at such a shift. This check then runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this. In the original run, 40 of 184 needed it.
 - **Sixteen programs fail because of mistakes in Clang,** and the check names them with their errors. It fails if one of them works, or fails in another way, so that the list stays right.
   - `varargs` at all four levels: a function with variable arguments gets a small `struct` itself, but `va_arg` expects a pointer to it. `LanaiABIInfo` in Clang classifies the argument, but inherits `EmitVAArg` from `DefaultABIInfo`.
-  - `library` at all four levels: `va_arg` rounds the address of a `long long` or `double` up to a multiple of 8, but the caller puts it directly after the argument before it.
-  - `long_branch` at `-O0` and `debug_info` at all four levels: with more than 32 KiB of local variables, `LanaiRegisterInfo::eliminateFrameIndex` puts the address of a variable in the register that holds the value to store.
+  - `library_wide` at all four levels: `va_arg` rounds the address of a `long long` or `double` up to a multiple of 8, but the caller puts it directly after the argument before it.
+  - `long_branch` at `-O0` and `debug_info` at all four levels: with more than 32 KiB of local variables, `LanaiRegisterInfo::eliminateFrameIndex` puts the distance of a variable from the frame pointer in the register that holds the value to store.
   - `volatile_structs` at `-O1`, `-O2` and `-Os`: Clang aligns a vector on the stack to 16 bytes, but Lanai's stack is only aligned to 8. LLVM then calculates the address of an element with `or`, which is wrong if the stack pointer is not a multiple of 16.
 - **`vector_layout` is left out,** because it checks how our own compilers align vectors. The test that `-g` changes nothing is also only for them, because Clang writes debug information for Lanai.
 

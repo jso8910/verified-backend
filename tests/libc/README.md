@@ -4,4 +4,4 @@ The few functions of the C library that the programs of others need: [Embench](.
 
 It is only for tests. A function that cannot handle its arguments calls `abort`, which ends the program with status 134.
 
-`library.c` in [tests/c](../c) compares it with the C library of the host.
+`library.c` and `library_wide.c` in [tests/c](../c) compare it with the C library of the host.

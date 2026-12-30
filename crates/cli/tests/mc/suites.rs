@@ -1,5 +1,6 @@
 //! Runs programs that others wrote to test compilers.
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -8,7 +9,9 @@ use isa_spec::machine::Endianness;
 use model::TargetModel;
 
 use crate::{
-    run::{Test, c_files, compile_file, entries, host_output, in_parallel, run_all, stem},
+    run::{
+        Test, USUAL_STEPS, c_files, compile_file, entries, host_output, in_parallel, run_all, stem,
+    },
     tools::{Excuse, Tools},
 };
 
@@ -19,8 +22,17 @@ const LEFT_OUT: &str = "Left out";
 /// A program that needs many instructions.
 struct Large<'a> {
     name: &'a str,
+    /// The most that it was seen to need, in millions.
+    millions: u64,
     /// Where it takes turns in the short version.
     isas: Vec<String>,
+}
+
+impl Large<'_> {
+    /// Whether the usual limit of the simulator is too low.
+    fn needs_more(&self) -> bool {
+        self.millions * 1_000_000 > USUAL_STEPS
+    }
 }
 
 /// Reads a list of large programs. `tests/tacle-bench/large.txt` explains the format.
@@ -30,9 +42,14 @@ fn read_large<'a>(list: &'a str, isas: &[String]) -> Vec<Large<'a>> {
     for line in list.lines().filter(|line| !line.starts_with('#')) {
         if line.starts_with(' ') {
             assert!(!turns.is_empty(), "a heading with ISAs comes first: {line}");
-            let name = line.split_whitespace().next().unwrap();
+            let mut words = line.split_whitespace();
+            let name = words.next().unwrap();
+            let millions = words.next().and_then(|number| number.parse().ok());
+            let millions = millions.unwrap_or_else(|| panic!("no number of instructions: {line}"));
+            assert!(millions >= 100, "not a large program: {line}");
             large.push(Large {
                 name,
+                millions,
                 isas: turns.clone(),
             });
         } else if let Some(names) = line.strip_prefix("turns on ") {
@@ -71,11 +88,11 @@ fn is_in_short(
 #[test]
 fn every_program_runs_at_every_level() {
     let isas = isa_names();
-    let list =
-        "# a comment\nturns on all ISAs\n  one 5 million\n\nturns on or1k rv32im toymin\n  two\n";
+    let list = "# a comment\nturns on all ISAs\n  one 100 million\n\nturns on or1k rv32im toymin\n  two 600 million\n";
     let large = read_large(list, &isas);
     let names: Vec<_> = large.iter().map(|large| large.name).collect();
     assert_eq!(names, ["one", "two"]);
+    assert_eq!([&large[0], &large[1]].map(Large::needs_more), [false, true]);
     for program in 0..2000 {
         for large in [None, Some(&large[0]), Some(&large[1])] {
             for level in LEVELS {
@@ -96,7 +113,19 @@ fn every_program_runs_at_every_level() {
 #[test]
 #[should_panic(expected = "unknown ISA in: turns on or1k z80")]
 fn large_programs_need_known_isas() {
-    read_large("turns on or1k z80\n  one\n", &isa_names());
+    read_large("turns on or1k z80\n  one 100 million\n", &isa_names());
+}
+
+#[test]
+#[should_panic(expected = "not a large program:   one 99 million")]
+fn small_programs_are_not_large() {
+    read_large("turns on or1k\n  one 99 million\n", &isa_names());
+}
+
+#[test]
+#[should_panic(expected = "no number of instructions:   one")]
+fn large_programs_need_a_number() {
+    read_large("turns on or1k\n  one\n", &isa_names());
 }
 
 fn isa_names() -> Vec<String> {
@@ -190,6 +219,24 @@ fn read_groups(
     groups
 }
 
+/// Checks that at most one group has a program at each level. Another one would have no
+/// effect, so nothing would notice if it is wrong.
+fn check_listed_once(groups: &[Group]) {
+    let mut listed = HashSet::new();
+    for group in groups {
+        for (program, level) in group
+            .programs
+            .iter()
+            .flat_map(|p| group.levels.iter().map(move |l| (p, l)))
+        {
+            assert!(
+                listed.insert((program, level)),
+                "{program} is listed twice at {level}"
+            );
+        }
+    }
+}
+
 #[test]
 fn lists_are_read() {
     let list = "# a comment\n\nA reason: a (b)\n=> x: y\n=> z\n  one two\n  three\n\n\
@@ -222,6 +269,13 @@ fn lists_are_read() {
     assert_eq!(groups[0].excuse.errors, ["x: y", "z"]);
     let slow: Vec<_> = groups.iter().map(|group| group.slow).collect();
     assert_eq!(slow, [false, false, true, false]);
+}
+
+#[test]
+#[should_panic(expected = "one is listed twice at -O1")]
+fn second_entries_are_noticed() {
+    let list = "(-O0, -O1) A\n=> x\n  one\n\n(-O2) B\n=> x\n  one\n\n(-O1, -Os) C\n=> x\n  one\n";
+    check_listed_once(&read_groups("Left out", list, |_| true, &["one"]));
 }
 
 #[test]
@@ -267,6 +321,7 @@ fn check(
         "big-endian" => model.machine.data_endianness == Endianness::Big,
         "128-bit long double" => model.abi.data.long_double.size == 16,
         "structures passed directly" => !by_reference,
+        "structures passed by reference" => by_reference,
         "vectors passed directly" => call.by_reference_above.is_none(),
         "stack aligned to less than 16 bytes" => model.abi.stack_alignment < 16,
         "slow to compile" => true,
@@ -280,6 +335,7 @@ fn check(
         let (levels, names) = (group.levels.join(" "), group.programs.join(" "));
         println!("{kind} at {levels}: {}: {names}", group.excuse.why);
     }
+    check_listed_once(&groups);
     let group_of = |program: &Program, level| groups.iter().find(|g| g.has(&program.name, level));
     let expected = in_parallel(programs, |program| {
         let options: Vec<_> = program.options.iter().map(|option| &**option).collect();
@@ -333,7 +389,7 @@ fn check(
             // Some programs define functions of the C library themselves. The
             // first definition wins, which is that of the program.
             options: &["--allow-multiple-definition"],
-            is_large: large_of(program).is_some(),
+            is_large: large_of(program).is_some_and(Large::needs_more),
             excuse: group.map(|group| group.excuse.clone()),
         }
     });
@@ -480,6 +536,12 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
         programs.len(),
         55,
         "some of TACLeBench's programs are missing"
+    );
+    let with_result = programs.iter().filter(|program| program.prints_result);
+    assert_eq!(
+        with_result.count(),
+        10,
+        "without its file in tests/tacle-bench, nothing checks the result of a program"
     );
     let list = include_str!("../../../../tests/tacle-bench/left-out.txt");
     check(

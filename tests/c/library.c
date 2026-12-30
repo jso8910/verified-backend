@@ -1,23 +1,12 @@
-/* The small C library in tests/libc, compared with that of the host. */
-#include "runtime.h"
+/* The small C library in tests/libc, compared with that of the host. library_wide.c
+   prints numbers of 64 bits. */
+#include "library.h"
 
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-static char text[80];
-
-/* Prints a text and the length that a function returned for it. */
-static void show(int length) {
-    vb_puts(text);
-    vb_putc('|');
-    vb_hex32_nl((uint32_t)length);
-}
-
-#define SHOW(...) show(snprintf(text, sizeof text, __VA_ARGS__))
 
 static int print_list(const char *format, ...) {
     va_list arguments;
@@ -39,10 +28,7 @@ static void test_integers(void) {
         SHOW("[%*d] [%-*d] [%.*d]", 9, n, 9, n, 4, n);
         SHOW("%hhd %hd %hhu %hu", (signed char)n, (short)n, (unsigned char)n,
              (unsigned short)n);
-        long long wide = vb_i64((long long)n * 0x12345678);
-        SHOW("%lld %llu %llx [%25lld]", wide, (unsigned long long)wide,
-             (unsigned long long)wide, wide);
-        SHOW("%zu %jd", (size_t)(u >> 1), (intmax_t)wide);
+        SHOW("%zu", (size_t)(u >> 1));
     }
 }
 
@@ -63,8 +49,6 @@ static void test_floating(void) {
                                      0.5, 1.5,  100000, 123.4567, 0.000125, 999.5};
     for (size_t i = 0; i < VB_ARRAY_LEN(numbers); i++) {
         double x = vb_in_f64(numbers[i]);
-        SHOW("%f %.0f %.2f [%10.1f] [%-10.1f] [%010.1f] %g %.8g", x, x, x, x, x, x, x,
-             x);
         vb_f64_nl(floor(x));
         vb_f64_nl(sqrt(fabs(x)));
         vb_f64_nl(sqrt(fabs(x) * 1e-3));
@@ -83,10 +67,6 @@ static void test_floating(void) {
     vb_f64_nl(sqrt(vb_in_f64(1.7e308)));
     vb_f64_nl(sqrt(vb_in_f64(2.3e-308)));
     vb_f64_nl(sqrt(vb_in_f64(-1)));
-    /* `pow` is only right to some digits. */
-    SHOW("%.6f", pow(vb_in_f64(32), 1.0 / 3));
-    SHOW("%.6f", pow(vb_in_f64(0.3), vb_in_f64(-2.5)));
-    SHOW("%.6f", pow(vb_in_f64(2), vb_in_f64(10)));
 }
 
 static int sign(int x) {

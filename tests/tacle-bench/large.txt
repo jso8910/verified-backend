@@ -1,6 +1,6 @@
 # Programs of TACLeBench that need more than 100 million instructions at some level on
-# some ISA, each with the most that was measured on 29 December 2026. They may run 4000
-# million, and all others 500 million.
+# some ISA, each with the most that was measured on 29 December 2026. Those above 500
+# million may run 4000 million, and all others 500 million.
 #
 # In the short version of the test, they take turns at -O2 too. A heading names the ISAs
 # for the turns. Those on three ISAs return to all of them if the short version stays

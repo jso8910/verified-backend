@@ -1,11 +1,12 @@
 //! Runs LLVM's tools and reads what they write.
 use std::{
+    collections::HashSet,
     env,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::{Arc, atomic::AtomicUsize},
+    sync::{Arc, Mutex, atomic::AtomicUsize},
 };
 
 use isa_abi::Abi;
@@ -15,7 +16,7 @@ use isa_spec::{
     syntax::{AsmInstruction, OperandNames, Token},
 };
 use model::{IdiomOperand, TargetModel};
-use object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile32};
+use object::{Object, ObjectSection, ObjectSymbol, SectionKind, read::elf::ElfFile32};
 use sim::Simulator;
 
 /// This computer's Clang, with a backend of its own for the ISA.
@@ -25,6 +26,8 @@ pub struct InstalledClang<'a> {
     pub simulator: Simulator<'a>,
     /// How many programs needed it.
     pub undefined: AtomicUsize,
+    /// The programs that ran and are in `mistakes`.
+    pub excused: Mutex<HashSet<String>>,
     /// Programs that it compiles wrongly.
     pub mistakes: Vec<Mistake>,
 }
@@ -188,6 +191,7 @@ impl<'a> Tools<'a> {
         let clang = self.installed_clang.as_ref()?;
         let mut mistakes = clang.mistakes.iter();
         let mistake = mistakes.find(|mistake| mistake.programs.contains(&program))?;
+        clang.excused.lock().unwrap().insert(program.to_owned());
         Some(mistake.excuse.clone())
     }
 
@@ -358,6 +362,14 @@ pub fn nop(model: &TargetModel) -> AsmInstruction {
         form: nop.form,
         operands: values.collect(),
     }
+}
+
+/// Whether an object file has any instructions.
+pub fn has_code(object: &Path) -> bool {
+    let bytes = fs::read(object).unwrap();
+    let file = ElfFile32::<object::Endianness>::parse(&*bytes).unwrap();
+    let mut sections = file.sections();
+    sections.any(|section| section.kind() == SectionKind::Text && section.size() > 0)
 }
 
 /// The instructions that read or make an undefined value, in what `print_stages`

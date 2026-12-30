@@ -13,7 +13,15 @@ It calculates with vectors of integers. docs/decisions.md#calculations-with-vect
 => >) = G_SDIV %
 => >) = G_UDIV %
 => >) = G_XOR %
-  pr23135 pr53645 pr53645-2 pr65427 simd-1 simd-2 simd-5
+  pr53645 pr53645-2 pr65427 simd-1 simd-2 simd-5
+
+(structures passed by reference) It calculates with vectors of integers. docs/decisions.md#calculations-with-vectors will solve it
+=> >) = G_LSHR %
+=> >) = G_MUL %
+=> >) = G_SDIV %
+=> >) = G_UDIV %
+=> >) = G_XOR %
+  pr23135
 
 (-O0, -O1, -Os) It calculates with vectors of integers. docs/decisions.md#calculations-with-vectors will solve it
 => >) = G_ADD %

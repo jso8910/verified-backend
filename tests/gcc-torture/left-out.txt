@@ -7,8 +7,9 @@
 #
 # A heading can start with conditions in parentheses: levels such as -O0, `big-endian`,
 # `128-bit long double`, `structures passed directly` for an ABI that never passes them by
-# reference, `vectors passed directly`, `stack aligned to less than 16 bytes`, or the name
-# of an ISA. Without them, a group is for all levels and ISAs.
+# reference, `structures passed by reference` for all others, `vectors passed directly`,
+# `stack aligned to less than 16 bytes`, or the name of an ISA. Without them, a group is
+# for all levels and ISAs. At most one group can have a program at a level.
 # `slow to compile` means that the compiler needs far too much time or memory, so it gets
 # less time than usual.
 
@@ -87,8 +88,7 @@ It needs an operating system, for `mmap`
 => exit status 1
   20031003-1
 
-(-O1, -Os) Undefined behavior, it uses the results of functions that return none, and variables without a value
-=> exit status
+(lanai, -O1, -O2, -Os) Undefined behavior, it uses the results of functions that return none, and variables without a value. Clang then leaves the function `main` empty, so what follows it in memory runs. On the other ISAs, that happens to work
 => no instruction matches the bytes
   921202-1
 

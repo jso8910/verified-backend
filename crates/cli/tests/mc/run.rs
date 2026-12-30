@@ -23,8 +23,8 @@ use sim::{Caller, Exit, Options, Program, Reason, Simulator};
 use crate::{
     codegen::return_mir,
     tools::{
-        ElfFile, Excuse, InstalledClang, Mistake, Tools, decode, run_limited, set_machine_number,
-        undefined_values,
+        ElfFile, Excuse, InstalledClang, Mistake, Tools, decode, has_code, run_limited,
+        set_machine_number, undefined_values,
     },
 };
 
@@ -61,9 +61,18 @@ pub fn compile<'a>(
         text(&object) == text(&assembled),
         "{name}: the text differs"
     );
-    // The tests call single functions, so there is no program to start.
+    link_functions(tools, name, &[object], libraries)
+}
+
+/// Links functions that the tests call one by one, so there is no program to start.
+pub fn link_functions<'a>(
+    tools: &Tools<'a>,
+    name: &str,
+    objects: &[PathBuf],
+    libraries: &[PathBuf],
+) -> Program<'a> {
     let options = ["--entry=0", "--defsym=main=0"];
-    let program = link(tools, name, &[object], libraries, &options);
+    let program = link(tools, name, objects, libraries, &options);
     load(&tools.simulator, &program)
 }
 
@@ -150,52 +159,54 @@ pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync)
 /// some call instructions do not reach past them.
 const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
 
-/// Compiles C files with Clang, and returns the errors of those that fail. The
-/// machine code of our own compiler must have no undefined values, because rules
-/// rely on that. An installed Clang has none of our rules.
+/// Compiles C files, and returns the errors of those that fail.
 fn compile_c(
     tools: &Tools,
     prefix: &str,
     files: &[PathBuf],
     options: &[&str],
 ) -> Vec<Result<PathBuf, String>> {
-    let print = tools.print_stages();
-    let print: &[&str] = match tools.installed_clang {
-        Some(_) => &[],
-        None => &["-mllvm", &print[0], "-mllvm", &print[1]],
-    };
     in_parallel(files, |file| {
         let model: &[&str] = match stem(file) {
             "long_branch" => &FAR_CALLS,
             _ => &[],
         };
-        let options = [options, model].concat();
-        let printing = [&options[..], print].concat();
-        let Ok((object, printed)) = run_clang(tools, prefix, file, &printing) else {
-            // Only the errors, without the machine code.
-            let error = compile_file(tools, prefix, file, &options).err();
-            return Err(error.unwrap_or("it only compiles without printing".to_owned()));
-        };
-        let undefined = match tools.installed_clang {
-            Some(_) => vec![],
-            None => undefined_values(&printed),
-        };
-        match undefined[..] {
-            [] => Ok(object),
-            [first, ..] => Err(format!("undefined value: {first}")),
-        }
+        compile_file(tools, prefix, file, &[options, model].concat())
     })
 }
 
 /// Compiles a C file with Clang. The files that programs include are those of the
-/// small C library.
+/// small C library. The machine code of our own compiler must have no undefined
+/// values, because rules rely on that. An installed Clang has none of our rules.
 pub fn compile_file(
     tools: &Tools,
     prefix: &str,
     file: &Path,
     options: &[&str],
 ) -> Result<PathBuf, String> {
-    run_clang(tools, prefix, file, options).map(|(object, _)| object)
+    let compile = |options: &[&str]| run_clang(tools, prefix, file, options);
+    if tools.installed_clang.is_some() {
+        return compile(options).map(|(object, _)| object);
+    }
+    let print = tools.print_stages();
+    let print = ["-mllvm", &print[0], "-mllvm", &print[1]];
+    let Ok((object, printed)) = compile(&[options, &print].concat()) else {
+        // Only the errors, without the machine code.
+        let error = compile(options).err();
+        return Err(error.unwrap_or("it only compiles without printing".to_owned()));
+    };
+    // Some programs of others have files with only data.
+    let undefined = match has_code(&object) {
+        true => undefined_values(&printed),
+        false => vec![],
+    };
+    match undefined[..] {
+        [] => Ok(object),
+        [first, ..] => Err(format!(
+            "{} {options:?}: undefined value: {first}",
+            file.display()
+        )),
+    }
 }
 
 /// Compiles a C file, and returns the object file and the messages of Clang.
@@ -272,6 +283,9 @@ const UNDEFINED_SHIFT: &str = "the shift amount in Rs2 is not from -31 to 31";
 /// Easy to recognize in a wrong result, and no address of a program.
 const MEANINGLESS: u128 = 0x5bad_f00d;
 
+/// How many instructions a program may run, unless it is known to need more.
+pub const USUAL_STEPS: u64 = 500_000_000;
+
 /// The limits for programs that are known to run long. All others get less, so that
 /// a program that hangs stops soon.
 const LARGE: Options = Options {
@@ -330,7 +344,7 @@ impl Machine {
             Self::Simulator => {
                 let mut options = match is_large {
                     true => LARGE,
-                    false => Options::steps(500_000_000),
+                    false => Options::steps(USUAL_STEPS),
                 };
                 options.records_executed = tools.installed_clang.is_some();
                 let run = |simulator| load(simulator, program).run_with(options);
@@ -611,6 +625,7 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
         target: "lanai",
         simulator,
         undefined: AtomicUsize::new(0),
+        excused: Mutex::default(),
         mistakes: vec![
             mistake(
                 "`va_arg` reads a pointer where the caller passed a small struct itself",
@@ -621,11 +636,16 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
                 "`va_arg` rounds the address of a 64-bit argument up to a multiple of 8, but the \
                  caller does not",
                 &["exit status 134"],
-                &["library-O0", "library-O1", "library-O2", "library-Os"],
+                &[
+                    "library_wide-O0",
+                    "library_wide-O1",
+                    "library_wide-O2",
+                    "library_wide-Os",
+                ],
             ),
             mistake(
-                "with more than 32 KiB of variables, the address of one overwrites the value \
-                 to store",
+                "with more than 32 KiB of variables, the distance of one from the frame pointer \
+                 overwrites the value to store",
                 &[r#", "a605d15b"))"#, r#", "0000026b"))"#],
                 &[
                     "long_branch-O0",
@@ -649,11 +669,12 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
     });
     let mut used = check_programs(isa, model, &tools);
     used.extend(check_embench(isa, model, &tools));
-    let undefined = tools
-        .installed_clang
-        .unwrap()
-        .undefined
-        .load(Ordering::Relaxed);
+    let clang = tools.installed_clang.unwrap();
+    let excused = clang.excused.lock().unwrap();
+    let mut listed = clang.mistakes.iter().flat_map(|mistake| mistake.programs);
+    let unknown = listed.find(|name| !excused.contains(**name));
+    assert_eq!(unknown, None, "no program has this name");
+    let undefined = clang.undefined.load(Ordering::Relaxed);
     println!("{undefined} programs shift by an amount that the manual leaves undefined");
     let forms = model.syntax.forms.iter().enumerate();
     let (used, unused): (Vec<_>, Vec<_>) = forms.partition(|(index, _)| used.contains(index));
