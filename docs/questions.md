@@ -326,4 +326,14 @@ This is needed before a run writes such a file, so before the first full run wit
 - **b) `vb generate` accepts it, and the generated code names all runs.**
 - **c) Only the harness takes care of it,** when it writes the file.
 
-The next one is Q222.
+### Q222. How does a caller copy a large structure to the stack?
+
+The rest of `large-structures` waits for this, probably from about 11:00 on 30 December.
+
+[You decided](decisions.md#large-structures-passed-by-value) that Clang passes a structure of more than 64 bytes with LLVM's `byval`. Then our compiler must copy the part that goes on the stack. Of our ISAs, only ARM can pass such a structure directly, so only ARM is affected today. (Read in `isa-spec` by the author of the unit. The coordinator checked the facts about LLVM below.)
+
+- **a) Call `memcpy`. Recommended.** Our compilers already do that for LLVM's other large copies. The code stays short, however large the structure is. Short copies, up to LLVM's own limit of 8 stores, or 4 with `-Os`, use single loads and stores. So a structure of 65 to about 128 bytes costs a call that it doesn't cost today. If an ABI has fewer than 3 registers for arguments, `memcpy` can't be called at that moment, and the copy uses single loads and stores.
+- **b) Always single loads and stores.** There is never a call, but 128 KB need about 65,000 instructions for each call.
+- **c) A loop in the program,** as LLVM's own ARM compiler does for larger structures. It needs no call, and the code is short. But this is the most new C++ code, and it would need new blocks and instructions after instruction selection, on every ISA.
+
+The next one is Q223.
