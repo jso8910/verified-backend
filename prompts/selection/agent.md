@@ -44,7 +44,7 @@ select add_constant
 ```
 
 - `select NAME` starts a rule that gives instructions, one on each line.
-- `rewrite NAME` starts a rule that gives one replacement made of other operations, which need rules of their own.
+- `rewrite NAME` starts a rule that gives one replacement made of other operations, which need rules of their own. Rewrites must not lead back to each other without an end.
 - Prefer `select` if you can write the instructions directly. Use `rewrite` if the CPU has no instruction for the operation, but other operations can express it.
 - A name has letters, digits, `_` and `.`, and does not begin with a digit. No two rules of the run have the same name, but a rule can keep the name of the one that it replaces.
 - The first line after it is the pattern: the operation that the rule carries out.
@@ -76,6 +76,7 @@ All values have 32 bits. The last column says when an operation is undefined:
 - **Order of operands.** The compiler also tries `(add $b $a)` for `(add $a $b)`, and `a > b` for `b < a`. One rule is enough for both.
 - **Changed flags.** If an instruction also changes flags or other registers, the tool knows it, and you do not have to write it.
 - **Copies.** If an instruction overwrites a value that is still needed, the compiler copies the value first. For this, some rule must copy the register without changing anything else, not even flags. If it is missing, the submission is refused and says so. You can add that rule in the same submission.
+- **Delay slots.** If your CPU still runs the instruction after a jump before it jumps, the compiler fills that place. Your rule ends with the jump.
 - **Warnings.** An answer can warn that a rule is never used, because another one always comes first. That is no error, but the rule is useless. Remove it.
 - **Comparisons.** A comparison or a `select` without a rule becomes a branch. That is correct, but slower.
 
