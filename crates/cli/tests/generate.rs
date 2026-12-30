@@ -146,6 +146,18 @@ fn needs_a_valid_proof_for_each_rule() {
         "{}",
         &code[..80]
     );
+    // But not those of two runs, with any option. `vb prove` changes nothing then.
+    let two = known.replacen("hand-written", "search:run-1", 1);
+    let two = two.replacen("hand-written", "llm:run-2", 1);
+    fs::write(&proofs, &two).unwrap();
+    for error in [
+        use_with(&["--allow-hand-written"]).unwrap_err(),
+        use_with(&ALLOW).unwrap_err(),
+        String::from_utf8(prove(&["--again"]).stderr).unwrap(),
+    ] {
+        assert!(error.contains("one run: `run-1`, `run-2`."), "{error}");
+    }
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), two);
     fs::write(&proofs, &known).unwrap();
 
     // One other number in one rule.

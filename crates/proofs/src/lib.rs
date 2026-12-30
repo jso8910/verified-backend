@@ -102,6 +102,8 @@ impl ProofFile {
     /// Checks that every rule may be used, and writes [`Rule::moves_sp`] into it, which
     /// the generator needs. An error names every refused rule with the reason.
     ///
+    /// Rules of more than one run are always an error, whatever is `allowed`.
+    ///
     /// The result says which rules only `allowed` lets through. It is for the generated
     /// code, and empty if there are none.
     pub fn allow(
@@ -111,6 +113,7 @@ impl ProofFile {
         set: &mut RuleSet,
         allowed: Allowed,
     ) -> Result<String, String> {
+        self.check_one_run()?;
         let mut refused: BTreeMap<String, Vec<&str>> = BTreeMap::new();
         for entry in &self.entries {
             if set.rules.iter().all(|rule| rule.name != entry.name) && !allowed.unproved {
@@ -194,7 +197,8 @@ pub struct Task<'t> {
     pub limit: Duration,
 }
 
-/// Proves the rules that have no valid proof. Calls `report` after each rule.
+/// Proves the rules that have no valid proof. Calls `report` after each rule. It is an
+/// error if the rules, or those in the old file, come from more than one run.
 ///
 /// Whoever saves the result must do so as a whole, with [`ProofFile::save`].
 pub fn prove(
@@ -210,11 +214,20 @@ pub fn prove(
         origin,
         limit,
     } = task;
-    let mut entries = vec![];
+    let mut rules = vec![];
     for rule in &set.rules {
         let hash = rule_hash(model, rule)?;
         let mut known = old.iter().flat_map(|old| &old.entries);
         let known = known.find(|entry| entry.name == rule.name && entry.hash == hash);
+        let origin = known.map_or(origin, |known| &known.origin);
+        rules.push((rule, hash, known, origin));
+    }
+    // Before the proofs, which can take long.
+    old.map_or(Ok(()), ProofFile::check_one_run)?;
+    Origin::check_one_run(rules.iter().map(|(.., origin)| *origin))?;
+
+    let mut entries = vec![];
+    for (rule, hash, known, origin) in rules {
         let is_current = old.is_some_and(|old| old.versions == versions);
         if let Some(known) = known
             && old.is_some_and(|old| old.proof(model, &versions, rule).is_ok())
@@ -237,7 +250,7 @@ pub fn prove(
             name: rule.name.clone(),
             hash,
             answer: Answer::kept(stored, answer),
-            origin: known.map_or(origin, |known| &known.origin).clone(),
+            origin: origin.clone(),
         };
         report(Proved {
             rule,

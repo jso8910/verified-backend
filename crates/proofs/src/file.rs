@@ -1,6 +1,7 @@
 //! The file with the proofs. Only this code writes it, so it reads nothing that it
 //! would have written in another way.
 use std::{
+    collections::BTreeSet,
     fmt::{self, Display, Formatter},
     fs::{self, File},
     io::{self, Write},
@@ -54,13 +55,37 @@ pub enum Origin {
     Llm(String),
 }
 
+impl Origin {
+    fn run(&self) -> Option<&str> {
+        match self {
+            Self::HandWritten => None,
+            Self::Search(run) | Self::Llm(run) => Some(run),
+        }
+    }
+
+    /// The rules of a file come from one run at most: a run uses only its own rules. The
+    /// error names all runs. Hand-written rules may be beside those of a run.
+    pub(crate) fn check_one_run<'o>(
+        origins: impl IntoIterator<Item = &'o Self>,
+    ) -> Result<(), String> {
+        let runs: BTreeSet<_> = origins.into_iter().filter_map(Self::run).collect();
+        if runs.len() <= 1 {
+            return Ok(());
+        }
+        let runs: Vec<_> = runs.iter().map(|run| format!("`{run}`")).collect();
+        Err(format!(
+            "the rules come from more than one run: {}. A file has rules of one run at most",
+            runs.join(", ")
+        ))
+    }
+}
+
 impl Answer {
     /// What the prover has said. Everything but a proof is something else than
     /// [`Answer::Proved`].
     ///
-    /// The file has one word for the method. What it says if the two questions about a
-    /// rule were proved in different ways is an open question for the designer (Q213).
-    /// Until the answer, this is an error, because then nothing wrong is stored.
+    /// The file has one word for the method. So it is an error if the two questions about
+    /// a rule were proved in different ways, and nothing is stored.
     pub fn new(decision: &Result<Decision, String>) -> Result<Self, String> {
         let Ok(decision) = decision else {
             return Ok(Self::Error);
@@ -203,6 +228,10 @@ impl Display for ProofFile {
 }
 
 impl ProofFile {
+    pub(crate) fn check_one_run(&self) -> Result<(), String> {
+        Origin::check_one_run(self.entries.iter().map(|entry| &entry.origin))
+    }
+
     /// Reads a file. Refuses it if anything in it is not as [`Self::save`] writes it.
     pub fn read(text: &str) -> Result<Self, String> {
         // Without this, the last word could be only a part of one.
@@ -239,7 +268,10 @@ impl ProofFile {
 
     /// Replaces the file. If the program or the computer stops meanwhile, the whole old
     /// file or the whole new one is there.
+    ///
+    /// It is an error if the rules come from more than one run. Then the old file stays.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        self.check_one_run().map_err(io::Error::other)?;
         let mut name = path.file_name().unwrap_or_default().to_owned();
         name.push(format!(".{}.new", std::process::id()));
         let new = path.with_file_name(name);

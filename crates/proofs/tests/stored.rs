@@ -406,7 +406,7 @@ fn only_a_proof_is_stored_as_one() {
             assert_eq!(about_sp(bits, answer, Times::default()), expected);
         }
     }
-    // One word cannot say both. What to store is open (Q213).
+    // One word cannot say both, so nothing is stored.
     for (rule, sp) in [(bits, both), (both, bits), (bits, whole)] {
         let error = about_sp(rule, prover::Answer::Proved, sp).unwrap_err();
         assert!(error.contains("cannot say"), "{error}");
@@ -528,6 +528,71 @@ select one_step
         for known in [May, MustNot, Unknown] {
             rule.moves_sp = Some(known);
             assert!(rule_hash(model, &rule).is_err());
+        }
+    });
+}
+
+/// A run uses only its own rules, so a file never has those of two.
+#[test]
+fn a_file_has_rules_of_one_run_at_most() {
+    with(&toymin(), |model, versions| {
+        let mut file = prove_all(model, &versions, RULES, LIMIT);
+        let set = parse(model, RULES);
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("one-run.proofs");
+        let _ = fs::remove_file(&path);
+        fn task<'t>(set: &'t RuleSet, old: &'t ProofFile, origin: &'t Origin) -> Task<'t> {
+            Task {
+                set,
+                old: Some(old),
+                again: false,
+                origin,
+                limit: LIMIT,
+            }
+        }
+        let names_both = |error: &str| {
+            assert!(error.contains("one run: `run-1`, `run-2`."), "{error}");
+        };
+
+        // The search and an LLM of the same run, and a rule by hand.
+        file.entries[0].origin = Origin::Search("run-1".into());
+        file.entries[1].origin = Origin::Llm("run-1".into());
+        assert!(allow(&file, model, &versions, RULES, HAND_WRITTEN).is_ok());
+        file.save(&path).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        let same = prove(
+            model,
+            versions.clone(),
+            task(&set, &file, &Origin::HandWritten),
+            |_| {},
+        );
+        assert_eq!(same, Ok(file.clone()));
+
+        // A new rule of another run beside them. Nothing is proved first.
+        let mut one_missing = file.clone();
+        one_missing.entries.pop();
+        let other = Origin::Llm("run-2".into());
+        let mixed = prove(
+            model,
+            versions.clone(),
+            task(&set, &one_missing, &other),
+            |_| panic!("a proof ran"),
+        );
+        names_both(&mixed.unwrap_err());
+
+        for other in [Origin::Search("run-2".into()), other] {
+            file.entries[2].origin = other;
+            for allowed in [Allowed::default(), HAND_WRITTEN, UNPROVED] {
+                names_both(&allow(&file, model, &versions, RULES, allowed).unwrap_err());
+            }
+            let error = prove(
+                model,
+                versions.clone(),
+                task(&set, &file, &Origin::HandWritten),
+                |_| panic!("a proof ran"),
+            );
+            names_both(&error.unwrap_err());
+            names_both(&file.save(&path).unwrap_err().to_string());
+            assert_eq!(fs::read_to_string(&path).unwrap(), saved);
         }
     });
 }
