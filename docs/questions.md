@@ -306,4 +306,14 @@ A rule that changes a flag which the ABI does not list at all is refused already
 - **a) Refuse such a rule, like for every other reserved register. Recommended.** An ordinary flag is then marked `Caller`, as in our real ISAs, and toyshort's flags become that again. So whoever writes an ABI can protect a flag with the word that they would expect.
 - **b) Leave it, and write down** that `Reserved` protects no flag, and that such a flag must be left out of the ABI description instead.
 
-The next one is Q220.
+### Q220. Does the tool check where a rule comes from?
+
+This is needed before the first full run with an LLM. Nothing waits for it now.
+
+The file with the stored proofs names [the origin of each rule](decisions.md#stored-proofs): `hand-written`, `search:RUN` or `llm:RUN`. The tool writes it. But if somebody changes the word by hand, nothing notices, not even `vb prove --again`. A wrong word can't make a program wrong. It could only make a count wrong, such as how many rules an LLM wrote. (From the report of the author of `stored-proofs`.)
+
+- **a) The evaluation of a run compares the origins with the log of the run,** and names each difference. **Recommended.** The log has every rule that was submitted and accepted, so this is a small script, as part of B8.
+- **b) Also `vb prove --again` checks it,** if the folder of the run is there. It would then need to read logs of runs.
+- **c) No check.** The files are in git, so every change can be seen there.
+
+The next one is Q221.
