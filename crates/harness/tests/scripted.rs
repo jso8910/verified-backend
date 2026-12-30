@@ -11,6 +11,7 @@ use std::{
 
 use harness::{
     Group, NotProved, Run, Settings, groups,
+    log::{RunnerEvent, Tokens},
     tools::{Answer, Call, Changed, EntryDetails, Overview, RuleId},
 };
 use model::TargetModel;
@@ -924,4 +925,38 @@ fn the_log_has_everything() {
     assert!(proof["milliseconds"].is_u64() && proof["tested"].as_str().unwrap().contains("passed"));
     assert_eq!(events[5]["malformed"]["arguments"], json!({ "text": 5 }));
     assert_eq!(events[7]["answered"]["answer"]["Err"], error);
+}
+
+#[test]
+fn the_runner_finds_its_own_events_again_and_no_agent_sees_them() {
+    let model = model("toymin");
+    let folder = folder("runner_events");
+    let run = start_alone(model, &folder);
+    let events = [
+        RunnerEvent::Began {
+            version: "secret".into(),
+            model: "secret".into(),
+        },
+        RunnerEvent::Tokens {
+            agent: "a".into(),
+            total: Tokens {
+                output: 7,
+                ..Tokens::default()
+            },
+            reported: Tokens::default(),
+        },
+        RunnerEvent::Unpaused,
+    ];
+    run.record_runner(events[0].clone()).unwrap();
+    add(&run, "a", &[ADD]);
+    run.record_runner(events[1].clone()).unwrap();
+    drop(run);
+    let run = resume(model, &folder);
+    run.record_runner(events[2].clone()).unwrap();
+    assert_eq!(run.runner_events().unwrap(), events);
+    for arguments in [json!({}), json!({"entry": "add"})] {
+        let answer = run.call_json("a", "work_list", &arguments);
+        let answer = serde_json::to_string(&answer.unwrap()).unwrap();
+        assert!(!answer.contains("secret"), "{answer}");
+    }
 }

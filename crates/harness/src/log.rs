@@ -5,6 +5,8 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
+    iter::Sum,
+    ops::Add,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -67,6 +69,103 @@ pub enum Event {
         milliseconds: u64,
         proofs: Vec<Proof>,
     },
+    /// Only the program that starts the agents writes and reads this. No tool shows it.
+    Runner(RunnerEvent),
+}
+
+/// What the program that starts the agents has done. It continues from these lines.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunnerEvent {
+    /// It started or continued, with this version of Claude Code and this model.
+    Began { version: String, model: String },
+    /// Each group of entries goes to one agent. The second round has what the first one
+    /// did not solve.
+    Round {
+        round: usize,
+        groups: Vec<Vec<String>>,
+    },
+    /// A new agent for a group, and everything that it gets to read at the start.
+    Agent {
+        agent: String,
+        round: usize,
+        group: usize,
+        prompt: String,
+    },
+    /// A process of Claude Code started for this agent. A session that continues can get
+    /// a new ID.
+    Session { agent: String, session: String },
+    /// All tokens of this agent until now.
+    Tokens {
+        agent: String,
+        total: Tokens,
+        /// What Claude Code said about the session when a process last ended.
+        reported: Tokens,
+    },
+    /// Claude Code reported numbers at the end that cannot be right, so they do not count.
+    WrongTokens { agent: String, reported: Tokens },
+    /// The agent gets no more calls, because its conversation is too long. The next agent
+    /// for the group gets the note.
+    Replaced { agent: String, note: Option<String> },
+    /// The process of this agent crashed or was stuck.
+    Failed { agent: String, reason: String },
+    /// The session of this agent cannot be continued.
+    Lost { agent: String, reason: String },
+    /// No agent works on this group in this round any more.
+    GroupEnded {
+        round: usize,
+        group: usize,
+        reason: String,
+    },
+    /// All agents wait for a rate limit until then, in milliseconds since 1970.
+    Paused { until: u64 },
+    /// The wait is over.
+    Unpaused,
+    /// All agents were stopped before their work was done.
+    Stopped { reason: String },
+}
+
+/// Numbers of tokens, by what they cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    /// New input that is not written to the cache.
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    /// Written to the cache, which keeps it for 5 minutes.
+    pub cache_write_5_minutes: u64,
+    pub cache_write_1_hour: u64,
+}
+
+impl Tokens {
+    pub fn cache_write(&self) -> u64 {
+        self.cache_write_5_minutes + self.cache_write_1_hour
+    }
+
+    /// Combines each number with the same one of `other`.
+    pub fn zip(self, other: Self, combine: impl Fn(u64, u64) -> u64) -> Self {
+        Self {
+            input: combine(self.input, other.input),
+            output: combine(self.output, other.output),
+            cache_read: combine(self.cache_read, other.cache_read),
+            cache_write_5_minutes: combine(self.cache_write_5_minutes, other.cache_write_5_minutes),
+            cache_write_1_hour: combine(self.cache_write_1_hour, other.cache_write_1_hour),
+        }
+    }
+}
+
+impl Add for Tokens {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        self.zip(other, u64::saturating_add)
+    }
+}
+
+impl Sum for Tokens {
+    fn sum<I: Iterator<Item = Self>>(all: I) -> Self {
+        all.fold(Self::default(), Add::add)
+    }
 }
 
 /// What only the log says about a proof. An agent must not see the time, because it

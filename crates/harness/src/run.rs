@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::{
     instructions::Catalog,
-    log::{Event, Line, Log, Proof},
+    log::{Event, Line, Log, Proof, RunnerEvent},
     proved::{NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove},
     review::{differences, missing, objections, work_list},
     tools::{
@@ -104,6 +104,8 @@ struct History {
     /// The entry that an agent gave up, with the reason, by the line of the call.
     given_up: BTreeMap<u64, (String, String)>,
     end: Option<End>,
+    /// No tool may show this.
+    runner: Vec<RunnerEvent>,
 }
 
 struct Submission {
@@ -245,6 +247,16 @@ impl<'m> Run<'m> {
     pub fn given_up(&self) -> Result<Vec<(String, String)>, String> {
         let state = self.state()?;
         Ok(state.history.given_up.values().cloned().collect())
+    }
+
+    /// Writes what the program that starts the agents did.
+    pub fn record_runner(&self, event: RunnerEvent) -> Result<u64, String> {
+        self.state()?.record(self.model, Event::Runner(event))
+    }
+
+    /// All of these events since the run started, also before it was continued.
+    pub fn runner_events(&self) -> Result<Vec<RunnerEvent>, String> {
+        Ok(self.state()?.history.runner.clone())
     }
 
     /// Answers a call in JSON. The error is for the agent, too.
@@ -732,6 +744,7 @@ impl History {
                 _ => {}
             },
             Event::Finished => self.end = Some(End::Finished),
+            Event::Runner(event) => self.runner.push(event.clone()),
             // What only the log says about proofs is not remembered, so that no tool can
             // show it by accident.
             Event::Answered { call, answer, .. } => {
