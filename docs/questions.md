@@ -25,4 +25,19 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
    - **a (recommended):** the run ends for good, as when a run continues. Nobody uses its rules before the cause is found.
    - **b:** only this rule is left out and named, and the run goes on.
 
-The next one is Q275.
+### Q275: a refusal when the sentence of Q272 is not exactly true
+
+**Waits for it:** the merge of #70, from tonight. #70 changes what agents are told, so the first full run waits for it too.
+
+If a submission also has a rule for none of the agent's entries, [the decision](decisions.md) is: "`sub` is for none of your entries. The submission is refused for the same reasons without it." In two cases, the second sentence is not true. The writer of #70 read this in the code (`try_change` in crates/harness/src/run.rs, commit a34d4816), and I have not checked it myself:
+
+- The rule causes one of the problems itself, such as an endless loop, and another problem stays without it.
+- Its name is also taken, and something else is wrong too. Without the rule, the problem with the name is gone.
+
+What should the refusal say there?
+
+- **a (recommended):** only the first sentence, "`sub` is for none of your entries", beside all other problems. This says only what is certain, as Q272 wants, and needs no new text.
+- **b:** also a new sentence: "Without it, the submission is still refused, for the other reasons."
+- **c:** the sentence of Q272, although it is slightly wrong there.
+
+The next one is Q276.
