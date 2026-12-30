@@ -1,0 +1,137 @@
+//! Rules that are wrong only for a narrow condition, or only next to something
+//! undefined, and similar ones that are right. Each is listed in `narrow/` with the
+//! right answer, and with whether random inputs find the mistake.
+mod common;
+
+use std::{collections::BTreeSet, time::Duration};
+
+use model::TargetModel;
+use prover::{End, Search, find_inputs};
+use rules::{Rule, RuleSet, test::About};
+
+use common::{LIMIT, Target, judge, listed::check};
+
+macro_rules! isas {
+    ($($name:ident: $target:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            check($target, include_str!(concat!("narrow/", stringify!($name), ".rules")), true);
+        }
+    )*};
+}
+
+isas! {
+    arm7tdmi: (isa_arm::machine(), isa_arm::abi::aapcs32());
+    rv32im: (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    toymin: common::toymin();
+}
+
+/// Calls `work` with the only rule in the text.
+fn with_rule(text: &str, work: impl FnOnce(&TargetModel, &Rule)) {
+    common::toymin().with(|model| {
+        let set = RuleSet::parse(model, text).unwrap();
+        work(model, &set.rules[0]);
+    });
+}
+
+/// The solver finds every input if there are few, and those at the edges of what the
+/// rule applies to.
+#[test]
+fn all_inputs_of_the_solver() {
+    let found = |text: &str| {
+        let mut all = vec![];
+        with_rule(text, |model, rule| {
+            let searches = find_inputs(model, rule, About::Rule, 5, LIMIT).unwrap();
+            judge(model, rule, &searches).unwrap();
+            for (what, Search { found, end }) in searches {
+                assert_eq!(end, Some(End::NoMore), "{what}");
+                let count = found.len();
+                let constants = found.iter().map(|case| case.constants["c"]);
+                let constants: BTreeSet<_> = constants.collect();
+                assert_eq!(constants.len(), count, "one of them came twice");
+                all.push((what, constants.into_iter().collect::<Vec<_>>()));
+            }
+        });
+        all
+    };
+    let expected = |all: &[i64], above: &[i64], below: &[i64]| {
+        vec![
+            (String::new(), all.to_vec()),
+            ("not for c + 1".into(), above.to_vec()),
+            ("not for c - 1".into(), below.to_vec()),
+        ]
+    };
+    let condition = "select five_to_seven\n (value #c)\n if c >= 5 && c < 8\n \
+                     LUI rd=$zero imm=0\n ADDI rd=$dst ra=$zero imm=c";
+    assert_eq!(found(condition), expected(&[5, 6, 7], &[7], &[5]));
+    // What the instruction holds is an edge too.
+    let operand = "select fits\n (value #c)\n if c > 0x7ffc\n \
+                   LUI rd=$zero imm=0\n ADDI rd=$dst ra=$zero imm=c";
+    assert_eq!(
+        found(operand),
+        expected(&[0x7ffd, 0x7ffe, 0x7fff], &[0x7fff], &[0x7ffd])
+    );
+    // The rule applies to 32, but the result is not defined there.
+    let undefined = "rewrite defined\n (shl 1 #c)\n if c >= 30 && c <= 32\n (value #(1 << c))";
+    assert_eq!(found(undefined), expected(&[30, 31], &[], &[30]));
+}
+
+/// Other operands of the pattern do not all get the same number.
+#[test]
+fn inputs_of_the_solver_differ() {
+    let text = "select one\n (add $a #c)\n if c - 20 == 30\n ADDI rd=$dst ra=$a imm=c";
+    with_rule(text, |model, rule| {
+        let searches = find_inputs(model, rule, About::Rule, 5, LIMIT).unwrap();
+        judge(model, rule, &searches).unwrap();
+        let (_, Search { found, end }) = &searches[0];
+        assert_eq!(*end, None);
+        let values: BTreeSet<_> = found.iter().map(|case| case.values["a"]).collect();
+        assert_eq!(values.len(), 5);
+        assert!(values.iter().all(|value| *value > 1 << 16), "{values:x?}");
+    });
+}
+
+/// The solver has no time, which is not the same as no inputs.
+#[test]
+fn a_search_can_end_without_an_answer() {
+    let text = "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
+    with_rule(text, |model, rule| {
+        let searches = find_inputs(model, rule, About::Rule, 5, Duration::ZERO).unwrap();
+        let [(_, Search { found, end })] = &searches[..] else {
+            panic!("{searches:?}");
+        };
+        assert!(found.is_empty());
+        assert!(matches!(end, Some(End::Unknown(_))), "{end:?}");
+    });
+}
+
+/// For the question about the stack pointer, the solver only finds values that it can
+/// have before and after a rule.
+#[test]
+fn inputs_for_the_stack_pointer() {
+    let text = "select steps\n (add $a #c)\n if c >= 0 && c < 64\n \
+                ADDI rd=$t ra=$a imm=0\n ADDI rd=$dst ra=$t imm=c";
+    with_rule(text, |model, rule| {
+        let searches = find_inputs(model, rule, About::StackPointer, 5, LIMIT).unwrap();
+        judge(model, rule, &searches).unwrap();
+        assert!(searches.iter().any(|(_, search)| !search.found.is_empty()));
+    });
+}
+
+/// The evaluator decides about each input of the solver.
+#[test]
+fn the_evaluator_can_contradict_the_solver() {
+    let text = "select one\n (add $a #c)\n if c - 20 == 30\n ADDI rd=$dst ra=$a imm=c";
+    with_rule(text, |model, rule| {
+        let searches = find_inputs(model, rule, About::Rule, 1, LIMIT).unwrap();
+        for (steps, expected) in [
+            ("if c - 20 == 31\n ADDI rd=$dst ra=$a imm=c", "Skipped"),
+            ("if c - 20 == 30\n ADDI rd=$dst ra=$a imm=c + 1", "Mistake"),
+        ] {
+            let other = format!("select other\n (add $a #c)\n {steps}");
+            let other = RuleSet::parse(model, &other).unwrap();
+            let error = judge(model, &other.rules[0], &searches).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    });
+}
