@@ -89,11 +89,11 @@ Before LLVM expands pseudo-instructions, a rule may change flags, because none a
 
 | Entry | When | Which rules do not count |
 |---|---|---|
-| A copy of a register, except those of the stack pointer | While LLVM expands pseudo-instructions | Those that become a pseudo-instruction, or that change a reserved register besides their result |
+| A copy of a register, except those of the stack pointer | While LLVM expands pseudo-instructions | Those that become a pseudo-instruction |
 | The address of a far jump, and storing and loading the registers that it borrows | After that | These, and those that change a flag which some rule passes between its instructions |
 | All others | Before | None |
 
-A far jump borrows the first two registers that are not reserved. So the frame pointer is only borrowed in functions that do not need one.
+A far jump borrows two registers that are not reserved: the first one that its instruction can name, for the address, and the first other one. So the frame pointer is only borrowed in functions that do not need one.
 
 An entry has one of four states:
 

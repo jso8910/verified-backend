@@ -1305,16 +1305,18 @@ fn rules_after_expansion() {
         (missing(&model, text), warnings(&model, text))
     };
 
-    // LLVM does not know when a reserved flag is in use.
+    // LLVM follows where every flag is in use, even if the ABI reserves them, as here.
     let with_flags = "select copy_with_flags\n (copy $a)\n MOV rd=$dst rs=$a\n CMP rs=$a rb=$a\n\n";
     let copy = instead_of(&["select copy"], with_flags);
-    let mut reserved = abi.clone();
-    let flags = reserved.registers.roles.iter_mut();
+    let mut free = abi.clone();
+    let flags = free.registers.roles.iter_mut();
     for role in flags.filter(|role| role.register.width == 1) {
-        role.preservation = Preservation::Reserved;
+        assert_eq!(role.preservation, Preservation::Reserved);
+        role.preservation = Preservation::Caller;
     }
-    assert_eq!(list(&abi, &copy).0, [""; 0]);
-    assert_eq!(list(&reserved, &copy).0, ["a copy of a register"]);
+    for abi in [&abi, &free] {
+        assert_eq!(list(abi, &copy).0, [""; 0]);
+    }
 
     // A rule that always comes later is needed all the same if the first one
     // cannot be used everywhere.
@@ -1326,8 +1328,8 @@ fn rules_after_expansion() {
     assert!(!is_unused([with_flags, clean], "copy_twice"));
     assert!(is_unused([clean, with_flags], "copy_with_flags"));
 
-    // A far jump borrows the first two registers. The first gets the address. In
-    // a function with a frame pointer, that one is not borrowed.
+    // A far jump borrows two registers. The first that its instruction can name gets the
+    // address, here `r4`. In a function with a frame pointer, that one is not borrowed.
     let one = |register: &str| {
         format!(
             "select symbol_{register}\n (value @s) -> {register}\n \
@@ -1343,11 +1345,12 @@ fn rules_after_expansion() {
     let mut fp_first = abi.clone();
     fp_first.registers.roles[..8].rotate_right(1);
     let far_jump = "the address of a far jump";
-    assert_eq!(list(&abi, &symbols(&one("r0"))).0, [""; 0]);
+    assert_eq!(list(&abi, &symbols(&one("r4"))).0, [""; 0]);
+    assert_eq!(list(&abi, &symbols(&one("r0"))).0, [far_jump]);
     assert_eq!(list(&abi, &symbols(&one("r7"))).0, [far_jump]);
-    assert_eq!(list(&fp_first, &symbols(&one("r0"))).0, [far_jump]);
+    assert_eq!(list(&fp_first, &symbols(&one("r4"))).0, [far_jump]);
     assert_eq!(list(&fp_first, &symbols(&one("r7"))).0, [far_jump]);
-    let both = [one("r0"), one("r7")].concat();
+    let both = [one("r4"), one("r7")].concat();
     assert_eq!(list(&fp_first, &symbols(&both)).0, [""; 0]);
 }
 

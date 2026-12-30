@@ -551,7 +551,10 @@ fn undefined_registers(
 
 fn check_registers(model: &TargetModel, tools: &Tools) {
     let registers = &model.abi.registers;
-    let is_reserved = |role: &RegisterRole| role.preservation == Preservation::Reserved;
+    // LLVM follows every flag, even if the ABI reserves it.
+    let is_reserved = |role: &RegisterRole| {
+        role.preservation == Preservation::Reserved && role.register.width != 1
+    };
     let all: Vec<_> = registers.roles.iter().map(mir_reg).collect();
     let usable = || registers.roles.iter().filter(|role| !is_reserved(role));
     let live_ins: Vec<_> = usable().map(mir_reg).collect();

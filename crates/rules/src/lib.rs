@@ -6,6 +6,7 @@
 mod check;
 pub mod compiler;
 pub mod fits;
+pub mod idiom;
 pub mod number;
 pub mod operation;
 mod parse;

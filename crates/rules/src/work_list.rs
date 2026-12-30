@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
+    slice::from_ref,
 };
 
 use isa_abi::registers::{Preservation, ReturnAddress};
@@ -16,6 +17,7 @@ use crate::{
     Action, Node, Rule, RuleSet,
     check::{unequal_inputs, unusable},
     compiler::{Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided},
+    idiom::address_registers,
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
     paths::{Failure, name as constant_name},
@@ -332,21 +334,25 @@ struct Wants<'a> {
     /// Allocatable registers, one or two for each kind that the rules treat
     /// alike.
     any: Vec<ArchitecturalRegister>,
+    /// Those that the instruction for far jumps can name.
+    jump_registers: Vec<ArchitecturalRegister>,
     wanted: Vec<Wanted>,
 }
 
 impl Wants<'_> {
-    fn all(compiler: &Compiler) -> Vec<Wanted> {
+    fn all(compiler: &Compiler) -> Result<Vec<Wanted>, String> {
+        let model = compiler.model;
         let mut wants = Wants {
-            model: compiler.model,
+            model,
             any: compiler.representatives(),
+            jump_registers: address_registers(model, from_ref(&model.idioms.jump_register))?,
             wanted: vec![],
         };
         wants.core();
         wants.copies();
         wants.frames();
         wants.optional();
-        wants.wanted
+        Ok(wants.wanted)
     }
 
     fn add(&mut self, section: Section, need: Need, name: &str, pattern: &str, comment: &str) {
@@ -470,9 +476,9 @@ impl Wants<'_> {
         special.map(|register| register.filter(|register| !self.model.is_allocatable(*register)))
     }
 
-    /// The two registers that a far jump borrows: the first that are not reserved.
-    /// The frame pointer is, in functions that need one, so there can be two
-    /// choices.
+    /// The two registers that a far jump borrows: the first that its instruction can
+    /// name, and the first other one. None of them is reserved. The frame pointer is, in
+    /// functions that need one, so there can be two choices.
     fn borrowed(&self) -> Vec<Vec<ArchitecturalRegister>> {
         let registers = &self.model.abi.registers;
         let choices = [false, true].map(|has_frame_pointer| {
@@ -481,7 +487,11 @@ impl Wants<'_> {
                 let is_reserved = has_frame_pointer && *register == registers.frame_pointer;
                 self.model.is_allocatable(*register) && !is_reserved
             });
-            free.take(2).collect()
+            let free: Vec<_> = free.collect();
+            let mut names = free.iter().filter(|r| self.jump_registers.contains(r));
+            let address = names.next().copied();
+            let other = free.into_iter().find(|register| Some(*register) != address);
+            address.into_iter().chain(other).collect()
         });
         let mut choices = choices.to_vec();
         choices.dedup();
@@ -1116,7 +1126,7 @@ impl WorkList {
         };
         let mut undecided = BTreeMap::new();
         let mut entries = vec![];
-        for wanted in Wants::all(compiler) {
+        for wanted in Wants::all(compiler)? {
             let (state, problem) = review.state(&wanted, &mut undecided);
             entries.push(Entry {
                 state,
@@ -1283,7 +1293,7 @@ impl RuleSet {
 /// answer is an error. If it only counted as "this rule is needed", the result would
 /// depend on how busy the computer is.
 fn needed(compiler: &Compiler) -> Result<Vec<bool>, String> {
-    let wanted = Wants::all(compiler);
+    let wanted = Wants::all(compiler)?;
     let mut is_used = vec![true; compiler.rules().count()];
     let mut undecided = BTreeMap::new();
     let mut is_complete = |is_used: &[bool]| {
@@ -1403,7 +1413,7 @@ mod tests {
             compiler: &compiler,
             is_used: &vec![true; rules.rules.len()],
         };
-        for wanted in Wants::all(&compiler) {
+        for wanted in Wants::all(&compiler).unwrap() {
             review.state(&wanted, &mut BTreeMap::new());
         }
         assert_eq!(compiler.failure(), None);

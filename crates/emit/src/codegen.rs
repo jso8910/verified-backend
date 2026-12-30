@@ -101,10 +101,12 @@ fn emit_abi(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         }
     };
 
+    // The rule check lets every rule change flags, even if the ABI reserves them. So LLVM
+    // must follow where they are in use, which it does not do for reserved registers.
     let reserved = regs
         .roles
         .iter()
-        .filter(|role| role.preservation == Preservation::Reserved)
+        .filter(|role| role.preservation == Preservation::Reserved && role.register.width != 1)
         .map(names::register);
     let reserved_regs = qualify(arrays.add("MCPhysReg", reserved));
 

@@ -24,7 +24,7 @@ The order of these passes matters:
 
 1. **Frames.** Offsets in the stack frame become known. An access to the frame is a pseudo-instruction until then, because the offset decides which rule applies. If a large offset needs a register, LLVM's register scavenger finds one.
 2. **Words near the code** are placed. The pass assumes that every branch grows as much as it can, so later passes cannot move a word out of reach.
-3. **Branch relaxation**, LLVM's own pass, makes branches longer that do not reach their target. A long jump needs registers for the address. If none is free, it saves two and restores them before the target.
+3. **Branch relaxation**, LLVM's own pass, makes branches longer that do not reach their target. A long jump needs registers for the address. One must be a register that the jump can name. If none is free, it saves two and restores them before the target.
 4. **Branches expand** into their instructions.
 5. **Delay slots** are filled, if the ISA has them. Only instructions from right before the jump go there. One that changes a register or flag that the jump reads, or that uses a register that the jump writes, stays where it is. OpenRISC's manual requires the first (section 6.3.1).
 6. **Printing** writes the instructions of calls, returns and jumps, and no-operations in free slots.

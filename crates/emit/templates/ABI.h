@@ -38,7 +38,8 @@ namespace detail {
 @ARRAYS@
 } // namespace detail
 
-/// Registers reserved by the ABI (not allocatable), constant ones included.
+/// Registers reserved by the ABI (not allocatable), constant ones included. Flags are
+/// never here, because LLVM must follow where they are in use.
 constexpr ArrayRef<MCPhysReg> ReservedRegs = @RESERVED_REGS@;
 /// Argument and return-value registers, in ABI order.
 constexpr ArrayRef<MCPhysReg> ArgRegs = @ARG_REGS@;
