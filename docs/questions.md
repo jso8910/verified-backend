@@ -14,9 +14,9 @@ None is urgent.
 
 **Waits for it:** the merge of `run` ([#67](https://github.com/jso8910/verified-backend/pull/67)), in an hour or two.
 
-[Decided](decisions.md#details-of-the-selection-harness) (Q252): "`run` refuses only what can't be run". Some instructions have an effect that the ISA specification leaves out with a reason, such as an exception (`undescribed_effect` in `crates/model/src/lib.rs`). No rule can use them.
+[Decided](decisions.md#details-of-the-selection-harness) (Q252): "`run` refuses only what can't be run". Some instructions have an effect that the ISA specification leaves out with a reason, such as an exception (`undescribed_effect` in `crates/model/src/lib.rs`). No rule can use them. The same holds for an instruction that loses an access to memory with these registers (`find_lost_access` in `crates/model/src/accesses.rs`), such as RISC-V's `lw` into `x0`: the specification leaves the access out there.
 
-- **a) `run` refuses them,** and says which effect is not described. It is built like this.
+- **a) `run` refuses both,** and says what is not described. It is built like this.
 - b) It runs them, and the answer says what it does not show.
 
 **Recommendation:** a. The evaluator cannot run such an effect, and no rule could use the instruction anyway.
@@ -42,6 +42,28 @@ An agent can write `use NAME VALUE ...` for a fact of its own. The prover has on
 - b) Allowed. A rule that loads a value and calculates with it could then have steps about this value. Such a value can also be named as `$t` after the instruction that loads it.
 
 **Recommendation:** a, because `$t` already gives a name to the loaded value. The report of a run shows how often an agent wanted it.
+
+### Q264: may a step name `sp` and registers that never change?
+
+**Waits for it:** the merge of helper facts in proofs ([#65](https://github.com/jso8910/verified-backend/pull/65)), perhaps today.
+
+[Decided](harnesses.md#intermediate-steps): a step can name the operands of the pattern, values between two instructions, and the result. The code also accepts the stack pointer before the rule, and registers that never change, such as RISC-V's `x0`. The review of the code found this. Nobody had asked.
+
+- **a) Yes, both.** Rules for stack frames calculate with `sp`, and other rules can name these registers too.
+- b) No. The code refuses them, as it does with memory.
+
+**Recommendation:** a. It cannot make a wrong rule count as proved: the tool proves each fact for all values, and what is put in is only a value.
+
+### Q265: does `vb prove` save "wrong" at once?
+
+**Waits for it:** nothing. It should be answered before the first full run.
+
+If two answers about a rule contradict each other, [one of them is a mistake of the tool](decisions.md#stored-proofs), and `vb prove` saves this at once. Every other answer is saved at the end. So if the program is killed, a first "wrong" is lost. If the rule is then proved in the next run, nobody notices that the two answers contradict each other. The review of the stored proofs tried this by killing the program.
+
+- **a) "Wrong" and `not-sp`** (the result must not go into the stack pointer) **are saved at once too.** These answers are rare, so this costs nearly no time.
+- b) It stays as it is.
+
+**Recommendation:** a.
 
 ### Q262: does the list of an entry's rules get a limit too?
 
@@ -73,4 +95,4 @@ Since [Q255](decisions.md#attacks-on-the-harness), long answers about outdated r
    - b) Only what the plan has.
    - **Recommendation:** a.
 
-The next one is Q264.
+The next one is Q266.
