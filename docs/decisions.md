@@ -1155,6 +1155,13 @@ Decided on 29 December 2026. Not built.
   | Arithmetic | `add`, `sub`, `and`, `or`, `xor`, shifts, `sext8`, `sext16`, multiplications, divisions, remainders |
   | The rest | All other optional operations |
 
+- **After [the practice run](harnesses.md#the-practice-run)** (30 December 2026, Q258, passed on by vb-advisor). Not built. It is needed before the next run with an LLM.
+  - The prompt says: "Write rules only for your own entries. `work_list` also shows those of other agents."
+  - The prompt says: "Submit simple rules together, at most about 15. Submit difficult ones alone, because one wrong rule refuses the whole submission." This replaces "for one entry at a time".
+  - The prompt says: "Claude Code may tell you a limit in dollars. It is a safety net for the whole run. Do not skip steps because of it."
+  - A refusal names all problems at once. If all entries of an agent are covered, each answer says so. The warning "it is never used" has the number of the rule.
+  - The loads and stores of stack frames are given out only after the group with the general ones has ended, and only those that are still open.
+  - A run has a setting for "only required entries". Normally, agents also get the optional ones that can be solved, because they make the code faster.
 - **The order in the file:** a new rule goes to the end, and the new rules of a replacement take the place of the first rule that it replaces.
 - **When a run continues, its rules are proved again,** until [proofs are stored](#stored-proofs). If the time runs out for one, the tool tries again automatically, one rule at a time, with a limit up to four times as long. If that fails too, the run does not continue, the error names the rule, and nothing changes. **If the solver finds a counterexample, that is a serious mistake:** the tool never tries again, it stops, and the designer hears about it.
   - **The question whether a rule may move the stack pointer is asked again too,** and is treated like a proof (Q184, 30 December 2026): without an answer in time, the tool asks again, one rule at a time, with a limit up to four times as long. If that fails too, the run does not continue, and nothing changes. The error names the rule and the entry that depends on it. It also says that nothing is lost, and that the run can be continued later when the computer is less busy. Once [proofs are stored](#stored-proofs), the answer comes from their file, and this is not needed any more.
