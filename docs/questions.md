@@ -55,4 +55,14 @@ On toyshort, whose jumps reach 2 KiB, a function of 20 KB with 300 to 400 `goto`
 
 **Recommendation:** (c) now, so that the joint version does not wait, and (a) afterwards as a small change of its own. (c) then stays as a safety net. The random mixes count a program with this error as skipped, as they do for "ran out of registers".
 
-The next one is Q254.
+### Q254: does `cargo test` fail for a contradiction in a stored proof?
+
+**Waits for it:** nothing. It is one more line in a test.
+
+If the solver gave two opposite answers about a rule, the file with its stored proof says `contradicted`. You decided that `vb prove` then fails and `vb generate` still accepts the rule (Q246). Nothing is decided about `cargo test`. At the moment it passes with such a file in git.
+
+**Options:** (a) `cargo test` fails, and names the rule. (b) It passes, and only `vb prove` and the script that proves all rules fail.
+
+**Recommendation:** a. A contradiction means that something is wrong with the prover or the solver, and `cargo test` is what everybody runs.
+
+The next one is Q255.
