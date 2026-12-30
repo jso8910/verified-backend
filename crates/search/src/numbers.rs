@@ -58,7 +58,8 @@ pub fn templates(constant: &str, operand: &ResolvedOperand) -> Vec<Template> {
         linear(*c(), 1, 0),
         linear(Number::Negate(c()), -1, 0),
         linear(Number::Not(c()), -1, -1),
-        // Comparisons with "or equal". The signed ones need no condition.
+        // Comparisons with "or equal". The signed ones wrap around at 0x80000000. They
+        // have no condition, so an instruction that can hold this number loses the rule.
         plus_1(),
         not_at(-1, plus_1()),
         minus_1(),

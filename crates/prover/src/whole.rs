@@ -336,10 +336,8 @@ impl Query<'_> {
         if left.is_zero() {
             return Ok(Satisfied::Unknown(Reason::TimeLimit(self.limit)));
         }
-        // Z3 reads its largest number as no limit at all.
-        let left = left.as_millis().clamp(1, u128::from(u32::MAX) - 1);
         let mut params = Params::new();
-        params.set_u32("timeout", left as u32);
+        params.set_u32("timeout", milliseconds(left));
         solver.set_params(&params);
         match solver.check() {
             SatResult::Unsat => Ok(Satisfied::No),
@@ -386,6 +384,11 @@ impl Query<'_> {
         }
         Ok(())
     }
+}
+
+/// A time limit for Z3, which reads its largest number as no limit at all.
+fn milliseconds(limit: Duration) -> u32 {
+    limit.as_millis().clamp(1, u128::from(u32::MAX) - 1) as u32
 }
 
 fn disagreement(error: String) -> Refusal {
@@ -961,5 +964,52 @@ mod tests {
         let answer = check(&claim(&[], &assumptions, &equal(a.clone(), a)), limit);
         let reason = Reason::TimeLimit(limit);
         assert_eq!(answer, Ok(Answer::Unknown(Unknown::Assumptions(reason))));
+    }
+
+    #[test]
+    fn z3_always_gets_a_limit() {
+        for (limit, expected) in [
+            (Duration::from_nanos(1), 1),
+            (Duration::from_secs(2), 2000),
+            (Duration::MAX, u32::MAX - 1),
+        ] {
+            assert_eq!(milliseconds(limit), expected, "{limit:?}");
+        }
+    }
+
+    /// The translation is right, so Z3 never gives such examples. A mistake in it must
+    /// become an error, and not a counterexample.
+    #[test]
+    fn a_wrong_example_is_an_error() {
+        let value = || register(0, 8);
+        let assumptions = [unsigned_less_than(value(), constant(5, 8))];
+        let conclusion = equal(value(), constant(3, 8));
+        let query = Query {
+            claim: &claim(&[], &assumptions, &conclusion),
+            numbers: &Numbers::default(),
+            assumptions: &[],
+            limit: LIMIT,
+            deadline: None,
+        };
+        // The value, whether the conclusion must be wrong for it, and whether it is a
+        // right example.
+        for (value, is_wrong, is_right) in [
+            (4, true, true),
+            (3, true, false),
+            (5, true, false),
+            (4, false, true),
+            (3, false, true),
+            (5, false, false),
+        ] {
+            let mut example = Example::default();
+            let register = BitWord::new(0, 8);
+            example.registers.insert(register, BitWord::new(value, 8));
+            let answer = query.replay(&example, is_wrong);
+            let is_error = matches!(answer, Err(Refusal::Error(ClaimError::Disagreement(_))));
+            assert_eq!(is_error, !is_right, "{value}, {is_wrong}: {answer:?}");
+            assert_eq!(answer.is_ok(), is_right, "{value}, {is_wrong}");
+        }
+        let nothing = query.replay(&Example::default(), false);
+        assert!(nothing.is_err(), "a register without a value");
     }
 }

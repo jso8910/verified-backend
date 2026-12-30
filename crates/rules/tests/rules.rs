@@ -8,11 +8,14 @@ use std::{
     time::Duration,
 };
 
-use isa_abi::{Abi, registers::Preservation};
+use isa_abi::{
+    Abi,
+    registers::{Preservation, ReturnAddress},
+};
 use isa_spec::{
     bit::Bit,
     evaluator::State,
-    isa_specification::{ArchitecturalRegister, fields_differ},
+    isa_specification::{ArchitecturalRegister, Predicate, fields_differ},
     machine::Machine,
     semantic_matching::{BitWord, MachineState},
     syntax::{NEGATIVE_ZERO, OperandKind},
@@ -1703,6 +1706,54 @@ fn choices_include_the_stack_pointer() {
     passes(arm(), late);
 }
 
+/// A rule can be given the frame pointer and the return address. No other register that
+/// the ABI reserves.
+#[test]
+fn choices_leave_out_reserved_registers() {
+    let (machine, mut abi) = toymin();
+    let frame_pointer = abi.registers.frame_pointer;
+    let ReturnAddress::Register(link) = abi.registers.return_address else {
+        panic!("toymin has a register for it");
+    };
+    let mut roles = abi.registers.roles.iter_mut();
+    let other = roles
+        .find(|role| role.preservation == Preservation::Callee && role.register != frame_pointer);
+    let other = other.unwrap();
+    other.preservation = Preservation::Reserved;
+    let other = other.register;
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let add = "select add\n (add $a $b)\n ADD rd=$t ra=$a rb=$b\n ADDI rd=$dst ra=$t imm=0";
+    for register in [frame_pointer, link] {
+        assert!(chooses(&model, add, |r| r["a"] == register));
+        assert!(chooses(&model, add, |r| r["dst"] == register));
+    }
+    assert!(!chooses(&model, add, |r| r.values().any(|r| *r == other)));
+}
+
+/// Two results of one instruction are there at the same time, also if nothing needs one
+/// of them and the instruction could name one register for both.
+#[test]
+fn two_results_have_two_registers() {
+    let (mut machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let instructions = machine.isa.instructions.iter_mut();
+    for form in instructions.flat_map(|instruction| &mut instruction.forms) {
+        if let Predicate::And(conditions) = &mut form.when {
+            conditions.retain(|c| !matches!(c, Predicate::FieldsDiffer { .. }));
+        }
+    }
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let rule = "select mulhu\n (mulhu $a $b)\n UMULL rdlo=$low rdhi=$dst rm=$a rs=$b";
+    let set = RuleSet::parse(&model, rule).unwrap();
+    assert!(
+        Registers::new(&model, &set.rules[0])
+            .unwrap()
+            .distinct()
+            .is_empty()
+    );
+    assert!(!chooses(&model, rule, |r| r["low"] == r["dst"]));
+    assert!(chooses(&model, rule, |r| r["low"] == r["a"]));
+}
+
 /// A value and a fixed register can be two operands that must differ.
 #[test]
 fn choices_differ_from_fixed_registers() {
@@ -2331,6 +2382,16 @@ fn each_criterion_goes_before_the_next_one() {
         let text = format!("{second}\n\n{first}");
         assert_eq!(order(arm(), &text), ["first", "second"], "{criterion}");
     }
+    // Only flags count for the last criterion. `SETLR` overwrites a whole register, which
+    // counts as an additional one, like the value in between.
+    let one = "select one\n(copy $a)\nSETLR rs=$a\nMOV rd=$dst rs=$a";
+    let other = "select other\n(copy $a)\nMOV rd=$t rs=$a\nSUB rd=$a -> $dst rs=$t";
+    toyshort().with(|model| {
+        assert_eq!([one, other].map(|rule| additional(model, rule)), [1, 1]);
+        let both = |a, b| order(model, &format!("{a}\n\n{b}"));
+        assert_eq!(both(one, other), ["one", "other"]);
+        assert_eq!(both(other, one), ["other", "one"]);
+    });
     // Nothing else is different.
     let [one, other] = ["one", "other"]
         .map(|name| format!("select {name}\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b"));

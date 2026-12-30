@@ -1,5 +1,7 @@
 //! A hash of source files, for results that are only valid for the code that made
 //! them. Build scripts use it.
+pub mod replaced;
+
 use std::{
     fs, io,
     path::{Path, PathBuf},

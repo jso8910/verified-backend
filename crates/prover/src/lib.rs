@@ -449,6 +449,50 @@ mod tests {
         }
     }
 
+    fn toymin_sum(work: impl FnOnce(&TargetModel, &Rule)) {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = "select rule\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
+        work(&model, &RuleSet::parse(&model, text).unwrap().rules[0]);
+    }
+
+    /// Whether the pattern can have a result at all is the only question about a right
+    /// rule whose answer is a counterexample. Here it stays open.
+    #[test]
+    fn a_rule_that_may_never_have_a_result_is_not_proved() {
+        fn open(claim: &Claim, limit: Duration) -> Result<claim::Answer, whole::Refusal> {
+            Ok(match bits(claim, limit)? {
+                claim::Answer::Counterexample(_) => {
+                    let reason = claim::Reason::TimeLimit(limit);
+                    claim::Answer::Unknown(claim::Unknown::Conclusion(reason))
+                }
+                answer => answer,
+            })
+        }
+        toymin_sum(|model, rule| {
+            let ask = |second| solve_within(model, rule, About::Rule, &Budget::only(second, LIMIT));
+            assert_eq!(ask(bits), Ok(Answer::Proved));
+            let answer = ask(open);
+            assert!(matches!(answer, Ok(Answer::Unknown(_))), "{answer:?}");
+        });
+    }
+
+    /// Bits prove this, and whole numbers do not know its operations.
+    #[test]
+    fn the_question_about_the_stack_pointer_gets_the_chosen_method() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = "select rule\n (add $a sp)\n CMP_R rn=$a rm=$a\n \
+                    ADD_R_COND rd=$a -> $dst rn=$a rm=sp cond=eq";
+        let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
+        let ask = |method| stack_pointer(&model, rule, method, LIMIT).unwrap().unwrap();
+        let (answer, times) = ask(Some(Method::Bits));
+        assert_eq!((answer, times.whole_numbers), (Answer::Proved, None));
+        let (answer, times) = ask(Some(Method::WholeNumbers));
+        assert!(matches!(answer, Answer::Unknown(_)), "{answer:?}");
+        assert_eq!(times.bits, None);
+    }
+
     #[test]
     fn only_the_solver_proves() {
         let unknown = || Ok(Answer::Unknown("time".into()));

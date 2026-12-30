@@ -70,14 +70,14 @@ checks! {
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, Tools::new(t.model, t.machine_number));
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.model, t.tools);
-    opposite_branches: |t| branches::check_opposites(t.isa, t.model, t.tools);
+    opposite_branches: |t| branches::check_opposites(t.isa, t.tools);
     work_list: |t| work_list::check(t.isa, t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
-    checks_before_operations: |t| select::check_checks(t.isa, t.model, t.tools);
-    undefined_values: |t| select::check_undefined(t.model, t.tools);
+    checks_before_operations: |t| select::check_checks(t.isa, t.tools);
+    undefined_values: |t| select::check_undefined(t.tools);
     unread_registers: |t| unread::check(t.model, t.tools);
     special_operations: |t| operations::check(t.isa, t.model, t.tools);
-    fixed_point: |t| operations::check_fixed_point(t.model, t.tools);
+    fixed_point: |t| operations::check_fixed_point(t.tools);
     wide_copies: |t| copies::check(t.model, t.tools);
     round_trips: |t| forms::check(t.model, t.tools);
     objects: |t| forms::check_object(t.model, t.machine_number, t.tools);

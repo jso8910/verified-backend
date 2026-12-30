@@ -3,9 +3,14 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::LazyLock,
 };
 
 const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+
+/// What [`generate_all`] gives for all of these rules. Several tests look at it.
+static WITH_RULES: LazyLock<(Option<PathBuf>, String)> =
+    LazyLock::new(|| generate_all("with-rules", &["--rules", RULES, "--allow-unproved"]));
 
 fn vb(arguments: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
@@ -70,8 +75,7 @@ fn refuses_incomplete_rules() {
 
 #[test]
 fn shows_what_is_only_optional() {
-    let options = ["--rules", RULES, "--allow-unproved"];
-    let (directory, messages) = generate_all("optional", &options);
+    let (directory, messages) = &*WITH_RULES;
     assert!(directory.is_some(), "{messages}");
     let mut lines = messages.lines();
     let open = lines.next().unwrap();
@@ -81,25 +85,26 @@ fn shows_what_is_only_optional() {
     );
     assert!(lines.any(|line| line.contains("the rule `load32`: it is never used")));
 
-    let has_optional = |directory: PathBuf| {
+    let has_optional = |directory: &Path| {
         let table = fs::read_to_string(directory.join("Rules.inc")).unwrap();
         assert!(table.contains(r#"{"sub", "#));
         table.contains(r#"{"eq_zero", "#)
     };
-    assert!(has_optional(directory.unwrap()));
-    let options = [&options[..], &["--only-required"]].concat();
-    assert!(!has_optional(generate("only-required", &options).unwrap()));
+    assert!(has_optional(directory.as_ref().unwrap()));
+    let options = ["--rules", RULES, "--allow-unproved", "--only-required"];
+    assert!(!has_optional(&generate("only-required", &options).unwrap()));
 }
 
 #[test]
 fn generates_with_and_without_rules() {
-    let with = generate("with-rules", &["--rules", RULES, "--allow-unproved"]).unwrap();
+    let (with, messages) = &*WITH_RULES;
+    let with = with.as_ref().expect(messages);
     let without = generate("without-rules", &[]).unwrap();
-    let table = |target: PathBuf| fs::read_to_string(target.join("Rules.inc")).unwrap();
+    let table = |target: &Path| fs::read_to_string(target.join("Rules.inc")).unwrap();
     let with = table(with);
     assert!(with.contains(r#"{"add_constant", "#));
     assert!(with.starts_with("// UNPROVED"), "{}", &with[..80]);
-    assert!(table(without).contains("ArrayRef<Rule> Rules = {};"));
+    assert!(table(&without).contains("ArrayRef<Rule> Rules = {};"));
 }
 
 /// `vb generate` and `vb check-rules` refuse a rule that may need a copy between

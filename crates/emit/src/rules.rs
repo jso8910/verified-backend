@@ -1162,4 +1162,40 @@ mod tests {
             assert!(text.contains(&row), "{steps}: no {row} in {text}");
         }
     }
+
+    /// After register allocation, `Rules.cpp` must keep the operands of a
+    /// pseudo-instruction apart as LLVM's allocator would.
+    #[test]
+    fn operands_of_pseudo_instructions_are_in_the_table() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        // The slots are `$a`, `$b`, `$dst` and `$t`. The result is tied to `$a`.
+        let rule = "
+            select sum
+              (add $a $b)
+              MOV_R rd=$t rm=$b
+              CMP_R rn=$t rm=$t
+              ADD_R_COND rd=$a -> $dst rn=$t rm=$t cond=eq
+
+            select copy
+              (copy $a)
+              MOV_R rd=$dst rm=$a
+            ";
+        let rules = marked(&model, rule);
+        let layout = RuleLayout::analyze(&model, &rules.rules[0]).unwrap();
+        assert!(layout.pseudo.is_some());
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let text = files.remove("Rules.inc").unwrap();
+        let slot = |slot| format!("{{false, {slot}}}");
+        for [written, other, copied] in [
+            [2, 1, 0],
+            [2, 3, 255],
+            [3, 0, 255],
+            [3, 1, 255],
+            [3, 2, 255],
+        ] {
+            let row = [written, other, copied].map(slot).join(", ");
+            assert!(text.contains(&format!("{{{row}}}")), "no {row} in {text}");
+        }
+    }
 }

@@ -54,7 +54,7 @@ A candidate that the solver does not decide in time is neither right nor wrong. 
 - a hash of all files here that can change the result. `crates/search/src/files.rs` lists them: `Cargo.lock`, the root `Cargo.toml`, all of `model`, `prover`, `rules`, `search`, `source-hash` and `toy-isas` without their tests, and the list of targets in `cli`. `crates/source-hash` makes the hash when the tool is built.
 - the version of Z3, which `prover::solver_version` asks the loaded library for while the tool runs. An update of the system can change it without a new build. [Stored proofs](decisions.md#stored-proofs) will use the same function.
 
-`Found::read` returns nothing if one of them has changed. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
+`Found::read` returns nothing if one of them has changed. If a folder on this computer replaces `isa-spec` or another library, there is no revision, and a saved result is never used again. The build script asks `cargo metadata` for this, because `Cargo.lock` does not show a folder that `paths` in Cargo's configuration names. It runs again if a file with this configuration changes. Cargo cannot watch a missing file, so the repository has a `.cargo/config.toml` without settings. **Known gap:** a new configuration file in a folder above the repository or in `~/.cargo` is only noticed when the build script runs again for another reason.
 
 A run of the harness will use this, so that it does not search again when it continues. **The time limit is not compared.** A result made with `--seconds 1` is also read where 60 seconds are wanted, with everything that was undecided then. The file has its limit in `limit_seconds`, so whoever reads it can compare.
 
