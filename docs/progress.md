@@ -1007,6 +1007,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026: [the complete test with every choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers) asks about every tenth right rule, passed on by vb-advisor
 - 30 December 2026, Q189 to Q192: [details of the marks](decisions.md#details-of-the-marks), passed on by vb-advisor
 - 30 December 2026, Q193 and Q194: [hints for loops, and options after `-Xclang`](decisions.md#c-features-that-have-no-effect), passed on by vb-advisor
+- 30 December 2026, Q195: [Git treats the files of the unseen ISA as binary files](decisions.md#the-warning), the designer's own message
 
 ## 5. Merged pull requests
 
@@ -1055,6 +1056,9 @@ Committed directly to main:
   - **Tests:** the new stage `scripts/e2e.sh toyshort rules` passes, and fails with each of the two deliberate mistakes. The check whose code moved passes on OpenRISC, ARM and toyshort.
 - 30 December 2026: [#42](https://github.com/jso8910/verified-backend/pull/42), `b90a433`. Part A of the faster simulator: the machine is checked once, and a program keeps its first state. Loading and running 15 programs on ARM needs 13 times fewer instructions of the computer, with the same results, steps and cycles.
   - **Tests:** `cargo test` (285), and `mc` on ARM, toyshort and Lanai, all on the server.
+- 30 December 2026: [#44](https://github.com/jso8910/verified-backend/pull/44), `bbf1e0a`. The check of the stack pointer, and the corrections of the prover. A rule that moves the stack pointer in several steps is checked after each step, also if only its result can be there. Six ways to prove a wrong rule are closed. All of them were about which registers LLVM can choose.
+  - **Tests:** `cargo test` (288). 349,361 short rules of a small toy ISA with every choice of registers, and 9,000 random rules: none is proved although it is wrong. 619 of 622 hand-written rules are proved, as before. `mc` on OpenRISC, ARM and toyshort. Two reviews.
+  - **Left:** cargo-mutants on the changed lines goes on in the background. After the first 50 mistakes, one needs a test before the end of phase A. All changed rules run again too.
 
 ## 6. Problems
 

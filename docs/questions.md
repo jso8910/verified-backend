@@ -8,15 +8,23 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q195. Shall Git treat the files of the unseen ISA as binary files?
+### Q196. How many operations with swappable operands may a pattern have?
 
-**Only the designer's own message to the coordinator can answer this,** because it is about the unseen ISA. The corrections of its protection (B10) wait for the answer only in this one point.
+Nothing waits for this. It belongs to the later corrections after the review of main, and it should be decided before the first full run with an LLM.
 
-Today, only a rule keeps agents from seeing these files by accident: each search with `git grep`, `git diff`, `git show` or `git log -p` must leave out the folder. If somebody forgets it, the content is on the screen.
+For an operation such as `add`, the compiler tries both orders of the operands. With several in one pattern, it tries all combinations, so each one more doubles the work. The rule check allows up to 32 nodes in a pattern, and does not limit these operations. An agent measured the compiler for toyshort at `-O0` (30 December 2026), for each place in a program that has the rule's shape:
 
-One line in `.gitattributes`, `**/unseen-isa/** binary`, changes that. The coordinator tried it in an empty repository: `git grep` prints only "Binary file … matches", and the others only that the file differs. Names of files stay visible, and also that a searched word is in one of them. `rg` leaves the folder out already.
+| Such operations in the pattern | Combinations | Time |
+|---|---|---|
+| 8 | 256 | about 0.3 ms |
+| 10 | 1,024 | about 1 ms |
+| 12 | 4,096 | about 4 ms |
+| 15 | 32,768 | about 42 ms |
 
-- **a) Add the line, in both repositories. Recommended.** The rule for searches stays as well. The author and the reviewer of the specification need the option `--text` to see changes. If both change the same file at the same time, Git does not merge it by itself.
-- **b) Do not add it.** Then only the rule protects the files in Git.
+The coordinator counted them in all our hand-written rules: none has more than 2.
 
-The next one is Q196.
+- **a) No limit.** A rule with 15 such operations can make the compiler slow. An LLM could write one without noticing.
+- **b) At most 10. Recommended.** The rule check refuses more, and says why. At 10, all combinations take about 1 ms.
+- **c) Try the orders at each operation by itself,** so that the work no longer doubles. That changes the code that matches rules in the compiler, and its copy in the tool.
+
+The next one is Q197.
