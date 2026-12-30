@@ -203,23 +203,23 @@ pub fn run(model: &TargetModel, steps: &[Step], values: &Values) -> Result<Vec<S
         stack_pointer: vec![],
         rng: StdRng::seed_from_u64(SEED),
     };
-    for (index, placement) in run.case.placements.iter().enumerate() {
-        let bytes = (0..4).filter_map(|offset| Some(placement.pool?.wrapping_add(offset)));
-        if let Some(byte) = bytes
-            .into_iter()
-            .find(|byte| values.memory.contains_key(byte))
-        {
-            return Err(format!(
-                "the word that instruction {} loads from near the code would be at {byte:#x}, \
-                 where `memory` has a byte. Give another `{PC}`, or other addresses",
-                index + 1
-            ));
-        }
-    }
     let mut pools = vec![];
     let numbers = (0..steps.len()).map(|index| {
         let numbers = run.numbers(index, &mut pools);
-        numbers.map_err(|stop| cannot_encode(index, stop))
+        numbers.map_err(|stop| {
+            let pool = run.case.placements[index].pool;
+            let mut bytes = pool
+                .into_iter()
+                .flat_map(|word| (0..4).map(move |i| word.wrapping_add(i)));
+            match (stop, bytes.find(|byte| values.memory.contains_key(byte))) {
+                (Stop::Skip(why), Some(byte)) => format!(
+                    "instruction {}: {why}, with a byte at {byte:#x}. Give another `{PC}`, or \
+                     other addresses",
+                    index + 1
+                ),
+                (stop, _) => cannot_encode(index, stop),
+            }
+        })
     });
     let numbers = numbers.collect::<Result<Vec<_>, _>>()?;
     let mut state = Partial {

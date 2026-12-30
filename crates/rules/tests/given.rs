@@ -199,9 +199,20 @@ fn chooses_registers_that_the_instruction_can_have() {
                 &[(0x106, "00")],
             ),
             Err(
-                "the word that instruction 1 loads from near the code would be at 0x106, where \
-                 `memory` has a byte. Give another `pc`, or other addresses",
+                "instruction 1: a word near the code is in the place of other memory, with a byte \
+                 at 0x106. Give another `pc`, or other addresses",
             ),
+        ),
+        // The same byte does no harm.
+        (
+            (
+                "LDR_I_PCREL rd=$dst offset=pool(c)",
+                &[("#c", 1), ("pc", 0x100)],
+                &[(0x104, "01")],
+            ),
+            Ok(&[
+                "1 LDR_I_PCREL: reads pc=0x100, $dst: unknown -> 0x1, loads 01 00 00 00 at 0x104",
+            ]),
         ),
         // On ARM, an instruction reads its own address plus 8.
         (
