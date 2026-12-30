@@ -1,6 +1,6 @@
 # Which registers the compiler may choose
 
-**State: the description is complete, and [a test with every choice of registers](#how-to-test) follows it. The random tester does not follow it yet ([decision](decisions.md)).**
+**State: the description is complete, and [a test with every choice of registers](#how-to-test) follows it. The random tester does not follow it yet ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)).**
 
 ## What it does
 
@@ -63,7 +63,7 @@ What LLVM never does: write a value to a register that is still needed, even if 
 LLVM sees one instruction with all operands of the pattern, and one result for each value that is written. The generator tells it which results must not share a register with an operand. After register allocation, the instructions are expanded in their order, with one register for each value.
 
 - Two operands of the pattern can share a register only if their values are equal. Values between the instructions never move to another register.
-- A choice is possible if each instruction finds each value that it reads in its register. That the generator tells LLVM all that is needed for this is not part of this page.
+- A choice is possible if each instruction finds each value that it reads in its register. **This holds only if the generator knows every pair that must be apart** (`Registers::overlaps` in `registers.rs`), because after register allocation nothing but `keepsApart` in `Rules.cpp` checks it. If a pair is missing there, the compiler can make a choice that this page calls impossible.
 - An operand that is read and written gets its copy directly before the instruction, as above.
 
 ### Which registers there are
@@ -82,15 +82,27 @@ That this page is right about LLVM. It comes from reading, and no test compares 
 
 `cargo test -p rules --test choices` compares the prover with this page, for about 2,000 rules that it does not refuse at once. It must find each kind of mistake that the prover has had, and `former_mistakes_are_wrong` checks that these are in the list and are called wrong. The complete list has 331,911 rules, and takes about 3 hours with three threads and 170 MB:
 
-`DOMAINS=0 VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test choices all_short_rules -- --ignored --nocapture`
+`DOMAINS=0 RIGHT=10 VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test choices all_short_rules -- --ignored --nocapture`
 
-With `DOMAINS=1`, it also asks about each pattern only for equal and only for different inputs. That is 2,218,125 rules, or about a day. `STEP=199` takes all rules of one instruction, but only every 199th program of two. `RIGHT=10` asks the prover only about every tenth rule that is right, and `EXAMPLES=100` prints more examples of each kind.
+With `DOMAINS=1`, it also asks about each pattern only for equal and only for different inputs. That is 2,218,125 rules, or about a day. `THREADS=8` uses more threads, and `PART=0/2` and `PART=1/2` are the two halves of a list. The test prints every wrong proof at once, and how far it is. `STEP=199` takes all rules of one instruction, but only every 199th program of two. `RIGHT=10` asks the prover about every wrong rule, but only about every tenth right one, because only a wrong one can show a wrong proof. The test prints how many it asked. `EXAMPLES=100` prints more examples of each kind.
 
 The test uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operands and values of two bits. Its instructions do something else if one certain register is named, or if two operands are one register.
 
 1. **`programs.rs` writes the rules.** They are all of one or two instructions within these limits: at most one instruction with such an odd case, one fixed register and two other values in the pattern. For each, it writes the patterns that say what the instructions do in their usual and their odd case. Each pattern is also asked about only for two equal inputs, and only for two different ones.
 2. **`runs.rs` runs each rule** for all inputs with every choice from `choices.rs`, in every order and in both ways to insert a rule. It calculates with the evaluator of `isa-spec`, and not with the prover.
 3. **`main.rs` asks the prover.** A rule that it calls proved must be right in every run. The test also counts the rules that are right although the prover refuses them. These are no mistakes.
+
+**What the short list finds in older versions of the prover,** on 30 December 2026. The numbers are rules that it proved although they are wrong:
+
+| Mistake | aaf2f9f | e919b92 | 464dda0 | b6b099a |
+|---|---|---|---|---|
+| It counted the old value of a fixed register as needed until the end, also where an instruction replaces it | 12 | 0 | 0 | 0 |
+| It counted a fixed register as in use after its last use | 9 | 9 | 0 | 0 |
+| An instruction replaces a fixed register that it also reads (Q170). The rule check refuses these now. | 5 | 5 | 0 | 0 |
+| One instruction changes a copy of `sp`, and the pattern does not name `sp` | 8 | 8 | 6 | 0 |
+| One value is in two registers (Q180) | 3 | 3 | 3 | 0 |
+
+In the first two versions, two of the rules with `sp` may belong to the second mistake.
 
 **Forms with a fixed register,** which is `r1` or `r2`:
 
@@ -105,4 +117,5 @@ The test uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operan
 - rules of three instructions, two odd instructions, or two fixed registers in any other form
 - `sp` as a result, and the question of whether the result may be there
 - memory, branches, flags, constants, and registers that always hold the same number
+- choices that the generator allows by mistake, because `Registers::overlaps` misses a pair. No operand of `toytiny` can name `sp`, so it has no rule that reads `sp` without the pattern naming it, except to change a copy.
 - mistakes in this page, in `choices.rs`, or in the evaluator

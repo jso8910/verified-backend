@@ -10,6 +10,7 @@ mod runs;
 use std::{
     cell::Cell,
     collections::BTreeMap,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
     thread,
     time::{Duration, Instant},
 };
@@ -25,8 +26,8 @@ use runs::{Cpu, Mistake, Runs};
 /// For one proof. They take milliseconds.
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// Each needs memory for a solver.
-const THREADS: usize = 3;
+/// How often the test says how far it is.
+const PROGRESS: usize = 10_000;
 
 /// What is true about a rule, whatever the prover says.
 enum Truth {
@@ -98,23 +99,35 @@ fn names_sp(rule: &str) -> bool {
 #[derive(Default)]
 struct Report {
     counts: BTreeMap<String, (usize, Vec<String>)>,
-    /// How many rules are right, whether the prover was asked or not.
-    right: usize,
+    /// How many rules are right, and about how many of these the prover was asked.
+    right: [usize; 2],
     /// For all runs, and for all proofs.
     times: [Duration; 2],
 }
 
 impl Report {
     fn add(&mut self, what: impl Into<String>, example: impl FnOnce() -> String) {
-        let (count, examples) = self.counts.entry(what.into()).or_default();
+        let what = what.into();
+        // A long run shows these before its end.
+        let is_urgent = ["PROVED", "unknown", "no answer", NO_CHOICE];
+        let is_urgent = is_urgent.iter().any(|start| what.starts_with(start));
+        let (count, examples) = self.counts.entry(what.clone()).or_default();
         *count += 1;
-        if examples.len() < number("EXAMPLES", 3) {
-            examples.push(example());
+        if is_urgent || examples.len() < number("EXAMPLES", 3) {
+            let example = example();
+            if is_urgent {
+                println!("{what}: {example}");
+            }
+            if examples.len() < number("EXAMPLES", 3) {
+                examples.push(example);
+            }
         }
     }
 
     fn join(&mut self, other: Self) {
-        self.right += other.right;
+        for (right, more) in self.right.iter_mut().zip(other.right) {
+            *right += more;
+        }
         for (time, more) in self.times.iter_mut().zip(other.times) {
             *time += more;
         }
@@ -190,10 +203,11 @@ fn compare(
         });
     }
     if matches!(truth, Truth::Right) {
-        report.right += 1;
-        if report.right % right != 0 {
+        report.right[0] += 1;
+        if report.right[0] % right != 0 {
             return;
         }
+        report.right[1] += 1;
     }
     let middle = Instant::now();
     let answer = prover::prove(cpu.model, rule, LIMIT);
@@ -260,13 +274,21 @@ fn cases(program: &Program, domains: Domains, mut found: impl FnMut(&Term, Domai
 }
 
 /// Asks about all rules of one instruction, and those of every `step`-th program of
-/// two, with a few threads. For `right`, see [`compare`]. Each thread
-/// makes the programs again and takes its own ones, so none of them needs a list.
+/// two, with a few threads. For `right`, see [`compare`]. Each thread makes the
+/// programs again and takes its own ones, so none of them needs a list.
+///
+/// With `PART=1/2`, it takes only the second half of the programs. All parts together
+/// are the whole list.
 fn run(size: &Size, domains: Domains, step: usize, right: usize) -> Report {
     let (machine, abi) = (toytiny::machine(), toytiny::abi());
     let start = Instant::now();
     let mut report = Report::default();
+    // Each needs memory for a solver.
+    let threads = number("THREADS", 3);
+    let (part, parts) = part();
+    let seen = AtomicUsize::new(0);
     thread::scope(|scope| {
+        let seen = &seen;
         let work = |worker: usize| {
             let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
             let cpu = Cpu::new(&model);
@@ -274,9 +296,13 @@ fn run(size: &Size, domains: Domains, step: usize, right: usize) -> Report {
             let (mut number, mut taken) = (0, 0);
             size.programs(|program| {
                 if program.lines.len() == 1 || number % step == 0 {
-                    if taken % THREADS == worker {
+                    if taken % parts == part && taken / parts % threads == worker {
                         cases(&program, domains, |term, domain| {
                             compare(&cpu, &program, term, domain, right, &mut report);
+                            let seen = seen.fetch_add(1, Relaxed) + 1;
+                            if seen.is_multiple_of(PROGRESS) {
+                                println!("{seen} rules in {:?}", start.elapsed());
+                            }
                         });
                     }
                     taken += 1;
@@ -285,19 +311,29 @@ fn run(size: &Size, domains: Domains, step: usize, right: usize) -> Report {
             });
             report
         };
-        let workers: Vec<_> = (0..THREADS).map(|n| scope.spawn(move || work(n))).collect();
+        let workers: Vec<_> = (0..threads).map(|n| scope.spawn(move || work(n))).collect();
         for worker in workers {
             report.join(worker.join().expect("a worker does not panic"));
         }
     });
     let [runs, proofs] = report.times;
     println!(
-        "{} right rules, {:?}: {runs:?} for runs, {proofs:?} for proofs",
-        report.right,
+        "{} rules, {} right, {} of these asked, {:?}: {runs:?} for runs, {proofs:?} for proofs",
+        seen.into_inner(),
+        report.right[0],
+        report.right[1],
         start.elapsed()
     );
     report.print();
     report
+}
+
+fn part() -> (usize, usize) {
+    let part = std::env::var("PART").unwrap_or("0/1".into());
+    let numbers = part.split_once('/').expect("PART is like 0/2");
+    let [part, parts] = [numbers.0, numbers.1].map(|n| n.parse().expect("PART is like 0/2"));
+    assert!(part < parts, "PART counts from 0");
+    (part, parts)
 }
 
 fn number(name: &str, otherwise: usize) -> usize {
