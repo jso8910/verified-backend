@@ -824,6 +824,7 @@ A server for long tests. Passed on by vb-advisor, and checked in its transcript 
 > have it use a low effort agent to set up the server and manage it
 
 - The designer also agreed to these limits: at most 32 of its 128 threads for all jobs together, always with `nice -n 19`, and less or nothing if others need it. Only tests and the builds that they need run there, and all agents stay on this computer. Only the public repositories go there, and no credentials or keys. Only our own files are deleted. No admin rights, and no login to other machines.
+- Higher limits until 1 January 2027, 18:00 (30 December 2026, passed on by vb-advisor): at most 48 threads, 6 jobs, 48 GB of memory for all jobs together and 25 GB in `/tmp`, if the server has enough free. The designer decides shortly before the end whether this goes on. Without an answer, the old limits come back by themselves.
 - The agent that manages it comes in addition to the three writers and two reviewers. It writes no code of the tool.
 - The name of the server and of the account never go into git, because this repository is public. They are in `target/agent-tasks/server/login`.
 
@@ -1046,6 +1047,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026: Q237, Q238, Q245: [contradictions in stored proofs](decisions.md#stored-proofs), Q237 replaces Q234. Q239, Q240: [the answer to `/usage`, and examples that the evaluator cannot run](decisions.md#the-runner). Q241 to Q243: [three more limits](decisions.md#attacks-on-the-harness). Q244: [`too_many_values` only for frames](decisions.md#legalization). [The first full run does not wait for cargo-mutants](decisions.md#order-of-the-work-and-long-tests). Passed on by vb-advisor
 - 30 December 2026: Q235: [no stored answers about an unseen ISA](decisions.md#stored-proofs)
 - 30 December 2026: Q246, Q247: [contradictions in the file with stored proofs](decisions.md#stored-proofs). Passed on by vb-advisor
+- 30 December 2026: Q248: [how many values a store for frames needs](decisions.md#legalization). Passed on by vb-advisor
 - 30 December 2026: Q224: [the practice run with Haiku](next-steps.md#stages) may start as soon as both changes that it needs are merged. The designer's own words in the coordinator's chat: "Q224: a. Start the practice run with Haiku 5.5 on toymin with these numbers as soon as both changes are merged."
 
 ## 5. Merged pull requests
