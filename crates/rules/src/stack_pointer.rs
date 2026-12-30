@@ -122,11 +122,17 @@ fn is_aligned_after_push(model: &TargetModel, value: &Expr) -> Expr {
 /// the answer already, this follows it.
 pub fn is_open(model: &TargetModel, rule: &Rule) -> Result<bool, String> {
     let sp = model.abi.registers.stack_pointer;
-    Ok(writes(model, rule) > 1
+    Ok(!is_in_one_step(model, rule)
         && match rule.into {
             Some(register) => register == sp,
             None => Registers::new(model, rule)?.result_can_be(sp),
         })
+}
+
+/// Whether the stack pointer never has another value than its first and its last one,
+/// if the result is there. Then the compiler may put it there, and nobody has to ask.
+pub fn is_in_one_step(model: &TargetModel, rule: &Rule) -> bool {
+    writes(model, rule) <= 1
 }
 
 /// How often the stack pointer gets a value if the result is there: from the

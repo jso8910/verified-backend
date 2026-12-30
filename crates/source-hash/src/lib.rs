@@ -1,11 +1,31 @@
-//! A hash of source files, for results that are only valid for the code that made
-//! them. Build scripts use it.
+//! Hashes for results that are only valid for what made them, such as source files.
+//! Build scripts use most of it.
+pub mod packages;
+
 use std::{
     fs, io,
     path::{Path, PathBuf},
 };
 
 use sha2::{Digest, Sha256};
+
+/// The SHA-256 of several parts, one after the other.
+#[derive(Default)]
+pub struct Hash(Sha256);
+
+impl Hash {
+    /// With the length, two different lists of parts never look the same.
+    pub fn add(&mut self, part: &[u8]) {
+        self.0.update((part.len() as u64).to_le_bytes());
+        self.0.update(part);
+    }
+
+    /// 64 hexadecimal digits.
+    pub fn text(self) -> String {
+        let bytes = self.0.finalize();
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
 
 /// The files and folders to look at, with their paths from `root`. Tells Cargo to run
 /// the build script again when one of them changes.
@@ -23,17 +43,12 @@ pub fn hash(root: &Path, paths: &[PathBuf]) -> io::Result<String> {
         collect(root, path, &mut files)?;
     }
     files.sort();
-    let mut hash = Sha256::new();
+    let mut hash = Hash::default();
     for file in files {
-        let content = fs::read(root.join(&file))?;
-        // With the lengths, two different lists of files never look the same.
-        for part in [file.as_os_str().as_encoded_bytes(), &content] {
-            hash.update((part.len() as u64).to_le_bytes());
-            hash.update(part);
-        }
+        hash.add(file.as_os_str().as_encoded_bytes());
+        hash.add(&fs::read(root.join(&file))?);
     }
-    let bytes = hash.finalize();
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hash.text())
 }
 
 fn collect(root: &Path, path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {

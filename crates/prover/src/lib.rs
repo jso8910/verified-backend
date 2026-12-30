@@ -22,7 +22,7 @@ use std::time::Duration;
 use model::TargetModel;
 use rules::{
     Action, Rule, RuleSet, check,
-    stack_pointer::{is_open, writes},
+    stack_pointer::{is_in_one_step, is_open},
     test::{self, About, test_within},
 };
 
@@ -198,7 +198,7 @@ pub fn mark(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(
         rule.moves_sp = Some(match answer {
             Some(Answer::Proved) => true,
             Some(Answer::Wrong(_) | Answer::Unsupported(_)) => false,
-            None => writes(model, rule) <= 1,
+            None => is_in_one_step(model, rule),
             Some(Answer::Unknown(reason)) => {
                 return Err(format!(
                     "{}: it is not known whether its result can be in the stack pointer: {reason}",

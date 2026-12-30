@@ -1,6 +1,6 @@
 [package]
 name = "source-hash"
-description = "Finds rules without an LLM"
+description = "Hashes of source code, for results that depend on it"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,4 +10,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+serde_json.workspace = true
 sha2.workspace = true

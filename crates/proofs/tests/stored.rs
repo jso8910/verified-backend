@@ -1,0 +1,596 @@
+//! A stored proof counts only for exactly what was proved.
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
+
+use isa_abi::Abi;
+use isa_spec::machine::{Endianness, Machine};
+use model::TargetModel;
+use proofs::{
+    Allowed, Answer, Method, Origin, ProofFile, StackPointer, Task, Versions, prove, rule_hash,
+};
+use rules::RuleSet;
+
+const LIMIT: Duration = Duration::from_secs(60);
+const HAND_WRITTEN: Allowed = Allowed {
+    hand_written: true,
+    unproved: false,
+};
+const UNPROVED: Allowed = Allowed {
+    hand_written: false,
+    unproved: true,
+};
+const PROVED: Answer = Answer::Proved {
+    method: Method::Bits,
+    stack_pointer: None,
+};
+
+/// Every part of a rule, and more than one rule.
+const RULES: &str = "\
+select add
+  (add $a $b)
+  ADD rd=$dst ra=$a rb=$b
+
+select add_constant
+  (add $a #c)
+  if c >= -100 && c < 100
+  ADDI rd=$dst ra=$a imm=c
+
+rewrite double
+  (add $a $a)
+  (shl $a 1)
+";
+
+fn toymin() -> (Machine, Abi) {
+    (toy_isas::toymin::machine(), toy_isas::toymin::abi())
+}
+
+fn toymixed() -> (Machine, Abi) {
+    (toy_isas::toymixed::machine(), toy_isas::toymixed::abi())
+}
+
+/// Calls `action` with the model of a target and what its proofs depend on.
+fn with<T>((machine, abi): &(Machine, Abi), action: impl FnOnce(&TargetModel, Versions) -> T) -> T {
+    let model = TargetModel::derive(machine, abi).unwrap();
+    let versions = Versions::new(&model, "toy-isas").unwrap();
+    action(&model, versions)
+}
+
+fn parse(model: &TargetModel, text: &str) -> RuleSet {
+    RuleSet::parse(model, text).unwrap()
+}
+
+/// Proves all rules, whatever the answers are.
+fn prove_all(model: &TargetModel, versions: &Versions, text: &str, limit: Duration) -> ProofFile {
+    let task = Task {
+        set: &parse(model, text),
+        old: None,
+        again: false,
+        origin: &Origin::HandWritten,
+        limit,
+    };
+    prove(model, versions.clone(), task, |_| {}).unwrap()
+}
+
+fn allow(
+    file: &ProofFile,
+    model: &TargetModel,
+    versions: &Versions,
+    text: &str,
+    allowed: Allowed,
+) -> Result<String, String> {
+    file.allow(model, versions, &mut parse(model, text), allowed)
+}
+
+#[test]
+fn only_the_same_rule_is_proved() {
+    with(&toymin(), |model, versions| {
+        let file = prove_all(model, &versions, RULES, LIMIT);
+        assert!(file.entries.iter().all(|entry| entry.answer == PROVED));
+        let check = |text: &str| allow(&file, model, &versions, text, HAND_WRITTEN);
+        let note = check(RULES).unwrap();
+        assert!(note.starts_with("HAND-WRITTEN") && note.contains("add, add_constant, double"));
+
+        // Comments, spaces, and another way to write the same number.
+        let same = RULES.replace("  ADD ", "\n; A comment.\n\tADD   ");
+        let same = same.replace("c < 100", "(c <  0x64) ; 100");
+        assert_ne!(same, RULES);
+        assert!(check(&same).is_ok());
+        // The order of the rules says nothing about a proof.
+        let parts: Vec<_> = RULES.split("\n\n").collect();
+        assert!(check(&[parts[1], parts[0], parts[2]].join("\n\n")).is_ok());
+
+        for (rule, old, new) in [
+            ("add", "(add $a $b)", "(add $b $a)"),
+            ("add", "(add $a $b)", "(sub $a $b)"),
+            ("add", "ADD rd=$dst ra=$a rb=$b", "ADD rd=$dst ra=$b rb=$a"),
+            ("add", "ADD rd", "SUB rd"),
+            ("add", "ADD rd=$dst ra=$a rb=$b", "ADD rd=$dst ra=$a rb=$a"),
+            ("add_constant", "c < 100", "c < 101"),
+            ("add_constant", "c < 100", "c <= 100"),
+            ("add_constant", "  if c >= -100 && c < 100\n", ""),
+            ("add_constant", "imm=c", "imm=c + 1"),
+            (
+                "add_constant",
+                "#c)\n  if c >= -100 && c",
+                "#d)\n  if d >= -100 && d",
+            ),
+            ("double", "(shl $a 1)", "(shl $a 2)"),
+            ("double", "(shl $a 1)", "(add $a $a)"),
+        ] {
+            assert_eq!(RULES.matches(old).count(), 1, "{old}");
+            let mut text = RULES.replace(old, new);
+            if new.contains("#d") {
+                text = text.replace("imm=c", "imm=d");
+            }
+            let error = check(&text).unwrap_err();
+            assert_eq!(
+                error,
+                format!("{rule}: the rule has changed since its proof")
+            );
+        }
+        let renamed = RULES.replace("select add\n", "select sum\n");
+        let error = check(&renamed).unwrap_err();
+        assert!(
+            error.contains("sum: the file has no entry for the rule"),
+            "{error}"
+        );
+        assert!(
+            error.contains("add: the rule file has no such rule"),
+            "{error}"
+        );
+
+        // All reasons at once.
+        let mut other = file.clone();
+        other.entries.remove(0);
+        other.entries[1].answer = Answer::Unknown;
+        let error = allow(&other, model, &versions, RULES, Allowed::default()).unwrap_err();
+        for part in [
+            "add: the file has no entry for the rule",
+            "double: the stored answer is `unknown`",
+            "add_constant: not from a run, so using it needs --allow-hand-written",
+        ] {
+            assert!(error.lines().any(|line| line == part), "{error}");
+        }
+    });
+}
+
+#[test]
+fn everything_that_all_rules_share_counts() {
+    let known = toymin();
+    let file = with(&known, |model, versions| {
+        prove_all(model, &versions, RULES, LIMIT)
+    });
+    let check = |target: &(Machine, Abi)| {
+        with(target, |model, versions| {
+            allow(&file, model, &versions, RULES, HAND_WRITTEN)
+        })
+    };
+    assert!(check(&known).is_ok());
+
+    type Change = (&'static str, fn(&mut Machine, &mut Abi));
+    let changes: [Change; 11] = [
+        ("ISA specification", |machine, _| {
+            // Another effect of one instruction.
+            let instructions = &mut machine.isa.instructions;
+            let position = |name| instructions.iter().position(|i| i.name == name).unwrap();
+            let [add, sub] = [position("add"), position("sub")];
+            instructions[add].effects = instructions[sub].effects.clone();
+        }),
+        ("ISA specification", |machine, _| {
+            machine.strict_alignment = !machine.strict_alignment;
+        }),
+        ("ISA specification", |machine, _| {
+            machine.data_endianness = match machine.data_endianness {
+                Endianness::Little => Endianness::Big,
+                Endianness::Big => Endianness::Little,
+            };
+        }),
+        ("ISA specification", |machine, _| machine.name.push('2')),
+        ("ISA specification", |machine, _| {
+            machine.syntax.comment.push('!')
+        }),
+        ("ABI", |_, abi| abi.stack_alignment *= 2),
+        ("ABI", |_, abi| abi.name.push('2')),
+        ("ABI", |_, abi| {
+            abi.registers.roles[0].aliases.push("other".into());
+        }),
+        ("ABI", |_, abi| {
+            abi.call.arguments.pop();
+        }),
+        ("ABI", |_, abi| {
+            abi.elf.relocations.pop();
+        }),
+        ("ABI", |_, abi| abi.elf.machine += 1),
+    ];
+    for (index, (part, change)) in changes.into_iter().enumerate() {
+        let (mut machine, mut abi) = known.clone();
+        change(&mut machine, &mut abi);
+        let error = check(&(machine, abi)).unwrap_err();
+        let reason = format!("add, add_constant, double: the {part} has changed since the proof");
+        assert_eq!(error, reason, "{index}");
+    }
+
+    // The two parts that cannot change while a test runs.
+    with(&known, |model, versions| {
+        let check = |versions| allow(&file, model, &versions, RULES, HAND_WRITTEN).unwrap_err();
+        let mut prover = versions.clone();
+        prover.prover = "0".repeat(64);
+        assert!(
+            check(prover)
+                .ends_with("double: the source code of the prover has changed since the proof")
+        );
+        let mut z3 = versions.clone();
+        z3.z3.push('1');
+        assert!(check(z3).ends_with("double: the version of Z3 has changed since the proof"));
+        assert!(Versions::new(model, "isa").is_err());
+        // The source code of another crate, although the machine is the same.
+        let other = Versions::new(model, "isa-arm").unwrap();
+        assert!(check(other).contains("the ISA specification has changed"));
+    });
+
+    // The proofs of another ISA, although the text of the rules is the same.
+    with(&toymixed(), |model, versions| {
+        let rule = "rewrite double\n (add $a $a)\n (shl $a 1)\n";
+        let set = parse(model, rule);
+        let hash = rule_hash(model, &set.rules[0]).unwrap();
+        assert_eq!(hash, file.entries[2].hash);
+        let error = allow(&file, model, &versions, rule, HAND_WRITTEN).unwrap_err();
+        assert!(
+            error.contains("double: the ISA specification and the ABI have changed"),
+            "{error}"
+        );
+    });
+}
+
+/// Whatever is missing or different in the file, nothing is used that was not proved.
+#[test]
+fn damaged_files_are_refused() {
+    with(&toymin(), |model, versions| {
+        let file = prove_all(model, &versions, RULES, LIMIT);
+        let text = file.to_string();
+        let check = |text: &str| {
+            let file = ProofFile::read(text)?;
+            allow(&file, model, &versions, RULES, HAND_WRITTEN)
+        };
+        assert_eq!(ProofFile::read(&text), Ok(file.clone()));
+        assert!(check(&text).is_ok());
+
+        for end in 0..text.len() {
+            assert!(
+                check(&text[..end]).is_err(),
+                "cut off after {end} characters"
+            );
+        }
+        for index in 0..text.len() {
+            let (before, after) = (&text[..index], &text[index + 1..]);
+            for new in ["", "0", "x", " ", "\n", "p"] {
+                let other = [before, new, after].concat();
+                assert!(other == text || check(&other).is_err(), "{other}");
+            }
+        }
+        let lines: Vec<_> = text.lines().collect();
+        for index in 0..lines.len() {
+            let mut twice = lines.clone();
+            twice.insert(index, lines[index]);
+            assert!(check(&(twice.join("\n") + "\n")).is_err());
+        }
+        let error = ProofFile::read(&(text.clone() + lines[1] + "\n")).unwrap_err();
+        assert_eq!(error, "line 5: add is there twice");
+        assert!(check(&text.replace('\n', "\r\n")).is_err());
+        assert!(check(&format!("{text}\n")).is_err());
+        assert!(check(&text.replace(" proved", "  proved")).is_err());
+
+        // What the hash cannot show, but is no answer that the tool writes.
+        for (old, new, reason) in [
+            ("proved bits", "proved", "does not say how"),
+            ("proved bits", "proved numbers", "no way to prove"),
+            (
+                "proved bits",
+                "proved bits yes",
+                "no answer about the stack pointer",
+            ),
+            ("proved bits", "proved bits sp sp", "too many words"),
+            ("proved bits", "proved bits sp", "which nobody asks here"),
+            ("proved bits", "unknown bits", "too many words"),
+            ("proved bits", "right", "no answer of the prover"),
+            ("hand-written", "search:", "no origin"),
+            ("hand-written", "search", "no origin"),
+            ("hand-written", "search:a:b", "no origin"),
+            ("hand-written", "agent:a", "no origin"),
+        ] {
+            let error = check(&text.replacen(old, new, 1)).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+    });
+}
+
+#[test]
+fn only_a_proof_is_stored_as_one() {
+    let tested = || Ok(rules::test::Inputs::default());
+    let decision = |answer| {
+        Ok(prover::Decision {
+            tested: tested(),
+            answer,
+            stack_pointer: None,
+        })
+    };
+    let text = String::new;
+    for (answer, stored) in [
+        (decision(prover::Answer::Proved), PROVED),
+        (decision(prover::Answer::Wrong(text())), Answer::Wrong),
+        (decision(prover::Answer::Unknown(text())), Answer::Unknown),
+        (
+            decision(prover::Answer::Unsupported(text())),
+            Answer::Unsupported,
+        ),
+        (Err(text()), Answer::Error),
+    ] {
+        assert_eq!(Answer::new(&answer), stored);
+    }
+
+    with(&toymin(), |model, versions| {
+        let add = "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
+        let wrong = "select wrong\n (sub $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
+        let never = "select never\n (add $a #c)\n if c < 0 && c > 0\n ADDI rd=$dst ra=$a imm=c\n";
+        for (text, limit, answer) in [
+            (add, Duration::ZERO, Answer::Unknown),
+            (wrong, LIMIT, Answer::Wrong),
+            (never, LIMIT, Answer::Error),
+        ] {
+            let file = prove_all(model, &versions, text, limit);
+            assert_eq!(file.entries[0].answer, answer);
+            let read = ProofFile::read(&file.to_string()).unwrap();
+            assert_eq!(read, file);
+            let error = allow(&read, model, &versions, text, HAND_WRITTEN).unwrap_err();
+            let reason = format!("the stored answer is `{}`", answer.word());
+            assert!(error.ends_with(&reason), "{error}");
+            // Tests may use it, and the generated code says so.
+            let note = allow(&read, model, &versions, text, UNPROVED).unwrap();
+            assert!(note.starts_with("UNPROVED: "), "{note}");
+        }
+    });
+}
+
+#[test]
+fn the_stack_pointer_needs_an_answer() {
+    // The first rule reaches its result in two steps that are safe. Nobody asks about
+    // the second one. Between them comes one with two steps that are not safe.
+    let rules = "\
+select may
+  (add sp #c) -> sp
+  if c == 32
+  ADDI rd=sp rs1=sp imm=16
+  ADDI rd=sp rs1=sp imm=16
+
+select one_step
+  (add $a $b)
+  ADD rd=$dst rs1=$a rs2=$b
+";
+    let text = fs::read_to_string(rule_file("toymixed")).unwrap();
+    let select = text
+        .split("\n\n")
+        .find(|rule| rule.starts_with("select select_eq_zero\n"));
+    let (may, one_step) = rules.split_once("\n\n").unwrap();
+    let rules = [may, select.unwrap(), one_step].join("\n\n");
+
+    with(&toymixed(), |model, versions| {
+        let file = prove_all(model, &versions, &rules, LIMIT);
+        let answers = |file: &ProofFile| -> Vec<_> {
+            let answers = file.entries.iter().map(|entry| match entry.answer {
+                Answer::Proved { stack_pointer, .. } => stack_pointer,
+                answer => panic!("{}: {answer:?}", entry.name),
+            });
+            answers.collect()
+        };
+        use StackPointer::{May, MustNot, Unknown};
+        assert_eq!(answers(&file), [Some(May), Some(MustNot), None], "{file}");
+        assert_eq!(ProofFile::read(&file.to_string()), Ok(file.clone()));
+
+        let marks = |file: &ProofFile, allowed| {
+            let mut set = parse(model, &rules);
+            file.allow(model, &versions, &mut set, allowed).unwrap();
+            let marks = set.rules.iter().map(|rule| rule.moves_sp.unwrap());
+            marks.collect::<Vec<_>>()
+        };
+        assert_eq!(marks(&file, HAND_WRITTEN), [true, false, true]);
+        // The generated code would be the same if the prover answered now.
+        let mut marked = parse(model, &rules);
+        prover::mark(model, &mut marked, LIMIT).unwrap();
+        let marked: Vec<_> = marked
+            .rules
+            .iter()
+            .map(|rule| rule.moves_sp.unwrap())
+            .collect();
+        assert_eq!(marks(&file, HAND_WRITTEN), marked);
+
+        for answer in [None, Some(Unknown)] {
+            let mut other = file.clone();
+            other.entries[0].answer = Answer::Proved {
+                method: Method::Bits,
+                stack_pointer: answer,
+            };
+            assert_eq!(ProofFile::read(&other.to_string()), Ok(other.clone()));
+            assert_eq!(marks(&other, HAND_WRITTEN), [false, false, true]);
+            // It is asked again, unlike the others.
+            let mut asked = vec![];
+            let set = parse(model, &rules);
+            let task = Task {
+                set: &set,
+                old: Some(&other),
+                again: false,
+                origin: &Origin::HandWritten,
+                limit: LIMIT,
+            };
+            let now = prove(model, versions.clone(), task, |proved| {
+                asked.push(proved.decision.is_some());
+            });
+            assert_eq!(asked, [true, false, false]);
+            assert_eq!(now.unwrap(), file);
+        }
+        // Rules without a proof.
+        let mut none = file.clone();
+        none.entries.clear();
+        let both = Allowed {
+            hand_written: true,
+            unproved: true,
+        };
+        assert_eq!(marks(&none, both), [false, false, true]);
+
+        // An answer that is known before anybody asks would change the question.
+        let mut rule = parse(model, &rules).rules.remove(0);
+        for known in [true, false] {
+            rule.moves_sp = Some(known);
+            assert!(rule_hash(model, &rule).is_err());
+        }
+    });
+}
+
+#[test]
+fn only_what_changed_is_proved_again() {
+    with(&toymin(), |model, versions| {
+        let run = Origin::Search("run-1".into());
+        // Gives the new file, the rules that the prover saw, and contradictions.
+        let prove = |text: &str, old: Option<&ProofFile>, again, versions: &Versions, origin| {
+            let set = parse(model, text);
+            let task = Task {
+                set: &set,
+                old,
+                again,
+                origin,
+                limit: LIMIT,
+            };
+            let (mut seen, mut contradictions) = (vec![], vec![]);
+            let file = prove(model, versions.clone(), task, |proved| {
+                if proved.decision.is_some() {
+                    seen.push(proved.rule.name.clone());
+                }
+                if proved.contradicts.is_some() {
+                    contradictions.push(proved.rule.name.clone());
+                }
+            });
+            (file.unwrap(), seen.join(" "), contradictions.join(" "))
+        };
+        let hand = Origin::HandWritten;
+        let all = "add add_constant double";
+        let (file, seen, _) = prove(RULES, None, false, &versions, &run);
+        assert_eq!(seen, all);
+        assert!(file.entries.iter().all(|entry| entry.origin == run));
+        // Rules of a run need no option, and nothing has to be said about them.
+        let note = allow(&file, model, &versions, RULES, Allowed::default());
+        assert_eq!(note, Ok(String::new()));
+
+        let (same, seen, _) = prove(RULES, Some(&file), false, &versions, &hand);
+        assert_eq!((&same, &*seen), (&file, ""));
+        let (same, seen, _) = prove(RULES, Some(&file), true, &versions, &hand);
+        assert_eq!((&same, &*seen), (&file, all));
+
+        // Another rule changes only its own line, and is no longer from the run.
+        let changed = RULES.replace("c < 100", "c < 90");
+        let (other, seen, _) = prove(&changed, Some(&file), false, &versions, &hand);
+        assert_eq!(seen, "add_constant");
+        let (old, new) = (file.to_string(), other.to_string());
+        let different = old.lines().zip(new.lines()).filter(|(old, new)| old != new);
+        assert_eq!(different.count(), 1);
+        assert_eq!(other.entries[1].origin, hand);
+        assert_eq!(other.entries[0].origin, run);
+
+        // Another prover repeats everything, and the rules are still from the run.
+        let mut newer = versions.clone();
+        newer.prover = "0".repeat(64);
+        let (other, seen, contradictions) = prove(RULES, Some(&file), false, &newer, &hand);
+        assert_eq!((&*seen, &*contradictions), (all, ""));
+        assert_eq!(other.entries, file.entries);
+
+        // Somebody writes "proved" beside a wrong rule.
+        let wrong = RULES.replace("ADD rd", "SUB rd");
+        let (stored, _, _) = prove(&wrong, None, false, &versions, &run);
+        assert_eq!(stored.entries[0].answer, Answer::Wrong);
+        // The answer is asked for again, because nobody relies on it.
+        let (_, seen, contradictions) = prove(&wrong, Some(&stored), false, &versions, &hand);
+        assert_eq!((&*seen, &*contradictions), ("add", ""));
+        let mut forged = stored.clone();
+        forged.entries[0].answer = PROVED;
+        assert!(allow(&forged, model, &versions, &wrong, Allowed::default()).is_ok());
+        let (repeated, _, contradictions) = prove(&wrong, Some(&forged), true, &versions, &hand);
+        assert_eq!(contradictions, "add");
+        assert_eq!(repeated, stored);
+    });
+}
+
+fn rule_file(isa: &str) -> PathBuf {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/unproved-rules");
+    directory.join(isa).with_extension("rules")
+}
+
+const WRITER: &str = "VB_TEST_WRITES_TO";
+
+/// Two files that are long enough to be written in several steps.
+fn two_files() -> [ProofFile; 2] {
+    with(&toymin(), |model, versions| {
+        let entry = prove_all(model, &versions, RULES, Duration::ZERO)
+            .entries
+            .remove(0);
+        [20_000, 30_000].map(|count| ProofFile {
+            versions: versions.clone(),
+            entries: (0..count)
+                .map(|index| proofs::Entry {
+                    name: format!("rule_{index}"),
+                    ..entry.clone()
+                })
+                .collect(),
+        })
+    })
+}
+
+/// Not a test of its own: the next one starts it as a program that it can kill.
+#[test]
+fn writer() {
+    let Some(path) = env::var_os(WRITER) else {
+        return;
+    };
+    let files = two_files();
+    for file in files.iter().cycle() {
+        file.save(Path::new(&path)).unwrap();
+    }
+}
+
+#[test]
+fn a_killed_program_leaves_a_whole_file() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("killed");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("toymin.proofs");
+    let files = two_files();
+    files[0].save(&path).unwrap();
+    let texts = files.map(|file| file.to_string());
+    let mut seen = [false; 2];
+    for round in 0..20 {
+        let mut writer = Command::new(env::current_exe().unwrap());
+        writer.args(["--exact", "writer"]).env(WRITER, &path);
+        let mut writer = writer.stdout(Stdio::null()).spawn().unwrap();
+        // It needs some time to start. Meanwhile, others can read the file.
+        for _ in 0..100 {
+            let text = fs::read_to_string(&path).unwrap();
+            let found = texts.iter().position(|known| *known == text);
+            seen[found.expect("a whole file")] = true;
+            thread::sleep(Duration::from_millis(1 + round % 7));
+        }
+        writer.kill().unwrap();
+        writer.wait().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(texts.contains(&text), "round {round}");
+    }
+    assert_eq!(seen, [true; 2], "the program has never written");
+    // A file that cannot be replaced is an error, and leaves nothing behind.
+    let taken = folder.join("taken");
+    fs::create_dir_all(taken.join("inside")).unwrap();
+    let before = fs::read_dir(&folder).unwrap().count();
+    let file = ProofFile::read(&texts[0]).unwrap();
+    assert!(file.save(&taken).is_err());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), before);
+}

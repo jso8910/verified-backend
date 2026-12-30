@@ -1,0 +1,315 @@
+//! The file with the proofs. Only this code writes it, so it reads nothing that it
+//! would have written in another way.
+use std::{
+    fmt::{self, Display, Formatter},
+    fs::{self, File},
+    io::{self, Write},
+    path::Path,
+};
+
+use prover::Decision;
+
+use crate::Versions;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofFile {
+    pub versions: Versions,
+    /// One for each rule, in the order of the rule file.
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The name of the rule.
+    pub name: String,
+    /// See [`crate::rule_hash`].
+    pub hash: String,
+    pub answer: Answer,
+    pub origin: Origin,
+}
+
+/// The answer of the prover. Only the first one lets a rule be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Proved {
+        method: Method,
+        /// `None` if nobody has to ask, see `rules::stack_pointer::is_open`.
+        stack_pointer: Option<StackPointer>,
+    },
+    Wrong,
+    Unknown,
+    Unsupported,
+    /// The rule can never apply, or the prover has a mistake.
+    Error,
+}
+
+/// How the solver has proved a rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Bits,
+}
+
+/// Whether the compiler may put the result of a rule in the stack pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackPointer {
+    May,
+    MustNot,
+    /// There is no answer, so it must not.
+    Unknown,
+}
+
+/// Where a rule comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    HandWritten,
+    /// The search of the run with this name.
+    Search(String),
+    /// An LLM agent of the run with this name.
+    Llm(String),
+}
+
+impl Answer {
+    /// What the prover has said. Everything but a proof is something else than
+    /// [`Answer::Proved`].
+    pub fn new(decision: &Result<Decision, String>) -> Self {
+        let Ok(decision) = decision else {
+            return Self::Error;
+        };
+        match &decision.answer {
+            prover::Answer::Proved => Self::Proved {
+                method: Method::Bits,
+                stack_pointer: decision.stack_pointer.as_ref().map(|answer| match answer {
+                    prover::Answer::Proved => StackPointer::May,
+                    prover::Answer::Wrong(_) | prover::Answer::Unsupported(_) => {
+                        StackPointer::MustNot
+                    }
+                    prover::Answer::Unknown(_) => StackPointer::Unknown,
+                }),
+            },
+            prover::Answer::Wrong(_) => Self::Wrong,
+            prover::Answer::Unknown(_) => Self::Unknown,
+            prover::Answer::Unsupported(_) => Self::Unsupported,
+        }
+    }
+
+    /// Its first word in the file.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Proved { .. } => "proved",
+            Self::Wrong => "wrong",
+            Self::Unknown => "unknown",
+            Self::Unsupported => "unsupported",
+            Self::Error => "error",
+        }
+    }
+
+    /// Whether a proof answers everything. `is_open` says whether there is a question
+    /// about the stack pointer.
+    pub fn is_complete(self, is_open: bool) -> bool {
+        let Self::Proved { stack_pointer, .. } = self else {
+            return false;
+        };
+        match stack_pointer {
+            None => !is_open,
+            Some(StackPointer::Unknown) => false,
+            Some(StackPointer::May | StackPointer::MustNot) => is_open,
+        }
+    }
+
+    /// Whether two answers to the same question cannot both be right. A missing answer
+    /// contradicts nothing.
+    pub fn contradicts(self, other: Self) -> bool {
+        use StackPointer::{May, MustNot};
+        match (self, other) {
+            (Self::Proved { .. }, Self::Wrong) | (Self::Wrong, Self::Proved { .. }) => true,
+            (
+                Self::Proved {
+                    stack_pointer: a, ..
+                },
+                Self::Proved {
+                    stack_pointer: b, ..
+                },
+            ) => matches!(
+                (a, b),
+                (Some(May), Some(MustNot)) | (Some(MustNot), Some(May))
+            ),
+            _ => false,
+        }
+    }
+}
+
+impl Method {
+    const ALL: [(Self, &str); 1] = [(Self::Bits, "bits")];
+}
+
+impl StackPointer {
+    const ALL: [(Self, &str); 3] = [
+        (Self::May, "sp"),
+        (Self::MustNot, "not-sp"),
+        (Self::Unknown, "sp-unknown"),
+    ];
+}
+
+/// The word of a value, in a list with one for each.
+fn word<T: Copy + PartialEq>(all: &[(T, &'static str)], value: T) -> &'static str {
+    let mut all = all.iter();
+    let found = all.find(|(known, _)| *known == value);
+    found.expect("the list has every value").1
+}
+
+fn named<T: Copy>(all: &[(T, &str)], word: &str) -> Option<T> {
+    let mut all = all.iter();
+    all.find(|(_, known)| *known == word)
+        .map(|(value, _)| *value)
+}
+
+impl Display for ProofFile {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let Versions {
+            prover,
+            isa,
+            abi,
+            z3,
+        } = &self.versions;
+        writeln!(f, "prover {prover} isa {isa} abi {abi} z3 {z3}")?;
+        for entry in &self.entries {
+            write!(f, "{} {} {}", entry.name, entry.hash, entry.answer.word())?;
+            if let Answer::Proved {
+                method,
+                stack_pointer,
+            } = entry.answer
+            {
+                write!(f, " {}", word(&Method::ALL, method))?;
+                if let Some(answer) = stack_pointer {
+                    write!(f, " {}", word(&StackPointer::ALL, answer))?;
+                }
+            }
+            match &entry.origin {
+                Origin::HandWritten => writeln!(f, " hand-written")?,
+                Origin::Search(run) => writeln!(f, " search:{run}")?,
+                Origin::Llm(run) => writeln!(f, " llm:{run}")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ProofFile {
+    /// Reads a file. Refuses it if anything in it is not as [`Self::save`] writes it.
+    pub fn read(text: &str) -> Result<Self, String> {
+        // Without this, the last word could be only a part of one.
+        if !text.ends_with('\n') {
+            return Err("the file is cut off, because its last line has no end".into());
+        }
+        let mut lines = (1..).zip(text.lines());
+        let (_, first) = lines.next().ok_or("the file is empty")?;
+        let words: Vec<_> = first.split(' ').collect();
+        let ["prover", prover, "isa", isa, "abi", abi, "z3", z3] = words[..] else {
+            return Err("line 1: expected `prover HASH isa HASH abi HASH z3 VERSION`".into());
+        };
+        let versions = Versions {
+            prover: read_hash(prover).map_err(|error| format!("line 1: {error}"))?,
+            isa: read_hash(isa).map_err(|error| format!("line 1: {error}"))?,
+            abi: read_hash(abi).map_err(|error| format!("line 1: {error}"))?,
+            z3: z3.into(),
+        };
+        let mut entries: Vec<Entry> = vec![];
+        for (number, line) in lines {
+            let entry = read_entry(line).map_err(|error| format!("line {number}: {error}"))?;
+            if entries.iter().any(|other| other.name == entry.name) {
+                return Err(format!("line {number}: {} is there twice", entry.name));
+            }
+            entries.push(entry);
+        }
+        let file = Self { versions, entries };
+        // For everything that nobody thought of above, such as other line ends.
+        if file.to_string() != text {
+            return Err("the file is not as `vb prove` writes it".into());
+        }
+        Ok(file)
+    }
+
+    /// Replaces the file. If the program or the computer stops meanwhile, the whole old
+    /// file or the whole new one is there.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let mut name = path.file_name().unwrap_or_default().to_owned();
+        name.push(format!(".{}.new", std::process::id()));
+        let new = path.with_file_name(name);
+        let written = File::create(&new).and_then(|mut file| {
+            file.write_all(self.to_string().as_bytes())?;
+            // Otherwise the new name could be on the disk before the content.
+            file.sync_all()
+        });
+        let replaced = written.and_then(|()| fs::rename(&new, path));
+        if replaced.is_err() {
+            // The first error says more than one about this file.
+            let _ = fs::remove_file(&new);
+        }
+        replaced
+    }
+}
+
+fn read_hash(text: &str) -> Result<String, String> {
+    let is_digit = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+    match text.len() == 64 && text.chars().all(is_digit) {
+        true => Ok(text.into()),
+        false => Err(format!("`{text}` is not a hash of 64 hexadecimal digits")),
+    }
+}
+
+fn read_entry(line: &str) -> Result<Entry, String> {
+    let words: Vec<_> = line.split(' ').collect();
+    let [name, hash, answer, details @ .., origin] = &words[..] else {
+        return Err(format!("`{line}` is not the entry of a rule"));
+    };
+    let answer = match (*answer, details) {
+        ("proved", [method, details @ ..]) => {
+            let method = named(&Method::ALL, method)
+                .ok_or_else(|| format!("`{method}` is no way to prove a rule"))?;
+            let stack_pointer = match details {
+                [] => None,
+                [word] => Some(
+                    named(&StackPointer::ALL, word)
+                        .ok_or_else(|| format!("`{word}` is no answer about the stack pointer"))?,
+                ),
+                _ => return Err(format!("`{line}` has too many words")),
+            };
+            Answer::Proved {
+                method,
+                stack_pointer,
+            }
+        }
+        ("proved", []) => return Err(format!("`{line}` does not say how the rule is proved")),
+        (word, []) => {
+            let others = [
+                Answer::Wrong,
+                Answer::Unknown,
+                Answer::Unsupported,
+                Answer::Error,
+            ];
+            let mut others = others.into_iter();
+            let answer = others.find(|answer| answer.word() == word);
+            answer.ok_or_else(|| format!("`{word}` is no answer of the prover"))?
+        }
+        _ => return Err(format!("`{line}` has too many words")),
+    };
+    Ok(Entry {
+        name: (*name).into(),
+        hash: read_hash(hash)?,
+        answer,
+        origin: read_origin(origin)?,
+    })
+}
+
+fn read_origin(word: &str) -> Result<Origin, String> {
+    let is_run = |run: &str| {
+        let is_part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        !run.is_empty() && run.chars().all(is_part)
+    };
+    match word.split_once(':') {
+        None if word == "hand-written" => Ok(Origin::HandWritten),
+        Some(("search", run)) if is_run(run) => Ok(Origin::Search(run.into())),
+        Some(("llm", run)) if is_run(run) => Ok(Origin::Llm(run.into())),
+        _ => Err(format!("`{word}` is no origin of a rule")),
+    }
+}

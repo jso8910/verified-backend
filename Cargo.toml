@@ -13,6 +13,7 @@ anyhow = "1"
 emit = { path = "crates/emit" }
 model = { path = "crates/model" }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf"] }
+proofs = { path = "crates/proofs" }
 prover = { path = "crates/prover" }
 rand = "0.10.2"
 rules = { path = "crates/rules" }
@@ -23,6 +24,8 @@ sha2 = "0.11"
 sim = { path = "crates/sim" }
 source-hash = { path = "crates/source-hash" }
 toy-isas = { path = "crates/toy-isas" }
+# The version that `isa-spec` uses, which Cargo ensures.
+z3 = "0.20"
 isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "04ac3ec669395c71efccd4fe4341a724299dfc73" }
 isa-arm = { git = "https://github.com/jso8910/isa-spec", rev = "04ac3ec669395c71efccd4fe4341a724299dfc73" }
 isa-lanai = { git = "https://github.com/jso8910/isa-spec", rev = "04ac3ec669395c71efccd4fe4341a724299dfc73" }
