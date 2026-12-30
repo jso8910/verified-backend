@@ -64,4 +64,45 @@ A run stops if the solver calls a rule wrong and the evaluator finds nothing wro
 
 **Recommendation:** a. Such a case says that something is missing in our tool, not that the solver and the evaluator contradict each other.
 
-The next one is Q241.
+### Q241 to Q243: gaps that the first attacks on the harness found
+
+**Wait for them:** the corrections in B7, before the first full run with an LLM. The practice run does not wait. No unproved rule was accepted in these attacks. Source: the author of the attacks, measured on `toymin`. The coordinator checked in `crates/harness/src/run.rs` that only the field `rules` is measured.
+
+Already decided, so no question: the names in `replaces` count for the 64 KiB of a submission too. Until now they do not, and a refused submission with 100,000 invented names made the answer of `work_list` 6.7 MB long for all other agents.
+
+**Q241: how many earlier attempts does `work_list` show for an entry?** Many submissions of a normal size could make the answer too long as well. Claude Code shows at most 500,000 characters of it.
+
+- Options: (a) only the newest attempts that fit into 100,000 characters, and the answer says how many are left out. (b) No limit.
+- Recommendation: a. The number is a guess: `work_list` has about 24,000 characters without attempts.
+
+**Q242: do the other texts of a call get a limit?** Names in `work_list`, `remove_rule` and `report_problem`, and arguments that nobody can read, may have up to 4 MiB. They go into the log. Nine such calls made a log of 52 MB.
+
+- Options: (a) all arguments of a call together have at most 128 KiB, checked before anything goes into the log. (b) No limit.
+- Recommendation: a. It is twice the size of the largest submission.
+
+**Q243: which characters may a rule file contain?** A comment can hold characters that nobody sees, such as a carriage return. Our reader ignores comments, so only the proved rule counts. But an editor could show the rest of the comment as a line of its own, and a reader would take it for another rule.
+
+- Options: (a) refuse control characters, except line breaks and tabs, and invisible characters of Unicode, in every rule file. (b) Only ASCII. (c) Leave out comments in the final file. (d) Leave it as it is.
+- Recommendation: a.
+
+### Q244: may an agent give up any entry with the reason `too_many_values`?
+
+**Waits for it:** nothing. Now it may.
+
+This reason stands for the limit of three new values, which only entries for stack frames have (Q218). For another entry, the report of the run would show a wrong reason. Source: the review of the change.
+
+**Options:** (a) refuse it for other entries, and the answer names `giving_up` instead. (b) Leave it.
+
+**Recommendation:** a.
+
+### Q245: is a rule stored as wrong if the evaluator contradicts the solver?
+
+**Waits for it:** the merge of the stored proofs, like Q237.
+
+If the solver calls a rule wrong, but the evaluator finds nothing wrong for its example, a run stops (Q206). `vb prove` would store "wrong" for this rule, as for any other contradiction (Q214). That is safe, because the rule is then not used. Source: the reviewer read this in `crates/proofs/src/file.rs` of that branch.
+
+**Options:** (a) store "wrong", as for other contradictions. If only the question about the stack pointer has the contradiction, store "writes the stack pointer" and keep the proof. (b) Store nothing, and `vb prove` stops with the error.
+
+**Recommendation:** a. The rule stays refused until our tool is corrected, and correcting it makes the stored answer outdated.
+
+The next one is Q246.
