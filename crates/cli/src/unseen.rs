@@ -118,6 +118,14 @@ pub fn require_public(isa: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a text that names an unseen ISA, without saying why.
+pub fn require_public_text(text: &str) -> Result<()> {
+    if names_unseen(text) {
+        bail!(Protected);
+    }
+    Ok(())
+}
+
 fn is_in_protected_folder(path: &Path) -> bool {
     path.components()
         .any(|part| part.as_os_str() == "unseen-isa")
@@ -141,14 +149,19 @@ fn is_protected_file(path: &Path) -> bool {
     };
     let has_marked_name = |path: &Path| {
         let file = path.file_name().unwrap_or_default();
-        let file = file.to_string_lossy().to_lowercase();
-        let targets = registry().iter();
-        targets
-            .flat_map(|target| [target.name, target.warning_name])
-            .chain(WARNING_NAMES.iter().copied())
-            .any(|name| file.contains(&name.to_lowercase()))
+        names_unseen(&file.to_string_lossy())
     };
     is_in_protected_folder(&resolved) || has_marked_name(path) || has_marked_name(&resolved)
+}
+
+/// Whether a text names an unseen ISA.
+pub fn names_unseen(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let targets = registry().iter();
+    targets
+        .flat_map(|target| [target.name, target.warning_name])
+        .chain(WARNING_NAMES.iter().copied())
+        .any(|name| text.contains(&name.to_lowercase()))
 }
 
 const DETAILS: &str = "--show-unseen-details";

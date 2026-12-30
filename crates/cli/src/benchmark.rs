@@ -36,6 +36,18 @@ pub struct Instructions {
     pub mean: u64,
 }
 
+/// Whether a text has the name of a suite or of a program in it, as a word. Nobody may know
+/// which programs are hidden, so this makes no difference between them.
+pub fn names_program(text: &str) -> Result<bool, String> {
+    let groups = read(LIST)?;
+    let programs = groups.iter().flat_map(|group| &group.programs);
+    let names = programs.flat_map(|program| [program.suite, program.name]);
+    let names: HashSet<_> = names.map(str::to_lowercase).collect();
+    let text = text.to_lowercase();
+    let mut words = text.split(|c: char| !(c.is_alphanumeric() || "_-".contains(c)));
+    Ok(words.any(|word| names.contains(word)))
+}
+
 /// The programs of a suite in the list, sorted.
 fn programs(suite: &str) -> Result<Vec<&'static str>, String> {
     let groups = read(LIST)?;

@@ -17,6 +17,8 @@
 //! answers the tools for a client. It ends when its input ends.
 //! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
 //! real LLM. It prints the report. The name of this command is only a proposal.
+//! `vb breakdown <run> [--hand-written <file>]` prints what a run did, from its log. The name
+//! of this command is only a proposal, too.
 //! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only
 //! with rules can they compile programs. Each rule must have a valid proof beside the
 //! rule file, and come from a run. `--allow-hand-written` and `--allow-unproved` are for
@@ -34,6 +36,7 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, bail};
 use cli::{
+    breakdown::{self, breakdown},
     find_public,
     generate::generate,
     rule_files::{RuleSource, proofs_of, read_proofs},
@@ -183,6 +186,20 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 Ok(())
             })
         }
+        ["breakdown", run, options @ ..] => {
+            let hand_written = match options {
+                [] => None,
+                ["--hand-written", file] => Some(*file),
+                _ => bail!("{}", usage()),
+            };
+            let text = breakdown(scope, run, hand_written)?;
+            write!(std::io::stdout(), "{text}")?;
+            writeln!(
+                std::io::stderr(),
+                "It quotes agents. Look through it before it goes into git."
+            )?;
+            Ok(())
+        }
         ["mcp", "selection", isa, run, "--seconds", limit] => {
             let limit = seconds(limit)?;
             with_model_within(isa, question_limit, |model, _| {
@@ -220,7 +237,7 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
 }
 
 fn usage() -> String {
-    format!("{USAGE}\n{}", run::usage())
+    format!("{USAGE}\n{}\n{}", run::usage(), breakdown::usage())
 }
 
 fn seconds(limit: &str) -> Result<Duration> {
