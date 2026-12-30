@@ -80,6 +80,7 @@ The list of what is missing (28 December 2026): [the work list's page](work-list
   - The list counts exactly how many new values are needed at the same time. If it is more than three, the entry is open, and the reason names the rule and the number.
   - The number 3 is in one place in the code, and [the instructions for agents](harnesses.md) name this limit.
   - If a run gives up on an entry because of this limit, the report says so. The designer then decides again whether the compiler gets as many slots as the rules need.
+  - An agent says this with a kind of its own, `too_many_values`, which is also a way to give up (30 December 2026, Q218, passed on by vb-advisor). The free text stays, so that the report can show examples. Not built.
   - It is built with the second part of the list, after [the check of the stack pointer](#the-stack-pointer-inside-a-rule).
 - **A copy that only one rule needs is no entry,** because programs in general do not need it. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and shows the reason at the end, also with `--json`. So the list never looks complete if `vb generate` would refuse the rules (29 December 2026). [The harnesses](#harnesses-for-the-llm) check this for every submission.
 - A rule that never applies because another one always wins is a warning, not an error. This check stays simple, because choosing by cost will replace the order of rules. A rule that can never apply because of its own condition or operands is still [refused by the prover](prover.md#answers-and-records).
@@ -173,6 +174,8 @@ Decided on 29 December 2026:
 - **The origin of a rule is in the file with its proof**, which only the tool writes. The rule stays exactly what the search or the LLM submitted.
 
 **Hand-written rules are never used for a real backend.** They may only test the tool, be compared with the results after a run, and show the format in a prompt for another ISA.
+- **A file of rules comes from one run at most** (30 December 2026, Q221, passed on by vb-advisor). If the origins name more than one run, that is an error that names both, wherever rules of a run are written or used, also with `--allow-hand-written`. `search` and `llm` of the same run may be together. Not built.
+- **If the origin of a rule does not match the log of its run, that is an error, and the result of the run does not count** (30 December 2026, Q220, passed on by vb-advisor). The evaluation of a run checks it. The reason: `vb generate` tells hand-written rules apart only by this word, so a wrong word could bring one into a real backend. Not built.
 
 ### A wrong combining rule in LLVM
 
@@ -229,6 +232,9 @@ Approved on 29 December 2026. All of it is built, unless it says otherwise.
 - **Code that the compiler inserts after registers are chosen must change nothing that is in use:** copies, and what long jumps need. `vb generate` refuses rules that could need such a copy if the ISA has none, and says why. If a long jump finds flags in use and no rule that keeps them, the compiler stops with an error that names the function.
 
 - **A rule cannot use one name for a symbol and a label.** The rule check refuses it.
+- **A value can also be in a register that never changes,** such as RISC-V's `x0` (30 December 2026, Q210, passed on by vb-advisor). The prover tries these registers for each operand that is only read, and so do the random tester and the test of register choices. If a rule fails only because of such a register, the error names it. The example of the reviewer, an `ADD` that adds 1 more if its field names the zero register, stays as a permanent test. This is built before the end of phase A.
+- **A rule must not change a flag that the ABI reserves,** like every other reserved register (30 December 2026, Q219, passed on by vb-advisor). The error names the flag, and a test shows it. An ordinary flag is marked `Caller` in the ABI. Not built.
+- **A rule must not use the register with the return address for a value in between** (30 December 2026, Q216, passed on by vb-advisor). The rule check refuses it, with the reason. Calls may still set this register. Not built.
 
 ### Stored proofs
 
@@ -264,6 +270,12 @@ Decided on 29 December 2026. Not built.
 - **Two options of `vb generate`:** a hand-written file with a rule that is not proved needs both `--allow-hand-written` and `--allow-unproved`. Each option allows one thing.
 - **If only the first line of a file is out of date,** `cargo test` says so and does not fail, but the check before a merge fails. So a branch repeats all proofs once, on the joined state directly before its merge. A line whose rule changed still fails in `cargo test`. `vb generate` never accepts an outdated proof, except with `--allow-unproved`.
 - `cargo test` compares all hashes every time, and repeats a small fixed selection. If somebody writes "proved" into the file by hand, only the repetition finds it.
+- **If a rule and its question about the stack pointer were proved in different ways,** `vb prove` stops with an error that names the rule, and stores nothing (30 December 2026, Q213, passed on by vb-advisor). This stays so, because the tool does not try whole numbers for `select` rules by itself (Q212).
+- **`wrong` wins over `proved`** if two answers about the same rule contradict each other, whichever is newer (30 December 2026, Q214, passed on by vb-advisor).
+  - It stays until the rule, the prover, the specification or Z3 changes. All other rules are stored as usual.
+  - The same holds inside one run: if random inputs and the solver contradict each other, `wrong` is stored, and not `error`. If two answers about the stack pointer contradict each other, `not-sp` stays.
+  - A timeout, `unknown` or any other `error` never blocks a later `proved`, because correct rules must not be refused.
+  - `vb prove` fails each time while the contradiction is there, and the log keeps both answers with the example.
 
 ### Random inputs and the prover
 
@@ -289,6 +301,11 @@ Random inputs rarely meet narrow conditions, and are skipped where the result is
 4. **New wrong rules are made for this weakness:** a condition that is slightly too wide, such as `c <= 32` instead of `c < 32`, and results that are wrong only next to an undefined case.
 5. **Reviewers of the prover look at conditions and undefined results first.**
 6. [What a proof depends on](trust.md) lists the weakness until it is solved.
+
+**What the tester says** (30 December 2026, Q207, passed on by vb-advisor):
+
+- **A rule that passed only near its own numbers gets a notice** that says so, in `vb check-rules` and `vb prove`. It is no error. The LLM sees it too, with the explanation that it is no error and that the proof decides. In the tests of the prover, the solver then finds more inputs, as for rules with fewer than 100.
+- **Both tests share the time:** each gets half of it, and if one ends early, the other may use the rest. `vb prove` says if one of them was not finished.
 
 ### A fact about division
 
@@ -445,6 +462,8 @@ The default timeout must be generous enough that ordinary rules do not hit it. C
 
 Other solvers are added when the first rule needs one: Bitwuzla first, then cvc5 (28 December 2026). Until then, a timeout goes from splitting into cases to testing every input.
 
+**`select` rules get no whole numbers by themselves** (30 December 2026, Q212, passed on by vb-advisor). But an agent's choice between bits and whole numbers for each step must work for them too, through [the steps](harnesses.md#intermediate-steps), for example with a fact that is proved with whole numbers. A test of B9 proves a complete rule that way. Only if this turns out to be impossible, registers that LLVM chooses get names that whole numbers can read.
+
 **Whole numbers get the same time limit again,** after bits have used it up. So every rule that bits can prove stays proved, and a rule can take twice the limit. The documentation of `--seconds` says so (29 December 2026).
 
 **One test has a higher limit** (Q188, 30 December 2026): `whole_numbers_come_after_bits` gives 20 seconds instead of 2 to the parts where only whole numbers run, because it failed on a busy computer. The part where bits run first keeps 2 seconds, with a simpler rule. This is no general permission to raise limits: the next case is a question again.
@@ -454,6 +473,7 @@ The tool does this by itself, so the search profits too. If somebody chose bits 
 An LLM can also submit [intermediate steps](#harnesses-for-the-llm), each proved separately, and from its first submission on.
 
 If all fail, reject the rule and record it as unproved, which is different from wrong. Never accept a rule on partial testing. Avoid relying on long overnight runs.
+**A second test has a higher limit** (30 December 2026, Q215, passed on by vb-advisor): `prints_an_answer_for_every_rule` gives 5 seconds instead of 1. This holds only for this one test.
 
 ## LLVM †
 
@@ -501,6 +521,7 @@ Decided on 29 December 2026. Not built. It comes after the prover is merged.
 - The words end up in the same registers and stack slots as before, so the ABI does not change.
 - **Why:** GCC's test `pr23135` passes a structure of 128 KB. As an array of 32,768 words, LLVM's optimizer needs more than 30 GB for it, because it copies the whole array for each word.
 - **Tests:** calls with structures just below, at and above 64 bytes, also if they are partly in registers and partly on the stack, on every ISA whose ABI passes structures directly.
+- **The caller copies the structure with `memcpy`** (30 December 2026, Q222, passed on by vb-advisor), as our compilers already do for LLVM's other large copies. Short copies, up to LLVM's own limit of 8 stores, or 4 with `-Os`, use single loads and stores. So does an ABI with fewer than 3 registers for arguments, because `memcpy` cannot be called there at that moment.
 
 ### Calls with very many arguments
 
@@ -635,6 +656,7 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 
 - If the search of phase B finds a rule that writes flags, it also looks for one of the same cost that does not.
 - Rules that write flags stay allowed.
+- **The number of additional registers is what LLVM needs,** and not what the ISA needs (30 December 2026, Q209, passed on by vb-advisor). ARM's `MUL` is an example: its result must be apart from `rm` only, but LLVM can only keep it apart from all operands. Not built.
 
 ### Registers that nobody reads
 
@@ -662,6 +684,7 @@ Decided on 29 December 2026, after an agent compared the assembly of about 780 s
 - **What Clang ignores with a warning** is documented, such as `-fstack-clash-protection`, unknown attributes and other calling conventions. `interrupt` is named separately and clearly: the function would destroy registers of the program that it interrupts. The documentation recommends `-Werror=unknown-attributes` for such code, and a test shows that this option gives an error.
 - **These may be ignored, with a reason in the documentation:** `-mno-red-zone`, `-mstack-probe-size`, `-mno-stack-arg-probe`, `-mrecip`, `-mrelax-all`, `-fforce-dwarf-frame` without debug information, and hints for loops and prefetching. The reviewer checks each reason against the documentation of Clang and LLVM. If one of them can change the result of a correct program, the designer is asked again.
   - **Clang makes no vectors out of loops for our targets** (30 December 2026, Q193, passed on by vb-advisor). A loop with a hint that asks for vectors, such as `#pragma clang loop vectorize_width(4)`, is compiled as if the hint were not there. Before, such a hint could change how a sum of `float` values is rounded, or lead to an error. Vectors that a program writes itself still work. The generated code is compared before and after, because this can also affect programs without hints. If this turns out to be a lot of work, only the documentation is corrected: it says that the hint allows different rounding, and lists `vectorize_width` and `simdlen` as refused. `llvm/fixed.patch` does not change for it.
+  - **How** (30 December 2026, Q197, passed on by vb-advisor): a small pass of our own marks each loop as "do not use vectors" before LLVM's optimizer starts. So LLVM's other optimizations stay as they were, and two of GCC's programs with their own vectors, `scal-to-vec1` and `scal-to-vec2`, work again. If this gets too complicated, our targets say instead that they have no vector registers, and the two programs are listed as refused. The change is not undone.
 - **Options after `-Xclang` are not checked,** and the documentation says so (30 December 2026, Q194, passed on by vb-advisor). They go around the checks of Clang's driver.
 - **`-fdenormal-fp-math` is an error for every value except `ieee`,** because LLVM's language reference then wants extremely small numbers to be treated as zero. The setting is checked where it reaches our code, so that it is also found if it comes from something else. The error says that denormal numbers are always kept.
 - **Tests** fail if a new version of LLVM changes any of these behaviors.
@@ -678,6 +701,7 @@ Decided on 29 December 2026. Built, except that errors of later passes name the 
 - **[Unsupported](unsupported.md#debug-information) says** that real debug information would need another solution, probably a correction in LLVM, and names the place in LLVM.
 - **A short report for LLVM** with a small example is written, but not sent. The designer decides about that.
 - Before the merge of the work list, only the tests that this change can affect run again, and the complete ones afterwards.
+- **The warning for `-g` never becomes an error,** also not with `-Werror` (30 December 2026, Q199, passed on by vb-advisor). Many build systems pass `-g`, and the program is the same without it. A test compiles with `-g -Werror`.
 
 ### Calls of setjmp
 
@@ -999,6 +1023,8 @@ Three ways to prove a wrong rule were found on that day. The random tester accep
 - **The tester decides by itself which registers the compiler may choose.** It must not use the prover's code or its list of registers that are still needed. Otherwise it repeats the prover's mistakes, and finds none of this kind. Code that only runs an instruction with given registers may be shared.
 - **A test of the prover, not of each rule:** a toy ISA with very few registers, where an instruction does something else for one certain register and for two equal ones. The test goes through all short rules of one and two instructions, also those that name a fixed register or overwrite an input, and tries every choice of registers that the compiler could make. Whatever the prover calls proved must be right for all of them. It must find all known mistakes in the prover as it was before the corrections (first three, and four since Q180). It runs in `cargo test` if it takes less than about a minute, and otherwise on the list of long tests.
 - **The complete test asks the prover about all wrong rules, but only about every tenth right one** (30 December 2026, passed on by vb-advisor). The same holds for its large variant. A right rule that the prover refuses does no harm if it is rare, a wrong rule that it accepts does. The short list and the sample stay as they are.
+- **The short list of register choices stays in `cargo test`** (30 December 2026, Q211, passed on by vb-advisor). If it ever needs more than 2 minutes alone, this is looked at again.
+- **The random tester tries both ways to insert a rule** for every `select` rule, as separate instructions and as one pseudo-instruction, like the prover (30 December 2026, Q217, passed on by vb-advisor). The answer says which of the two failed.
 
 ### Mistakes found by a review of main
 
@@ -1007,6 +1033,7 @@ Decided on 29 December 2026, after two reviews of main (b9fe9d6) by another mode
 - **`pool(...)` is refused in branch rules,** with a clear error that says what to do instead: a rule of its own loads the constant. Conditional branches are expanded after the words near the code have got their places, so the constant itself would become the distance.
 - **Opposite branches differ only in the condition of the branch itself.** `RuleSelector::oppositeBranch` flips every comparison in the pattern today, so two rules that are true in the same cases can count as opposites.
 - **A pattern has at most 32 nodes.** A larger one is refused with a clear error when the rule is checked, and `rules.md` says so. `Rules.cpp` keeps the operations whose operands are swapped in 32 bits.
+- **A pattern has at most 10 operations with operands that can be swapped** (30 December 2026, Q196, passed on by vb-advisor), because the compiler tries all combinations. At 10, that takes about 1 ms for each place that has the rule's shape. The rule check refuses more, says why, and suggests a smaller pattern. Not built.
 - **A return address on the stack with a negative offset is refused by the generator,** with a clear error, for now. [Unsupported features](unsupported.md) lists it. Local variables could overwrite it, because the generator only knows how many bytes a call pushes.
 - **Fixed registers in the replacement of a `rewrite`** follow the same rule as in the instructions of a `select` rule, with one shared function. Allowed are registers that the hardware never changes, the stack pointer, and registers in the pattern. The PC is never allowed. The proof takes a fixed register as one value that never changes, but the register allocator can overwrite others in between, and the PC differs at each instruction.
 - **Lists of registers:** which bit stands for which register comes from the effects of the instruction, or a list where bit and register number do not match is refused.
@@ -1035,6 +1062,7 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Full runs with LLMs** are started by the agent that develops the tool, but only when the designer tells it to. It then analyses all output. Tests use a scripted client, and a few small runs with a cheap model.
 - **Claude Code runs the agents**, also for measurements. Another harness can be considered later, but is not required.
 - **An LLM can submit [intermediate steps](harnesses.md#intermediate-steps),** each proved separately, from its first submission on and not only after a timeout (changed on 29 December 2026).
+  - **The form of the steps is decided** (30 December 2026, Q223, passed on by vb-advisor): blocks with `proof RULE` in a second argument of `submit_rule`. [Intermediate steps](harnesses.md#intermediate-steps) has the details.
   - There are five kinds: a step in between, cases, helper facts, unknown values, and induction. For each step, the agent can choose bits or whole numbers.
   - The agent never writes a question for the solver, and never the final claim. The tool builds the claim from the rule, and checks that the steps together prove exactly this.
   - The rule counts as proved only if every step is. The stored proof has the steps and facts, so that it can be repeated.
@@ -1102,6 +1130,16 @@ Decided on 29 December 2026. Not built.
 - **An agent searches with `find_instructions`** by a part of the name, an operation that the instruction calculates, the kinds of all its operands, and registers or flags that it changes, in any combination.
 - **`find_instructions` shows the meaning in the notation of our rule files,** such as `$rd = $ra + sext(imm)`. If the notation cannot show something exactly, the answer says what is missing. At most 20 matches have their full meaning, and the others only their names. This number is a setting. A test compares the shown meaning with the simulator, for instructions of every ISA.
 - **Two parts of `check` are a unit of their own:** comparing instructions with instructions, and running them on given values with each step shown. It comes after [the check of the stack pointer](#the-stack-pointer-inside-a-rule), and before the first full run. That also means before the small tests that compare how well agents work, because they would otherwise work without these helpers.
+  - **How they work** (30 December 2026, Q208, passed on by vb-advisor). They accept nothing: only `submit_rule` can add a rule, after its own proof.
+    - `check` gets three arguments, `rules`, `compare` and `run`, and each call has exactly one.
+    - `compare` names each place separately, as equal, different with an example, or undecided: `$dst`, each fixed register or flag that one side writes, and memory. "Equal" is only said after a proof. Other registers with names are temporary, and not compared.
+    - Nothing is called equal unless both sides are always defined. The answer names the side and an example.
+    - It must hold for all registers that the compiler may choose, as in the proof of a rule.
+    - `run` never makes up a value. It lists the missing ones. If a byte of memory is missing, or the manual does not define a step, it stops there and says why.
+    - More than 50 instructions on one side are refused, and so are jumps in `compare`. For a jump, the answer says to check a `branch` rule instead. `run` shows where a jump at the end goes. A comparison has the time limit of one proof.
+    - `compare` tries random inputs first, and a contradiction with the solver stops the run, as for rules. Tests have pairs that are wrong on purpose, for example where only a flag differs.
+- **If the solver never says whether a rule may move the stack pointer,** a run that continues stops only if an entry of the work list depends on the answer (30 December 2026, Q198, passed on by vb-advisor). The log says "timed out", and not "proved no". This changes Q184 for all other rules.
+- **An agent never sees how long a proof took, or which way proved it** (30 December 2026, Q215, passed on by vb-advisor). Only the log has the method and both times. In the designer's words: "just make sure that log isn't accessible so it can't see the time". So no tool, answer or prompt may show an agent the log or the time of a proof, and a test checks the answers.
 
 ### The runner
 
@@ -1127,6 +1165,15 @@ Decided on 29 December 2026. Being built. The runner starts the agents and count
   - A test kills the runner with SIGKILL, and checks that the program that pretends to be Claude Code ends too.
   - Runs with LLMs need Linux and util-linux. The documentation and [the attribution](attribution.md) say so.
 - **Long calls:** the server starts to answer at once, and sends progress at least once a minute. One small test with a real model checks this before the server is merged: Haiku 5.5, one tool that needs 6 minutes and sends progress, and one that is silent for 70 seconds, with the settings of the runner, for at most 5 cents.
+- **An agent counts as stuck** after 5 minutes without a message or a running tool (30 December 2026, Q200, passed on by vb-advisor). Waiting for a rate limit does not count. An agent that is asked to stop gets 60 seconds. If an agent crashes or gets stuck, a new one tries its entries once more, and then they count as unsolved. The log has the longest silence of each agent. These numbers are settings.
+- **The estimate for the answer that is being written counts for the budget too** (30 December 2026, Q201, passed on by vb-advisor). The runner stops the agent when it reaches the budget, and what it was writing is lost.
+- **A run whose budget is used up can go on with a larger one,** but only if the designer says so (Q201). The report then names both budgets.
+- **The effort level is a required setting of a run, and the log gets all settings at each start** (30 December 2026, Q203, passed on by vb-advisor). The name `vb run selection` and its required options stay.
+- **The runner asks `/usage` before it starts a run** (30 December 2026, Q204, passed on by vb-advisor). It does not start if paid credits are on, or if it cannot read the answer.
+- **Each process of an agent gets the budget of the whole run in dollars** as `--max-budget-usd` (30 December 2026, Q202, passed on by vb-advisor). So a mistake in our own count has a limit too. Agents are not told their budget, because in the first small tests some tried to save.
+- **Ctrl-C asks the agents to stop,** like the end of the budget does. A second Ctrl-C kills them (30 December 2026, Q205, passed on by vb-advisor).
+- **A run also stops if the solver calls a rule wrong and the evaluator finds nothing wrong for the solver's own example** (30 December 2026, Q206, passed on by vb-advisor). That is a mistake in our tool. The report names the rule and the example.
+- Only the 5 minutes, the 60 seconds and one attempt exist already. The rest of these seven points is not built.
 
 ### What the prompt says
 

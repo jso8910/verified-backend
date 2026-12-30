@@ -9,6 +9,7 @@ pub mod toyflags;
 pub mod toymin;
 pub mod toymixed;
 pub mod toyshort;
+pub mod toytiny;
 
 use isa_abi::Abi;
 use isa_spec::machine::Machine;
