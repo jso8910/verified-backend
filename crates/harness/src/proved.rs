@@ -600,7 +600,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        common::{LIMIT, folder, model},
+        common::{LIMIT, folder, model, model_within},
         log::Reason,
     };
 
@@ -994,6 +994,57 @@ mod tests {
         assert_eq!(prove_again(&rules, LIMIT), Ok((both, 2)));
         let late = prove_again(&rules, Duration::ZERO);
         assert!(matches!(late, Err(NotAgain::Unproved(_))), "{late:?}");
+    }
+
+    /// A rule whose question about the stack pointer has no answer.
+    fn late<'m>(model: &'m TargetModel<'m>, text: &str) -> Marked<'m> {
+        let answer = (Answer::Unknown("time".into()), Times::default());
+        Marked::with(model, text, |_| Ok(Some(answer)))
+            .ok()
+            .expect(text)
+    }
+
+    /// Q184 and Q198: only entries that depend on a late rule stop a run, however they
+    /// depend on it. The error names only the rules that matter.
+    #[test]
+    fn a_run_stops_for_entries_that_depend_on_a_late_rule() {
+        const LOWER: &str = "adding -8 to `r14`";
+        let named = "select named\n  (add sp #c) -> sp\n  ADDI rd=sp ra=sp imm=c";
+        let or = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
+        let model = model("toymin");
+        assert_eq!(
+            no_answer_again(&[marked(model, ADD), late(model, or)]),
+            None
+        );
+
+        let both = [late(model, or), late(model, named)];
+        let error = no_answer_again(&both).expect("an entry needs `named`");
+        assert!(
+            error.contains(LOWER) && error.contains("`named`"),
+            "{error}"
+        );
+        assert!(!error.contains("`or`"), "{error}");
+
+        // The late rule has another operation, and only a rewrite leads to it.
+        let rewrite = "rewrite by_sub\n  (add $a #c)\n  (sub $a #(-c))";
+        let sub = "select lower\n  (sub sp #c) -> sp\n  ADDI rd=sp ra=sp imm=-c";
+        let through = [marked(model, rewrite), late(model, sub)];
+        let error = no_answer_again(&through).expect("an entry needs `lower`");
+        assert!(
+            error.contains(LOWER) && error.contains("`lower`"),
+            "{error}"
+        );
+    }
+
+    /// Then an entry could depend on the late rule.
+    #[test]
+    fn a_run_stops_if_nobody_knows_which_entries_depend_on_a_late_rule() {
+        let model = model_within("toymin", Duration::ZERO);
+        let constant = "select constant\n  (value #c)\n  LUI rd=$high imm=zext(c >> 16, 16)\n  \
+                        ORI rd=$dst ra=$high imm=c & 0xffff";
+        let rules = [marked(model, constant), late(model, ADD)];
+        let error = no_answer_again(&rules).expect("the list is not known");
+        assert!(error.contains("cannot say which entries"), "{error}");
     }
 
     #[test]

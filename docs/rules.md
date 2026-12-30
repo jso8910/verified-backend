@@ -208,7 +208,8 @@ An input is skipped, and its reason is counted, if
 
 - a constant does not meet the rule's condition or does not fit an operand,
 - the behavior of the pattern is not defined, or its result is not. Without a defined result, everything else is still tested,
-- the linker would refuse the distance to a label or symbol, or
+- the linker would refuse the distance to a label or symbol,
+- [too few registers are free](register-choices.md#the-random-tester) after some choices, or
 - a word near the code is not aligned, or lies where the pattern or another such word has other bytes. The compiler places the words in separate slots from the code and can share a slot for identical operands.
 
 A rule that was hardly tested must not look like one that passed. So there are two more answers, which say neither that the rule is right nor that it is wrong:
@@ -220,7 +221,7 @@ If the first test passed for all requested inputs near the rule's numbers, the s
 
 **A rule can also pass only near its own numbers.** Then the first test passed, and the second one ended with one of the two answers above. A mistake elsewhere would stay hidden: `if c & 0xffff == 0x1234` holds for 65,536 constants, but the only one near a number of the rule is `0x1234` itself. So `vb check-rules` and `vb prove` print a notice, which is no error. A rule such as `if c == 0x1235` gets it too, although no other constant exists. The proof decides.
 
-For `vb check-rules` the two answers above are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 636 hand-written rules, 259 skip nothing. All others except two on ARM skip at most 84 inputs for each one that passes. `add_inverted` skips 120, because its constant must fit after inverting all bits, and `add_too_high_first` skips 257, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM passes with the notice, because 50 is one of its numbers. With `if c - 20 == 30`, which contains no number near 50, nearly all inputs are skipped. None of the 636 gets the notice (measured on 30 December 2026).
+For `vb check-rules` the two answers above are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 639 hand-written rules, 261 skip nothing. All others except two on ARM skip at most 84 inputs for each one that passes. `add_inverted` skips 120, because its constant must fit after inverting all bits, and `add_too_high_first` skips 257, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM passes with the notice, because 50 is one of its numbers. With `if c - 20 == 30`, which contains no number near 50, nearly all inputs are skipped. None of the 639 gets the notice (measured on 30 December 2026).
 
 ## What is trusted
 
@@ -229,6 +230,7 @@ The meanings of the operations, the ISA specification, and the code that turns r
 ## How to test
 
 - `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. Rules that apply to few inputs, or that load words near the code, have tests of their own. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code, and which operations commute.
+- `cargo test -p rules --test given`: instructions that run on [given values](harnesses.md), with flags, memory, jumps and cases that the manual does not define.
 - `cargo test -p cli --test text`: every hand-written rule that is written as text and read again is the same.
 - `cargo test -p cli --test fits`: which numbers an operand can hold is decided in two ways. `select.rs` does it for known constants, and `fits.rs` for unknown ones, as an expression for the solver. The test compares both for every operand of every ISA.
 - `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists what [no rule covers](work-list.md). It also names the rules whose result the compiler never puts in the [stack pointer](prover.md#the-stack-pointer-between-two-instructions).

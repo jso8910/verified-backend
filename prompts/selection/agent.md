@@ -10,7 +10,7 @@ The first message names the ISA (the instruction set of the CPU), some facts abo
 
 1. Start with your required entries. Without them, some programs do not compile. The others are optional: with a good rule for one, programs get faster.
 2. Find the instructions with `find_instructions`. Read their exact meaning, also if you know this ISA. The names, operands and details here can differ from what you remember, and only the meaning shown counts.
-3. Submit rules with `submit_rule`. Submit simple rules together, at most about 15. Submit difficult ones alone, because one wrong rule refuses the whole submission. Use `check` only for an idea that you do not want to add yet.
+3. Submit rules with `submit_rule`. Submit simple rules together, at most about 15. Submit difficult ones alone, because one wrong rule refuses the whole submission. Use `check` only for an idea that you do not want to add yet. If you are not sure what instructions do, or why a rule is wrong, `check` with `run` shows each step for values that you choose. That is fast, but it proves nothing.
 4. If a rule is wrong, the answer has values for which it fails. Calculate with them what your instructions do, find the reason, and correct that. Do not submit small variations without a reason.
 5. Look at the entry with `work_list` if it is still open. An entry can need several rules, for example for small and for large constants, and `problem` says what is missing.
 6. To improve or correct one of your rules that was added, submit the new one, and name the old one in `replaces`, with its name and number. Both are in `work_list` for the entry. Use `remove_rule` only for a rule that is not needed at all.
@@ -34,7 +34,6 @@ Ideas are welcome, even if nothing is broken. Also report anything that would ma
 **Some helpers are not built yet:**
 
 - `proof steps`: you give the prover facts or steps in between, for a right rule that it cannot prove in time.
-- `run`: you run instructions on values that you choose, and see each step.
 - `compare`: you compare two sequences of instructions with each other.
 - `search`: a tool that looks for sequences of instructions, for example of three, or for the constants in one.
 

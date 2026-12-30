@@ -589,6 +589,9 @@ fn a_copy_of_a_fixed_register_can_move_up() {
     assert!(is_free("", "ACC_AB rd=r1 -> $dst ra=$t rb=$t"));
     assert!(!is_free("", "ACC_AB rd=r1 -> $dst ra=r1 rb=$t"));
     assert!(!is_free("", "SUB_AB rd=$dst ra=r1 rb=$t"));
+    // These read it without an operand, also where the operand alone is only copied.
+    assert!(!is_free("", "RD1_A1 rd=$dst ra=$t"));
+    assert!(!is_free("", "ACR_A1 rd=r1 -> $dst ra=$t"));
     assert!(!is_free(" -> r1", "ACC_AB rd=r1 -> r1 ra=$t rb=$t"));
 }
 

@@ -12,20 +12,12 @@ use std::{
 use isa_spec::claim::{Answer, Claim};
 
 use model::sequence::NoVerdict;
-use serde::{Deserialize, Serialize};
+use rules::steps::Method;
 
 use crate::{
     Open,
     whole::{self, Refusal},
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Method {
-    Bits,
-    /// Knows only some operations, but the laws of arithmetic.
-    WholeNumbers,
-}
 
 /// How long the solver took with each method. `None` if it was not used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,6 +94,11 @@ impl Budget {
 
     pub fn times(&self) -> Times {
         *self.times.borrow()
+    }
+
+    /// Whether whole numbers did not know an operation.
+    pub fn has_refused(&self) -> bool {
+        self.refused.borrow().is_some()
     }
 
     /// The reason why there is no answer, with an operation that kept whole numbers

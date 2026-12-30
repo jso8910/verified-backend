@@ -2479,3 +2479,29 @@ fn contradictions() {
         assert_eq!(contradiction(tested, answer), None);
     }
 }
+
+/// The same for the question about the stack pointer: it must be an error, and not count as
+/// "no".
+#[test]
+fn a_contradiction_about_the_stack_pointer_is_an_error() {
+    let (machine, abi) = toymin();
+    let mut model = TargetModel::derive(&machine, &abi).unwrap();
+    let text = "select moved\n (add sp #c) -> sp\n ADDI rd=sp ra=sp imm=c\n \
+                ADDI rd=sp ra=sp imm=0";
+    let set = RuleSet::parse(&model, text).unwrap();
+    let ask = |model: &TargetModel| prover::stack_pointer(model, &set.rules[0], None, LIMIT);
+    let answer = ask(&model);
+    assert!(
+        matches!(answer, Ok(Some((Answer::Proved, _)))),
+        "{answer:?}"
+    );
+
+    // Only the tester runs this other machine, and cannot. The prover still has the first one.
+    let (mut broken, _) = toymin();
+    let sum = add(constant(0, 16), constant(0, 32));
+    instruction(&mut broken, "addi").effects =
+        vec![Effect::write_register(register_field("rd"), sum)];
+    model.machine = &broken;
+    let error = ask(&model).unwrap_err();
+    assert!(prover::is_contradiction(&error), "{error}");
+}
