@@ -271,7 +271,8 @@ std::optional<TrialMark> RuleSelector::newMark(const Rule &R, bool WasPseudo) {
   if (!trialMarksRules() || MF.getRegInfo().isSSA())
     return std::nullopt;
   uint32_t Use = MF.getInfo<@ID@MachineFunctionInfo>()->Trial.NumUses++;
-  return TrialMark{Use, uint16_t(&R - std::begin(Rules)), 0, WasPseudo};
+  return TrialMark{Use, uint16_t(&R - std::begin(Rules)), 0, WasPseudo,
+                   /*IsNested=*/Mark.has_value()};
 }
 
 RuleSelector::Node RuleSelector::add(SelectNode N) {

@@ -108,18 +108,21 @@ private:
   }
 
   /// Calls Visit with the next marked instruction after I on each path, and with
-  /// null for a path that has none.
+  /// null for a path that has none. SkipNested leaves out copies that are inside
+  /// a rule.
   template <typename T>
   void next(const MachineBasicBlock &MBB, Position I,
-            SmallPtrSetImpl<const MachineBasicBlock *> &Seen, T Visit) const {
+            SmallPtrSetImpl<const MachineBasicBlock *> &Seen, bool SkipNested,
+            T Visit) const {
     for (; I != MBB.instr_end(); ++I)
-      if (const TrialMark *Mark = markOf(*I))
+      if (const TrialMark *Mark = markOf(*I);
+          Mark && !(SkipNested && Mark->IsNested))
         return Visit(Mark);
     if (MBB.succ_empty())
       return Visit(nullptr);
     for (const MachineBasicBlock *Successor : MBB.successors())
       if (Seen.insert(Successor).second)
-        next(*Successor, Successor->instr_begin(), Seen, Visit);
+        next(*Successor, Successor->instr_begin(), Seen, SkipNested, Visit);
   }
 
   const std::vector<TrialMark> *All;
@@ -233,7 +236,7 @@ bool @ID@TrialReport::runOnMachineFunction(MachineFunction &MF) {
       if (!Opcode)
         continue;
       SmallPtrSet<const MachineBasicBlock *, 8> Seen;
-      next(MBB, std::next(I), Seen, [&](const TrialMark *Next) {
+      next(MBB, std::next(I), Seen, !Mark->IsNested, [&](const TrialMark *Next) {
         if (Next && Next->Use == Mark->Use &&
             Next->Position == Mark->Position + 1)
           ++Follows;

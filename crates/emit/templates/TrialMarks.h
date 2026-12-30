@@ -22,6 +22,8 @@ struct TrialMark {
   uint8_t Position;
   /// Whether the rule stayed together in a pseudo-instruction.
   bool WasPseudo;
+  /// Whether this use is a copy between two instructions of another rule.
+  bool IsNested;
 };
 
 /// All marks of a function.
