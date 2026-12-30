@@ -316,7 +316,7 @@ The same day, all 14402 changed rules of the eight ISAs were tried on the final 
 
 The random tester found no mistake in the 480 either. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap, or swapped operands of an addition. No person has checked this. It shows no hole, but it is no proof that there is none.
 
-The same day, all hand-written rules of the eight ISAs, by then 622, were compared again with [the numbers of each rule as inputs](rules.md#random-inputs), without a contradiction: 619 were proved, and the same 3 stayed unknown. At least 1000 random inputs counted for each of them. So the solver had to find inputs only for rules that were written for this test. Every changed rule that random inputs had shown to be wrong before was found again.
+On 30 December 2026, all hand-written rules of the eight ISAs, by then 636, were compared again on the corrected prover, with [the numbers of each rule as inputs](rules.md#random-inputs), without a contradiction: 633 were proved, and the same 3 stayed unknown. At least 1000 random inputs counted for each of them. So the solver had to find inputs only for rules that were written for this test. On 29 December, before the prover was corrected, every changed rule that random inputs had shown to be wrong was found again with these inputs.
 
 Not built:
 

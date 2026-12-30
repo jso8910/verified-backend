@@ -204,7 +204,7 @@ A rule that was hardly tested must not look like one that passed. So there are t
 - **It applied to none of the inputs:** 5000 were skipped, and none passed.
 - **Nearly all inputs were skipped:** more than 1000 per requested pass, or more than 1000 per actual pass if the time runs out ([decision](decisions.md#random-inputs-and-the-prover)). The limit is one constant, `NEARLY_ALL` in `test.rs`.
 
-For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 622 hand-written rules, 257 skip nothing. All others except two on ARM skip at most 68 inputs for each one that passes. `add_inverted` skips 150, because its constant must fit after inverting all bits, and `add_too_high_first` skips 298, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM passes, because 50 is one of its numbers. With `if c - 20 == 30`, which contains no number near 50, nearly all inputs are skipped (measured on 29 December 2026).
+For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 636 hand-written rules, 259 skip nothing. All others except two on ARM skip at most 73 inputs for each one that passes. `add_inverted` skips 150, because its constant must fit after inverting all bits, and `add_too_high_first` skips 298, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM passes, because 50 is one of its numbers. With `if c - 20 == 30`, which contains no number near 50, nearly all inputs are skipped (measured on 30 December 2026).
 
 ## What is trusted
 
