@@ -370,33 +370,54 @@ fn some_short_rules() {
     run(&short_list(), Domains::One, 1, 10).check();
 }
 
-/// The prover once called each of these proved. The list and the choices of registers
-/// must still show that they are wrong, or the test above shows nothing.
+/// Each of these rules is wrong for one reason only. The short list and the choices of
+/// registers must still show that, or the test above shows nothing.
 #[test]
 fn former_mistakes_are_wrong() {
-    let mut wanted = vec![
+    // The prover once called these proved.
+    let former = [
         // It counted the old value of r2 as needed until the end, also where the
         // second instruction replaces it.
-        "MOV rd=$t ra=r2\n  ACC_AB rd=sp -> r2 ra=$a rb=$t",
+        "(and (sub (add sp r2) $a) 3) -> r2\n  MOV rd=$t ra=r2\n  ACC_AB rd=sp -> r2 ra=$a rb=$t",
         // It counted a fixed register as in use after its last use.
-        "ACC_A1 rd=r1 -> $dst ra=$a rb=$b",
+        "(and (sub (add r1 $b) $a) 3)\n  ACC_A1 rd=r1 -> $dst ra=$a rb=$b",
         // One value in two registers (Q180).
-        "NAR_AB rd=$dst ra=$a rb=$a",
+        "(and $a 3)\n  NAR_AB rd=$dst ra=$a rb=$a",
         // It did not ask about new registers for one instruction.
-        "IGN_DB rd=sp -> r1 ra=$a rb=$b",
+        "(and (sub $a $b) 3) -> r1\n  IGN_DB rd=sp -> r1 ra=$a rb=$b",
     ];
+    are_wrong(&short_list(), Domain::All, true, &former);
+    // Only if the generator lets `$dst` replace the `sp` that `ra` reads.
+    let replaced = "(add (and $a 3) (and r1 0))\n  IGN_SP rd=sp -> $t ra=sp\n  \
+                    CMP_SP rd=$a -> $dst ra=sp rb=$t";
+    are_wrong(&short_list(), Domain::All, false, &[replaced]);
+    // Only if the second instruction runs first. Then `$a` can be in `r1`.
+    let moved = "SUB_A1 rd=r2 ra=$a rb=$b\n  MOV rd=$u ra=r1";
+    let size = Size {
+        pairs: vec![[vec!["sub_a1"], vec!["mov"]]],
+        fixed: 2,
+        ..Size::all()
+    };
+    are_wrong(&size, Domain::Different("$a", "r1"), true, &[moved]);
+}
+
+/// Checks this for the first rule that ends with each text. `keeps_sp` is that of
+/// [`rules::choices::Compiler`].
+fn are_wrong(size: &Size, wanted_domain: Domain, keeps_sp: bool, wanted: &[&str]) {
+    let mut wanted = wanted.to_vec();
     let (machine, abi) = (toytiny::machine(), toytiny::abi());
     let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
     let cpu = Cpu::new(&model);
-    short_list().programs(|program| {
-        cases(&program, Domains::One, |term, domain| {
+    size.programs(|program| {
+        cases(&program, Domains::All, |term, domain| {
             let text = program.rule(term, domain);
-            let Some(index) = wanted.iter().position(|lines| text.ends_with(lines)) else {
+            let found = wanted.iter().position(|lines| text.ends_with(lines));
+            let Some(index) = found.filter(|_| domain == wanted_domain) else {
                 return;
             };
             let set = RuleSet::parse(&model, &text).expect("the rule check accepts it");
-            let runs = Runs::new(&cpu, &set.rules[0]);
-            // The usual thing is right for most registers, and the first pattern.
+            let mut runs = Runs::new(&cpu, &set.rules[0]);
+            runs.compiler.keeps_sp = keeps_sp;
             let truth = truth(&runs, &program, term, domain);
             assert!(matches!(truth, Truth::Wrong(_)), "{text}");
             wanted.remove(index);
