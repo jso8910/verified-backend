@@ -137,6 +137,57 @@ fn an_agent_can_use_every_tool() {
     });
 }
 
+/// Each refusal says what is wrong or what to do, and nothing is added.
+#[test]
+fn a_refusal_says_why() {
+    const EQ: &str =
+        "select eq\n  (eq $a $b)\n  XOR rd=$t ra=$a rb=$b\n  SLTIU rd=$dst ra=$t imm=1";
+    const XOR: &str = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+    const CONSTANT: &str = "select constant\n  (value #c)\n  LUI rd=$high \
+         imm=zext(c >> 16, 16)\n  ORI rd=$dst ra=$high imm=c & 0xffff";
+    with_run("refusals", |run, _| {
+        serve(run, |server| {
+            let a = client(server, "a");
+            let submit = |rules: &str| a.call("submit_rule", json!({ "rules": rules }));
+            let too_long = " ".repeat((64 << 10) + 1);
+            let names = (0..51).map(|i| ADD.replace("select add", &format!("select add{i}")));
+            let too_many = names.collect::<Vec<_>>().join("\n");
+            for (rules, expected) in [
+                (&*too_long, "at most 65536 are allowed. Submit it in parts"),
+                (&too_many, "at most 50 are allowed. Submit them in parts"),
+                ("; nothing", "there is no rule in the submission"),
+                (&ADD.replace("ADD", "PLUS"), "no instruction form `PLUS`"),
+            ] {
+                let error = submit(rules).unwrap_err();
+                assert!(error.contains(expected), "{error}");
+            }
+            let report = json!({ "kind": "general", "text": "x".repeat(10_001) });
+            let error = a.call("report_problem", report).unwrap_err();
+            assert!(error.contains("Say it in fewer words"), "{error}");
+
+            assert_eq!(run.rules().unwrap().trim(), "");
+            assert_eq!(submit(CONSTANT).unwrap()["is_done"], true);
+
+            // The compiler makes `ne` from `eq`, `xor` and a constant, so `eq` needs `xor`.
+            let alone = submit(EQ).unwrap();
+            assert_eq!(alone["is_done"], false);
+            let reason = alone["refused"][0].as_str().unwrap();
+            assert!(reason.starts_with("`ne` would break: "), "{reason}");
+            assert_eq!(run.rules().unwrap().trim(), CONSTANT);
+            let both = submit(&[EQ, XOR].join("\n\n")).unwrap();
+            assert_eq!(both["is_done"], true, "{both}");
+            assert_eq!(both["refused"], json!([]));
+
+            let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/tests/server/refusals/rules");
+            run.finish(&folder).unwrap();
+            let late = submit(ADD).unwrap();
+            assert_eq!(late["refused"], json!(["the run has ended"]));
+        })
+        .unwrap();
+    });
+}
+
 #[test]
 fn nobody_else_gets_an_answer() {
     with_run("nobody_else", |run, log| {

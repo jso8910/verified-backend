@@ -198,6 +198,19 @@ fn related(comparison: Comparison) -> [Comparison; 4] {
     ]
 }
 
+/// Which comparisons an entry for a branch or a `select` is about.
+fn one_is_enough(comparison: Comparison) -> String {
+    let all: BTreeSet<_> = related(comparison).into_iter().collect();
+    let names = all
+        .into_iter()
+        .map(|c| format!("`{}`", Operation::Compare(c).name()));
+    let names: Vec<_> = names.collect();
+    format!(
+        "For {}. A rule for one of them is enough.",
+        names.join(", ")
+    )
+}
+
 /// Whether the legalizer replaces this operation if there is no rule for it.
 fn is_replaced(operation: Operation) -> bool {
     match operation {
@@ -385,14 +398,13 @@ impl Wants<'_> {
             let compare = Operation::Compare(comparison);
             let name = format!("a branch on `{}`", compare.name());
             let pattern = format!("(branch {} @l)", general(compare));
-            let comment =
-                "A rule for the opposite comparison is enough, also with swapped operands.";
+            let comment = one_is_enough(comparison);
             self.add(
                 Section::Core,
                 Need::Branch(comparison),
                 &name,
                 &pattern,
-                comment,
+                &comment,
             );
         }
     }
@@ -425,12 +437,13 @@ impl Wants<'_> {
             let compare = Operation::Compare(comparison);
             let name = format!("`select` on `{}`", compare.name());
             let pattern = format!("(select {} $c $d)", general(compare));
+            let comment = format!("{} {has_branch}", one_is_enough(comparison));
             self.add(
                 Section::Optional,
                 Need::Select(comparison),
                 &name,
                 &pattern,
-                has_branch,
+                &comment,
             );
         }
     }
@@ -662,9 +675,10 @@ impl Wants<'_> {
                     if borrowed.is_empty() {
                         "The instructions may need one other register."
                     } else {
-                        "The instructions must not need another register. For a far jump, there \
-                         must be some that change nothing that can be in use, such as flags \
-                         between the instructions of another rule."
+                        "The instructions must not need another register. The compiler also does \
+                         this around a jump that is too far for one instruction. Flags that a \
+                         rule passes from one instruction to the next can be in use there, so at \
+                         least one rule for each distance must not change them."
                     }
                 );
                 self.frame(&name, &pattern, &comment, tasks);
@@ -723,8 +737,8 @@ impl Wants<'_> {
             free: Free::Only(others.to_vec(), Stage::AfterExpansion),
         });
         let comment = "A jump that is too far for one instruction needs it. The instructions may \
-                       need one other register. They must not change what can be in use, such as \
-                       flags between the instructions of another rule.";
+                       need one other register. Flags that a rule passes from one instruction to \
+                       the next can be in use there, so at least one rule must not change them.";
         let tasks = tasks.collect();
         self.frame("the address of a far jump", "(value @s)", comment, tasks);
     }
@@ -1277,6 +1291,18 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn says_which_comparisons_an_entry_is_for() {
+        for (comparison, names) in COMPARISONS.into_iter().zip([
+            "`eq`, `ne`",
+            "`ltu`, `leu`, `gtu`, `geu`",
+            "`lts`, `les`, `gts`, `ges`",
+        ]) {
+            let expected = format!("For {names}. A rule for one of them is enough.");
+            assert_eq!(one_is_enough(comparison), expected);
+        }
+    }
 
     /// A question that runs out of time must not look like a missing rule, neither
     /// for all rules together nor while they are left out one by one.

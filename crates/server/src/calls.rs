@@ -103,8 +103,8 @@ impl ServerHandler for Tools {
         let agent = parts.and_then(|parts| parts.headers.get(AGENT)?.to_str().ok());
         let agent = agent.unwrap_or_default().to_owned();
         let running = self.agents.begin(&agent, &request.name);
-        let running =
-            running.ok_or_else(|| ErrorData::invalid_request("this agent may not call", None))?;
+        let ended = "your work has ended, and the tools do not answer you any more. Stop here";
+        let running = running.ok_or_else(|| ErrorData::invalid_request(ended, None))?;
         let (answer, mut waiting) = oneshot::channel();
         let call = ToolCall {
             agent,
@@ -113,7 +113,8 @@ impl ServerHandler for Tools {
             answer,
             running,
         };
-        let ending = |_| ErrorData::internal_error("the server is ending", None);
+        let ending = "the run is stopping. Nothing was changed. Do not call again";
+        let ending = |_| ErrorData::internal_error(ending, None);
         self.calls.send(call).map_err(ending)?;
 
         // The first message goes out at once. With the MCP version of 2026-07-28, which
@@ -132,7 +133,12 @@ impl ServerHandler for Tools {
                 },
             }
         };
-        let answer = answer.unwrap_or_else(|_| Err("the server could not start the call".into()));
+        // Also if the call panicked, which `Run` prevents.
+        let answer = answer.unwrap_or_else(|_| {
+            let text = "the call did not work, perhaps because this computer is too busy. Look at \
+                        `work_list` to see whether something changed, and then try again";
+            Err(text.into())
+        });
         let result = match answer {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),

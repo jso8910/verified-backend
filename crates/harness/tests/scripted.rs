@@ -900,6 +900,9 @@ fn refuses_what_is_over_a_limit() {
         .unwrap();
     add(&bytes, "a", &[ADD, SUB, ";"]);
     add(&rules, "a", &[ADD]);
+    // The refused calls are in the log, and the run can still continue from it.
+    drop(bytes);
+    assert_eq!(names(&resume(model("toymin"), &folder)), ["add", "sub"]);
 }
 
 #[test]

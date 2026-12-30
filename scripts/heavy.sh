@@ -44,16 +44,24 @@ elif [[ -n ${VB_SMALL-} && -z ${VB_FIRST-} ]]; then
     export VB_SMALL
 else
     unset VB_SMALL
-    queue=queue place=slot priority=10 share=()
+    # Four times as much of the processors as everything that runs beside it.
+    queue=queue place=slot priority=10 share=(-p CPUWeight=400)
     [[ -z ${VB_FIRST-} ]] || queue=first-queue
     : "${VB_SLOTS:=2}" "${VB_MEMORY:=8G}"
 fi
 : "${VB_ROOT:=$HOME/Research/compiler/llvm-verified-backend}"
 
-[[ $# -gt 0 ]] || {
+case ${1-} in
+-h | --help)
+    # The comment at the top.
+    sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"
+    exit
+    ;;
+'' | -*)
     sed -n '4s/^# *//p' "$0" >&2
     exit 2
-}
+    ;;
+esac
 [[ -z ${VB_HEAVY-} ]] || exec "$@"
 export VB_HEAVY=1
 SECONDS=0
