@@ -570,7 +570,7 @@ Decided on 29 December 2026. Not built.
 
 ### The check at the end of each compilation
 
-Decided on 29 December 2026. Not built. A trial, whether the marks survive, comes before phase B. The check itself is built beside phase B, and is [finished before the first full run](#order-of-the-work-and-long-tests).
+Decided on 29 December 2026. Not built. A trial showed that [the marks survive](#details-of-the-marks). The check is built beside phase B, and is [finished before the first full run](#order-of-the-work-and-long-tests).
 
 **When it runs:** as the last pass, after delay slots are filled. Only printing comes later. The window that it watches is small: LLVM's passes that change registers are already done when a rule is expanded. After that come the placement of blocks, words near the code, long jumps, conditional branches and delay slots.
 
@@ -594,7 +594,16 @@ It takes what each instruction reads and writes from tables that come from the I
 
 **Always switched on,** if it costs at most 2% of `llc`'s time. If it is more, the designer decides again. Only this protects users, because our tests cannot contain their programs. The cost is also given as a share of the whole time of `clang -O2`. An estimate is 1 to 2% of `llc`'s time, because passes that go through every instruction once need about that much.
 
-**If a mark is lost,** the check cannot say anything about this rule. That is an internal error too, so that the safety net has no holes that nobody sees. The marks must survive when LLVM copies or moves an instruction, which needs a trial first. If they do not, it becomes a question again.
+**If a mark is lost,** the check cannot say anything about this rule. That is an internal error too, so that the safety net has no holes that nobody sees. LLVM keeps the marks when it copies or moves an instruction.
+
+#### Details of the marks
+
+Decided on 30 December 2026 (Q189 to Q192, passed on by vb-advisor). Not built. The trial for them is on the branch `trial-marks`. No mark was lost on toyshort, OpenRISC and ARM, and the compiled code stayed the same.
+
+- **Where the mark is:** in the "CFI type" of the instruction, a number that points into a table with the use, the rule and the position. LLVM uses this field only for calls, in a protection against attacks (KCFI). Our compiler does not support that: a program that asks for it gets a clear error, so a mark and a KCFI type never meet.
+- **Where LLVM merged equal code,** a rule can begin with its own instructions and continue with those of another use. The check follows each path and compares the instructions themselves. The table keeps those of each use, and the next one must be equal to the expected one, whatever its mark says. If this is much more work than expected, it becomes a question again. The check does not simply accept the same position of the same rule.
+- **If nothing is left of a rule,** the check accepts it, because LLVM's merging does this correctly. [The page about trust](trust.md) will say so. In addition, our tests compile some programs with this merging switched off (LLVM's `-enable-tail-merge=false`). There, a rule that is gone without a known reason is an error.
+- **LLVM's scheduler after register allocation stays off,** and a test makes sure of it. If a backend describes later how long instructions take, this becomes a question again, with the measured gain.
 
 **Before it is switched on:**
 
@@ -984,6 +993,7 @@ Three ways to prove a wrong rule were found on that day. The random tester accep
 - **For some of its inputs, the tester chooses new registers before each instruction,** and values that are equal may share one. Equal values are tried often. The tester has to refuse the wrong rules of all three kinds. How much slower it gets is measured first.
 - **The tester decides by itself which registers the compiler may choose.** It must not use the prover's code or its list of registers that are still needed. Otherwise it repeats the prover's mistakes, and finds none of this kind. Code that only runs an instruction with given registers may be shared.
 - **A test of the prover, not of each rule:** a toy ISA with very few registers, where an instruction does something else for one certain register and for two equal ones. The test goes through all short rules of one and two instructions, also those that name a fixed register or overwrite an input, and tries every choice of registers that the compiler could make. Whatever the prover calls proved must be right for all of them. It must find all known mistakes in the prover as it was before the corrections (first three, and four since Q180). It runs in `cargo test` if it takes less than about a minute, and otherwise on the list of long tests.
+- **The complete test asks the prover about all wrong rules, but only about every tenth right one** (30 December 2026, passed on by vb-advisor). The same holds for its large variant. A right rule that the prover refuses does no harm if it is rare, a wrong rule that it accepts does. The short list and the sample stay as they are.
 
 ### Mistakes found by a review of main
 
