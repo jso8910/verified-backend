@@ -110,7 +110,7 @@ An entry has one of three states:
 For every rewrite that LLVM can lead to, the list also checks the program that the rewrite is for, also with constants as operands. The compiler tries no other rule after a rewrite, so one that does not work breaks the entry, even if another rule covers it.
 
 - **Rewrites that never end** are an error, if the same rewrite happens again and again with the same constants.
-- **Rewrites that may end** are followed for 20 steps inside each other, and 40 for one question. After that the list could not decide. A required entry is then open, and its reason shows the chain of rewrites where it gave up. An optional entry only gets a warning with this chain. An example is an addition of a large constant that becomes many of small ones. So `vb generate` also refuses rules that are right but need more steps.
+- **Rewrites that may end** are followed for 20 steps inside each other, and 40 for one question. After that the list could not decide. A required entry is then open, and its reason shows the chain of rewrites where it gave up. An optional entry is then `undecided`, with the same reason, and `vb generate` accepts the rules. The rule where it gave up also gets a warning. An example is an addition of a large constant that becomes many of small ones. So `vb generate` also refuses rules that are right but need more steps.
 
 If a rule changes an operand in the middle of a pseudo-instruction, the operand must be copied there without changing anything else. This is no entry, because programs in general do not need this copy. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and says at the end why they [refuse](rules.md#what-the-tool-works-out-itself) the rules.
 
@@ -152,10 +152,10 @@ An entry has:
 | `name` | Such as `` `add` `` or `` a copy to `sp` ``. No two entries have the same one. |
 | `section` | `core`, `frame` or `optional` |
 | `is_required` | `true` or `false` |
-| `state` | `covered`, `open` or `broken` |
+| `state` | `covered`, `open`, `undecided` or `broken` |
 | `pattern` | What the pattern of a rule can look like. An entry can need several rules. |
 | `comment` | What a rule must take care of, or what happens without one |
-| `problem` | Why it is open or broken, with an example of a constant if there is one, or `null` |
+| `problem` | Why it is open, undecided or broken, with an example of a constant if there is one, or `null` |
 
 ### What it does not decide
 

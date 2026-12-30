@@ -582,7 +582,7 @@ fn rewrites_of_optional_operations_need_rules() {
     let problem = rotl.problem.as_deref().unwrap();
     assert!(problem.contains("shifts a number by"), "{problem}");
     // These end, but only after more steps than the list follows. A required entry is
-    // open then, and an optional one gets a warning. Both show where it gave up.
+    // open then, and an optional one is undecided. Both show where it gave up.
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n \
         (add (add $a 100000) #(c - 100000))\n";
     let open = errors(&model, &format!("{basic}\n{add}"));
@@ -602,6 +602,27 @@ fn rewrites_of_optional_operations_need_rules() {
     let warnings = warnings(&model, &all);
     let is_undecided = |w: &Warning| w.rule == "rotl_c" && w.text.contains(&chain);
     assert!(warnings.iter().any(is_undecided), "{warnings:?}");
+    let list = WorkList::new(&model, &RuleSet::parse(&model, &all).unwrap()).unwrap();
+    let rotl = list.entries.iter().find(|entry| entry.name == "`rotl`");
+    let rotl = rotl.unwrap();
+    assert_eq!(rotl.state, Coverage::Undecided);
+    let problem = rotl.problem.as_deref().unwrap();
+    let start = "not decided";
+    assert!(
+        problem.starts_with(start) && problem.contains("`rotl_c` 21 times"),
+        "{problem}"
+    );
+    let text = list.to_string();
+    let covered = text.lines().find(|line| line.starts_with("Covered: "));
+    assert!(!covered.unwrap().contains("`rotl`"), "{text}");
+    assert!(text.contains(&format!("  `rotl`: {problem}.")), "{text}");
+    // Something that surely fails is an error all the same.
+    let broken = format!("{all}\nrewrite rotl_7\n (rotl $a 7)\n (mul $a 128)\n");
+    let broken = errors(&model, &broken);
+    assert!(
+        broken.iter().any(|entry| entry.state == Coverage::Broken),
+        "{broken:?}"
+    );
 }
 
 /// The same for constants, symbols, comparisons and branches.

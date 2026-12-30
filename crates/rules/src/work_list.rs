@@ -67,6 +67,8 @@ pub enum Section {
 pub enum State {
     Covered,
     Open,
+    /// The list gave up on an optional entry. The compiler may work or never finish.
+    Undecided,
     /// The compiler uses rules for it, and these do not always work. This is an
     /// error, also for an optional entry.
     Broken,
@@ -91,7 +93,7 @@ impl Entry {
     /// Whether the compiler would fail for some program.
     pub fn is_error(&self) -> bool {
         match self.state {
-            State::Covered => false,
+            State::Covered | State::Undecided => false,
             State::Open => self.is_required,
             State::Broken => true,
         }
@@ -783,7 +785,9 @@ impl<'a> Review<'a> {
             return (State::Open, self.only_some(*operation));
         }
         let mut uses_branch = false;
-        // An optional entry that is not decided gets only a warning.
+        // A required entry that is not decided counts as open. For an optional one,
+        // something else can still be an error.
+        let mut why_undecided = None;
         let mut is_decided = |answer: &Answer, text: &str, constants: &[String]| {
             for case in &answer.undecided {
                 let last = case.chain.last().expect("one was not followed").clone();
@@ -794,7 +798,11 @@ impl<'a> Review<'a> {
             }
             match answer.undecided.first() {
                 Some(case) if wanted.entry.is_required => Err(gave_up(text, constants, case)),
-                _ => Ok(()),
+                Some(case) => {
+                    why_undecided.get_or_insert_with(|| gave_up(text, constants, case));
+                    Ok(())
+                }
+                None => Ok(()),
             }
         };
         let mut check = |answer: Result<Answer, String>, text: &str, constants: &[String]| {
@@ -828,11 +836,6 @@ impl<'a> Review<'a> {
                 && need.is_about(&rule.pattern)
                 && self.why_never_made(&rule.pattern, true).is_none()
         });
-        let covered = if uses_branch {
-            State::Open
-        } else {
-            State::Covered
-        };
         for (index, rule) in rewrites {
             if let Err(problem) = self.check_rewrite(index, &mut is_decided) {
                 return (
@@ -844,7 +847,12 @@ impl<'a> Review<'a> {
                 );
             }
         }
-        (covered, None)
+        let state = match (&why_undecided, uses_branch) {
+            (Some(_), _) => State::Undecided,
+            (None, true) => State::Open,
+            (None, false) => State::Covered,
+        };
+        (state, why_undecided)
     }
 
     /// Selects the program that a rewrite is for, also with constants as its
@@ -1011,6 +1019,15 @@ impl fmt::Display for WorkList {
             )?;
         }
         for entry in open {
+            if let Some(problem) = &entry.problem {
+                writeln!(f, "  {}: {problem}.", entry.name)?;
+            }
+        }
+        let undecided = self.entries.iter().filter(|e| e.state == State::Undecided);
+        for (index, entry) in undecided.enumerate() {
+            if index == 0 {
+                writeln!(f, "\nNot decided, and not required:")?;
+            }
             if let Some(problem) = &entry.problem {
                 writeln!(f, "  {}: {problem}.", entry.name)?;
             }
