@@ -143,6 +143,28 @@ fn only_the_same_rule_is_proved() {
             "{error}"
         );
 
+        // A rule of a run that somebody changes by hand is no longer from this run. So it
+        // needs the option for that too, and the code names it.
+        let mut from_run = file.clone();
+        for entry in &mut from_run.entries {
+            entry.origin = Origin::Llm("run-1".into());
+        }
+        let changed = RULES.replace("c < 100", "c < 101");
+        let only_unproved = Allowed {
+            hand_written: false,
+            ..UNPROVED
+        };
+        let check = |text: &str| allow(&from_run, model, &versions, text, only_unproved);
+        assert_eq!(check(RULES), Ok(String::new()));
+        assert_eq!(
+            check(&changed).unwrap_err(),
+            "add_constant: not from a run, so using it needs --allow-hand-written"
+        );
+        let note = allow(&from_run, model, &versions, &changed, UNPROVED).unwrap();
+        let hand_written = note.lines().find(|line| line.starts_with("HAND-WRITTEN"));
+        let hand_written = hand_written.unwrap();
+        assert!(hand_written.ends_with(": add_constant"), "{note}");
+
         // All reasons at once.
         let mut other = file.clone();
         other.entries.remove(0);

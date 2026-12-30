@@ -88,3 +88,34 @@ fn use_model<T>(
     let model = TargetModel::derive_within(&machine, &abi, question_limit);
     action(&model.map_err(|error| anyhow!("{isa}: {error}"))?, number)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::any::type_name;
+
+    use super::*;
+
+    /// With the wrong crate, a change of an ISA's own crate would leave its proofs valid.
+    #[test]
+    fn every_target_names_its_own_crate() {
+        // The compiler says which crate a function is from.
+        fn crate_of<F>(_: &F) -> String {
+            let name = type_name::<F>().split("::").next().unwrap();
+            name.replace('_', "-")
+        }
+        fn one<F: Fn() -> Machine>(machine: F) -> (String, String) {
+            (crate_of(&machine), machine().name)
+        }
+        let mut expected = vec![
+            one(isa_arm::machine),
+            one(isa_lanai::machine),
+            one(isa_or1k::machine),
+            one(isa_riscv::machine),
+        ];
+        let toys = toy_isas::all().into_iter();
+        expected.extend(toys.map(|(machine, _)| (crate_of(&toy_isas::all), machine.name)));
+        let targets = targets_with_crates().into_iter();
+        let targets: Vec<_> = targets.map(|(name, m, _)| (name.into(), m.name)).collect();
+        assert_eq!(targets, expected);
+    }
+}

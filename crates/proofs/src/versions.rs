@@ -25,14 +25,9 @@ impl Versions {
         isas.find(|isa| *isa == name)
             .ok_or_else(|| format!("no crate of an ISA is named {name}"))?;
         let source = isas.next().ok_or("the last crate has no hash")?;
-        // Without debug assertions, overflow in the tool itself could go unnoticed.
-        let checks = match cfg!(debug_assertions) {
-            true => "with debug assertions",
-            false => "without debug assertions",
-        };
         let z3 = prover::solver_version().split_whitespace();
         Ok(Self {
-            prover: hash_of(&[env!("VB_PROVER"), checks]),
+            prover: prover_hash(cfg!(debug_assertions)),
             isa: hash_of(&[source, &text_of(model.machine)]),
             abi: hash_of(&[&text_of(model.abi)]),
             // The file has one word for it.
@@ -52,6 +47,16 @@ impl Versions {
         let verb = if changed.len() == 1 { "has" } else { "have" };
         (!changed.is_empty()).then(|| format!("{} {verb} changed", changed.join(" and ")))
     }
+}
+
+/// Of the source code, and whether the tool runs with debug assertions. Without them,
+/// overflow in the tool itself could go unnoticed.
+fn prover_hash(has_debug_assertions: bool) -> String {
+    let checks = match has_debug_assertions {
+        true => "with debug assertions",
+        false => "without debug assertions",
+    };
+    hash_of(&[env!("VB_PROVER"), checks])
 }
 
 /// Everything in a value, because its type derives `Debug`.
@@ -77,8 +82,10 @@ mod tests {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let versions = Versions::new(&model, "toy-isas").unwrap();
+        assert_eq!(versions.prover, prover_hash(cfg!(debug_assertions)));
         let hash = hash_of(&[env!("VB_PROVER"), "with debug assertions"]);
-        assert_eq!(versions.prover, hash);
+        assert_eq!(prover_hash(true), hash);
+        assert_ne!(prover_hash(false), hash);
         assert_ne!(versions.prover, hash_of(&["", "with debug assertions"]));
         // All of it, in one word.
         let z3: Vec<_> = versions.z3.split('-').collect();
