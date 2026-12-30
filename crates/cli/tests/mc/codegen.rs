@@ -380,8 +380,8 @@ fn check_unreachable(model: &TargetModel, machine_number: u16, tools: &Tools) {
 /// cases undefined. This tries every form that calculates one register from two,
 /// also those that no rule uses. One of the two may be the result's register.
 ///
-/// If an instruction writes another register too, such as flags, LLVM moves it
-/// only if that is marked as dead, as it is in a rule.
+/// If an instruction writes another register too, such as flags, MachineCSE never
+/// moves it, and MachineLICM only if that is marked as dead, as it is in a rule.
 fn check_moves(model: &TargetModel, machine_number: u16, tools: &Tools) {
     let files = emit::emit(model, machine_number, None).unwrap();
     let description = &files["Target.td"];
@@ -407,10 +407,8 @@ fn check_moves(model: &TargetModel, machine_number: u16, tools: &Tools) {
         let opcode = names::opcode(form.form);
         let mut implicit = facts.implicit.iter();
         let writes = implicit.any(|(_, access)| access.write != Write::Never);
-        // An implicit register that is read has no value in the test's code.
-        let mut implicit = facts.implicit.iter();
-        let reads = implicit.any(|(_, access)| access.needs_old_value());
-        if form.form.side_effects.is_some() || reads {
+        // An implicit register that is only read has no value in the test's code.
+        if form.form.side_effects.is_some() || !writes && !facts.implicit.is_empty() {
             not_tried.push(opcode);
             continue;
         }
@@ -429,34 +427,30 @@ fn check_moves(model: &TargetModel, machine_number: u16, tools: &Tools) {
         let [result, first, second] = &classes.collect::<Vec<_>>()[..] else {
             panic!("{opcode} does not have three operands");
         };
-        // How often the instruction is there afterwards.
-        let count = |instruction: &str| {
+        let mut implicit = facts.implicit.iter();
+        let reads = implicit.any(|(_, access)| access.needs_old_value());
+        let is_defined = facts.undefined.is_empty();
+        let dead = instruction.replace("implicit-def ", "implicit-def dead ");
+        for (pass, instruction, moves) in [
+            ("machine-cse", instruction, is_defined && !writes),
+            ("machine-cse", &dead, is_defined && !writes),
+            ("early-machinelicm", instruction, is_defined && !writes),
+            ("early-machinelicm", &dead, is_defined && !reads),
+        ] {
             let mir = source
                 .replace("RESULT", result)
                 .replace("FIRST", first)
                 .replace("SECOND", second)
                 .replace("INSTRUCTION", instruction);
             let path = tools.write("checks.mir", &mir);
-            let run = tools.llc(&["-run-pass=machine-cse", "-o", "-"], &path);
+            let run = tools.llc(&[&format!("-run-pass={pass}"), "-o", "-"], &path);
             run.succeeded();
-            (
-                run.output.matches(&format!("{opcode} %0")).count(),
-                run.output,
-            )
-        };
-        if writes {
-            let (count, output) = count(instruction);
-            assert_eq!(count, 2, "{opcode} moved without a mark:\n{output}");
-            marked += 1;
+            let count = run.output.matches(&format!("{opcode} %0")).count();
+            assert_eq!(count, 2 - usize::from(moves), "{pass}:\n{}", run.output);
         }
-        let (count, output) = count(&instruction.replace("implicit-def ", "implicit-def dead "));
-        if facts.undefined.is_empty() {
-            assert_eq!(count, 1, "{opcode} did not move:\n{output}");
-            moved += 1;
-        } else {
-            assert_eq!(count, 2, "{opcode} moved:\n{output}");
-            kept += 1;
-        }
+        kept += usize::from(!is_defined);
+        moved += usize::from(is_defined && !reads);
+        marked += usize::from(is_defined && !reads && writes);
     }
     assert!(
         moved > 0,
@@ -465,7 +459,7 @@ fn check_moves(model: &TargetModel, machine_number: u16, tools: &Tools) {
     );
     println!(
         "{moved} calculations move before a check, {kept} with undefined cases do not. \
-         {marked} of them write another register, and move only if it is marked as dead"
+         {marked} of those that move write another register, which must be marked as dead"
     );
 }
 

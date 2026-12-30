@@ -99,7 +99,7 @@ Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are le
 
 ### Speed and size
 
-These tests also write the number of executed instructions and the size of each program to `*.quality` files. `scripts/compare-quality.sh BEFORE AFTER` compares two runs. Executed instructions are not time.
+These tests also write the number of executed instructions, the size and the [cycles](instruction-costs.md) of each program to `*.quality` files. `scripts/compare-quality.sh BEFORE AFTER` compares two runs. The cycles are an estimate, and the toy ISAs have none of their own: there, each instruction counts as one.
 
 ## What is trusted
 
