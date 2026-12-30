@@ -213,7 +213,7 @@ pub fn run(model: &TargetModel, steps: &[Step], values: &Values) -> Result<Vec<S
                 .flat_map(|word| (0..4).map(move |i| word.wrapping_add(i)));
             match (stop, bytes.find(|byte| values.memory.contains_key(byte))) {
                 (Stop::Skip(why), Some(byte)) => format!(
-                    "instruction {}: {why}, with a byte at {byte:#x}. Give another `{PC}`, or \
+                    "instruction {}: {why}: `memory` has a byte at {byte:#x}. Give another `{PC}`, or \
                      other addresses",
                     index + 1
                 ),

@@ -196,10 +196,10 @@ fn chooses_registers_that_the_instruction_can_have() {
             (
                 "LDR_I_PCREL rd=$dst offset=pool(c)",
                 &[("#c", 1), ("pc", 0x100)],
-                &[(0x106, "00")],
+                &[(0x106, "ff")],
             ),
             Err(
-                "instruction 1: a word near the code is in the place of other memory, with a byte \
+                "instruction 1: a word near the code is in the place of other memory: `memory` has a byte \
                  at 0x106. Give another `pc`, or other addresses",
             ),
         ),
