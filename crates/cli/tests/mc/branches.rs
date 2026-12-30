@@ -46,7 +46,7 @@ fn function(name: &str, constants: &[u32], stores: usize) -> String {
 
 /// LLVM turns a branch around if its target is too far away, or if this saves a
 /// jump. `-O0` leaves the first comparison of two alone.
-pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
+pub fn check_opposites(isa: &str, tools: &Tools) {
     let store = "  store volatile i32 %x, ptr @memory\n";
     let function = |name: &str, condition: &str| {
         let stores = store.repeat(200);
