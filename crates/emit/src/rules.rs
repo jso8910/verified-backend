@@ -248,7 +248,8 @@ impl Copying {
 /// the same one. Between the instructions of a pseudo-instruction, this must not destroy
 /// a value in flags, so there must be a copy that changes nothing else. The compiler never
 /// takes another one. Flags are never in use between the instructions of any other rule,
-/// or it would have a pseudo-instruction.
+/// or it would have a pseudo-instruction. No proved copy changes anything else: the prover
+/// refuses each instruction that writes a register of LLVM's without an operand for it.
 fn check_copies(
     model: &TargetModel,
     copying: &[Copying],
@@ -946,6 +947,15 @@ mod tests {
         // Nothing is copied.
         let fixed = "select add_to_r5\n  (add r5 $b) -> r5\n  ADD rd=r5 -> r5 rs=$b\n";
         assert!(result(&[fixed]).is_ok());
+        // Here, `$a` is, because the result has a fixed register.
+        let into = "select add_to_r5\n  (add $a $b) -> r5\n  ADD rd=$a -> r5 rs=$b\n";
+        assert!(result(&[into, COPY_ON_TOYSHORT]).is_ok());
+        let error = result(&[into]).expect_err("the copy is missing");
+        assert!(error.contains("copies `r0` to `r5`"), "{error}");
+        // `$a` can be in any register, and each needs a copy to any other one.
+        let first = "select copy_first\n  (copy r0)\n  MOV rd=$dst rs=r0\n";
+        let error = result(&[sum, first]).expect_err("a copy is missing");
+        assert!(error.contains("copies `r1` to `r0`"), "{error}");
     }
 
     #[test]

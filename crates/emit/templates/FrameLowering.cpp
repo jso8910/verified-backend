@@ -419,7 +419,8 @@ void @ID@InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                                 Register SrcReg, bool KillSrc,
                                 bool RenamableDest, bool RenamableSrc) const {
   // LLVM calls this while it expands pseudo-instructions, and does not look at
-  // what this inserts. No flag is in use between two of them.
+  // what this inserts. No flag is in use between two of them, and a proved rule
+  // changes no other register besides its result.
   copyRegister(MBB, MBBI, DL, SrcReg, DstReg, /*Flags=*/0,
                /*IsExpanding=*/true);
 }

@@ -207,9 +207,10 @@ fn check_windows(form: &Form) -> Result<(), String> {
 }
 
 /// Bit N of a register list must stand for register N, because the assembler and the
-/// disassembler take that for granted. So if the bit is set, the effects must use this
-/// register. They do not show the use of one that always has the same value. Then they must
-/// use no other register because of the bit.
+/// disassembler take that for granted. So some access of this register must happen only if
+/// the bit is set. This does not check that it happens whenever the bit is set. The effects
+/// do not show the use of a register that always has the same value. Then no access of
+/// another register may depend on the bit.
 fn check_lists(form: &Form, reached: &[Reached]) -> Result<(), String> {
     let reads = reached.iter().filter_map(|reached| match &reached.read {
         Read::Register { selector, .. } => Some((selector, reached.path.clone())),
@@ -236,9 +237,17 @@ fn check_lists(form: &Form, reached: &[Reached]) -> Result<(), String> {
                 depends = depends || form.implies(path, &listed)? && form.possible(path)?;
             }
             if depends == is_constant {
+                let reason = match is_constant {
+                    true => {
+                        "that register always has the same value, and the effects use another \
+                             one only if the bit is set"
+                    }
+                    false => "the effects have no use of that register that depends on the bit",
+                };
                 return Err(format!(
                     "operand `{}`: bit {bit} of a register list must stand for register {bit}, \
-                     but the effects do not use that register if the bit is set",
+                     but {reason}. Correct the effects, or do not describe the operand as a \
+                     register list",
                     operand.operand.name
                 ));
             }

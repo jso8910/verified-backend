@@ -388,8 +388,8 @@ struct Wants<'a> {
     /// Allocatable registers, one or two for each kind that the rules treat
     /// alike.
     any: Vec<ArchitecturalRegister>,
-    /// Those that the instruction for far jumps can name.
-    jump_registers: Vec<ArchitecturalRegister>,
+    /// See [`Self::borrowed`].
+    borrowed: Vec<Vec<ArchitecturalRegister>>,
     wanted: Vec<Wanted>,
 }
 
@@ -399,7 +399,7 @@ impl Wants<'_> {
         let mut wants = Wants {
             model,
             any: compiler.representatives(),
-            jump_registers: address_registers(model, from_ref(&model.idioms.jump_register))?,
+            borrowed: Self::borrowed(model)?,
             wanted: vec![],
         };
         wants.core();
@@ -535,24 +535,29 @@ impl Wants<'_> {
 
     /// The two registers that a far jump borrows: the first that its instruction can
     /// name, and the first other one. None of them is reserved. The frame pointer is, in
-    /// functions that need one, so there can be two choices.
-    fn borrowed(&self) -> Vec<Vec<ArchitecturalRegister>> {
-        let registers = &self.model.abi.registers;
+    /// functions that need one, so there can be two choices. No rule helps if there is
+    /// nothing for the address, so this is an error.
+    fn borrowed(model: &TargetModel) -> Result<Vec<Vec<ArchitecturalRegister>>, String> {
+        let possible = address_registers(model, from_ref(&model.idioms.jump_register))?;
+        let registers = &model.abi.registers;
         let choices = [false, true].map(|has_frame_pointer| {
             let roles = registers.roles.iter().map(|role| role.register);
             let free = roles.filter(|register| {
                 let is_reserved = has_frame_pointer && *register == registers.frame_pointer;
-                self.model.is_allocatable(*register) && !is_reserved
+                model.is_allocatable(*register) && !is_reserved
             });
             let free: Vec<_> = free.collect();
-            let mut names = free.iter().filter(|r| self.jump_registers.contains(r));
-            let address = names.next().copied();
-            let other = free.into_iter().find(|register| Some(*register) != address);
-            address.into_iter().chain(other).collect()
+            let mut names = free.iter().filter(|register| possible.contains(register));
+            let address = *names.next().ok_or(
+                "the jump through a register can only name the frame pointer, so far jumps are \
+                 impossible in functions that need it",
+            )?;
+            let other = free.into_iter().find(|register| *register != address);
+            Ok([address].into_iter().chain(other).collect())
         });
-        let mut choices = choices.to_vec();
+        let mut choices = choices.into_iter().collect::<Result<Vec<_>, String>>()?;
         choices.dedup();
-        choices
+        Ok(choices)
     }
 
     fn frame(&mut self, name: &str, pattern: &str, comment: &str, tasks: Vec<Task>) {
@@ -718,7 +723,7 @@ impl Wants<'_> {
             // use then.
             let mut borrowed = vec![];
             if register == "$a" {
-                borrowed = self.borrowed().concat();
+                borrowed = self.borrowed.concat();
                 let mut seen = HashSet::from([base]);
                 borrowed.retain(|register| seen.insert(*register));
             }
@@ -796,10 +801,8 @@ impl Wants<'_> {
         }
 
         // It jumps through the first of the registers that it borrows.
-        let choices = self.borrowed();
-        let choices = choices
-            .iter()
-            .filter_map(|registers| registers.split_first());
+        let choices = self.borrowed.iter();
+        let choices = choices.filter_map(|registers| registers.split_first());
         let tasks = choices.map(|(first, others)| Task {
             text: format!("in `{}`{FAR_JUMP}", self.name(*first)),
             tree: Tree::Symbol,

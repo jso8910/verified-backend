@@ -541,7 +541,6 @@ fn registers_beside_implicit_ones() {
     );
 }
 
-/// Each of these is wrong for a single constant.
 /// `r5` is the result, and LLVM allocates it to nothing else, so it has no value that the
 /// compiler gives to a rule. The prover must still follow what an instruction leaves there
 /// without an operand for it.
@@ -605,6 +604,7 @@ fn a_result_in_the_stack_pointer() {
     passes(toy(false), rule);
 }
 
+/// Each of these is wrong for a single constant.
 #[test]
 fn constants() {
     let cases = [
@@ -1867,19 +1867,34 @@ fn relocations_that_do_different_things() {
     assert!(reason.contains("do different things"), "{reason}");
 }
 
-/// An instruction that writes a register which LLVM may use for another value.
+/// An instruction that writes a register which LLVM may use for another value. The
+/// compiler relies on this for all code that it inserts after registers are chosen: it
+/// only looks at flags there. A copy is the most frequent one.
 #[test]
 fn implicit_writes_are_unsupported() {
-    let (mut machine, abi) = toymin();
-    let register = fixed_register(Register(3), 4);
-    let effect = Effect::write_register(register, constant(0, 32));
-    instruction(&mut machine, "add").effects.push(effect);
-    let rule = "select wrong\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
-    let answer = answer((machine, abi), rule);
-    let Ok(Answer::Unsupported(reason)) = &answer else {
-        panic!("{answer:?}");
-    };
-    assert!(reason.contains("`ADD` writes r3"), "{reason}");
+    let cases = [
+        (
+            "add",
+            "select sum\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b",
+            "`ADD` writes r5",
+        ),
+        (
+            "mov",
+            "select copy\n (copy $a)\n MOV rd=$dst ra=$a",
+            "`MOV` writes r5",
+        ),
+    ];
+    for (name, rule, expected) in cases {
+        passes(toymin(), rule);
+        let (mut machine, abi) = toymin();
+        let effect = Effect::write_register(fixed_register(Register(5), 4), constant(0, 32));
+        instruction(&mut machine, name).effects.push(effect);
+        let answer = answer((machine, abi), rule);
+        let Ok(Answer::Unsupported(reason)) = &answer else {
+            panic!("{answer:?}");
+        };
+        assert!(reason.contains(expected), "{reason}");
+    }
 }
 
 #[test]

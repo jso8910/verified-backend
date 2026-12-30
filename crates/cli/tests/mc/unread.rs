@@ -17,8 +17,8 @@ struct Block<'a> {
     number: &'a str,
     successors: Vec<&'a str>,
     live_ins: Vec<&'a str>,
-    /// The flags that something here wrote.
-    written: BTreeSet<&'a str>,
+    /// The flags that have a value here, from this block or as live-ins. A call leaves none.
+    valued: BTreeSet<&'a str>,
     /// The last write of each flag by a rule that nobody has read yet, and whether it is
     /// marked.
     open: BTreeMap<&'a str, (&'a str, bool)>,
@@ -32,9 +32,25 @@ fn block_number(text: &str) -> Option<&str> {
 }
 
 /// The mistakes at the ends of a function's blocks. Whoever reads a flag of another block
-/// has it as a live-in.
-fn wrong_ends(blocks: &[Block], problems: &mut Vec<String>) {
-    for block in blocks {
+/// has it as a live-in, and then every block before must leave a value there.
+fn wrong_ends(blocks: &[Block], flags: &BTreeSet<&str>, problems: &mut Vec<String>) {
+    for (index, block) in blocks.iter().enumerate() {
+        for flag in block.live_ins.iter().filter(|name| flags.contains(*name)) {
+            let mut before = blocks.iter();
+            let without = before.find(|other| {
+                other.successors.contains(&block.number) && !other.valued.contains(flag)
+            });
+            let from = match without {
+                Some(other) => format!("bb.{}", other.number),
+                // The caller gives no flags to a function.
+                None if index == 0 => "the caller".into(),
+                None => continue,
+            };
+            let number = block.number;
+            problems.push(format!(
+                "bb.{number} needs {flag}, but {from} gives it no value"
+            ));
+        }
         for (register, (write, is_dead)) in &block.open {
             let mut others = blocks.iter();
             let reader = others.find(|other| {
@@ -71,11 +87,13 @@ pub fn wrong_marks(abi: &Abi, printed: &str) -> Vec<String> {
         .filter(|(_, is_constant, width)| *is_constant || *width == 1)
         .map(|(name, is_constant, _)| (name, is_constant))
         .collect();
+    let flags = watched.iter().filter(|(_, is_constant)| !**is_constant);
+    let flags: BTreeSet<&str> = flags.map(|(name, _)| &**name).collect();
     let mut problems = vec![];
     let mut blocks: Vec<Block> = vec![];
     for line in printed.lines().chain(["# End"]) {
         if line.starts_with("# ") {
-            wrong_ends(&blocks, &mut problems);
+            wrong_ends(&blocks, &flags, &mut problems);
             blocks.clear();
         }
         if let Some(number) = block_number(line) {
@@ -90,6 +108,7 @@ pub fn wrong_marks(abi: &Abi, printed: &str) -> Vec<String> {
         };
         if let Some(registers) = line.trim().strip_prefix("liveins: ") {
             block.live_ins.extend(registers.split(", "));
+            block.valued.extend(&block.live_ins);
             continue;
         }
         if let Some(others) = line.trim().strip_prefix("successors: ") {
@@ -138,12 +157,21 @@ pub fn wrong_marks(abi: &Abi, printed: &str) -> Vec<String> {
                     write.trim()
                 ));
             }
-            if !block.written.contains(register) && !block.live_ins.contains(&register) {
+            if !block.valued.contains(register) {
                 problems.push(format!("{} reads {register} without a value", line.trim()));
             }
         }
+        // A call can change every flag. The mask names the registers that it keeps.
+        if text.contains("<regmask ") {
+            block.valued.clear();
+            for (register, (write, is_dead)) in std::mem::take(&mut block.open) {
+                if !is_dead {
+                    problems.push(format!("nobody reads {register}: {}", write.trim()));
+                }
+            }
+        }
         for (register, is_dead) in writes {
-            block.written.insert(register);
+            block.valued.insert(register);
             if let Some((write, false)) = block.open.remove(register) {
                 problems.push(format!("nobody reads {register}: {}", write.trim()));
             }
@@ -251,4 +279,17 @@ fn wrong_marks_are_found() {
     assert_eq!(across(&all_dead, 1, "$r_flag_z"), 0);
     // Without the live-in, the branch reads a flag without a value too.
     assert_eq!(across(&right, 2, "$r_r2"), 2);
+    // The comparison gives a value only to the flags that it writes.
+    let other = "I_CMP_R $r_r2, $r_r3, implicit-def dead $r_flag_n".to_string();
+    assert_eq!(across(&other, 2, "$r_flag_z"), 1);
+
+    // No flag keeps its value in a call.
+    let call = "CALL @f, <regmask $r_r7 $r_r8>, implicit-def $r_r1".to_string();
+    assert_eq!(count(&[all_dead, call.clone()]), 0);
+    assert_eq!(count(&[right.clone(), call.clone()]), 1);
+    assert_eq!(count(&[right.clone(), call.clone(), branch.clone()]), 2);
+    // A live-in neither, and the first block cannot have one.
+    let live = "liveins: $r_flag_z".to_string();
+    assert_eq!(count(&[live.clone(), branch.clone()]), 1);
+    assert_eq!(count(&[live, call, branch]), 2);
 }

@@ -102,11 +102,15 @@ fn emit_abi(model: &TargetModel, files: &mut Files) -> Result<(), String> {
     };
 
     // The rule check lets every rule change flags, even if the ABI reserves them. So LLVM
-    // must follow where they are in use, which it does not do for reserved registers.
+    // must follow where they are in use, which it does not do for reserved registers. One
+    // that always has the same value is never in use, and reading it needs no write before.
     let reserved = regs
         .roles
         .iter()
-        .filter(|role| role.preservation == Preservation::Reserved && role.register.width != 1)
+        .filter(|role| {
+            let is_flag = role.register.width == 1 && regs.constant(role.register).is_none();
+            role.preservation == Preservation::Reserved && !is_flag
+        })
         .map(names::register);
     let reserved_regs = qualify(arrays.add("MCPhysReg", reserved));
 
@@ -183,6 +187,8 @@ mod tests {
         Effect, Register, add, constant, fixed_register, read_fixed_register, read_memory, sub,
     };
 
+    use isa_abi::registers::RegisterRole;
+
     use super::*;
 
     /// A call that stores the return address below the stack pointer and does not move it.
@@ -232,6 +238,33 @@ mod tests {
             assert!(files.contains_key("FrameLowering.cpp"));
             assert!(!files["TargetMachine.cpp"].contains("dummy"));
         }
+    }
+
+    /// LLVM follows where flags are in use, but not a flag that always has the same value,
+    /// because no instruction writes it before others read it.
+    #[test]
+    fn reserves_a_flag_only_if_it_is_hard_wired() {
+        let mut toys = toy_isas::all().into_iter();
+        let (machine, abi) = toys.find(|(m, _)| m.name == "toyshort").unwrap();
+        let mut model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut abi = abi.clone();
+        let registers = &mut abi.registers;
+        let is_flag = |role: &&RegisterRole| role.register.width == 1;
+        let mut flag = registers.roles.iter().find(is_flag).unwrap().clone();
+        let flag_name = names::register(&flag);
+        flag.name = "hard_wired".into();
+        flag.aliases.clear();
+        flag.register.identifier = u8::MAX;
+        flag.register.identifier_width = 8;
+        registers.constants.push((flag.register, 0));
+        let hard_wired = names::register(&flag);
+        registers.roles.push(flag);
+        model.abi = &abi;
+        let mut files = Files::new();
+        emit(&model, &mut files).unwrap();
+        let header = &files["ABI.h"];
+        assert!(header.contains(&hard_wired), "{header}");
+        assert!(!header.contains(&flag_name), "{header}");
     }
 
     #[test]

@@ -74,3 +74,29 @@ pub fn address_registers(
     }
     Ok(possible)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call changes the register of the return address, which LLVM allocates on some
+    /// ISAs. So the address must be in another one.
+    #[test]
+    fn a_call_keeps_the_address_out_of_what_it_changes() {
+        let mut found = 0;
+        for (machine, abi) in toy_isas::all() {
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let Some(call) = &model.idioms.call_register else {
+                continue;
+            };
+            let changed = sequence(&model, call).unwrap().defs;
+            let possible = address_registers(&model, call).unwrap();
+            assert!(!possible.is_empty());
+            for register in changed {
+                found += usize::from(model.is_allocatable(register));
+                assert!(!possible.contains(&register), "{}", machine.name);
+            }
+        }
+        assert!(found > 0, "no call changes a register that LLVM allocates");
+    }
+}

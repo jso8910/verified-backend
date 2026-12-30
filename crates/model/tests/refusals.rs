@@ -97,7 +97,10 @@ fn lists_of_other_registers() {
         load(0..14, |bit| if bit == 8 { LINK } else { bit }),
         load(0..8, |bit| bit),
     ] {
-        refuse(&wrong, &["operand `list`", "bit 8", "register 8"]);
+        refuse(
+            &wrong,
+            &["operand `list`", "bit 8", "register 8", "no use of"],
+        );
     }
 
     // An access that never happens does not count.
@@ -124,7 +127,10 @@ fn lists_of_other_registers() {
     let right = store(|bit| bit);
     assert!(TargetModel::derive(&right.machine, &right.abi).is_ok());
     let wrong = store(|bit| if bit == 6 { 8 } else { bit });
-    refuse(&wrong, &["operand `list`", "bit 6", "register 6"]);
+    refuse(
+        &wrong,
+        &["operand `list`", "bit 6", "register 6", "use another"],
+    );
 }
 
 /// Calculates with registers that match the patterns only.

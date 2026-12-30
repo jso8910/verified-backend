@@ -2,7 +2,7 @@
 use std::{fs, path::Path, process::Command, sync::Mutex, time::Duration};
 
 use cli::{targets, with_model};
-use model::TargetModel;
+use model::{IdiomOperand, TargetModel};
 use rules::{
     RuleSet,
     work_list::{Section, State, WorkList},
@@ -140,14 +140,46 @@ fn a_rule_must_be_safe_for_the_stack_pointer() {
     .unwrap();
 }
 
+/// The frame pointer is reserved in functions that need one, so a jump that can name
+/// nothing else cannot go through a borrowed register there. No rule can help.
+#[test]
+fn a_far_jump_needs_another_register_than_the_frame_pointer() {
+    let (_, machine, abi) = cli::find_public("toyshort").unwrap();
+    let mut model = TargetModel::derive(&machine, &abi).unwrap();
+    let rules = marked(&model, &text("toyshort"));
+    let jump = &model.idioms.jump_register;
+    let mut operands = jump.operands.iter();
+    let index = operands.position(|operand| *operand == IdiomOperand::Argument);
+    let form = jump.form;
+    let mut limit_to = |numbers: &[u8]| {
+        let registers = &mut model.instructions[form].operands[index.unwrap()].registers;
+        registers.retain(|(_, register)| numbers.contains(&register.identifier));
+        assert_eq!(registers.len(), numbers.len());
+        WorkList::new(&model, &rules)
+    };
+    let fp = abi.registers.frame_pointer.identifier;
+    assert!(errors(&limit_to(&[fp - 1, fp]).unwrap()).is_empty());
+    let error = limit_to(&[fp]).err().unwrap();
+    assert!(error.contains("only name the frame pointer"), "{error}");
+}
+
 /// On Lanai, a call pushes 4 bytes, but the stack is aligned to 8. So the compiler needs
-/// one step of 4.
+/// one step of 4, down in the prologue and up in the epilogue.
 #[test]
 fn a_step_after_a_call_that_pushes() {
     let limited = "select add_low\n (add $a #c)\n if (c & 7) == 0\n \
                    ADD_RI_LO rs1=$a imm=c rd=$dst";
     let missing: &[_] = &["adding 4 to `sp`"];
-    check("lanai", &[(&["select add_low"], limited, missing)]);
+    let down = "select add_negative\n (add $a #c)\n if (c & 7) == 0\n \
+                SUB_RI_LO rs1=$a imm=-c rd=$dst";
+    let missing_down: &[_] = &["adding -4 to `sp`"];
+    check(
+        "lanai",
+        &[
+            (&["select add_low"], limited, missing),
+            (&["select add_negative"], down, missing_down),
+        ],
+    );
 }
 
 #[test]
