@@ -8,7 +8,7 @@ use isa_abi::{Abi, registers::Preservation};
 use isa_spec::{
     bit::Bit,
     evaluator::State,
-    isa_specification::fields_differ,
+    isa_specification::{ArchitecturalRegister, fields_differ},
     machine::Machine,
     semantic_matching::{BitWord, MachineState},
     syntax::OperandKind,
@@ -1108,15 +1108,30 @@ fn compiles_late(
     result: Option<usize>,
     free: &[usize],
 ) -> bool {
+    let result = result.map(|index| allocatable(model)[index]);
+    compiles_late_to(model, rules, operation, result, free)
+}
+
+fn allocatable(model: &TargetModel) -> Vec<ArchitecturalRegister> {
+    let registers = model.abi.registers.roles.iter().map(|role| role.register);
+    registers.filter(|r| model.is_allocatable(*r)).collect()
+}
+
+/// The same for any register as the result.
+fn compiles_late_to(
+    model: &TargetModel,
+    rules: &[&str],
+    operation: impl Fn([Tree; 2]) -> Tree,
+    result: Option<ArchitecturalRegister>,
+    free: &[usize],
+) -> bool {
     let set = RuleSet::parse(model, &rules.join("\n\n")).unwrap();
     let compiler = Compiler::new(model, &set).unwrap();
-    let registers = model.abi.registers.roles.iter().map(|role| role.register);
-    let registers: Vec<_> = registers.filter(|r| model.is_allocatable(*r)).collect();
+    let registers = allocatable(model);
     let values = [0, 1].map(|index| Tree::Value(Register::Physical(registers[index])));
     let free = free.iter().map(|index| registers[*index]).collect();
     let free = Free::Only(free, Stage::BeforeExpansion);
     let used = vec![true; set.rules.len()];
-    let result = result.map(|index| registers[index]);
     let answer = compiler.select(&used, operation(values), 0, None, result, &free);
     answer.unwrap().failed.is_empty()
 }
@@ -1169,6 +1184,49 @@ fn rewrites_share_values() {
     assert!(!compiles(&all, &[3, 4]));
 }
 
+/// A `select` can have a defined result although the value that it does not choose
+/// is undefined. So a rewrite of it calculates every value first, also one that it
+/// uses once. No other operation has this property.
+#[test]
+fn rewrites_of_a_select_calculate_all_values() {
+    // They are not right, but only the registers matter here.
+    let select = "rewrite select\n (select (eq $a $b) $c $b)\n (xor $c $b)";
+    let sub = "rewrite sub\n (sub $c $b)\n (xor $c $b)";
+    let and = "select and\n (and $a $b)\n AND_R rd=$dst rn=$a rm=$b";
+    let xor = "select xor\n (xor $a $b)\n EOR_R rd=$dst rn=$a rm=$b";
+    let both = "select both\n (xor (and $a $b) $c)\n AND_R rd=$t rn=$a rm=$b\n \
+         EOR_R rd=$dst rn=$t rm=$c";
+    let conjunction = |values: [Tree; 2]| Tree::operation(Operation::Binary(Binary::And), values);
+    let choice = |[a, b]: [Tree; 2]| {
+        let equal = Tree::operation(Operation::Compare(Comparison::Eq), [a.clone(), b.clone()]);
+        let chosen = conjunction([a, b.clone()]);
+        Tree::operation(Operation::Select, [equal, chosen, b])
+    };
+    let difference = |[a, b]: [Tree; 2]| subtraction([conjunction([a, b.clone()]), b]);
+    let free = &[3, 4];
+    assert!(!compiles_late(
+        arm(),
+        &[select, both, xor],
+        choice,
+        Some(2),
+        free
+    ));
+    assert!(compiles_late(
+        arm(),
+        &[select, both, xor, and],
+        choice,
+        Some(2),
+        free
+    ));
+    assert!(compiles_late(
+        arm(),
+        &[sub, both, xor],
+        difference,
+        Some(2),
+        free
+    ));
+}
+
 /// Before a pseudo-instruction, LLVM copies a register of the pattern that it
 /// changes. Its own instructions then need no other copy.
 #[test]
@@ -1197,6 +1255,39 @@ fn a_pseudo_instruction_keeps_registers_apart() {
     assert!(!compiles(0));
     assert!(!compiles(1));
     assert!(compiles(2));
+}
+
+/// Registers of a rule that share an operand of the pseudo-instruction are one
+/// register. If it is the stack pointer, it must keep its value while the rule
+/// needs it, and each instruction must be able to name it.
+#[test]
+fn registers_of_one_operand_are_the_same() {
+    let model = arm();
+    let sp = model.abi.registers.stack_pointer;
+    let compiles = |instructions: &str, result, free: &[usize]| {
+        let rule = format!(
+            "select add\n (add sp #c)\n {instructions}\n \
+             ADD_I_COND rd=$t -> $dst rn=$t imm=c cond=eq"
+        );
+        let sum = |_| {
+            let number = Tree::constant(Number::Literal(8)).unwrap();
+            Tree::operation(
+                Operation::Binary(Binary::Add),
+                [Tree::Value(Register::Physical(sp)), number],
+            )
+        };
+        compiles_late_to(model, &[&rule], sum, result, free)
+    };
+    let other = Some(model.abi.registers.roles[2].register);
+    let copied = "MOV_R rd=$t rm=sp\n CMP_R rn=$t rm=$t";
+    assert!(compiles(copied, Some(sp), &[]));
+    assert!(compiles(copied, other, &[]));
+    let overwritten = "MOV_I rd=$t imm=0\n CMP_R rn=sp rm=sp";
+    assert!(!compiles(overwritten, Some(sp), &[3]));
+    assert!(compiles(overwritten, other, &[]));
+    let multiplied = "MOV_I rd=$one imm=1\n MUL rd=$t rm=sp rs=$one\n CMP_R rn=$one rm=$one";
+    assert!(!compiles(multiplied, Some(sp), &[3, 4]));
+    assert!(compiles(multiplied, other, &[3]));
 }
 
 /// Before the first instruction of a rule, none of its values is in flags yet.
