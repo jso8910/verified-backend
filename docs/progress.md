@@ -140,10 +140,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q272](questions.md#q272-four-details-of-the-changes-from-the-practice-run-and-the-words-nothing-fits) | Points 1 to 4: the merge of #70, so the next run with an LLM. Point 5: the merge of the search, so the run with only the search |
-| [Q273](questions.md#q273-what-counts-as-floating-point-a-correction-of-q271) | The merge of #74, so `compile` and the first full run. Not the run with only the search |
+None is open.
 
 ## 3. Instructions
 
@@ -1091,6 +1088,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026: Q267: [`compile` can wait](decisions.md#details-of-the-selection-harness) for a new build of LLVM. Passed on by vb-advisor: "yes 267 is good"
 - 30 December 2026: Q268 to Q270, all as recommended: [the search inside a run](decisions.md#the-search-inside-a-run). Passed on by vb-advisor: "yes all good" (Q268, Q269) and "all parts are good" (Q270). vb-advisor told the designer that point 1 of Q270 changes an earlier decision: all found rules stay, not only the cheapest for each entry.
 - 30 December 2026: Q271, a for all five points: [which programs count, and how the hidden half is chosen](decisions.md#test-programs), with two additions by vb-advisor that the designer saw. Also the plan for [a trial of a stochastic search](decisions.md#the-search-inside-a-run), an idea of the designer. About both, passed on by vb-advisor: "sure all sounds good"
+- 30 December 2026: Q272, 1 b and a for the others: [four details after the practice run](decisions.md#details-of-the-selection-harness), and what "nothing fits" means. Q273 a: [what counts as floating point](decisions.md#test-programs), which corrects Q271, because that question left out a fact. Passed on by vb-advisor: "Qs sound good"
 
 ## 5. Merged pull requests
 
