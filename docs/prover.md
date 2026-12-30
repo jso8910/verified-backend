@@ -254,7 +254,7 @@ The second one replaces `(divu $a $b)` by `(divu (sub $a (remu $a $b)) $b)`.
 An attempt has one of four answers, and only the first one lets a rule be used:
 
 - **Proved.**
-- **Wrong**, with a counterexample: registers, constants, memory, and what each side gave. It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
+- **Wrong**, with a counterexample: registers, constants, memory, what each side gave, and whether the rule fails [as separate instructions or as one pseudo-instruction](#which-registers-a-proof-is-about). It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
 - **Unknown**, because of a timeout. [Whole numbers](#bits-first-then-whole-numbers) were tried too. The other [steps for timeouts](decisions.md#proof-timeouts-) are not built.
 - **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
 

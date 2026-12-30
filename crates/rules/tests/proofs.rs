@@ -23,7 +23,7 @@ use rules::{
     operation::{OPERATIONS, Operation},
     registers::Registers,
     stack_pointer,
-    test::{About, Failure, Inputs, test, test_within},
+    test::{About, Failure, INSERTED_AS_ONE, INSERTED_SEPARATELY, Inputs, test, test_within},
 };
 
 use common::{
@@ -150,7 +150,12 @@ fn one_value_in_two_registers() {
     );
     is_wrong(
         answer(only_same(), two_steps),
-        &["gives 0x0 instead of", "(`ra`), $t in", "(`rb`)"],
+        &[
+            "gives 0x0 instead of",
+            INSERTED_SEPARATELY,
+            "(`ra`), $t in",
+            "(`rb`)",
+        ],
     );
     // A register that the rule names itself stays that one. If a target allows LLVM to
     // replace operands, which ours do not, only those from a virtual register can get the
@@ -1121,6 +1126,31 @@ fn results_that_are_never_the_stack_pointer() {
     assert_eq!(never_of!("toyflags", toyflags()), "");
     assert_eq!(never_of!("toymin", toymin()), "");
     assert_eq!(never_of!("toyshort", toyshort()), "");
+}
+
+/// An example says which of the two ways to insert a rule failed, from random inputs and
+/// from the solver.
+#[test]
+fn an_example_says_how_the_rule_is_inserted() {
+    let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    // This question is only about one register for each value.
+    let text = include_str!("../../../tests/unproved-rules/arm7tdmi.rules");
+    let set = RuleSet::parse(&model, text).unwrap();
+    let rule = set
+        .rules
+        .iter()
+        .find(|rule| rule.name == "add_late")
+        .unwrap();
+    let tested = test_within(&model, rule, About::StackPointer, RUNS, Duration::MAX);
+    let solved = prover::solve(&model, rule, About::StackPointer, LIMIT);
+    let (Err(Failure::Example(tested)), Ok(Answer::Wrong(solved))) = (&tested, &solved) else {
+        panic!("{tested:?} {solved:?}");
+    };
+    for example in [tested, solved] {
+        assert!(example.contains(INSERTED_AS_ONE), "{example}");
+        assert!(!example.contains(INSERTED_SEPARATELY), "{example}");
+    }
 }
 
 /// The compiler copies the old value of a changed operand first.

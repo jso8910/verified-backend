@@ -11,7 +11,7 @@ use prover::{Answer, NEVER, contradiction, solve};
 use rules::{
     Rule, RuleSet,
     stack_pointer::is_open,
-    test::{About, Failure, Inputs, test_within},
+    test::{About, Failure, INSERTED_SEPARATELY, Inputs, test_within},
 };
 
 pub const RUNS: usize = 1000;
@@ -105,10 +105,11 @@ fn both_about(
     }
 }
 
-/// Whether random inputs alone show that a rule is wrong. The error is another answer.
+/// Whether random inputs alone show that a rule is wrong. It must be wrong only for new
+/// registers for each instruction. The error is another answer.
 pub fn is_refused_by_tester(model: &TargetModel, rule: &Rule, runs: usize) -> Result<(), String> {
     match test_within(model, rule, About::Rule, runs, Duration::MAX) {
-        Err(Failure::Example(_)) => Ok(()),
+        Err(Failure::Example(example)) if example.contains(INSERTED_SEPARATELY) => Ok(()),
         other => Err(format!("the random tester says {other:?} about {rule:?}")),
     }
 }

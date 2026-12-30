@@ -50,6 +50,11 @@ const ATTEMPTS: usize = 5000;
 /// passes. The hand-written rules skip up to 268, see `docs/rules.md`.
 const NEARLY_ALL: usize = 1000;
 
+/// In an example, how the compiler inserts the rule: with one register for each value,
+/// or with new ones for each instruction.
+pub const INSERTED_AS_ONE: &str = "inserted as one pseudo-instruction";
+pub const INSERTED_SEPARATELY: &str = "inserted as separate instructions";
+
 /// How often the compiler chooses new registers for each instruction. For all
 /// hand-written rules together, with 1,000 inputs each, the tester then took 95 s of
 /// processor time, and 102 s when each value always had one register.
@@ -576,6 +581,13 @@ impl Run<'_> {
         });
         for (address, value) in &self.loaded {
             inputs.push(format!("{value:#x} in memory at {address:#x}"));
+        }
+        // A rule must be right in both ways, and can be wrong in only one.
+        if !self.rule.steps().is_empty() {
+            inputs.push(match case.registers {
+                Chosen::ForEachValue(_) => INSERTED_AS_ONE.into(),
+                Chosen::ForEachOperand(_) => INSERTED_SEPARATELY.into(),
+            });
         }
         let code_at = |placement: &Placement| format!("code at {:#x}", placement.address);
         match &case.registers {
