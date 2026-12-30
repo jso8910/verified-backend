@@ -26,10 +26,13 @@ use rules::{
     operation::{OPERATIONS, Operation},
     registers::Registers,
     stack_pointer,
-    test::{About, Failure, Inputs, test, test_within},
+    test::{About, Failure, INSERTED_AS_ONE, INSERTED_SEPARATELY, Inputs, test, test_within},
 };
 
-use common::{LIMIT, RUNS, Target, fails, instruction, passes, toyflags, toymin, toyshort};
+use common::{
+    LIMIT, RUNS, Target, fails, instruction, is_refused_by_tester, passes, toyflags, toymin,
+    toyshort,
+};
 
 /// The prover's answer about one rule.
 #[track_caller]
@@ -44,6 +47,13 @@ fn answer_in(model: &TargetModel, text: &str) -> Result<Answer, String> {
         panic!("one rule at a time: {text}");
     };
     prove(model, rule, LIMIT)
+}
+
+/// Whether random inputs alone show that this rule is wrong.
+fn refused_by_tester((machine, abi): &common::Toy, text: &str) -> Result<(), String> {
+    let model = TargetModel::derive(machine, abi).expect("the toys are supported");
+    let set = RuleSet::parse(&model, text).expect(text);
+    is_refused_by_tester(&model, &set.rules[0], RUNS)
 }
 
 /// The counterexample must contain all of these texts.
@@ -131,13 +141,24 @@ fn one_value_in_two_registers() {
     let one_step = "select one_step\n (shl $a 1)\n ADD rd=$dst ra=$a rb=$a";
     let two_steps = "select two_steps\n (shl (xor $a 1) 1)\n XORI rd=$t ra=$a imm=1\n \
                      ADD rd=$dst ra=$t rb=$t";
+    // Q180. Random inputs alone show it too.
+    let mut missed = vec![];
+    let mut try_tester =
+        |toy: common::Toy, text| missed.extend(refused_by_tester(&toy, text).err());
+    try_tester(only_same(), one_step);
+    try_tester(only_same(), two_steps);
     is_wrong(
         answer(only_same(), one_step),
         &["gives 0x0 instead of", "(`ra`), $a in", "(`rb`)"],
     );
     is_wrong(
         answer(only_same(), two_steps),
-        &["gives 0x0 instead of", "(`ra`), $t in", "(`rb`)"],
+        &[
+            "gives 0x0 instead of",
+            INSERTED_SEPARATELY,
+            "(`ra`), $t in",
+            "(`rb`)",
+        ],
     );
     // A register that the rule names itself stays that one. If a target allows LLVM to
     // replace operands, which ours do not, only those from a virtual register can get the
@@ -156,6 +177,7 @@ fn one_value_in_two_registers() {
     let old = read_register_field("rd", 32);
     let with_old = |same: Expr| with(select(same, add(old.clone(), sum.clone()), old.clone()));
     let tied = "select tied\n (add (shl $a 1) $a)\n ADD rd=$a -> $dst ra=$a rb=$a";
+    try_tester(with_old(same.clone()), tied);
     is_wrong(
         answer(with_old(same.clone()), tied),
         &["(`ra`), $a in", "(`rb`), $dst in"],
@@ -171,8 +193,10 @@ fn one_value_in_two_registers() {
         (machine, abi)
     };
     let only_high = narrow(select(is_high, sum.clone(), constant(0, 32)));
+    try_tester(only_high.clone(), one_step);
     is_wrong(answer(only_high, one_step), &["gives 0x0 instead of"]);
     passes(narrow(sum), one_step);
+    assert!(missed.is_empty(), "{missed:#?}");
 }
 
 /// The compiler copies `sp` to `r5` before the instruction. `$b` can be there too if it
@@ -347,8 +371,11 @@ fn registers_that_are_free() {
         (machine, abi)
     };
     let mut proved = vec![];
+    let mut missed = vec![];
     let mut try_rule = |toy: common::Toy, name: &str, rule: &str| {
-        let answer = answer(toy, &format!("select wrong\n {rule}"));
+        let text = format!("select wrong\n {rule}");
+        missed.extend(refused_by_tester(&toy, &text).err());
+        let answer = answer(toy, &text);
         match &answer {
             Ok(Answer::Wrong(example)) => assert!(example.contains(name), "{example}"),
             Ok(Answer::Proved) => proved.push(rule.to_owned()),
@@ -382,6 +409,7 @@ fn registers_that_are_free() {
     let rule = "(add (add $a (and (divu 1 (xor r5 $a)) 0)) $b)\n ADD rd=$dst ra=$a rb=$b";
     try_rule(toy, "$a in r5", rule);
     assert!(proved.is_empty(), "wrong rules are proved: {proved:#?}");
+    assert!(missed.is_empty(), "{missed:#?}");
 }
 
 /// The first ADD is wrong if `$b` is in r5. After it, r5 has the value again that the
@@ -602,6 +630,29 @@ fn a_result_in_the_stack_pointer() {
         &["gives 0x0 instead of", "$dst in r14"],
     );
     passes(toy(false), rule);
+}
+
+/// A copy to a register that is always 0 is lost, so the instruction reads 0 there.
+#[test]
+fn a_copy_to_a_register_that_is_always_0() {
+    let (mut machine, abi) = (toy_isas::toymixed::machine(), toy_isas::toymixed::abi());
+    let sum = add(
+        read_register_field("rd", 32),
+        read_register_field("rs1", 32),
+    );
+    let writes = Effect::write_register(fixed_register(Register(5), 5), sum);
+    instruction(&mut machine, "cmovz").effects.push(writes);
+    let rule =
+        |pattern: &str| format!("select it\n {pattern} -> r5\n CMOVZ rd=$a -> r0 rs1=$b rs2=$b");
+    let toy = (machine, abi);
+    passes(toy.clone(), &rule("(add $b (and $a 0))"));
+    // It is wrong in both ways.
+    let tested = toy.clone().with(|model| {
+        let set = RuleSet::parse(model, &rule("(add $a $b)")).unwrap();
+        test(model, &set.rules[0], RUNS)
+    });
+    assert!(matches!(tested, Err(Failure::Example(_))), "{tested:?}");
+    is_wrong(answer(toy, &rule("(add $a $b)")), &["$a = "]);
 }
 
 /// Each of these is wrong for a single constant.
@@ -1217,6 +1268,31 @@ fn results_that_are_never_the_stack_pointer() {
         ";
     let arm = (isa_arm::machine(), isa_arm::abi::aapcs32());
     assert_eq!(never(arm, reading), "late_sp odd_add");
+}
+
+/// An example says which of the two ways to insert a rule failed, from random inputs and
+/// from the solver.
+#[test]
+fn an_example_says_how_the_rule_is_inserted() {
+    let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    // This question is only about one register for each value.
+    let text = include_str!("../../../tests/unproved-rules/arm7tdmi.rules");
+    let set = RuleSet::parse(&model, text).unwrap();
+    let rule = set
+        .rules
+        .iter()
+        .find(|rule| rule.name == "add_late")
+        .unwrap();
+    let tested = test_within(&model, rule, About::StackPointer, RUNS, Duration::MAX);
+    let solved = prover::solve(&model, rule, About::StackPointer, LIMIT);
+    let (Err(Failure::Example(tested)), Ok(Answer::Wrong(solved))) = (&tested, &solved) else {
+        panic!("{tested:?} {solved:?}");
+    };
+    for example in [tested, solved] {
+        assert!(example.contains(INSERTED_AS_ONE), "{example}");
+        assert!(!example.contains(INSERTED_SEPARATELY), "{example}");
+    }
 }
 
 /// The compiler copies the old value of a changed operand first.

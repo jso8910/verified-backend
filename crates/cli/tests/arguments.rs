@@ -161,7 +161,8 @@ fn shows_rules_that_were_hardly_tested() {
     for (condition, hidden) in [
         ("c == 50", few),
         (
-            "c == 1234",
+            // With 1234, one of the first 5,000 inputs applies by chance.
+            "c == 1235",
             "it could not be tested, because it applied to none of the random inputs: 0 passed, ",
         ),
     ] {

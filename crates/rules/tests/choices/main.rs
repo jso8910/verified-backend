@@ -4,6 +4,8 @@
 //! Which choices there are is in `docs/register-choices.md`, and does not come from
 //! the prover. If the prover calls a rule proved, each of these runs must be right.
 //! So this can find mistakes of a kind that nobody knows yet.
+#[path = "../common/mod.rs"]
+mod common;
 mod programs;
 mod runs;
 
@@ -23,6 +25,7 @@ use rules::{
 };
 use toy_isas::toytiny;
 
+use common::{RUNS, is_refused_by_tester};
 use programs::{Domain, Program, Size, Term};
 use runs::{Cpu, Every, Mistake, Runs, show_all};
 
@@ -436,6 +439,34 @@ fn instructions_keep_an_order_that_matters() {
     check(implicit, &[[0, 1]], true);
 }
 
+/// LLVM can copy the value of a fixed register before an earlier instruction, and then
+/// use the register for something else. Not if a later instruction reads it there.
+#[test]
+fn a_copy_of_a_fixed_register_can_move_up() {
+    let (machine, abi) = (toytiny::machine(), toytiny::abi());
+    let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
+    // Whether `$a` can replace another value in `r1` for the first instruction.
+    let is_free = |into: &str, later: &str| {
+        let text = format!("select it\n  (add $a r1){into}\n  MOV rd=$t ra=$a\n  {later}");
+        let set = RuleSet::parse(&model, &text).expect("the rule check accepts it");
+        let compiler = Compiler::new(&model, &set.rules[0]);
+        let value = |place: &Place| match place {
+            Place::Fixed(_) => 1,
+            Place::Virtual(_) => 2,
+        };
+        let r1 = place(&model, "r1");
+        Every::first(|every| {
+            let chosen = compiler.separate(&[0, 1], 0, value, every)?;
+            (chosen[1].map(Place::Fixed).as_ref() == Some(&r1)).then_some(())
+        })
+        .is_some()
+    };
+    assert!(is_free("", "ACC_AB rd=r1 -> $dst ra=$t rb=$t"));
+    assert!(!is_free("", "ACC_AB rd=r1 -> $dst ra=r1 rb=$t"));
+    assert!(!is_free("", "SUB_AB rd=$dst ra=r1 rb=$t"));
+    assert!(!is_free(" -> r1", "ACC_AB rd=r1 -> r1 ra=$t rb=$t"));
+}
+
 /// If an operand is in the stack pointer already, the generated compiler lets the result
 /// replace it there, although the instruction still reads the stack pointer.
 #[test]
@@ -513,6 +544,7 @@ fn former_mistakes_are_wrong() {
 /// [`rules::choices::Compiler`].
 fn are_wrong(size: &Size, wanted_domain: Domain, keeps_sp: bool, wanted: &[&str]) {
     let mut wanted = wanted.to_vec();
+    let mut missed = vec![];
     let (machine, abi) = (toytiny::machine(), toytiny::abi());
     let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
     let cpu = Cpu::new(&model);
@@ -531,11 +563,13 @@ fn are_wrong(size: &Size, wanted_domain: Domain, keeps_sp: bool, wanted: &[&str]
             if keeps_sp {
                 let answer = prover::prove(&model, &set.rules[0], LIMIT);
                 assert!(matches!(answer, Ok(Answer::Wrong(_))), "{text}\n{answer:?}");
+                missed.extend(is_refused_by_tester(&model, &set.rules[0], RUNS).err());
             }
             wanted.remove(index);
         });
     });
     assert!(wanted.is_empty(), "not in the list: {wanted:?}");
+    assert!(missed.is_empty(), "{missed:#?}");
 }
 
 #[test]

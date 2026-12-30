@@ -24,14 +24,19 @@ use isa_spec::{
     syntax::OperandKind,
 };
 use model::{TargetModel, Write, places::selector};
-use rand::{RngExt, SeedableRng, rngs::StdRng};
+use rand::{
+    RngExt, SeedableRng,
+    rngs::StdRng,
+    seq::{IndexedRandom, IteratorRandom},
+};
 
 use crate::{
     Action, Node, Operand, Place, PoolValue, Rule, Step,
     check::pool_address,
+    choices::{Assignment, Compiler, Pick, SameName},
     number::{Constants, Number},
     operation::Meaning,
-    registers::{Assignment, Registers, given},
+    registers::Registers,
     select::{operand_value, placeholder},
     stack_pointer::{can_be_end, is_safe},
     tree::{Access, Side, Source, describe},
@@ -44,6 +49,16 @@ const ATTEMPTS: usize = 5000;
 /// Nearly all inputs are skipped if there are more than this many for each one that
 /// passes. The hand-written rules skip up to 268, see `docs/rules.md`.
 const NEARLY_ALL: usize = 1000;
+
+/// In an example, how the compiler inserts the rule: with one register for each value,
+/// or with new ones for each instruction.
+pub const INSERTED_AS_ONE: &str = "inserted as one pseudo-instruction";
+pub const INSERTED_SEPARATELY: &str = "inserted as separate instructions";
+
+/// How often the compiler chooses new registers for each instruction. This costs next to
+/// nothing: all hand-written rules together, with 1,000 inputs each, took 127 and 135 s
+/// of processor time, and 131 and 121 s when each value always had one register.
+const NEW_REGISTERS: f64 = 0.5;
 
 /// Every run gets the same inputs.
 pub const SEED: u64 = 1;
@@ -168,25 +183,73 @@ pub fn test_within(
     limit: Duration,
 ) -> Result<Inputs, Failure> {
     let start = Instant::now();
-    let registers = about.registers(model, rule).map_err(Failure::Error)?;
+    let mut compiler = Compiler::new(model, rule);
+    compiler.same_name = SameName::TwoRegisters;
+    // A value between two instructions is never in the stack pointer, so only one
+    // register for each value says something about that question.
+    // The prover asks about new registers for every rule, also if it becomes one
+    // pseudo-instruction today.
+    let can_be_new = about == About::Rule && !rule.steps().is_empty();
+    let result = (about == About::StackPointer).then_some(model.abi.registers.stack_pointer);
     let decoder = model.machine.isa.decode_index();
     let mut rng = StdRng::seed_from_u64(SEED);
     let mut inputs = Inputs::default();
+    // The last inputs again, but an operand is equal to another value of the rule.
+    let mut equal = None;
     while inputs.passed < runs {
         if let Some(why) = why_to_stop(&inputs, runs, start.elapsed() >= limit) {
             return Err(why(inputs));
         }
-        let assignment = registers.assign(&mut rng).map_err(Failure::Error)?;
-        let mut case = Case::random(model, rule, assignment, &mut rng);
-        case.about = about;
-        match case.run(model, &decoder, rule, &mut rng) {
-            Ok(()) => inputs.passed += 1,
+        let (case, is_new, is_last) = match equal.take() {
+            Some(case) => (case, true, true),
+            None => {
+                let assignment = assign(&compiler, result, &mut rng).map_err(Failure::Error)?;
+                let mut case = Case::random(model, rule, assignment, &mut rng);
+                case.about = about;
+                (
+                    case,
+                    can_be_new && rng.random_bool(NEW_REGISTERS),
+                    rng.random(),
+                )
+            }
+        };
+        let again = (is_new && !is_last).then(|| case.clone());
+        let compiler = is_new.then_some(&compiler);
+        match case.run(model, &decoder, rule, compiler, &mut rng) {
+            Ok(values) => {
+                inputs.passed += 1;
+                equal = again.map(|case| case.with_one_of(&values, &mut rng));
+            }
             Err(Stop::Skip(reason)) => *inputs.skips.entry(reason).or_default() += 1,
             Err(Stop::Mistake(mistake)) => return Err(Failure::Example(mistake)),
             Err(Stop::Error(error)) => return Err(Failure::Error(error)),
         }
     }
     Ok(inputs)
+}
+
+/// Registers that hold something already show the most mistakes, so they are frequent.
+impl Pick for StdRng {
+    fn pick(&mut self, preferred: usize, all: usize) -> usize {
+        let is_preferred = preferred > 0 && self.random();
+        self.random_range(0..if is_preferred { preferred } else { all })
+    }
+
+    fn may_share(&mut self) -> bool {
+        self.random_range(0..8) == 0
+    }
+}
+
+/// One register for each value. The operands of the pattern get the values that are in
+/// their registers, so those in one register are equal.
+pub fn assign(
+    compiler: &Compiler,
+    result: Option<ArchitecturalRegister>,
+    rng: &mut StdRng,
+) -> Result<Assignment, String> {
+    let mut attempts = (0..100).map(|_| compiler.whole(|_, _| true, result, rng));
+    let found = attempts.find_map(|assignment| assignment);
+    found.ok_or_else(|| "there are too few registers for its values".into())
 }
 
 /// Why no more inputs are tried, although the rule has not passed for `runs` yet.
@@ -320,17 +383,38 @@ impl Case {
         }
     }
 
+    /// Gives one of these values to an operand of the pattern. Two operands of an
+    /// instruction can be in one register only if they are equal, and what an instruction
+    /// calculates from random values nearly never is equal to another one.
+    fn with_one_of(mut self, values: &[u32], rng: &mut StdRng) -> Self {
+        let input = self.values.values_mut().choose(rng);
+        if let (Some(input), Some(value)) = (input, values.choose(rng)) {
+            *input = *value;
+        }
+        self
+    }
+
+    /// If `compiler` is there, it chooses an order, and new registers for each
+    /// instruction. Returns the values that the rule had in registers then.
     fn run(
-        self,
+        mut self,
         model: &TargetModel,
         decoder: &DecodeIndex,
         rule: &Rule,
+        compiler: Option<&Compiler>,
         rng: &mut StdRng,
-    ) -> Result<(), Stop> {
+    ) -> Result<Vec<u32>, Stop> {
+        let count = rule.steps().len();
+        if compiler.is_some() {
+            self.registers = Chosen::ForEachOperand(vec![vec![]; count]);
+        }
         let run = Run {
             model,
             decoder,
             rule,
+            compiler,
+            order: (0..count).collect(),
+            values: vec![],
             case: self,
             loaded: vec![],
             stack_pointer: vec![],
@@ -343,9 +427,10 @@ impl Case {
     /// the rule does not apply. The error is one of the tester.
     pub fn mistake(self, model: &TargetModel, rule: &Rule) -> Result<Option<String>, String> {
         let decoder = model.machine.isa.decode_index();
-        match self.run(model, &decoder, rule, &mut StdRng::seed_from_u64(SEED)) {
+        let mut rng = StdRng::seed_from_u64(SEED);
+        match self.run(model, &decoder, rule, None, &mut rng) {
             Err(Stop::Mistake(mistake)) => Ok(Some(mistake)),
-            Err(Stop::Skip(_)) | Ok(()) => Ok(None),
+            Err(Stop::Skip(_)) | Ok(_) => Ok(None),
             Err(Stop::Error(error)) => Err(error),
         }
     }
@@ -355,6 +440,12 @@ struct Run<'r> {
     model: &'r TargetModel<'r>,
     decoder: &'r DecodeIndex<'r>,
     rule: &'r Rule,
+    /// Chooses new registers for each instruction, just before it runs.
+    compiler: Option<&'r Compiler<'r>>,
+    /// The instructions in the order in which they run.
+    order: Vec<usize>,
+    /// What the rule had in registers, if `compiler` is there.
+    values: Vec<u32>,
     case: Case,
     /// What the pattern has loaded, for messages.
     loaded: Vec<(u32, u32)>,
@@ -365,7 +456,7 @@ struct Run<'r> {
 }
 
 impl Run<'_> {
-    fn run(mut self) -> Result<(), Stop> {
+    fn run(mut self) -> Result<Vec<u32>, Stop> {
         let rule = self.rule;
         if !self.rule.applies(self.model, &self.case.constants)? {
             return Err(Stop::Skip(
@@ -421,7 +512,7 @@ impl Run<'_> {
                     }
                 }
                 return match pattern.has_result {
-                    true => Ok(()),
+                    true => Ok(self.values),
                     false => Err(undefined_result()),
                 };
             }
@@ -434,7 +525,7 @@ impl Run<'_> {
             return Err(self.mistake(&format!("it gives {actual}"), &pattern.outcome, &problems));
         }
         match pattern.has_result {
-            true => Ok(()),
+            true => Ok(self.values),
             // Only what happens besides the result was tested.
             false => Err(undefined_result()),
         }
@@ -491,6 +582,13 @@ impl Run<'_> {
         for (address, value) in &self.loaded {
             inputs.push(format!("{value:#x} in memory at {address:#x}"));
         }
+        // A rule must be right in both ways, and can be wrong in only one.
+        if !self.rule.steps().is_empty() {
+            inputs.push(match case.registers {
+                Chosen::ForEachValue(_) => INSERTED_AS_ONE.into(),
+                Chosen::ForEachOperand(_) => INSERTED_SEPARATELY.into(),
+            });
+        }
         let code_at = |placement: &Placement| format!("code at {:#x}", placement.address);
         match &case.registers {
             Chosen::ForEachValue(assignment) => {
@@ -499,8 +597,16 @@ impl Run<'_> {
                 inputs.extend(case.placements.first().map(code_at));
             }
             Chosen::ForEachOperand(registers) => {
+                if !self.order.is_sorted() {
+                    let order: Vec<_> = self.order.iter().map(|i| (i + 1).to_string()).collect();
+                    inputs.push(format!("instructions in the order {}", order.join(" ")));
+                }
                 let steps = self.rule.steps().iter().zip(registers);
                 for (index, (step, registers)) in steps.enumerate() {
+                    if registers.len() < step.operands.len() {
+                        // It did not run.
+                        continue;
+                    }
                     let names = self.model.syntax.forms[step.form].operands.iter();
                     let names = names.map(|operand| &operand.operand.name);
                     let mut named = vec![];
@@ -587,9 +693,10 @@ impl Run<'_> {
     ) -> Result<Outcome, Stop> {
         let machine = self.model.machine;
         let pc = machine.isa.pc;
+        self.reorder();
         let mut pools = vec![];
-        let words = (0..steps.len()).map(|index| self.encode(index, &mut pools));
-        let words: Vec<_> = words.collect::<Result<_, Stop>>()?;
+        let numbers = (0..steps.len()).map(|index| self.numbers(index, &mut pools));
+        let numbers: Vec<_> = numbers.collect::<Result<_, Stop>>()?;
 
         let mut state = self.case.before.clone();
         let sp = self.model.abi.registers.stack_pointer;
@@ -600,8 +707,8 @@ impl Run<'_> {
         for (name, value) in &self.case.values {
             places.push((Place::Virtual(name.clone()), *value));
         }
-        for register in given(self.model) {
-            places.push((Place::Fixed(register), get(&state, register)));
+        for role in &self.model.abi.registers.roles {
+            places.push((Place::Fixed(role.register), get(&state, role.register)));
         }
         let held = |places: &[(Place, u32)], place: &Place| {
             let known = places.iter().rev().find(|(known, _)| known == place);
@@ -613,15 +720,25 @@ impl Run<'_> {
         // The address after the last instruction and its delay slots.
         let mut end = 0;
         let is_branch = matches!(pattern.outcome, Outcome::Branch(_));
-        for (index, (step, word)) in steps.iter().zip(words).enumerate() {
+        for (position, index) in self.order.clone().into_iter().enumerate() {
+            let step = &steps[index];
             let form = &self.model.syntax.forms[step.form];
             let facts = &self.model.instructions[step.form];
             let own = self.case.placements[index].address;
+            if let (Some(compiler), Chosen::ForEachOperand(all)) =
+                (self.compiler, &mut self.case.registers)
+            {
+                let value = |place: &Place| held(&places, place).expect("it is written before");
+                let chosen = compiler.separate(&self.order, position, value, &mut self.rng);
+                all[index] =
+                    chosen.ok_or_else(|| Stop::Skip("too few registers are free".into()))?;
+            }
             // LLVM copies an input whose output is in another register. An output
             // can be in the register of another one's input.
             let mut copies = vec![];
             let mut may_change = vec![];
             let registers = self.registers(index);
+            let word = self.encode(index, &numbers[index], &registers)?;
             for (operand, register) in step.operands.iter().zip(&registers) {
                 let (Operand::Register { input, output }, Some(register)) = (operand, register)
                 else {
@@ -633,10 +750,7 @@ impl Run<'_> {
                         (Chosen::ForEachValue(assignment), ..) => {
                             get(&state, self::register(assignment, input))
                         }
-                        (_, Some(value), _) => value,
-                        // Such as a register that is always 0.
-                        (_, None, Place::Fixed(register)) => get(&state, *register),
-                        (_, None, Place::Virtual(_)) => unreachable!("rules are checked before"),
+                        (_, value, _) => value.expect("rules are checked before"),
                     };
                     copies.push((*register, value));
                     // If the instruction only reads the stack pointer, the value is
@@ -653,6 +767,9 @@ impl Run<'_> {
                     copies.extend(value.map(|value| (*register, value)));
                 }
             }
+            // A copy to a register that is always 0 changes nothing.
+            let is_constant = |r| self.model.abi.registers.constant(r).is_some();
+            copies.retain(|(register, _)| !is_constant(*register));
             for (register, value) in copies {
                 set(&mut state, register, value);
             }
@@ -739,11 +856,19 @@ impl Run<'_> {
             let slot = self.model.instructions[self.model.idioms.nop.form].size;
             let after = u32::from(facts.delay_slots) * u32::from(slot);
             end = next.wrapping_add(after);
-            if target.is_some() && !(is_branch && index + 1 == steps.len()) {
+            if target.is_some() && !(is_branch && position + 1 == steps.len()) {
                 problems.push("it changed the PC".into());
             }
         }
 
+        if let Some(compiler) = self.compiler {
+            let is_used = |place: &Place| match place {
+                Place::Virtual(_) => true,
+                Place::Fixed(register) => compiler.fixed().contains(register),
+            };
+            let used = places.iter().filter(|(place, _)| is_used(place));
+            self.values = used.map(|(_, value)| *value).collect();
+        }
         self.compare_accesses(pattern, &loads, &stores, problems);
         Ok(match pattern.outcome {
             Outcome::Value(_) => {
@@ -790,27 +915,32 @@ impl Run<'_> {
         }
     }
 
-    /// The instruction with this position in the rule. Places the word that it
-    /// loads from near the code in memory, and adds its address to `pools`.
-    fn encode(&mut self, index: usize, pools: &mut Vec<(usize, u32)>) -> Result<u64, Stop> {
+    /// Lets the compiler choose an order of the instructions, and moves their code.
+    fn reorder(&mut self) {
+        let Some(compiler) = self.compiler else {
+            return;
+        };
+        self.order = compiler.order(&mut self.rng);
+        let mut next = self.case.placements[0].address;
+        for &index in &self.order {
+            self.case.placements[index].address = next;
+            let form = self.rule.steps()[index].form;
+            next = next.wrapping_add(self.model.instructions[form].size.into());
+        }
+    }
+
+    /// Everything of the instruction with this position in the rule that does not depend
+    /// on registers. Places the word that it loads from near the code in memory, and
+    /// adds its address to `pools`.
+    fn numbers(&mut self, index: usize, pools: &mut Vec<(usize, u32)>) -> Result<Numbers, Stop> {
         let rule = self.rule;
         let step = &rule.steps()[index];
-        let Placement {
-            address: own, pool, ..
-        } = self.case.placements[index];
-        let form = &self.model.syntax.forms[step.form];
-        let facts = &self.model.instructions[step.form];
-        let registers = self.registers(index);
+        let Placement { address: own, pool } = self.case.placements[index];
         let mut values = vec![];
         let mut relocated = vec![];
         for (operand_index, operand) in step.operands.iter().enumerate() {
             values.push(match operand {
-                Operand::Register { .. } => {
-                    let register = registers[operand_index].expect("rules are checked before");
-                    let mut named = facts.operands[operand_index].registers.iter();
-                    let named = named.find(|(_, r)| *r == register);
-                    named.expect("the class has only such registers").0
-                }
+                Operand::Register { .. } => 0,
                 Operand::Number(_) | Operand::Named(_) => {
                     let constants = &self.case.constants;
                     let value =
@@ -819,7 +949,7 @@ impl Run<'_> {
                 }
                 Operand::Symbol { operator, symbol } => {
                     let address = self.case.addresses[symbol];
-                    relocated.push((operand_index, operator.as_deref(), address));
+                    relocated.push((operand_index, operator.clone(), address));
                     placeholder(self.model, step, operand_index)?
                 }
                 Operand::Pool(value) => {
@@ -834,13 +964,31 @@ impl Run<'_> {
                 }
             });
         }
-        let word = form.encode(&values)?;
-        let word = relocated
-            .into_iter()
-            .try_fold(word, |word, (index, operator, address)| {
-                self.relocate(step.form, index, operator, address, own, word)
-            })?;
-        Ok(word)
+        Ok(Numbers { values, relocated })
+    }
+
+    /// The instruction with this position in the rule, with these registers.
+    fn encode(
+        &self,
+        index: usize,
+        numbers: &Numbers,
+        registers: &[Option<ArchitecturalRegister>],
+    ) -> Result<u64, Stop> {
+        let form = self.rule.steps()[index].form;
+        let own = self.case.placements[index].address;
+        let operands = &self.model.instructions[form].operands;
+        let mut values = numbers.values.clone();
+        for ((value, register), facts) in values.iter_mut().zip(registers).zip(operands) {
+            if let Some(register) = register {
+                let named = facts.registers.iter().find(|(_, r)| r == register);
+                *value = named.expect("the class has only such registers").0;
+            }
+        }
+        let word = self.model.syntax.forms[form].encode(&values)?;
+        let mut relocated = numbers.relocated.iter();
+        relocated.try_fold(word, |word, (operand, operator, address)| {
+            self.relocate(form, *operand, operator.as_deref(), *address, own, word)
+        })
     }
 
     /// Fills an operand with an address as the assembler or linker does.
@@ -1052,6 +1200,14 @@ pub(crate) fn register(registers: &Assignment, place: &Place) -> ArchitecturalRe
         Place::Virtual(name) => registers[name],
         Place::Fixed(register) => *register,
     }
+}
+
+/// What an instruction has besides its registers.
+struct Numbers {
+    /// One for each operand, 0 for a register.
+    values: Vec<i64>,
+    /// The operands with an address: the position, the operator and the address.
+    relocated: Vec<(usize, Option<String>, u32)>,
 }
 
 /// What a tree does for known numbers.
