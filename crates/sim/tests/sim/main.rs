@@ -9,7 +9,7 @@ use isa_spec::{
     isa_specification::fields_differ,
     machine::{Endianness, Machine},
 };
-use sim::{Device, Failure, Program, Reason};
+use sim::{Device, Failure, Program, Reason, Simulator};
 use toy_isas::{
     asm::{
         Arg::{To, Value},
@@ -21,7 +21,7 @@ use toy_isas::{
 
 use elf::{ABSOLUTE, CODE, CONTENTS, DATA, DATA_BYTES, EXIT, Elf, OUTPUT, STACK_TOP, Symbol};
 
-fn load(toy: &Toy, abi: &Abi, program: &[Item]) -> Program {
+fn load(toy: &Toy, abi: &Abi, program: &[Item]) -> Program<'static> {
     let file = Elf::new(toy, abi, program).bytes();
     Program::load(toy.machine, abi, &file).unwrap()
 }
@@ -248,12 +248,63 @@ fn failures_say_where_and_what() {
         Inst("SB", &[Value(1), Value(at(OUTPUT)), Value(13)]),
         Inst("LW", &[Value(1), Value(at(DATA + 1)), Value(13)]),
     ];
-    let failure = load(&toy, &toymin::abi(), &program).run(100).unwrap_err();
+    let abi = toymin::abi();
     let expected = "memory at 0x2001: misaligned
   at 0x100c <main+0xc>: lw r1, 8193(r13)
   after 3 steps
   output: \"!\"";
+    let failure = load(&toy, &abi, &program).run(100).unwrap_err();
     assert_eq!(failure.to_string(), expected);
+    // The syntax from the caller gives the same message.
+    let simulator = Simulator::new(toy.machine, &abi).unwrap();
+    let simulator = simulator.with_syntax(&toy.syntax);
+    let program = simulator.load(&Elf::new(&toy, &abi, &program).bytes());
+    let failure = program.unwrap().run(100).unwrap_err();
+    assert_eq!(failure.to_string(), expected);
+}
+
+/// A program changes its registers and memory, which must not reach the next run,
+/// another call or another program.
+#[test]
+fn every_run_starts_the_same() {
+    let toy = Toy::new(toymin::machine());
+    let abi = toymin::abi();
+    // Ends with the first word below the stack pointer plus r5, which nothing has
+    // set, and changes both and the data.
+    let program = [
+        ZERO,
+        Inst("LW", &[Value(3), Value(-4), Value(14)]),
+        Inst("LW", &[Value(2), Value(at(DATA)), Value(13)]),
+        Inst("ADD", &[Value(3), Value(3), Value(5)]),
+        Inst("ADD", &[Value(3), Value(3), Value(2)]),
+        Inst("ADDI", &[Value(5), Value(13), Value(1)]),
+        Inst("SW", &[Value(5), Value(-4), Value(14)]),
+        Inst("SW", &[Value(5), Value(at(DATA)), Value(13)]),
+        Inst("SW", &[Value(3), Value(at(EXIT)), Value(13)]),
+    ];
+    let simulator = Simulator::new(toy.machine, &abi).unwrap();
+    let file = Elf::new(&toy, &abi, &program).bytes();
+    let [first, second] = [(); 2].map(|_| simulator.load(&file).unwrap());
+    let exit = first.run(100).unwrap();
+    // From the simulator before it kept its first state, so that a change of the
+    // random values is noticed.
+    assert_eq!(exit.status, 579_825_167);
+    for program in [&first, &second, &load(&toy, &abi, &program)] {
+        assert_eq!(program.run(100).as_ref(), Ok(&exit));
+    }
+}
+
+#[test]
+fn wrong_machines_are_refused() {
+    let toy = Toy::new(toymin::machine());
+    let mut machine = toy.machine.clone();
+    machine.instruction_alignment = 3;
+    let refused = Simulator::new(&machine, &toymin::abi()).map(drop);
+    let expected = "instruction alignment 3 is not a power of two";
+    assert_eq!(refused, Err(expected.into()));
+    let mut abi = toymin::abi();
+    abi.stack_alignment = 3;
+    assert!(Simulator::new(toy.machine, &abi).is_err());
 }
 
 #[test]

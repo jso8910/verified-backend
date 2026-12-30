@@ -1,14 +1,13 @@
 //! Loads a linked ELF program.
 use std::{collections::HashMap, ops::Range};
 
-use isa_abi::Abi;
-use isa_spec::machine::{Endianness, Machine};
+use isa_spec::machine::Endianness;
 use object::{
     FileKind, Object, ObjectSegment, ObjectSymbol, SegmentFlags, SymbolSection, elf,
     read::elf::{ElfFile32, FileHeader},
 };
 
-use crate::{Device, Program};
+use crate::{Device, Program, Simulator, state::first_values};
 
 /// Memory that the program can use.
 #[derive(Clone)]
@@ -26,9 +25,8 @@ impl Region {
 
 const STACK_BYTES: usize = 1 << 20;
 
-pub fn load(machine: &Machine, abi: &Abi, file: &[u8]) -> Result<Program, String> {
-    machine.validate()?;
-    abi.validate(&machine.isa)?;
+pub fn load<'a>(simulator: &Simulator<'a>, file: &[u8]) -> Result<Program<'a>, String> {
+    let Simulator { machine, abi, .. } = simulator;
     let invalid = |e: object::Error| format!("invalid ELF file: {e}");
     match FileKind::parse(file).map_err(invalid)? {
         FileKind::Elf32 => {}
@@ -100,11 +98,13 @@ pub fn load(machine: &Machine, abi: &Abi, file: &[u8]) -> Result<Program, String
         .map(|device| Ok((find(device.symbol())?, device)))
         .collect::<Result<Vec<_>, String>>()?;
     let stack_top = find("vb_stack_top")?;
+    let mut stack = vec![0; STACK_BYTES];
+    let registers = first_values(&machine.isa, &mut stack);
     let stack_start = u64::from(stack_top).checked_sub(STACK_BYTES as u64);
     regions.push(Region {
         start: stack_start.ok_or("the stack would start below address 0")?,
         writable: true,
-        data: vec![0; STACK_BYTES],
+        data: stack,
     });
 
     // Two owners of one address would make a wrong store look right.
@@ -129,9 +129,12 @@ pub fn load(machine: &Machine, abi: &Abi, file: &[u8]) -> Result<Program, String
     }
 
     Ok(Program {
-        machine: machine.clone(),
+        machine,
         abi: abi.clone(),
+        runner: simulator.runner.clone(),
+        syntax: simulator.syntax,
         entry: header.e_entry(endian),
+        registers,
         regions,
         symbols,
         places,
