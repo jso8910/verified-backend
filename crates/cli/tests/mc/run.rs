@@ -136,7 +136,8 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> 
 const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
 
 /// Compiles C files with Clang, and returns the errors of those that fail. The
-/// machine code must have no undefined values, because rules rely on that.
+/// machine code of our own compiler must have no undefined values, because rules
+/// rely on that. An installed Clang has none of our rules.
 fn compile_c(
     tools: &Tools,
     prefix: &str,
@@ -144,7 +145,10 @@ fn compile_c(
     options: &[&str],
 ) -> Vec<Result<PathBuf, String>> {
     let print = tools.print_stages();
-    let print = ["-mllvm", &print[0], "-mllvm", &print[1]];
+    let print: &[&str] = match tools.installed_clang {
+        Some(_) => &[],
+        None => &["-mllvm", &print[0], "-mllvm", &print[1]],
+    };
     in_parallel(files, |file| {
         let name = stem(file);
         let object = tools.path(&format!("{prefix}{name}.o"));
@@ -161,13 +165,17 @@ fn compile_c(
             _ => &[],
         };
         let arguments = [&arguments, options, model].concat();
-        let run = tools.clang(&[&arguments[..], &print].concat(), file);
+        let run = tools.clang(&[&arguments, print].concat(), file);
         if !run.success {
             // Only the errors, without the machine code.
             let errors = tools.clang(&arguments, file).errors;
             return Err(format!("{name} {options:?}: {errors}"));
         }
-        match undefined_values(&run.errors)[..] {
+        let undefined = match tools.installed_clang {
+            Some(_) => vec![],
+            None => undefined_values(&run.errors),
+        };
+        match undefined[..] {
             [] => {
                 set_machine_number(&object, tools.abi.elf.machine);
                 Ok(object)
