@@ -284,11 +284,12 @@ impl<'a> Tools<'a> {
     }
 
     /// Options for `llc` that print the machine code for `undefined_values`.
-    pub fn print_stages(&self) -> [String; 2] {
+    pub fn print_stages(&self) -> [String; 3] {
         let architecture = self.triple.split('-').next().unwrap();
         [
             "-print-after=instruction-select,regallocfast,virtregrewriter".into(),
             format!("-print-before={architecture}-asm-printer"),
+            format!("-{architecture}-test-buffer-errors"),
         ]
     }
 

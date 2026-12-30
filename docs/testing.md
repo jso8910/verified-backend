@@ -176,13 +176,22 @@ The normal compiler always takes the first rule that fits. So a mistake in the C
 | `-test-reach=N` | Jumps and branches reach at most N bytes. |
 | `-test-used-rules=FILE` | Appends the name of each rule that the compiler uses. |
 
+Another hidden option, `-test-buffer-errors`, makes printing the machine code faster for the tests that read it: LLVM writes each word on its own. `long_branch` at `-O0` took 96 seconds with printing and takes 17 with the option. The text is the same, also in a crash, which `codegen_scaffolding` checks. Only the message of a fatal error can come before earlier text.
+
 - **The choice has no state.** It depends on the seed, the function, the operation and its registers. So when `fits` tries a selection, it gets the same answer as the real one later.
 - **Rewrites end,** because only four choices inside one another are random. After that, the normal order applies.
 - **If only some registers are free, the normal order applies,** because a random rule could need more than there are.
-- **Too few registers for a function** is a known error of LLVM. Such a case is skipped, and the test prints how many there were. A crash is never skipped.
+- **Too few registers for a function** is a known error of LLVM. Such a case is skipped, and the test prints how many there were. A crash or any other error is never skipped, and the test fails if all mixes were skipped.
 - **A failure prints one command that repeats it.** `VB_SEEDS=FIRST..END` tests other seeds.
-- **The test prints the rules that no mix used.**
+- **The test prints the rules that no mix used.** Skipped mixes do not count. A used rule did not always run: LLVM can remove its code later.
+- **`mix_options`** compiles one program with and without each option for the seed, the registers, the frames and the reach. Each option must change the object file. Otherwise the mixes could pass because the options do nothing.
 - **`mixes_with_mistakes`** gives a wrong expected result to one mix. The test must fail, and print the seed and all options.
+
+**The number of seeds** is 5 for each ISA in the short test, and 100 in the long one ([decided](decisions.md#rules-together)).
+
+**What the seeds change:** on toyshort, each of the seeds 0, 1 and 2 changed the assembly of all 148 files (37 C files at four levels). But the mixes used 55 of the 70 rules, and the normal order already uses 54. So the mixes test other orders of the rules, and hardly any other rules.
+
+**Not built yet:** mixes with rewrites that use an operand twice, with operands that can be undefined. They come with the second piece of this work.
 
 The libraries that the programs call are compiled normally.
 

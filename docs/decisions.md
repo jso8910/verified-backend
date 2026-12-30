@@ -586,7 +586,7 @@ Chosen by Claude, and open to change.
 
 ### Rules together
 
-Decided on 29 December 2026. Not built.
+Decided on 29 December 2026. Built: the argument, the test of the places that insert instructions, and [the random mixes with hard conditions](testing.md#random-mixes-of-rules). Not built: the check, and mixes with rewrites that use an operand twice.
 
 **Random tests are not the answer to whether proved rules work together.** They only look for mistakes in the C++ code. The answer is an argument and a check:
 

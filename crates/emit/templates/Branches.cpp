@@ -168,7 +168,8 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
 
   // Borrow some, and restore them right before the destination. The frame
   // pointer can be the base of the slots.
-  ArrayRef<int> Slots = MF.getInfo<@ID@MachineFunctionInfo>()->JumpSlots;
+  auto &Info = *MF.getInfo<@ID@MachineFunctionInfo>();
+  ArrayRef<int> Slots = Info.JumpSlots;
   const auto &Frame = *MF.getSubtarget<@ID@Subtarget>().getFrameLowering();
   SmallVector<Register, 32> Borrowed;
   for (MCPhysReg Reg : GPRRegClass)
@@ -181,12 +182,14 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
   for (auto [Reg, Slot] : zip(Borrowed, Slots)) {
     // A free one can be of no use for the address alone. It may have no value, and
     // LLVM does not allow an instruction to store that.
-    if (is_contained(Free, Reg))
+    if (Info.GaveUpLongJumps || is_contained(Free, Reg))
       continue;
-    Frame.accessSlot(MBB, DL, RuleOp::Store32, Reg, Slot, InUse);
-    Frame.accessSlot(RestoreBB, DL, RuleOp::Load32, Reg, Slot, InUse);
+    Info.GaveUpLongJumps =
+        !Frame.accessSlot(MBB, DL, RuleOp::Store32, Reg, Slot, InUse) ||
+        !Frame.accessSlot(RestoreBB, DL, RuleOp::Load32, Reg, Slot, InUse);
   }
-  if (!JumpThrough(Borrowed, RestoreBB))
+  // LLVM deletes RestoreBB if it is empty.
+  if (!JumpThrough(Borrowed, RestoreBB.empty() ? NewDestBB : RestoreBB))
     internalError("no rule can load the address of a long jump with two "
                   "registers and without changing others",
                   MF.getName());

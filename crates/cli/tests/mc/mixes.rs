@@ -9,6 +9,7 @@ use std::{
     fs,
     ops::Range,
     panic::{AssertUnwindSafe, catch_unwind},
+    path::Path,
 };
 
 use model::TargetModel;
@@ -79,10 +80,11 @@ impl Case {
         )
     }
 
-    /// The options for Clang, which passes those of the generated target on.
-    fn arguments<'a>(&'a self, used: &'a str) -> Vec<&'a str> {
+    /// The options for Clang, which passes those of the generated target on. `used`
+    /// is the option that makes the compiler write down the rules it uses.
+    fn arguments<'a>(&'a self, used: Option<&'a str>) -> Vec<&'a str> {
         let (level, others) = self.options.split_first().expect("a level");
-        let others = others.iter().map(String::as_str).chain([used]);
+        let others = others.iter().map(String::as_str).chain(used);
         [&**level]
             .into_iter()
             .chain(others.flat_map(|option| ["-mllvm", option]))
@@ -90,13 +92,26 @@ impl Case {
     }
 
     /// Whether the compiler refused the program for a reason that a condition
-    /// allows. A crash is never one.
+    /// allows. A crash is never one. LLVM goes on after this error, so another one
+    /// can follow it, and must not be skipped with it.
     fn is_too_hard(&self, error: &str) -> bool {
         let limits = |option: &String| option.contains("-test-registers=");
+        let is_error = |line: &&str| line.to_lowercase().contains("error:");
+        let mut errors = error.lines().filter(is_error).peekable();
         self.options.iter().any(limits)
-            && error.contains(TOO_FEW_REGISTERS)
+            && errors.peek().is_some()
+            && errors.all(|line| line.contains(TOO_FEW_REGISTERS))
             && !error.contains("Stack dump")
     }
+}
+
+/// The results of the mixes that were not skipped. If all were, nothing was tested.
+fn without_skipped<T>(found: Vec<Option<T>>) -> Vec<T> {
+    let all = found.len();
+    let kept: Vec<_> = found.into_iter().flatten().collect();
+    println!("skipped {} mixes with too few registers", all - kept.len());
+    assert!(!kept.is_empty(), "all {all} mixes were skipped");
+    kept
 }
 
 fn seeds() -> Range<u64> {
@@ -108,6 +123,10 @@ fn seeds() -> Range<u64> {
         Some(first.ok()?..end.ok()?)
     });
     bounds.expect("VB_SEEDS is FIRST..END")
+}
+
+fn used_option(model: &TargetModel, file: &Path) -> String {
+    format!("-{}-test-used-rules={}", model.names.triple, file.display())
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
@@ -124,10 +143,6 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             .collect(),
     };
     let expected = expected_output(tools, "mixes-", &files);
-    let used = tools.path("mixes-used-rules");
-    let _ = fs::remove_file(&used);
-    let used_option = format!("-{}-test-used-rules={}", model.names.triple, used.display());
-
     let numbers: Vec<_> = (0..cases.len()).collect();
     let found = in_parallel(&numbers, |&number| {
         let case = &cases[number];
@@ -135,11 +150,15 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         let index = index.unwrap_or_else(|| panic!("no program {}", case.program));
         let file = &files[index..=index];
         let prefix = format!("mix{number}-");
-        let object = compile_c(tools, &prefix, file, &case.arguments(&used_option)).remove(0);
+        // A file for each mix, so that the rules of skipped ones do not count.
+        let used = tools.path(&format!("{prefix}used-rules"));
+        let _ = fs::remove_file(&used);
+        let option = used_option(model, &used);
+        let object = compile_c(tools, &prefix, file, &case.arguments(Some(&option))).remove(0);
         if matches!(&object, Err(error) if case.is_too_hard(error)) {
             return None;
         }
-        Some(Test {
+        let test = Test {
             name: format!("{prefix}{}", case.program),
             objects: object.map(|object| vec![object]),
             expected: Some(expected[index].clone()),
@@ -147,14 +166,12 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             is_large: false,
             excuse: None,
             note: case.repeat(isa, tools),
-        })
+        };
+        Some((test, fs::read_to_string(&used).unwrap_or_default()))
     });
-    let skipped = found.iter().filter(|test| test.is_none()).count();
-    let tests: Vec<_> = found.into_iter().flatten().collect();
-    println!("skipped {skipped} mixes with too few registers");
+    let (tests, used): (Vec<_>, Vec<_>) = without_skipped(found).into_iter().unzip();
 
-    let used = fs::read_to_string(&used).unwrap_or_default();
-    let used: BTreeSet<_> = used.lines().collect();
+    let used: BTreeSet<_> = used.iter().flat_map(|names| names.lines()).collect();
     let rules = rules::read(isa, model).rules;
     let unused: Vec<_> = rules
         .iter()
@@ -169,19 +186,54 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     run_all(isa, model, tools, "mixes", &tests);
 }
 
+/// Each option must change the code of a program. Otherwise the mixes could pass
+/// because they only compile the normal program again.
+pub fn check_options(model: &TargetModel, tools: &Tools) {
+    let files = programs();
+    let index = files.iter().position(|file| stem(file) == "sha256");
+    let index = index.expect("a program");
+    let compile = |name: &str, options: &[String]| {
+        let options = [&["-O2".to_owned()], options].concat();
+        let case = Case {
+            program: "sha256".into(),
+            options,
+        };
+        let prefix = format!("options-{name}-");
+        let file = &files[index..=index];
+        let object = compile_c(tools, &prefix, file, &case.arguments(None)).remove(0);
+        fs::read(object.unwrap_or_else(|error| panic!("{}: {error}", case.text()))).unwrap()
+    };
+    let normal = compile("normal", &[]);
+    // Without this, a difference would not show that the option is the reason.
+    assert!(normal == compile("again", &[]), "two runs differ");
+
+    // This seed has all conditions. The first option is the level.
+    let all = Case::new(&model.names.triple, 4, index, "sha256").options;
+    let options = &all[1..];
+    assert_eq!(options.len(), 4, "{options:?}");
+    let without_effect: Vec<_> = options
+        .iter()
+        .enumerate()
+        .filter(|(number, option)| {
+            normal == compile(&number.to_string(), std::slice::from_ref(option))
+        })
+        .map(|(_, option)| option)
+        .collect();
+    assert!(
+        without_effect.is_empty(),
+        "these options do not change sha256: {without_effect:?}"
+    );
+}
+
 /// A wrong result must fail, and the message must say how to repeat the case.
 pub fn check_mistakes(isa: &str, model: &TargetModel, tools: &Tools) {
     let files = programs();
     let index = files.iter().position(|file| stem(file) == "crc32").unwrap();
     // This seed has all conditions.
     let case = Case::new(&model.names.triple, 4, index, "crc32");
-    let used = format!(
-        "-{}-test-used-rules={}",
-        model.names.triple,
-        tools.path("mistakes-used-rules").display()
-    );
+    let used = used_option(model, &tools.path("mistakes-used-rules"));
     let file = &files[index..=index];
-    let object = compile_c(tools, "mistake-", file, &case.arguments(&used)).remove(0);
+    let object = compile_c(tools, "mistake-", file, &case.arguments(Some(&used))).remove(0);
     let test = Test {
         name: "crc32".into(),
         objects: object.map(|object| vec![object]),
@@ -210,6 +262,27 @@ fn only_too_few_registers_are_skipped() {
     let easy = Case::parse("sort -O2 -x-test-seed=1");
     assert!(hard.is_too_hard(&error));
     assert!(!easy.is_too_hard(&error));
+    assert!(hard.is_too_hard(&format!("{error}\n{error}\n2 errors generated.")));
+    for other in [
+        "error: fits and select choose different rules",
+        "fatal error: error in backend: another one",
+        "LLVM ERROR: another one",
+    ] {
+        assert!(!hard.is_too_hard(&format!("{error}\n{other}")), "{other}");
+        assert!(!hard.is_too_hard(&format!("{other}\n{error}")), "{other}");
+    }
+    assert!(!hard.is_too_hard(TOO_FEW_REGISTERS));
     assert!(!hard.is_too_hard("error: Incomplete scavenging after 2nd pass"));
     assert!(!hard.is_too_hard(&format!("{error}\nStack dump:\n0. clang")));
+}
+
+#[test]
+fn skipped_mixes_are_left_out() {
+    assert_eq!(without_skipped(vec![None, Some(1), None, Some(2)]), [1, 2]);
+}
+
+#[test]
+#[should_panic(expected = "all 2 mixes were skipped")]
+fn a_run_with_only_skipped_mixes_fails() {
+    without_skipped::<()>(vec![None, None]);
 }

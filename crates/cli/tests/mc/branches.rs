@@ -186,7 +186,30 @@ fn check_copies(tools: &Tools) {
     assert!(run.output.contains(&opcode), "{}", run.output);
 }
 
+/// Words whose loads are before the common target of many long jumps. The code
+/// that restores registers for these jumps comes between a load and its word.
+fn check_words(tools: &Tools) {
+    for (cases, terms) in [(40, 6), (60, 3), (80, 3)] {
+        let mut code = "double f(double x) {\ndouble t;\nswitch ((int)x) {\n".to_owned();
+        for case in 0..cases {
+            let polynomial = (0..terms).fold(format!("0.{}e-14", 1591 + case * 37), |rest, i| {
+                let digits = 71234 - case * 311 - i * 997;
+                format!("(0.{digits}e-{} + {rest} * t)", 3 + 2 * i)
+            });
+            let odd = 2 * case + 1;
+            writeln!(code, "case {case}: t = 2 * x - {odd}; return {polynomial};").unwrap();
+        }
+        code += "}\nreturn 1;\n}\n";
+        let file = tools.write(&format!("words{cases}.c"), &code);
+        for level in ["-O1", "-O2"] {
+            let object = run::compile_file(tools, &format!("far{level}-"), &file, &[level]);
+            object.unwrap_or_else(|error| panic!("{cases} cases {level}: {error}"));
+        }
+    }
+}
+
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
+    check_words(tools);
     if isa == "toyshort" {
         check_copies(tools);
     }

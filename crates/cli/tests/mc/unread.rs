@@ -253,7 +253,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
     let library = run::library(tools, "unread-", &[]);
     for level in ["-O2", "-O0"] {
         let print = tools.print_stages();
-        let printed = tools.llc(&[level, "-o", "-", &print[0], &print[1]], &input);
+        let printed = tools.llc(&[level, "-o", "-", &print[0], &print[1], &print[2]], &input);
         assert!(printed.success, "{}", printed.errors);
         let problems = wrong_marks(model.abi, &printed.errors);
         assert!(problems.is_empty(), "{level}: {}", problems.join("\n"));

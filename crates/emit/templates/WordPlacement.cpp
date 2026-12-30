@@ -5,7 +5,8 @@
 // pass goes through a function once and puts words where they are still within
 // reach: where possible after a jump or return, and otherwise with a jump around
 // them. BranchRelaxation runs later and can only add code, so distances here
-// count every branch with the most that it can grow to.
+// count every branch with the most that it can grow to, and before the target of
+// each branch the code that restores the registers of a long jump.
 
 #include "InstrInfo.h"
 #include "MCTargetDesc/Forms.h"
@@ -94,6 +95,7 @@ private:
   void measure(MachineFunction &MF);
   void use(MachineInstr &MI);
   bool canWait(int64_t Bytes) const;
+  int64_t entrySizeOf(const MachineBasicBlock &MBB) const;
   void place(MachineBasicBlock &After);
   MachineBasicBlock &interrupt(MachineBasicBlock &MBB,
                                MachineBasicBlock::iterator Next);
@@ -101,6 +103,8 @@ private:
   const TargetInstrInfo *TII;
   /// The most that BranchRelaxation can add to a branch.
   int64_t Growth;
+  /// The most that it can add right before the target of a branch.
+  int64_t RestoreSize;
   int64_t JumpSize;
   /// For each block, the bytes from its start to the next place that code does
   /// not run into, with the words that they need.
@@ -127,6 +131,13 @@ int64_t @ID@WordPlacement::sizeOf(const MachineInstr &MI) const {
   return TII->getInstSizeInBytes(MI) + (MI.isBranch() ? Growth : 0);
 }
 
+/// The most bytes that can be between the previous block and the first
+/// instruction of this one.
+int64_t @ID@WordPlacement::entrySizeOf(const MachineBasicBlock &MBB) const {
+  return MBB.getAlignment().value() - 1 +
+         int64_t(MBB.pred_size()) * RestoreSize;
+}
+
 void @ID@WordPlacement::measure(MachineFunction &MF) {
   MachineBasicBlock &Any = MF.front();
   MachineInstr *Jump =
@@ -135,6 +146,7 @@ void @ID@WordPlacement::measure(MachineFunction &MF) {
   Jump->eraseFromParent();
   // It can add two jumps, and make all three go through a register.
   Growth = 2 * JumpSize;
+  RestoreSize = 0;
   auto Measure = [&] {
     ToGap.clear();
     int64_t Size = 0, All = 0;
@@ -142,7 +154,7 @@ void @ID@WordPlacement::measure(MachineFunction &MF) {
       if (!MBB.canFallThrough())
         Size = 0;
       int64_t Before = Size;
-      Size += MBB.getAlignment().value() - 1;
+      Size += entrySizeOf(MBB);
       for (MachineInstr &MI : MBB)
         Size += sizeOf(MI) + (wordOperandOf(MI) ? WordSize : 0);
       ToGap[&MBB] = Size;
@@ -150,8 +162,10 @@ void @ID@WordPlacement::measure(MachineFunction &MF) {
     }
     return All;
   };
-  if (!TII->isBranchOffsetInRange(JUMP, alignTo(2 * Measure(), 16)))
+  if (!TII->isBranchOffsetInRange(JUMP, alignTo(2 * Measure(), 16))) {
     Growth += 3 * LongJumpSize;
+    RestoreSize = LongJumpSize;
+  }
   Measure();
 }
 
@@ -242,7 +256,10 @@ bool @ID@WordPlacement::runOnMachineFunction(MachineFunction &MF) {
 
   for (auto Block = MF.begin(); Block != MF.end(); ++Block) {
     MachineBasicBlock *MBB = &*Block;
-    Position += MBB->getAlignment().value() - 1;
+    int64_t EntrySize = entrySizeOf(*MBB);
+    if (!Waiting.empty() && !canWait(EntrySize))
+      interrupt(*MBB, MBB->begin());
+    Position += EntrySize;
     for (auto I = MBB->begin(); I != MBB->end();) {
       // Nothing can come between the branches at the end of a block.
       auto Last = I->isTerminator() ? std::prev(MBB->end()) : I;
