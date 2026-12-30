@@ -17,9 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     candidates,
+    constant::single_constants,
     judge::{Group, judge},
     pairs::{Pairs, pairs},
-    pattern::patterns,
+    pattern::{Pattern, patterns},
 };
 
 /// How long the solver may take for one candidate, if nobody says otherwise. With it,
@@ -34,6 +35,11 @@ pub struct Found {
     /// For the solver and one candidate.
     pub limit_seconds: u64,
     pub compared: Vec<Compared>,
+    /// What was not compared to the end, with the reason. So these can still do more
+    /// than the result says.
+    pub left_out: Vec<String>,
+    /// Sequences that apply to none of the constants that are tried.
+    pub never_applied: usize,
 }
 
 /// What the result depends on.
@@ -97,6 +103,8 @@ pub struct Works {
     /// For looking for candidates with one and with two instructions.
     pub looking: [Duration; 2],
     pub pairs: Pairs,
+    /// How often the solver was asked for a single constant.
+    pub constants: usize,
 }
 
 /// Compares every instruction and every sequence of two with every operation of the
@@ -105,18 +113,29 @@ pub struct Works {
 ///
 /// An error means that the prover or the random tester has a mistake.
 pub fn find(model: &TargetModel, limit: Duration) -> Result<Found, String> {
-    find_and_measure(model, limit).map(|(found, _)| found)
+    find_and_measure(model, &patterns(), 2, limit).map(|(found, _)| found)
 }
 
-pub fn find_and_measure(model: &TargetModel, limit: Duration) -> Result<(Found, Works), String> {
-    let patterns = patterns();
+/// Like [`find`], for some patterns only, with one instruction or with at most two.
+pub fn find_and_measure(
+    model: &TargetModel,
+    patterns: &[Pattern],
+    instructions: usize,
+    limit: Duration,
+) -> Result<(Found, Works), String> {
     let threads = thread::available_parallelism().map_or(1, NonZero::get);
     let mut works = Works {
         patterns: vec![Work::default(); patterns.len()],
         ..Works::default()
     };
     let start = Instant::now();
-    let (candidates, _) = candidates(model, &patterns);
+    let (mut candidates, _) = candidates(model, patterns);
+    let constants = single_constants(model, patterns, limit)?;
+    for (all, more) in candidates.iter_mut().zip(constants.candidates) {
+        all.extend(more);
+    }
+    works.constants = constants.questions;
+    let mut left_out = constants.left_out;
     works.looking[0] = start.elapsed();
     let groups = candidates.into_iter().map(Group::new);
     let groups: Vec<_> = groups.collect();
@@ -125,12 +144,20 @@ pub fn find_and_measure(model: &TargetModel, limit: Duration) -> Result<(Found, 
     // A longer sequence cannot be better than rules that cover everything.
     let limits = single.iter().map(|judged| {
         let bytes = judged.proved.iter().map(|rule| rule.bytes(model)).max();
-        bytes.filter(|_| judged.is_complete).unwrap_or(usize::MAX)
+        let bytes = bytes.filter(|_| judged.is_complete).unwrap_or(usize::MAX);
+        if instructions == 1 { 0 } else { bytes }
     });
     let limits: Vec<_> = limits.collect();
     let start = Instant::now();
-    works.pairs = pairs(model, &patterns, &limits)?;
+    works.pairs = pairs(model, patterns, &limits)?;
     works.looking[1] = start.elapsed();
+    left_out.append(&mut works.pairs.left_out);
+    let never_applied = works
+        .pairs
+        .effort
+        .iter()
+        .map(|(_, effort)| effort.never_applied);
+    let never_applied = never_applied.sum();
     let candidates = mem::take(&mut works.pairs.candidates).into_iter();
     let both = candidates.zip(&single).map(|(candidates, single)| Group {
         proved: single.proved.clone(),
@@ -175,6 +202,8 @@ pub fn find_and_measure(model: &TargetModel, limit: Duration) -> Result<(Found, 
         versions: Versions::current(),
         limit_seconds: limit.as_secs(),
         compared: compared.collect(),
+        left_out: left_out.into_iter().collect(),
+        never_applied,
     };
     Ok((found, works))
 }
@@ -277,13 +306,28 @@ impl fmt::Display for Found {
         let undecided = || self.compared.iter().flat_map(|c| &c.undecided);
         writeln!(
             f,
-            "; What single instructions of {} can do. {} rules are proved. {} candidates were \
+            "; What one or two instructions of {} can do. {} rules are proved. {} candidates were \
              not decided, with {} seconds for each.",
             self.isa,
             self.rules().count(),
             undecided().count(),
             self.limit_seconds
         )?;
+        if self.never_applied > 0 {
+            writeln!(
+                f,
+                "; {} sequences were not compared, because they apply to none of the constants that \
+                 were tried.",
+                self.never_applied
+            )?;
+        }
+        for reason in &self.left_out {
+            writeln!(
+                f,
+                "; Not compared to the end: {}",
+                reason.replace('\n', " ")
+            )?;
+        }
         for rule in self.rules() {
             write!(f, "\n{rule}")?;
         }

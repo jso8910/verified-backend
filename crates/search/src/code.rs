@@ -13,7 +13,10 @@ use isa_spec::{
     machine::Endianness,
     semantic_matching::BitWord,
 };
-use model::{TargetModel, sequence::Semantics};
+use model::{
+    TargetModel,
+    sequence::{RequirementKind, Semantics},
+};
 
 /// How many inputs run at once.
 pub const LANES: usize = 32;
@@ -97,6 +100,8 @@ pub struct Code {
     writes: Vec<(ArchitecturalRegister, Slot, Slot)>,
     /// Each write to memory, with its condition, address, value and bytes.
     stores: Vec<([Slot; 3], u16)>,
+    /// All must be 1, or the ISA has no such instruction.
+    encodable: Vec<Slot>,
     /// All must be 1, or nothing is known about what the instruction does.
     requirements: Vec<Slot>,
     endianness: Endianness,
@@ -326,7 +331,10 @@ impl Code {
         }
         for requirement in requirements {
             let holds = builder.compile(&requirement.holds)?;
-            builder.code.requirements.push(holds);
+            match requirement.kind {
+                RequirementKind::Encodable => builder.code.encodable.push(holds),
+                _ => builder.code.requirements.push(holds),
+            }
         }
         Ok(builder.code)
     }
@@ -359,6 +367,13 @@ impl Code {
             let parts = step.parts.map(|slot| &before[slot]);
             step.run(parts, &mut after[0], count, memory, self.endianness);
         }
+    }
+
+    /// Whether the ISA has an instruction with these operands. A rule that needs
+    /// another one does not apply, which is not undefined behavior.
+    pub fn is_encodable(&self, lane: usize) -> bool {
+        let mut encodable = self.encodable.iter();
+        encodable.all(|slot| self.slots[*slot][lane] == 1)
     }
 
     /// Whether it is known what the instruction does.
@@ -647,7 +662,10 @@ mod tests {
                                 | EvalError::ConflictingMemoryWrite { .. }
                                 | EvalError::ConflictingRegisterWrite { .. },
                             ) => {
-                                assert!(!code.is_defined(lane), "{name}");
+                                assert!(
+                                    !code.is_encodable(lane) || !code.is_defined(lane),
+                                    "{name}"
+                                );
                                 compared += 1;
                                 continue;
                             }
@@ -655,7 +673,7 @@ mod tests {
                         };
                         compared += 1;
                         // Some requirements are about more than the evaluator knows.
-                        if !code.is_defined(lane) {
+                        if !code.is_encodable(lane) || !code.is_defined(lane) {
                             continue;
                         }
                         defined += 1;

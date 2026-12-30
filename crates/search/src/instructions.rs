@@ -379,7 +379,7 @@ pub fn has_result(shape: Shape, chosen: &[&Choice]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use rules::{
         number::Constants,
         test::{Failure, test},
@@ -387,6 +387,15 @@ mod tests {
 
     use super::*;
     use crate::pattern::patterns;
+
+    /// Such rules are left out on purpose.
+    pub fn shifts_only_by_0(model: &TargetModel, pattern: &Pattern, rule: &Rule) -> bool {
+        pattern.has_distance
+            && (1..32).all(|distance| {
+                let constants = Constants::from([(CONSTANTS[0].into(), distance)]);
+                !rule.applies(model, &constants).unwrap()
+            })
+    }
 
     /// The random tester must find an example against everything that the trials
     /// leave out. Otherwise the search would miss rules.
@@ -408,18 +417,7 @@ mod tests {
                 let mut keep = |index, rule: Rule| kept.push((index, rule));
                 rules(&model, form, *shape, &same, Some(&mut trials), &mut keep);
                 let mut check = |index: usize, rule: Rule| {
-                    // Rules that shift only by 0 are left out on purpose.
-                    let Node::Operation(_, operands) = &rule.pattern else {
-                        unreachable!("every pattern is an operation");
-                    };
-                    let is_useless = patterns[index].has_distance
-                        && match operands.last() {
-                            Some(Node::Constant(name)) => (1..32).all(|distance| {
-                                let constants = Constants::from([(name.clone(), distance)]);
-                                !rule.applies(&model, &constants).unwrap()
-                            }),
-                            _ => false,
-                        };
+                    let is_useless = shifts_only_by_0(&model, &patterns[index], &rule);
                     if kept.contains(&(index, rule.clone())) {
                         assert!(!is_useless, "{}", rule.text(&model));
                         return;
@@ -443,5 +441,7 @@ mod tests {
         // They differ in byte order, flags, and registers that are read and written.
         check((toy_isas::toymin::machine(), toy_isas::toymin::abi()));
         check((toy_isas::toyshort::machine(), toy_isas::toyshort::abi()));
+        // It can replace a register that never changes.
+        check((toy_isas::toymixed::machine(), toy_isas::toymixed::abi()));
     }
 }

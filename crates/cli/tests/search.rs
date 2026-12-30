@@ -9,8 +9,9 @@ use rules::{
     work_list::{SearchState, WorkList},
 };
 use search::{
-    Found, LIMIT, Undecided, Versions, candidates, find,
+    Found, LIMIT, Undecided, Versions, candidates, find_and_measure,
     judge::{Group, judge},
+    pairs::pairs,
     pattern::{CONSTANTS, REGISTERS, patterns},
 };
 
@@ -44,7 +45,7 @@ fn general(model: &TargetModel, found: &Found) -> Vec<(String, String)> {
 /// without branches.
 fn finds(isa: &str, expected: &str) {
     with_model(isa, |model, _| {
-        let found = find(model, LIMIT).unwrap();
+        let (found, _) = find_and_measure(model, &patterns(), 1, LIMIT).unwrap();
         let undecided: Vec<&Undecided> = found.compared.iter().flat_map(|c| &c.undecided).collect();
         assert!(undecided.is_empty(), "{undecided:?}");
         let general = general(model, &found);
@@ -118,20 +119,49 @@ fn lanai() {
     );
 }
 
-/// Every hand-written rule with one instruction and one operation, that is not about
-/// certain registers, is among the candidates.
+/// Every hand-written rule with one or two instructions and one operation, that is not
+/// about certain registers, is among the candidates.
 #[test]
 fn finds_the_instructions_of_hand_written_rules() {
     let mut missed = vec![];
+    let mut sequences = 0;
     for (machine, _) in targets() {
         with_model(&machine.name, |model, _| {
             let patterns = patterns();
             let (candidates, _) = candidates(model, &patterns);
             let numbered = patterns.iter().enumerate();
             let indexes: BTreeMap<_, _> = numbered.map(|(i, p)| (p.node.text(model), i)).collect();
+            // Only those that a hand-written rule with two instructions is for.
+            let mut limits = vec![0; patterns.len()];
+            for rule in hand_written(model).rules {
+                if let ([_, _], Some(index)) = (
+                    rule.steps(),
+                    indexes.get(&renamed(&rule.pattern).text(model)),
+                ) {
+                    limits[*index] = usize::MAX;
+                }
+            }
+            // ARM has too many pairs for a quick test.
+            let pairs = match &*machine.name {
+                "arm7tdmi" => vec![vec![]; patterns.len()],
+                _ => {
+                    let found = pairs(model, &patterns, &limits).unwrap();
+                    println!("{}: left out {:?}", machine.name, found.left_out);
+                    found.candidates
+                }
+            };
             let mut compared = 0;
             for rule in hand_written(model).rules {
-                let [step] = rule.steps() else { continue };
+                // A rule for tests, whose last instruction only overwrites flags.
+                if rule.name == "symbol_with_flags" {
+                    continue;
+                }
+                let forms: Vec<_> = rule.steps().iter().map(|step| step.form).collect();
+                let all = match forms.len() {
+                    1 => &candidates,
+                    2 if machine.name != "arm7tdmi" => &pairs,
+                    _ => continue,
+                };
                 // The result goes to a certain register.
                 if rule.into.is_some() {
                     continue;
@@ -140,8 +170,12 @@ fn finds_the_instructions_of_hand_written_rules() {
                     continue;
                 };
                 compared += 1;
-                let mut same = candidates[*index].iter();
-                if !same.any(|candidate| candidate.steps()[0].form == step.form) {
+                sequences += usize::from(forms.len() == 2);
+                let has_same = |candidate: &Rule| {
+                    let steps = candidate.steps().iter().map(|step| step.form);
+                    steps.eq(forms.iter().copied())
+                };
+                if !all[*index].iter().any(has_same) {
                     missed.push(format!("{}: {}", machine.name, rule.name));
                 }
             }
@@ -151,6 +185,7 @@ fn finds_the_instructions_of_hand_written_rules() {
         .unwrap();
     }
     assert_eq!(missed, [""; 0]);
+    assert!(sequences > 100, "{sequences}");
 }
 
 /// With the names that the search uses.
@@ -300,6 +335,8 @@ fn result(model: &TargetModel, proved: &[&str], undecided: &[&str]) -> Found {
         }
     });
     Found {
+        left_out: vec![],
+        never_applied: 0,
         isa: model.machine.name.clone(),
         versions: Versions::current(),
         limit_seconds: 3,
@@ -376,7 +413,8 @@ fn the_work_list_tells_four_cases_apart() {
 #[test]
 fn undecided_instructions_stay_visible() {
     with_model("toymin", |model, _| {
-        let [found, hasty] = [LIMIT, Duration::ZERO].map(|limit| find(model, limit).unwrap());
+        let [found, hasty] = [LIMIT, Duration::ZERO]
+            .map(|limit| find_and_measure(model, &patterns(), 1, limit).unwrap().0);
         assert_eq!(hasty.rules().count(), 0);
         for (found, hasty) in found.compared.iter().zip(&hasty.compared) {
             assert_eq!(found.pattern, hasty.pattern);
@@ -478,12 +516,13 @@ fn saved_results() {
 fn measure() {
     let isa = std::env::var("VB_ISA").expect("VB_ISA names an ISA");
     with_model(&isa, |model, _| {
-        let (found, works) = search::find_and_measure(model, LIMIT).unwrap();
+        let (found, works) = find_and_measure(model, &patterns(), 2, LIMIT).unwrap();
         println!("looking: {:?}", works.looking);
         for (shape, effort) in &works.pairs.effort {
             println!("{shape:?} {effort:?}");
         }
-        for reason in &works.pairs.left_out {
+        println!("questions for constants: {}", works.constants);
+        for reason in &found.left_out {
             println!("left out: {reason}");
         }
         for (compared, work) in found.compared.iter().zip(&works.patterns) {

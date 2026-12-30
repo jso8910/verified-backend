@@ -14,7 +14,7 @@ pub const LABEL: &str = "l";
 
 /// Numbers that a comparison or store can name itself, because instructions often
 /// do these with an instruction that is not about numbers.
-const NUMBERS: [i64; 3] = [0, 1, -1];
+pub const NUMBERS: [i64; 3] = [0, 1, -1];
 
 /// What an operation does besides calculating.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

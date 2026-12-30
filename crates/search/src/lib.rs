@@ -8,6 +8,7 @@
 //!
 //! `docs/search.md` describes both. Only the prover has to be right.
 mod code;
+mod constant;
 mod found;
 mod instructions;
 pub mod judge;

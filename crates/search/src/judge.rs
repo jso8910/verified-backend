@@ -4,7 +4,7 @@
 //! Only the prover says that a rule is right. Random inputs, which
 //! [`prover::decide`] tries first, sort out most of the wrong ones.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -17,7 +17,7 @@ use model::TargetModel;
 use prover::{Answer, NEVER, decide};
 use rules::{
     Node, Operand, Rule,
-    number::{Constants, Number},
+    number::{Constants, Number, NumberOperator},
     test::Failure,
 };
 
@@ -100,6 +100,14 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
     let mut missing = rules
         .first()
         .map_or(vec![], |(rule, _)| constants(&rule.pattern));
+    // A rule for one single constant can be for one that is not among them.
+    let single: BTreeSet<_> = rules.iter().filter_map(|(rule, _)| only(rule)).collect();
+    for (name, value) in single {
+        let constants = Constants::from([(name.clone(), value)]);
+        if !missing.contains(&constants) && missing.first().is_none_or(|all| all.len() == 1) {
+            missing.push(constants);
+        }
+    }
     for (rule, is_proved) in rules {
         let applies = |constants: &Constants| rule.applies(model, constants);
         // Without any constants, one proved rule is enough.
@@ -165,6 +173,17 @@ fn quality(model: &TargetModel, rule: &Rule) -> impl Ord + use<> {
         operands().filter(is_fixed).count(),
         operands().count(),
     )
+}
+
+/// The constant and the value that it must have, if this is the rule's condition.
+fn only(rule: &Rule) -> Option<(&String, i64)> {
+    match rule.condition.as_ref()? {
+        Number::Binary(NumberOperator::Equal, constant, value) => match (&**constant, &**value) {
+            (Number::Constant(name), Number::Literal(value)) => Some((name, *value)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Values for the constants of a pattern, to see for which of them a rule applies.

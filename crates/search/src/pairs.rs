@@ -34,7 +34,7 @@ use rules::{
 };
 
 use crate::{
-    code::{Code, LANES, Lanes, Memory},
+    code::{Code, LANES, Memory},
     instructions::{
         BETWEEN, Choice, Name, Names, Position, choices, has_result, implicit_reads, kind, label,
         needed, pool,
@@ -60,13 +60,13 @@ pub struct Effort {
 }
 
 /// The values of a pattern's leaves for one input.
-struct Sample {
-    registers: [u32; REGISTERS.len()],
-    constants: Vec<u32>,
-    symbol: u32,
+pub struct Sample {
+    pub registers: [u32; REGISTERS.len()],
+    pub constants: Vec<u32>,
+    pub symbol: u32,
 }
 
-fn samples(shape: Shape) -> Vec<Sample> {
+pub fn samples(shape: Shape) -> Vec<Sample> {
     if shape.constants == 0 {
         let all = SAMPLES.iter().map(|registers| Sample {
             registers: *registers,
@@ -158,8 +158,8 @@ impl Wanted {
     }
 
     /// The patterns for which this is right. `None` is undefined behavior.
-    fn agree(&self, key: Option<u64>) -> Patterns {
-        let Some(key) = key else {
+    fn agree(&self, outcome: Option<Outcome>) -> Patterns {
+        let Some(key) = outcome.as_ref().map(key) else {
             return self.anything;
         };
         let (index, filter) = filter_bit(key);
@@ -180,8 +180,8 @@ struct Member {
 }
 
 /// All ways to fill the operands of a form.
-struct Filled {
-    form: usize,
+pub struct Filled {
+    pub form: usize,
     choices: Vec<Vec<Choice>>,
     /// The raw value of each choice for each sample, if it is no register. `None` if
     /// the instruction cannot hold it, or if its condition is false.
@@ -190,7 +190,7 @@ struct Filled {
 
 impl Filled {
     /// Leaves out the form if it does something that these patterns do not.
-    fn new(
+    pub fn new(
         model: &TargetModel,
         semantics: &Semantics,
         form: usize,
@@ -230,7 +230,7 @@ impl Filled {
     }
 
     /// How many ways there are.
-    fn count(&self) -> u64 {
+    pub fn count(&self) -> u64 {
         self.choices.iter().map(|all| all.len() as u64).product()
     }
 
@@ -244,13 +244,13 @@ impl Filled {
         digits.collect()
     }
 
-    fn chosen(&self, choice: u64) -> Vec<&Choice> {
+    pub fn chosen(&self, choice: u64) -> Vec<&Choice> {
         let indexes = self.indexes(choice).into_iter();
         let chosen = indexes.zip(&self.choices).map(|(index, all)| &all[index]);
         chosen.collect()
     }
 
-    fn step(&self, choice: u64) -> Step {
+    pub fn step(&self, choice: u64) -> Step {
         let chosen = self.chosen(choice);
         Step {
             form: self.form,
@@ -344,6 +344,8 @@ enum Source {
     Between(usize),
     /// The raw value of an operand, by its position and choice.
     Raw(usize, usize),
+    /// What a register that never changes has.
+    Known(u32),
 }
 
 /// An instruction with an own register for each operand.
@@ -402,7 +404,7 @@ impl Assigned {
             let raw = (0..16).find(|raw| {
                 *assigned.code.input(field) = [*raw; LANES];
                 assigned.code.run(1, Memory::Any);
-                assigned.code.is_defined(0)
+                assigned.code.is_encodable(0) && assigned.code.is_defined(0)
             });
             assigned.pool = Some((operand, raw.ok_or("no word near the code")?));
         }
@@ -411,18 +413,17 @@ impl Assigned {
 }
 
 /// Runs instructions of one shape. Each thread has its own.
-struct Runner<'r> {
+pub struct Runner<'r> {
     model: &'r TargetModel<'r>,
     semantics: Semantics<'r>,
     samples: &'r [Sample],
     /// Instructions of the last form, by the registers that the operands fix.
     assigned: HashMap<Vec<Option<ArchitecturalRegister>>, Result<Assigned, String>>,
     form: usize,
-    runs: usize,
 }
 
 /// One instruction with its operands, ready to run.
-struct Ready<'r> {
+pub struct Ready<'r> {
     filled: &'r Filled,
     indexes: Vec<usize>,
     assigned: &'r mut Assigned,
@@ -433,19 +434,18 @@ struct Ready<'r> {
 }
 
 impl<'r> Runner<'r> {
-    fn new(model: &'r TargetModel<'r>, samples: &'r [Sample]) -> Self {
+    pub fn new(model: &'r TargetModel<'r>, samples: &'r [Sample]) -> Self {
         Self {
             model,
             semantics: Semantics::new(model),
             samples,
             assigned: HashMap::new(),
             form: 0,
-            runs: 0,
         }
     }
 
     /// An error says why the instruction cannot run.
-    fn ready<'s>(
+    pub fn ready<'s>(
         &'s mut self,
         filled: &'s Filled,
         choice: u64,
@@ -492,7 +492,15 @@ impl<'r> Runner<'r> {
                     };
                     sources.push((assigned.code.register(register), source));
                 }
-                Operand::Register { .. } => {}
+                Operand::Register { input, .. } => {
+                    // The old value is copied to the register of the output.
+                    if let Some(Place::Fixed(fixed)) = input
+                        && let Some(known) = model.abi.registers.constant(*fixed)
+                    {
+                        let register = assigned.registers[index].expect("it is a register");
+                        sources.push((assigned.code.register(register), Source::Known(known)));
+                    }
+                }
                 Operand::Pool(value) => {
                     let (operand, raw) = assigned.pool.expect("the form has such an operand");
                     let field = assigned.code.field(operand).expect("it is no register");
@@ -521,21 +529,37 @@ impl<'r> Runner<'r> {
 }
 
 impl Ready<'_> {
-    /// Whether a rule with this instruction applies to the constants of a sample.
-    fn applies(&self, sample: usize) -> bool {
-        let mut operands = self.indexes.iter().zip(&self.filled.raw);
-        operands.all(|(index, raw)| raw[*index][sample].is_some())
+    /// Whether a rule with this instruction applies to the constants of each sample. It
+    /// does not if an operand cannot hold its number, or if the ISA has no such
+    /// instruction.
+    pub fn applies(&mut self) -> Vec<bool> {
+        let mut applies = vec![false; self.samples.len()];
+        let holds = |sample: &usize| {
+            let mut operands = self.indexes.iter().zip(&self.filled.raw);
+            operands.all(|(index, raw)| raw[*index][*sample].is_some())
+        };
+        let samples: Vec<_> = (0..self.samples.len()).filter(holds).collect();
+        // Which instruction it is does not depend on values in registers.
+        let between = [0; Names::BITS as usize];
+        for some in samples.chunks(LANES) {
+            self.run(some, &[&between[..]; LANES][..some.len()]);
+            for (lane, sample) in some.iter().enumerate() {
+                applies[*sample] = self.assigned.code.is_encodable(lane);
+            }
+        }
+        applies
     }
 
     /// Runs one lane for each sample, for which it must apply. `between` has the values
     /// of the first instruction, one after the other.
-    fn run(&mut self, samples: &[usize], between: &[&[u32]]) {
+    pub fn run(&mut self, samples: &[usize], between: &[&[u32]]) {
         let code = &mut self.assigned.code;
         for (input, source) in &self.sources {
             let input = code.input(*input);
             for (lane, sample) in samples.iter().enumerate() {
                 input[lane] = match source {
                     Source::Pattern(index) => self.samples[*sample].registers[*index].into(),
+                    Source::Known(value) => (*value).into(),
                     Source::Between(index) => between[lane][*index].into(),
                     Source::Raw(operand, choice) => {
                         let raw = self.filled.raw[*operand][*choice][*sample];
@@ -578,12 +602,13 @@ impl Ready<'_> {
         Some(written.unwrap_or(code.input(input)[lane] as u32))
     }
 
-    /// What the instruction does as the last one of a rule, see [`key`].
-    fn outcome(&mut self, model: &TargetModel, kind: Kind, lane: usize) -> Option<u64> {
+    /// What the instruction does as the last one of a rule. `None` is undefined
+    /// behavior.
+    pub fn outcome(&mut self, model: &TargetModel, kind: Kind, lane: usize) -> Option<Outcome> {
         if !self.assigned.code.is_defined(lane) {
             return None;
         }
-        Some(key(&match kind {
+        Some(match kind {
             Kind::Value | Kind::Load => {
                 let value = self.output(RESULT, lane);
                 Outcome::Value(value.expect("one operand has the result"))
@@ -604,7 +629,7 @@ impl Ready<'_> {
                 };
                 Outcome::Branch(code.written(model.machine.isa.pc, lane) == Some(goes_to))
             }
-        }))
+        })
     }
 }
 
@@ -696,7 +721,7 @@ struct Walk<'w, 'r> {
     model: &'w TargetModel<'w>,
     kind: Kind,
     ready: Ready<'r>,
-    applies: Vec<bool>,
+    applies: &'w [bool],
     wanted: &'w [Wanted],
     tree: &'w Tree,
     runs: usize,
@@ -926,6 +951,7 @@ fn one_shape(
                     continue;
                 }
                 let uses = uses | loads(model, second.form);
+                let mut applies = None;
                 for (kept, tree) in &trees {
                     if (kept.uses | uses) & needed(shape) != needed(shape) {
                         continue;
@@ -939,7 +965,7 @@ fn one_shape(
                     if left == 0 {
                         continue;
                     }
-                    let ready = match runner.ready(second, choice, &reads.registers) {
+                    let mut ready = match runner.ready(second, choice, &reads.registers) {
                         Ok(ready) => ready,
                         Err(reason) => {
                             let name = &model.syntax.forms[second.form].form.name;
@@ -947,11 +973,11 @@ fn one_shape(
                             break;
                         }
                     };
-                    let applies = (0..samples.len()).map(|sample| ready.applies(sample));
+                    let applies = applies.get_or_insert_with(|| ready.applies());
                     let mut walk = Walk {
                         model,
                         kind: shape.kind,
-                        applies: applies.collect(),
+                        applies,
                         ready,
                         wanted: &wanted,
                         tree,
@@ -1071,7 +1097,8 @@ fn trees(
                 }
             };
             let mut row = vec![0; samples.len() * width];
-            let applies: Vec<_> = (0..samples.len()).filter(|s| ready.applies(*s)).collect();
+            let applies = ready.applies();
+            let applies: Vec<_> = (0..samples.len()).filter(|s| applies[*s]).collect();
             for some in applies.chunks(LANES) {
                 ready.run(some, &[]);
                 for (lane, sample) in some.iter().enumerate() {
@@ -1091,10 +1118,6 @@ fn trees(
                     }
                 }
             }
-            let is_load = facts
-                .memory
-                .iter()
-                .any(|_| pool(model, first.form).is_none());
             let uses = chosen.iter().fold(0, |all, choice| all | choice.uses);
             let kept = Kept {
                 uses: uses | loads(model, first.form),
@@ -1152,4 +1175,109 @@ fn rule(model: &TargetModel, pattern: &Node, steps: [(&Filled, u64); 2]) -> Opti
         action: Action::Select(steps.map(|(filled, choice)| filled.step(choice)).into()),
     };
     check(model, &rule).is_ok().then_some(rule)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use prover::{Answer, prove};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
+    use rules::test::{Failure, test};
+
+    use super::*;
+    use crate::{instructions::tests::shifts_only_by_0, pattern::patterns};
+
+    /// The random tester must find an example against pairs that the trees leave out.
+    /// Otherwise the search would miss rules. There are too many to look at all.
+    fn check(isa: &str) {
+        let mut targets = cli::targets().into_iter();
+        let (machine, abi) = targets.find(|(machine, _)| machine.name == isa).unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let semantics = Semantics::new(&model);
+        let mut random = StdRng::seed_from_u64(7);
+        let all = patterns();
+        let found = pairs(&model, &all, &vec![usize::MAX; all.len()]).unwrap();
+        let [mut wrong, mut kept] = [0, 0];
+        for pattern in 0..all.len() {
+            let shape = all[pattern].shape;
+            let samples = samples(shape);
+            let filled = |position| {
+                let forms = 0..model.syntax.forms.len();
+                let all = forms.filter_map(|form| {
+                    Filled::new(&model, &semantics, form, shape, position, &samples).unwrap()
+                });
+                all.filter(|filled| filled.count() > 0).collect::<Vec<_>>()
+            };
+            let firsts = filled(Position::FirstOfTwo);
+            let seconds = filled(Position::SecondOfTwo);
+            let mut tested = 0;
+            for _ in 0..4000 {
+                let mut step = |all: &'_ [Filled]| {
+                    let index = random.random_range(0..all.len());
+                    (index, random.random_range(0..all[index].count()))
+                };
+                let (first, second) = (step(&firsts), step(&seconds));
+                let steps = [(&firsts[first.0], first.1), (&seconds[second.0], second.1)];
+                let [a, b] = steps.map(|(filled, choice)| filled.chosen(choice));
+                let uses = |chosen: &[&Choice]| chosen.iter().fold(0, |all, c| all | c.uses);
+                let used = uses(&a) | uses(&b);
+                let memory = steps.map(|(filled, _)| loads(&model, filled.form));
+                let wanted = needed(shape);
+                // Those that use nothing of the first one are left out on purpose.
+                let reads = reads(&model, steps[1].0.form, uses(&b) >> 10);
+                if (used | memory[0] | memory[1]) & wanted != wanted
+                    || reads.values == 0 && reads.registers.is_empty()
+                {
+                    continue;
+                }
+                let Some(rule) = rule(&model, &all[pattern].node, steps) else {
+                    continue;
+                };
+                tested += 1;
+                if found.candidates[pattern].contains(&rule) {
+                    kept += 1;
+                    continue;
+                }
+                wrong += 1;
+                let answer = test(&model, &rule, 1000);
+                // Some rules are only for constants that are not tried.
+                let applies = |sample: &Sample| {
+                    let signed = sample
+                        .constants
+                        .iter()
+                        .map(|value| i64::from(*value as i32));
+                    let names = CONSTANTS.map(str::to_owned).into_iter();
+                    rule.applies(&model, &names.zip(signed).collect()).unwrap()
+                };
+                let is_useless =
+                    shifts_only_by_0(&model, &all[pattern], &rule) || !samples.iter().any(applies);
+                // Random inputs miss some mistakes, such as one that needs two equal
+                // numbers. Then the prover must find it.
+                let is_wrong = match answer {
+                    Err(Failure::Example(_) | Failure::NeverApplied(_)) => true,
+                    _ if is_useless => true,
+                    _ => {
+                        let limit = Duration::from_secs(60);
+                        matches!(prove(&model, &rule, limit), Ok(Answer::Wrong(_)))
+                    }
+                };
+                assert!(is_wrong, "{}", rule.text(&model));
+                if tested > 60 {
+                    break;
+                }
+            }
+        }
+        println!("{isa}: {wrong} left out, {kept} kept");
+        assert!(wrong > 3000, "{wrong}");
+    }
+
+    #[test]
+    fn leaves_out_only_wrong_pairs() {
+        // They differ in byte order, flags, sizes, and registers that are read and
+        // written.
+        for isa in ["toymin", "toyshort", "toyflags", "toymixed"] {
+            check(isa);
+        }
+    }
 }
