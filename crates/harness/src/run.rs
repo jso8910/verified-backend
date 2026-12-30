@@ -760,14 +760,25 @@ impl<'m> Run<'m> {
         Ok(Answer::Ran(Ran { steps }))
     }
 
-    /// Asks whether a rule may move the stack pointer. Stops the run as [`Self::prove_all`]
-    /// does.
+    /// Asks whether a rule may move the stack pointer.
     fn mark(
+        &self,
+        rule: &(String, Rule),
+        questions: &mut Vec<StackPointer>,
+    ) -> Result<Result<Marked<'m>, NotProved>, String> {
+        self.mark_with(rule, questions, |text, limit| {
+            Marked::new(self.model, text, limit)
+        })
+    }
+
+    /// The same, with `ask`. Stops the run as [`Self::prove_all`] does.
+    fn mark_with(
         &self,
         (text, rule): &(String, Rule),
         questions: &mut Vec<StackPointer>,
+        ask: impl FnOnce(&str, Duration) -> Result<Marked<'m>, NotProved>,
     ) -> Result<Result<Marked<'m>, NotProved>, String> {
-        let marked = Marked::new(self.model, text, self.settings.stack_pointer_limit);
+        let marked = ask(text, self.settings.stack_pointer_limit);
         #[cfg(test)]
         let marked = self.contradict(About::StackPointer, rule, marked);
         questions.extend(marked.as_ref().ok().and_then(Marked::question));

@@ -32,25 +32,35 @@ pub fn in_parallel<T: Send>(
 }
 
 /// Asks about each item, several at the same time. The answers have the order of the items.
-/// The error is the first one in this order, as if one was asked after the other. After an
-/// error, no later item starts.
+///
+/// Errors for which `is_serious` is true come before all others, and after one, no later
+/// item starts. After another error, all items are still asked, so that it cannot hide a
+/// serious one. Of equal errors, the first one in the order of the items counts.
 pub fn try_in_parallel<I: Sync, T: Send, E: Send>(
     items: &[I],
     ask: impl Fn(&I) -> Result<T, E> + Sync,
+    is_serious: impl Fn(&E) -> bool + Sync,
 ) -> Result<Vec<T>, E> {
-    // Items before the first error go on, because one of them can have an earlier error.
-    let first_error = AtomicUsize::new(usize::MAX);
+    // Items before the first serious error go on, because one of them can have another one.
+    let first_serious = AtomicUsize::new(usize::MAX);
     let answers = in_parallel(items.len(), Vec::new, |answers, index| {
-        if index < first_error.load(Ordering::Relaxed) {
+        if index < first_serious.load(Ordering::Relaxed) {
             let answer = ask(&items[index]);
-            if answer.is_err() {
-                first_error.fetch_min(index, Ordering::Relaxed);
+            if answer.as_ref().is_err_and(&is_serious) {
+                first_serious.fetch_min(index, Ordering::Relaxed);
             }
             answers.push((index, answer));
         }
     });
     let mut answers: Vec<_> = answers.into_iter().flatten().collect();
     answers.sort_by_key(|(index, _)| *index);
+    let serious = answers
+        .iter()
+        .position(|(_, answer)| answer.as_ref().is_err_and(&is_serious));
+    if let Some(index) = serious {
+        // It becomes the only answer, and `collect` returns it.
+        answers = vec![answers.swap_remove(index)];
+    }
     answers.into_iter().map(|(_, answer)| answer).collect()
 }
 
@@ -61,7 +71,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn answers_as_if_one_was_asked_after_the_other() {
+    fn answers_have_the_order_of_the_items() {
         let items: Vec<u64> = (0..40).collect();
         // Earlier items need longer.
         let wait = |item: u64| thread::sleep(Duration::from_millis(40 - item));
@@ -70,30 +80,41 @@ mod tests {
             Ok::<_, u64>(item * 2)
         };
         let expected: Vec<_> = items.iter().map(|item| item * 2).collect();
-        assert_eq!(try_in_parallel(&items, double), Ok(expected));
-        assert_eq!(try_in_parallel(&[], double), Ok(vec![]));
+        assert_eq!(try_in_parallel(&items, double, |_| true), Ok(expected));
+        assert_eq!(try_in_parallel(&[], double, |_| true), Ok(vec![]));
 
-        let asked = Mutex::new(BTreeSet::new());
-        let answer = try_in_parallel(&items, |item| {
-            asked.lock().unwrap().insert(*item);
-            wait(*item);
-            match [5, 6, 7, 39].contains(item) {
-                true => Err(*item),
-                false => Ok(()),
-            }
-        });
-        assert_eq!(answer, Err(5));
-        assert!(asked.into_inner().unwrap().is_superset(&(0..=5).collect()));
+        // These items have errors, and those from `serious` on are serious.
+        let first = |serious: u64| {
+            let asked = Mutex::new(BTreeSet::new());
+            let ask = |item: &u64| {
+                asked.lock().unwrap().insert(*item);
+                wait(*item);
+                match [5, 6, 7, 39].contains(item) {
+                    true => Err(*item),
+                    false => Ok(()),
+                }
+            };
+            let answer = try_in_parallel(&items, ask, |item| *item >= serious);
+            (answer.unwrap_err(), asked.into_inner().unwrap())
+        };
+        for (serious, expected) in [(0, 5), (6, 6), (8, 39), (40, 5)] {
+            let (error, asked) = first(serious);
+            assert_eq!(error, expected);
+            // Another error must not hide a serious one.
+            let needed = if serious < 8 { error } else { 39 };
+            assert!(asked.is_superset(&(0..=needed).collect()), "{asked:?}");
+        }
     }
 
     #[test]
-    fn nothing_new_starts_after_an_error() {
+    fn nothing_new_starts_after_a_serious_error() {
         let count = AtomicUsize::new(0);
-        let answer = try_in_parallel(&[(); 10_000], |()| {
+        let ask = |(): &()| {
             count.fetch_add(1, Ordering::Relaxed);
             thread::sleep(Duration::from_millis(1));
             Err::<(), _>("error")
-        });
+        };
+        let answer = try_in_parallel(&[(); 10_000], ask, |_| true);
         assert_eq!(answer, Err("error"));
         let threads = thread::available_parallelism().map_or(1, NonZero::get);
         assert!(count.into_inner() <= threads);

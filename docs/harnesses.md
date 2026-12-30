@@ -37,7 +37,7 @@ Decided on 28 December 2026. Before an LLM starts, the tool searches for selecti
 4. It checks all proved rules together like `vb generate`. If they are refused, it looks for the shortest beginning of the list that is refused, leaves out the last rule of it, and tries again. Rules for copies are tried first, because others can need them. The compiler gets the rules in the order of the search.
 5. It writes `search_checked` with the rules that are left out and the reasons, and then `changed` with all others.
 
-A rule that is not proved in time is left out and named, and the run goes on. The limit of 50 rules for a submission does not hold here. The search must come before every other change of the rules. No lock is held while it searches and proves.
+If a proof takes longer than the limit, it gets a second and third try with twice and four times the limit, as when a run continues ([decided](decisions.md#the-search-inside-a-run) on 30 December 2026). The search has proved the rule already, so the computer is probably busy, and two equal runs should not end with different rules. If that is not enough either, the rule is left out and named, and the run goes on. The question [about the stack pointer](#the-question-about-the-stack-pointer) gets the same tries. Without an answer after them, the rule is taken, and the compiler never puts its result in the stack pointer. The report says for how many rules this happened. The limit of 50 rules for a submission does not hold here. The search must come before every other change of the rules. No lock is held while it searches and proves.
 
 After a stop, the next start does only what is missing: before `searched`, it reads the file if it is complete, and searches otherwise. Before `changed`, it proves the rules of the file again. After it, only the proofs for continuing are repeated.
 
@@ -94,7 +94,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 - A line is on the disk before anybody sees what follows from it. If the program is killed while it writes a line, the next start removes this incomplete line. A call without an answer then gets an error as its answer.
 - A line is only written if it can be read again. What agents can nest deeply, such as arguments and messages of Claude Code, is JSON as text, because `serde_json` reads at most 127 levels.
 - Only one program at a time can use a run. It locks the log.
-- Continuing a run proves all its rules again, several at once, because [proofs are not stored yet](decisions.md#stored-proofs). It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
+- Continuing a run proves all its rules again, several at once, because [proofs are not stored yet](decisions.md#stored-proofs). A rule that is wrong now ends the run for good, also if another one has no proof in time. So the tool tries all rules, even if one is not proved in time. It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
 - A log from before this question existed is read too. Nothing in it counts as proved, so its rules go through the checks of today. An entry that only an unsafe rule covered is open then, and a rule that the tool refuses today stops the run with an error that names the line.
 
 **A submission** goes through these steps, and the first one that fails refuses all of it:

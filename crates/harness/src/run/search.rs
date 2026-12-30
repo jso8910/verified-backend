@@ -30,9 +30,13 @@ use search::{Found, try_in_parallel};
 use super::{Run, State};
 use crate::{
     log::{
-        Contradiction, Event, LeftOut, Questions, Reason, SearchChecked, Searched, milliseconds,
+        Contradiction, Event, LeftOut, Proof, Questions, Reason, SearchChecked, Searched,
+        milliseconds,
     },
-    proved::{Marked, NotAgain, NotChanged, NotProved, ProvedRule, prove, unproved},
+    proved::{
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, mark_longer, prove, prove_longer,
+        unproved,
+    },
     review::{objections, review},
 };
 
@@ -107,6 +111,13 @@ struct Outcome<'m> {
     questions: Questions,
 }
 
+/// How to ask the two questions about a rule. Only a test has others than [`Marked::new`]
+/// and [`prove`].
+struct Proofs<M, P> {
+    mark: M,
+    prove: P,
+}
+
 impl<'m> Run<'m> {
     /// Searches for rules without an LLM, and adds the proved ones that the compiler can
     /// use together. `limit` is the time of the solver for each candidate. Does nothing if
@@ -128,11 +139,15 @@ impl<'m> Run<'m> {
         let (line, usable) = self.found(&list, limit)?;
         let start = Instant::now();
         let texts: Vec<_> = usable.found.rules().collect();
+        let proofs = Proofs {
+            mark: |text: &str, limit| Marked::new(self.model, text, limit),
+            prove,
+        };
         let Outcome {
             proved,
             mut left_out,
             questions,
-        } = self.prove_found(&texts)?;
+        } = self.prove_found(&texts, &proofs)?;
         let (proved, after) = together(self.model, &list, proved, &mut left_out)?;
         // Whoever makes a list after the change must find this. The proofs cannot change it.
         let _ = self.searches.set(usable);
@@ -235,12 +250,21 @@ impl<'m> Run<'m> {
 
     /// Proves the rules, several at the same time. The search has proved them before, so one
     /// that is wrong now is a contradiction, and ends the run.
-    fn prove_found(&self, texts: &[&str]) -> Result<Outcome<'m>, String> {
-        let results = try_in_parallel(texts, |text| {
+    fn prove_found(
+        &self,
+        texts: &[&str],
+        proofs: &Proofs<
+            impl Fn(&str, Duration) -> Result<Marked<'m>, NotProved> + Sync,
+            impl Fn(&Marked<'m>, Duration) -> (Result<ProvedRule<'m>, NotProved>, Proof) + Sync,
+        >,
+    ) -> Result<Outcome<'m>, String> {
+        let ask = |text: &&str| {
             let mut questions = Questions::default();
-            let result = self.prove_one(text, &mut questions)?;
+            let result = self.prove_one(text, &mut questions, proofs)?;
             Ok::<_, String>((result, questions))
-        })?;
+        };
+        // Every error here ends the run or the program.
+        let results = try_in_parallel(texts, ask, |_| true)?;
         let mut outcome = Outcome {
             proved: vec![],
             left_out: vec![],
@@ -269,22 +293,29 @@ impl<'m> Run<'m> {
         Ok(outcome)
     }
 
-    /// The inner error is why the rule is left out. The outer one ends the search.
+    /// The inner error is why the rule is left out. The outer one ends the search. Both
+    /// questions get more time if the first answer is late (Q274).
     fn prove_one(
         &self,
         text: &str,
         questions: &mut Questions,
+        Proofs { mark, prove }: &Proofs<
+            impl Fn(&str, Duration) -> Result<Marked<'m>, NotProved>,
+            impl Fn(&Marked<'m>, Duration) -> (Result<ProvedRule<'m>, NotProved>, Proof),
+        >,
     ) -> Result<Result<ProvedRule<'m>, String>, String> {
         let rule = match RuleSet::split(self.model, text).as_deref() {
             Ok([rule]) => rule.clone(),
             Ok(rules) => return Ok(Err(format!("expected one rule, not {}", rules.len()))),
             Err(why) => return Ok(Err(format!("{why:?}"))),
         };
-        let marked = match self.mark(&rule, &mut questions.stack_pointer)? {
+        let mark = |text: &str, limit| mark_longer(limit, |limit| mark(text, limit));
+        let marked = match self.mark_with(&rule, &mut questions.stack_pointer, mark)? {
             Ok(marked) => marked,
             Err(why) => return Ok(Err(why.to_string())),
         };
-        let prove = |_| Ok(prove(&marked, self.settings.proof_limit));
+        let limit = self.settings.proof_limit;
+        let prove = |_| Ok(prove_longer(limit, |limit| prove(&marked, limit)));
         let mut results = self.prove_all(&[rule], &mut questions.proofs, prove)?;
         let result = results.pop().expect("there is one for each rule");
         let is_wrong = |why: &NotProved| matches!(why, NotProved::Wrong(_));
@@ -402,6 +433,8 @@ fn write_file(path: &Path, text: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use rules::test::About;
     use search::{Versions, pattern::patterns};
 
@@ -464,6 +497,78 @@ mod tests {
         // A rule of another ISA.
         let foreign = ADD.replace("ra=$a rb=$b", "rs1=$a rs2=$b");
         assert!(!is_usable(&with_rule(model, &foreign).save()));
+    }
+
+    /// Q274: on a busy computer, a run must not lose a rule that another one has.
+    #[test]
+    fn a_slow_proof_of_a_found_rule_gets_more_time() {
+        let model = model("toymin");
+        let folder = folder("search-slow");
+        let settings = Settings::new(Duration::from_secs(1));
+        let run = Run::start(model, &folder, "run", settings).unwrap();
+        for (enough, expected, is_proved) in [
+            (1, vec![1], true),
+            (2, vec![1, 2], true),
+            (4, vec![1, 2, 4], true),
+            (5, vec![1, 2, 4], false),
+        ] {
+            let limits = Mutex::new(vec![]);
+            let proofs = Proofs {
+                mark: |text: &str, limit| Marked::new(model, text, limit),
+                prove: |marked: &Marked<'static>, limit: Duration| {
+                    limits.lock().unwrap().push(limit.as_secs());
+                    match limit.as_secs() >= enough {
+                        true => prove(marked, LIMIT),
+                        false => (Err(NotProved::Unknown("time".into())), Proof::default()),
+                    }
+                },
+            };
+            let outcome = run.prove_found(&[ADD], &proofs).unwrap();
+            assert_eq!(limits.into_inner().unwrap(), expected);
+            assert_eq!(outcome.proved.len(), usize::from(is_proved));
+            let left_out = (!is_proved).then(|| LeftOut {
+                rule: ADD.into(),
+                reason: "unknown: time".into(),
+            });
+            assert_eq!(outcome.left_out, Vec::from_iter(left_out));
+            // Only the last attempt.
+            assert_eq!(outcome.questions.proofs.len(), 1);
+        }
+    }
+
+    /// Without an answer, the rule is still taken.
+    #[test]
+    fn a_late_answer_about_the_stack_pointer_gets_more_time() {
+        // It writes its result twice, so there is something to ask.
+        const TWICE: &str = "select twice\n  (add $a #c)\n  ADDI rd=$t rs1=$a imm=c\n  \
+                             CADD rd=$t -> $dst rs1=r0";
+        let model = model("toymixed");
+        let mut settings = Settings::new(LIMIT);
+        settings.stack_pointer_limit = Duration::from_secs(1);
+        let run = Run::start(model, &folder("search-late-mark"), "run", settings).unwrap();
+        for (enough, expected, is_late) in [
+            (1, vec![1], false),
+            (4, vec![1, 2, 4], false),
+            (5, vec![1, 2, 4], true),
+        ] {
+            let limits = Mutex::new(vec![]);
+            let proofs = Proofs {
+                mark: |text: &str, limit: Duration| {
+                    limits.lock().unwrap().push(limit.as_secs());
+                    let limit = match limit.as_secs() >= enough {
+                        true => LIMIT,
+                        false => Duration::ZERO,
+                    };
+                    Marked::new(model, text, limit)
+                },
+                prove,
+            };
+            let outcome = run.prove_found(&[TWICE], &proofs).unwrap();
+            assert_eq!(limits.into_inner().unwrap(), expected);
+            assert_eq!(outcome.left_out, []);
+            assert_eq!(outcome.proved[0].marked().is_late(), is_late);
+            assert_eq!(outcome.questions.stack_pointer.len(), 1);
+        }
     }
 
     /// In the search, and in the proofs after it.

@@ -2,11 +2,14 @@
 //! see it.
 use std::{collections::BTreeMap, fmt::Write};
 
-use rules::work_list::{Entry, Search, SearchState, State as EntryState};
+use rules::{
+    stack_pointer::StackPointer,
+    work_list::{Entry, Search, SearchState, State as EntryState},
+};
 use search::{TRIED, Undecided};
 
 use super::Run;
-use crate::{Group, log::LeftOut};
+use crate::{Group, log::LeftOut, proved::View};
 
 impl Run<'_> {
     /// The report of a run whose search is complete.
@@ -48,15 +51,22 @@ impl Run<'_> {
             searched.milliseconds.map_or("unknown".into(), time),
             time(checked.milliseconds)
         ));
-        let taken = state.rules.views().filter(|view| view.number == *line);
+        let views = state.rules.views();
+        let taken: Vec<_> = views.filter(|view| view.number == *line).collect();
         say(&format!(
             "Rules: {} found for {} patterns, {} taken, {} left out. {} candidates were not \
              decided.",
             searched.proved,
             searched.patterns,
-            taken.count(),
+            taken.len(),
             checked.left_out.len(),
             searched.undecided
+        ));
+        let is_late = |view: &&View| view.rule.moves_sp == Some(StackPointer::Unknown);
+        say(&format!(
+            "The solver had no answer in time whether the results of {} of the taken rules may be \
+             in the stack pointer. The compiler never puts them there.",
+            taken.iter().filter(is_late).count()
         ));
 
         let entries = &state.list.entries;

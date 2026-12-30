@@ -219,9 +219,9 @@ pub fn contradiction(name: &str, rule: &str, both: &str) -> Contradiction {
 /// times the limit.
 fn with_more_time<T>(
     limit: Duration,
-    ask: impl Fn(Duration) -> Result<T, NotProved>,
-    is_late: impl Fn(&Result<T, NotProved>) -> bool,
-) -> Result<T, NotProved> {
+    ask: impl Fn(Duration) -> T,
+    is_late: impl Fn(&T) -> bool,
+) -> T {
     let mut factor = 1;
     loop {
         let answer = ask(limit * factor);
@@ -232,19 +232,43 @@ fn with_more_time<T>(
     }
 }
 
-/// Proves a rule again that was proved before.
+/// For a rule that was proved before, also by the search: if it takes longer now, the
+/// computer is probably busy, so it gets more time.
+pub fn prove_longer<'m>(
+    limit: Duration,
+    prove: impl Fn(Duration) -> (Result<ProvedRule<'m>, NotProved>, Proof),
+) -> (Result<ProvedRule<'m>, NotProved>, Proof) {
+    with_more_time(limit, prove, |(result, _)| {
+        matches!(result, Err(NotProved::Unknown(_)))
+    })
+}
+
+/// The same for the question about the stack pointer (Q184, Q274). The answer can still be
+/// late, see [`Marked::is_late`].
+pub fn mark_longer<'m>(
+    limit: Duration,
+    mark: impl Fn(Duration) -> Result<Marked<'m>, NotProved>,
+) -> Result<Marked<'m>, NotProved> {
+    with_more_time(limit, mark, |marked| {
+        marked.as_ref().is_ok_and(Marked::is_late)
+    })
+}
+
+/// Whether nobody may try again.
+fn is_wrong(why: &NotAgain) -> bool {
+    matches!(why, NotAgain::Wrong(_))
+}
+
+/// Proves a rule of the run again.
 fn prove_again<'m>(
     limit: Duration,
     name: &str,
     text: &str,
     prove: impl Fn(Duration) -> (Result<ProvedRule<'m>, NotProved>, Proof),
 ) -> Result<(ProvedRule<'m>, Proof), NotAgain> {
-    let is_late = |answer: &Result<_, _>| matches!(answer, Err(NotProved::Unknown(_)));
-    let prove = |limit| {
-        let (result, proof) = prove(limit);
-        Ok((result?, proof))
-    };
-    with_more_time(limit, prove, is_late).map_err(|why| unproved(name, text, why))
+    let (result, proof) = prove_longer(limit, prove);
+    let rule = result.map_err(|why| unproved(name, text, why))?;
+    Ok((rule, proof))
 }
 
 /// What it means if a rule that was proved before is not proved now.
@@ -439,17 +463,14 @@ impl<'m> Rules<'m> {
             texts = exchange(texts, |(name, ..)| name, &change.removed, added).map_err(explain)?;
             version += 1;
         }
-        let proved = try_in_parallel(&texts, |(name, text, _)| {
-            let marked = with_more_time(
-                settings.stack_pointer_limit,
-                |limit| mark(text, limit),
-                |marked| marked.as_ref().is_ok_and(Marked::is_late),
-            );
+        let ask = |(name, text, _): &(String, String, u64)| {
+            let marked = mark_longer(settings.stack_pointer_limit, |limit| mark(text, limit));
             let marked = marked.map_err(|why| unproved(name, text, why))?;
             prove_again(settings.proof_limit, name, text, |limit| {
                 prove(&marked, limit)
             })
-        })?;
+        };
+        let proved = try_in_parallel(&texts, ask, is_wrong)?;
         let mut rules = Self::new(model);
         let mut questions = Questions::default();
         for ((.., number), (rule, proof)) in texts.into_iter().zip(proved) {
@@ -468,11 +489,12 @@ impl<'m> Rules<'m> {
     /// Proves all rules again, several at the same time. Returns them as the text of a rule
     /// file, and what the log says about the proofs, both in the order of the rules.
     pub fn prove_again(&self, limit: Duration) -> Result<(String, Questions), NotAgain> {
-        let proved = try_in_parallel(&self.rules, |Accepted { rule, .. }| {
+        let ask = |Accepted { rule, .. }: &Accepted<'m>| {
             let marked = rule.marked();
             let prove = |limit| prove(marked, limit);
             prove_again(limit, &marked.rule.name, &marked.text, prove)
-        })?;
+        };
+        let proved = try_in_parallel(&self.rules, ask, is_wrong)?;
         let mut texts = vec![];
         let mut questions = Questions::default();
         for (rule, proof) in proved {
@@ -990,7 +1012,7 @@ mod tests {
     }
 
     /// The proofs end in another order, and the log and the rules still have that of the
-    /// change. Of two errors, the first in this order counts.
+    /// change. Of two equal errors, the first in this order counts.
     #[test]
     fn proofs_at_the_same_time_keep_the_order() {
         let model = model("toymin");
@@ -1038,6 +1060,41 @@ mod tests {
             panic!("a rule without a proof must not be there");
         };
         assert!(error.contains("`add2`"), "{error}");
+    }
+
+    /// An earlier rule without an answer must not hide a serious mistake.
+    #[test]
+    fn a_wrong_rule_comes_before_one_that_is_late() {
+        let model = model("toymin");
+        // More rules than processors, so that the wrong one does not start before the first
+        // one has failed.
+        let count = 4 * thread::available_parallelism().map_or(1, |count| count.get());
+        let mut added: Vec<_> = (0..count)
+            .map(|index| ADD.replacen("add", &format!("add{index}"), 1))
+            .collect();
+        added.push(WRONG.into());
+        let line = Line {
+            number: 3,
+            milliseconds: 0,
+            event: Event::Changed(Change {
+                call: 2,
+                removed: vec![],
+                added: added.clone(),
+            }),
+        };
+        // Random inputs show that it is wrong, so it needs no time of the solver.
+        let restored = Rules::restore(model, &[line], &settings(Duration::ZERO));
+        let Err(NotAgain::Wrong(why)) = restored else {
+            panic!("a wrong rule is a serious mistake");
+        };
+        assert_eq!(why.rule, WRONG);
+
+        // The same at the end of a run. Only a test can get a wrong rule into one.
+        let mut rules = Rules::new(model);
+        let added = added.iter().map(|text| ProvedRule(marked(model, text)));
+        rules.replace(0, &[], added.collect()).unwrap();
+        let why = rules.prove_again(Duration::ZERO).unwrap_err();
+        assert!(matches!(why, NotAgain::Wrong(why) if why.rule == WRONG));
     }
 
     /// A rule whose question about the stack pointer has no answer.

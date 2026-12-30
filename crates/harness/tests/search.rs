@@ -178,11 +178,14 @@ fn names(run: &Run) -> Vec<String> {
 
 /// The search of a run for toyshort that has saved these rules, also for larger patterns.
 fn search_toyshort(folder: &Path, rules: &[&str]) -> Run<'static> {
-    let model = model("toyshort");
+    search_with(model("toyshort"), folder, rules, settings())
+}
+
+fn search_with(model: Target, folder: &Path, rules: &[&str], settings: Settings) -> Run<'static> {
     let mut found = found(model, "");
     found.compared[0].proved = rules.iter().map(|&rule| rule.into()).collect();
     save(folder, &found);
-    let run = start(model, folder);
+    let run = Run::start(model, folder, RUN, settings).unwrap();
     run.search(LIMIT).unwrap();
     run
 }
@@ -378,6 +381,25 @@ fn a_timeout_adds_no_rule() {
     assert!(report.contains("4 found for"), "{report}");
     assert!(report.contains("0 taken, 4 left out"), "{report}");
     assert!(left_out.iter().all(|left| report.contains(&left.reason)));
+}
+
+/// Such a rule is taken, and only the report says that something is not known.
+#[test]
+fn the_report_counts_late_answers_about_the_stack_pointer() {
+    // It writes its result twice, so there is something to ask.
+    let twice = "select twice\n  (add $a #c)\n  ADDI rd=$t rs1=$a imm=c\n  \
+                 CADD rd=$t -> $dst rs1=r0";
+    let copy = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
+    for (limit, late) in [(LIMIT, 0), (Duration::ZERO, 1)] {
+        let mut settings = settings();
+        settings.stack_pointer_limit = limit;
+        let folder = folder(&format!("search-late-{late}"));
+        let run = search_with(model("toymixed"), &folder, &[twice, copy], settings);
+        assert_eq!(names(&run), ["twice", "copy"]);
+        let report = run.search_report().unwrap();
+        let line = format!("the results of {late} of the taken rules may be in the stack pointer");
+        assert!(report.contains(&line), "{report}");
+    }
 }
 
 /// Also if the rule that it needs comes later.
