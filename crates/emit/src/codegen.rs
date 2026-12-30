@@ -8,6 +8,7 @@ use isa_abi::{
     registers::{Preservation, ReturnAddress},
 };
 use model::TargetModel;
+use rules::frame_values::MAX_FRAME_VALUES;
 
 use crate::{
     Files,
@@ -149,6 +150,7 @@ fn emit_abi(model: &TargetModel, files: &mut Files) -> Result<(), String> {
             ("FRAME_POINTER", &frame_pointer),
             ("RETURN_ADDRESS", &return_address),
             ("PROGRAM_COUNTER", &program_counter),
+            ("MAX_FRAME_VALUES", &MAX_FRAME_VALUES.to_string()),
             ("STACK_ALIGNMENT", &model.abi.stack_alignment.to_string()),
             (
                 "PUSHED_BYTES",

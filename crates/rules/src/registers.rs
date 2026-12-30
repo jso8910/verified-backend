@@ -322,6 +322,10 @@ impl Registers {
     /// How many registers the rule needs at the same time besides its operands, its
     /// result and flags, with one for each fixed register that it overwrites. For a
     /// pseudo-instruction, this is what LLVM reserves.
+    ///
+    /// [`crate::frame_values`] counts something else: the new values of all rules for one
+    /// access together, in the registers that the compiler gives them, where a constant or
+    /// an address has a value of its own and a fixed register is none.
     pub fn additional(&self, model: &TargetModel, rule: &Rule) -> Result<usize, String> {
         let pseudo = Pseudo::new(model, rule, &rule.slots(), self)?;
         let values = pseudo.map_or_else(|| self.fewest(rule), |pseudo| pseudo.additional());
