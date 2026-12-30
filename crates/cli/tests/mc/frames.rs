@@ -1098,8 +1098,8 @@ fn check_early_flags(isa: &str, tester: &Tester, tools: &Tools) {
         let live = tester.arguments.join(", ");
         let mir = mir.replacen(&live, &format!("{live}, {flag}"), 1);
         let path = tools.write("early-flags.mir", &mir);
-        let run = tools.llc(&["-start-before=prolog-epilog", "-o", "-"], &path);
-        assert_error(&run, "an instruction reads ");
+        let run = tools.try_llc(&["-start-before=prolog-epilog", "-o", "-"], &path);
+        assert_internal_error(run, "in function 'early': an instruction reads ");
     }
 }
 

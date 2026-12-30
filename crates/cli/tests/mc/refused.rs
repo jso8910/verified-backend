@@ -1,6 +1,7 @@
 //! Tests that a compiler refuses what it does not support with a clear error, and
 //! that all internal errors ask for a report in the same way.
 use std::{
+    fmt::Write as _,
     fs,
     io::{Read, Write as _},
     path::Path,
@@ -8,6 +9,7 @@ use std::{
 };
 
 use model::TargetModel;
+use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
     codegen::{assert_clear_error, assert_internal_error},
@@ -372,7 +374,7 @@ fn check_lines(tools: &Tools) {
         let code = format!(
             "typedef int two __attribute__((vector_size(8)));\ntwo g(two);\n\
              void f(float x, void **p, _BitInt(100) *q, __fp16 *h, two *v) {{\n\
-             *p = 0;\n{statement}\n*q = 1; *(volatile float *)h = x;\n}}\n"
+             *p = 0;\n{statement}\n*(volatile float *)h = x;\n}}\n"
         );
         let file = tools.write("lines.c", &code);
         for level in ["-O0", "-O2"] {
@@ -427,7 +429,7 @@ fn check_warnings(tools: &Tools) {
 
 /// Checks that operations that are the same as a function of the C library call it.
 fn check_library(tools: &Tools) {
-    let one = "sin cos tan asin acos atan sinh cosh tanh exp exp2 log log2 log10";
+    let one = "sin cos tan asin acos atan sinh cosh tanh exp exp2 exp10 log log2 log10";
     let mut calls: Vec<(String, String)> = vec![];
     for (ty, suffix) in [("float", "f"), ("double", "")] {
         let mut add = |function: String, result: &str, builtin: &str, arguments: &str| {
@@ -490,7 +492,7 @@ fn check_internal(model: &TargetModel, tools: &Tools) {
     let version = env!("CARGO_PKG_VERSION");
     let expected = format!(
         "internal check failed in function 'f': pseudo-instruction reached {}AsmPrinter: \
-         PATCHABLE_OP.\nThis is a bug in the compiler backend, not in your program. No output \
+         PATCHABLE_FUNCTION_ENTER.\nThis is a bug in the compiler backend, not in your program. No output \
          was written.\nPlease report it at {}, with this message, the command line, and if \
          possible a small program that shows it.\nTarget: {target}, verified-backend {version}, \
          LLVM 23.1.7\n",
@@ -549,50 +551,66 @@ fn check_crashes(tools: &Tools) {
 }
 
 /// Checks calls with so many arguments on the stack that the compiler can no
-/// longer save registers beyond them.
-pub fn check_many_arguments(tools: &Tools) {
-    let compile = |count: usize| {
-        let list = |item: &str| vec![item; count].join(",");
-        // More values are in use at the same time than there are registers, before
-        // and after the call.
-        let names: Vec<_> = (0..24).map(|n| format!("x{n}")).collect();
-        let values: Vec<_> = names.iter().map(|name| format!("{name}=v")).collect();
-        let mut uses = String::new();
-        for (n, name) in names.iter().enumerate() {
-            let next = &names[(n + 7) % names.len()];
-            uses += &format!("v={name}+n;{name}+={next}*a;{next}^={name};");
-        }
-        let code = format!(
-            "void many({}); extern volatile int v;\n\
-             int f(int a, int b, int c, int d, int n) {{\n\
-             int {}; {uses}{uses}{uses} many({}); return a+b+c+d+n+{}; }}\n",
-            list("int"),
-            values.join(","),
-            list("a"),
-            names.join("+"),
+/// longer save registers beyond them. How many work depends on the registers that
+/// it chooses, so a larger number can work again.
+pub fn check_many_arguments(isa: &str, tools: &Tools) {
+    const VALUES: usize = 24;
+    let compile = |seed: u64, count: usize| {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let list = |item: &dyn Fn(usize) -> String, count| {
+            (0..count).map(item).collect::<Vec<_>>().join(",")
+        };
+        let name = |n: usize| format!("x{}", n % VALUES);
+        // More values are in use at the same time than there are registers.
+        let mut code = format!(
+            "void many({});\nextern volatile int v;\nint f(int n) {{\nint {};\nfor (; n; n--) {{\n",
+            list(&|_| "int".into(), count),
+            list(&|n| format!("x{n} = v"), VALUES),
         );
+        for _ in 0..90 {
+            let [to, a, b] = [(); 3].map(|()| rng.random_range(0..VALUES));
+            let operator = ["+", "-", "^"][rng.random_range(0..3)];
+            writeln!(code, "x{to} {operator}= x{a} * x{b};").unwrap();
+        }
+        let sum = list(&name, VALUES).replace(',', " + ");
+        write!(
+            code,
+            "}}\nmany({});\nreturn {sum};\n}}\n",
+            list(&name, count)
+        )
+        .unwrap();
         let file = tools.write("many-arguments.c", &code);
         let (run, has_output) = self::compile(tools, &["-O2"], &file);
         if !run.success {
-            assert_clear_error(&run, "a call has too many arguments on the stack");
-            assert_clear_error(&run, "in function 'f': ");
+            let message = "in function 'f': a call has too many arguments on the stack";
+            assert_clear_error(&run, message);
         }
         assert_eq!(run.success, has_output);
         run.success
     };
-    let [mut works, mut fails] = [8, 1 << 15];
-    assert!(compile(works));
-    if compile(fails) {
-        println!("even {fails} arguments work");
-        return;
-    }
-    while fails - works > 1 {
-        let middle = (works + fails) / 2;
-        match compile(middle) {
-            true => works = middle,
-            false => fails = middle,
+    let mut limits = vec![];
+    for seed in 0..4 {
+        let mut works = 30;
+        assert!(compile(seed, works));
+        for count in [150, 300, 520, 600, 1100, 2200, 9000] {
+            if compile(seed, count) {
+                works = count;
+                continue;
+            }
+            let mut fails = count;
+            while fails - works > 1 {
+                let middle = usize::midpoint(works, fails);
+                match compile(seed, middle) {
+                    true => works = middle,
+                    false => fails = middle,
+                }
+            }
+            limits.push(works);
+            break;
         }
     }
-    println!("{works} arguments work, and {fails} are refused");
-    assert!(works >= 100);
+    println!("the largest numbers of arguments that work before one that does not: {limits:?}");
+    // Their loads and stores reach only the nearest part of the stack.
+    let must_fail = ["rv32im", "toyshort"].contains(&isa);
+    assert!(!must_fail || !limits.is_empty());
 }

@@ -208,7 +208,7 @@ private:
   }
 };
 
-/// Warns if the user wants unwind tables, which are never made. LLVM IR does not
+/// Refuses -mregparm. Warns if the user wants unwind tables, which are never made. LLVM IR does not
 /// say so for every option, and this comes once for each file.
 ///
 /// Also refuses vectors of `_Bool`, even if nothing uses the type. Eight elements
@@ -221,9 +221,13 @@ public:
   explicit @ID@SourceCheck(CompilerInstance &CI) : CI(CI) {}
 
   void Initialize(ASTContext &) override {
+    DiagnosticsEngine &Diags = CI.getDiagnostics();
+    // Clang tells only x86 about this option.
+    if (CI.getCodeGenOpts().NumRegisterParameters != 0)
+      Diags.Report(Diags.getCustomDiagID(DiagnosticsEngine::Error,
+                                         "-mregparm is not supported"));
     if (!CI.getLangOpts().Exceptions && !CI.getCodeGenOpts().UnwindTables)
       return;
-    DiagnosticsEngine &Diags = CI.getDiagnostics();
     Diags.Report(Diags.getCustomDiagID(
         DiagnosticsEngine::Warning,
         "unwind tables are not supported, and none are made: if something "

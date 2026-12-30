@@ -27,7 +27,7 @@ Each error names the feature and the function, and the line if LLVM knows it. No
 | Division, remainder and conversion of `_BitInt` with more than 64 bits | An error. The compiler cannot split them into smaller operations yet. |
 | `__fp16` | An error |
 | `-fstack-protector` and its variants | An error |
-| Calls with so many arguments on the stack that the compiler cannot save registers beyond them | An error. It depends on the ISA and the function: some with a few hundred arguments fail. |
+| Calls with so many arguments on the stack that the compiler cannot save registers beyond them | An error. It depends on the ISA, the function and the registers that the compiler chooses: 257 `int` can be too many on toyshort, and about a thousand on RV32IM. |
 | `zero_call_used_regs` | An error. This and the next eight had no effect before, and no message. |
 | `-mspeculative-load-hardening` and the attribute `speculative_load_hardening` | An error |
 | `-fsplit-stack` | An error |

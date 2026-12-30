@@ -60,7 +60,7 @@ checks! {
     codegen_scaffolding: |t| codegen::check(t.model, t.machine_number, t.tools);
     unsupported_features: |t| codegen::check_unsupported(t.model, t.tools);
     refused_features: |t| refused::check(t.model, t.tools);
-    many_arguments: |t| refused::check_many_arguments(t.tools);
+    many_arguments: |t| refused::check_many_arguments(t.isa, t.tools);
     combining: |t| codegen::check_combining(t.model, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
     single_function: |t| run::check(t.model, t.tools);

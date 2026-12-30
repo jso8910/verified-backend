@@ -107,5 +107,5 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `combining` | Operations that LLVM's combining rules should replace |
 | `unsupported_features` | That unsupported code is an error, and that LLVM never chooses more alignment for a local variable than the stack has |
 | `refused_features` | For every feature that [is refused](unsupported.md#c-features), the text of the error, that it does not look like a crash, and that no output file is left. Also the warnings, the functions of the C library that operations call, the text of internal errors, and the address in the messages for real crashes of Clang and llc. It fails if a feature is missing in the document. |
-| `many_arguments` | The largest number of arguments that works, and that the next one is a clear error |
+| `many_arguments` | Functions that need more registers than there are, and then call one with up to 9000 arguments. Each must compile, or be a clear error. The test searches a number that works and whose next one does not. |
 | `c_programs`, `embench`, `gcc_torture`, `tacle_bench` | Whole programs. See [testing](testing.md). |

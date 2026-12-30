@@ -149,7 +149,6 @@ bool @ID@AsmPrinter::doInitialization(Module &M) {
   Refuse(static_cast<const @ID@TargetMachine &>(TM).wantsPositionIndependent(),
          "position-independent code");
   Refuse(TM.Options.Hotpatch, "-fms-hotpatch");
-  Refuse(M.getModuleFlag("NumRegisterParameters"), "-mregparm");
   Refuse(M.getOverrideStackAlignment() != 0, "-mstack-alignment");
   if (any_of(M.debug_compile_units(), [](const DICompileUnit *Unit) {
         return Unit->getEmissionKind() != DICompileUnit::NoDebug;

@@ -193,7 +193,10 @@ fn check_operations(compile: &impl Fn(&[&str], &Path) -> Run, tools: &Tools) {
         // The error has LLVM's name of the operation.
         let name = match operation.split_once('@') {
             Some((_, call)) => call.split(".f128").next(),
-            None => operation.split(' ').nth(2),
+            None => {
+                let last = operation.lines().rev().nth(1).unwrap_or(&operation);
+                last.trim_start().split(' ').nth(2)
+            }
         };
         let what = "a calculation with 128-bit floating point is not supported";
         let message = format!("in function 'f': {what} ({})", name.unwrap());
