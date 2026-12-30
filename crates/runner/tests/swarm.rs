@@ -415,6 +415,17 @@ fn an_answer_that_a_crash_cuts_off_counts() {
 }
 
 #[test]
+fn impossible_numbers_at_the_end_are_reported_and_ignored() {
+    let test = Test::new("wrong_ends", 1);
+    let mut messages = vec![begun("session")];
+    messages.extend(answer("a", 100, 10));
+    messages.push(ended("done", 99, 1));
+    test.default_step(&print(&messages));
+    let outcome = test.start().unwrap();
+    assert_eq!((outcome.wrong_ends, outcome.spent), (2, 2.0 * 150.0));
+}
+
+#[test]
 fn a_session_that_cannot_be_continued_gets_a_new_agent() {
     let test = Test::new("lost", 1);
     let mut messages = vec![begun("session")];
@@ -658,6 +669,34 @@ fn an_agent_with_a_long_conversation_leaves_a_note() {
     let third = test.arguments("round1-group1-agent3", 0).join("\n");
     assert!(!third.contains("try a shift next"));
     assert_eq!(test.failures(), [""; 0]);
+}
+
+#[test]
+fn a_long_conversation_only_stops_when_all_results_are_there() {
+    let mut test = Test::new("two_calls", 1);
+    test.settings.conversation = Some(Conversation {
+        note_at: 800,
+        end_at: 900,
+    });
+    let mut messages = vec![begun("session")];
+    messages.extend(answer("a", 850, 0));
+    let mut other = answer("a", 850, 0).swap_remove(2);
+    other["message"]["content"][0]["id"] = json!("call-b");
+    messages.extend([other, result("a")]);
+    let rest = [
+        json!({"type": "system", "subtype": "still_here"}),
+        result("b"),
+    ];
+    let last = ended("interrupted", 850, 0);
+    let script = format!(
+        "last='{last}'\n{}sleep 1\n{}hang\n",
+        print(&messages),
+        print(&rest)
+    );
+    test.step(FIRST, 0, &script);
+    test.start().unwrap();
+    assert!(test.log().contains("still_here"));
+    assert!(test.seen(FIRST, 1, "id").is_some());
 }
 
 #[test]

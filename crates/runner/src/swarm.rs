@@ -724,13 +724,8 @@ impl Watcher<'_, '_> {
     fn is_stuck(&self) -> Option<End> {
         let activity = self.swarm.server.activity(self.name);
         let last = activity.last_answer.max(Some(self.last_message))?;
-        let is_waiting = self.limited_until.is_some_and(|until| now() < until);
         let after = self.swarm.settings.open.stuck_after;
-        if self.ended.is_some()
-            || is_waiting
-            || !activity.running.is_empty()
-            || last.elapsed() < after
-        {
+        if self.ended.is_some() || !activity.running.is_empty() || last.elapsed() < after {
             return None;
         }
         Some(match self.limited_until {
@@ -738,6 +733,7 @@ impl Watcher<'_, '_> {
             Some(until) if now().saturating_sub(until) >= after.as_millis() as u64 => {
                 End::RateLimit
             }
+            // The limit has not ended, or only just.
             Some(_) => return None,
             None => End::Failed(format!("no message for {} seconds", after.as_secs_f64())),
         })
