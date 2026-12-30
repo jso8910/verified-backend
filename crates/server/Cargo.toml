@@ -1,0 +1,19 @@
+[package]
+name = "server"
+description = "The MCP server through which the agents of a run call its tools, and what they are told"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+harness.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+model.workspace = true
+toy-isas.workspace = true
