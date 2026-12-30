@@ -207,7 +207,7 @@ When the budget is used up, the runner prints a report. It also proves the rules
 
 **The files are replaced as a whole.** The new ones are first written to a folder beside the old one, and then the folders change places. A runner that is killed in between leaves all old files, all new files, or no folder `RUN`. In the last case, the old files are in `.RUN.old`, and `--continue` writes the new ones. The runner only replaces files that the log of the run names. If somebody changed them, it stops with an error.
 
-**`--continue` needs the same version, model, cache time and effort level.** It also refuses a run whose log does not name the effort level, such as those of the first small tests.
+**`--continue` needs the same version, model, cache time and effort level.** It also refuses a run whose log does not name the effort level, such as those of the first small tests. For the same reason, it refuses a run that the runner did not begin, such as one of `vb mcp selection` or `vb run search`.
 
 **Ctrl-C asks the agents to stop.** It gives them the same time as a budget stop to report their final token counts. A second Ctrl-C kills their process groups. Then the runner ends at once with exit code 130, also during a proof. The tokens of the agents are in the log by then. The solver is a library in the same process, so nothing of it stays behind. Z3 normally handles SIGINT itself during a question. The runner switches that off (`ctrl_c=false`), because it would miss the signal, and the proof would count as undecided. The proof is lost, and the run can be continued. After only one Ctrl-C, the runner waits for proofs that are already running.
 
