@@ -125,7 +125,7 @@ fn assign_all(run: &Run, agent: &str) {
 /// Asks the prover itself, and not the run.
 fn assert_only_proved(model: Target, run: &Run) {
     for rule in RuleSet::parse(model, &run.rules().unwrap()).unwrap().rules {
-        let decision = prover::decide(model, &rule, LIMIT).unwrap();
+        let decision = prover::decide(model, &rule, None, LIMIT).unwrap();
         assert_eq!(decision.answer, prover::Answer::Proved, "{}", rule.name);
     }
 }

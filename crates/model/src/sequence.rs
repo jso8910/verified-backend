@@ -12,7 +12,7 @@
 //! way to prove anything about sequences.
 use std::{
     collections::{BTreeMap, HashMap},
-    ptr,
+    ptr, slice,
     time::{Duration, Instant},
 };
 
@@ -146,15 +146,47 @@ impl<'a> Semantics<'a> {
         conclusion: &Expr,
         limit: Duration,
     ) -> Result<Verdict, String> {
+        let nothing_more = |_: &Claim| Ok(None);
+        self.prove_with(
+            sequences,
+            assumptions,
+            &[],
+            conclusion,
+            limit,
+            &nothing_more,
+        )
+    }
+
+    /// Like [`Self::prove`], with help for the solver.
+    ///
+    /// `facts` are about products, quotients and remainders. The solver does not find
+    /// them by itself.
+    /// Each fact must be true in every state, whatever the assumptions are, and the
+    /// caller must have a proof of it. Nothing here checks that. Like an assumption,
+    /// it must not be about a value that an instruction calculates.
+    ///
+    /// `otherwise` gets each question that is still open when the time is over. It
+    /// must answer exactly this question, or say `None`. So its time comes on top of
+    /// `limit`.
+    pub fn prove_with(
+        &self,
+        sequences: &[&Sequence],
+        assumptions: &[Expr],
+        facts: &[Expr],
+        conclusion: &Expr,
+        limit: Duration,
+        otherwise: &dyn Fn(&Claim) -> Result<Option<Answer>, String>,
+    ) -> Result<Verdict, String> {
         let deadline = Instant::now().checked_add(limit);
         let mut sources = sequences.iter();
         if !sources.all(|s| ptr::eq(s.semantics.model, self.model)) {
             return Err("a sequence of another target cannot be in this claim".into());
         }
         let given = sequences.iter().flat_map(|sequence| sequence.given());
-        self.needed(assumptions, given).ok_or(
-            "an assumption uses a value that an instruction calculates, or one of a sequence that \
-             is not in the claim",
+        let known_before: Vec<_> = assumptions.iter().chain(facts).cloned().collect();
+        self.needed(&known_before, given).ok_or(
+            "an assumption or a fact uses a value that an instruction calculates, or one of a \
+             sequence that is not in the claim",
         )?;
         let requirements = sequences.iter().enumerate().flat_map(|(index, sequence)| {
             let all = sequence.requirements.iter();
@@ -186,7 +218,15 @@ impl<'a> Semantics<'a> {
         // Before any answer, so that this mistake is always an error.
         needed(&Vec::from_iter(parts.iter().map(|(_, part)| *part)))?;
         for (requirement, part) in parts {
-            let definitions = needed(&[part])?;
+            let mut definitions = needed(&[part])?;
+            // Without products, the facts say nothing about the claim.
+            let facts = match products::are_in(slice::from_ref(part), &definitions) {
+                true => facts,
+                false => &[],
+            };
+            if !facts.is_empty() {
+                definitions = needed(&Vec::from_iter([part].into_iter().chain(facts)))?;
+            }
             let assumptions = match requirement {
                 Some(_) => assumptions,
                 None => &possible,
@@ -196,22 +236,34 @@ impl<'a> Semantics<'a> {
                     deadline.saturating_duration_since(Instant::now())
                 })
             };
-            let check = |definitions: &[Definition], conclusion: &Expr, limit| {
-                let claim = Claim {
-                    definitions,
-                    assumptions,
-                    conclusion,
-                    data_endianness: self.model.machine.data_endianness,
+            let ask =
+                |definitions: &[Definition], assumptions: &[Expr], conclusion: &Expr, limit| {
+                    let claim = Claim {
+                        definitions,
+                        assumptions,
+                        conclusion,
+                        data_endianness: self.model.machine.data_endianness,
+                    };
+                    claim.check(limit).map_err(|error| error.to_string())
                 };
-                claim.check(limit).map_err(|error| error.to_string())
+            let check = |definitions: &[Definition], conclusion: &Expr, limit| {
+                ask(definitions, assumptions, conclusion, limit)
             };
             let shared = Shared::new(
                 &definitions,
                 part,
+                facts,
                 || self.context.new_name(),
-                |conditions, a, b| {
-                    // These can have names of other products already. Nothing is
-                    // known about those here, so this shows more than needed.
+                |done, conditions, a, b| {
+                    // A fact has the names of products themselves, and the claim can
+                    // hide them in definitions. So comparing the two needs both. For
+                    // other claims, a name of a product says nothing here. That shows
+                    // more than needed.
+                    let done = if facts.is_empty() { &[] } else { done };
+                    // The assumptions can need any definition.
+                    let is_open = |open: &&Definition| done.iter().all(|d| d.name != open.name);
+                    let open = definitions.iter().filter(is_open);
+                    let definitions: Vec<_> = done.iter().chain(open).cloned().collect();
                     let applies = all(conditions.iter().cloned());
                     let are_equal = either(negate(applies), equal(a.clone(), b.clone()));
                     let answer = check(&definitions, &are_equal, left().min(FACTORS));
@@ -227,7 +279,11 @@ impl<'a> Semantics<'a> {
                     let is_general = !products::are_in(assumptions, &needed(&[])?);
                     let general = is_general.then(|| {
                         let definitions = shared.without_products();
-                        check(&definitions, conclusion, left() / 2)
+                        // The facts are true for the real products, so what follows
+                        // from them for any products is true for the real ones.
+                        // With the real ones, they would say nothing new.
+                        let known = [assumptions, &shared.facts].concat();
+                        ask(&definitions, &known, conclusion, left() / 2)
                     });
                     match general.transpose()? {
                         Some(Answer::AlwaysTrue) => Answer::AlwaysTrue,
@@ -239,6 +295,21 @@ impl<'a> Semantics<'a> {
                         },
                     }
                 }
+            };
+            let answer = match answer {
+                Answer::Unknown(
+                    Unknown::Conclusion(Reason::TimeLimit(_))
+                    | Unknown::Assumptions(Reason::TimeLimit(_)),
+                ) => {
+                    let claim = Claim {
+                        definitions: &needed(&[part])?,
+                        assumptions,
+                        conclusion: part,
+                        data_endianness: self.model.machine.data_endianness,
+                    };
+                    otherwise(&claim)?.unwrap_or(answer)
+                }
+                answer => answer,
             };
             let requirement = requirement.map(|(index, requirement)| (index, requirement.clone()));
             return Ok(match (answer, requirement) {
@@ -253,14 +324,7 @@ impl<'a> Semantics<'a> {
                     }
                 }
                 (Answer::Unknown(reason), requirement) => {
-                    let whole = |reason| match reason {
-                        Reason::TimeLimit(_) => Reason::TimeLimit(limit),
-                        Reason::Solver(_) => reason,
-                    };
-                    let reason = match reason {
-                        Unknown::Conclusion(reason) => Unknown::Conclusion(whole(reason)),
-                        Unknown::Assumptions(reason) => Unknown::Assumptions(whole(reason)),
-                    };
+                    let reason = with_limit(reason, limit);
                     Verdict::Unknown {
                         requirement,
                         reason,
@@ -881,6 +945,18 @@ impl Sequence<'_> {
                 choose(here, byte, before)
             })
         })
+    }
+}
+
+/// The reason with the whole limit, and not only what one question got of it.
+pub fn with_limit(reason: Unknown, limit: Duration) -> Unknown {
+    let whole = |reason| match reason {
+        Reason::TimeLimit(_) => Reason::TimeLimit(limit),
+        Reason::Solver(_) => reason,
+    };
+    match reason {
+        Unknown::Conclusion(reason) => Unknown::Conclusion(whole(reason)),
+        Unknown::Assumptions(reason) => Unknown::Assumptions(whole(reason)),
     }
 }
 
