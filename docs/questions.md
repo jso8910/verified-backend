@@ -210,7 +210,7 @@ I recommend to build a) before the end of phase A. Until then, [trust](trust.md#
 
 The merge of `register-choices` needs this. Its corrections after the review take a while, so nothing waits yet.
 
-[Decided](decisions.md#the-random-tester-and-the-choice-of-registers) is that it runs with `cargo test` if it needs less than about a minute, and otherwise only with the long tests. The reviewer measured 67 s with 3 threads and 47 s with 8, on a computer that was half busy. With much other work beside it, it took 162 s and 198 s. After the review, about 7 s are added, because the list missed one kind of mistake. Almost all of the time is the solver, and the reviewer sees no way to make it faster without checking less.
+[Decided](decisions.md#the-random-tester-and-the-choice-of-registers) is that it runs with `cargo test` if it needs less than about a minute, and otherwise only with the long tests. The reviewer measured 67 s with 3 threads and 47 s with 8, on a computer that was half busy. With much other work beside it, it took 162 s and 198 s. On the server it took 63 s with 8 threads (30 December, 6:20). After the review, about 7 s are added, because the list missed one kind of mistake. Almost all of the time is the solver, and the reviewer sees no way to make it faster without checking less.
 
 - **a) It stays in `cargo test`. Recommended.** It is the test that finds wrong proofs, and it runs beside other tests. The complete `cargo test` needs about 16 minutes on the server anyway.
 - **b) It runs only if the prover, the rule check or the model changed,** and before each merge of such a change.
@@ -226,4 +226,15 @@ Today whole numbers prove only `rewrite` rules. In a `select` rule, LLVM chooses
 - **b) Ask the easy claims first.** This helps only with fixed registers.
 - **c) Give values in registers that LLVM chooses a name,** so that whole numbers can read them. This is the complete solution, and more code that a proof depends on.
 
-The next one is Q213.
+### Q213. What does the word `bits` or `whole-numbers` mean if a rule needed both?
+
+Nothing waits for this, because it can't happen today. It comes from the work on [stored proofs](decisions.md#stored-proofs).
+
+The decided format has one word for the method of a proof. But the prover can answer two questions about a rule: is it right, and may its result be in the stack pointer? Each one has a method of its own. Of the 636 hand-written rules, 37 have both questions, and all their proofs use bits (measured on 30 December, 60 seconds for each rule). Both could differ only if whole numbers can prove `select` rules, which is Q212.
+
+- **a) `vb prove` stops with an error that names the rule, and stores nothing. Recommended.** The file can never say something false. If Q212 allows whole numbers there, this gets decided again. The code does this until there is an answer.
+- **b) The word is only about the first question.** Then the file does not show that whole numbers proved the second one.
+- **c) `whole-numbers`, if either question needed them.** Then the file does not show which one.
+- **d) A second word after `sp` or `not-sp`.** This is exact, but changes the decided format.
+
+The next one is Q214.
