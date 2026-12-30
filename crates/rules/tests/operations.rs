@@ -329,7 +329,12 @@ fn documentation_agrees() {
             Operation::Ternary(Ternary::ExtractUnsigned | Ternary::ExtractSigned) => "$a $l $w",
             _ => &"$a $b $c"[..3 * operation.operands() - 1],
         };
-        assert_eq!(pattern, format!("`({name} {operands})`"));
+        let mut expected = format!("`({name} {operands})`");
+        if operation == Operation::Value {
+            // Also the address of a symbol.
+            expected += ", `(value @s)`";
+        }
+        assert_eq!(pattern, expected);
         let (expected, is_all) = generic_name(operation, llvm);
         assert!(generic.starts_with(&expected), "{name}: {generic}");
         assert!(!is_all || generic == expected, "{name}: {generic}");
