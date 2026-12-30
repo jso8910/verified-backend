@@ -8,6 +8,16 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
+### Q239: which parts of the answer to `/usage` does the runner accept?
+
+**Waits for it:** the practice run with Haiku, from about 12:00 on 30 December.
+
+The runner asks Claude Code's `/usage` before a run, and does not start if paid credits are on, or if it cannot read the answer (Q204). It refuses every line that it does not know. The real answer has more than the four lines about limits: a section "What's contributing to your usage?", with lines such as "Last 24h · 10355 requests · 33 sessions" and "82% Start fresh when you switch tasks". So no run could start now. Source: `claude -p "/usage"`, version 2.1.358, run on 30 December by the author and by the coordinator.
+
+**Options:** (a) Accept exactly the forms of lines that this section has now, and only after its heading. Every other line still stops the start, and so do the words "credit", "overage" and "extra usage" anywhere. A new version of Claude Code may then stop a start until we look at it. (b) Ignore everything after the heading, except for those words. A new line about paid usage could be missed there. (c) Leave it, and no run can start.
+
+**Recommendation:** a.
+
 ### Q235: may proofs about an unseen ISA be stored in a file?
 
 **Waits for it:** nothing until somebody writes rules for such an ISA. **Only the designer's own message in the coordinator's chat counts for this one.**
@@ -44,4 +54,14 @@ If a repeated proof finds that a "proved" rule is wrong, `vb prove` says so, and
 
 **Recommendation:** b. It is a small change, and it only does something in this rare case.
 
-The next one is Q239.
+### Q240: does a run also stop if the evaluator cannot check the solver's example?
+
+**Waits for it:** nothing. Now the agent gets an error, and the run goes on.
+
+A run stops if the solver calls a rule wrong and the evaluator finds nothing wrong for the solver's example (Q206). There are two similar cases: the evaluator cannot run the example at all, or the solver's example has no value for something. Nothing wrong is accepted then, because the rule is refused. Source: the reviewer read this in the code (`crates/prover/src/question.rs`), and nobody has seen such a case.
+
+**Options:** (a) The run goes on, and the log and the report name the rule as a mistake in our tool. (b) The run stops, like in Q206.
+
+**Recommendation:** a. Such a case says that something is missing in our tool, not that the solver and the evaluator contradict each other.
+
+The next one is Q241.
