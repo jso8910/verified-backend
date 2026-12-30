@@ -17,11 +17,17 @@
 //! for two equal values, or two for the same one. The first one finds mistakes that
 //! the second one hides, such as a value that is overwritten too early. This is so
 //! for rules with one instruction, too.
-use std::collections::{BTreeMap, HashMap};
+//!
+//! In both ways, an operand of the pattern that is only read can also be in a register
+//! that never changes, such as RISC-V's `x0`. See `Registers::constants`.
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+};
 
 use isa_abi::elf::Formula;
 use isa_spec::{
-    instruction_semantics::{Expr, bool_const, equal, read_memory, sub},
+    instruction_semantics::{Expr, bool_const, constant, equal, read_memory, sub},
     isa_specification::ArchitecturalRegister,
     syntax::OperandKind,
 };
@@ -37,7 +43,7 @@ use rules::{
     number::{Number, Unknowns},
     operation::{Meaning, Operation},
     pool_address,
-    registers::{Registers, can_be_given, given},
+    registers::{Registers, can_be_given, given, never_changing},
     stack_pointer::{is_open, is_safe},
     test::{About, Chosen, Placement},
     tree::{Access, Side},
@@ -69,23 +75,52 @@ pub fn prove(
     let names_sp = rule.into == Some(model.abi.registers.stack_pointer);
     let is_about_sp = about == About::StackPointer || names_sp && is_open(model, rule)?;
     let semantics = Semantics::new(model);
-    for choice in [Choice::OneForEachValue, Choice::NewForEachInstruction] {
-        let question = Question::new(model, &semantics, rule)?;
-        let run = Run {
-            question,
-            registers: &registers,
-            steps,
-            about,
-            is_about_sp,
-            stack_pointer: vec![],
-            choice,
-            numbers: BTreeMap::new(),
-            held: vec![],
-            instructions: vec![],
-        };
-        run.prove(budget)?;
+    let ask = |constants: Constants| -> Result<(), Failure> {
+        for choice in [Choice::OneForEachValue, Choice::NewForEachInstruction] {
+            let question = Question::new(model, &semantics, rule)?;
+            let run = Run {
+                question,
+                registers: &registers,
+                steps,
+                about,
+                is_about_sp,
+                stack_pointer: vec![],
+                choice,
+                constants,
+                numbers: BTreeMap::new(),
+                held: vec![],
+                instructions: vec![],
+            };
+            run.prove(budget)?;
+        }
+        Ok(())
+    };
+    let blamed = RefCell::default();
+    match ask(Constants::Tried { blamed: &blamed }) {
+        // Nobody would look for the reason in a register that the rule does not name.
+        Err(Failure::Wrong(example))
+            if !blamed.borrow().is_empty() && ask(Constants::LeftOut).is_ok() =>
+        {
+            let blamed: Vec<_> = blamed.take().into_iter().collect();
+            Err(Failure::Wrong(format!(
+                "{example}. The rule is wrong only because the compiler can put an operand \
+                 in a register that never changes, here {}",
+                blamed.join(" and ")
+            )))
+        }
+        answer => answer,
     }
-    Ok(())
+}
+
+/// Whether an operand of the pattern can be in a register that never changes.
+#[derive(Clone, Copy)]
+enum Constants<'c> {
+    /// As the compiler can do it. `blamed` gets those of a counterexample, in words.
+    Tried {
+        blamed: &'c RefCell<BTreeSet<String>>,
+    },
+    /// Only to find out whether a rule is wrong for no other reason. This proves nothing.
+    LeftOut,
 }
 
 /// Each place needs only one value at the start of an instruction. Otherwise
@@ -168,6 +203,7 @@ struct Run<'r> {
     /// Its values, from the one before the rule on.
     stack_pointer: Vec<Expr>,
     choice: Choice,
+    constants: Constants<'r>,
     /// The register of each value, if it has only one.
     numbers: BTreeMap<String, Expr>,
     /// What the compiler knows to be in each place, if it moves values between
@@ -289,8 +325,14 @@ impl Run<'_> {
             return Ok(());
         }
         let registers = self.registers;
+        let mut constants: BTreeMap<_, _> = registers.constants().collect();
+        if let Constants::LeftOut = self.constants {
+            constants.clear();
+        }
         for (name, candidates) in registers.classes() {
-            let selector = self.new_register(candidates)?;
+            // The state before the rule has their numbers, so the operand has it too.
+            let constants = constants.get(name).copied().unwrap_or_default();
+            let selector = self.new_register(&[candidates, constants].concat())?;
             self.numbers.insert(name.into(), selector);
         }
         for name in names {
@@ -393,8 +435,23 @@ impl Run<'_> {
                         // LLVM can read the stack pointer in place of a copy of it.
                         false => can_be_given(model, *r),
                     });
-                    let candidates: Vec<_> = candidates.collect();
-                    Some(self.new_register(&candidates)?)
+                    let mut candidates: Vec<_> = candidates.collect();
+                    let constants = match is_written {
+                        true => vec![],
+                        false => self.constants_for(name, &facts.registers),
+                    };
+                    candidates.extend(constants.iter().map(|(register, _)| *register));
+                    let register = self.new_register(&candidates)?;
+                    for (constant_register, value) in constants {
+                        // It is there only if it has the same value.
+                        let is_there = same_number(&register, &number(constant_register));
+                        let is_equal = equal(
+                            self.question.values[name].clone(),
+                            constant(value.into(), 32),
+                        );
+                        self.question.assume(implies(&is_there, is_equal));
+                    }
+                    Some(register)
                 }
             };
             if is_written {
@@ -425,6 +482,24 @@ impl Run<'_> {
             self.question.assume(negate(same_number(&a, &b)));
         }
         Ok(registers)
+    }
+
+    /// The registers that never change and that an instruction can read this value from,
+    /// with their numbers. Only operands of the pattern can be there: LLVM has no copy to
+    /// replace for a value that an instruction of the rule writes.
+    fn constants_for(
+        &self,
+        name: &str,
+        named: &[(i64, ArchitecturalRegister)],
+    ) -> Vec<(ArchitecturalRegister, u32)> {
+        match self.constants {
+            Constants::Tried { .. } if self.question.values.contains_key(name) => {
+                let is_named = |register| named.iter().any(|(_, r)| *r == register);
+                let constants = never_changing(self.question.model);
+                constants.filter(|(r, _)| is_named(*r)).collect()
+            }
+            _ => vec![],
+        }
     }
 
     /// The raw bits of an operand that is not a register.
@@ -785,25 +860,44 @@ impl Run<'_> {
 
     /// The registers in a counterexample.
     fn chosen(&self, calculate: Calculate) -> Result<Chosen, String> {
+        let model = self.question.model;
         let find = |register: &Expr| {
             let number = calculate(register)?;
-            let mut registers = given(self.question.model);
-            let register = registers.find(|r| u32::from(r.identifier) == number);
+            let constants = never_changing(model).map(|(register, _)| register);
+            let register = given(model)
+                .chain(constants)
+                .find(|r| u32::from(r.identifier) == number);
             register.ok_or("a counterexample has a wrong register".to_owned())
+        };
+        let blame = |value: &str, register: ArchitecturalRegister| {
+            if let Constants::Tried { blamed } = self.constants
+                && let Some(role) = model.abi.registers.get(register)
+                && model.abi.registers.constant(register).is_some()
+            {
+                let text = format!("`${value}` in `{}`", role.name);
+                blamed.borrow_mut().insert(text);
+            }
         };
         if self.choice == Choice::OneForEachValue {
             let numbers = self.numbers.iter();
             let assignment = numbers.map(|(name, number)| Ok((name.clone(), find(number)?)));
-            return Ok(Chosen::ForEachValue(
-                assignment.collect::<Result<_, String>>()?,
-            ));
+            let assignment: BTreeMap<_, _> = assignment.collect::<Result<_, String>>()?;
+            for (name, register) in &assignment {
+                blame(name, *register);
+            }
+            return Ok(Chosen::ForEachValue(assignment));
         }
         let steps = self.steps.iter().zip(&self.instructions);
         let registers = steps.map(|(step, instruction)| {
             let operands = step.operands.iter().zip(&instruction.registers);
             let registers = operands.map(|(operand, number)| match (operand.register(), number) {
                 (Some(Place::Fixed(register)), _) => Ok(Some(*register)),
-                (_, number) => number.as_ref().map(find).transpose(),
+                (Some(Place::Virtual(name)), Some(number)) => {
+                    let register = find(number)?;
+                    blame(name, register);
+                    Ok(Some(register))
+                }
+                _ => Ok(None),
             });
             registers.collect()
         });
