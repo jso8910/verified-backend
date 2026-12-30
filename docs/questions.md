@@ -295,4 +295,15 @@ This is needed before the first full run with an LLM.
 
 **What the coordinator took from your decision:** a value that is in the register of the rule's own result for a while counts as a new value too. The compiler could probably handle a load with four then, so this refuses a few rules that would work. If you want to allow them, say so.
 
-The next one is Q219.
+### Q219. May a rule change a flag that the ABI reserves?
+
+This is needed before a new ISA. No work waits for it now, and no program is wrong today.
+
+An ABI description says for each register who keeps its value. `Reserved` means that it has a fixed purpose and is never given to a value, such as the stack pointer. A rule can't change such a register, unless it is the rule's result. For registers of 1 bit there is no such check: every rule can change them, also if the ABI reserves them. That is right for ordinary flags. For a flag with a meaning outside the function, such as one that turns interrupts off, the program would be wrong. (Read in `check_steps`, `crates/rules/src/check.rs`, by a reviewer and the coordinator.)
+
+A rule that changes a flag which the ABI does not list at all is refused already. None of our real ISAs reserves a flag. Only toyshort will, from #52 on, as a test, and its rules change flags.
+
+- **a) Refuse such a rule, like for every other reserved register. Recommended.** An ordinary flag is then marked `Caller`, as in our real ISAs, and toyshort's flags become that again. So whoever writes an ABI can protect a flag with the word that they would expect.
+- **b) Leave it, and write down** that `Reserved` protects no flag, and that such a flag must be left out of the ABI description instead.
+
+The next one is Q220.
