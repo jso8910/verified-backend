@@ -35,6 +35,10 @@ An instruction's size includes its free delay slots from the start, so distances
 
 Decisions about [C calls](decisions.md#c-calls-), [frames and delay slots](decisions.md#code-generation-), and [branches and words near the code](decisions.md#branches-and-words-near-the-code-) have the details.
 
+### The size of a frame
+
+Every function keeps the stack pointer aligned as the ABI requires, also one that calls nothing. LLVM makes such frames smaller unless `FrameLowering.h` gives it the same number for them. A large frame can take two steps, one before the registers are saved and one after. The first is rounded, so that the stack pointer is aligned in between, too.
+
 ## What is trusted
 
 The ABI, the idioms that the model found, and all of this C++. It is tested, not proved, also after every rule has a proof.

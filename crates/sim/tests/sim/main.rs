@@ -148,8 +148,8 @@ fn interrupts() {
     }
     // The stack pointer may be at the first address above the stack, but not higher.
     assert!(!keeps(&toymin::abi(), 0, 64, 0));
-    let failure = keeps_a_word(&toymin::abi(), 0, 68, 0).unwrap_err();
-    assert_eq!(failure.reason, Reason::OutsideStack(STACK_TOP + 4));
+    let failure = keeps_a_word(&toymin::abi(), 0, 72, 0).unwrap_err();
+    assert_eq!(failure.reason, Reason::OutsideStack(STACK_TOP + 8));
     // The stack has 1 MiB.
     let toy = Toy::new(toymin::machine());
     let run = |more: i64| {
@@ -164,10 +164,10 @@ fn interrupts() {
         load(&toy, &toymin::abi(), &program).run_with_interrupts(1000)
     };
     assert_eq!(run(0).unwrap().status, 0);
-    let failure = run(4).unwrap_err();
+    let failure = run(8).unwrap_err();
     assert_eq!(
         failure.reason,
-        Reason::OutsideStack(STACK_TOP - (1 << 20) - 4)
+        Reason::OutsideStack(STACK_TOP - (1 << 20) - 8)
     );
     assert_eq!((failure.pc, failure.steps), (CODE + 12, 3));
 }
@@ -329,25 +329,50 @@ fn uninitialized_state_is_not_zero() {
     }
 }
 
+/// After every instruction, also between two that together keep the alignment.
+#[test]
+fn the_stack_pointer_stays_aligned() {
+    let toy = Toy::new(toymin::machine());
+    let abi = toymin::abi();
+    assert_eq!(abi.stack_alignment, 8);
+    let run = |first: i64, second: i64| {
+        let moves = [first, second].map(|bytes| [Value(14), Value(14), Value(bytes)]);
+        let mut program = vec![ZERO];
+        program.extend(moves.iter().map(|operands| Inst("ADDI", operands)));
+        let exit = [Value(13), Value(at(EXIT)), Value(13)];
+        program.push(Inst("SW", &exit));
+        let program = load(&toy, &abi, &program);
+        let results = [program.run(100), program.run_with_interrupts(100)];
+        let [plain, interrupted] = results.map(|result| result.map(|exit| exit.status));
+        assert_eq!(plain, interrupted);
+        plain.map_err(|failure| (failure.reason, failure.pc))
+    };
+    assert_eq!(run(-16, 8), Ok(0));
+    let first = (Reason::UnalignedStack(STACK_TOP - 12), CODE + 4);
+    assert_eq!(run(-12, -4), Err(first));
+    let second = (Reason::UnalignedStack(STACK_TOP - 9), CODE + 8);
+    assert_eq!(run(-8, -1), Err(second));
+}
+
 /// On the toy with a delay slot, so that a call ends after the slot.
 #[test]
 fn calls_must_follow_the_abi() {
     let toy = Toy::new(toyflags::machine());
     let program = [
         Label("sum"),
-        Inst("ADDI", &[Value(14), Value(14), Value(-4)]),
+        Inst("ADDI", &[Value(14), Value(14), Value(-8)]),
         Inst("SW", &[Value(7), Value(0), Value(14)]),
         Inst("ADD", &[Value(7), Value(0), Value(1)]),
         Inst("MOV", &[Value(0), Value(7)]),
         Inst("LW", &[Value(7), Value(0), Value(14)]),
         Inst("JR", &[Value(15)]),
-        Inst("ADDI", &[Value(14), Value(14), Value(4)]),
+        Inst("ADDI", &[Value(14), Value(14), Value(8)]),
         Label("saved_register"),
         Inst("JR", &[Value(15)]),
         Inst("ADDI", &[Value(7), Value(7), Value(1)]),
         Label("stack_pointer"),
         Inst("JR", &[Value(15)]),
-        Inst("ADDI", &[Value(14), Value(14), Value(-4)]),
+        Inst("ADDI", &[Value(14), Value(14), Value(-8)]),
         Label("callers_stack"),
         Inst("LBU", &[Value(1), Value(5), Value(14)]),
         Inst("ADDI", &[Value(1), Value(1), Value(1)]),
@@ -376,7 +401,7 @@ fn calls_must_follow_the_abi() {
         [(place, 1), (place, 1)]
     );
     // It saves a register and restores it.
-    assert_eq!(sum.accesses, [(STACK_TOP - 260, 4); 2]);
+    assert_eq!(sum.accesses, [(STACK_TOP - 264, 4); 2]);
 
     let reason = |name| call(name, &[9]).unwrap_err().reason;
     assert_eq!(reason("saved_register"), Reason::Register("r7".into()));
@@ -403,7 +428,7 @@ fn return_addresses_can_be_on_the_stack() {
     };
     assert_eq!(call(0, 4), Ok(42));
     assert_eq!(call(-4, 0), Ok(42));
-    for (offset, pop) in [(0, 0), (-4, 4)] {
+    for (offset, pop) in [(0, 0), (-4, 8)] {
         let failure = call(offset, pop).unwrap_err();
         assert_eq!(failure.reason, Reason::Register("r14".into()));
     }

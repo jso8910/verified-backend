@@ -20,6 +20,12 @@ let exit = program.run_with_interrupts(max_steps)?;
 - **Undefined cases.** Both stop with an error at an instruction that the ISA's manual does not define for these values, such as a division by 0 on OpenRISC. The specification calculates something there, but the hardware may do something else.
 - **`Program::call`** puts the arguments in the ABI's argument registers, and an unmapped address as the return address in its register or stack slot. It runs until the program counter has that address. Then it checks that the callee-saved registers, the stack pointer and the memory above the first stack pointer are unchanged. The result lists the address and size of every load and store, in order, so that tests can check `volatile` accesses.
 
+### The stack pointer
+
+After every instruction, the stack pointer must be aligned to the number of the ABI (`stack_alignment`). Anything else is an error, in all three ways to run a program. This also finds a step in between, for example if a large frame is made in two parts.
+
+ISAs whose calls push the return address, such as Lanai, are not checked yet. The push itself leaves the stack pointer unaligned there, and what should hold is an open question.
+
 ### Interrupts
 
 An interrupt of a real system can come after every instruction, and uses the stack below the stack pointer. A program that keeps data there works in every other test. `run_with_interrupts`, and `caller().with_interrupts()` for single functions, act like that:
@@ -52,4 +58,4 @@ The simulator, the evaluator of `isa-spec` and the ISA specification. The genera
 
 ## How to test
 
-`cargo test -p sim` runs a linked RISC-V program and compares its output with that of the same program on the host. It also runs toy programs, and checks faults, wrong files, and calls that break the ABI. `scripts/sim-fixture.sh` builds the RISC-V program again.
+`cargo test -p sim` runs a linked RISC-V program and compares its output with that of the same program on the host. It also runs toy programs, and checks faults, wrong files, unaligned stack pointers, and calls that break the ABI. `scripts/sim-fixture.sh` builds the RISC-V program again.

@@ -125,6 +125,9 @@ pub enum Reason {
     StepLimit,
     /// An [interrupt](Program::run_with_interrupts) found this stack pointer.
     OutsideStack(u32),
+    /// An instruction left the stack pointer at an address that is not aligned as
+    /// the ABI requires.
+    UnalignedStack(u32),
     /// A called function ended the program.
     Exited(u32),
     /// A called function returned with another value in this register.
@@ -332,6 +335,7 @@ impl Program {
                 }
                 Err(error) => Some(self.reason(error)),
             };
+            let reason = reason.or_else(|| self.unaligned_stack(state));
             let interrupted = || interrupts.as_mut()?.step(self, state).err();
             if let Some(reason) = reason.or_else(interrupted) {
                 state.set(self.machine.isa.pc, pc);
@@ -339,6 +343,20 @@ impl Program {
             }
         }
         Err(self.failure(Reason::StepLimit, state, max_steps))
+    }
+
+    /// Every step keeps the alignment, not only a finished frame, because the ABI
+    /// gives one number for all times and an interrupt can come between two steps.
+    fn unaligned_stack(&self, state: &State) -> Option<Reason> {
+        let registers = &self.abi.registers;
+        // A call that pushes the return address leaves the stack pointer unaligned.
+        // What is right there is an open question, so nothing checks it yet.
+        if registers.return_address.pushed_bytes() > 0 {
+            return None;
+        }
+        let sp = state.get(registers.stack_pointer);
+        let is_aligned = sp.is_multiple_of(self.abi.stack_alignment);
+        (!is_aligned).then_some(Reason::UnalignedStack(sp))
     }
 
     fn reason(&self, error: StepError) -> Reason {
@@ -447,6 +465,7 @@ impl fmt::Display for Reason {
             }
             Self::StepLimit => f.write_str("the program did not finish"),
             Self::OutsideStack(sp) => write!(f, "the stack pointer {sp:#x} is outside the stack"),
+            Self::UnalignedStack(sp) => write!(f, "the stack pointer {sp:#x} is not aligned"),
             Self::Exited(status) => write!(f, "the function exited with status {status}"),
             Self::Register(name) => write!(f, "the function did not restore {name}"),
             Self::Stack(address) => {

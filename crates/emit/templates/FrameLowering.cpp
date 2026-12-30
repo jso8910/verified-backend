@@ -155,7 +155,10 @@ int64_t outerSize(MachineFunction &MF) {
     for (RuleOp Op : {RuleOp::Load32, RuleOp::Store32})
       Fits &= fits(Selector, Op, Any, StackPointer, Size + Offset);
   }
-  return Fits || Needed == 0 ? Size : alignTo(Needed, StackAlignment);
+  // SP must be aligned in between, too. It was before the call pushed anything.
+  return Fits || Needed == 0
+             ? Size
+             : alignTo(Needed + PushedBytes, StackAlignment) - PushedBytes;
 }
 
 /// Whether an access to the frame can need a register besides its own.
