@@ -1,11 +1,12 @@
 //! Runs LLVM's tools and reads what they write.
 use std::{
+    collections::HashSet,
     env,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::atomic::AtomicUsize,
+    sync::{Arc, Mutex, atomic::AtomicUsize},
 };
 
 use isa_abi::Abi;
@@ -15,7 +16,7 @@ use isa_spec::{
     syntax::{AsmInstruction, OperandNames, Token},
 };
 use model::{IdiomOperand, TargetModel};
-use object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile32};
+use object::{Object, ObjectSection, ObjectSymbol, SectionKind, read::elf::ElfFile32};
 use sim::Simulator;
 
 /// This computer's Clang, with a backend of its own for the ISA.
@@ -25,15 +26,36 @@ pub struct InstalledClang<'a> {
     pub simulator: Simulator<'a>,
     /// How many programs needed it.
     pub undefined: AtomicUsize,
+    /// The programs that ran and are in `mistakes`.
+    pub excused: Mutex<HashSet<String>>,
     /// Programs that it compiles wrongly.
-    pub mistakes: &'static [&'static str],
+    pub mistakes: Vec<Mistake>,
 }
 
+/// Why a program does not count, and how it fails.
+#[derive(Clone, Default)]
+pub struct Excuse {
+    pub why: String,
+    /// The error must contain one of these. Otherwise the program fails for another
+    /// reason, which may be a mistake of ours.
+    pub errors: Vec<String>,
+}
+
+/// A mistake of a compiler that is not ours.
+pub struct Mistake {
+    /// How the programs fail.
+    pub excuse: Excuse,
+    pub programs: &'static [&'static str],
+}
+
+#[derive(Clone)]
 pub struct Tools<'a> {
     /// Where the tools are.
     pub bin: PathBuf,
+    /// What limits a tool further, before its path.
+    limits: Vec<String>,
     /// If it compiles the C programs, instead of the Clang in `bin`.
-    pub installed_clang: Option<InstalledClang<'a>>,
+    pub installed_clang: Option<Arc<InstalledClang<'a>>>,
     pub simulator: Simulator<'a>,
     /// For temporary files.
     directory: PathBuf,
@@ -74,6 +96,9 @@ impl Run {
 /// The most data that a program may have, in bytes.
 const MEMORY: u64 = 4 << 30;
 
+/// The processor time for a compilation that is known to need much more, in seconds.
+const LITTLE_TIME: u32 = 5;
+
 /// Runs a program that must neither use up the computer's memory nor run
 /// forever. If it does, this is an error that names the program and its
 /// arguments, and so the file that it was working on.
@@ -86,6 +111,8 @@ pub fn run_limited<A: AsRef<OsStr>>(
     seconds: u32,
 ) -> Result<Output, String> {
     let mut command = Command::new("timeout");
+    // Finding the names for LLVM's stack traces takes longer than all the rest.
+    command.env("LLVM_DISABLE_SYMBOLIZATION", "1");
     command.args([
         "--kill-after=5",
         &seconds.to_string(),
@@ -112,6 +139,10 @@ fn programs_have_limits() {
     // A program that a signal ends has not used up its time.
     let killed = shell("kill -KILL $$", 10).unwrap();
     assert_eq!(killed.status.code(), None);
+    // The same way as `Tools::with_little_time` does it.
+    let busy = ["--cpu=1", "sh", "-c", "while :; do :; done"];
+    let stopped = run_limited(Path::new("prlimit"), busy, 60).unwrap();
+    assert_eq!(stopped.status.code(), None);
 }
 
 impl<'a> Tools<'a> {
@@ -124,6 +155,7 @@ impl<'a> Tools<'a> {
         Self {
             installed_clang: None,
             bin: path("VB_BIN"),
+            limits: vec![],
             directory,
             triple: format!("{}-unknown-elf", model.names.triple),
             simulator: Simulator::new(model.machine, &abi)
@@ -133,20 +165,44 @@ impl<'a> Tools<'a> {
         }
     }
 
+    /// The same tools, which get only a few seconds of processor time. Unlike the time
+    /// on the clock, this does not depend on what else the computer does.
+    pub fn with_little_time(&self) -> Self {
+        let limits = ["prlimit".to_owned(), format!("--cpu={LITTLE_TIME}")];
+        Self {
+            limits: limits.to_vec(),
+            ..self.clone()
+        }
+    }
+
     /// The same tools, but with another Clang.
-    pub fn with_installed_clang(self, clang: InstalledClang<'a>) -> Self {
+    pub fn with_installed_clang(&self, clang: InstalledClang<'a>) -> Self {
         let directory = self.directory.join("installed-clang");
         fs::create_dir_all(&directory).unwrap();
         Self {
-            installed_clang: Some(clang),
+            installed_clang: Some(Arc::new(clang)),
             directory,
-            ..self
+            ..self.clone()
         }
+    }
+
+    /// Why a program does not count, if the installed Clang compiles it wrongly.
+    pub fn excuse(&self, program: &str) -> Option<Excuse> {
+        let clang = self.installed_clang.as_ref()?;
+        let mut mistakes = clang.mistakes.iter();
+        let mistake = mistakes.find(|mistake| mistake.programs.contains(&program))?;
+        clang.excused.lock().unwrap().insert(program.to_owned());
+        Some(mistake.excuse.clone())
     }
 
     /// The path of a temporary file.
     pub fn path(&self, name: &str) -> PathBuf {
         self.directory.join(name)
+    }
+
+    /// The path of one of LLVM's programs.
+    pub fn program(&self, name: &str) -> PathBuf {
+        self.bin.join(name)
     }
 
     pub fn write(&self, name: &str, contents: &str) -> PathBuf {
@@ -155,16 +211,23 @@ impl<'a> Tools<'a> {
         path
     }
 
+    /// Panics if the tool crashes or exceeds a limit.
     pub fn run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Run {
-        let run = Self::run_at(&self.bin.join(tool), arguments, files);
+        let run = self.try_run(tool, arguments, files);
         run.unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// An error if the tool crashes or takes too long.
-    fn run_at(tool: &Path, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
-        let arguments = arguments.iter().map(OsStr::new);
-        let arguments = arguments.chain(files.iter().map(|file| file.as_os_str()));
-        let output = run_limited(tool, arguments, 120)?;
+    /// Returns an error if the tool crashes or exceeds a limit.
+    pub fn try_run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
+        self.try_run_at(&self.program(tool), arguments, files)
+    }
+
+    fn try_run_at(&self, tool: &Path, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
+        let mut command: Vec<_> = self.limits.iter().map(OsStr::new).collect();
+        command.push(tool.as_os_str());
+        command.extend(arguments.iter().map(OsStr::new));
+        command.extend(files.iter().map(|file| file.as_os_str()));
+        let output = run_limited(Path::new(command[0]), &command[1..], 120)?;
         let text = |bytes| String::from_utf8(bytes).unwrap();
         let run = Run {
             success: output.status.success(),
@@ -177,8 +240,10 @@ impl<'a> Tools<'a> {
         let crashed = output.status.code().is_none() && !is_verifier;
         match crashed {
             true => Err(format!(
-                "{tool:?} {files:?}: {}: {}",
-                output.status, run.errors
+                "{} {files:?} crashed, {}: {}",
+                tool.display(),
+                output.status,
+                run.errors
             )),
             false => Ok(run),
         }
@@ -195,21 +260,27 @@ impl<'a> Tools<'a> {
         run.unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// An error if Clang crashes or takes too long.
+    /// Returns an error if Clang crashes.
     pub fn try_clang(&self, arguments: &[&str], file: &Path) -> Result<Run, String> {
         let (clang, target) = match &self.installed_clang {
             Some(clang) => (PathBuf::from("clang"), clang.target),
-            None => (self.bin.join("clang"), &*self.triple),
+            None => (self.program("clang"), &*self.triple),
         };
         let target = format!("--target={target}");
         let arguments = [&[target.as_str()], arguments].concat();
-        Self::run_at(&clang, &arguments, &[file])
+        self.try_run_at(&clang, &arguments, &[file])
     }
 
     pub fn llc(&self, arguments: &[&str], file: &Path) -> Run {
+        let run = self.try_llc(arguments, file);
+        run.unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Returns an error if llc crashes.
+    pub fn try_llc(&self, arguments: &[&str], file: &Path) -> Result<Run, String> {
         let triple = format!("-mtriple={}", self.triple);
         let arguments = [&[triple.as_str()], arguments].concat();
-        self.run("llc", &arguments, &[file])
+        self.try_run("llc", &arguments, &[file])
     }
 
     /// Options for `llc` that print the machine code for `undefined_values`.
@@ -291,6 +362,14 @@ pub fn nop(model: &TargetModel) -> AsmInstruction {
         form: nop.form,
         operands: values.collect(),
     }
+}
+
+/// Whether an object file has any instructions.
+pub fn has_code(object: &Path) -> bool {
+    let bytes = fs::read(object).unwrap();
+    let file = ElfFile32::<object::Endianness>::parse(&*bytes).unwrap();
+    let mut sections = file.sections();
+    sections.any(|section| section.kind() == SectionKind::Text && section.size() > 0)
 }
 
 /// The instructions that read or make an undefined value, in what `print_stages`

@@ -29,7 +29,7 @@ A tool that only works for the ISAs that it was built with has not reached the g
 - ISA and ABI definitions: [isa-spec](https://github.com/jso8910/isa-spec)
 - What is deterministic, and what an LLM does: [overview](docs/deterministic-or-llm.md)
 - How rules are written: [rule files](docs/rules.md)
-- What the generator refuses, and why: [unsupported ISAs](docs/unsupported.md)
+- What the generator refuses, and why: [unsupported ISAs and features of C](docs/unsupported.md)
 - What is different from other LLVM backends: [differences](docs/llvm-differences.md)
 - Working rules: [AGENTS.md](AGENTS.md)
 - Sources: [attribution](docs/attribution.md)
@@ -69,7 +69,7 @@ Nothing in a generated target is proved yet. `scripts/e2e.sh ISA mc` builds LLVM
 - **Assembler, disassembler and linker:** random instructions and values, compared with the ISA's syntax table and the ABI's relocations, and with an independent assembler if there is one. Hand-written cases are in [tests/asm](tests/asm).
 - **Calls:** random C calls, compared with the ABI.
 - **Instruction selection and stack frames:** random functions in LLVM's languages, run in a simulator.
-- **C programs:** [29 programs](tests/c) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
+- **C programs:** [32 programs](tests/c), [GCC's torture tests](tests/gcc-torture) and [TACLeBench](tests/tacle-bench) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
 
 The simulator uses the same ISA specification as the generator. It finds mistakes in the generator, but not in the specification. QEMU can find both.
 

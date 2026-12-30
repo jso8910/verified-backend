@@ -1,0 +1,19 @@
+# Programs of TACLeBench that need more than 100 million instructions at some level on
+# some ISA, each with the most that was measured on 29 December 2026. Those above 500
+# million may run 4000 million, and all others 500 million.
+#
+# In the short version of the test, they take turns at -O2 too. A heading names the ISAs
+# for the turns. Those on three ISAs return to all of them if the short version stays
+# below 30 minutes with a faster simulator.
+
+turns on all ISAs
+  cubic 182 million, at -O0 on toyshort
+  dijkstra 444 million, at -O0 on toyshort
+  filterbank 327 million, at -O0 on toyshort
+  fmref 136 million, at -O0 on toyshort
+
+turns on arm7tdmi or1k rv32im
+  ammunition 1358 million, at -O0 on toyshort
+  mpeg2 584 million, at -O0 on lanai
+  pm 971 million, at -O0 on toyshort
+  test3 2434 million, at -O0 on toyshort

@@ -131,7 +131,7 @@ Decided on 29 December 2026. Not built. An empty `asm("")` stops the compiler fr
 
 ### C features that are refused
 
-Decided on 29 December 2026. Not built, except for traps, fences and a few others on a branch.
+Decided on 29 December 2026. Built.
 
 - **Mathematics functions become calls to the library function, as `pow` does today:** `modf` and `modff`, which stop every program that calls them today, and those that `-ffast-math` or `-fno-math-errno` turn into operations, such as `sin`, `exp`, `log` and `lround`. The same goes for `__builtin_powi`, `__builtin_frexp`, `fminimum`, `fmaximum` and `canonicalize`, if there is a library function with exactly the same meaning.
 - **A clear error for now:** those without such a function, division and conversion of `_BitInt` with more than 64 bits ([support comes after version 1](next-steps.md#after-version-1), and the error names the reason and the function), `__fp16`, `__builtin_return_address`, `__builtin_frame_address`, `-fstack-protector`, `__clear_cache`, `__builtin_eh_return`, inline assembly with text, and `musttail`.
@@ -527,7 +527,7 @@ Decided on 29 December 2026. Not built. It comes after the prover is merged.
 
 ### Calls with very many arguments
 
-Decided on 29 December 2026. Not built. Valid C stops the generated compilers if a call puts very many arguments on the stack, such as 257 of type `int` on toyshort. The slots that the compiler needs when no register is free lie above the arguments, and no load or store reaches them there. This gives no wrong program.
+Decided on 29 December 2026. The clear error is built, and the real solution is not. Valid C stops the generated compilers if a call puts very many arguments on the stack, such as 257 of type `int` on toyshort. The slots that the compiler needs when no register is free lie above the arguments, and no load or store reaches them there. This gives no wrong program.
 
 - **It is fixed together with [large structures](#large-structures-passed-by-value),** beside phase B. Both [may be finished after the first full run](#order-of-the-work-and-long-tests).
 - **Until then, the error is clear:** it names the function, and says that the call has too many arguments on the stack. This belongs to [the internal errors](#internal-errors-of-the-compiler) of phase A, if it is only a small addition there. If it is not, Claude asks.
@@ -675,7 +675,7 @@ LLVM leaves an instruction in a loop, or away from the branch that needs it, if 
 
 ### C features that have no effect
 
-Decided on 29 December 2026, after an agent compared the assembly of about 780 small cases with and without a feature. Not built.
+Decided on 29 December 2026, after an agent compared the assembly of about 780 small cases with and without a feature. Built.
 
 - **An error for features that our backend can see, and that have no effect today:** `zero_call_used_regs`, `-mspeculative-load-hardening`, `-fsplit-stack`, `-fsanitize=safe-stack`, `-mregparm`, `-mstack-alignment`, `-mstackrealign`, the attribute `target("...")` and `-fms-hotpatch`. One larger example changed with `-mstackrealign`. The reason is found before the text of its error is written.
 - **A warning for `-funwind-tables`, `-fasynchronous-unwind-tables` and `-fexceptions`,** because some build systems always pass them, also for C.
@@ -694,7 +694,7 @@ Decided on 29 December 2026, after an agent compared the assembly of about 780 s
 
 ### Line numbers and debug information
 
-Decided on 29 December 2026. Built, except that errors of later passes name the file. With only the required rules, `-g` changed the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: `generateCopiesIfRequired` in `CSEMIRBuilder.cpp` treats an equal instruction differently if there is a line number, in LLVM 23.1.7 and in main on that day.
+Decided on 29 December 2026. Built. With only the required rules, `-g` changed the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: `generateCopiesIfRequired` in `CSEMIRBuilder.cpp` treats an equal instruction differently if there is a line number, in LLVM 23.1.7 and in main on that day.
 
 - **Our compiler removes the line numbers before instruction selection,** and not only the descriptions of variables. Then no later pass can be influenced, and `llvm/fixed.patch` does not change.
 - **Everything that can be found before that is checked before it,** so that these errors keep their line. Lines of errors in inline assembly stay too. Errors of later passes name the operation, the function and, if it is known, the file.
@@ -707,7 +707,7 @@ Decided on 29 December 2026. Built, except that errors of later passes name the 
 
 ### Calls of setjmp
 
-Decided on 29 December 2026 (Q178, passed on by vb-advisor). Not built.
+Decided on 29 December 2026 (Q178, passed on by vb-advisor). Built.
 
 A function that calls `setjmp` of a C library can be translated silently wrong: a value that is still needed after `longjmp` loses its place on the stack. LLVM's passes leave such functions alone only if a mark is set, and GlobalISel does not set it in our version. LLVM's main branch does ([#240861](https://github.com/llvm/llvm-project/pull/240861)).
 
@@ -718,7 +718,7 @@ A function that calls `setjmp` of a C library can be translated silently wrong: 
 
 ### Internal errors of the compiler
 
-Decided on 29 December 2026. Not built.
+Decided on 29 December 2026. Built.
 
 - **An internal error is always our mistake,** and never one in the user's program. The text says so, and is the same for all of them. An example:
 
@@ -744,7 +744,7 @@ Decided on 29 December 2026.
 - **New work goes beside phase B or later,** unless it could make a wrong rule count as proved, or phase B needs it. If something new seems to belong before phase B, Claude asks first, and says how much it delays the start.
 - **Long tests do not hold up phase B:**
   - Before a merge or a phase, only a short version of each test runs, at most 30 minutes in total for each. This includes the random mixes of rules, Csmith and GCC's tests. Longer versions run in the background.
-  - **Short versions of GCC's tests and TACLeBench** (not built). All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. [The large programs](#test-programs) of both also take turns at `-O2`. A test prints what it leaves out.
+  - **Short versions of GCC's tests and TACLeBench.** All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. [The large programs](#test-programs) of both also take turns at `-O2`. A test prints what it leaves out.
     - If the short version of GCC's tests takes more than 30 minutes on all eight ISAs, this limit stays. More of the largest programs take turns then, and Claude tells the designer which.
     - **Seven programs take turns only on RV32IM, OpenRISC and ARM,** because they would make it 45 minutes: `20040811-1`, `pr43220`, `vla-dealloc-1`, `ammunition`, `mpeg2`, `pm` and `test3`. Each still runs at every level on one ISA, and the complete version runs them on all eight. This holds until the simulator is faster. Then Claude measures again, and they return to all eight ISAs if the short version stays below 30 minutes.
   - `scripts/e2e.sh ISA mc` runs the short versions, and a new stage `mc-all` the complete ones. The complete ones also run in the background after each larger change to the C++ templates, so that a mistake is not found only at the end of the phase.
@@ -1322,7 +1322,7 @@ Decided on 29 December 2026. Not built. An agent that did not write the harness 
 
 ## Test programs
 
-Decided on 29 December 2026. Not built. Besides [our own programs and Embench](testing.md#programs):
+Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests, not as a benchmark. The rest is not built. Besides [our own programs and Embench](testing.md#programs):
 
 - **[GCC's torture tests](https://github.com/llvm/llvm-test-suite)**, in LLVM's copy, test correctness. The same ones run on every ISA. A list names each test that is left out, with the reason.
   - **Left out, with the exact cause for each:** programs that expect what only GCC promises, such as one of its optimizations or its types for bit-fields. Also programs that work with only one byte order, on the ISAs with the other one. This holds for TACLeBench too.

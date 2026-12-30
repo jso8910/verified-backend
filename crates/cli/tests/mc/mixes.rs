@@ -123,7 +123,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             })
             .collect(),
     };
-    let expected = expected_output(tools, "mixes-host-", &files);
+    let expected = expected_output(tools, "mixes-", &files);
     let used = tools.path("mixes-used-rules");
     let _ = fs::remove_file(&used);
     let used_option = format!("-{}-test-used-rules={}", model.names.triple, used.display());
@@ -142,7 +142,10 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         Some(Test {
             name: format!("{prefix}{}", case.program),
             objects: object.map(|object| vec![object]),
-            expected: expected[index].clone(),
+            expected: Some(expected[index].clone()),
+            options: &[],
+            is_large: false,
+            excuse: None,
             note: case.repeat(isa, tools),
         })
     });
@@ -182,7 +185,10 @@ pub fn check_mistakes(isa: &str, model: &TargetModel, tools: &Tools) {
     let test = Test {
         name: "crc32".into(),
         objects: object.map(|object| vec![object]),
-        expected: b"not what it prints\n".into(),
+        expected: Some(Ok(b"not what it prints\n".into())),
+        options: &[],
+        is_large: false,
+        excuse: None,
         note: case.repeat(isa, tools),
     };
     let run = || run_all(isa, model, tools, "mistakes", &[test]);

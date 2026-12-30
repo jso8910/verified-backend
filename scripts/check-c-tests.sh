@@ -17,7 +17,7 @@ check() {
         name=$out/$program.$1
         shift
         timeout 120 clang -std=gnu17 -DVB_HOST -Wall -Wextra -Werror "$@" \
-            runtime.c "$program.c" -o "$name" && timeout 60 "$name" >"$name.out"
+            runtime.c "$program.c" -lm -o "$name" && timeout 60 "$name" >"$name.out"
     }
     build plain -O0 && build fast -O2 -funsigned-char &&
         build memory -O1 -fsanitize=memory &&

@@ -31,6 +31,19 @@ Loads and stores that are too large or not aligned enough are split by our own c
 
 **Hints and debug information.** A prefetch disappears, but its operands are still calculated. With `-g`, the compiler gives a warning and [writes no debug information](unsupported.md#debug-information). The descriptions of variables and the lines of the instructions disappear before instruction selection, so [the code is the same](unsupported.md#debug-information) as without `-g`. Errors that are found later cannot name the line of the operation. Some name that of the function, and so does `-fstack-usage` with `-g`. The warning about a call to a function with the attribute `warning` still does, because Clang writes the line at the call. Support for debug information has to change this.
 
+### Errors
+
+A compiler makes two kinds of errors, and `Unsupported.cpp` and `InternalError.cpp` are the only places that write them:
+
+- **The program uses something that is [not supported](unsupported.md#c-features).** This is a normal error, like one about syntax. The compiler reports it and goes on with any code, because LLVM's fatal errors would look like a crash of Clang. LLVM writes no output after an error.
+- **The compiler has a mistake.** `internalError` says what happened and in which function, that this is a bug in the compiler backend and not in the program, that no output was written, and where to report it. It names the target and both versions. Nothing is sent. LLVM prints its own message for a crash too, with the same address: both come from `crates/emit/bug-report-url.txt`, which `scripts/build-llvm.sh` gives to LLVM.
+
+Most unsupported features are found by `checkFeatures`, which looks at LLVM's IR before instructions are chosen. Only these errors can name [a line of the source](decisions.md#line-numbers-and-debug-information). If there is one, the function is not compiled further, because later errors would only be consequences. Errors of later passes name the operation and the function, and the file if it is known.
+
+GlobalISel runs in the mode in which it does not stop at an operation that it cannot do. Each of its passes is wrapped in `Reporting`, which turns the reason into an error that names the operation. If the reason is not an operation, it is an internal error. LLVM then empties the function, and `StandIn` gives it a body that the later passes accept. It is never written.
+
+`assert` and `llvm_unreachable` in the templates are for mistakes of ours that a program should not reach. They end in LLVM's message for a crash, which has the same address.
+
 ### Applying rules
 
 `InstructionSelector.cpp` builds a small tree for each operation, with the operations that calculate its operands. `Rules.cpp` compares it with the patterns in `Rules.inc`, and inserts the instructions of the first rule that fits.
@@ -142,4 +155,7 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
 | `combining` | Operations that LLVM's combining rules should replace |
 | `unsupported_features` | That unsupported code is an error, and that LLVM never chooses more alignment for a local variable than the stack has |
-| `c_programs`, `embench` | Whole programs. See [testing](testing.md). |
+| `refused_features` | For every feature that [is refused](unsupported.md#c-features), the text of the error, that it does not look like a crash, and that no output file is left. Also the warnings, the functions of the C library that operations call, the text of internal errors, and the address in the messages for real crashes of Clang and llc. It fails if a feature is missing in the document. |
+| `calls_of_setjmp` | [Functions that call `setjmp`](unsupported.md#setjmp-of-a-c-library) of a C library, at all levels: 24 values that are still needed after `longjmp`, and the program of LLVM's issue 235647. `setjmp` and `longjmp` are made from the ABI, so the test runs on every ISA. |
+| `many_arguments` | Functions that need more registers than there are, and then call one with up to 9000 arguments. Each must compile, or be a clear error. The test searches a number that works and whose next one does not. |
+| `c_programs`, `embench`, `gcc_torture`, `tacle_bench` | Whole programs. See [testing](testing.md). |

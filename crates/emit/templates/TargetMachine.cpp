@@ -3,6 +3,8 @@
 #include "MachineFunctionInfo.h"
 #include "Rules.h"
 #include "TargetInfo/TargetInfo.h"
+#include "Unsupported.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
@@ -10,6 +12,8 @@
 #include "llvm/CodeGen/GlobalISel/InstructionSelect.h"
 #include "llvm/CodeGen/GlobalISel/Legalizer.h"
 #include "llvm/CodeGen/GlobalISel/RegBankSelect.h"
+#include "llvm/CodeGen/MachineBasicBlock.h"
+#include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
@@ -18,9 +22,10 @@
 #include "llvm/InitializePasses.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/PassRegistry.h"
+#include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/Compiler.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/TargetOptions.h"
+#include "llvm/Transforms/Utils/LoopUtils.h"
 
 using namespace llvm;
 
@@ -32,23 +37,50 @@ using namespace llvm;
                                      CodeGenOptLevel OL, bool JIT)
     : CodeGenTargetMachineImpl(
           T, TT.computeDataLayout(), TT, CPU, FS, Options,
-          RM.value_or(Reloc::Static),
+          Reloc::Static,
           getEffectiveCodeModel(CM, CodeModel::Small), OL),
       TLOF(std::make_unique<TargetLoweringObjectFileELF>()),
-      Subtarget(TT, CPU, FS, *this) {
-  if (getRelocationModel() != Reloc::Static)
-    reportFatalUsageError("position-independent code is not supported");
+      Subtarget(TT, CPU, FS, *this),
+      WantsPositionIndependent(RM && *RM != Reloc::Static) {
   initAsmInfo();
   setGlobalISel(true);
   setFastISel(false);
   setO0WantsFastISel(false);
-  setGlobalISelAbort(GlobalISelAbortMode::Enable);
+  // LLVM would stop as if it had crashed. Reporting makes normal errors.
+  setGlobalISelAbort(GlobalISelAbortMode::Disable);
   @ID@::maybeTestRules();
 }
 
 @ID@TargetMachine::~@ID@TargetMachine() = default;
 
 namespace {
+
+/// Marks every loop as one that LLVM must not turn into vectors or interleave, also
+/// if the user asks for it. No rule calculates with vectors, and such a loop could
+/// also round a sum differently. It runs before LLVM's optimizer, so that a hint has
+/// no other effect either.
+struct @ID@KeepLoopsScalarPass : PassInfoMixin<@ID@KeepLoopsScalarPass> {
+  PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
+    OptimizationRemarkEmitter ORE(&F);
+    for (Loop *L : FAM.getResult<LoopAnalysis>(F).getLoopsInPreorder()) {
+      // LLVM says this only about hints that are still there at the end.
+      if (hasVectorizeTransformation(L) == TM_ForcedByUser)
+        ORE.emit(DiagnosticInfoOptimizationFailure(
+                     "transform-warning", "FailedRequestedVectorization",
+                     L->getStartLoc(), L->getHeader())
+                 << "loop not vectorized: vectors are not supported");
+      // With such a hint, Clang puts the other hints of the loop in a list for the
+      // loop with vectors.
+      if (std::optional<MDNode *> Others = makeFollowupLoopID(
+              L->getLoopID(), {"llvm.loop.vectorize.followup_all"}))
+        L->setLoopID(*Others);
+      L->addIntLoopAttribute("llvm.loop.vectorize.enable", 0,
+                             {"llvm.loop.vectorize.", "llvm.loop.interleave.",
+                              "llvm.loop.isvectorized"});
+    }
+    return PreservedAnalyses::all();
+  }
+};
 
 /// Makes the index of a vector element some fixed number if it is undefined.
 /// LLVM may access an element early that the program does not use later. It
@@ -76,6 +108,15 @@ void freezeIndex(Instruction &I) {
                        [&](Use &U) { return U.getUser() != Frozen; });
 }
 
+/// Removes the marks of where the lifetime of a stack object begins and ends, so
+/// that `StackColoring` gives no two objects the same place.
+void removeLifetimeMarkers(MachineFunction &MF) {
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : make_early_inc_range(MBB))
+      if (MI.isLifetimeMarker())
+        MI.eraseFromParent();
+}
+
 /// Prepares the IR for this backend, and translates it.
 ///
 /// It leaves out what `-g` adds, also the lines of the source. Debug information is
@@ -88,14 +129,36 @@ class @ID@IRTranslator : public IRTranslator {
 public:
   using IRTranslator::IRTranslator;
 
+  bool doInitialization(Module &M) override {
+    @ID@::checkUnwinding(M);
+    return IRTranslator::doInitialization(M);
+  }
+
   bool runOnMachineFunction(MachineFunction &MF) override {
     Function &F = MF.getFunction();
+    // Errors about the IR name the line, so they come before it is removed.
+    if (!@ID@::checkFeatures(F)) {
+      // Later passes could only find consequences of these errors.
+      MF.getProperties().setFailedISel();
+      return false;
+    }
     DISubprogram *Description = F.getSubprogram();
     stripDebugInfo(F);
     F.setSubprogram(Description);
     for (Instruction &I : instructions(F))
       freezeIndex(I);
-    return IRTranslator::runOnMachineFunction(MF);
+    // After `longjmp`, a function that calls `setjmp` goes on with the stack as it
+    // is then. So a value that it still needs must have a place of its own, which
+    // LLVM's passes respect only with this mark. LLVM 23.1.7 sets it for its other
+    // instruction selectors, and its main branch also here (pull request 240861).
+    // `StackColoring` reads the mark, but still shares places between objects in
+    // separate branches (issue 235647). Remove both corrections when LLVM has them.
+    bool ReturnsTwice = F.callsFunctionThatReturnsTwice();
+    MF.setExposesReturnsTwice(ReturnsTwice);
+    bool Changed = IRTranslator::runOnMachineFunction(MF);
+    if (ReturnsTwice)
+      removeLifetimeMarkers(MF);
+    return Changed;
   }
 };
 
@@ -114,7 +177,7 @@ public:
   }
 
   bool addIRTranslator() override {
-    addPass(new @ID@IRTranslator(getOptLevel()));
+    addPass(new @ID@::Reporting<@ID@IRTranslator>(getOptLevel()));
     return false;
   }
 
@@ -124,7 +187,7 @@ public:
   }
 
   bool addLegalizeMachineIR() override {
-    addPass(new Legalizer());
+    addPass(new @ID@::Reporting<Legalizer>());
     return false;
   }
 
@@ -134,12 +197,18 @@ public:
   }
 
   bool addRegBankSelect() override {
-    addPass(new RegBankSelect());
+    addPass(new @ID@::Reporting<RegBankSelect>());
     return false;
   }
 
   bool addGlobalInstructionSelect() override {
-    addPass(new InstructionSelect(getOptLevel()));
+    addPass(new @ID@::Reporting<InstructionSelect>(getOptLevel()));
+    return false;
+  }
+
+  /// LLVM's place for another way to select what failed. Here that is an error.
+  bool addInstSelector() override {
+    addPass(@ID@::createStandInPass());
     return false;
   }
 
@@ -156,6 +225,16 @@ public:
 };
 
 } // namespace
+
+void @ID@TargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
+  PB.registerPipelineStartEPCallback(
+      [](ModulePassManager &MPM, OptimizationLevel Level) {
+        // Without optimization, LLVM makes no vectors.
+        if (Level != OptimizationLevel::O0)
+          MPM.addPass(createModuleToFunctionPassAdaptor(
+              @ID@KeepLoopsScalarPass()));
+      });
+}
 
 TargetPassConfig *@ID@TargetMachine::createPassConfig(PassManagerBase &PM) {
   return new @ID@PassConfig(*this, PM);

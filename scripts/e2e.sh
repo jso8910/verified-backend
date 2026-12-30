@@ -4,6 +4,7 @@
 #   scripts/e2e.sh ISA model            compare the printed model with the expected one
 #   scripts/e2e.sh ISA model --update   replace the expected model, after reading the diff
 #   scripts/e2e.sh ISA mc               generate LLVM targets, build them and test their machine code
+#   scripts/e2e.sh ISA mc-all           the same, with all of GCC's tests and TACLeBench, in the background
 #   scripts/e2e.sh ISA required         the same with only the rules that the work list requires
 #   scripts/e2e.sh toyshort rules       compare how Rules.cpp and crates/rules treat extra test rules
 #
@@ -52,7 +53,10 @@ model)
         echo "$isa model: ok"
     fi
     ;;
-mc | required)
+mc | mc-all | required)
+    if [[ $stage == mc-all ]]; then
+        export VB_BACKGROUND=1 VB_COMPLETE=1
+    fi
     [[ ${VB_HEAVY-} ]] || exec scripts/heavy.sh scripts/e2e.sh "$@"
     known=$("$vb" list)
     targets=target/llvm-targets
@@ -69,7 +73,7 @@ mc | required)
     "$vb" generate "$targets" --rules tests/unproved-rules --allow-unproved "${only[@]}" $known
     scripts/build-llvm.sh --targets "$targets" "$build" \
         llvm-mc lld yaml2obj llvm-objdump clang llc
-    scripts/fetch-embench.sh
+    scripts/fetch-programs.sh
     # LLVM's verifier reports errors by aborting, which some tests expect.
     ulimit -c 0
     VB_ISA=$isa \
@@ -92,7 +96,7 @@ rules)
     echo "$isa $stage: ok"
     ;;
 *)
-    echo "unknown stage $stage, expected: model, mc, required or rules" >&2
+    echo "unknown stage $stage, expected: model, mc, mc-all, required or rules" >&2
     exit 2
     ;;
 esac

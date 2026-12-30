@@ -51,6 +51,24 @@ pub fn mir_reg_of(model: &TargetModel, register: ArchitecturalRegister) -> Strin
     mir_reg(role)
 }
 
+/// The same as [`assert_error`], and checks that LLVM does not call it a crash.
+pub fn assert_clear_error(run: &Run, expected: &str) {
+    assert_error(run, expected);
+    let is_crash = run.errors.contains("submit a bug report");
+    assert!(!is_crash, "{}", run.errors);
+}
+
+/// Checks that the compiler stopped at a mistake of its own. It can end with a
+/// signal then.
+pub fn assert_internal_error(run: Result<Run, String>, expected: &str) {
+    let errors = match run {
+        Ok(run) if run.success => panic!("no error {expected:?}"),
+        Ok(run) => run.errors,
+        Err(errors) => errors,
+    };
+    assert!(errors.contains(expected), "no {expected:?} in {errors}");
+}
+
 /// Checks that the tool failed with the message `expected`.
 pub fn assert_error(run: &Run, expected: &str) {
     assert!(
@@ -63,6 +81,133 @@ pub fn assert_error(run: &Run, expected: &str) {
         "expected {expected:?} in stderr:\n{}",
         run.errors
     );
+}
+
+/// Checks that operations without rules, which LLVM cannot write with others, are
+/// clear errors.
+fn check_operations(compile: &impl Fn(&[&str], &Path) -> Run, tools: &Tools) {
+    let trap = "void f(int x) {\n  if (x)\n    __builtin_trap();\n}\n";
+    let trap = tools.write("trap.c", trap);
+    // Only debug information says in which line it is. That about lines is enough.
+    for (options, place) in [
+        ([].as_slice(), "trap.c:1:6: "),
+        (&["-gline-tables-only"], "trap.c:3:5: "),
+    ] {
+        let run = compile(options, &trap);
+        assert_clear_error(&run, "__builtin_trap is not supported");
+        assert!(run.errors.contains(place), "{}", run.errors);
+    }
+    let sanitizer = ["-fsanitize=signed-integer-overflow", "-fsanitize-trap=all"];
+    let long = "unsigned long long f(void)";
+    let fence = "a fence such as __atomic_thread_fence is not supported";
+    for (code, options, message) in [
+        (
+            "int f(int x) { return x + 1; }".to_owned(),
+            sanitizer.as_slice(),
+            "a trap of a sanitizer is not supported",
+        ),
+        (
+            "void f(void) { __atomic_thread_fence(5); }".to_owned(),
+            &[],
+            fence,
+        ),
+        (
+            "void f(void) { __atomic_signal_fence(5); }".to_owned(),
+            &[],
+            fence,
+        ),
+        (
+            "void f(void) { __sync_synchronize(); }".to_owned(),
+            &[],
+            fence,
+        ),
+        (
+            format!("{long} {{ return __builtin_readcyclecounter(); }}"),
+            &[],
+            "__builtin_readcyclecounter is not supported",
+        ),
+        (
+            format!("{long} {{ return __builtin_readsteadycounter(); }}"),
+            &[],
+            "__builtin_readsteadycounter is not supported",
+        ),
+        (
+            "int f(void) { return __builtin_flt_rounds(); }".to_owned(),
+            &[],
+            "__builtin_flt_rounds is not supported",
+        ),
+    ] {
+        let file = tools.write("operation.c", &code);
+        assert_clear_error(&compile(options, &file), message);
+    }
+
+    // In LLVM IR, because `long double` has 128 bits only on some targets.
+    let two = |operation: &str| format!("%r = {operation} fp128 %a, %b\n  store fp128 %r, ptr %p");
+    let call = |name: &str, arguments: &str| {
+        format!("%r = call fp128 @llvm.{name}.f128({arguments})\n  store fp128 %r, ptr %p")
+    };
+    let one = |name: &str| call(name, "fp128 %a");
+    let both = |name: &str| call(name, "fp128 %a, fp128 %b");
+    let mut operations = vec![
+        two("fadd"),
+        two("fsub"),
+        two("fmul"),
+        two("fdiv"),
+        two("frem"),
+        call("fma", "fp128 %a, fp128 %b, fp128 %a"),
+        one("sqrt"),
+        both("maxnum"),
+        both("minnum"),
+        both("maximumnum"),
+        both("minimumnum"),
+        one("ceil"),
+        one("floor"),
+        one("rint"),
+        one("nearbyint"),
+        one("trunc"),
+        both("pow"),
+        one("round"),
+        one("roundeven"),
+        "%r = fneg fp128 %a\n  store fp128 %r, ptr %p".to_owned(),
+        one("fabs"),
+        "%c = fcmp olt fp128 %a, %b\n  store i1 %c, ptr %p".to_owned(),
+    ];
+    for (instruction, other) in [("fptrunc", "double"), ("fptosi", "i32"), ("fptoui", "i64")] {
+        let code = format!("%r = {instruction} fp128 %a to {other}\n  store {other} %r, ptr %p");
+        operations.push(code);
+    }
+    for (instruction, other) in [("fpext", "float"), ("sitofp", "i32"), ("uitofp", "i64")] {
+        let code = format!(
+            "%x = load {other}, ptr %q\n  \
+             %r = {instruction} {other} %x to fp128\n  store fp128 %r, ptr %p"
+        );
+        operations.push(code);
+    }
+    let write = |operation: &str| {
+        let code = format!(
+            "define void @f(ptr %p, ptr %q) {{\n  %a = load fp128, ptr %p\n  \
+             %b = load fp128, ptr %q\n  {operation}\n  ret void\n}}\n"
+        );
+        tools.write("long-double.ll", &code)
+    };
+    for operation in operations {
+        // The error has LLVM's name of the operation.
+        let name = match operation.split_once('@') {
+            Some((_, call)) => call.split(".f128").next(),
+            None => {
+                let last = operation.lines().rev().nth(1).unwrap_or(&operation);
+                last.trim_start().split(' ').nth(2)
+            }
+        };
+        let what = "a calculation with 128-bit floating point is not supported";
+        let message = format!("in function 'f': {what} ({})", name.unwrap());
+        assert_clear_error(&compile(&[], &write(&operation)), &message);
+    }
+    // A later pass finds this one.
+    let constant = write("store fp128 0xL00000000000000003FFF000000000000, ptr %p");
+    let run = compile(&[], &constant);
+    assert_clear_error(&run, "in function 'f': this operation is not supported: ");
+    assert_clear_error(&run, "G_FCONSTANT");
 }
 
 /// Checks that nothing unsupported is ignored without a message.
@@ -82,13 +227,30 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     let variable = tools.write("thread-local.ll", "@x = thread_local global i32 0\n");
     let message = "thread-local variables are not supported: x";
     assert_error(&tools.llc(&["-o", "-"], &variable), message);
+    // Another file defines this one.
+    let used = "@x = external thread_local global i32\n@p = global ptr @x\n";
+    let used = tools.write("used-thread-local.ll", used);
+    assert_error(&tools.llc(&["-o", "-"], &used), message);
+
+    // An intrinsic function that only some targets have.
+    let pointer = "define ptr @f() {\n%p = call ptr @llvm.thread.pointer.p0()\nret ptr %p\n}\n";
+    let run = tools.llc(&["-o", "-"], &tools.write("intrinsic.ll", pointer));
+    assert_clear_error(&run, "in function 'f': this operation is not supported: ");
+    assert_clear_error(&run, "@llvm.thread.pointer");
+
+    // Some sanitizers only declare one, and nothing uses it.
+    let unused = "int f(int x) { return x; }";
+    let unused = tools.write("unused-thread-local.c", unused);
+    compile(&["-O0", "-fsanitize-coverage=trace-pc"], &unused).succeeded();
+
+    check_operations(&compile, tools);
 
     let stack = model.abi.stack_alignment;
     for alignment in [2 * stack, 32] {
         let aligned =
             format!("void g(void *);\nvoid f(void) {{ _Alignas({alignment}) char x[32]; g(x); }}");
-        let message = "a stack object needs more alignment than the stack has, in function f";
-        assert_error(&compile(&[], &tools.write("aligned.c", &aligned)), message);
+        let message = "in function 'f': a stack object needs more alignment than the stack has";
+        assert_clear_error(&compile(&[], &tools.write("aligned.c", &aligned)), message);
     }
     // LLVM may choose the alignment of these, so it must choose one that the
     // stack has. Without `align`, it takes the alignment that it prefers.
@@ -109,13 +271,16 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
 
     let two = "typedef int two __attribute__((vector_size(8)));";
     // Larger ones can be passed in memory, which works.
-    let call = "passing vectors to functions is not supported yet, in function f";
+    let call = "in function 'f': passing vectors to functions is not supported yet";
     let result = "two g(void);\nvoid f(two *a) { *a = g(); }";
     for (name, function, messages) in [
         (
             "sum",
             "void f(two *a, two *b) { *a = *a + *b; }",
-            [" = G_ADD ", "(in function: f)"],
+            [
+                " = G_ADD ",
+                "in function 'f': this operation is not supported: ",
+            ],
         ),
         ("argument", "void f(two a) {}", [call; 2]),
         ("result", "two f(two *a) { return *a; }", [call; 2]),
@@ -125,7 +290,7 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
         let source = tools.write(&format!("vector-{name}.c"), &format!("{two}\n{function}"));
         let run = compile(&[], &source);
         for message in messages {
-            assert_error(&run, message);
+            assert_clear_error(&run, message);
         }
     }
 
@@ -157,16 +322,41 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     let elements = "define i1 @f(ptr %p, i32 %i) {\n%v = load <8 x i1>, ptr %p\n\
                     %e = extractelement <8 x i1> %v, i32 %i\nret i1 %e\n}\n";
     let run = tools.llc(&["-o", "-"], &tools.write("vector-bits.ll", elements));
-    assert_error(&run, "unable to legalize");
+    assert_clear_error(&run, "this operation is not supported: ");
 
     let plain = tools.write("plain.c", "extern int x;\nint f(void) { return x; }");
     compile(&[], &plain).succeeded();
     for option in ["-fPIC", "-fPIE"] {
         let message = "position-independent code is not supported";
-        assert_error(&compile(&[option], &plain), message);
+        assert_clear_error(&compile(&[option], &plain), message);
     }
-    let run = compile(&["-g"], &plain);
+    // Build systems that pass both must still work, and other warnings are errors.
     let message = "warning: debug information is not supported, and left out";
+    for options in [&["-g"][..], &["-g", "-Werror"], &["-Werror", "-ggdb3"]] {
+        let run = compile(options, &plain);
+        let count = run
+            .errors
+            .matches("debug information is not supported")
+            .count();
+        let is_warning = run.success && run.errors.contains(message) && count == 1;
+        assert!(is_warning, "{options:?}: {}", run.errors);
+    }
+    let run = compile(&["-g", "-w"], &plain);
+    assert!(run.success && run.errors.is_empty(), "{}", run.errors);
+    let unused = tools.write("unused.c", "int f(void) { int x; return 1; }");
+    let run = compile(&["-g", "-Werror", "-Wall"], &unused);
+    assert_clear_error(&run, "unused variable 'x'");
+    // Clang does not warn for LLVM IR, so the backend does.
+    let ir = tools.path("plain.ll");
+    let made = tools.clang(
+        &["-g", "-S", "-emit-llvm", "-o", ir.to_str().unwrap()],
+        &plain,
+    );
+    assert!(made.success, "{}", made.errors);
+    let text = fs::read_to_string(&ir)
+        .unwrap()
+        .replace("!vb.clang.warns = !{}\n", "");
+    let run = tools.llc(&["-o", "-"], &tools.write("other-front-end.ll", &text));
     assert!(
         run.success && run.errors.contains(message),
         "{}",
@@ -771,8 +961,9 @@ fn check_asm_printer(model: &TargetModel, tools: &Tools) {
          ADJCALLSTACKDOWN 0, 0, implicit-def {sp}, implicit {sp}\n...\n"
     );
     let pseudo_path = tools.write("pseudo-err.mir", &pseudo_mir);
-    let run = tools.llc(&[&pass, "-filetype=asm", "-o", "-"], &pseudo_path);
-    assert_error(&run, "pseudo-instruction reached");
+    let run = tools.try_llc(&[&pass, "-filetype=asm", "-o", "-"], &pseudo_path);
+    let problem = "internal check failed in function 'pseudo_err': pseudo-instruction reached";
+    assert_internal_error(run, problem);
 }
 
 /// Checks which instructions LLVM writes for calls, returns and jumps, with the

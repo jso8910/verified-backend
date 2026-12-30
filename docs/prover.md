@@ -141,21 +141,32 @@ These facts about LLVM's order of passes matter here:
 
 Every place where generated C++ inserts code after registers are allocated:
 
-| Place | When | What must not change there | What guarantees it |
-|---|---|---|---|
-| Spills and reloads, `P_FRAME_*` | Before the expansion | Registers in use | The prover refuses a rule that changes a register without an operand for it, if LLVM can have a value there. No flags are in use. The scavenger, or `useOnly`, gives free registers for values in between. |
-| Stack addresses, in `eliminateFrameIndex` | Before the expansion | The same | The same |
-| Moving SP, saving registers and the frame pointer, in the prologue, epilogue and around calls | Before the expansion | The same | The same. While SP changes, only free registers are used, because the scavenger's slots are not in place. |
-| LLVM's register copies, `copyPhysReg` | During the expansion, between two of LLVM's instructions, never inside a rule | Registers in use | The prover, as above. Only rules that are no pseudo-instruction are used, because nothing would expand them. |
-| Copies inside a rule, in `RuleSelector::insert`, if an instruction changes a register whose old value must stay | During the expansion, and when conditional branches expand | Everything besides the result, except before the first instruction, where no flag is in use | Only rules are used whose instructions write nothing but the result. `Rule::Changes` lists the rest. It comes from the writes that the target model derives, not from a list by hand. The generator [refuses](rules.md#what-the-tool-works-out-itself) a rule set without such a copy. |
-| Long jumps, in `insertIndirectBranch`, and the two registers that they save and restore | After the expansion | Everything in use | Only rules are used that change nothing in use, by LLVM's liveness at the end of the block. If LLVM does not track it, everything counts as in use. Reserved registers always do, and are never borrowed. For LLVM, a flag is never reserved, even if the ABI says so. If no rule is left, the compiler stops with an error. |
-| Jumps around words near the code | After the expansion | Everything | The model takes a jump only if it does nothing but set the PC |
-| Delay slots | At the end | What the moved instruction and the jump use | The pass compares their registers, flags and memory. A no-operation is only taken if it has no effect. |
-| Calls, returns, jumps and no-operations | While printing | Everything but what the instruction says | The model compares the exact effects |
+| Place | In the templates | When | What must not change there | What guarantees it |
+|---|---|---|---|---|
+| Spills and reloads, `P_FRAME_*` | `FrameLowering.cpp: storeRegToStackSlot`, `FrameLowering.cpp: loadRegFromStackSlot` | Before the expansion | Registers in use | The prover refuses a rule that changes a register without an operand for it, if LLVM can have a value there. No flags are in use. The scavenger, or `useOnly`, gives free registers for values in between. |
+| Stack addresses, in `eliminateFrameIndex` | `FrameLowering.cpp: accessWithoutRegister`, `FrameLowering.cpp: eliminateFrameIndex` | Before the expansion | The same | The same. The scavenger's own slots are only accessed with rules that need no other register. |
+| Moving SP, saving registers and the frame pointer, in the prologue, epilogue and around calls | `FrameLowering.cpp: adjustStack`, `FrameLowering.cpp: accessSlot` | Before the expansion | The same | The same. While SP changes, only free registers are used, because the scavenger's slots are not in place. |
+| LLVM's register copies, `copyPhysReg` | `FrameLowering.cpp: copyRegister` | During the expansion, between two of LLVM's instructions, never inside a rule | Registers in use | The prover, as above. Only rules that are no pseudo-instruction are used, because nothing would expand them. |
+| Copies inside a rule, in `RuleSelector::insert`, if an instruction changes a register whose old value must stay | `Rules.cpp: insert`, `Rules.cpp: expand` | During the expansion, and when conditional branches expand | Everything besides the result, except before the first instruction, where no flag is in use | Only rules are used whose instructions write nothing but the result. `Rule::Changes` lists the rest. It comes from the writes that the target model derives, not from a list by hand. The generator [refuses](rules.md#what-the-tool-works-out-itself) a rule set without such a copy. |
+| Long jumps, in `insertIndirectBranch`, and the two registers that they save and restore | `Branches.cpp: insertIndirectBranch` | After the expansion | Everything in use | Only rules are used that change nothing in use, by LLVM's liveness at the end of the block. If LLVM does not track it, everything counts as in use. Reserved registers always do, and are never borrowed. For LLVM, a flag is never reserved, even if the ABI says so. If no rule is left, the compiler stops with an error. |
+| Jumps around words near the code | `WordPlacement.cpp: interrupt`, `WordPlacement.cpp: addWord`, `WordPlacement.cpp: measure` | After the expansion | Everything | The model takes a jump only if it does nothing but set the PC |
+| Branches and jumps to a block | `Branches.cpp: insertBranch` | Before and after the expansion | Everything | LLVM only calls it at the end of a block. A jump is checked like those around words, and a conditional branch is the pseudo-instruction of a rule. |
+| Delay slots | `DelaySlotFiller.cpp: fill` | At the end | What the moved instruction and the jump use | The pass compares their registers, flags and memory. A no-operation is only taken if it has no effect. |
+| Calls, returns, jumps and no-operations | `AsmPrinter.cpp: emitInstruction` | While printing | Everything but what the instruction says | The model compares the exact effects |
+
+These run before registers are allocated, or insert nothing. The values are then still virtual registers, and LLVM keeps them apart:
+
+| Place | In the templates |
+|---|---|
+| Arguments, results and calls | `CallLowering.cpp: assignValueToReg`, `CallLowering.cpp: getStackAddress`, `CallLowering.cpp: lowerCall`, `CallLowering.cpp: lowerReturn`, `CallLowering.cpp: saveVariadicRegisters` |
+| LLVM's operations, written with others | `LegalizerInfo.cpp: lowerSignedHighProduct`, `LegalizerInfo.cpp: separateCast` |
+| Choosing rules | `InstructionSelector.cpp: becomes`, `InstructionSelector.cpp: select`, `InstructionSelector.cpp: selectAccess`, `InstructionSelector.cpp: selectBranch`, `InstructionSelector.cpp: selectCopy`, `Rules.cpp: branch`, `Rules.cpp: selectByBranch`, `TargetLowering.cpp: EmitInstrWithCustomInserter` |
+| The return of a function that has [an error](instruction-selection.md#errors), which is never written to a file | `Unsupported.cpp: runOnMachineFunction` |
+| Only asking whether a rule fits | `FrameLowering.cpp: mayNeedScavenger`, `FrameLowering.cpp: outerSize` |
 
 Large constants are no place of their own. They are part of a rule, and words near the code are data.
 
-We made this list by looking for every use of `RuleSelector` and `BuildMI` in the templates, and by printing LLVM's passes with `-debug-pass=Structure`. Nothing proves that it is complete. Look again when LLVM or a template changes.
+We made these lists by looking at the templates, and by printing LLVM's passes with `-debug-pass=Structure`. A test, `crates/emit/tests/insertions.rs`, searches the templates for the functions that insert, copy or move instructions. It fails if a place is not listed, or if a listed one is gone. It knows these functions by name, so it can miss a new one. It does not check the reasons, and does not look at LLVM's own passes. Look again when LLVM or a template changes.
 
 ### Undefined results
 
