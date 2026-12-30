@@ -88,9 +88,9 @@ LLVM sees one instruction with all operands of the pattern, and one result for e
 
 `test.rs` chooses registers with `choices.rs`, and with nothing from the prover or `registers.rs` ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)):
 
-- For half of its inputs, each value has one register for the whole rule.
+- For half of the inputs that it chooses, each value has one register for the whole rule.
 - For the other half, it chooses an order of the instructions, and new registers just before each one. It takes registers that hold an equal value more often than chance would. An instruction that reads one value twice can have it in two registers.
-- After half of those inputs, it runs the rule again, with one operand of the pattern equal to another value of the rule. Without this, a calculated value is nearly never equal to an operand.
+- After half of those inputs, it runs the rule again, with one operand of the pattern equal to another value of the rule. This counts as one more input. Without this, a calculated value is nearly never equal to an operand.
 
 It tries both ways for every `select` rule, also if today the generator inserts the rule in only one of them ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)). The prover does the same. An example says which way failed: "inserted as separate instructions" or "inserted as one pseudo-instruction".
 

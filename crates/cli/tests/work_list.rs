@@ -429,6 +429,68 @@ fn values_after_the_last_read_of_a_stored_register() {
     );
 }
 
+/// A result that must differ from an operand needs its register while the operand does. ARM's
+/// `MUL` cannot write the register of its first factor, and `ADD_R` can. So only the rules with
+/// `MUL` need a fourth value.
+#[test]
+fn values_beside_a_result_that_must_differ() {
+    let others = [
+        "select constant_small",
+        "select constant_inverted",
+        "select constant",
+        "select add",
+        "select add_inverted",
+        "select add_late",
+        "select add_too_high_first",
+        "select add_sp_overwritten",
+        "select add_sp_multiplied",
+    ];
+    let separate = |step: &str| {
+        format!(
+            "select add\n (add $a $b)\n ADD_R rd=$dst rn=$a rm=$b\n\n\
+             select constant\n (value #c)\n LDR_I_PCREL rd=$t offset=pool(c)\n \
+             MOV_I rd=$u imm=1\n MOV_I rd=$v imm=0\n {step}\n \
+             ADD_R rd=$y rn=$x rm=$u\n ADD_R rd=$dst rn=$y rm=$v"
+        )
+    };
+    // The flags make `add` one pseudo-instruction. It reads one new value and writes three.
+    let together = |step: &str| {
+        format!(
+            "select constant\n (value #c)\n LDR_I_PCREL rd=$dst offset=pool(c)\n\n\
+             select add\n (add $a $b)\n MOV_I rd=$t imm=1\n CMP_R rn=$t rm=$t\n \
+             ADD_R_COND rd=$t -> $u rn=$t rm=$a cond=eq\n MOV_I rd=$v imm=0\n {step}"
+        )
+    };
+    with_model("arm7tdmi", |model, _| {
+        let left = without(&text("arm7tdmi"), &others);
+        for (added, is_too_many) in [
+            (separate("ADD_R rd=$x rn=$t rm=$u"), false),
+            (separate("MUL rd=$x rm=$t rs=$u"), true),
+            (together("ADD_R rd=$dst rn=$b rm=$v"), false),
+            (together("MUL rd=$dst rm=$b rs=$v"), true),
+        ] {
+            let mut rules = RuleSet::parse(model, &format!("{left}\n\n{added}\n")).unwrap();
+            for rule in &mut rules.rules {
+                // Only the number of values matters here, and the prover would take longer.
+                rule.moves_sp = Some(StackPointer::May);
+            }
+            let list = WorkList::new(model, &rules).unwrap();
+            let mut entries = list.entries.iter();
+            let entry = entries.find(|entry| entry.name == "`load8u` at any distance from `sp`");
+            let problem = entry.unwrap().problem.as_deref();
+            let needs_four = |problem: &str| problem.contains("4 new values at the same time");
+            assert_eq!(
+                problem.is_some_and(needs_four),
+                is_too_many,
+                "{added}: {problem:?}"
+            );
+            assert_eq!(errors(&list).is_empty(), !is_too_many, "{added}");
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
 /// After register allocation, the compiler cannot make a branch for a `select`.
 #[test]
 fn addresses_that_need_a_branch() {

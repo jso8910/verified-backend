@@ -19,6 +19,7 @@ pub mod registers;
 pub mod select;
 pub mod sequence;
 pub mod stack_pointer;
+pub mod steps;
 pub mod test;
 mod text;
 pub mod tree;
@@ -255,6 +256,18 @@ impl Rule {
             }),
             _ => None,
         }
+    }
+
+    /// The names of the values that its instructions write. Each is written once.
+    pub fn written(&self) -> impl Iterator<Item = &str> {
+        let operands = self.steps().iter().flat_map(|step| &step.operands);
+        operands.filter_map(|operand| match operand {
+            Operand::Register {
+                output: Some(Place::Virtual(name)),
+                ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
     }
 
     pub fn steps(&self) -> &[Step] {

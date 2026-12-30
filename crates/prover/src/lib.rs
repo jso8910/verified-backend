@@ -18,6 +18,7 @@ mod method;
 mod question;
 mod rewrite;
 mod select;
+mod steps;
 pub mod whole;
 
 use std::{fmt, time::Duration};
@@ -26,6 +27,7 @@ use model::TargetModel;
 use rules::{
     Action, Rule, RuleSet, check,
     stack_pointer::{StackPointer, is_in_one_step, is_open},
+    steps::Proof,
     test::{self, About, test_within},
 };
 
@@ -33,7 +35,9 @@ use method::Budget;
 use question::Failure;
 pub use question::{End, Search};
 
-pub use method::{Method, Times};
+pub use method::Times;
+pub use rules::steps::Method;
+use steps::Help;
 
 /// What is known about a rule. Only one of these lets it be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -310,6 +314,65 @@ pub fn solve_with(
     method: Option<Method>,
     limit: Duration,
 ) -> Result<(Answer, Times), String> {
+    solve_with_help(model, rule, about, method, &Help::default(), limit)
+}
+
+/// The answer of [`solve_in_steps`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InSteps {
+    /// If a fact has no proof, it is unknown, and names the fact.
+    pub answer: Answer,
+    /// Of the proof of the rule itself. Empty if a fact has none.
+    pub times: Times,
+    /// Of each fact that was tried, with its name.
+    pub facts: Vec<(String, Times)>,
+}
+
+/// Like [`solve_with`] without a chosen method, with the steps of an agent: first proves
+/// each helper fact for all values, and then the rule, for which the solver may use them.
+/// The claim comes from the rule alone. `limit` is for each fact, and again for the rule.
+///
+/// `has_built_in_fact` is `false` to leave out the built-in fact about division.
+///
+/// Steps that do not fit the rule are an error.
+pub fn solve_in_steps(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    proof: &Proof,
+    has_built_in_fact: bool,
+    limit: Duration,
+) -> Result<InSteps, String> {
+    check(model, rule)?;
+    proof.check(model, rule)?;
+    let (proved, facts) = steps::prove(model, proof, limit);
+    let (answer, times) = match proved {
+        Err(Failure::Unknown(open)) => (Answer::Unknown(open), Times::default()),
+        Err(failure) => return Err(failure.text()),
+        Ok(proved) => {
+            let help = Help {
+                leaves_out_division: !has_built_in_fact,
+                proved,
+                uses: &proof.uses,
+            };
+            solve_with_help(model, rule, about, None, &help, limit)?
+        }
+    };
+    Ok(InSteps {
+        answer,
+        times,
+        facts,
+    })
+}
+
+fn solve_with_help(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    method: Option<Method>,
+    help: &Help,
+    limit: Duration,
+) -> Result<(Answer, Times), String> {
     let method = match rule.action {
         // The designer decided this: an agent can choose whole numbers, but the tool
         // does not try them by itself.
@@ -317,7 +380,7 @@ pub fn solve_with(
         Action::Rewrite(_) => method,
     };
     let budget = Budget::new(method, limit);
-    let answer = solve_within(model, rule, about, &budget)?;
+    let answer = solve_within(model, rule, about, help, &budget)?;
     Ok((answer, budget.times()))
 }
 
@@ -325,12 +388,13 @@ fn solve_within(
     model: &TargetModel,
     rule: &Rule,
     about: About,
+    help: &Help,
     budget: &Budget,
 ) -> Result<Answer, String> {
     check(model, rule)?;
     let answer = match &rule.action {
-        Action::Select(steps) => select::prove(model, rule, steps, about, budget),
-        Action::Rewrite(replacement) => rewrite::prove(model, rule, replacement, budget),
+        Action::Select(steps) => select::prove(model, rule, steps, about, help, budget),
+        Action::Rewrite(replacement) => rewrite::prove(model, rule, replacement, help, budget),
     };
     match answer {
         Ok(()) => Ok(Answer::Proved),
@@ -360,10 +424,7 @@ pub fn find_inputs(
         Action::Select(steps) => select::find(model, rule, steps, about, count, limit),
         Action::Rewrite(_) => rewrite::find(model, rule, count, limit),
     };
-    found.map_err(|failure| match failure {
-        Failure::Unknown(open) => open.reason,
-        Failure::Wrong(text) | Failure::Unsupported(text) | Failure::Error(text) => text,
-    })
+    found.map_err(Failure::text)
 }
 
 /// Whether the compiler may put the result of a rule in the stack pointer, which is
@@ -569,7 +630,7 @@ mod tests {
             let rule = &set.rules[0];
             let first = Budget::new(Some(Method::Bits), LIMIT);
             for budget in [first, Budget::only(bits, LIMIT)] {
-                let answer = solve_within(&model, rule, about, &budget);
+                let answer = solve_within(&model, rule, about, &Help::default(), &budget);
                 let answer = format!("{answer:?}");
                 assert!(answer.contains(expected), "{answer} for {about:?}: {text}");
             }
@@ -638,7 +699,14 @@ mod tests {
         let answer = |answers| {
             ANSWERS.set(answers);
             let budget = Budget::only(some_answers, LIMIT);
-            solve_within(&model, &set.rules[0], About::Rule, &budget).unwrap()
+            solve_within(
+                &model,
+                &set.rules[0],
+                About::Rule,
+                &Help::default(),
+                &budget,
+            )
+            .unwrap()
         };
         assert_eq!(answer(usize::MAX), Answer::Proved);
         let questions = usize::MAX - ANSWERS.get();
@@ -707,7 +775,13 @@ mod tests {
         ];
         for (text, about, second, is_expected) in cases {
             let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
-            let answer = solve_within(&model, rule, about, &Budget::only(second, LIMIT));
+            let answer = solve_within(
+                &model,
+                rule,
+                about,
+                &Help::default(),
+                &Budget::only(second, LIMIT),
+            );
             // The random inputs find nothing wrong, and do not hide it.
             let answer = combine(&Ok(test::Inputs::default()), || answer);
             let found = matches!(&answer, Err(error) if is_contradiction(error));

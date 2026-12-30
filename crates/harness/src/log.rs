@@ -345,6 +345,7 @@ pub enum Limit {
     CallBytes,
     SubmissionBytes,
     SubmissionRules,
+    RunInstructions,
     ReportCharacters,
     CallsAtOnce,
 }

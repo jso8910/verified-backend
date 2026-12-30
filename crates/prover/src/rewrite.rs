@@ -13,17 +13,20 @@ use rules::{
 use crate::{
     method::Budget,
     question::{Failure, Guarded, Question, Search, implies, same_accesses},
+    steps::Help,
 };
 
 pub fn prove(
     model: &TargetModel,
     rule: &Rule,
     replacement: &Node,
+    help: &Help,
     budget: &Budget,
 ) -> Result<(), Failure> {
     let semantics = Semantics::new(model);
-    let (mut question, pattern) = start(model, &semantics, rule)?;
+    let (mut question, pattern) = start(model, &semantics, rule, help)?;
     let replacement = question.describe(replacement, Side::Replacement)?;
+    question.use_facts(None)?;
 
     let mut parts = vec![
         replacement.has_behavior.clone(),
@@ -54,8 +57,8 @@ pub fn find(
     count: usize,
     limit: Duration,
 ) -> Result<Vec<(String, Search)>, Failure> {
-    let semantics = Semantics::new(model);
-    let (mut question, pattern) = start(model, &semantics, rule)?;
+    let (semantics, help) = (Semantics::new(model), Help::default());
+    let (mut question, pattern) = start(model, &semantics, rule, &help)?;
     question.find_all(None, &pattern.has_result, count, limit, &Question::case)
 }
 
@@ -64,8 +67,9 @@ fn start<'q>(
     model: &'q TargetModel<'q>,
     semantics: &'q Semantics<'q>,
     rule: &'q Rule,
+    help: &'q Help<'q>,
 ) -> Result<(Question<'q>, Tree), Failure> {
-    let mut question = Question::new(model, semantics, rule)?;
+    let mut question = Question::new(model, semantics, rule, help)?;
     rule.pattern.visit(&mut |node| {
         if let Node::Register(name) = node
             && !question.values.contains_key(name)

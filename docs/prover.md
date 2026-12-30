@@ -2,7 +2,7 @@
 
 **State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file, and [stores the answers](#stored-proofs). The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up for a `rewrite` rule, whole numbers get it again, so such a rule can take twice the limit. It has no default yet.
 
-Not built: `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers.
+Not built: `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers. Of the [proofs in steps](#helper-facts-of-an-agent) that an agent writes, helper facts are built, but nothing submits or stores them yet.
 
 The design is [decided](decisions.md#prover), also in its [details](decisions.md#details-of-proofs).
 
@@ -29,6 +29,8 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 |---|---|
 | `crates/prover` | Turns a rule into claims, and answers into counterexamples |
 | `crates/prover/src/division.rs` | [The fact about division](#the-fact-about-division), and its proof |
+| `crates/prover/src/steps.rs` | [Helper facts of an agent](#helper-facts-of-an-agent): their proofs, and what a use of one says |
+| `crates/rules/src/steps.rs` | Reads proofs in steps |
 | `crates/prover/src/whole.rs` | Asks Z3 the same kind of question [with whole numbers](#whole-numbers) |
 | `crates/prover/src/method.rs` | [When it gets bits and when whole numbers](#bits-first-then-whole-numbers), and how long each may take |
 | `crates/rules/src/tree.rs` | Says what a pattern or replacement calculates, which memory it accesses, and when it is undefined. The random tester uses it too. |
@@ -184,7 +186,7 @@ We made these lists by looking at the templates, and by printing LLVM's passes w
 
 ### Products
 
-Z3 can take hours to compare two products. Before it gets a claim, `crates/model/src/products.rs` gives each product, quotient and remainder a name, and the same name to those whose operands it can show to be equal. First the claim is asked for *any* values of these names. If that is proved, it holds for the real ones too. Otherwise it is asked again with their real values. Counterexamples always come from the original claim.
+Z3 can take hours to compare two products. Before it gets a claim, `crates/model/src/products.rs` gives each product, quotient and remainder a name, and the same name to those whose operands it can show to be equal. First the claim is asked for *any* values of these names. If that is proved, it holds for the real ones too. Otherwise it is asked again with their real values. Counterexamples always come from the original claim. The parts of a claim often compare the same operands, so an answer about two of them counts for all parts with the same assumptions.
 
 ### The fact about division
 
@@ -210,6 +212,46 @@ Our code took this long on 29 December 2026, on a computer with other work. The 
 | Signed, all four cases in one question | 12 s | 9 to 10 s |
 
 **It makes some answers about wrong rules slower.** Six changed rules with a signed division went from "wrong" to "unknown" when the prover got the fact, with a limit of 5 seconds. Each was asked again three times, with and without the fact. Without it, all are found wrong in 0.3 to 1.2 seconds. With it, that takes 2 to 6.6 seconds, so three of the six are sometimes or always unknown after 5 seconds. With a limit of 60 seconds, all six are found wrong every time. The time goes into the comparisons of operands, which can now contain products, each with a limit of 2 seconds.
+
+### Helper facts of an agent
+
+An agent can prove a rule in [steps](harnesses.md#intermediate-steps). Built are `fact`, `if`, `use` and `with`. `unknown`, `case` and `then` are refused as not built. `prover::solve_in_steps` proves a rule with them. `submit_rule` and stored proofs do not use it yet.
+
+```
+proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b))
+  fact division $x $y
+    if (ne $y 0)
+    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
+    with whole-numbers
+  use division $a $b
+```
+
+- **Indentation** says what belongs together. A fact has its `if` and `use` lines first, then one statement, then at most one `with`.
+- **A condition or statement** is true if its value is not 0. Every expression has a value: where an operation is undefined, it is the one that the evaluator calculates.
+- **A fact names only its variables,** which have 32 bits, and numbers.
+- **A use of the rule** can name the operands of the pattern and every value that an instruction writes, such as `$t` and `$dst`. That is the value right after the instruction. Memory and flags are refused.
+
+**What is proved.** Each fact is proved by itself, for all values of its variables, in the order of the text. The solver gets its conditions and the facts that it uses, and nothing about the rule. Then the claim is made from the rule alone, as without steps. For each use, the solver also gets "if the conditions hold for these values, the statement holds".
+
+**Why this never proves too much:**
+
+- What a use says is true in every state. So it does not matter what the values are, or whether they mean something. A forgotten condition makes a use useless, and not wrong.
+- A fact can only use facts that are proved already. The reader refuses others, and the prover looks only among the proved ones. So there are no circles.
+- After a fact without a proof, for example because of the time, nothing is asked about the rule. The answer is "unknown" and names the fact, with an example if the fact is wrong. It is never "wrong", because the rule may be right.
+- A counterexample to the rule comes from the claim without the uses.
+- True statements do not contradict each other. As for every rule, the prover also asks for an input to which the rule applies and for which its pattern has a result, here without the uses. The evaluator then checks that everything the uses say is true for this input. If not, [the prover has a mistake](#comparing-random-inputs-with-the-solver).
+- A fact whose conditions are never all true would prove nothing. If the solver notices, the answer is "unknown" and says so.
+
+**When the solver gets the uses.** First, each question is asked without them. If it is open, it is asked again with the uses, and products can have any value in the assumptions too. Only if that fails, the real products count, as without steps. If an assumption contains a product, the uses come first, because comparing the operands takes long then. A question about the requirements of instructions gets only uses about values from before the rule. Whole numbers get the uses as assumptions.
+
+**Two examples** are tests: `remu` without the built-in fact, and the upper half of a product on OpenRISC, which 16 instructions calculate from four products of 16 bits. Both were proved with each of 10 seeds for Z3's random numbers (30 December 2026, on a computer with other work, at most 60 seconds for each part):
+
+| Part | Method | Seconds |
+|---|---|---|
+| `remu`, fact and rule together | both | 0.04 to 0.09 |
+| `mulhu`: `small`, `upper`, `low` | whole numbers, `low` with bits | 0.00 to 0.07 each |
+| `mulhu`: `join` | whole numbers | 0.3 to 6.1 |
+| `mulhu`: the rule itself | bits | 7.0 to 9.3 |
 
 ### Whole numbers
 
@@ -392,6 +434,9 @@ Whoever reviews the prover looks at conditions and undefined results first ([dec
 | `cargo test -p prover` | [The fact about division](#the-fact-about-division) is proved, and the same proofs find an example for each of nine wrong ones. [Whole numbers](#whole-numbers) give the value of the evaluator for every operation: all pairs of values up to 6 bits, and random and extreme ones with 32, 64, 127 and 128. This includes every shift distance, every range of bits, and every mask up to 6 bits, of which exactly those of the lowest bits are known. AND, OR and exclusive or get all values of one bit. 4000 random expressions with operations inside others and up to 128 bits have the value of the evaluator. 1000 random claims with up to 4 bits get the answer that trying all states gives. Claims that are only true without wrapping around, such as `a < a + 1`, have an example. For each operation, a claim is proved exactly up to the last number for which it holds, for example `a < a + 2^31` for every `a` below 2^31, and `a / b <= a` for every `b` but 0. With one number more, there is an example. Every other operation is refused, also inside a known one. If a claim is too hard for both, bits and whole numbers each get their own limit. |
 | `cargo test -p rules --test proofs remainders` | Rules like `remu` and `rems` are proved, and 46 wrong ones are not: another operand, another division, the other sign, a remainder with the sign of the divisor, a sum instead of a difference, and a divisor that can be 0. 8 of them are wrong for a single number, and there "unknown" is right too. |
 | `cargo test -p rules --test proofs whole_numbers` | A rule that bits cannot prove in time is proved with whole numbers. A chosen method is the only one. Whole numbers find an example for each of three wrong rules, two of which are only wrong if a product wraps around. Four rules, with numbers and with the result of a comparison, are proved, and a wrong version of each is not. |
+| `cargo test -p rules --test steps` | [Helper facts](#helper-facts-of-an-agent): the two examples. A wrong version of the second is found wrong with the same steps, and without one of its uses it is not proved. A use without one of its conditions, a fact that uses itself or a later one, and a fact that is wrong, out of time or never applies prove nothing. A use about values of instructions hides no wrong, missing or extra write and no undefined result. For the rules of this test, which bits alone prove, uses that say nothing about them change no answer. In general, a use can cost a proof: if whole numbers do not know one of its operations, they refuse the question. |
+| `cargo test -p prover steps` | What a use says is true for all pairs of 8 extreme values. A value with another width is refused. If a wrong fact counted as proved, the evaluator would notice. |
+| `cargo test -p rules --lib steps` | The reader names the line of each mistake, and refuses circles, other words, memory and numbers with more than 32 bits |
 | `cargo test -p rules --test reviewed` | About 180 rules from a review, most of them wrong for few inputs, each with the right answer. The review was done by another agent (Claude), which also compared 50,997 random rules with a runner of its own. |
 | `cargo test -p rules --test narrow` | Rules that are wrong only for a narrow condition, or only next to something undefined: one number too many in a condition, a shift by 32, a field that ends at bit 33, the smallest negative number, a division by 0 or one that overflows, and the value of a `select` that is not chosen. One has a condition that is 2, and not 1. Each is listed with the right answer, and with whether random inputs find the mistake. Also the search for [inputs from the solver](#comparing-random-inputs-with-the-solver). |
 | `cargo test -p rules --test hand_written` | Compares the random tester with the solver for the hand-written rules of three toy ISAs, and prints how many inputs each rule skipped. With `-- --ignored`, those of the other five. |
