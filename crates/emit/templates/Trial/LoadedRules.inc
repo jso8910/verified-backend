@@ -15,9 +15,11 @@ const RuleTable &loadRules() {
     reportFatalUsageError("this compiler for trials has no rules of its own: "
                           "name a library from `vb trial-rules` with "
                           "-@NAME@-rules, in clang after -mllvm");
-  // The system would look for a name without a folder somewhere else.
-  SmallString<128> Path(RulesFile);
-  sys::fs::make_absolute(Path);
+  // The system would look for a name without a folder somewhere else. Clang stops
+  // if a target asks for the current folder, so the name stays relative.
+  std::string Path = RulesFile;
+  if (!StringRef(Path).contains('/'))
+    Path = "./" + Path;
   std::string Error;
   auto Library =
       sys::DynamicLibrary::getPermanentLibrary(Path.c_str(), &Error);
@@ -28,10 +30,10 @@ const RuleTable &loadRules() {
       Library.getAddressOfSymbol("vbTrialFingerprint"));
   void *Table = Library.getAddressOfSymbol("vbTrialRules");
   if (!Found || !Table)
-    reportFatalUsageError(Twine(Path) + " is no library from `vb trial-rules`");
+    reportFatalUsageError(Path + " is no library from `vb trial-rules`");
   if (StringRef(Found) != Fingerprint)
     reportFatalUsageError(
-        Twine(Path) +
+        Path +
         " is for another ISA, version or build of this compiler. Make it again "
         "with `vb trial-rules`, which says whether LLVM must be built first");
   return *static_cast<const RuleTable *>(Table);

@@ -59,8 +59,7 @@ impl Target {
         described: &mut Described,
     ) -> Result<Self, String> {
         let includes = "#include \"Trial/RuleTable.h\"\n\
-                        #include \"llvm/Support/DynamicLibrary.h\"\n\
-                        #include \"llvm/Support/Path.h\"\n";
+                        #include \"llvm/Support/DynamicLibrary.h\"\n";
         let table = (includes, "Trial/LoadedRules.inc");
         let before = described.clone();
         let (mut files, table, pseudos) =
@@ -337,8 +336,7 @@ mod tests {
             let code = code
                 .replace("#include \"Trial/LoadedRules.inc\"", start)
                 .replace("#include \"Trial/RuleTable.h\"\n", "")
-                .replace("#include \"llvm/Support/DynamicLibrary.h\"\n", "")
-                .replace("#include \"llvm/Support/Path.h\"\n", "");
+                .replace("#include \"llvm/Support/DynamicLibrary.h\"\n", "");
             assert_eq!(code, last_code);
         });
     }

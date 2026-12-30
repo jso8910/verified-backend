@@ -92,13 +92,29 @@ compare() {
     done
 }
 
+# ID: the triple of a target for trials.
+triple_of() { sed -n 's/^.*TestFile("\(.*\)-test-rules".*/\1/p' "$out/trial/$1/Rules.cpp"; }
+
+# ID [LIBRARY]: compiles a small program with Clang for trials.
+small() {
+    local triple bin=$root/build/$name-trial/bin
+    triple=$(triple_of "$1")
+    echo 'int f(int a, int b) { return a < b ? a + 1 : b; }' >"$out/small.c"
+    "$bin/clang" "--target=$triple" -O2 -S -o /dev/null "$out/small.c" \
+        ${2+-mllvm "-$triple-rules=$2"} 2>&1
+}
+
+# ID LIBRARY: Clang must load it by its whole path, and by its name alone. A target
+# that uses files in a way that Clang forbids would stop here.
+loaded() {
+    small "$1" "$2"
+    (cd "$(dirname "$2")" && small "$1" "$(basename "$2")")
+}
+
 # TEXT ISA [LIBRARY]: the compiler for trials must stop with this text.
 refused() {
-    local directory=$out/trial/$2 text id=$2 triple
-    triple=$(sed -n 's/^.*TestFile("\(.*\)-test-rules".*/\1/p' "$directory/Rules.cpp")
-    echo 'int f(void) { return 1; }' >"$out/small.c"
-    if text=$("$root/build/$name-trial/bin/clang" "--target=$triple" -S -o /dev/null "$out/small.c" \
-        ${3+-mllvm "-$triple-rules=$3"} 2>&1); then
+    local text id=$2
+    if text=$(small "${@:2}"); then
         echo "$id: compiles with ${3-no library}" >&2
         exit 1
     fi
@@ -110,11 +126,12 @@ build() { scripts/build-llvm.sh --targets "$out/$1" "$name-$1" clang llc; }
 
 variants trial few "$out/trial"
 build trial
+mapfile -t ids < <(cd "$out/trial" && printf '%s\n' *)
 for set in few turned required known; do
     variants library "$set" "$out/trial" "$root/build/$name-trial" "$out/libraries/$set"
+    for id in "${ids[@]}"; do loaded "$id" "$out/libraries/$set/$id.so"; done
     assembly "$name-trial" "$set" trial "$out/libraries/$set"
 done
-mapfile -t ids < <(cd "$out/trial" && printf '%s\n' *)
 for index in "${!ids[@]}"; do
     id=${ids[index]}
     refused "has no rules of its own" "$id"
