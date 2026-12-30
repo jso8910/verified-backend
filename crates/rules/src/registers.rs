@@ -17,7 +17,7 @@
 //! every operand.
 //!
 //! The operands and the result of the pattern can also be in some registers that
-//! LLVM does not allocate. See `can_be_given`.
+//! LLVM does not allocate. See `can_be_given` and [`Registers::constants`].
 use std::collections::{BTreeMap, HashSet};
 
 use isa_abi::registers::ReturnAddress;
@@ -34,8 +34,17 @@ struct Value {
     name: String,
     /// Registers that every instruction using it can name.
     candidates: Vec<ArchitecturalRegister>,
+    /// See [`Registers::constants`].
+    constants: Vec<ArchitecturalRegister>,
     /// Whether it is an operand of the pattern.
     is_input: bool,
+}
+
+impl Value {
+    fn retain(&mut self, is_possible: impl Fn(&ArchitecturalRegister) -> bool) {
+        self.candidates.retain(&is_possible);
+        self.constants.retain(is_possible);
+    }
 }
 
 /// Two places that must not be one register, because writing the first destroys
@@ -57,7 +66,10 @@ pub struct Overlap {
 /// Whether the generated compiler can apply rules to a value in this register.
 /// Besides the registers that LLVM allocates, these are the stack pointer, which
 /// it moves, copies and uses as the base of addresses, the frame pointer, and the
-/// return address, which it saves. No other register is given to a rule.
+/// return address, which it saves. The only others that a rule can get are those that
+/// never change, and only to read them. They are not here, because the rule check, the
+/// generator and the prover also ask this about registers that are written. See
+/// [`Registers::constants`].
 pub fn can_be_given(model: &TargetModel, register: ArchitecturalRegister) -> bool {
     let abi = &model.abi.registers;
     model.is_allocatable(register)
@@ -65,7 +77,7 @@ pub fn can_be_given(model: &TargetModel, register: ArchitecturalRegister) -> boo
         || abi.return_address == ReturnAddress::Register(register)
 }
 
-/// Every register that a value of a rule can be in.
+/// Every register for which [`can_be_given`] says yes.
 pub fn given(model: &TargetModel) -> impl Iterator<Item = ArchitecturalRegister> {
     let roles = model.abi.registers.roles.iter().map(|role| role.register);
     roles.filter(|register| can_be_given(model, *register))
@@ -107,7 +119,8 @@ impl Registers {
         };
         rule.pattern.visit(&mut |node| {
             if let Node::Register(name) = node {
-                registers.define(name, &given, true);
+                let constants = never_changing(model).map(|(register, _)| register);
+                registers.define(name, &given, constants.collect(), true);
             }
         });
         for step in rule.steps() {
@@ -133,7 +146,7 @@ impl Registers {
                         true => &given_to_result,
                         false => &allocated,
                     };
-                    registers.define(name, candidates, false);
+                    registers.define(name, candidates, vec![], false);
                     registers.restrict(name, &facts.registers);
                 }
             }
@@ -154,11 +167,18 @@ impl Registers {
         Ok(registers)
     }
 
-    fn define(&mut self, name: &str, candidates: &[ArchitecturalRegister], is_input: bool) {
+    fn define(
+        &mut self,
+        name: &str,
+        candidates: &[ArchitecturalRegister],
+        constants: Vec<ArchitecturalRegister>,
+        is_input: bool,
+    ) {
         if self.values.iter().all(|value| value.name != name) {
             self.values.push(Value {
                 name: name.into(),
                 candidates: candidates.into(),
+                constants,
                 is_input,
             });
         }
@@ -170,7 +190,7 @@ impl Registers {
         if let (Place::Virtual(name), Place::Fixed(register))
         | (Place::Fixed(register), Place::Virtual(name)) = (a, b)
         {
-            self.value(name).candidates.retain(|r| r != register);
+            self.value(name).retain(|r| r != register);
         }
     }
 
@@ -190,7 +210,7 @@ impl Registers {
     fn restrict(&mut self, name: &str, named: &[(i64, ArchitecturalRegister)]) {
         let value = self.value(name);
         let is_named = |register: &_| named.iter().any(|(_, r)| r == register);
-        value.candidates.retain(is_named);
+        value.retain(is_named);
     }
 
     fn value(&mut self, name: &str) -> &mut Value {
@@ -223,6 +243,7 @@ impl Registers {
             let is_possible = value.candidates.contains(&register);
             if is_possible && here.contains(&Place::Virtual(value.name.clone())) {
                 value.candidates = vec![register];
+                value.constants = vec![];
             }
         }
         self
@@ -242,9 +263,9 @@ impl Registers {
         &self.overlaps
     }
 
-    /// What a choice must meet besides [`Self::classes`]. These are the only
-    /// conditions between places: [`Self::assign`] tries every other choice, and
-    /// the prover assumes nothing else.
+    /// What a choice must meet besides [`Self::classes`] and [`Self::constants`]. These
+    /// are the only conditions between places: [`Self::assign`] tries every other choice
+    /// of the classes, and the prover assumes nothing else.
     pub fn conditions(&self) -> impl Iterator<Item = Apart> {
         let kept = self.overlaps.iter().filter(|overlap| !overlap.is_replaced);
         let kept = kept.map(|overlap| Apart {
@@ -283,6 +304,19 @@ impl Registers {
     pub fn classes(&self) -> impl Iterator<Item = (&str, &[ArchitecturalRegister])> {
         let values = self.values.iter();
         values.map(|value| (&*value.name, &*value.candidates))
+    }
+
+    /// The registers that never change and that can hold each operand of the pattern, by
+    /// its name. The compiler puts one there if the replacement of a rewrite names it
+    /// (`replacement` and `allows` in `Rules.cpp`), so only if the operand has the same
+    /// value. Every instruction with the operand must be able to name it. A value that an
+    /// instruction writes is never there.
+    ///
+    /// They are not in [`Self::classes`], because LLVM gets those for its own choice, and
+    /// never chooses one of these. See `docs/register-choices.md`.
+    pub fn constants(&self) -> impl Iterator<Item = (&str, &[ArchitecturalRegister])> {
+        let inputs = self.values.iter().filter(|value| value.is_input);
+        inputs.map(|value| (&*value.name, &*value.constants))
     }
 
     /// How many registers the rule needs at the same time besides its operands, its
@@ -370,6 +404,12 @@ impl Registers {
 
 pub(crate) fn no_register(name: &str) -> String {
     format!("no register can hold `${name}`")
+}
+
+/// The registers that always hold the same number, such as RISC-V's `x0`.
+pub fn never_changing(model: &TargetModel) -> impl Iterator<Item = (ArchitecturalRegister, u32)> {
+    let constants = model.abi.registers.constants.iter().copied();
+    constants.filter(|(register, _)| register.width == 32)
 }
 
 /// Values that are in the same register, one after the other.
@@ -604,6 +644,7 @@ mod tests {
         Value {
             name: format!("t{index}"),
             candidates,
+            constants: vec![],
             is_input: false,
         }
     }

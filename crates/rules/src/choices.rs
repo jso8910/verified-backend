@@ -54,6 +54,10 @@ pub struct Compiler<'r> {
     special: Vec<ArchitecturalRegister>,
     /// The same for the result.
     special_for_result: Vec<ArchitecturalRegister>,
+    /// Those that never change, such as RISC-V's `x0`. An operand of the pattern can be
+    /// there if its value is the same: `replacement` in `Rules.cpp` passes on a register
+    /// that a rewrite names, and `match` takes it as the operand of the next rule.
+    constant: Vec<ArchitecturalRegister>,
     /// The pattern's registers.
     inputs: Vec<String>,
     stack_pointer: ArchitecturalRegister,
@@ -240,6 +244,9 @@ impl<'r> Compiler<'r> {
         let all = abi.roles.iter().map(|role| role.register);
         let allocated = all.filter(|register| model.is_allocatable(*register));
 
+        let constant = abi.constants.iter().map(|(register, _)| *register);
+        let constant = constant.filter(|register| register.width == 32);
+
         let mut fixed = vec![];
         let mut add = |place: &Place| {
             if let Place::Fixed(register) = place
@@ -267,6 +274,7 @@ impl<'r> Compiler<'r> {
             allocated: allocated.collect(),
             special,
             special_for_result,
+            constant: constant.collect(),
             inputs,
             stack_pointer: abi.stack_pointer,
             fixed,
@@ -387,10 +395,15 @@ impl<'r> Compiler<'r> {
     }
 
     /// Where LLVM can have a value that an instruction reads, if the rule needs
-    /// nothing else there.
+    /// nothing else there. Registers that never change are not among them, because the
+    /// value matters there.
     fn can_be_read(&self, place: &Place, register: ArchitecturalRegister) -> bool {
-        let is_input = matches!(place, Place::Virtual(name) if self.inputs.contains(name));
-        self.allocated.contains(&register) || is_input && self.special.contains(&register)
+        let is_special = self.is_input(place) && self.special.contains(&register);
+        self.allocated.contains(&register) || is_special
+    }
+
+    fn is_input(&self, place: &Place) -> bool {
+        matches!(place, Place::Virtual(name) if self.inputs.contains(name))
     }
 
     /// Registers for the operands of one instruction, if LLVM chooses new ones for
@@ -466,6 +479,9 @@ impl<'r> Compiler<'r> {
                     class.retain(|r| {
                         let is_right = match holds(&held, *r) {
                             Some(other) => other == value(input),
+                            None if self.constant.contains(r) => {
+                                self.is_input(input) && value(&Place::Fixed(*r)) == value(input)
+                            }
                             None => self.can_be_read(input, *r),
                         };
                         let mut others = step
@@ -529,6 +545,7 @@ impl<'r> Compiler<'r> {
             places: self
                 .fixed
                 .iter()
+                .chain(&self.constant)
                 .map(|r| (*r, vec![Place::Fixed(*r)]))
                 .collect(),
         };
@@ -537,14 +554,18 @@ impl<'r> Compiler<'r> {
             let may_share = pick.may_share();
             let mut class = self.class(&place);
             class.extend(self.special.iter().filter(|r| !self.allocated.contains(r)));
+            class.extend(&self.constant);
             class.retain(|r| self.can_name(&place, *r));
             class.retain(|r| {
                 homes.at(*r).iter().all(|other| match other {
                     Place::Virtual(_) => may_share && are_equal(&place, other),
-                    Place::Fixed(_) => *r != self.stack_pointer || are_equal(&place, other),
+                    Place::Fixed(_) => {
+                        let can_be_free = *r != self.stack_pointer && !self.constant.contains(r);
+                        can_be_free || are_equal(&place, other)
+                    }
                 })
             });
-            let preferred = |r: &_| self.fixed.contains(r);
+            let preferred = |r: &_| self.fixed.contains(r) || self.constant.contains(r);
             let register = choose(class, preferred, pick)?;
             // A fixed register can also be free, and hold something else.
             homes
@@ -576,7 +597,8 @@ impl<'r> Compiler<'r> {
             };
 
             let mut written = step.fixed_results();
-            if written.iter().any(|r| homes.at(*r).iter().any(is_needed)) {
+            let is_lost = |r: &_| !self.constant.contains(r) && homes.at(*r).iter().any(is_needed);
+            if written.iter().any(is_lost) {
                 return None;
             }
             for (operand, o) in step.registers() {
@@ -592,8 +614,11 @@ impl<'r> Compiler<'r> {
                 };
                 let name = match output {
                     Place::Virtual(name) => name,
-                    // Something that the instruction reads there would be lost.
-                    Place::Fixed(r) if o.input.is_some() && old != Some(*r) => {
+                    // Something that the instruction reads there would be lost. A copy to
+                    // a register that never changes does nothing.
+                    Place::Fixed(r)
+                        if o.input.is_some() && old != Some(*r) && !self.constant.contains(r) =>
+                    {
                         match homes.at(*r).iter().any(is_read) {
                             true => return None,
                             false => continue,
@@ -648,7 +673,8 @@ impl<'r> Compiler<'r> {
                 return None;
             }
 
-            for register in written {
+            // A write to a register that never changes does nothing.
+            for register in written.into_iter().filter(|r| !self.constant.contains(r)) {
                 *homes.places_at(register) = vec![];
             }
             for register in &step.writes {

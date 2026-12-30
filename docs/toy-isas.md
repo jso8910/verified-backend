@@ -12,7 +12,7 @@ It provides small invented ISAs that test the generator. Each one has features t
 | `toyflags` | 32 bits, big-endian, 16 registers | Condition flags that every arithmetic instruction overwrites, and one delay slot |
 | `toyshort` | 16 bits, little-endian, 8 registers | Two-address instructions, immediates of at most 8 bits, short branches, and constants near the code. A jump through a register can only name `r4` to `r7`, and the ABI reserves the flags |
 | `toymixed` | 16, 32 and 48 bits, little-endian, 32 registers | A zero register, operands in scattered fields, 32-bit immediates and conditional moves |
-| `toytiny` | 16 bits, 4 registers that operands can name, values of 2 bits | Only [every choice of registers](register-choices.md#every-choice-of-registers) in proofs. No compiler is generated for it. |
+| `toytiny` | 16 bits, 4 registers that operands can name, values of 2 bits | Only [every choice of registers](register-choices.md#every-choice-of-registers) in proofs. No compiler is generated for it. `toytiny0` is the same with a register that is always 0. |
 
 ## How it works
 

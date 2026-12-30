@@ -14,7 +14,7 @@ use model::TargetModel;
 use rules::{
     Node, Operand, Place, RESULT, Rule,
     choices::{Assignment, Chosen, Compiler, Pick},
-    registers::Registers,
+    registers::{Registers, never_changing},
 };
 
 /// Goes through all possibilities, one after the other.
@@ -344,8 +344,12 @@ impl<'a> Runs<'a> {
     fn generated(&self, inputs: &Values, every: &mut Every) -> Option<Assignment> {
         let generator = self.generator.as_ref()?;
         let mut assignment = Assignment::new();
+        let constants: Vec<_> = generator.constants().collect();
         for (name, class) in generator.classes() {
-            let register = class[every.pick(0, class.len())];
+            let constants = constants.iter().filter(|(known, _)| *known == name);
+            let constants = constants.flat_map(|(_, constants)| *constants);
+            let class: Vec<_> = class.iter().chain(constants).collect();
+            let register = *class[every.pick(0, class.len())];
             assignment.insert(name.into(), register);
         }
         let home = |place: &Place| register(&assignment, place);
@@ -358,6 +362,7 @@ impl<'a> Runs<'a> {
         // name it.
         let sp = self.cpu.model.abi.registers.stack_pointer;
         let mut starts = vec![Place::Fixed(sp)];
+        starts.extend(never_changing(self.cpu.model).map(|(r, _)| Place::Fixed(r)));
         self.rule.pattern.visit(&mut |node| match node {
             Node::Register(name) => starts.push(Place::Virtual(name.clone())),
             Node::Fixed(register) => starts.push(Place::Fixed(*register)),

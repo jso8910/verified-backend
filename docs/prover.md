@@ -111,6 +111,8 @@ Two results of one instruction are never in the same register, also if it writes
 
 A value can be in every register that LLVM allocates, and in the stack pointer, the frame pointer and the return address, because generated C++ applies rules to these.
 
+**An operand of the pattern can also be in a register that never changes,** such as RISC-V's `x0`, if all instructions that use it can name that register ([decision](decisions.md#details-of-proofs)). Its value is then the number of this register. [Register choices](register-choices.md#registers-that-never-change) says how the compiler gets there. A result or an operand that is overwritten is never there. If the counterexample of a wrong rule has an operand in such a register, the prover asks once more without them. If the rule is right then, the error says that it is wrong only because of this register, and names it.
+
 ### What a proof assumes
 
 `Question::assume` adds most of them, with the reason beside each. The one about registers that never change and the last one are in `crates/model/src/sequence.rs`. A proof is about one rule alone. [The next section](#what-the-compiler-relies-on-besides-the-proofs) says what must hold when the compiler puts rules together.
@@ -120,6 +122,7 @@ A value can be in every register that LLVM allocates, and in the stack pointer, 
 | The rule's condition is true, and its numbers fit the operands | `applies` in `Rules.cpp` uses the rule only then |
 | The behavior of the pattern is defined | The program never does what is undefined |
 | Registers are in the classes of their operands, and differ as above | LLVM's register allocator |
+| An operand is in a register that never changes only if it has the same value | The compiler puts the register there in place of this value |
 | A register that never changes, such as RISC-V's `x0`, has the value that the ABI states | The ABI and the ISA specification say so. Each read of it gives this value, before and after the rule. |
 | An instruction is at an aligned address | The assembler aligns it. Nothing is known about the distance between two instructions of a rule, because LLVM can insert others. |
 | The label of a branch is aligned like an instruction | An instruction follows it, or the end of the function |

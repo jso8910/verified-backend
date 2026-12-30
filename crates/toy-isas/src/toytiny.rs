@@ -17,6 +17,9 @@
 //! The first bit of `rd`, `ra` and `rb` is 0, so they name `r0` to `r3`. Only those of
 //! `ign_sp` and `cmp_sp` can also name `sp` and `lr`, but not `r0` and `r1`.
 //! `flg_a1` also writes a flag, for two results in one register that nobody reads.
+//!
+//! [`machine_with_zero`] and [`abi_with_zero`] are a second ISA, in which `r1` is always
+//! 0. It has [`WITH_ZERO`] in place of the instructions that write `r1` by themselves.
 use isa_abi::{
     Abi,
     elf::{Bits, Formula, Patch, Range},
@@ -25,8 +28,8 @@ use isa_abi::{
 use isa_spec::{
     instruction_semantics::{
         Effect, Expr, OperandRef, Register, add, bool_const, constant, equal, extract,
-        fixed_register, read_fixed_register, read_register_field, register_field, select, sub,
-        zero_extend,
+        fixed_register, not_expr, read_fixed_register, read_register_field, register_field, select,
+        sub, zero_extend,
     },
     isa_specification::{ArchitecturalRegister, Instruction, InstructionField, Predicate, c},
     machine::Machine,
@@ -88,10 +91,13 @@ pub enum Kind {
     AccumulateR1,
     /// `r1 = ra - rb`
     WritesR1,
+    /// `rd = ra + rb`, and one more in its odd case.
+    Add,
 }
 
 /// The instructions that do something else for certain registers. There, the result
-/// is the last operand, and not what [`Kind`] says, except for [`Kind::ComparesSp`].
+/// is the last operand, and not what [`Kind`] says, except for [`Kind::ComparesSp`] and
+/// [`Kind::Add`].
 pub const ODD: [(&str, Kind, When); 27] = [
     ("sub", Kind::Plain, When::Never),
     ("sub_ab", Kind::Plain, When::Same("ra", "rb")),
@@ -122,6 +128,20 @@ pub const ODD: [(&str, Kind, When); 27] = [
     ("flg_a1", Kind::WritesFlag, When::IsR1("ra")),
 ];
 
+/// Only for the ISA in which `r1` is always 0.
+pub const WITH_ZERO: [(&str, Kind, When); 2] = [
+    ("add", Kind::Add, When::IsR1("ra")),
+    ("add_b1", Kind::Add, When::IsR1("rb")),
+];
+
+/// The instructions of [`ODD`] that both ISAs have, and the additional ones.
+pub fn odd_with_zero() -> impl Iterator<Item = (&'static str, Kind, When)> {
+    let both = ODD
+        .into_iter()
+        .filter(|(_, kind, _)| !matches!(kind, Kind::WritesR1));
+    both.chain(WITH_ZERO)
+}
+
 /// The lowest two bits of a register.
 fn low(value: Expr) -> Expr {
     zero_extend(extract(value, 1, 0), 32)
@@ -143,7 +163,19 @@ fn operand(name: &str, start: &'static str, read: bool, write: bool) -> Instruct
     field
 }
 
-fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
+/// Writes `rd`, unless that is `r1` and always 0.
+fn write_rd(value: Expr, has_zero: bool) -> Effect {
+    let is_zero = equal(
+        register_field("rd"),
+        constant(SPECIAL.0.into(), ID_WIDTH.into()),
+    );
+    match has_zero {
+        true => Effect::write_register_if(not_expr(is_zero), register_field("rd"), value),
+        false => Effect::write_register(register_field("rd"), value),
+    }
+}
+
+fn odd(number: usize, (name, kind, when): (&str, Kind, When), has_zero: bool) -> Instruction {
     let width = ID_WIDTH.into();
     let r1 = || low(read_fixed_register(SPECIAL, width, 32));
     let source = |name| operand(name, "0", true, false);
@@ -162,6 +194,7 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
         Kind::Plain | Kind::Distinct | Kind::Narrow | Kind::NarrowFirst | Kind::WritesFlag => {
             (destination(false), b, sub(read("ra"), read("rb")), "rb")
         }
+        Kind::Add => (destination(false), b, add(read("ra"), read("rb")), "rb"),
         Kind::Accumulate => {
             let sum = add(read("rd"), read("rb"));
             (destination(true), b, sub(sum, read("ra")), "rb")
@@ -199,11 +232,15 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
             let sum = add(read("rd"), read("ra"));
             select(is_odd, low(sub(sum, r1())), low(usual))
         }
+        _ if let Kind::Add = kind => {
+            let more = add(usual.clone(), constant(1, 32));
+            select(is_odd, low(more), low(usual))
+        }
         _ => select(is_odd, read(last), low(usual)),
     };
-    let register = match kind {
-        Kind::WritesR1 => fixed_register(SPECIAL, width),
-        _ => register_field("rd"),
+    let write = match kind {
+        Kind::WritesR1 => Effect::write_register(fixed_register(SPECIAL, width), value),
+        _ => write_rd(value, has_zero),
     };
     let opcode = InstructionField::constant(&format!("{number:05b}"));
     let mut fields = [c("00"), opcode, rd, a, rb];
@@ -214,7 +251,7 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
             field.pattern.bits[1] = c("1").pattern.bits[0].clone();
         }
     }
-    let mut effects = vec![Effect::write_register(register, value)];
+    let mut effects = vec![write];
     if let Kind::WritesFlag = kind {
         let flag = fixed_register(FLAG, width);
         let is_equal = equal(read("ra"), read("rb"));
@@ -228,7 +265,7 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
     instruction
 }
 
-fn instructions() -> Vec<Instruction> {
+fn instructions(odd_ones: &[(&str, Kind, When)], has_zero: bool) -> Vec<Instruction> {
     let read = |field| read_register_field(field, 32);
     let lr = || fixed_register(LR, ID_WIDTH.into());
     let link = || Effect::write_register(lr(), PC.after(2));
@@ -237,12 +274,13 @@ fn instructions() -> Vec<Instruction> {
     let ret = PC.jump_to(always(), read_fixed_register(LR, ID_WIDTH.into(), 32));
     let register = |name| operand(name, "0", name == "ra", name == "rd");
     let imm = || immediate("imm", 10);
-    let mut all: Vec<_> = (0..).zip(ODD).map(|(number, op)| odd(number, op)).collect();
+    let all = (0..).zip(odd_ones);
+    let mut all: Vec<_> = all.map(|(number, op)| odd(number, *op, has_zero)).collect();
     all.extend([
         instruction(
             "mov",
             [c("01"), zeros(8), register("rd"), register("ra")],
-            [Effect::write_register(register_field("rd"), read("ra"))],
+            [write_rd(read("ra"), has_zero)],
         ),
         instruction("nop", [c("100000"), zeros(10)], []),
         instruction("j", [c("100001"), imm()], [jump()]),
@@ -270,12 +308,21 @@ fn flag() -> ArchitecturalRegister {
 }
 
 pub fn machine() -> Machine {
+    machine_of("toytiny", &ODD, false)
+}
+
+pub fn machine_with_zero() -> Machine {
+    machine_of("toytiny0", &Vec::from_iter(odd_with_zero()), true)
+}
+
+fn machine_of(name: &str, odd_ones: &[(&str, Kind, When)], has_zero: bool) -> Machine {
     let mut registers = gprs(4, ID_WIDTH);
     registers.extend([SP, LR].map(|register| gpr(register, ID_WIDTH)));
     registers.push(flag());
-    let isa = isa(registers, instructions(), gpr(SP, ID_WIDTH), PC);
+    let instructions = instructions(odd_ones, has_zero);
+    let isa = isa(registers, instructions, gpr(SP, ID_WIDTH), PC);
     let r = Operand::register;
-    let mut syntax: Vec<_> = ODD
+    let mut syntax: Vec<_> = odd_ones
         .iter()
         .map(|(name, kind, _)| match kind {
             Kind::NamesSp | Kind::ReadsR1 | Kind::AccumulateR1 => {
@@ -289,10 +336,18 @@ pub fn machine() -> Machine {
     syntax.extend(forms(["nop", "ret"], "", &[]));
     syntax.extend(forms(["j", "call"], "$target", &[PC.label(["imm"], 1)]));
     syntax.extend(forms(["jr", "callr"], "$ra", &[r("ra")]));
-    common::machine("toytiny", isa, PC, syntax)
+    common::machine(name, isa, PC, syntax)
 }
 
 pub fn abi() -> Abi {
+    abi_of("toytiny", None)
+}
+
+pub fn abi_with_zero() -> Abi {
+    abi_of("toytiny0", Some(gpr(SPECIAL, ID_WIDTH)))
+}
+
+fn abi_of(name: &str, zero: Option<ArchitecturalRegister>) -> Abi {
     let general = gprs(4, ID_WIDTH);
     let [sp, lr] = [SP, LR].map(|register| gpr(register, ID_WIDTH));
     let others = vec![
@@ -304,7 +359,7 @@ pub fn abi() -> Abi {
         sp,
         fp: gpr(FP, ID_WIDTH),
         lr,
-        zero: None,
+        zero,
     };
     let registers = registers(general.clone(), others, purposes, |id| id < 3);
     let label = |prefix: &str| {
@@ -319,6 +374,9 @@ pub fn abi() -> Abi {
             patch,
         )]
     };
-    let (arguments, results) = (&general[..2], &general[..2]);
-    common::abi("toytiny", 0x7f05, registers, arguments, results, 8, label)
+    let free = general
+        .into_iter()
+        .filter(|register| Some(*register) != zero);
+    let free: Vec<_> = free.collect();
+    common::abi(name, 0x7f05, registers, &free[..2], &free[..2], 8, label)
 }

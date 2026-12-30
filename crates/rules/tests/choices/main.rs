@@ -22,6 +22,7 @@ use prover::{Answer, NEVER};
 use rules::{
     Place, RuleSet,
     choices::{Compiler, SameName},
+    registers::never_changing,
 };
 use toy_isas::toytiny;
 
@@ -62,7 +63,10 @@ fn truth(runs: &Runs, program: &Program, term: &Term, domain: Domain) -> Truth {
         let places = inputs
             .iter()
             .map(|name| (place(runs.cpu.model, name), leaf(name)));
-        let places: Vec<_> = places.collect();
+        // An operand can also be in a register that always holds the same number.
+        let constants = never_changing(runs.cpu.model);
+        let constants = constants.map(|(register, value)| (Place::Fixed(register), value));
+        let places: Vec<_> = places.chain(constants).collect();
         let describe = |mistake: Mistake| {
             let inputs: Vec<_> = inputs
                 .iter()
@@ -312,6 +316,14 @@ fn cases(program: &Program, domains: Domains, mut found: impl FnMut(&Term, Domai
     }
 }
 
+/// The ISA that the rules are for.
+fn toy(size: &Size) -> common::Toy {
+    match size.has_zero {
+        true => (toytiny::machine_with_zero(), toytiny::abi_with_zero()),
+        false => (toytiny::machine(), toytiny::abi()),
+    }
+}
+
 /// Asks about all rules of one instruction, and those of every `step`-th program of
 /// two, with a few threads. For `right`, see [`compare`]. Each thread makes the
 /// programs again and takes its own ones, so none of them needs a list.
@@ -319,7 +331,7 @@ fn cases(program: &Program, domains: Domains, mut found: impl FnMut(&Term, Domai
 /// With `PART=1/2`, it takes only the second half of the programs. All parts together
 /// are the whole list.
 fn run(size: &Size, domains: Domains, step: usize, right: usize) -> Report {
-    let (machine, abi) = (toytiny::machine(), toytiny::abi());
+    let (machine, abi) = toy(size);
     let start = Instant::now();
     let mut report = Report::default();
     // Each needs memory for a solver.
@@ -406,6 +418,99 @@ fn some_short_rules() {
     assert_eq!(report.right[0], 1_750);
     // So nothing else happened.
     assert_eq!(report.rules, 6_135);
+}
+
+/// The same with a register that is always 0, for all right rules.
+#[test]
+fn short_rules_with_a_register_that_never_changes() {
+    let report = run(&Size::with_zero(), Domains::One, 1, 1);
+    report.check();
+    let kinds = ["proved, and right", "wrong for both"];
+    let counts = kinds.map(|kind| report.count(kind));
+    // The other 5 read `$a` twice, and are only wrong with it in two registers.
+    assert_eq!(counts, [277, 267]);
+    assert_eq!(report.rules, 549);
+}
+
+/// `ADD` adds 1 more if `ra` names `r1`, which is always 0. Without the prover, the
+/// random tester or this test, the two others must still find it. So each is asked alone.
+#[test]
+fn an_operand_can_be_in_a_register_that_never_changes() {
+    let size = Size {
+        only: vec!["add"],
+        pairs: vec![],
+        ..Size::with_zero()
+    };
+    let (machine, abi) = toy(&size);
+    let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
+    let cpu = Cpu::new(&model);
+    let wanted = "select it\n  (and (add $a $b) 3)\n  ADD rd=$dst ra=$a rb=$b";
+    let set = RuleSet::parse(&model, wanted).expect("the rule check accepts it");
+    let rule = &set.rules[0];
+
+    // Both ways to insert it are wrong, and only if `$a` is 0.
+    let runs = Runs::new(&cpu, rule);
+    let zero = never_changing(&model).map(|(register, value)| (Place::Fixed(register), value));
+    let zero: Vec<_> = zero.collect();
+    for (a, is_wrong) in [(0, true), (1, false)] {
+        let mut values = vec![(place(&model, "$a"), a), (place(&model, "$b"), 2)];
+        values.extend(zero.clone());
+        for mistake in [runs.whole(&values, a + 2), runs.separate(&values, a + 2)] {
+            assert_eq!(mistake.is_some(), is_wrong, "$a = {a}: {mistake:?}");
+        }
+    }
+
+    match rules::test::test(&model, rule, RUNS) {
+        Err(rules::test::Failure::Example(example)) => {
+            assert!(example.contains("$a in r1"), "{example}");
+        }
+        other => panic!("the random tester says {other:?}"),
+    }
+
+    match prover::prove(&model, rule, LIMIT) {
+        Ok(Answer::Wrong(example)) => {
+            let reason = "wrong only because the compiler can put an operand in a register \
+                          that never changes, here `$a` in `r1`";
+            assert!(example.contains(reason), "{example}");
+            // The first of the two proofs finds it already.
+            assert!(example.contains(rules::test::INSERTED_AS_ONE), "{example}");
+        }
+        other => panic!("the prover says {other:?}"),
+    }
+    // The other instruction reads `$a` too, but cannot name `r1`. So only new registers
+    // for each instruction show the mistake.
+    let text = "select it\n  (and (add $a $b) 3)\n  ADD rd=$t ra=$a rb=$b\n  \
+                IGN_SP rd=$t -> $dst ra=$a";
+    let set = RuleSet::parse(&model, text).expect("the rule check accepts it");
+    let runs = Runs::new(&cpu, &set.rules[0]);
+    let mut values = vec![(place(&model, "$a"), 0), (place(&model, "$b"), 2)];
+    values.extend(zero.clone());
+    assert_eq!(runs.whole(&values, 2), None);
+    assert!(runs.separate(&values, 2).is_some());
+    is_refused_by_tester(&model, &set.rules[0], RUNS).unwrap();
+    let answer = prover::prove(&model, &set.rules[0], LIMIT);
+    let Ok(Answer::Wrong(example)) = &answer else {
+        panic!("the prover says {answer:?}");
+    };
+    assert!(example.contains("here `$a` in `r1`"), "{example}");
+    // A write to `r1` does nothing, so `$a` is still there.
+    let text = "select it\n  (and (add $a $b) 3)\n  MOV rd=r1 ra=$b\n  ADD rd=$dst ra=$a rb=$b";
+    let set = RuleSet::parse(&model, text).expect("the rule check accepts it");
+    let runs = Runs::new(&cpu, &set.rules[0]);
+    assert!(runs.whole(&values, 2).is_some());
+    assert_eq!(*runs.unexpected.borrow(), None);
+    // This is also wrong if `$a` is in two registers, so `r1` is not the only reason. The
+    // first proof can only find `r1`.
+    let text = "select it\n  (and (add $a (and $a 3)) 3)\n  SUB_AB rd=$t ra=$a rb=$a\n  \
+                ADD rd=$dst ra=$a rb=$t";
+    let set = RuleSet::parse(&model, text).expect("the rule check accepts it");
+    match prover::prove(&model, &set.rules[0], LIMIT) {
+        Ok(Answer::Wrong(example)) => {
+            assert!(example.contains("$a in r1"), "{example}");
+            assert!(!example.contains("only because"), "{example}");
+        }
+        other => panic!("the prover says {other:?}"),
+    }
 }
 
 /// The list has no rule that shows these.

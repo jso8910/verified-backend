@@ -17,8 +17,11 @@ fn set_byte(state: &mut MachineState, address: u32, byte: u8) {
 
 #[test]
 fn toys_are_valid() {
-    let tiny = (toytiny::machine(), toytiny::abi());
-    for (machine, abi) in all().into_iter().chain([tiny]) {
+    let tiny = [
+        (toytiny::machine(), toytiny::abi()),
+        (toytiny::machine_with_zero(), toytiny::abi_with_zero()),
+    ];
+    for (machine, abi) in all().into_iter().chain(tiny) {
         let name = &machine.name;
         machine.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
         abi.validate(&machine.isa)
