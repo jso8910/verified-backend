@@ -341,10 +341,10 @@ void @ID@CallLowering::takeStructure(MachineIRBuilder &Builder,
     return MFI.CreateFixedObject(Size, Offset, /*IsImmutable=*/false,
                                  /*isAliased=*/true);
   };
-  // If the words in registers are not all, the others are the first arguments on
-  // the stack. The registers are then stored right below them, like those of
-  // variadic arguments, unless the call pushes something in between or the
-  // address would not be aligned.
+  // If some words are in registers and others are not, the others are the first
+  // arguments on the stack. The registers are stored right below them, like
+  // those of variadic arguments, unless the call pushes something in between or
+  // the address would not be aligned.
   assert((!InRegisters || !S.isOnStack() || S.Offset == 0) &&
          "other arguments are between the two parts of a structure");
   int64_t Start = S.Offset - InRegisters;
