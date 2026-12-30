@@ -1004,6 +1004,16 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 - **`select` is preferred** if the instructions can be written directly. `rewrite` is for an operation that the CPU has no instruction for, but that others can express. One example has a calculated constant.
 - **LLVM's own names,** and the three operations that LLVM never makes (`abds`, `abdu`, `clmul`), are not in the prompt. What only that column said moves elsewhere. The documentation keeps them.
 - **The questions are repeated after changes to the prompt,** and `vb prove` checks the rules in the answers. Three Haiku 5.5 are enough after smaller changes. Opus joins only after large ones, because it is almost the whole cost: 0.17 of 0.19 dollars.
+- **The prompt stays complete, and there is no tool for looking up documentation.** After the first small test, not before, it is decided whether the entries for stack frames and for addresses need a short example beside them, from another ISA.
+
+### Refused submissions in the reports
+
+Decided on 29 December 2026. Not built. The reports of the selection harness count:
+
+- the refused submissions by reason, for example a format error, a wrong rule, a missing copy or a time limit
+- the accepted rules for each million tokens
+
+If one reason is frequent, the prompt or an error message is probably unclear there. Then Claude proposes a correction.
 
 ### Facts and the proof helper
 
