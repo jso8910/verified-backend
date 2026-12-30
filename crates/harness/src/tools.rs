@@ -108,7 +108,7 @@ pub fn descriptions() -> Vec<Description> {
         tool::<ReportProblemArguments>(
             "report_problem",
             "Tells the people who develop this tool about anything that gets in your way, also \
-             small things, or gives up an entry. A report changes nothing by itself, and nobody \
+             small things, about ideas, or gives up an entry. A report changes nothing by itself, and nobody \
              answers it. So go on with your work, except for an entry that you gave up.",
         ),
     ]
@@ -215,7 +215,9 @@ pub enum ProblemKind {
     RuleFormat,
     /// A tool fails, or its answer is confusing.
     Harness,
-    /// Missing information, unclear instructions, or an idea.
+    /// Missing information, unclear instructions, or an idea: anything that would make the
+    /// work easier or faster, such as a missing filter, a missing tool or a clearer
+    /// answer, even if nothing is broken.
     General,
     /// The agent cannot solve an entry.
     GivingUp,

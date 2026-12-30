@@ -13,6 +13,9 @@ workspace = true
 harness.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+isa-abi.workspace = true
+isa-spec.workspace = true
+model.workspace = true
 rand.workspace = true
 rmcp.workspace = true
 rules.workspace = true
@@ -20,6 +23,9 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-model.workspace = true
+isa-arm.workspace = true
+isa-lanai.workspace = true
+isa-or1k.workspace = true
+isa-riscv.workspace = true
 prover.workspace = true
 toy-isas.workspace = true
