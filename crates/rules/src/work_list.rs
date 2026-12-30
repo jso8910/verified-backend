@@ -1037,8 +1037,8 @@ impl<'a> Review<'a> {
             let what = match most.has_stored {
                 false => format!("{} new values at the same time", most.count),
                 true => format!(
-                    "{} new values from before the last read of the stored register until after \
-                     it, and one more place for this register",
+                    "{} new values at the same time after the last read of the stored register, \
+                     and one more place for this register",
                     most.count - 1
                 ),
             };

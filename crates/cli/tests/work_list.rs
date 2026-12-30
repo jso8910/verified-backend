@@ -310,30 +310,38 @@ fn values_at_the_same_time() {
 }
 
 /// A store that still needs values after it has read the stored register for the last time
-/// needs one more place. With real compilers, the first rule stopped in functions that need
-/// all registers.
+/// needs one more place. With real compilers, the first three rules stopped in functions that
+/// need all registers.
 #[test]
-fn values_across_the_last_read_of_a_stored_register() {
+fn values_after_the_last_read_of_a_stored_register() {
     let stores = &["select store32", "select store32_offset"];
     let store = |instructions: &str| {
         format!(
-            "select store\n (store32 $a $v)\n MOVI rd=$x imm=0\n {instructions}\n\n\
+            "select store\n (store32 $a $v)\n {instructions}\n\n\
              select store_lr\n (store32 $a lr)\n MOVLR rd=$t\n SW rs=$t imm=0 rb=$a\n\n\
              select store_fp\n (store32 (add r7 #c) $v)\n \
              if c >= 0 && c <= 20 && (c & 3) == 0\n SW rs=$v imm=c rb=r7"
         )
     };
-    let in_the_middle = store(
-        "MOVI rd=$z imm=0\n ADD rd=$x -> $y rs=$v\n ADD rd=$y -> $w rs=$z\n \
-         SW rs=$w imm=0 rb=$a",
+    let across = store(
+        "MOVI rd=$x imm=0\n MOVI rd=$z imm=0\n ADD rd=$x -> $y rs=$v\n \
+         ADD rd=$y -> $w rs=$z\n SW rs=$w imm=0 rb=$a",
     );
-    let one_less = store(
-        "ADD rd=$x -> $y rs=$v\n MOVI rd=$z imm=0\n ADD rd=$y -> $w rs=$z\n \
-         SW rs=$w imm=0 rb=$a",
+    // The instruction that reads the register writes a new value.
+    let written_there =
+        store("MOVI rd=$z imm=0\n MOV rd=$y rs=$v\n ADD rd=$y -> $w rs=$z\n SW rs=$w imm=0 rb=$a");
+    let made_later = store(
+        "MOVI rd=$x imm=0\n ADD rd=$x -> $y rs=$v\n MOVI rd=$z imm=0\n \
+         ADD rd=$y -> $w rs=$z\n SW rs=$w imm=0 rb=$a",
+    );
+    // Three before the last read, and two afterwards.
+    let at_the_limit = store(
+        "MOVI rd=$x imm=0\n MOVI rd=$z imm=0\n ADD rd=$x -> $q rs=$z\n \
+         ADD rd=$q -> $y rs=$v\n ADDI rd=$y -> $w imm=1\n SW rs=$w imm=0 rb=$a",
     );
     let at_the_end = store(
-        "MOVI rd=$z imm=0\n ADD rd=$x -> $y rs=$z\n ADD rd=$a -> $b rs=$y\n \
-         SW rs=$v imm=0 rb=$b",
+        "MOVI rd=$x imm=0\n MOVI rd=$z imm=0\n ADD rd=$x -> $y rs=$z\n \
+         ADD rd=$a -> $b rs=$y\n SW rs=$v imm=0 rb=$b",
     );
     let far = [
         "`store32` at any distance from `sp`",
@@ -342,8 +350,10 @@ fn values_across_the_last_read_of_a_stored_register() {
     check(
         "toyshort",
         &[
-            (stores, &in_the_middle, &far),
-            (stores, &one_less, &[]),
+            (stores, &across, &far),
+            (stores, &written_there, &far),
+            (stores, &made_later, &far),
+            (stores, &at_the_limit, &[]),
             (stores, &at_the_end, &[]),
         ],
     );
