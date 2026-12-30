@@ -1,4 +1,7 @@
 //! `vb run selection`: lets agents write the rules of an ISA. It calls a real LLM.
+//!
+//! `--seconds` is the limit of `vb prove`: bits get it, and then whole numbers again, so a
+//! rule can take twice as long.
 use std::{collections::BTreeMap, path::Path, str::FromStr, time::Duration};
 
 use harness::default_folder;

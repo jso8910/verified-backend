@@ -11,7 +11,8 @@
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
-//! answers the tools for a client. It ends when its input ends.
+//! answers the tools for a client. It ends when its input ends. The limit is the one of
+//! `vb prove`.
 //! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
 //! real LLM. It prints the report. The name of this command is only a proposal.
 //! `vb generate <directory> [--rules <directory> --allow-unproved] <isa>...` writes

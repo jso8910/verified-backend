@@ -2382,6 +2382,16 @@ fn each_criterion_goes_before_the_next_one() {
         let text = format!("{second}\n\n{first}");
         assert_eq!(order(arm(), &text), ["first", "second"], "{criterion}");
     }
+    // Only flags count for the last criterion. `SETLR` overwrites a whole register, which
+    // counts as an additional one, like the value in between.
+    let one = "select one\n(copy $a)\nSETLR rs=$a\nMOV rd=$dst rs=$a";
+    let other = "select other\n(copy $a)\nMOV rd=$t rs=$a\nSUB rd=$a -> $dst rs=$t";
+    toyshort().with(|model| {
+        assert_eq!([one, other].map(|rule| additional(model, rule)), [1, 1]);
+        let both = |a, b| order(model, &format!("{a}\n\n{b}"));
+        assert_eq!(both(one, other), ["one", "other"]);
+        assert_eq!(both(other, one), ["other", "one"]);
+    });
     // Nothing else is different.
     let [one, other] = ["one", "other"]
         .map(|name| format!("select {name}\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b"));
