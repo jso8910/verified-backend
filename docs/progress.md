@@ -121,6 +121,11 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Question | Blocks |
 |---|---|
 | [Q142](questions.md#q142-which-library-accepts-the-connections-of-the-server), the library for connections | A part of B4 |
+| [Q143](questions.md#q143-does-the-runner-ask-for-partial-messages-to-count-tokens), counting output tokens | A part of B5 |
+| [Q144](questions.md#q144-what-does-the-second-attempt-at-unsolved-entries-look-like), the second attempt | A part of B5 |
+| [Q145](questions.md#q145-when-does-the-runner-try-again-after-a-rate-limit-without-a-time), a rate limit without a time | A part of B5 |
+| [Q146](questions.md#q146-does-the-log-of-a-run-contain-everything-that-an-agent-writes), what the log contains | A part of B5 |
+| [Q147](questions.md#q147-which-settings-of-the-computer-may-reach-an-agent), the settings that agents get | A part of B5 |
 
 ## 3. Instructions
 
