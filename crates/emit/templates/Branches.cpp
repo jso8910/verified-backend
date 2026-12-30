@@ -158,7 +158,8 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
     appendWords(MBB);
     return true;
   };
-  if (JumpThrough(freeRegisters(MBB, MBB.end()), NewDestBB))
+  SmallVector<Register, 32> Free = freeRegisters(MBB, MBB.end());
+  if (JumpThrough(Free, NewDestBB))
     return;
 
   // Borrow some, and restore them right before the destination. The frame
@@ -174,6 +175,10 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
     std::rotate(Borrowed.begin(), First, std::next(First));
   Borrowed.truncate(std::min(Borrowed.size(), Slots.size()));
   for (auto [Reg, Slot] : zip(Borrowed, Slots)) {
+    // A free one can be of no use for the address alone. It may have no value, and
+    // LLVM does not allow an instruction to store that.
+    if (is_contained(Free, Reg))
+      continue;
     Frame.accessSlot(MBB, DL, RuleOp::Store32, Reg, Slot, InUse);
     Frame.accessSlot(RestoreBB, DL, RuleOp::Load32, Reg, Slot, InUse);
   }
