@@ -1,14 +1,26 @@
-//! The server: who may call, and where.
-use std::net::SocketAddr;
+//! Starts and ends the server, and says how to reach it.
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    sync::{Arc, mpsc},
+    thread,
+};
 
-use harness::Run;
+use harness::{
+    Run,
+    tools::{Description, descriptions},
+};
 use rand::{TryRng, rngs::SysRng};
-use serde_json::json;
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, runtime};
 
-use crate::agents::{Activity, Agents};
+use crate::{
+    agents::{Activity, Agents},
+    calls::{ToolCall, Tools},
+    http,
+};
 
 /// The header with the name of the agent.
-const AGENT: &str = "X-VB-Agent";
+pub const AGENT: &str = "X-VB-Agent";
 /// Agents call the tools `mcp__vb__...`.
 const NAME: &str = "vb";
 /// For one call. This is the default of Claude Code. Without it, a call that shows no
@@ -18,12 +30,12 @@ const TIMEOUT_MILLISECONDS: u32 = 100_000_000;
 /// A server that accepts calls, for as long as the closure of [`serve`] runs.
 pub struct Server {
     address: SocketAddr,
-    key: Key,
+    key: Arc<Key>,
     agents: Agents,
 }
 
 /// What a caller must know. It has no `Debug`, so that it is in no log or error.
-struct Key(String);
+pub struct Key(String);
 
 impl Key {
     fn new() -> Result<Self, String> {
@@ -32,22 +44,72 @@ impl Key {
         random.map_err(|error| format!("cannot make a key: {error}"))?;
         Ok(Self(bytes.iter().map(|b| format!("{b:02x}")).collect()))
     }
+
+    /// Takes the same time for each wrong key of this length.
+    pub fn is(&self, other: &[u8]) -> bool {
+        let pairs = self.0.bytes().zip(other);
+        self.0.len() == other.len() && pairs.fold(0, |all, (a, b)| all | (a ^ b)) == 0
+    }
 }
 
 /// Starts the server, and calls `action` when it accepts connections. When `action`
 /// returns or panics, no new call is accepted. Returns after the running calls have
 /// ended and are in the log. That can take as long as their proofs, because nobody can
 /// stop the solver earlier.
-pub fn serve<T>(_run: &Run, action: impl FnOnce(&Server) -> T) -> Result<T, String> {
-    // WIP: nothing answers at this address yet.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0");
-    let listener = listener.map_err(|error| format!("cannot open a port: {error}"))?;
-    let address = listener.local_addr().map_err(|error| error.to_string())?;
-    Ok(action(&Server {
-        address,
-        key: Key::new()?,
-        agents: Agents::default(),
-    }))
+pub fn serve<T>(run: &Run, action: impl FnOnce(&Server) -> T) -> Result<T, String> {
+    let call = |agent: &str, tool: &str, arguments: &Value| {
+        let answer = run.call_json(agent, tool, arguments)?;
+        serde_json::to_string(&answer).map_err(|error| error.to_string())
+    };
+    serve_tools(descriptions(), call, action)
+}
+
+/// The same for any tools. `call` gets the agent, the tool and its arguments, and
+/// answers in a thread of its own. Tests use it for tools that a run does not have.
+pub fn serve_tools<T>(
+    tools: Vec<Description>,
+    call: impl Fn(&str, &str, &Value) -> Result<String, String> + Sync,
+    action: impl FnOnce(&Server) -> T,
+) -> Result<T, String> {
+    let agents = Agents::default();
+    let key = Arc::new(Key::new()?);
+    let (calls, queue) = mpsc::channel::<ToolCall>();
+    let explain = |error| format!("cannot start the server: {error}");
+    let runtime = runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(explain)?;
+    // Only this computer can reach it, and the system chooses the port.
+    let listener = runtime.block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)));
+    let listener = listener.map_err(explain)?;
+    let address = listener.local_addr().map_err(explain)?;
+    thread::scope(|scope| {
+        // Calls borrow the run, which tasks of the runtime cannot.
+        let call = &call;
+        scope.spawn(move || {
+            for waiting in queue {
+                // If there is no thread left, the call is dropped, and the agent gets an
+                // error.
+                let _ = thread::Builder::new().spawn_scoped(scope, move || waiting.answer(call));
+            }
+        });
+        // Dropped before the scope waits for the calls, also if `action` panics. That
+        // closes all connections and the queue.
+        let runtime = runtime;
+        let tools = Tools::new(tools, agents.clone(), calls);
+        runtime.spawn(http::listen(
+            listener,
+            Arc::clone(&key),
+            agents.clone(),
+            tools,
+        ));
+        Ok(action(&Server {
+            address,
+            key,
+            agents,
+        }))
+    })
 }
 
 impl Server {

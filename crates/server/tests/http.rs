@@ -1,0 +1,347 @@
+//! A scripted client calls the tools of a run over HTTP. No LLM.
+use std::{
+    fs,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use harness::{Run, Settings, tools::Description};
+use model::TargetModel;
+use serde_json::{Value, json};
+use server::{Server, serve, serve_tools};
+
+mod common;
+use common::{Client, next_message, request, result};
+
+const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n";
+const WRONG: &str = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b\n";
+
+/// A new run for `toymin`, in which the agent `a` has every entry.
+fn with_run<T>(name: &str, action: impl FnOnce(&Run, &Path) -> T) -> T {
+    let mut all = toy_isas::all().into_iter();
+    let (machine, abi) = all.find(|(m, _)| m.name == "toymin").unwrap();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tests/server");
+    let _ = fs::remove_dir_all(folder.join(name));
+    let settings = Settings::new(Duration::from_secs(60));
+    let run = Run::start(&model, &folder, name, settings).unwrap();
+    let list = run.work_list().unwrap();
+    let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
+    run.assign("a", &entries).unwrap();
+    action(&run, &folder.join(name).join("log.jsonl"))
+}
+
+fn client(server: &Server, agent: &str) -> Client {
+    server.register(agent).unwrap();
+    Client::new(&server.configuration(agent))
+}
+
+/// The events of this kind in the log.
+fn events(log: &Path, kind: &str) -> Vec<Value> {
+    let text = fs::read_to_string(log).unwrap();
+    let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
+    let events = lines.filter_map(|line: Value| line["event"].get(kind).cloned());
+    events.collect()
+}
+
+/// One tool, which waits for as many seconds as its argument says.
+fn wait_tool() -> Vec<Description> {
+    vec![Description {
+        name: "wait",
+        description: "Waits.",
+        arguments: json!({ "type": "object" }),
+    }]
+}
+
+fn wait(_: &str, _: &str, arguments: &Value) -> Result<String, String> {
+    thread::sleep(Duration::from_secs_f64(
+        arguments["seconds"].as_f64().unwrap(),
+    ));
+    Ok("done".into())
+}
+
+fn wait_request(seconds: f64) -> String {
+    let parameters = json!({
+        "name": "wait",
+        "arguments": { "seconds": seconds },
+        "_meta": { "progressToken": "p" },
+    });
+    request("tools/call", parameters)
+}
+
+#[test]
+fn an_agent_can_use_every_tool() {
+    with_run("every_tool", |run, log| {
+        let key = serve(run, |server| {
+            let a = client(server, "a");
+            let start = json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1" },
+            });
+            let hello = a.request("initialize", start);
+            assert!(hello.messages[0]["result"]["capabilities"]["tools"].is_object());
+            let started = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+            assert_eq!(a.send(started.to_string().as_bytes()).status, 202);
+            let listed = a.request("tools/list", json!({}));
+            let listed = listed.messages[0]["result"]["tools"].clone();
+            let names: Vec<_> = listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| &t["name"])
+                .collect();
+            let known = harness::tools::descriptions();
+            assert_eq!(names, known.iter().map(|t| t.name).collect::<Vec<_>>());
+            for tool in listed.as_array().unwrap() {
+                assert_eq!(tool["_meta"]["anthropic/maxResultSizeChars"], 500_000);
+            }
+
+            let list = a.call("work_list", json!({ "section": "core" })).unwrap();
+            assert_eq!(list["covered"], 0);
+            let found = a
+                .call("find_instructions", json!({ "name": "add" }))
+                .unwrap();
+            assert_eq!(found["instructions"][0]["name"], "ADD");
+            let checked = a.call("check", json!({ "rules": WRONG })).unwrap();
+            assert!(
+                checked["rules"][0]["problem"]["wrong"].is_string(),
+                "{checked}"
+            );
+            let refused = a.call("submit_rule", json!({ "rules": WRONG })).unwrap();
+            assert_eq!(refused["is_done"], false);
+            assert_eq!(run.rules().unwrap().trim(), "");
+            let added = a.call("submit_rule", json!({ "rules": ADD })).unwrap();
+            assert_eq!(added["is_done"], true, "{added}");
+            assert_eq!(run.rules().unwrap().trim(), ADD.trim());
+            let rule = json!({ "rule": { "name": "add", "number": added["number"] } });
+            // The entry would be open again.
+            let kept = a.call("remove_rule", rule).unwrap();
+            assert_eq!(kept["is_done"], false);
+            let report = json!({ "kind": "general", "text": "Everything works." });
+            assert!(a.call("report_problem", report).unwrap()["number"].is_u64());
+            a.headers[0].1.clone()
+        });
+        let calls = events(log, "called");
+        assert_eq!(calls.len(), 7);
+        assert!(calls.iter().all(|call| call["agent"] == "a"));
+        assert_eq!(events(log, "answered").len(), 7);
+        let key = key.unwrap();
+        let key = key.strip_prefix("Bearer ").unwrap();
+        assert_eq!(key.len(), 64);
+        assert!(!fs::read_to_string(log).unwrap().contains(key));
+    });
+}
+
+#[test]
+fn nobody_else_gets_an_answer() {
+    with_run("nobody_else", |run, log| {
+        serve(run, |server| {
+            let a = client(server, "a");
+            assert!(a.address.starts_with("127.0.0.1:"));
+            let key = a.headers.iter().find(|(name, _)| name == "Authorization");
+            let key = key.unwrap().1.clone();
+            let of_another_run = with_run("another_run", |other, _| {
+                serve(other, |server| client(server, "a").headers.clone()).unwrap()
+            });
+            let of_another_run = of_another_run
+                .iter()
+                .find(|(name, _)| name == "Authorization");
+            let mut last_wrong = key.clone();
+            last_wrong.pop();
+            let other_end = if key.ends_with('0') { "1" } else { "0" };
+            let bad = [
+                a.with("Authorization", None),
+                a.with("Authorization", Some("Bearer ")),
+                a.with("Authorization", Some(&key["Bearer ".len()..])),
+                a.with("Authorization", Some(&last_wrong)),
+                a.with("Authorization", Some(&(last_wrong.clone() + other_end))),
+                a.with("Authorization", Some(&(key.clone() + "0"))),
+                a.with("Authorization", Some(&of_another_run.unwrap().1)),
+                a.with("X-VB-Agent", None),
+                a.with("X-VB-Agent", Some("b")),
+                a.with("X-VB-Agent", Some("")),
+            ];
+            let call = json!({ "name": "work_list", "arguments": {} });
+            for client in &bad {
+                for method in ["tools/call", "tools/list", "initialize"] {
+                    let reply = client.request(method, call.clone());
+                    assert_eq!(reply.status, 401, "{:?}", client.headers);
+                    assert!(reply.messages.is_empty());
+                }
+            }
+            for (header, value) in [
+                ("Host", "example.com"),
+                ("Host", "example.com:80"),
+                ("Origin", "https://example.com"),
+                ("Origin", "http://localhost"),
+                ("Origin", "null"),
+            ] {
+                let reply = a
+                    .with(header, Some(value))
+                    .request("tools/call", call.clone());
+                assert_eq!(reply.status, 403, "{header}: {value}");
+            }
+            server.remove("a");
+            assert_eq!(a.request("tools/call", call.clone()).status, 401);
+            assert!(events(log, "called").is_empty());
+            server.register("a").unwrap();
+            assert_eq!(a.request("tools/call", call).status, 200);
+            assert_eq!(events(log, "called").len(), 1);
+        })
+        .unwrap();
+    });
+}
+
+#[test]
+fn broken_messages_do_no_harm() {
+    with_run("broken", |run, log| {
+        serve(run, |server| {
+            let a = client(server, "a");
+            let whole = request(
+                "tools/call",
+                json!({ "name": "work_list", "arguments": {} }),
+            );
+            let nested = "[".repeat(100_000);
+            let deep = format!("{{\"section\":{nested}{}}}", "]".repeat(100_000));
+            let deep = whole.replace("{}", &deep);
+            let half = &whole[..whole.len() / 2];
+            for body in ["", "{", "[]", "null", half, "\u{0}", &nested, &deep] {
+                let reply = a.send(body.as_bytes());
+                assert!((400..500).contains(&reply.status), "{reply:?}");
+            }
+            assert!((400..500).contains(&a.send(b"\xff\xfe").status));
+            let huge = json!({ "rules": "x".repeat(5 << 20) });
+            let huge = a.request("tools/call", json!({ "name": "check", "arguments": huge }));
+            assert_eq!(huge.status, 413);
+            assert!(events(log, "called").is_empty());
+
+            // These reach the run, which logs them.
+            for (tool, arguments) in [
+                ("nothing", json!({})),
+                ("", json!({})),
+                ("check", json!({})),
+                ("check", json!({ "rules": 1 })),
+                ("check", json!({ "rules": "", "agent": "b" })),
+                ("work_list", json!({ "section": "other" })),
+            ] {
+                a.call(tool, arguments).unwrap_err();
+            }
+            assert_eq!(events(log, "malformed").len(), 6);
+            a.call("work_list", json!({ "entry": "../../log" }))
+                .unwrap_err();
+            a.call("submit_rule", json!({ "rules": "\u{0}(((" }))
+                .unwrap_err();
+            assert_eq!(a.call("work_list", json!({})).unwrap()["covered"], 0);
+        })
+        .unwrap();
+    });
+}
+
+#[test]
+fn many_calls_at_once() {
+    with_run("many_calls", |run, log| {
+        serve(run, |server| {
+            let clients = ["a", "b", "c", "d"].map(|name| client(server, name));
+            thread::scope(|scope| {
+                for client in clients.iter().cycle().take(100) {
+                    scope.spawn(|| {
+                        let found = client.call("find_instructions", json!({ "name": "SUB" }));
+                        assert_eq!(found.unwrap()["instructions"][0]["name"], "SUB");
+                    });
+                }
+            });
+        })
+        .unwrap();
+        let calls = events(log, "called");
+        for name in ["a", "b", "c", "d"] {
+            let own = calls.iter().filter(|call| call["agent"] == name);
+            assert_eq!(own.count(), 25);
+        }
+        assert_eq!(events(log, "answered").len(), 100);
+    });
+}
+
+#[test]
+fn a_long_call_shows_that_it_is_alive() {
+    let seconds = 65.0;
+    serve_tools(wait_tool(), wait, |server| {
+        let a = client(server, "a");
+        let start = Instant::now();
+        let mut answer = a.open(wait_request(seconds).as_bytes());
+        let mut last = start;
+        let mut progress = vec![];
+        let end = loop {
+            let message = next_message(&mut answer).expect("an answer comes");
+            assert!(
+                last.elapsed() < Duration::from_secs(30),
+                "silent for too long"
+            );
+            last = Instant::now();
+            if message["method"] != "notifications/progress" {
+                break message;
+            }
+            assert_eq!(message["params"]["progressToken"], "p");
+            if progress.is_empty() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "started too late"
+                );
+            }
+            progress.push(message["params"]["progress"].as_f64().unwrap());
+            assert_eq!(server.activity("a").running[0].0, "wait");
+        };
+        assert_eq!(result(&end).unwrap(), "done");
+        assert!(start.elapsed().as_secs_f64() >= seconds);
+        assert!(progress.len() >= 3 && progress.is_sorted_by(|a, b| a < b));
+        let activity = server.activity("a");
+        assert!(activity.running.is_empty() && activity.last_answer.is_some());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_call_ends_without_its_client() {
+    let (ended, end) = mpsc::channel();
+    let wait = |agent: &str, tool: &str, arguments: &Value| {
+        wait(agent, tool, arguments)?;
+        ended.send(()).unwrap();
+        Ok(String::new())
+    };
+    serve_tools(wait_tool(), wait, |server| {
+        let a = client(server, "a");
+        let mut answer = a.open(wait_request(1.0).as_bytes());
+        next_message(&mut answer).unwrap();
+        drop(answer);
+        assert_eq!(server.activity("a").running.len(), 1);
+        end.recv_timeout(Duration::from_secs(60)).unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+fn stopping_waits_for_running_calls() {
+    for crashes in [false, true] {
+        let (ended, end) = mpsc::channel();
+        let wait = |agent: &str, tool: &str, arguments: &Value| {
+            wait(agent, tool, arguments)?;
+            ended.send(()).unwrap();
+            Ok(String::new())
+        };
+        let mut address = String::new();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            serve_tools(wait_tool(), wait, |server| {
+                let a = client(server, "a");
+                address.clone_from(&a.address);
+                next_message(&mut a.open(wait_request(1.0).as_bytes())).unwrap();
+                assert!(!crashes, "a crash for a test");
+            })
+        }));
+        assert_eq!(result.is_err(), crashes);
+        end.try_recv().expect("the call has ended");
+        assert!(std::net::TcpStream::connect(&address).is_err());
+    }
+}

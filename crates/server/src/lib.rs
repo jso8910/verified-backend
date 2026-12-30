@@ -8,9 +8,11 @@
 //!
 //! `docs/harnesses.md` describes the design.
 mod agents;
+mod calls;
+mod http;
 mod prompt;
 mod server;
 
 pub use agents::Activity;
 pub use prompt::{Prompt, ask_for_note, go_on, prompt};
-pub use server::{Server, serve};
+pub use server::{Server, serve, serve_tools};

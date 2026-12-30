@@ -11,8 +11,13 @@ workspace = true
 
 [dependencies]
 harness.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 rand.workspace = true
+rmcp.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 model.workspace = true
