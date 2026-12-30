@@ -287,7 +287,7 @@ Some correct rules stay unknown, because the first question, in which [products]
 - **"No" and "no answer" about the stack pointer are different.** `not-sp` is proved. `sp-unknown` means that the time ran out. The compiler puts the result there in neither case, but only the second one can change with more time or an easier proof. `rules::stack_pointer::StackPointer` has both, and [the work list](work-list.md) says at an open entry if a rule matches that only lacks this answer.
 - **`cargo test` compares the hashes of all rules,** and repeats four proofs of each ISA. If only the first line of a file is out of date, it says so and passes. `cargo test -p cli --test proofs -- --ignored` then fails. It is for the check before a merge.
 - **The tests of generated compilers ask the prover for what the file does not have.** During development, the files are usually out of date, and the compiler would then put fewer results in the stack pointer. So `scripts/e2e.sh ISA mc` writes its targets with `cargo run -p cli --example test-targets`, which asks for each missing answer about the stack pointer, and fails without one. The tests read the rules in the same way: `RuleSource::for_tests`. Without any proofs, this takes 14 seconds for all eight ISAs together, nearly all of it for ten comparisons of ARM.
-- **`vb prove` stores nothing for an ISA that is [kept back](decisions.md#the-isa-that-nobody-used).** It prints its answers under the same rules as before. Where such a file may be, and how it gets the warning, is not decided.
+- **`vb prove` stores nothing for an ISA that is [kept back](decisions.md#the-isa-that-nobody-used).** It only prints its answers. Where such a file may be, and how it gets the warning, is not decided.
 - **Proved rules of a run** go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
 
 #### What an answer depends on
@@ -328,7 +328,9 @@ These can change without making a proof invalid, for these reasons:
 These are covered by no hash, and trusted:
 
 - **The Rust compiler, its standard library and the C++ library of the system.**
-- **Two different builds of Z3 with the same version number.**
+- **Two different builds of Z3 with the same version number,** and the header `z3.h` that `z3-sys` was built with, if it is not from the library that the tool loads.
+- **The edition in `Cargo.toml`** at the top of both repositories, and an explicit `overflow-checks` in a profile there.
+- **Some ways to replace a crate through Cargo's configuration.** With `paths`, a folder replaces a crate, and `Cargo.lock` stays the same. The hash covers the folder, but the build script of `crates/proofs` must notice the change. It watches each configuration file that exists when it runs, so `.cargo/config.toml` is in the repository for this reason alone. It does not notice a new configuration file in another folder, or `cargo --config`, until something else makes it run.
 - **The words in the file.** If somebody writes "proved" beside the right hash, [only a repetition of the proofs finds it](decisions.md#stored-proofs).
 
 ## What is trusted

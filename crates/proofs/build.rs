@@ -1,5 +1,7 @@
 //! Calculates the hashes of the source code that a stored proof depends on.
-use source_hash::packages::Packages;
+use std::path::Path;
+
+use source_hash::packages::{Packages, watch_choice};
 
 fn main() -> Result<(), String> {
     let packages = Packages::of_build_script()?;
@@ -23,9 +25,8 @@ fn main() -> Result<(), String> {
     }
     println!("cargo::rustc-env=VB_ISAS={}", isas.join(" "));
 
-    // They say which crates and features are used.
-    for file in ["Cargo.lock", "Cargo.toml"] {
-        println!("cargo::rerun-if-changed=../../{file}");
-    }
+    let own = std::env::var("CARGO_MANIFEST_DIR").map_err(|error| error.to_string())?;
+    let workspace = Path::new(&own).ancestors().nth(2);
+    watch_choice(workspace.ok_or("this crate is not in crates/ of the workspace")?);
     Ok(())
 }

@@ -2,7 +2,9 @@
 //! crates that it uses.
 use std::{
     collections::BTreeMap,
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -32,11 +34,21 @@ impl Packages {
     /// Asks Cargo, from a build script. Cargo changes nothing and loads nothing.
     pub fn of_build_script() -> Result<Self, String> {
         let variable = |name| env::var(name).map_err(|error| format!("{name}: {error}"));
-        let mut command = Command::new(variable("CARGO")?);
-        command.args(["metadata", "--format-version=1", "--frozen"]);
-        // Cargo has loaded only the crates for this platform.
-        command.args(["--filter-platform", &variable("TARGET")?]);
         let folder = PathBuf::from(variable("CARGO_MANIFEST_DIR")?);
+        Self::of(
+            &folder,
+            variable("CARGO")?.into(),
+            Some(&variable("TARGET")?),
+        )
+    }
+
+    fn of(folder: &Path, cargo: OsString, platform: Option<&str>) -> Result<Self, String> {
+        let mut command = Command::new(cargo);
+        command.args(["metadata", "--format-version=1", "--frozen"]);
+        if let Some(platform) = platform {
+            // Cargo has loaded only the crates for this platform.
+            command.args(["--filter-platform", platform]);
+        }
         let output = command.current_dir(folder).output();
         let output = output.map_err(|error| format!("cargo metadata: {error}"))?;
         if !output.status.success() {
@@ -146,7 +158,8 @@ impl Packages {
         Ok(all.text())
     }
 
-    /// Tells Cargo to run the build script again when the hash of a crate can change.
+    /// Tells Cargo to run the build script again when the hash of a crate can change
+    /// because of its files. [`watch_choice`] has the rest.
     pub fn watch(&self, name: &str) -> Result<(), String> {
         for package in self.all_of(name)? {
             if package.published().is_none() {
@@ -156,6 +169,29 @@ impl Packages {
         }
         Ok(())
     }
+}
+
+/// Tells Cargo to run the build script again when Cargo can choose other crates or
+/// features. `workspace` is the folder with `Cargo.lock`.
+pub fn watch_choice(workspace: &Path) {
+    let home = env::var_os("CARGO_HOME").map(PathBuf::from);
+    // Cargo's own default.
+    let home = home.or_else(|| Some(env::home_dir()?.join(".cargo")));
+    let files = ["Cargo.lock", "Cargo.toml"].map(|file| workspace.join(file));
+    for file in files.into_iter().chain(configuration(workspace, home)) {
+        println!("cargo::rerun-if-changed={}", file.display());
+    }
+}
+
+/// The files with Cargo's configuration for a folder. With `paths`, they can replace a
+/// crate by a folder, and `Cargo.lock` stays the same. Names only those that exist: Cargo
+/// would run the build script every time for a missing file.
+fn configuration(folder: &Path, home: Option<PathBuf>) -> Vec<PathBuf> {
+    let folders = folder.ancestors().map(|folder| folder.join(".cargo"));
+    let files = folders
+        .chain(home)
+        .flat_map(|folder| ["config.toml", "config"].map(|name| folder.join(name)));
+    files.filter(|file| file.exists()).collect()
 }
 
 impl Package {
@@ -302,5 +338,66 @@ mod tests {
             fs::remove_dir_all(root).unwrap();
         }
         assert!(read(&known).hash("tool").is_err());
+    }
+
+    /// Cargo itself, with a crate that its configuration replaces. Nothing is loaded:
+    /// both crates are folders.
+    #[test]
+    fn a_crate_that_the_configuration_replaces_counts() {
+        let root = env::temp_dir().join(format!("override-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = |file: &str, content: &str| {
+            let file = root.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, content).unwrap();
+        };
+        let package = |name: &str| {
+            format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nedition = \"2024\"\n")
+        };
+        let tool = "[dependencies]\nlibrary = { path = \"../library\" }\n[workspace]\n";
+        write("tool/Cargo.toml", &(package("tool") + tool));
+        write("tool/src/lib.rs", "");
+        for folder in ["library", "other"] {
+            write(&format!("{folder}/Cargo.toml"), &package("library"));
+            write(&format!("{folder}/src/lib.rs"), folder);
+        }
+        let folder = root.join("tool");
+        let hash = || {
+            let packages = Packages::of(&folder, env::var_os("CARGO").unwrap(), None).unwrap();
+            packages.hash("tool").unwrap()
+        };
+        let lock = || {
+            let mut command = Command::new(env::var_os("CARGO").unwrap());
+            command.args(["generate-lockfile", "--offline", "--quiet"]);
+            assert!(command.current_dir(&folder).status().unwrap().success());
+            fs::read(folder.join("Cargo.lock")).unwrap()
+        };
+        let locked = lock();
+        let first = hash();
+        let own = |home| -> Vec<_> {
+            let files = configuration(&folder, home).into_iter();
+            files.filter(|file| file.starts_with(&root)).collect()
+        };
+        assert_eq!(own(None), [] as [PathBuf; 0]);
+
+        let other = root.join("other");
+        write("tool/.cargo/config.toml", &format!("paths = [{other:?}]\n"));
+        let replaced = hash();
+        assert_ne!(replaced, first);
+        assert_eq!(fs::read(folder.join("Cargo.lock")).unwrap(), locked);
+        write("other/src/lib.rs", "changed");
+        assert_ne!(hash(), replaced);
+
+        // From the folder up to the root of the disk, and Cargo's own folder.
+        write(".cargo/config", "");
+        write("home/config.toml", "");
+        let expected = [
+            "tool/.cargo/config.toml",
+            ".cargo/config",
+            "home/config.toml",
+        ];
+        let expected = expected.map(|file| root.join(file));
+        assert_eq!(own(Some(root.join("home"))), expected);
+        fs::remove_dir_all(&root).unwrap();
     }
 }
