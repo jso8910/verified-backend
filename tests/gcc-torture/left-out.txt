@@ -52,6 +52,7 @@ A GNU extension that Clang refuses, `__builtin_va_arg_pack`
 A GNU extension that Clang refuses, `__builtin_isinff`
 => undefined symbol: __builtin_isinff
 => a calculation with 128-bit floating point is not supported
+=> G_FCONSTANT fp128
   pr39228
 
 A GNU extension that Clang refuses, `__builtin_imaxabs`

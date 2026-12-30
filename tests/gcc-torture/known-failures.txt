@@ -108,13 +108,19 @@ Inline assembly without instructions, which only limits the optimizer
 
 (128-bit long double) Calculations with 128-bit floating point
 => a calculation with 128-bit floating point is not supported
-  20010605-2 20020413-1 20030914-1 20040709-1 20040709-2 20040709-3 20050121-1
+  20010605-2 20020413-1 20030914-1 20050121-1
   20080502-1 930622-2 960215-1 960405-1 960513-1 align-2 builtins-complex-1 complex-6
   complex-7 conversion ieee-20010226-1 ieee-fp-cmp-3 ieee-fp-cmp-4l ieee-fp-cmp-8l
   ieee-inf-2 ieee-inf-3 ieee-pr36332 regstack-1 stdarg-1 stdarg-2 va-arg-5 va-arg-6
 
-(128-bit long double, -O1, -O2, -Os) Calculations with 128-bit floating point
+(128-bit long double) Calculations with 128-bit floating point, or only constants if Clang calculates the rest itself
 => a calculation with 128-bit floating point is not supported
+=> G_FCONSTANT fp128
+  20040709-1 20040709-2 20040709-3
+
+(128-bit long double, -O1, -O2, -Os) Calculations with 128-bit floating point, or only constants if Clang calculates the rest itself
+=> a calculation with 128-bit floating point is not supported
+=> G_FCONSTANT fp128
   ieee-copysign2
 
 (128-bit long double, -O0) Calculations with 128-bit floating point

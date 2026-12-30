@@ -5,7 +5,7 @@
 //! `VB_SEEDS=FIRST..END` tests other seeds. `VB_MIX` repeats a single case: a
 //! failure prints the command.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     ops::Range,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -15,6 +15,7 @@ use std::{
 use model::TargetModel;
 
 use crate::{
+    refused::TOO_MANY_LONG_JUMPS,
     rules,
     run::{Test, compile_c, expected_output, in_parallel, programs, run_all, stem},
     tools::Tools,
@@ -22,6 +23,8 @@ use crate::{
 
 const SEEDS: Range<u64> = 0..5;
 const LEVELS: [&str; 4] = ["-O2", "-Os", "-O1", "-O0"];
+/// The option that leaves only some registers.
+const FEW_REGISTERS: &str = "-test-registers=";
 /// What LLVM says if a function needs more registers than it may use.
 const TOO_FEW_REGISTERS: &str = "ran out of registers during register allocation";
 
@@ -84,32 +87,53 @@ impl Case {
     /// is the option that makes the compiler write down the rules it uses.
     fn arguments<'a>(&'a self, used: Option<&'a str>) -> Vec<&'a str> {
         let (level, others) = self.options.split_first().expect("a level");
-        let others = others.iter().map(String::as_str).chain(used);
+        // Otherwise LLVM can give up its search, and does not say whether the registers are
+        // too few or whether it only stopped too early.
+        let has_few = others.iter().any(|option| option.contains(FEW_REGISTERS));
+        let search = has_few.then_some("-exhaustive-register-search");
+        let others = others.iter().map(String::as_str).chain(search).chain(used);
         [&**level]
             .into_iter()
             .chain(others.flat_map(|option| ["-mllvm", option]))
             .collect()
     }
 
-    /// Whether the compiler refused the program for a reason that a condition
-    /// allows. A crash is never one. LLVM goes on after this error, so another one
-    /// can follow it, and must not be skipped with it.
-    fn is_too_hard(&self, error: &str) -> bool {
-        let limits = |option: &String| option.contains("-test-registers=");
+    /// The text of the error, if the compiler refused the program for a reason that a
+    /// condition allows. A crash is never one. LLVM goes on after this error, so another
+    /// one can follow it, and must not be skipped with it.
+    fn why_too_hard(&self, error: &str) -> Option<&'static str> {
+        // The error that each condition allows.
+        let allowed = [
+            (FEW_REGISTERS, TOO_FEW_REGISTERS),
+            ("-test-reach=", TOO_MANY_LONG_JUMPS),
+        ];
+        let reason = |line: &str| {
+            let is_allowed = |condition| self.options.iter().any(|text| text.contains(condition));
+            let mut known = allowed.iter().filter(|(_, text)| line.contains(text));
+            known.find_map(|(condition, text)| is_allowed(condition).then_some(*text))
+        };
         let is_error = |line: &&str| line.to_lowercase().contains("error:");
-        let mut errors = error.lines().filter(is_error).peekable();
-        self.options.iter().any(limits)
-            && errors.peek().is_some()
-            && errors.all(|line| line.contains(TOO_FEW_REGISTERS))
-            && !error.contains("Stack dump")
+        let reasons: Option<Vec<_>> = error.lines().filter(is_error).map(reason).collect();
+        let first = reasons?.first().copied()?;
+        (!error.contains("Stack dump")).then_some(first)
     }
 }
 
-/// The results of the mixes that were not skipped. If all were, nothing was tested.
-fn without_skipped<T>(found: Vec<Option<T>>) -> Vec<T> {
+/// The results of the mixes that were not skipped, and why the others were. If all
+/// were, nothing was tested.
+fn without_skipped<T>(found: Vec<Result<T, &'static str>>) -> Vec<T> {
     let all = found.len();
-    let kept: Vec<_> = found.into_iter().flatten().collect();
-    println!("skipped {} mixes with too few registers", all - kept.len());
+    let mut kept = vec![];
+    let mut skipped = BTreeMap::<_, usize>::new();
+    for one in found {
+        match one {
+            Ok(one) => kept.push(one),
+            Err(why) => *skipped.entry(why).or_default() += 1,
+        }
+    }
+    for (why, count) in skipped {
+        println!("skipped {count} mixes: {why}");
+    }
     assert!(!kept.is_empty(), "all {all} mixes were skipped");
     kept
 }
@@ -155,8 +179,10 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         let _ = fs::remove_file(&used);
         let option = used_option(model, &used);
         let object = compile_c(tools, &prefix, file, &case.arguments(Some(&option))).remove(0);
-        if matches!(&object, Err(error) if case.is_too_hard(error)) {
-            return None;
+        if let Err(error) = &object
+            && let Some(why) = case.why_too_hard(error)
+        {
+            return Err(why);
         }
         let test = Test {
             name: format!("{prefix}{}", case.program),
@@ -167,7 +193,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             excuse: None,
             note: case.repeat(isa, tools),
         };
-        Some((test, fs::read_to_string(&used).unwrap_or_default()))
+        Ok((test, fs::read_to_string(&used).unwrap_or_default()))
     });
     let (tests, used): (Vec<_>, Vec<_>) = without_skipped(found).into_iter().unzip();
 
@@ -256,33 +282,74 @@ pub fn check_mistakes(isa: &str, model: &TargetModel, tools: &Tools) {
 }
 
 #[test]
-fn only_too_few_registers_are_skipped() {
+fn only_errors_of_the_conditions_are_skipped() {
+    let far = format!("error: in function 'main': {TOO_MANY_LONG_JUMPS}");
+    let short = Case::parse("sort -O2 -x-test-seed=1 -x-test-reach=128");
+    assert_eq!(short.why_too_hard(&far), Some(TOO_MANY_LONG_JUMPS));
     let error = format!("error: {TOO_FEW_REGISTERS} in function 'main'");
     let hard = Case::parse("sort -O2 -x-test-seed=1 -x-test-registers=4");
     let easy = Case::parse("sort -O2 -x-test-seed=1");
-    assert!(hard.is_too_hard(&error));
-    assert!(!easy.is_too_hard(&error));
-    assert!(hard.is_too_hard(&format!("{error}\n{error}\n2 errors generated.")));
+    assert_eq!(hard.why_too_hard(&error), Some(TOO_FEW_REGISTERS));
+    assert_eq!(easy.why_too_hard(&error), None);
+    // Each condition allows only its own error.
+    assert_eq!(hard.why_too_hard(&far), None);
+    assert_eq!(short.why_too_hard(&error), None);
+    assert_eq!(short.why_too_hard(&format!("{far}\n{error}")), None);
+    assert!(
+        hard.why_too_hard(&format!("{error}\n{error}\n2 errors generated."))
+            .is_some()
+    );
     for other in [
         "error: fits and select choose different rules",
         "fatal error: error in backend: another one",
         "LLVM ERROR: another one",
     ] {
-        assert!(!hard.is_too_hard(&format!("{error}\n{other}")), "{other}");
-        assert!(!hard.is_too_hard(&format!("{other}\n{error}")), "{other}");
+        assert_eq!(
+            hard.why_too_hard(&format!("{error}\n{other}")),
+            None,
+            "{other}"
+        );
+        assert_eq!(
+            hard.why_too_hard(&format!("{other}\n{error}")),
+            None,
+            "{other}"
+        );
     }
-    assert!(!hard.is_too_hard(TOO_FEW_REGISTERS));
-    assert!(!hard.is_too_hard("error: Incomplete scavenging after 2nd pass"));
-    assert!(!hard.is_too_hard(&format!("{error}\nStack dump:\n0. clang")));
+    assert_eq!(hard.why_too_hard(TOO_FEW_REGISTERS), None);
+    assert_eq!(
+        hard.why_too_hard("error: Incomplete scavenging after 2nd pass"),
+        None
+    );
+    assert_eq!(
+        hard.why_too_hard(&format!("{error}\nStack dump:\n0. clang")),
+        None
+    );
+}
+
+#[test]
+fn few_registers_need_the_whole_search() {
+    let arguments = |text: &str| Case::parse(text).arguments(None).join(" ");
+    let search = "-mllvm -exhaustive-register-search";
+    let few = "sort -O2 -x-test-seed=1 -x-test-registers=6 -x-test-reach=128";
+    assert!(arguments(few).ends_with(search));
+    assert!(!arguments("sort -O2 -x-test-seed=1 -x-test-reach=128").contains(search));
 }
 
 #[test]
 fn skipped_mixes_are_left_out() {
-    assert_eq!(without_skipped(vec![None, Some(1), None, Some(2)]), [1, 2]);
+    assert_eq!(
+        without_skipped(vec![
+            Err(TOO_FEW_REGISTERS),
+            Ok(1),
+            Err(TOO_MANY_LONG_JUMPS),
+            Ok(2)
+        ]),
+        [1, 2]
+    );
 }
 
 #[test]
 #[should_panic(expected = "all 2 mixes were skipped")]
 fn a_run_with_only_skipped_mixes_fails() {
-    without_skipped::<()>(vec![None, None]);
+    without_skipped::<()>(vec![Err(TOO_FEW_REGISTERS); 2]);
 }

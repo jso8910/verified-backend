@@ -110,6 +110,19 @@ fn inputs_of_the_solver_differ() {
     });
 }
 
+/// Two operands in one register have the same value in every input of the solver. Many
+/// inputs of each rule are needed to see that.
+#[test]
+fn inputs_of_all_rules_can_occur() {
+    let text = std::fs::read_to_string(common::hand_written::rule_file("toymixed")).unwrap();
+    toymixed().with(|model| {
+        for rule in &RuleSet::parse(model, &text).unwrap().rules {
+            let searches = find_inputs(model, rule, About::Rule, 5, LIMIT).unwrap();
+            judge(model, rule, &searches).unwrap_or_else(|error| panic!("{}: {error}", rule.name));
+        }
+    });
+}
+
 /// The solver has no time, which is not the same as no inputs.
 #[test]
 fn a_search_can_end_without_an_answer() {

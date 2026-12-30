@@ -554,6 +554,35 @@ On 30 December 2026, with the designer's permission. Haiku 5.5, `toymin`, Claude
 
 The new tests for these runner changes use a scripted client. These two runs took place before the runner required an effort setting and checked `/usage` before starting. They do not show how those options or a second Ctrl-C work with real Claude Code.
 
+### The practice run
+
+On 30 December 2026, with the designer's permission (Q224). Haiku 5.5 with medium effort, `toymin`, four agents at once, at most ten entries for each. It tests the harness, and [its results do not count](next-steps.md#stages). The coordinator read what all eight agents thought, called and submitted.
+
+**All 54 required entries are covered by proved rules, at the first attempt.** A compiler with these rules passed the machine-code tests of `toymin`: all 144 C programs and 38 Embench programs ran correctly in the simulator. This is the first complete rule set by an LLM. `toymin` is a small toy ISA that is similar to well-known ones, so this says little about real ISAs.
+
+| | |
+|---|---|
+| Entries | 54 of 54 required ones, and 10 optional comparisons |
+| Rules | 72, and 48 of them would be enough. The hand-written file has 51 |
+| Weighted tokens | 526,098 of 5,000,000 |
+| Cost at API prices | 5.3 cents |
+| Time | 100 seconds, and 23 to repeat all proofs at the end |
+| Submissions | 10 of 16 accepted. Six were refused before any proof: names that existed already (3), rules for entries of others (2), a register written twice (1) |
+| Wrong rules, proofs without an answer | None |
+| Reports, wishes for a missing helper, use of induction | None |
+
+**The code is almost as good as with the hand-written rules.** Both compilers are from the same version of the tool. The programs execute 3.9% more instructions (144 C programs) and 4.9% more (38 Embench programs), and are 4.1% and 5.0% larger. The worst one needs 15% more. Two limits: `toymin` has few instructions to choose from, and [the benchmarks do not support general claims yet](testing.md#benchmark-programs).
+
+**What the log shows:**
+
+- **42% of the tokens were not needed.** One agent wrote general rules for loads and stores, and they covered the frame entries of two other agents too. Both still wrote their own rules.
+- **Three of eight agents wrote rules for entries of others.** `work_list` shows these entries too, and the prompt does not say clearly enough that they are not theirs. One agent sent 28 and then 26 rules in vain.
+- **A refusal named only one of several names that existed already,** so one agent tried twice in vain.
+- **Six rules that are never used stayed.** Their agent wanted to remove them, but the warning did not have the number that `remove_rule` needs.
+- **An agent did not understand that it was finished.** Its rules were accepted, but the answer lists only entries whose state changed, and there were none.
+- **Claude Code tells the agents its limit in dollars.** Five of eight wrote about a "tight" budget, and one skipped steps because of it. The limit is for the whole run, and is only a safety net.
+- **Nobody submitted one entry at a time,** as the prompt says. Up to 16 rules together were accepted at once.
+
 ## Experiment: areas or a message board
 
 Which one finds better rules is a question of its own, and worth a section if this project becomes a paper or an article. It is not clear in advance: a board spreads good ideas, but all agents may follow the first one, and separate agents may find more different ones.
