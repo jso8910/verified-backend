@@ -831,7 +831,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 29 December 2026, reported at about 15:00 | The designer's adviser chat | Named a feature of MicroBlaze as the reason to build an effect in `isa-spec` before its specification | Not yet. The effect is not built, and would be built anyway because of other ISAs. |
 | 29 December 2026, 14:50 to 15:00 | The first reviewer, and perhaps every agent that was active | The designer's report of the row above, with the feature, was among the messages that are copied to agents when they start or continue. The reviewer also found a detail in this log with a search for something else. It read nothing further, and told the coordinator at once. The details moved to [the page behind the warning](unseen-isa/exceptions.md). | No |
 | 29 December 2026, reported at 17:46 | The agent for the work list | It confirms the row about 14:50 to 15:00: a copied message showed it one detail. It says that it ignored it and used it nowhere. | No |
-| 30 December 2026, 6:05 | The coordinator | Searched the protected folder for the text of the warning, against the rule for searches. The output was discarded, so it saw no line, no file name and no detail. | No |
+| 30 December 2026, 5:53 | The coordinator | Searched the protected folder for the text of the warning, against the rule for searches. The output was discarded, so it saw no line, no file name and no detail. | No |
 
 ## Stand-in rules †
 
