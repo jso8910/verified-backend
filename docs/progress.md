@@ -94,7 +94,7 @@ Each unit is one subagent and one pull request in each repository that it change
 | 3 | 6. Records and tests of the prover | 2 | verified-backend | Stored proofs, `vb generate` without `--allow-unproved`, automatic changes to correct rules, every input of a toy ISA, splitting into cases, measured times. High effort. |
 | 3 | 7. Finding operations | 3 | verified-backend | Compares every instruction form with every operation, and proves the matches |
 
-- [Deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests: [one full run](decisions.md#one-full-run) in the background once the prover is final, which the phase does not wait for. After that, changed lines are checked before each merge.
+- [Deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests: [one full run](decisions.md#one-full-run) in the background once the prover is final, which the phase does not wait for. After that, changed lines are checked for each change, [also after its merge](decisions.md#mistakes-of-authors-and-reviewers).
 - Unit 7 finds only what one instruction does. Sequences belong to the search in step 4.
 - The default timeout is a question for later: the times of unit 6 come first, then a proposal.
 - Two things in existing code must not reach the prover. `Z3EquivalenceManager` ignores some writes to the stack, and the prover must report every write. The random tester skips inputs for which a replacement is undefined, and unit 4 fixes that.
@@ -1039,6 +1039,7 @@ In the order in which the designer made them, since this work began:
   - Q212: [whole numbers for `select` rules only through steps](decisions.md#proof-timeouts-). Q223: [the form of the steps](harnesses.md#intermediate-steps)
   - Q214: [`wrong` wins over `proved`](decisions.md#stored-proofs). Q218: [giving up because of the limit for frames](decisions.md#legalization). Q220: [the origin of a rule must match the log](decisions.md#a-run-uses-only-its-own-rules)
 - 30 December 2026: [phase A ends with one joint test, more agents until 3 January](decisions.md#order-of-the-work-and-long-tests), B8 may come after the first full run, and Claude proposes a practice run. Passed on by vb-advisor
+- 30 December 2026: [deliberate mistakes can run after a merge](decisions.md#mistakes-of-authors-and-reviewers), and at most five for each review of less critical code. Passed on by vb-advisor
 
 ## 5. Merged pull requests
 

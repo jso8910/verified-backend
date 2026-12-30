@@ -1350,7 +1350,7 @@ This is about the tool's code. [Changing correct rules automatically](prover.md#
 **When:**
 
 - **Once, all the files,** in [one full run](#one-full-run) in the background. There is no other full run unless the designer asks for it.
-- **After that, only when code in one of these files changes.** Just the changed lines are checked, with `--in-diff`, before the change is merged. This takes 10 to 20 minutes at most. What does not fit runs in the background afterwards, and [the progress log](progress.md) says what is left.
+- **After that, only when code in one of these files changes.** Just the changed lines are checked, with `--in-diff`. Since 30 December 2026, this can run [after the merge](#mistakes-of-authors-and-reviewers). What is not finished runs in the background, and [the progress log](progress.md) says what is left.
 - There is no separate check at the end of a phase.
 - Mistakes that could make a wrong rule count as proved always go first.
 - The mistakes are made fresh from the current code in every run, and are not stored.
@@ -1370,7 +1370,15 @@ Before the first run, Claude lists the mistakes and times a few, without running
 - When an excluded function changes, its exclusions are checked again.
 - At the end of each phase, a list says how many mistakes each pattern skips.
 
+### Mistakes of authors and reviewers
+
 Reviewers still try subtle mistakes by hand, such as a forgotten case. Each one that the tests miss becomes a test.
+
+Decided on 30 December 2026, passed on by vb-advisor. The designer's reason: such mistakes "only catch testing coverage".
+
+- **They can run after the merge.** The missing tests that they show are then added, and merged quickly. The review itself, with its reading and its own tests, and all required tests still come before the merge.
+- **At most five for each review** of code that neither decides whether a rule is accepted nor generates the compiler. For other code, the number stays as the task says.
+- If a mistake shows an error in the code itself, and not only a missing test, the error is corrected at once, like every error on main (chosen by Claude).
 
 ### One full run
 
