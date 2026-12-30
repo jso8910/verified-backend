@@ -588,6 +588,44 @@ mod tests {
     use super::*;
     use rand::SeedableRng;
 
+    fn register(identifier: u8) -> ArchitecturalRegister {
+        ArchitecturalRegister {
+            identifier,
+            identifier_width: 4,
+            width: 32,
+        }
+    }
+
+    fn value(index: usize, candidates: Vec<ArchitecturalRegister>) -> Value {
+        Value {
+            name: format!("t{index}"),
+            candidates,
+            is_input: false,
+        }
+    }
+
+    fn fewest(values: &[Value], conditions: &[Apart]) -> usize {
+        let mut search = Search {
+            conditions,
+            fewest: values.len(),
+            seen: HashSet::new(),
+        };
+        search.share(&values.iter().collect::<Vec<_>>(), &mut vec![]);
+        search.fewest
+    }
+
+    /// The third value fits the first register and the second one. Both ways leave a
+    /// register with one candidate and one with two, but the last value only fits one.
+    #[test]
+    fn registers_with_other_candidates_are_new() {
+        let candidates = [&[0, 1][..], &[2, 3], &[0, 2], &[1]].into_iter();
+        let candidates = candidates.map(|some| some.iter().copied().map(register).collect());
+        let values = candidates
+            .enumerate()
+            .map(|(index, some)| value(index, some));
+        assert_eq!(fewest(&values.collect::<Vec<_>>(), &[]), 2);
+    }
+
     /// The search skips what it has seen in another form. Here, every way to divide the
     /// values is tried instead.
     #[test]
@@ -595,22 +633,13 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(1);
         let mut counts = [0; 6];
         for _ in 0..500 {
-            let register = |identifier| ArchitecturalRegister {
-                identifier,
-                identifier_width: 4,
-                width: 32,
-            };
             let candidates = |rng: &mut StdRng| {
                 let one = rng.random_range(0..4);
                 let some = (0..4).filter(|other| *other == one || rng.random());
                 some.map(register).collect()
             };
             let values: Vec<_> = (0..5)
-                .map(|index| Value {
-                    name: format!("t{index}"),
-                    candidates: candidates(&mut rng),
-                    is_input: false,
-                })
+                .map(|index| value(index, candidates(&mut rng)))
                 .collect();
             let mut conditions = vec![];
             for a in 0..5 {
@@ -649,13 +678,7 @@ mod tests {
             });
             let expected = expected.min().unwrap();
 
-            let mut search = Search {
-                conditions: &conditions,
-                fewest: values.len(),
-                seen: HashSet::new(),
-            };
-            search.share(&values.iter().collect::<Vec<_>>(), &mut vec![]);
-            assert_eq!(search.fewest, expected);
+            assert_eq!(fewest(&values, &conditions), expected);
             counts[expected] += 1;
         }
         // Not only easy cases.
