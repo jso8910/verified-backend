@@ -10,6 +10,8 @@ mod forms;
 mod frames;
 mod operations;
 mod relocations;
+#[path = "../common/rule_queries.rs"]
+mod rule_queries;
 mod rules;
 mod run;
 mod select;
