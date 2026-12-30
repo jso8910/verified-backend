@@ -15,6 +15,7 @@ use isa_spec::{
 };
 use model::{
     TargetModel,
+    conditions::either,
     sequence::{Help, RequirementKind, Semantics, Sequence, Verdict},
 };
 use rand::{
@@ -580,9 +581,35 @@ fn a_fact_relates_products() {
     assert_eq!(verdict, Ok(Verdict::Contradiction));
 
     // Like an assumption, a fact cannot be about what an instruction calculates.
-    let error = ask(&[], &[about(quotient)], &is_a(&sum)).unwrap_err();
+    let error = ask(&[], &[about(quotient.clone())], &is_a(&sum)).unwrap_err();
     let error = error.to_string();
     assert!(error.contains("that an instruction calculates"), "{error}");
+
+    // A use can be about it, because it is true for every value. It shows no requirement.
+    let use_fact = |sequences: &[&Sequence], used: &[Expr], conclusion: &Expr| {
+        let help = Help {
+            facts: &[],
+            uses: used,
+        };
+        let limit = Duration::from_secs(5);
+        semantics.prove_with(sequences, &[], help, conclusion, limit, &|_| Ok(None))
+    };
+    let real = unsigned_divide(a.clone(), b.clone());
+    let same = equal(quotient.clone(), quotient.clone());
+    for used in [
+        &[about(real.clone()), same][..],
+        &[either(differ(&quotient, &real), about(quotient.clone()))],
+    ] {
+        let verdict = use_fact(&[&sequence], used, &is_a(&sum));
+        assert_eq!(verdict, Ok(Verdict::Proved));
+        let verdict = use_fact(&[&sequence], used, &is_a(&quotient)).unwrap();
+        assert!(is_refuted(&verdict), "{verdict:?}");
+    }
+    let mut other = semantics.sequence();
+    let elsewhere = value(&mut other, &x(3));
+    let error = use_fact(&[&sequence], &[is_a(&elsewhere)], &is_a(&sum)).unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains("a used fact has a value"), "{error}");
 
     // A contradiction can also be about the register that a quotient is put in: with a
     // divisor of 1, two different values would have to be in one register.

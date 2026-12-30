@@ -239,3 +239,132 @@ fn wrong(fact: &Fact, variables: &[Expr], example: &Example) -> String {
         false => format!("it is wrong for {}", values.join(", ")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use isa_spec::{
+        evaluator::evaluate_with_endianness,
+        instruction_semantics::{extract, zero_extend},
+        semantic_matching::{BitWord, MachineState},
+    };
+    use rules::{RuleSet, steps::proofs, test::About};
+
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    fn on_toymin(work: impl FnOnce(&TargetModel)) {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        work(&TargetModel::derive(&machine, &abi).unwrap());
+    }
+
+    fn read(model: &TargetModel, facts: &str) -> Proof {
+        let proof = format!("proof r\n{facts}");
+        proofs(model, &proof).unwrap().remove(0)
+    }
+
+    /// What a use says is true for all values, also where a condition is false or an
+    /// operation is undefined.
+    #[test]
+    fn a_use_is_always_true() {
+        let facts = "  fact division $x $y
+    if (ne $y 0)
+    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
+    with whole-numbers
+  fact edges $x $y
+    (or (eq (divu $x 0) -1) (ltu (shl $x $y) 5))
+  fact later $x $y
+    use division $y $x
+    if (ltu $y $x)
+    if $y
+    (eq (remu $y $x) $y)
+  use division $a $b
+  use edges $a $b
+  use later $a $b
+";
+        on_toymin(|model| {
+            let proof = read(model, facts);
+            let (proved, times) = prove(model, &proof, LIMIT);
+            let proved = proved.unwrap_or_else(|failure| panic!("{}", failure.text()));
+            assert_eq!(times.len(), 3);
+            let edges = [0, 1, 2, 31, 32, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff];
+            let semantics = Semantics::new(model);
+            for (a, b) in edges.iter().flat_map(|a| edges.map(|b| (*a, b))) {
+                let known = [("a", a), ("b", b)]
+                    .map(|(name, value)| (Node::Register(name.into()), constant(value, 32)));
+                for used in &proof.uses {
+                    let mut sequence = semantics.sequence();
+                    let statement = proved.statement(used, &known, &mut sequence);
+                    let statement =
+                        statement.unwrap_or_else(|failure| panic!("{}", failure.text()));
+                    let state = MachineState::default();
+                    let state = sequence.in_state(&state).unwrap();
+                    let order = model.machine.data_endianness;
+                    let value = evaluate_with_endianness(&statement, &state, order);
+                    assert_eq!(value, Ok(BitWord::bool(true)), "{used:?} for {a}, {b}");
+                }
+            }
+        });
+    }
+
+    /// The facts are about values with 32 bits. The reader has no expression with another
+    /// width, so only a mistake of the prover can give one.
+    #[test]
+    fn a_variable_has_32_bits() {
+        on_toymin(|model| {
+            let proof = read(model, "  fact f $x\n    (eq $x $x)\n  use f $a");
+            let proved = prove(model, &proof, LIMIT).0;
+            let proved = proved.unwrap_or_else(|failure| panic!("{}", failure.text()));
+            let semantics = Semantics::new(model);
+            let value = semantics.unknown(0, 32);
+            for (value, is_right) in [
+                (value.clone(), true),
+                (extract(value.clone(), 15, 0), false),
+                (equal(value.clone(), value.clone()), false),
+                (zero_extend(value, 64), false),
+            ] {
+                let known = [(Node::Register("a".into()), value)];
+                let mut sequence = semantics.sequence();
+                let statement = proved.statement(&proof.uses[0], &known, &mut sequence);
+                match statement {
+                    Ok(_) => assert!(is_right, "{known:?}"),
+                    Err(failure) => {
+                        assert!(!is_right);
+                        let text = failure.text();
+                        assert!(
+                            text.contains("only proved for values with 32 bits"),
+                            "{text}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    /// If the solver ever proved a wrong fact, it could prove a wrong rule. The example
+    /// that the rule needs anyway usually shows the mistake.
+    #[test]
+    fn a_wrong_fact_is_a_contradiction() {
+        on_toymin(|model| {
+            let rule = "rewrite r\n (ltu (mul $a $b) 5)\n (ltu $a $a)";
+            let rule = &RuleSet::parse(model, rule).unwrap().rules[0];
+            let ask = |statement: &str| {
+                let fact = format!("  fact f $x\n    {statement}\n  use f (mul $a $b)");
+                let proof = read(model, &fact);
+                let help = Help {
+                    proved: Proved(vec![&proof.facts[0]]),
+                    uses: &proof.uses,
+                    ..Help::default()
+                };
+                let budget = Budget::new(Some(Method::Bits), LIMIT);
+                crate::solve_within(model, rule, About::Rule, &help, &budget)
+            };
+            let error = ask("(leu 5 $x)").unwrap_err();
+            assert!(crate::is_contradiction(&error), "{error}");
+            assert!(error.contains("a fact that is false"), "{error}");
+            // One that is false everywhere does not even prove the rule.
+            let answer = ask("(ne $x $x)").unwrap();
+            assert!(matches!(answer, crate::Answer::Wrong(_)), "{answer:?}");
+        });
+    }
+}
