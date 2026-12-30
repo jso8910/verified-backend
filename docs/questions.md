@@ -8,22 +8,23 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q277: details of choosing the hidden half
+### Q278: What if the benchmark list changes after the hidden half is chosen?
 
-**Waits for it:** the script that chooses the hidden half of the benchmark, and so the first full run. The merge of #74 does not wait. Nothing has been chosen, and no seed exists. The numbers come from the measured lengths and the list of groups in #74 (commit d1ae79f4), and I calculated them again myself.
+The secret file has the names of the groups and the SHA-256 of `tests/benchmark.txt`. Git gets only the hash of the secret file, as decided. So before the last run, nothing notices by itself if somebody renames a group or moves a program to another one. The history in git shows it. New numbers of instructions do no harm. Source: the code on the branch `hidden-half`, and its review.
 
-1. **What is the length of a group?** [Q271](decisions.md) only says "sorted by length". It matters: of the pairs that a and b give, only 3 are the same.
-   - **a (recommended):** for each program, the geometric mean of its executed instructions over all ISAs and both levels. Then the geometric mean of the group's programs that count. The benchmark's own mean combines programs in a group in the same way.
-   - **b:** the same, but with the smallest number of each program instead of its mean.
-2. **Two groups have no neighbour,** because 25 integer groups and 7 floating-point groups are left. The 4 groups that have only slow programs are paired with each other, as decided.
-   - **a (recommended):** the longest group of each kind is left over, and these two form a pair. Both halves then have 18 groups, and each has 3 to 5 of the 8 floating-point groups.
-   - **b:** chance decides for each of the two separately. The halves can then have 17 and 19 groups.
-3. **The measured lengths go into git,** in `tests/benchmark.txt`: the smallest, largest and mean number of instructions of each program. Everybody can then see which groups form a pair, but not which one is hidden.
-   - **a (recommended):** yes. The script needs them, and anybody can check the limits. The method is public anyway.
-   - **b:** the script reads them from a file outside of git.
-4. **The block against opening the secret file by accident.** The blocks for the unseen ISA work only inside the repository, and this file is outside.
-   - **a (recommended):** the folder `~/.local/share/verified-backend-hidden-half/`. The file's first line is a warning. It has no permissions at all, so `cat`, `grep` and an agent's Read fail until somebody runs `chmod` on purpose. Also a line in AGENTS.md. You could also forbid Read for this folder in your settings of Claude Code: no agent changes these, and nobody has tested such a rule here.
-   - **b:** only the warning and the line in AGENTS.md.
-   - Limit of a: it stops accidents, but not somebody who wants to read the file, because all agents use your account.
+- **a) (recommended)** No test. [Testing](testing.md) names the commit of the draw as the list that counts. The program that reads the secret file for the last run compares the hashes and shows any difference. That program does not exist yet.
+- b) `tests/hidden-half.sha256` also gets the hash of the list, which is no secret, and a test fails after every change of the list. Then new programs also need a change of this file.
 
-The next one is Q278.
+**What waits:** only a sentence in the documentation. Best answered before the draw.
+
+### Q279: What if the prover crashes on a rule that the search found?
+
+`vb run search` proves each found rule a second time. A late answer gets two more tries (Q274). Any other error of the tool, such as a crash of the prover, leaves the rule out after one try. The report names it. A reviewer showed this with a simulated crash. Nobody has seen a real one there. Source: `prove_one` in `crates/harness/src/run/search.rs` on the branch `search-in-run`.
+
+- **a) (recommended)** Two more tries, as for a late answer. Then the rule is left out and named. So a rare crash does not change which rules a run gets, and a crash that always comes back does not block the run.
+- b) The program stops, and `--continue` tries again. No rule gets lost, but a crash that always comes back blocks the run for good.
+- c) As built: left out after one try.
+
+**What waits:** nothing yet. It should be answered before the run with only the search.
+
+The next one is Q280.

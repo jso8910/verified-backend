@@ -15,13 +15,14 @@ use std::{
 use isa_spec::{
     instruction_semantics::{Effect, constant, register_field, select},
     isa_specification::Undefined,
-    machine::Endianness,
 };
 use model::TargetModel;
 use sim::{Caller, Exit, Options, Program, Reason, Simulator};
 
 use crate::{
+    benchmark,
     codegen::return_mir,
+    suites::{LEFT_OUT, excuse_of, read_lists},
     tools::{
         ElfFile, Excuse, InstalledClang, Mistake, Tools, decode, has_code, run_limited,
         set_machine_number, undefined_values,
@@ -912,12 +913,10 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
     let include = format!("-I{}", support.display());
     let mut programs = entries(&sources);
     programs.retain(|path| path.is_dir());
-    if model.machine.data_endianness == Endianness::Big {
-        // It reads the bytes of its message as words, and expects the result
-        // that this has on a little-endian machine.
-        programs.retain(|path| !path.ends_with("md5sum"));
-        println!("skipped md5sum, which is only for little-endian machines");
-    }
+    let names: Vec<_> = programs.iter().map(|path| stem(path)).collect();
+    benchmark::check_programs("Embench", &names);
+    let list = include_str!("../../../../tests/embench/left-out.txt");
+    let left_out = read_lists(isa, model, "Embench", &[(LEFT_OUT, list)], &names);
     let common = [
         own.join("board.c"),
         support.join("main.c"),
@@ -939,11 +938,12 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
         };
         let common = compile("", &common).unwrap();
         for program in &programs {
-            let name = program.file_name().unwrap().to_str().unwrap();
-            let objects = compile(&format!("{name}-"), &c_files(program));
-            let name = format!("{name}{level}");
+            let program_name = stem(program);
+            let objects = compile(&format!("{program_name}-"), &c_files(program));
+            let name = format!("{program_name}{level}");
+            let excuse = excuse_of(&left_out, program_name, level);
             tests.push(Test {
-                excuse: tools.excuse(&name),
+                excuse: excuse.or_else(|| tools.excuse(&name)),
                 name,
                 objects: objects.map(|objects| [objects, common.clone()].concat()),
                 expected: Some(Ok(vec![])),
