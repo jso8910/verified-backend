@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# TRIAL
+count = []
+
 [dependencies]
 isa-abi.workspace = true
 isa-spec.workspace = true

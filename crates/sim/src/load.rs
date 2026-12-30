@@ -137,5 +137,6 @@ pub fn load(machine: &Machine, abi: &Abi, file: &[u8]) -> Result<Program, String
         places,
         devices,
         stack_top,
+        first: Default::default(),
     })
 }

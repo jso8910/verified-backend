@@ -1,6 +1,10 @@
 // Trial only. Counts executed host instructions in user mode, like
 // `perf stat -e instructions:u`, or samples them, like `perf record`.
 //   icount COMMAND...                 prints the number to stderr
+//   icount -t FILE COMMAND...         appends two numbers to FILE: all, and without
+//                                     the processes that COMMAND starts
+//   (as NAME, a link to icount)       runs /usr/bin/NAME, and appends its number to
+//                                     the file that ICOUNT_LOG names
 //   icount -s PERIOD FILE COMMAND...  writes one line "address file offset" per sample
 // Hybrid processors have one counter for each kind of core, so both are added.
 #define _GNU_SOURCE
@@ -25,11 +29,15 @@ static int type(const char *pmu) {
 }
 int main(int n, char **a) {
   uint64_t period = 0; FILE *out = 0; int c = 1;
-  if (!strcmp(a[1], "-s")) { period = strtoull(a[2], 0, 0); out = fopen(a[3], "w"); c = 4; }
+  if (n > 1 && !strcmp(a[1], "-s")) { period = strtoull(a[2], 0, 0); out = fopen(a[3], "w"); c = 4; }
+  int threads = 0; const char *self = strrchr(a[0], '/'); self = self ? self + 1 : a[0];
+  static char real[256];
+  if (strcmp(self, "icount")) { snprintf(real, 256, "/usr/bin/%s", self); a[0] = real; c = 0; out = fopen(getenv("ICOUNT_LOG"), "a"); }
+  else if (!strcmp(a[1], "-t")) { threads = 1; out = fopen(a[2], "a"); c = 3; }
   int go[2]; if (pipe(go)) return 1;
   pid_t child = fork();
   if (!child) { char b; close(go[1]); if (read(go[0], &b, 1) != 1) _exit(1); execvp(a[c], a + c); perror(a[c]); _exit(127); }
-  const char *pmus[2] = {"cpu_core", "cpu_atom"}; int fd[2]; char *ring[2] = {0};
+  const char *pmus[2] = {"cpu_core", "cpu_atom"}; int fd[2], own[2] = {-1, -1}; char *ring[2] = {0};
   long page = sysconf(_SC_PAGESIZE);
   for (int i = 0; i < 2; i++) {
     struct perf_event_attr e = {0};
@@ -39,7 +47,8 @@ int main(int n, char **a) {
     if (period) { e.sample_period = period; e.sample_type = PERF_SAMPLE_IP | PERF_SAMPLE_CALLCHAIN; e.exclude_callchain_kernel = 1; e.mmap = 1; e.mmap2 = 1; }
     else e.inherit = 1;
     fd[i] = syscall(SYS_perf_event_open, &e, child, -1, -1, 0);
-    if (fd[i] < 0) { perror("perf_event_open"); return 1; }
+    if (threads) { e.inherit_thread = 1; own[i] = syscall(SYS_perf_event_open, &e, child, -1, -1, 0); }
+    if (fd[i] < 0 || (threads && own[i] < 0)) { perror("perf_event_open"); return 1; }
     if (period) { ring[i] = mmap(0, (1 + PAGES) * page, PROT_READ | PROT_WRITE, MAP_SHARED, fd[i], 0);
       if (ring[i] == MAP_FAILED) { perror("mmap"); return 1; } }
   }
@@ -76,6 +85,8 @@ int main(int n, char **a) {
   }
   uint64_t v[2] = {0}, sum = 0;
   for (int i = 0; i < 2; i++) if (read(fd[i], &v[i], 8) == 8) sum += v[i];
-  fprintf(stderr, "icount %lu (lost %lu)\n", sum, lost);
+  if (threads) { uint64_t w, o = 0; for (int i = 0; i < 2; i++) if (read(own[i], &w, 8) == 8) o += w; fprintf(out, "%lu %lu\n", sum, o); }
+  else if (c == 0) fprintf(out, "%s %lu\n", self, sum);
+  else fprintf(stderr, "icount %lu (lost %lu)\n", sum, lost);
   return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }

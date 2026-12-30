@@ -40,6 +40,17 @@ fn main() {
         None => (&**mode, false),
     };
     let options = Options { interrupts, ..options };
+    // Calls a function N times: calls:NAME, and N instead of MAX_STEPS.
+    if let Some(name) = mode.strip_prefix("calls:") {
+        let mut caller = program.caller();
+        let address = program.symbol(name).expect("is in the program");
+        let mut steps = 0;
+        for number in 0..max_steps as u32 {
+            steps += caller.call(address, &[number, 3], 1_000_000).unwrap().steps;
+        }
+        println!("{steps} steps in {max_steps} calls");
+        return;
+    }
     let compared = mode.strip_prefix("compare-");
     let variant = |name: &str| {
         let evaluator = match name.rsplit('-').next().unwrap() {

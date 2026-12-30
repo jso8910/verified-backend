@@ -677,6 +677,8 @@ pub struct Counts {
     pub translated: u64,
     /// Instructions that ran with isa-spec, because the translation refused them.
     pub slow: u64,
+    /// The length of all lists of steps that ran.
+    pub steps: u64,
 }
 
 struct Fast<'a> {
@@ -956,6 +958,9 @@ impl<'a> Fast<'a> {
         if code.writes_pc {
             self.values[usize::from(TARGET)] = NOWHERE;
         }
+        if cfg!(feature = "count") {
+            self.counts.steps += code.steps.len() as u64;
+        }
         let mut index = 0;
         while let Some(step) = code.steps.get(index) {
             index += 1;
@@ -988,7 +993,8 @@ impl<'a> Fast<'a> {
                     continue;
                 }
                 op => {
-                    let [b, c] = [step.b, step.c].map(|place| self.values[usize::from(place)]);
+                    let b = self.values[usize::from(step.b)];
+                    let c = self.values[usize::from(step.c)];
                     calculate(op, step.width, a, b, c)
                 }
             };

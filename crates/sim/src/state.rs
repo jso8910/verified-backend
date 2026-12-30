@@ -32,10 +32,13 @@ pub struct State<'a> {
     pub accesses: Option<RefCell<BTreeSet<(u64, u32, u16)>>>,
 }
 
+/// See [`State::first`].
+pub type First = (Vec<Option<BitWord>>, Vec<Region>);
+
 impl<'a> State<'a> {
     /// Registers and the stack hold arbitrary values that are the same in every
     /// run, so that a program which reads them too early is likely to fail.
-    pub fn new(program: &'a Program) -> Self {
+    fn first(program: &Program) -> First {
         let mut rng = StdRng::seed_from_u64(0);
         let mut registers = vec![];
         let isa = &program.machine.isa;
@@ -48,6 +51,15 @@ impl<'a> State<'a> {
         let mut regions = program.regions.clone();
         let stack = regions.last_mut().expect("the stack is the last region");
         rng.fill(&mut stack.data[..]);
+        (registers, regions)
+    }
+
+    pub fn new(program: &'a Program) -> Self {
+        // TRIAL: as it was with VB_TRIAL_FIRST=0.
+        let (registers, regions) = match std::env::var_os("VB_TRIAL_FIRST") {
+            Some(_) => Self::first(program),
+            None => program.first.get_or_init(|| Self::first(program)).clone(),
+        };
         Self {
             program,
             registers,

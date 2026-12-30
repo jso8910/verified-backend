@@ -46,6 +46,8 @@ pub struct Program {
     places: Vec<(u32, String)>,
     devices: Vec<(u32, Device)>,
     stack_top: u32,
+    /// TRIAL: the registers and memory with which every run starts.
+    first: std::sync::OnceLock<state::First>,
 }
 
 /// Calls functions of a program. It keeps the instructions that it has decoded,
