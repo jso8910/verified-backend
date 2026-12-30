@@ -8,7 +8,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 *30 December 2026*
 
-- **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
+- **Phase:** B. Phase A is finished since 30 December 2026, 14:09 ([summary](#phase-a-steps-1-to-3)).
 - **At most five agents write code, and three review,** until Thursday, 31 December, 9:00, and then four and three until 3 January, 18:00 ([details](#the-end-of-phase-a-and-more-agents)). Phase A goes first, and [ends with one joint test](decisions.md#order-of-the-work-and-long-tests).
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 are merged.
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
@@ -44,15 +44,15 @@ The most important rules in short. Each link has the designer's own words.
 | 3 | [Undefined values](decisions.md#undefined-values), [#36](https://github.com/jso8910/verified-backend/pull/36) | **Merged,** with the fixes for [values that are used twice](decisions.md#one-value-one-calculation) and for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector). `mc` passes on OpenRISC, ARM and toyshort, and runs on main for the other five ISAs | – |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Merged.** `mc` passed on OpenRISC, ARM, toyshort and Lanai. On main, it passed on the other four too, and so did the other 16 random sets of rules | – |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule), [#44](https://github.com/jso8910/verified-backend/pull/44) | **Merged,** with the corrections of the prover. `mc` passes on OpenRISC, ARM and toyshort, and runs on main for the other five ISAs | – |
-| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | **Built,** joined with main and reviewed (`narrow-conditions`) | Small corrections, then the joint version |
-| 7 | [Stored proofs](decisions.md#stored-proofs), then a proposal for the default time limit | **Built** and reviewed twice (`stored-proofs`), joined with 5, 8 and whole numbers | Last corrections (Q237, Q238, Q245), then the joint version |
+| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | **Merged,** [#66](https://github.com/jso8910/verified-backend/pull/66) | – |
+| 7 | [Stored proofs](decisions.md#stored-proofs), then a proposal for the default time limit | **Merged,** [#66](https://github.com/jso8910/verified-backend/pull/66). The proposal is missing | Times on a computer that does nothing else |
 | 8 | Finding operations, [#39](https://github.com/jso8910/verified-backend/pull/39) | **Merged.** [B3a](#plan-for-phase-b) continues it (`pair-search`) | – |
 | 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | **The specifications and the simulator are done,** [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20) and [#37](https://github.com/jso8910/verified-backend/pull/37). The cost of a rule and [the new order](decisions.md#rules-that-change-less) are merged, [#50](https://github.com/jso8910/verified-backend/pull/50), and so are the marks for [registers that nobody reads](decisions.md#registers-that-nobody-reads), [#48](https://github.com/jso8910/verified-backend/pull/48). **Done,** except `mc` on five ISAs | – |
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** `mc` passes on all eight ISAs | – |
-| 11 | GCC's tests and TACLeBench, [#38](https://github.com/jso8910/verified-backend/pull/38) | **Built,** and joined with 3, 4 and 9. Its last step is being reviewed. It is merged together with 12 | The review, then the joint version |
-| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | **Built** (`clear-errors`), joined with 11, and being reviewed. The review found that [calls of `setjmp`](decisions.md#calls-of-setjmp) can be silently wrong, also on main. The correction is decided | The review, then the final tests with 11 |
+| 11 | GCC's tests and TACLeBench | **Merged,** [#66](https://github.com/jso8910/verified-backend/pull/66) | – |
+| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | **Merged,** [#66](https://github.com/jso8910/verified-backend/pull/66) | – |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | **Done** (branch `trial-marks`): the marks survive | – |
-| 15 | [Random mixes of rules](decisions.md#rules-together), [#57](https://github.com/jso8910/verified-backend/pull/57) | **Built,** and being reviewed | The joint version |
+| 15 | [Random mixes of rules](decisions.md#rules-together) | **Merged,** [#66](https://github.com/jso8910/verified-backend/pull/66) | – |
 
 13 and 16 moved [beside phase B](#beside-phase-b) on the same day. Then all tests on all ISAs run once, and the phase gets its summary. Phase B goes on without a stop.
 
@@ -142,6 +142,12 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
+| [Q259](questions.md#q259-may-run-refuse-an-instruction-whose-effects-are-not-all-described) | The merge of `run` |
+| [Q260](questions.md#q260-how-does-a-proof-in-steps-name-the-facts-that-the-prover-already-has), [Q261](questions.md#q261-may-a-step-say-something-about-memory-from-before-the-rule) | Later pieces of B9 |
+| [Q263](questions.md#q263-three-details-of-the-build-for-trials) | The merge of B1's second half |
+| [Q264](questions.md#q264-may-a-step-name-sp-and-registers-that-never-change) | The merge of helper facts, [#65](https://github.com/jso8910/verified-backend/pull/65) |
+| [Q265](questions.md#q265-does-vb-prove-save-wrong-at-once) | Nothing yet |
+| [Q262](questions.md#q262-does-the-list-of-an-entrys-rules-get-a-limit-too) | The first full run |
 
 ## 3. Instructions
 
@@ -1145,6 +1151,7 @@ Committed directly to main:
 - 30 December 2026: [#64](https://github.com/jso8910/verified-backend/pull/64), `f9ce160`, contains #58 and #60. The runner requires an effort level, notices stuck agents, has a second limit in dollars, and only starts if the subscription is used. The harness stops at a contradiction between the solver and the evaluator, and has a report of its own for `too_many_values`.
   - **Tests:** the complete `cargo test` of the joined version (553). One prover test got no answer in 60 seconds on the busy computer, and passed alone. Two reviews, all points corrected.
   - **Not tested:** a real limit in dollars, and `/usage` with paid credits on. **Not built:** Q240.
+- 30 December 2026: [#66](https://github.com/jso8910/verified-backend/pull/66), `b2bc263`: the joint version of phase A. It contains #38, #51, #52, #55, #57 and #62, the stored proofs, the clear errors and the corrections of the mixes. [The tests](#phase-a-steps-1-to-3).
 
 ## 6. Problems
 
@@ -1298,4 +1305,38 @@ Committed directly to main:
 
 ## 7. Summaries
 
-None yet.
+### Phase A: steps 1 to 3
+
+*30 December 2026, for main at `b2bc263`*
+
+**What works**
+
+- **Step 1, operands that must differ:** ARM multiplies. Rules respect registers that must differ or that a rule must not share, also after register allocation.
+- **Step 2, the prover:** 638 of the 639 hand-written rules are proved. `clmul` on OpenRISC has no answer after 60 seconds, and is listed as not proved. `vb generate` refuses a rule without a stored proof, except with an option for tests.
+- **Step 3, the work list:** it names everything that the rules of an ISA do not cover yet, for all constants and offsets. The search found by itself that OpenRISC can rotate, and that Lanai counts ones and zeros. The hand-written rules have both instructions, and compiled programs use them. That a program uses a rule *from the search* was not tested in one step. That comes with the first run with only the search.
+- **Costs:** each ISA has a table of cycles for one published processor, and the compiler takes the cheapest rule that fits.
+- **Errors:** features of C that are not supported give a clear error with the line, and no wrong program.
+
+**What was tested, on all eight ISAs**
+
+| Test | Result |
+|---|---|
+| Complete `cargo test` | 596 tests on the server and 96 timed ones on the development computer passed |
+| Programs: 168 compiled C programs, 36 or 38 of Embench, 63 to 74 of TACLeBench, and 1,946 to 1,996 of GCC's | Each works, or is on a list with the reason why not. In the simulator, and for the real ISAs except Lanai also in QEMU |
+| 210 programs for each ISA with a random choice among the rules that fit, few registers, large frames and short jumps | They found four mistakes in the generated compilers. Three are corrected, and the fourth, an endless compilation, is a clear error now |
+| Random tester against prover | They know registers from separate code, and agree |
+
+The final test had two failures. On RISC-V, five programs were refused with another error text than their list had. The list was corrected, and the test passed. On toyshort, one program reached the time limit of a compilation on the busy server. It passed alone on the development computer, in 27 of the allowed 120 seconds.
+
+**What reviews and tests found:** the largest group were proved rules that still gave wrong programs, because the code around them broke an assumption of the proof ([#45](https://github.com/jso8910/verified-backend/pull/45)). [Problems](#6-problems) has every case.
+
+**What is not proved:** the generated C++, LLVM, the specifications, the prover itself and Z3. [What is trusted](trust.md) has the whole list. The tests can miss mistakes there.
+
+**About speed:** the marks for registers that nobody reads save 1.9% of the cycles of Embench on toyflags and 0.16% on OpenRISC. The worst single program needs 2.5% more. Our programs are mostly small ones for embedded systems, and nobody has checked whether they represent what people compile. So these numbers support no general claim.
+
+**What is missing, and does not stop phase B**
+
+- A proposal for the default time limit of proofs, and a table of the slowest tests.
+- The important part of the run with deliberate mistakes in our own code (cargo-mutants). It must be finished before the runs whose results count.
+- [Everything beside phase B](#beside-phase-b): large structures, Csmith, vectors, and the check at the end of each compilation.
+- [A list of small tasks](#four-changes-to-the-workflow), such as missing tests that deliberate mistakes showed.
