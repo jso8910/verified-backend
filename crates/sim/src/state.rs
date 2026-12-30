@@ -20,7 +20,8 @@ pub struct State<'a> {
     registers: Vec<Option<BitWord>>,
     regions: Vec<Region>,
     pub output: Vec<u8>,
-    pub executed: HashSet<u32>,
+    /// The addresses of the instructions that ran, if they are wanted.
+    pub executed: Option<HashSet<u32>>,
     pub cycles: u64,
     /// Bytes stored to the exit device, in memory order.
     exit: Vec<u8>,
@@ -52,7 +53,7 @@ impl<'a> State<'a> {
             registers,
             regions,
             output: vec![],
-            executed: HashSet::new(),
+            executed: None,
             cycles: 0,
             exit: vec![],
             step: 0,
@@ -82,6 +83,29 @@ impl<'a> State<'a> {
     pub fn bytes_at(&self, address: u32) -> &[u8] {
         let region = self.region(address.into());
         region.map_or(&[], |(region, offset)| &region.data[offset..])
+    }
+
+    pub fn bytes_at_mut(&mut self, address: u32, bytes: usize) -> &mut [u8] {
+        let address = u64::from(address);
+        let mut regions = self.regions.iter_mut();
+        let region = regions.find(|r| r.range().contains(&address)).unwrap();
+        &mut region.data[(address - region.start) as usize..][..bytes]
+    }
+
+    pub fn is_writable(&self, address: u32, bytes: usize) -> bool {
+        self.region(address.into())
+            .is_some_and(|(r, offset)| r.writable && offset + bytes <= r.data.len())
+    }
+
+    pub fn same_memory(&self, other: &Self) -> bool {
+        self.regions.iter().zip(&other.regions).all(|(a, b)| a.data == b.data)
+    }
+
+    /// The stack and its first address.
+    pub fn stack(&mut self) -> (u32, &mut [u8]) {
+        let stack = self.regions.last_mut();
+        let stack = stack.expect("the stack is the last region");
+        (stack.start as u32, &mut stack.data)
     }
 
     fn region(&self, address: u128) -> Option<(&Region, usize)> {

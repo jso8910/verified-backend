@@ -1,0 +1,75 @@
+// Trial only. Counts executed host instructions in user mode, like
+// `perf stat -e instructions:u`, or samples them, like `perf record`.
+//   icount COMMAND...                 prints the number to stderr
+//   icount -s PERIOD FILE COMMAND...  writes one line "address file offset" per sample
+// Hybrid processors have one counter for each kind of core, so both are added.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <linux/perf_event.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#define PAGES 64
+static int type(const char *pmu) {
+  char p[99]; snprintf(p, 99, "/sys/bus/event_source/devices/%s/type", pmu);
+  FILE *f = fopen(p, "r"); int t = -1;
+  if (f) { if (fscanf(f, "%d", &t) != 1) t = -1; fclose(f); }
+  return t;
+}
+int main(int n, char **a) {
+  uint64_t period = 0; FILE *out = 0; int c = 1;
+  if (!strcmp(a[1], "-s")) { period = strtoull(a[2], 0, 0); out = fopen(a[3], "w"); c = 4; }
+  int go[2]; if (pipe(go)) return 1;
+  pid_t child = fork();
+  if (!child) { char b; close(go[1]); if (read(go[0], &b, 1) != 1) _exit(1); execvp(a[c], a + c); perror(a[c]); _exit(127); }
+  const char *pmus[2] = {"cpu_core", "cpu_atom"}; int fd[2]; char *ring[2] = {0};
+  long page = sysconf(_SC_PAGESIZE);
+  for (int i = 0; i < 2; i++) {
+    struct perf_event_attr e = {0};
+    e.size = sizeof e; e.type = PERF_TYPE_HARDWARE;
+    e.config = ((uint64_t)type(pmus[i]) << 32) | PERF_COUNT_HW_INSTRUCTIONS;
+    e.exclude_kernel = e.exclude_hv = 1; e.disabled = 1; e.enable_on_exec = 1;
+    if (period) { e.sample_period = period; e.sample_type = PERF_SAMPLE_IP; e.mmap = 1; e.mmap2 = 1; }
+    else e.inherit = 1;
+    fd[i] = syscall(SYS_perf_event_open, &e, child, -1, -1, 0);
+    if (fd[i] < 0) { perror("perf_event_open"); return 1; }
+    if (period) { ring[i] = mmap(0, (1 + PAGES) * page, PROT_READ | PROT_WRITE, MAP_SHARED, fd[i], 0);
+      if (ring[i] == MAP_FAILED) { perror("mmap"); return 1; } }
+  }
+  if (write(go[1], "x", 1) != 1) return 1;
+  struct { uint64_t a, l, o; char f[256]; } m[256]; int maps = 0, status = 0, done = 0; uint64_t lost = 0;
+  while (!done) {
+    if (period) { usleep(20000); done = waitpid(child, &status, WNOHANG) == child; }
+    else { waitpid(child, &status, 0); done = 1; }
+    for (int i = 0; period && i < 2; i++) {
+      struct perf_event_mmap_page *h = (void *)ring[i]; char *d = ring[i] + page; uint64_t z = PAGES * page;
+      uint64_t head = __atomic_load_n(&h->data_head, __ATOMIC_ACQUIRE), t = h->data_tail;
+      while (t < head) {
+        char r[4096]; struct perf_event_header e;
+        for (unsigned k = 0; k < sizeof e; k++) ((char *)&e)[k] = d[(t + k) % z];
+        for (unsigned k = 0; k < e.size && k < sizeof r; k++) r[k] = d[(t + k) % z];
+        if (e.type == PERF_RECORD_SAMPLE) {
+          uint64_t ip = *(uint64_t *)(r + 8); const char *f = "?"; uint64_t o = ip;
+          for (int k = 0; k < maps; k++) if (ip >= m[k].a && ip < m[k].a + m[k].l) { f = m[k].f; o = ip - m[k].a + m[k].o; }
+          fprintf(out, "%#lx %s\n", o, f);
+        } else if (e.type == PERF_RECORD_MMAP2 && maps < 256) {
+          m[maps].a = *(uint64_t *)(r + 16); m[maps].l = *(uint64_t *)(r + 24); m[maps].o = *(uint64_t *)(r + 32);
+          snprintf(m[maps++].f, 256, "%s", r + 72);
+        } else if (e.type == PERF_RECORD_LOST) lost += *(uint64_t *)(r + 16);
+        t += e.size;
+      }
+      __atomic_store_n(&h->data_tail, t, __ATOMIC_RELEASE);
+    }
+  }
+  uint64_t v[2] = {0}, sum = 0;
+  for (int i = 0; i < 2; i++) if (read(fd[i], &v[i], 8) == 8) sum += v[i];
+  fprintf(stderr, "icount %lu (lost %lu)\n", sum, lost);
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}

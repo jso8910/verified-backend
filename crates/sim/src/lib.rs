@@ -8,13 +8,16 @@
 //!
 //! The simulator uses the same specification as the generator, so it finds
 //! mistakes of the generator but not of the specification.
+mod interrupts;
 mod load;
 mod state;
+pub mod trial;
 
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     fmt,
+    time::{Duration, Instant},
 };
 
 use isa_abi::{
@@ -27,6 +30,7 @@ use isa_spec::{
     syntax::OperandNames,
 };
 
+use interrupts::Interrupts;
 use load::Region;
 use state::{State, number};
 
@@ -49,6 +53,7 @@ pub struct Program {
 pub struct Caller<'a> {
     program: &'a Program,
     runner: Runner<'a>,
+    are_interrupts: bool,
 }
 
 /// Memory-mapped, and accepts only stores of its own size.
@@ -82,8 +87,31 @@ pub struct Exit {
     pub steps: u64,
     /// The cost of all instructions that ran, on the machine's default processor.
     pub cycles: u64,
-    /// The addresses of all instructions that ran.
-    pub executed: HashSet<u32>,
+    /// The addresses of all instructions that ran, if they are wanted.
+    pub executed: Option<HashSet<u32>>,
+}
+
+/// How a program runs.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub max_steps: u64,
+    pub max_time: Duration,
+    /// Whether to collect the addresses of the instructions that run.
+    pub records_executed: bool,
+    /// Whether interrupts come, see [`Program::run_with_interrupts`].
+    pub interrupts: bool,
+}
+
+impl Options {
+    /// Only a limit for the number of instructions.
+    pub fn steps(max_steps: u64) -> Self {
+        Self {
+            max_steps,
+            max_time: Duration::MAX,
+            records_executed: false,
+            interrupts: false,
+        }
+    }
 }
 
 /// A function that returned and kept what the ABI says it must.
@@ -124,6 +152,12 @@ pub enum Reason {
     /// The manual does not define the instruction if this holds, as it does.
     Undefined(String),
     StepLimit,
+    TimeLimit,
+    /// An [interrupt](Program::run_with_interrupts) found this stack pointer.
+    OutsideStack(u32),
+    /// An instruction left the stack pointer at an address that is not aligned as
+    /// the ABI requires, and that no call can leave.
+    UnalignedStack(u32),
     /// A called function ended the program.
     Exited(u32),
     /// A called function returned with another value in this register.
@@ -135,7 +169,16 @@ pub enum Reason {
 /// Stack that belongs to the caller of [`Program::call`].
 const CALLER_BYTES: u32 = 256;
 
+/// How many instructions run between two looks at the clock.
+const STEPS_PER_CHECK: u64 = 100_000;
+
 impl Caller<'_> {
+    /// Calls functions as [`Program::run_with_interrupts`] runs a program.
+    pub fn with_interrupts(mut self) -> Self {
+        self.are_interrupts = true;
+        self
+    }
+
     /// Like [`Program::call`].
     pub fn call(
         &mut self,
@@ -144,7 +187,8 @@ impl Caller<'_> {
         max_steps: u64,
     ) -> Result<Call, Failure> {
         let program = self.program;
-        program.call_with(&mut self.runner, address, arguments, max_steps)
+        let runner = &mut self.runner;
+        program.call_with(runner, self.are_interrupts, address, arguments, max_steps)
     }
 }
 
@@ -159,6 +203,17 @@ impl Program {
 
     /// Runs from the entry point until the program exits.
     pub fn run(&self, max_steps: u64) -> Result<Exit, Failure> {
+        self.run_with(Options::steps(max_steps))
+    }
+
+    /// Like [`Self::run`], but as if interrupts came again and again, which overwrite
+    /// the memory below the stack pointer. A correct program does the same as without
+    /// them.
+    pub fn run_with_interrupts(&self, max_steps: u64) -> Result<Exit, Failure> {
+        self.run_with(Options { interrupts: true, ..Options::steps(max_steps) })
+    }
+
+    pub fn run_with(&self, options: Options) -> Result<Exit, Failure> {
         let mut state = State::new(self);
         state.set(self.machine.isa.pc, self.entry);
         // As after a call, so that the entry point can be a compiled function.
@@ -166,7 +221,9 @@ impl Program {
         let sp = self.stack_top - registers.return_address.pushed_bytes();
         state.set(registers.stack_pointer, sp);
         self.set_constants(&mut state);
-        let (status, steps) = self.steps(&mut self.runner(), &mut state, None, max_steps)?;
+        let interrupts = options.interrupts.then(|| Interrupts::new(self, &state));
+        let mut runner = self.runner();
+        let (status, steps) = self.steps(&mut runner, &mut state, None, interrupts, options)?;
         Ok(Exit {
             status: status.expect("only an exit stops the program"),
             output: state.output,
@@ -192,6 +249,7 @@ impl Program {
         Caller {
             program: self,
             runner: self.runner(),
+            are_interrupts: false,
         }
     }
 
@@ -208,6 +266,7 @@ impl Program {
     fn call_with(
         &self,
         runner: &mut Runner,
+        are_interrupts: bool,
         address: u32,
         arguments: &[u32],
         max_steps: u64,
@@ -249,7 +308,10 @@ impl Program {
         kept.push((registers.stack_pointer, return_sp));
         let stack = state.bytes_at(return_sp).to_vec();
 
-        let (status, steps) = self.steps(runner, &mut state, Some(return_address), max_steps)?;
+        let interrupts = are_interrupts.then(|| Interrupts::new(self, &state));
+        let options = Options::steps(max_steps);
+        let stop = Some(return_address);
+        let (status, steps) = self.steps(runner, &mut state, stop, interrupts, options)?;
         let fail = |reason| Err(self.failure(reason, &state, steps));
         if let Some(status) = status {
             return fail(Reason::Exited(status));
@@ -286,8 +348,13 @@ impl Program {
         runner: &mut Runner,
         state: &mut State,
         stop: Option<u32>,
-        max_steps: u64,
+        mut interrupts: Option<Interrupts>,
+        options: Options,
     ) -> Result<(Option<u32>, u64), Failure> {
+        let Options { max_steps, .. } = options;
+        let start = Instant::now();
+        state.executed = options.records_executed.then(HashSet::new);
+        let mut last_sp = state.get(self.abi.registers.stack_pointer);
         for steps in 0..=max_steps {
             if let Some(status) = state.exit_status() {
                 return Ok((Some(status), steps));
@@ -298,23 +365,46 @@ impl Program {
             if steps == max_steps {
                 break;
             }
+            // Asking for the time at every step would be slow.
+            if steps.is_multiple_of(STEPS_PER_CHECK) && start.elapsed() >= options.max_time {
+                return Err(self.failure(Reason::TimeLimit, state, steps));
+            }
             state.step = steps;
             let pc = state.get(self.machine.isa.pc);
             let reason = match runner.step(state) {
                 // The hardware may do something else than the specification.
                 Ok(step) => {
-                    state.executed.insert(pc);
+                    if let Some(executed) = &mut state.executed {
+                        executed.insert(pc);
+                    }
                     state.cycles += u64::from(step.cycles);
                     step.undefined.map(Reason::Undefined)
                 }
                 Err(error) => Some(self.reason(error)),
             };
-            if let Some(reason) = reason {
+            let sp = state.get(self.abi.registers.stack_pointer);
+            let reason = reason.or_else(|| self.unaligned_stack(last_sp, sp));
+            last_sp = sp;
+            let interrupted = || interrupts.as_mut()?.step(self, state).err();
+            if let Some(reason) = reason.or_else(interrupted) {
                 state.set(self.machine.isa.pc, pc);
                 return Err(self.failure(reason, state, steps));
             }
         }
         Err(self.failure(Reason::StepLimit, state, max_steps))
+    }
+
+    /// Whether an instruction that changed the stack pointer from `last` to `sp` broke
+    /// its alignment. Every step keeps it, not only a finished frame, because an
+    /// interrupt can come between two steps.
+    ///
+    /// If a call pushes the return address, the stack pointer is that far below an
+    /// aligned address, until the called function moves it to an aligned one.
+    fn unaligned_stack(&self, last: u32, sp: u32) -> Option<Reason> {
+        let is_aligned = |sp: u32| sp.is_multiple_of(self.abi.stack_alignment);
+        let pushed = self.abi.registers.return_address.pushed_bytes();
+        let is_after_push = is_aligned(sp.wrapping_add(pushed)) && (sp == last || is_aligned(last));
+        (!is_aligned(sp) && !is_after_push).then_some(Reason::UnalignedStack(sp))
     }
 
     fn reason(&self, error: StepError) -> Reason {
@@ -422,6 +512,9 @@ impl fmt::Display for Reason {
                 write!(f, "the manual does not define the instruction if {case}")
             }
             Self::StepLimit => f.write_str("the program did not finish"),
+            Self::TimeLimit => f.write_str("the program needs too much time"),
+            Self::OutsideStack(sp) => write!(f, "the stack pointer {sp:#x} is outside the stack"),
+            Self::UnalignedStack(sp) => write!(f, "the stack pointer {sp:#x} is not aligned"),
             Self::Exited(status) => write!(f, "the function exited with status {status}"),
             Self::Register(name) => write!(f, "the function did not restore {name}"),
             Self::Stack(address) => {
