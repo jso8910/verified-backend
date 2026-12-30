@@ -790,6 +790,7 @@ bool RuleSelector::emit(const Rule &R, const Match &M,
     Operands[Operand] =
         MachineOperand::CreateReg(Reg, Operand < Desc.getNumDefs());
   auto *Next = Operands.begin() + Desc.getNumDefs() + R.NumPatternRegisters;
+  *Next++ = MachineOperand::CreateImm(&R - Rules.begin());
   for (int64_t Constant : M.Constants)
     *Next++ = MachineOperand::CreateImm(Constant);
   for (Node Symbol : concat<const Node>(M.Symbols, M.Labels))
@@ -887,22 +888,37 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
                                      *STI.getRegBankInfo());
 }
 
-/// The rule with this pseudo-instruction, or null.
-static const Rule *ruleOf(unsigned Opcode) {
-  const Rule *R = find_if(Rules, [&](const Rule &R) {
-    return R.PseudoOpcode && R.PseudoOpcode == Opcode;
-  });
-  return R == std::end(Rules) ? nullptr : R;
+/// The rule of a pseudo-instruction with these operands, or null if it is
+/// something else. The registers come before the number of the rule, and all
+/// other numbers after it.
+static const Rule *ruleOf(unsigned Opcode, ArrayRef<MachineOperand> Operands) {
+  auto *Number =
+      find_if(Operands, [](const MachineOperand &O) { return O.isImm(); });
+  if (Number == Operands.end() || uint64_t(Number->getImm()) >= Rules.size())
+    return nullptr;
+  const Rule &R = Rules[Number->getImm()];
+  return R.PseudoOpcode && R.PseudoOpcode == Opcode ? &R : nullptr;
+}
+
+static const Rule *ruleOf(const MachineInstr &MI) {
+  return ruleOf(MI.getOpcode(),
+                ArrayRef(MI.operands_begin(), MI.getNumExplicitOperands()));
+}
+
+unsigned RuleSelector::bytes(const MachineInstr &MI) {
+  const Rule *R = ruleOf(MI);
+  return R ? R->PseudoBytes : 0;
 }
 
 void RuleSelector::markUnread(MachineInstr &Branch) {
-  markDead(Branch, ruleOf(Branch.getOpcode())->Changes);
+  markDead(Branch, ruleOf(Branch)->Changes);
 }
 
-unsigned RuleSelector::oppositeBranch(const TargetInstrInfo &TII,
-                                      unsigned Opcode,
-                                      ArrayRef<MachineOperand> Operands) {
-  const Rule &R = *ruleOf(Opcode);
+bool RuleSelector::oppositeBranch(const TargetInstrInfo &TII,
+                                  MutableArrayRef<MachineOperand> Branch) {
+  unsigned Opcode = Branch[0].getImm();
+  MutableArrayRef<MachineOperand> Operands = Branch.drop_front();
+  const Rule &R = *ruleOf(Opcode, Operands);
   // The root is the branch, and its first operand is the condition. A comparison
   // inside the condition stays the same.
   const PatternNode &Condition = R.Pattern[R.Pattern[0].FirstChild];
@@ -917,10 +933,10 @@ unsigned RuleSelector::oppositeBranch(const TargetInstrInfo &TII,
                  });
   };
   const MCInstrDesc &Old = TII.get(Opcode);
-  unsigned FirstConstant = Old.getNumDefs() + R.NumPatternRegisters;
+  unsigned NumRegisters = Old.getNumDefs() + R.NumPatternRegisters;
   SmallVector<int64_t, 2> Constants;
   for (const MachineOperand &Operand :
-       Operands.slice(FirstConstant, R.NumConstants))
+       Operands.slice(NumRegisters + 1, R.NumConstants))
     Constants.push_back(Operand.getImm());
 
   for (uint16_t Index : RulesByOperation[unsigned(RuleOp::Branch)]) {
@@ -935,7 +951,7 @@ unsigned RuleSelector::oppositeBranch(const TargetInstrInfo &TII,
                 all_of(Other.Changes, [&](MCPhysReg Reg) {
                   return is_contained(R.Changes, Reg);
                 });
-    for (unsigned I = 0; Fits && I < FirstConstant; ++I) {
+    for (unsigned I = 0; Fits && I < NumRegisters; ++I) {
       Fits = New.getOperandConstraint(I, MCOI::TIED_TO) ==
              Old.getOperandConstraint(I, MCOI::TIED_TO);
       // LLVM chooses a virtual register later, and does not look again at which
@@ -953,20 +969,22 @@ unsigned RuleSelector::oppositeBranch(const TargetInstrInfo &TII,
     }
     // The registers were chosen for the conditions of R, and the instructions of
     // Other can have others.
-    if (Fits && keepsApart(Other, Slots))
-      return Other.PseudoOpcode;
+    if (Fits && keepsApart(Other, Slots)) {
+      // Often only the number says what the branch does.
+      Branch[0].setImm(Other.PseudoOpcode);
+      Operands[NumRegisters].setImm(Index);
+      return true;
+    }
   }
-  return 0;
+  return false;
 }
 
-bool RuleSelector::reaches(const MCInstrDesc &Branch, int64_t Distance) {
-  ArrayRef<RuleStep> Steps = ruleOf(Branch.getOpcode())->Steps;
-  // The size also has the copies that `insert` may add. They all come before the
-  // instruction with the label.
-  Distance -= Branch.getSize();
-  for (const RuleStep &Step : Steps)
+static bool ruleReaches(const Rule &R, int64_t Distance) {
+  // First come the copies.
+  Distance -= R.PseudoBytes;
+  for (const RuleStep &Step : R.Steps)
     Distance += forms()[Step.Form].Size;
-  for (const RuleStep &Step : Steps) {
+  for (const RuleStep &Step : R.Steps) {
     const Form &F = forms()[Step.Form];
     for (auto [Operand, S] : zip_equal(F.Operands, Step.Operands))
       if (S.Kind == StepOperand::Label)
@@ -976,8 +994,16 @@ bool RuleSelector::reaches(const MCInstrDesc &Branch, int64_t Distance) {
   llvm_unreachable("a branch has a label");
 }
 
+bool RuleSelector::reaches(unsigned Opcode, int64_t Distance) {
+  auto IsBranch = [&](const Rule &R) { return R.PseudoOpcode == Opcode; };
+  assert(any_of(Rules, IsBranch) && "not a branch of a rule");
+  return all_of(make_filter_range(Rules, IsBranch), [&](const Rule &R) {
+    return ruleReaches(R, Distance);
+  });
+}
+
 bool RuleSelector::expand(MachineInstr &MI) {
-  const Rule *R = ruleOf(MI.getOpcode());
+  const Rule *R = ruleOf(MI);
   if (!R)
     return false;
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
@@ -985,7 +1011,7 @@ bool RuleSelector::expand(MachineInstr &MI) {
   for (uint8_t Operand : R->PseudoOperands)
     Slots.push_back(MI.getOperand(Operand).getReg());
   Match M(*R);
-  unsigned Next = MI.getNumExplicitDefs() + R->NumPatternRegisters;
+  unsigned Next = MI.getNumExplicitDefs() + R->NumPatternRegisters + 1;
   for (int64_t &Constant : M.Constants)
     Constant = MI.getOperand(Next++).getImm();
   for (Node &Target : concat<Node>(M.Symbols, M.Labels))

@@ -96,11 +96,7 @@ unsigned @ID@InstrInfo::insertBranch(MachineBasicBlock &MBB,
 
 bool @ID@InstrInfo::reverseBranchCondition(
     SmallVectorImpl<MachineOperand> &Cond) const {
-  unsigned Opposite =
-      RuleSelector::oppositeBranch(*this, Cond[0].getImm(), drop_begin(Cond));
-  if (Opposite)
-    Cond[0].setImm(Opposite);
-  return !Opposite;
+  return !RuleSelector::oppositeBranch(*this, Cond);
 }
 
 bool @ID@InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
@@ -110,7 +106,7 @@ bool @ID@InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
     return false;
   ArrayRef<IdiomStep> Idiom = idiomOf(BranchOpc);
   if (Idiom.empty())
-    return RuleSelector::reaches(get(BranchOpc), BrOffset);
+    return RuleSelector::reaches(BranchOpc, BrOffset);
   for (const IdiomStep &Step : Idiom) {
     for (const FormOperand &Operand : formOf(Step.Opcode)->Operands)
       if (Step.Operands[Operand.position()].Kind == IdiomOperand::Argument)
