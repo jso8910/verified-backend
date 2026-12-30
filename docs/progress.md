@@ -136,7 +136,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Question | Blocks |
 |---|---|
 | [Q178](questions.md#waiting-for-an-answer), calls of `setjmp`, which are silently wrong today | The merge of #38 with the clear errors, from about 23:00 on 29 December |
-| [Q176 and Q177](questions.md#waiting-for-an-answer), averages of ARM's factors | Nothing before B6 chooses the visible programs |
 
 ## 3. Instructions
 
@@ -954,6 +953,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q171 to Q173, passed on by vb-advisor: [the random tester and the choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers), [entries that can no longer be decided](decisions.md#harnesses-for-the-llm), and [when the tool asks about the stack pointer](decisions.md#costs-before-the-proof)
 - 29 December 2026, Q174, passed on by vb-advisor: [registers inside a pseudo-instruction](decisions.md#rules-that-change-less)
 - 29 December 2026, Q175, passed on by vb-advisor: [a register that is 0 only by convention](decisions.md#what-the-prompt-says)
+- 29 December 2026, Q176 and Q177, passed on by vb-advisor: [averages of ARM's factors](decisions.md#costs-of-instructions)
 
 ## 5. Merged pull requests
 
