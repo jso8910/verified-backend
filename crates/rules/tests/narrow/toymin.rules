@@ -208,12 +208,12 @@ rewrite shl_by_32_is_not_0
 
 ; proved
 rewrite chosen_arm_is_defined_for_one_number
-  (select (eq (add $b 1000) 1234) $a (shl $a 32))
+  (select (eq (add $b 1000) 0x12345678) $a (shl $a 32))
   (or $a 0)
 
 ; wrong (only the solver)
 rewrite chosen_arm_is_wrong_for_one_number
-  (select (eq (add $b 1000) 1234) $a (shl $a 32))
+  (select (eq (add $b 1000) 0x12345678) $a (shl $a 32))
   (or $a 1)
 
 ; wrong: #c = 0x5
