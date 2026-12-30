@@ -86,9 +86,16 @@ fn library(model: &TargetModel) -> String {
         setjmp.load("%back", "s32", "%stack", offset);
         setjmp.store("%back", "s32", "%buffer", end + 4);
         longjmp.load("%back", "s32", "%buffer", end + 4);
-        longjmp.store("%back", "s32", "%stack", offset);
+        // The stack pointer goes back over an aligned address, as after a return and
+        // another call. The return address must not be below it.
+        let pushed = registers.return_address.pushed_bytes();
+        let aligned = longjmp.address("%stack", pushed as i32);
+        longjmp.line(&format!("{sp} = COPY {aligned}"));
     }
     longjmp.line(&format!("{sp} = COPY %stack(p0)"));
+    if let Some(offset) = on_stack {
+        longjmp.store("%back", "s32", "%stack", offset);
+    }
     setjmp.line("%value:_(s32) = G_CONSTANT i32 0");
 
     // Without `naked`, LLVM would save and restore the registers that they write.

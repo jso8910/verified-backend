@@ -1458,7 +1458,7 @@ fn check_changes_of_long_jumps(isa: &str, tester: &Tester, tools: &Tools) {
             };
             // No rule of this ISA loads an address without changing flags.
             if keeps_flags && isa == "toyflags" {
-                let problem = "in function 'far': a long jump needs a register, but no rule";
+                let problem = "in function 'far': no rule can load the address of a long jump";
                 assert_internal_error(run, problem);
                 continue;
             }
