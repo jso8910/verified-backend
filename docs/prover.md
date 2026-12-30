@@ -1,6 +1,6 @@
 # Prover
 
-**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file. The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up, whole numbers get it again, so a rule can take twice the limit. It has no default yet.
+**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file. The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up for a `rewrite` rule, whole numbers get it again, so such a rule can take twice the limit. It has no default yet.
 
 Not built: stored proofs, and with them `vb generate` without `--allow-unproved`, `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers.
 
@@ -76,7 +76,7 @@ So a rule with several steps can only pass on Lanai if its condition limits the 
 There are two questions about a rule, and the random tester and the solver answer both:
 
 1. **Is it correct?** A rule that names `sp` as its result must also meet the two points above. Otherwise it is wrong.
-2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. `vb generate` asks this itself, and writes the answer into the table of rules (`MovesSP`), which `applyRules` checks wherever it chooses a rule for the stack pointer. A rule with a pseudo-instruction also gets it in its register classes. For the others, LLVM could still put a result there when it removes a copy to the stack pointer. It does that only for a value with one definition (`canJoinPhys`), and then the stack pointer changes in one step. A value in between is never joined with the stack pointer this way: `RuleSelector::newRegister` gives it the class `GPR`, which has no stack pointer, so LLVM's coalescer refuses. `selectCopy` limits a value that is copied there to the same class. `vb generate` stops with an error if there is no answer after 60 seconds with bits and up to 60 more with [whole numbers](#bits-first-then-whole-numbers). [A run of the harness](harnesses.md#the-state-of-a-run) goes on, and counts this as a no. If the prover cannot describe the rule, the answer is no.
+2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. `vb generate` asks this itself, and writes the answer into the table of rules (`MovesSP`), which `applyRules` checks wherever it chooses a rule for the stack pointer. A rule with a pseudo-instruction also gets it in its register classes. For the others, LLVM could still put a result there when it removes a copy to the stack pointer. It does that only for a value with one definition (`canJoinPhys`), and then the stack pointer changes in one step. A value in between is never joined with the stack pointer this way: `RuleSelector::newRegister` gives it the class `GPR`, which has no stack pointer, so LLVM's coalescer refuses. `selectCopy` limits a value that is copied there to the same class. `vb generate` stops with an error if there is no answer after 60 seconds. [A run of the harness](harnesses.md#the-state-of-a-run) goes on, and counts this as a no. If the prover cannot describe the rule, the answer is no.
 
 The second question is only asked about rules that write the stack pointer more than once if their result is there. With one write, it never has another value than its first and its last one. `rules::stack_pointer` counts the writes, and has the only definition of the two points. Of the hand-written rules, 13 on ARM and 12 on toymixed must never move the stack pointer. One of the 13, `add_too_high_first`, exists only to test this. A test has the list.
 
@@ -201,21 +201,26 @@ Our code took this long on 29 December 2026, on a computer with other work. The 
 Z3 sees a product of bits as a huge circuit, but knows the laws of arithmetic for whole numbers, which it calls `Int`. `whole::check` gets the same claims as `isa_spec::claim`, and gives the same answers.
 
 - **It is exact.** A value of 32 bits is a number from 0 to 2^32 - 1. Results wrap around, so a sum becomes `(x + y) mod 2^32`. Nothing assumes that there is no overflow. The same holds for other widths.
-- **It knows** `+`, `-`, `*`, unsigned division and remainder, constants, registers, `=` and unsigned `<`. A division by 0 gives what `isa-spec` says: all ones, and the dividend as the remainder.
-- **It also knows the lowest bits of a value, and zeros in front of one.** Every number in a rule needs the first, and the result of a comparison the second. It refuses bits from the middle or the top.
-- **For values of one bit, it knows AND, OR and NOT,** because conditions use them. With more bits, it refuses these three.
-- **It refuses every other operation** and names it, also if the operation does not matter for the claim.
+- **It knows** `+`, `-`, `*`, unsigned division and remainder, NOT, choices (`Select`), constants, registers, `=`, and signed and unsigned `<`. A division by 0 gives what `isa-spec` says: all ones, and the dividend as the remainder. Signed divisions consist of these operations, so it knows them too.
+- **Shifts by a constant** are a product or a quotient with a power of two. If the constant is the width or more, nothing is left except the sign of an arithmetic shift.
+- **It can cut out any bits of a value,** and extend a value with zeros or with its sign.
+- **AND with a mask of the lowest bits,** such as `0xff`, is the remainder of a division by a power of two. Every other AND is refused, unless the values have one bit.
+- **For values of one bit, it knows AND, OR and exclusive or,** because conditions use them.
+- **A constant** is every value that Z3 simplifies to a number, so it can be calculated or have a name.
+- **It refuses every other operation** and names it, also if the operation does not matter for the claim. Examples are shifts by an unknown number, rotations, `Concat`, `ReadMemory`, and exclusive or with more than one bit.
 - The evaluator replays every counterexample.
 
 ### Bits first, then whole numbers
 
-The solver gets every question with bits first. If their time is over, it gets the open question [with whole numbers](#whole-numbers), and they have the same time again. So every rule that bits can prove stays proved.
+The solver gets every question with bits first. If their time is over for a `rewrite` rule, it gets the open question [with whole numbers](#whole-numbers), and they have the same time again. So every rule that bits can prove stays proved.
+
+**A `select` rule gets no whole numbers by itself** ([decision](decisions.md#proof-timeouts-)). Whoever calls the prover can still choose them.
 
 - **A proof of a rule has several questions.** Only those that bits left open go to whole numbers. Each method has one limit for all questions of a rule together.
 - It is the original claim, without [names for products](#products) and without [the fact about division](#the-fact-about-division).
-- If the translation does not know an operation of the claim, the rule stays unknown, and the answer names the operation. Examples are the upper half of a product, and signed divisions, which choose between two values. So a division by a constant as a multiplication stays unknown.
-- **[Both questions about a rule](#the-stack-pointer-between-two-instructions) get the second attempt,** each with a limit of its own. An open claim is about the same registers, conditions and undefined values as with bits. A test lets bits run again in place of whole numbers, and gets the same answers. On 30 December 2026, the same was tried once on all 636 hand-written rules, for both questions and with 20 seconds: 656 of 673 answers were the same. The other 17 are multiplications and divisions, which stay unknown without names for products.
-- A caller of `solve_with` or `decide` can choose one method. Then only that one is used. `vb prove` never does this.
+- If the translation does not know an operation of the claim, the rule stays unknown, and the answer names the operation. An example is the exclusive or of two values.
+- **An open claim** has the same meaning in both attempts. It is about the same registers, conditions and undefined values as with bits. A test lets bits run again in place of whole numbers, and gets the same answers. On 30 December 2026, the same was tried once on all 636 hand-written rules, for both questions and with 20 seconds: 656 of 673 answers were the same. The other 17 are multiplications and divisions, which stay unknown without names for products.
+- A caller of `solve_with` or `decide` can choose one method, also for a `select` rule. Then only that one is used, for [both questions about a rule](#the-stack-pointer-between-two-instructions). `vb prove` never does this.
 - The evaluator replays an example from whole numbers like every other one.
 
 The harness does not keep this yet. Its log has one time for each proof, and neither the log nor an answer names the method. [Decided](decisions.md#details-of-the-selection-harness): only the log will have the method and both times, and an agent never sees them.
@@ -229,12 +234,22 @@ quotient_again (2.05 s): proved with whole numbers in 0.03 s, after 2.01 s with 
 
 The second one replaces `(divu $a $b)` by `(divu (sub $a (remu $a $b)) $b)`.
 
-**Whole numbers cannot prove a `select` rule yet, only find examples of wrong ones.** They only help with `rewrite` rules. Without them, a `select` rule stays unknown as before:
+**If somebody chooses whole numbers for a `select` rule, they cannot prove it, only find examples of wrong ones:**
 
-- If LLVM chooses a register, its number is unknown. Whole numbers refuse to read such a register, and most claims also contain a `Select` for it.
-- With only fixed registers, they can prove the value of the result. But the claim that the rest of memory stays the same comes after it. When bits have no time left, whole numbers get that one too, and refuse `ReadMemory`.
+- If LLVM chooses a register, its number is unknown. Whole numbers refuse to read such a register.
+- With only fixed registers, they can prove the value of the result. But the claim that the rest of memory stays the same comes after it, and they refuse `ReadMemory`.
 
-**No rule that we have needs whole numbers so far.** On 29 and 30 December 2026, they were tried on `clmul` of OpenRISC, the only hand-written rule that bits leave open after 60 seconds, and on the changed rules of five ISAs that bits had left open after 5. They refused all of them, so none became proved, and the attempt took no measurable time. Nearly all refusals name `Xor` (`clmul`), `Select` (signed division, conditional instructions) or bits from the middle or the top (the upper half of a product, encodings of constants).
+**Asked alone, whole numbers prove 20 of the 636 hand-written rules** (30 December 2026, 20 seconds for each). All are `rewrite` rules, and bits prove all of them too, so no rule needs whole numbers so far. Before the translation learned shifts, masks, choices, signs and NOT, there were 3. Times in seconds, once each:
+
+| Rules | Whole numbers | Bits |
+|---|---|---|
+| `remu`, `gtu` (2 ISAs): proved before too | 0.01 to 0.10 | 0.01 to 0.02 |
+| `sext8` and `sext16` (7 ISAs) | 0.02 to 0.18 | 0.01 to 0.09 |
+| `gts` (2 ISAs), `ctlznz` | 0.04 to 0.07 | 0.01 to 0.04 |
+
+Whole numbers refuse 615 of the others, and find no mistake. `rems` is not refused, but has no answer in 20 seconds. The most common reasons are a register that LLVM chooses (509), `Xor` with more than one bit (33), `Concat` (32) and `RotateRight` (22).
+
+**An open case:** that the upper half of a 32-bit product follows from four products of 16 bits. As one claim, it takes between 1 second and more than 20, depending on Z3's random numbers. `a_product_in_halves_is_not_solved_yet` in `whole.rs` has it, and only shows that it is never refuted and that a wrong version is.
 
 ### What needs care
 
@@ -255,7 +270,7 @@ An attempt has one of four answers, and only the first one lets a rule be used:
 
 - **Proved.**
 - **Wrong**, with a counterexample: registers, constants, memory, and what each side gave. It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
-- **Unknown**, because of a timeout. [Whole numbers](#bits-first-then-whole-numbers) were tried too. The other [steps for timeouts](decisions.md#proof-timeouts-) are not built.
+- **Unknown**, because of a timeout. For a `rewrite` rule, [whole numbers](#bits-first-then-whole-numbers) were tried too. The other [steps for timeouts](decisions.md#proof-timeouts-) are not built.
 - **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
 
 A rule that can never apply, because its condition is never true or no operand can hold its numbers, would be proved without saying anything. It is refused as an error.
@@ -270,7 +285,7 @@ The prover refuses these rules although they can be correct:
 
 The first and the third are [decided](decisions.md#details-of-proofs), and the second [on its own](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it).
 
-Some correct rules stay unknown, because the first question, in which [products](#products) can have any value, is not asked if an assumption contains one. The fact about division does not help them, and whole numbers do not know their operations:
+Some correct rules stay unknown, because the first question, in which [products](#products) can have any value, is not asked if an assumption contains one. The fact about division does not help them, and neither do whole numbers:
 
 - a `select` rule in which one instruction passes a quotient or product to the next, such as `DIVU`, `MUL` and `SUB` for `remu`. The proof with [new registers for each instruction](#which-registers-a-proof-is-about) then assumes something about the register with the quotient. No hand-written rule does this: they rewrite the operation first.
 - a signed division of a signed quotient, as in `(rems (divs $a $b) $c)`. That the program never does what is undefined is then an assumption about the first quotient.
@@ -291,7 +306,7 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 |---|---|
 | `cargo test -p rules --test proofs` | At least one wrong rule for each row of [the table above](#what-needs-care), for each way in which an undefined result spreads, and for each kind of thing that a rule may not change. The random tester and the prover must agree about each. Also the facts that `Rules.cpp` uses and no rule mentions. |
 | `cargo test -p rules --test choices` | [Every choice of registers](register-choices.md#every-choice-of-registers) for short rules of a tiny ISA. What the prover calls proved must be right for all of them. |
-| `cargo test -p prover` | [The fact about division](#the-fact-about-division) is proved, and the same proofs find an example for each of nine wrong ones. [Whole numbers](#whole-numbers) give the value of the evaluator for every operation: all pairs of values up to 5 bits, and random and extreme ones with 32, 64, 127 and 128. The same holds for the lowest bits and zeros in front. AND, OR and NOT get all values of one bit. 1000 random claims with 2 bits get the answer that trying all states gives. Claims that are only true without wrapping around, such as `a < a + 1`, have an example. For each operation, a claim is proved exactly up to the last number for which it holds, for example `a < a + 2^31` for every `a` below 2^31, and `a / b <= a` for every `b` but 0. With one number more, there is an example. Every other operation is refused, also the smallest number divided by -1 and shifts by the width or more. If a claim is too hard for both, bits and whole numbers each get their own limit. |
+| `cargo test -p prover` | [The fact about division](#the-fact-about-division) is proved, and the same proofs find an example for each of nine wrong ones. [Whole numbers](#whole-numbers) give the value of the evaluator for every operation: all pairs of values up to 6 bits, and random and extreme ones with 32, 64, 127 and 128. This includes every shift distance, every range of bits, and every mask up to 6 bits, of which exactly those of the lowest bits are known. AND, OR and exclusive or get all values of one bit. 4000 random expressions with operations inside others and up to 128 bits have the value of the evaluator. 1000 random claims with up to 4 bits get the answer that trying all states gives. Claims that are only true without wrapping around, such as `a < a + 1`, have an example. For each operation, a claim is proved exactly up to the last number for which it holds, for example `a < a + 2^31` for every `a` below 2^31, and `a / b <= a` for every `b` but 0. With one number more, there is an example. Every other operation is refused, also inside a known one. If a claim is too hard for both, bits and whole numbers each get their own limit. |
 | `cargo test -p rules --test proofs remainders` | Rules like `remu` and `rems` are proved, and 46 wrong ones are not: another operand, another division, the other sign, a remainder with the sign of the divisor, a sum instead of a difference, and a divisor that can be 0. 8 of them are wrong for a single number, and there "unknown" is right too. |
 | `cargo test -p rules --test proofs whole_numbers` | A rule that bits cannot prove in time is proved with whole numbers. A chosen method is the only one. Whole numbers find an example for each of three wrong rules, two of which are only wrong if a product wraps around. Four rules, with numbers and with the result of a comparison, are proved, and a wrong version of each is not. |
 | `cargo test -p rules --test reviewed` | About 180 rules from a review, most of them wrong for few inputs, each with the right answer. The review was done by another agent (Claude), which also compared 50,997 random rules with a runner of its own. |

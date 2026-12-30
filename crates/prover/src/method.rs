@@ -1,7 +1,8 @@
 //! How the solver sees the numbers of a rule, and how long it may take.
 //!
 //! It gets bits first. If their time is over, [whole numbers](crate::whole) get
-//! the same time again, for the questions that bits left open.
+//! the same time again, for the questions that bits left open. For a `select` rule,
+//! that happens only if somebody chooses whole numbers.
 use std::{
     cell::RefCell,
     fmt,

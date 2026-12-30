@@ -81,7 +81,6 @@ pub fn solver_version() -> &'static str {
 
 /// For each rule, to find out whether its result may be in the stack pointer. The same
 /// everywhere, so that a run of an LLM and `vb generate` get the same answers.
-/// Whole numbers get it again after bits.
 pub const STACK_POINTER_LIMIT: Duration = Duration::from_secs(60);
 
 /// How many random inputs a rule gets before the solver.
@@ -213,9 +212,9 @@ pub fn solve(
 /// Decides about one rule with the solver alone, for either question, and says how
 /// long that took.
 ///
-/// Without a chosen method, the solver gets bits. If they need more than `limit`,
-/// whole numbers get up to `limit` again for what is still open. A chosen method
-/// is the only one.
+/// Without a chosen method, the solver gets bits. If they need more than `limit` for a
+/// `rewrite` rule, whole numbers get up to `limit` again for what is still open. A
+/// chosen method is the only one.
 ///
 /// An error means that there is no answer: the rule can never apply, it is not a
 /// rule at all, or the prover itself has a mistake.
@@ -226,6 +225,12 @@ pub fn solve_with(
     method: Option<Method>,
     limit: Duration,
 ) -> Result<(Answer, Times), String> {
+    let method = match rule.action {
+        // The designer decided this: an agent can choose whole numbers, but the tool
+        // does not try them by itself.
+        Action::Select(_) => method.or(Some(Method::Bits)),
+        Action::Rewrite(_) => method,
+    };
     let budget = Budget::new(method, limit);
     let answer = solve_within(model, rule, about, &budget)?;
     Ok((answer, budget.times()))
@@ -286,8 +291,7 @@ pub fn moves_sp(model: &TargetModel, rule: &Rule, answer: Option<&Answer>) -> Op
 
 /// Writes [`Rule::moves_sp`] for each rule, which the generator needs. Asks the solver
 /// only about rules with more than one step to the stack pointer, with `limit`
-/// as in [`solve_with`]: each can take twice as long, because whole numbers are tried
-/// too. It is an error if that is too short.
+/// as in [`solve_with`]. It is an error if that is too short.
 pub fn mark(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(), String> {
     for rule in &mut set.rules {
         let answer = stack_pointer(model, rule, None, limit);
@@ -438,15 +442,44 @@ mod tests {
                 let answer = format!("{answer:?}");
                 assert!(answer.contains(expected), "{answer} for {about:?}: {text}");
             }
-            // Whole numbers refuse registers that are not known, so they never prove such
-            // a rule. They do not guess either.
+            // Whole numbers refuse registers that are not known, and memory, so they never
+            // prove such a rule. They do not guess either: if they find a mistake, it is
+            // the same one.
             let whole = solve_with(&model, rule, about, Some(Method::WholeNumbers), LIMIT);
             let (whole, _) = whole.unwrap();
-            assert!(
-                matches!(&whole, Answer::Unknown(reason) if reason.contains("do not know")),
-                "{whole:?} for {about:?}: {text}"
-            );
+            let is_expected = match &whole {
+                Answer::Unknown(reason) => reason.contains("do not know"),
+                Answer::Wrong(reason) => reason.contains(expected),
+                _ => false,
+            };
+            assert!(is_expected, "{whole:?} for {about:?}: {text}");
         }
+    }
+
+    /// Without a choice, whole numbers get what bits leave open of a `rewrite` rule, and
+    /// nothing of a `select` rule. Somebody can choose them for both.
+    #[test]
+    fn select_rules_get_whole_numbers_only_by_choice() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let ask = |rule: &str, about, method, limit| {
+            let set = RuleSet::parse(&model, rule).unwrap();
+            solve_with(&model, &set.rules[0], about, method, limit).unwrap()
+        };
+        let select = "select rule\n (add sp #c) -> sp\n ADDI rd=sp ra=sp imm=c + 4";
+        let rewrite = "rewrite rule\n (add $a #c)\n (add $a #(c + 4))";
+        for (rule, has_second) in [(select, false), (rewrite, true)] {
+            // Bits have no time.
+            let (answer, times) = ask(rule, About::Rule, None, Duration::ZERO);
+            assert!(matches!(answer, Answer::Unknown(_)), "{answer:?}");
+            assert_eq!(times.whole_numbers.is_some(), has_second, "{rule}");
+            let whole = Some(Method::WholeNumbers);
+            let (answer, times) = ask(rule, About::Rule, whole, LIMIT);
+            assert!(matches!(answer, Answer::Wrong(_)), "{answer:?}");
+            assert_eq!(times.bits, None);
+        }
+        let (_, times) = ask(select, About::StackPointer, None, Duration::ZERO);
+        assert_eq!(times.whole_numbers, None);
     }
 
     #[test]

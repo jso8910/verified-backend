@@ -7,7 +7,8 @@
 //! cover and what they do not. With a limit, it first does the same search.
 //! `vb prove <isa> <file> --seconds <limit>` decides for each rule whether it is
 //! correct for all inputs. The limit is for the solver and one rule. After bits have
-//! used it up, whole numbers get it again, so a rule can take twice as long.
+//! used it up for a `rewrite` rule, whole numbers get it again, so that can take twice
+//! as long.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
