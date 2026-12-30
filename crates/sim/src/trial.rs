@@ -782,6 +782,9 @@ impl<'a> Fast<'a> {
             )
             .map(Code::Steps),
         };
+        if code.is_none() && std::env::var_os("VB_TRIAL_REFUSED").is_some() {
+            println!("no translation: {} {}", decoded.name, decoded.form.name);
+        }
         let mut exceptions = machine.delay_slot_exceptions.iter();
         let slots = exceptions.find(|(name, _)| *name == decoded.name);
         let ready = all.len() as u32;
@@ -1342,7 +1345,7 @@ pub fn compare_operations() -> u64 {
         let top = 1u128 << (bits - 1);
         let all = (top << 1) - 1;
         let values: Vec<_> = match bits {
-            32 | 64 => [0, 1, 2, 31, 32, 33, 63, top - 1, top, top + 1, all - 1, all].into(),
+            32 | 64 => [0, 1, 2, 31, 32, 33, 63, 64, top - 1, top, top + 1, all - 1, all].into(),
             _ => (0..=all).collect(),
         };
         for (name, build) in operations {
