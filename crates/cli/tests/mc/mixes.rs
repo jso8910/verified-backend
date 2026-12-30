@@ -15,6 +15,7 @@ use std::{
 use model::TargetModel;
 
 use crate::{
+    refused::TOO_MANY_LONG_JUMPS,
     rules,
     run::{Test, compile_c, expected_output, in_parallel, programs, run_all, stem},
     tools::Tools,
@@ -95,13 +96,19 @@ impl Case {
     /// allows. A crash is never one. LLVM goes on after this error, so another one
     /// can follow it, and must not be skipped with it.
     fn is_too_hard(&self, error: &str) -> bool {
-        let limits = |option: &String| option.contains("-test-registers=");
+        // The error that each condition allows.
+        let allowed = [
+            ("-test-registers=", TOO_FEW_REGISTERS),
+            ("-test-reach=", TOO_MANY_LONG_JUMPS),
+        ];
+        let is_allowed = |line: &str| {
+            allowed.iter().any(|(condition, text)| {
+                line.contains(text) && self.options.iter().any(|option| option.contains(condition))
+            })
+        };
         let is_error = |line: &&str| line.to_lowercase().contains("error:");
         let mut errors = error.lines().filter(is_error).peekable();
-        self.options.iter().any(limits)
-            && errors.peek().is_some()
-            && errors.all(|line| line.contains(TOO_FEW_REGISTERS))
-            && !error.contains("Stack dump")
+        errors.peek().is_some() && errors.all(is_allowed) && !error.contains("Stack dump")
     }
 }
 
@@ -109,7 +116,10 @@ impl Case {
 fn without_skipped<T>(found: Vec<Option<T>>) -> Vec<T> {
     let all = found.len();
     let kept: Vec<_> = found.into_iter().flatten().collect();
-    println!("skipped {} mixes with too few registers", all - kept.len());
+    println!(
+        "skipped {} mixes with too few registers or too many long jumps",
+        all - kept.len()
+    );
     assert!(!kept.is_empty(), "all {all} mixes were skipped");
     kept
 }
@@ -256,12 +266,19 @@ pub fn check_mistakes(isa: &str, model: &TargetModel, tools: &Tools) {
 }
 
 #[test]
-fn only_too_few_registers_are_skipped() {
+fn only_errors_of_the_conditions_are_skipped() {
+    let far = format!("error: in function 'main': {TOO_MANY_LONG_JUMPS}");
+    let short = Case::parse("sort -O2 -x-test-seed=1 -x-test-reach=128");
+    assert!(short.is_too_hard(&far));
     let error = format!("error: {TOO_FEW_REGISTERS} in function 'main'");
     let hard = Case::parse("sort -O2 -x-test-seed=1 -x-test-registers=4");
     let easy = Case::parse("sort -O2 -x-test-seed=1");
     assert!(hard.is_too_hard(&error));
     assert!(!easy.is_too_hard(&error));
+    // Each condition allows only its own error.
+    assert!(!hard.is_too_hard(&far));
+    assert!(!short.is_too_hard(&error));
+    assert!(!short.is_too_hard(&format!("{far}\n{error}")));
     assert!(hard.is_too_hard(&format!("{error}\n{error}\n2 errors generated.")));
     for other in [
         "error: fits and select choose different rules",

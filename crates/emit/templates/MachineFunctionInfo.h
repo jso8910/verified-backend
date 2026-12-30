@@ -1,6 +1,7 @@
 #ifndef LLVM_LIB_TARGET_@ID@_MACHINEFUNCTIONINFO_H
 #define LLVM_LIB_TARGET_@ID@_MACHINEFUNCTIONINFO_H
 
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/Register.h"
@@ -17,6 +18,8 @@ struct @ID@MachineFunctionInfo : MachineFunctionInfo {
 
   /// Stack slots for registers that long jumps need, if there may be any.
   SmallVector<int, 2> JumpSlots;
+  /// The blocks that restore the registers of long jumps before their targets.
+  SmallPtrSet<const MachineBasicBlock *, 8> RestoreBlocks;
   /// Whether an error about long jumps was reported, so that nobody sees the code.
   bool GaveUpLongJumps = false;
 
