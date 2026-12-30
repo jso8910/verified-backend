@@ -268,7 +268,7 @@ impl<'a> Job<'a> {
     pub fn start(&self) -> Result<Outcome, String> {
         let interrupts = Interrupts::listen()?;
         self.check_client()?;
-        self.check_usage()?;
+        self.check_usage(&interrupts)?;
         let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
         self.finish(run, self.settings.budget, None, &interrupts)
     }
@@ -282,7 +282,7 @@ impl<'a> Job<'a> {
     pub fn resume_with_budget(&self, raise_to: Option<f64>) -> Result<Outcome, String> {
         let interrupts = Interrupts::listen()?;
         self.check_client()?;
-        self.check_usage()?;
+        self.check_usage(&interrupts)?;
         let run = self.resume_run()?;
         let progress = Progress::new(&run.runner_events()?);
         self.check_compatibility(progress.began.as_ref())?;
@@ -290,8 +290,11 @@ impl<'a> Job<'a> {
         self.finish(run, budget, previous, &interrupts)
     }
 
-    fn check_usage(&self) -> Result<(), String> {
-        process::check_usage(&self.settings.program, self.settings.cache)
+    fn check_usage(&self, interrupts: &Interrupts) -> Result<(), String> {
+        let Settings { program, cache, .. } = &self.settings;
+        process::check_usage(program, *cache, process::USAGE_TIME, || {
+            interrupts.count() > 0
+        })
     }
 
     fn resume_run(&self) -> Result<Run<'a>, String> {
@@ -356,7 +359,7 @@ impl<'a> Job<'a> {
         snapshot(&run, previous_budget)?;
         self.finish_with(run, |run, is_retry| {
             if is_retry {
-                self.check_usage()?;
+                self.check_usage(interrupts)?;
                 snapshot(run, None)?;
             }
             self.work(run, budget, &entries, interrupts)

@@ -5,7 +5,7 @@ use std::{
     env, fs,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -278,6 +278,15 @@ fn refused(status: u16) -> Value {
     })
 }
 
+/// The last message with this subtype, which is an error.
+fn ended_as(subtype: &str, input: u64, output: u64) -> Value {
+    let mut last = ended("", input, output);
+    last["subtype"] = json!(subtype);
+    last["is_error"] = json!(true);
+    last["total_cost_usd"] = json!(12.3456);
+    last
+}
+
 fn limited(resets_at: Option<u64>) -> Value {
     json!({"type": "rate_limit_event",
            "rate_limit_info": {"status": "rejected", "resetsAt": resets_at}})
@@ -405,14 +414,153 @@ fn the_budget_stops_everybody() {
     assert_eq!(compared, [true, true]);
 }
 
-fn writing(output: usize) -> String {
-    let mut start = answer("writing", 0, 0);
-    start.truncate(1);
-    let part = json!({"type": "stream_event", "event": {
+/// Claude Code only reaches its limit in dollars if our own count is wrong. Then nothing
+/// else would stop the run.
+#[test]
+fn the_dollar_limit_of_claude_code_stops_everybody() {
+    let mut test = Test::new("dollar_limit", 3);
+    test.settings.open.group_size = 1;
+    test.settings.agents = 2;
+    test.settings.budget = 1000.0;
+    test.settings.dollars_for_a_million = 10_000.0;
+    let mut messages = vec![begun("session")];
+    messages.extend(answer("a", 100, 10));
+    messages.extend([result("a"), ended_as("error_max_budget_usd", 100, 10)]);
+    let both = [FIRST, "round1-group2-agent1"];
+    let wait = format!("wait_for {}.0 {}.0\n", both[0], both[1]);
+    test.default_step(&[wait, print(&messages)].concat());
+    let error = test.start().unwrap_err();
+    for part in [
+        "our count and Claude Code's differ",
+        "the limit of 10.0000 dollars",
+        "reports 12.3456 dollars",
+        "of 1000 weighted tokens",
+    ] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
+    // The second agent may have used its tokens already.
+    assert!(
+        error.contains("only 1.5000 dollars") || error.contains("only 3.0000 dollars"),
+        "{error}"
+    );
+    let started = |test: &Test| {
+        let mut agents = test.agents();
+        agents.sort();
+        agents
+    };
+    // The third group never started, and nobody got another agent.
+    assert_eq!(started(&test), both);
+    assert!(both.iter().all(|agent| test.seen(agent, 1, "id").is_none()));
+    let stops = test.pick(|event| match event {
+        RunnerEvent::Stopped { reason } => Some(reason),
+        _ => None,
+    });
+    assert_eq!(stops, [error]);
+    assert!(!test.folder.join("rules").exists());
+    // Like after other errors for everybody, the same agents can go on.
+    test.default_step(&finished("done"));
+    test.resume().unwrap();
+    assert!(test.failures().is_empty());
+}
+
+#[test]
+fn the_dollar_limit_counts_after_another_stop_but_not_after_our_budget() {
+    // The limit of the entries stops only one group, but a wrong count concerns everybody.
+    let mut test = Test::new("dollar_limit_late", 1);
+    test.settings.entry_limit = 100.0;
+    let last = ended("interrupted", 100, 10).to_string();
+    let limit = ended_as("error_max_budget_usd", 100, 10).to_string();
+    let script = working(100, 10).replace(&last, &limit);
+    assert!(script.contains("error_max_budget_usd"));
+    test.step(FIRST, 0, &script);
+    let error = test.start().unwrap_err();
+    assert!(error.contains("differ"), "{error}");
+    assert_eq!(test.agents(), [FIRST]);
+
+    // Here both counts agree.
+    let mut test = Test::new("dollar_limit_agrees", 1);
+    test.settings.budget = 150.0;
+    test.step(FIRST, 0, &script);
+    assert!(test.start().unwrap().is_budget_used);
+    assert_eq!(test.agents(), [FIRST]);
+}
+
+/// Otherwise, a new kind of error could start agents without an end.
+#[test]
+fn an_unknown_end_counts_as_an_attempt() {
+    let unknown = ended_as("error_new", 0, 0);
+    let mut status = unknown.clone();
+    status["api_error_status"] = json!(429);
+    let limit = limited(Some(seconds() + 1));
+    for (name, messages) in [
+        ("plain", vec![unknown.clone()]),
+        ("status", vec![status]),
+        ("limited", vec![limit, unknown]),
+    ] {
+        let test = Test::new(&format!("unknown_end_{name}"), 1);
+        test.step(FIRST, 0, &print(&[vec![begun("s")], messages].concat()));
+        test.start().unwrap();
+        assert_eq!(test.failures(), ["error_new"], "{name}");
+        assert!(test.seen(FIRST, 1, "id").is_none(), "{name}");
+        assert_eq!(test.agents()[1], "round1-group1-agent2", "{name}");
+    }
+}
+
+/// The start of a process that has begun an answer.
+fn begun_writing() -> String {
+    print(&[begun("session"), answer("writing", 0, 0).swap_remove(0)])
+}
+
+/// A part of an answer, with so many estimated tokens.
+fn part(output: usize) -> String {
+    print(&[json!({"type": "stream_event", "event": {
         "type": "content_block_delta",
         "delta": {"type": "text_delta", "text": "abc".repeat(output)},
-    }});
-    print(&[begun("session"), start.remove(0), part]) + "hang\n"
+    }})])
+}
+
+fn writing(output: usize) -> String {
+    [&*begun_writing(), &part(output), "hang\n"].concat()
+}
+
+/// The output of each count in the log.
+fn outputs(test: &Test) -> Vec<u64> {
+    test.pick(|event| match event {
+        RunnerEvent::Tokens { count, .. } => Some(count.total.output),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_log_does_not_get_a_line_for_each_part() {
+    const PARTS: usize = 5000;
+    let test = Test::new("many_parts", 1);
+    let part = part(1);
+    let line = part.lines().nth(1).unwrap();
+    let parts = part.replace(line, &[line; PARTS].join("\n"));
+    test.step(FIRST, 0, &[&*begun_writing(), &parts, "exit 1\n"].concat());
+    let start = Instant::now();
+    let outcome = test.start().unwrap();
+    let seconds = start.elapsed().as_secs() as usize;
+    // The two other agents have 10 each.
+    assert_eq!(outcome.tokens.output, PARTS as u64 + 20);
+    let outputs = outputs(&test);
+    assert!(outputs.contains(&(PARTS as u64)), "{outputs:?}");
+    // One for each second, and a few exact ones for each of the three agents.
+    assert!(outputs.len() <= seconds + 15, "{outputs:?}");
+}
+
+#[test]
+fn an_estimate_reaches_the_log_while_nobody_says_anything() {
+    let test = Test::new("quiet_estimate", 1);
+    test.step(FIRST, 0, &writing(20));
+    let mut runner = in_another_process("quiet_estimate").spawn().unwrap();
+    wait_until(|| outputs(&test).last() == Some(&20));
+    assert!(is_running(&test.seen(FIRST, 0, "id").unwrap()));
+    runner.kill().unwrap();
+    runner.wait().unwrap();
+    // The killed process, the one that continues it, and the second round.
+    assert_eq!(test.resume().unwrap().tokens.output, 20 + 10 + 10);
 }
 
 #[test]
@@ -427,12 +575,8 @@ fn an_answer_counts_toward_the_budget_while_it_is_being_written() {
     assert!(outcome.is_budget_used);
     assert_eq!(test.agents(), [FIRST]);
     assert_eq!(outcome.tokens.output, 7);
-    let counts = test.pick(|event| match event {
-        RunnerEvent::Tokens { count, .. } => Some(count.total.output),
-        _ => None,
-    });
     // The first message of the answer already counts one token.
-    assert_eq!(counts, [1, 20, 7]);
+    assert_eq!(outputs(&test), [1, 20, 7]);
 }
 
 #[test]
@@ -572,11 +716,8 @@ fn a_crashed_agent_gets_one_new_agent() {
 fn an_answer_that_a_crash_cuts_off_counts() {
     let test = Test::new("cut_off", 1);
     let start = answer("a", 100, 0).swap_remove(0);
-    let part = json!({"type": "stream_event", "event": {
-        "type": "content_block_delta",
-        "delta": {"type": "text_delta", "text": "abc".repeat(20)},
-    }});
-    let crash = print(&[begun("session"), start, part]) + "exit 1\n";
+    let begin = print(&[begun("session"), start]);
+    let crash = [&*begin, &part(20), "exit 1\n"].concat();
     test.step(FIRST, 0, &crash);
     // An estimate of 20 tokens of output, and two processes without problems.
     assert_eq!(
@@ -1425,6 +1566,29 @@ wait_for heard release
 }
 
 #[test]
+fn ctrl_c_ends_the_wait_for_the_usage() {
+    let mut test = Test::new("interrupt_usage", 1);
+    test.script_usage("echo $$ >\"$0.id\"\nsleep 1000\n");
+    let mut runner = in_another_process("interrupt_usage");
+    let runner = runner.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let runner = runner.spawn().unwrap();
+    let id = || fs::read_to_string(test.folder.join("claude.sh.id")).unwrap_or_default();
+    wait_until(|| id().ends_with('\n'));
+    let pid = nix::unistd::Pid::from_raw(runner.id() as i32);
+    let start = Instant::now();
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
+    let output = runner.wait_with_output().unwrap();
+    // Much less than the time limit of the answer.
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(!output.status.success());
+    let text = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&text);
+    assert!(text.contains("stopped by Ctrl-C"), "{text}");
+    assert!(!is_running(id().trim()));
+    assert_eq!(test.log(), "");
+}
+
+#[test]
 fn no_run_starts_without_setpriv() {
     let test = Test::new("no_setpriv", 1);
     let mut runner = in_another_process("no_setpriv");
@@ -1443,13 +1607,7 @@ fn a_killed_runner_takes_its_agents_with_it() {
     test.step(FIRST, 0, &working(100, 10));
     let mut runner = in_another_process("killed").spawn().unwrap();
     // The exact output is the last thing that the agent says.
-    wait_until(|| {
-        let outputs = test.pick(|event| match event {
-            RunnerEvent::Tokens { count, .. } => Some(count.total.output),
-            _ => None,
-        });
-        outputs.last() == Some(&10)
-    });
+    wait_until(|| outputs(&test).last() == Some(&10));
     let agent = test.seen(FIRST, 0, "id").unwrap();
     assert!(is_running(&agent));
     let configuration = test.folder.join(RUN).join(format!("agents/{FIRST}.json"));

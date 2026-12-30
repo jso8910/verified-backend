@@ -15,7 +15,7 @@ use server::{Server, ask_for_note, go_on, prompt};
 
 use crate::{
     Interrupts, Settings, covered,
-    messages::{self, Answer, Ended, Message, Problem, RateLimit, Started},
+    messages::{self, Answer, EndKind, Ended, Message, Problem, RateLimit, Started},
     process::{Files, LAST_OUTPUT, Next, Options, Process},
     progress::{Agent, Pause, Place, Progress},
     tokens::{Comparison, Counter, Wait},
@@ -23,6 +23,10 @@ use crate::{
 
 /// How often a waiting thread looks whether something else changed.
 const TICK: Duration = Duration::from_millis(50);
+
+/// How often the estimates of answers that are being written go into the log. Each line in
+/// it waits for the disk, and an answer can come in thousands of parts.
+const LOG_ESTIMATES: Duration = Duration::from_secs(1);
 
 /// The first one, and a second one for the entries that it did not solve.
 const ROUNDS: usize = 2;
@@ -84,7 +88,12 @@ pub struct Swarm<'a, 'm> {
 }
 
 struct State {
+    /// Follows from the log, except for the counts of the agents in `unlogged`.
     progress: Progress,
+    /// The agents whose last count is not in the log yet. It is only an estimate.
+    unlogged: BTreeSet<String>,
+    /// When all counts were last in the log.
+    logged_at: Instant,
     stop: Option<Stop>,
     /// Since when nobody knows when the rate limit ends.
     guessing_since: Option<Instant>,
@@ -121,6 +130,8 @@ impl<'a, 'm> Swarm<'a, 'm> {
             files,
             state: Mutex::new(State {
                 progress: Progress::new(&run.runner_events()?),
+                unlogged: BTreeSet::new(),
+                logged_at: Instant::now(),
                 stop: None,
                 guessing_since: None,
                 first: None,
@@ -376,9 +387,10 @@ impl<'a, 'm> Swarm<'a, 'm> {
             }
             watcher.has_begun = false;
             let next = process.next(TICK);
-            if stopping.is_none() {
-                watcher.observe_silence();
-            }
+            let silence = match stopping {
+                None => watcher.observe_silence(),
+                Some(_) => None,
+            };
             let why = match next {
                 Next::Line(line) => watcher.read(&line).transpose(),
                 // It has said everything, but does not end.
@@ -394,8 +406,7 @@ impl<'a, 'm> Swarm<'a, 'm> {
                     }
                     None
                 }
-                Next::Nothing if stopping.is_none() => watcher.is_stuck().map(Ok),
-                Next::Nothing => None,
+                Next::Nothing => silence.and_then(|time| watcher.is_stuck(time)).map(Ok),
                 Next::End if process.has_ended() => break,
                 Next::End => {
                     let closed = closed_at.get_or_insert_with(Instant::now);
@@ -407,6 +418,8 @@ impl<'a, 'm> Swarm<'a, 'm> {
                     None
                 }
             };
+            // Also while no agent says anything.
+            let why = why.or_else(|| self.log_old_estimates().err().map(Err));
             match &mut stopping {
                 Some((old, until)) => {
                     // After the first reason, only the tokens still matter, and whether
@@ -425,6 +438,7 @@ impl<'a, 'm> Swarm<'a, 'm> {
                 None => {
                     let why = why.or_else(|| self.must_stop(place, limit).transpose());
                     if let Some(why) = why {
+                        let why = self.log_estimates(&mut self.state()).and(why);
                         stop(why, &mut stopping);
                     }
                 }
@@ -466,6 +480,8 @@ impl<'a, 'm> Swarm<'a, 'm> {
         if state.stop.is_none()
             && self.settings.weights.of(state.progress.tokens(|_| true)) >= self.budget
         {
+            // So the log shows why.
+            self.log_estimates(state)?;
             self.record_in(state, RunnerEvent::BudgetStopped)?;
             state.stop = Some(Stop::BudgetUsed);
             self.changed.notify_all();
@@ -594,6 +610,29 @@ impl<'a, 'm> Swarm<'a, 'm> {
         Ok(None)
     }
 
+    fn log_old_estimates(&self) -> Result<(), Stop> {
+        let mut state = self.state();
+        match state.logged_at.elapsed() >= LOG_ESTIMATES {
+            true => self.log_estimates(&mut state),
+            false => Ok(()),
+        }
+    }
+
+    /// Writes all counts that are not in the log yet.
+    fn log_estimates(&self, state: &mut State) -> Result<(), Stop> {
+        while let Some(agent) = state.unlogged.first().cloned() {
+            let count = state.progress.agent(&agent).count;
+            let event = RunnerEvent::Tokens {
+                agent: agent.clone(),
+                count,
+            };
+            self.record_in(state, event)?;
+            state.unlogged.remove(&agent);
+        }
+        state.logged_at = Instant::now();
+        Ok(())
+    }
+
     fn record(&self, event: RunnerEvent) -> Result<(), Stop> {
         self.record_in(&mut self.state(), event)
     }
@@ -606,7 +645,8 @@ impl<'a, 'm> Swarm<'a, 'm> {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        // An event is in the log before the state changes, and then nothing can panic.
+        // An event is in the log before the state changes, and then nothing can panic. An
+        // estimate that is not in the log changes only one count.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -679,7 +719,7 @@ impl Watcher<'_, '_> {
             }
             Message::Part(characters) => {
                 self.counter.part(characters);
-                self.record_tokens()?;
+                self.count_tokens(false)?;
             }
             Message::Output(tokens) => {
                 self.counter.output(tokens);
@@ -723,7 +763,13 @@ impl Watcher<'_, '_> {
                     is_possible,
                 })?;
                 self.record_tokens()?;
+                let reached = self.dollar_limit(&ended);
                 self.ended = Some(ended);
+                if let Some(stop) = reached {
+                    // At once, so that no other agent starts while this process ends.
+                    self.swarm.stop(stop.clone());
+                    return Err(stop);
+                }
             }
             Message::Other => {}
         }
@@ -787,16 +833,51 @@ impl Watcher<'_, '_> {
         Ok(None)
     }
 
-    /// Only if something changed.
+    /// Every process may use the budget of the whole run. So if one reaches it, and we
+    /// counted less for all agents together, our count is wrong, and cannot stop anybody.
+    fn dollar_limit(&self, ended: &Ended) -> Option<Stop> {
+        let Swarm {
+            budget, settings, ..
+        } = self.swarm;
+        let spent = settings
+            .weights
+            .of(self.swarm.state().progress.tokens(|_| true));
+        if ended.kind != EndKind::DollarLimit || spent >= *budget {
+            return None;
+        }
+        let dollars = |tokens: f64| tokens * settings.dollars_for_a_million / 1e6;
+        let theirs = match ended.dollars {
+            Some(dollars) => format!("{dollars:.4} dollars for its session"),
+            None => "no number".into(),
+        };
+        Some(Stop::Everyone(format!(
+            "our count and Claude Code's differ: {} reached the limit of {:.4} dollars for the \
+             whole run (error_max_budget_usd), and Claude Code reports {theirs}. But we counted \
+             only {:.4} dollars for all agents together, which are {spent:.0} of {budget:.0} \
+             weighted tokens. Find out why before you continue the run",
+            self.name,
+            dollars(*budget),
+            dollars(spent),
+        )))
+    }
+
+    /// Counts what is new, and writes it into the log.
     fn record_tokens(&self) -> Result<(), Stop> {
+        self.count_tokens(true)
+    }
+
+    /// The budget holds for every new count at once, also if it is not in the log yet.
+    fn count_tokens(&self, is_logged: bool) -> Result<(), Stop> {
+        let agent = self.name.to_owned();
         let count = self.counter.count();
         let mut state = self.swarm.state();
-        if state.progress.agent(self.name).count == count {
-            return Ok(());
+        if state.progress.agent(&agent).count != count {
+            state.unlogged.insert(agent.clone());
+            state.progress.add(&RunnerEvent::Tokens { agent, count });
         }
-        let agent = self.name.into();
-        self.swarm
-            .record_in(&mut state, RunnerEvent::Tokens { agent, count })?;
+        if is_logged {
+            self.swarm.log_estimates(&mut state)?;
+        }
         self.swarm.check_budget(&mut state)
     }
 
@@ -815,46 +896,42 @@ impl Watcher<'_, '_> {
         self.ended.is_some() && self.last_message.elapsed() >= time
     }
 
-    fn observe_silence(&mut self) {
-        if self.ended.is_some() || self.limited_until.is_some() {
-            return;
-        }
-        let activity = self.swarm.server.activity(self.name);
-        let last = activity
-            .last_answer
-            .map_or(self.last_message, |at| at.max(self.last_message));
-        let until = activity
-            .running
-            .iter()
-            .map(|(_, began)| *began)
-            .min()
-            .unwrap_or_else(Instant::now);
-        let milliseconds = until.saturating_duration_since(last).as_millis() as u64;
-        self.longest_silence = self.longest_silence.max(milliseconds);
-    }
-
-    /// A call of a tool is work, however long it takes. Waiting for a rate limit is not
-    /// stuck either.
-    fn is_stuck(&mut self) -> Option<End> {
-        let activity = self.swarm.server.activity(self.name);
-        let last = activity.last_answer.max(Some(self.last_message))?;
-        let after = self.swarm.settings.stuck_after;
-        let silence = last.elapsed();
-        if self.ended.is_some() || !activity.running.is_empty() || silence < after {
+    /// Returns how long the agent has been silent, except while a tool runs: that is work,
+    /// however long it takes. Waiting for a rate limit is no silence of the agent.
+    fn observe_silence(&mut self) -> Option<Duration> {
+        if self.ended.is_some() {
             return None;
         }
-        Some(match self.limited_until {
+        let activity = self.swarm.server.activity(self.name);
+        let last = activity.last_answer.max(Some(self.last_message))?;
+        let call = activity.running.iter().map(|(_, began)| *began).min();
+        let silence = call
+            .unwrap_or_else(Instant::now)
+            .saturating_duration_since(last);
+        if self.limited_until.is_none() {
+            let milliseconds = silence.as_millis() as u64;
+            self.longest_silence = self.longest_silence.max(milliseconds);
+        }
+        call.is_none().then_some(silence)
+    }
+
+    fn is_stuck(&self, silence: Duration) -> Option<End> {
+        let after = self.swarm.settings.stuck_after;
+        if silence < after {
+            return None;
+        }
+        match self.limited_until {
             // It did not go on by itself after the limit, which is not its fault.
             Some(until) if now().saturating_sub(until) >= after.as_millis() as u64 => {
-                End::RateLimit
+                Some(End::RateLimit)
             }
             // The limit has not ended, or only just.
-            Some(_) => return None,
-            None => {
-                self.longest_silence = self.longest_silence.max(silence.as_millis() as u64);
-                End::Failed(format!("no message for {} seconds", after.as_secs_f64()))
-            }
-        })
+            Some(_) => None,
+            None => Some(End::Failed(format!(
+                "no message for {} seconds",
+                after.as_secs_f64()
+            ))),
+        }
     }
 
     /// What the last message of the process means.
@@ -864,6 +941,12 @@ impl Watcher<'_, '_> {
             return Ok(End::Finished(ended.text.clone()));
         };
         match ended.status {
+            // The login, the account or the model.
+            Some(status @ 401..=404) if self.limited_until.is_none() => {
+                Err(Stop::Everyone(format!("error {status}: {error}")))
+            }
+            // Everything below can be free, and nobody knows whether this is.
+            _ if ended.kind == EndKind::Unknown => Ok(End::Failed(error.clone())),
             _ if self.limited_until.is_some() => Ok(End::RateLimit),
             Some(429) => {
                 let limit = RateLimit {
@@ -873,8 +956,6 @@ impl Watcher<'_, '_> {
                 self.swarm.pause(self.place, limit)?;
                 Ok(End::RateLimit)
             }
-            // The login, the account or the model.
-            Some(status @ 401..=404) => Err(Stop::Everyone(format!("error {status}: {error}"))),
             Some(_) => Ok(End::Failed(error.clone())),
             None => self.crash(error),
         }

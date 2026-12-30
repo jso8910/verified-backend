@@ -10,10 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     rc::Rc,
-    sync::{
-        Arc,
-        mpsc::{Receiver, RecvTimeoutError, channel},
-    },
+    sync::mpsc::{Receiver, RecvTimeoutError, channel},
     thread,
     time::{Duration, Instant},
 };
@@ -36,6 +33,9 @@ const ERRORS: usize = 2000;
 /// after SIGKILL, and the last output of one that has ended. A program that left the
 /// process group can hold the output open for as long as it wants.
 pub const LAST_OUTPUT: Duration = Duration::from_secs(5);
+
+/// How long Claude Code has to answer `/usage`.
+pub(crate) const USAGE_TIME: Duration = Duration::from_secs(60);
 
 /// What the options of Claude Code depend on. Claude Code saves none of them, so a
 /// session that continues gets all of them again.
@@ -184,31 +184,55 @@ impl Options<'_> {
     }
 }
 
-/// Checks the subscription before any agent starts.
-pub(crate) fn check_usage(program: &Path, cache: CacheTime) -> Result<(), String> {
-    let output = Command::new(SETPRIV)
-        .args([DEATH_SIGNAL, "KILL", "--"])
-        .arg(program)
-        .args(["-p", "/usage"])
-        .env_clear()
-        .envs(environment(cache))
-        .output();
-    let problem = match output {
-        Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if output.status.success()
-                && stderr.trim().is_empty()
-                && std::str::from_utf8(&output.stdout).is_ok_and(subscription_only)
+/// Checks the subscription before any agent starts. Ends early if `is_interrupted`.
+pub(crate) fn check_usage(
+    program: &Path,
+    cache: CacheTime,
+    limit: Duration,
+    is_interrupted: impl Fn() -> bool,
+) -> Result<(), String> {
+    let mut command = Command::new(SETPRIV);
+    command.args([DEATH_SIGNAL, "KILL", "--"]);
+    command.arg(program).args(["-p", "/usage"]);
+    command.env_clear().envs(environment(cache));
+    let problem = match Process::spawn(command) {
+        Ok(process) => {
+            let start = Instant::now();
+            let mut lines = vec![];
+            let is_in_time = loop {
+                if is_interrupted() {
+                    // Dropping the process kills it.
+                    return Err("stopped by Ctrl-C while Claude Code answered /usage".into());
+                }
+                if start.elapsed() >= limit {
+                    break false;
+                }
+                match process.next(Duration::from_millis(50)) {
+                    Next::Line(line) => lines.push(line),
+                    Next::Nothing => {}
+                    Next::End if process.has_ended() => break true,
+                    Next::End => thread::sleep(Duration::from_millis(10)),
+                }
+            };
+            let (status, errors) = process.finish(Duration::ZERO);
+            let text = lines.join("\n");
+            if is_in_time
+                && status.is_some_and(|status| status.success())
+                && errors.as_deref() == Some("")
+                // This stands for bytes that are not text.
+                && !text.contains(char::REPLACEMENT_CHARACTER)
+                && subscription_only(&text)
             {
                 return Ok(());
             }
-            format!(
-                "{}; stdout {stdout:?}; stderr {stderr:?}",
-                describe(output.status)
-            )
+            let how = match is_in_time {
+                true => describe_end(status),
+                false => format!("no complete answer in {} seconds", limit.as_secs_f64()),
+            };
+            let errors = errors.unwrap_or_default();
+            format!("{how}; stdout {text:?}; stderr {errors:?}")
         }
-        Err(error) => error.to_string(),
+        Err(error) => error,
     };
     Err(format!(
         "Claude Code /usage could not confirm that paid credits are off. It returned {problem}. \
@@ -270,35 +294,17 @@ fn check_death_signal(program: &str) -> Result<(), String> {
 
 /// Lets `start` start a program that hears SIGINT, and returns what it returns.
 ///
-/// A program inherits which signals are ignored and blocked. A script that starts the
-/// runner in the background makes it ignore SIGINT, for example. Then an agent could miss
-/// that it should stop, and would go on until SIGKILL, without its last message.
+/// A program inherits which signals are blocked, and an agent that does not hear SIGINT
+/// would go on until SIGKILL, without its last message. It would also inherit that SIGINT
+/// is ignored, as in a script that starts the runner in the background. But the runner has
+/// a handler for it before it starts any agent, and then a new program gets the default
+/// action.
 fn hearing_interrupts<T>(start: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    if is_interrupt_ignored()? {
-        // A new program gets the default action for each signal that has a handler. This
-        // one only sets a value that nobody reads, so the runner still ignores the signal.
-        signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::default())?;
-    }
     let interrupt = SigSet::from(Blockable::SIGINT);
     let old = interrupt.thread_swap_mask(SigmaskHow::SIG_UNBLOCK)?;
     let result = start();
     old.thread_set_mask()?;
     result
-}
-
-/// Whether this process ignores SIGINT.
-fn is_interrupt_ignored() -> io::Result<bool> {
-    let status = fs::read_to_string("/proc/self/status")?;
-    has_interrupt(&status, "SigIgn:")
-        .ok_or_else(|| io::Error::other("the system does not say which signals are ignored"))
-}
-
-/// Whether SIGINT is in this list of signals, if `/proc/ID/status` has the list.
-fn has_interrupt(status: &str, list: &str) -> Option<bool> {
-    let signals = status.lines().find_map(|line| line.strip_prefix(list))?;
-    let signals = u64::from_str_radix(signals.trim(), 16).ok()?;
-    // The lowest bit is for signal 1.
-    Some(signals & (1 << (signal_hook::consts::SIGINT - 1)) != 0)
 }
 
 /// A process that is killed if nobody waits for it any more.
@@ -325,12 +331,15 @@ pub enum Next {
 
 impl Process {
     pub fn start(options: &Options) -> Result<Self, String> {
-        let mut command = options.command();
+        Self::spawn(options.command())
+    }
+
+    fn spawn(mut command: Command) -> Result<Self, String> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            // Ctrl-C stops the runner, and not the agents in the middle of it.
+            // Ctrl-C goes only to the runner, which then stops its processes itself.
             .process_group(0);
         let child = hearing_interrupts(|| command.spawn());
         let mut child = child.map_err(|error| format!("cannot start Claude Code: {error}"))?;
@@ -420,16 +429,20 @@ impl Process {
 
     /// How it ended, with the last errors that it printed. Kills it if it still runs
     /// after this time.
-    pub fn end(mut self, wait: Duration) -> String {
-        self.wait_for_end(wait);
-        let how = match self.reap() {
-            Some(status) => describe(status),
-            None => "it did not end after SIGKILL".into(),
-        };
-        match self.errors.recv_timeout(LAST_OUTPUT) {
-            Ok(errors) if !errors.is_empty() => format!("{how}: {errors}"),
+    pub fn end(self, wait: Duration) -> String {
+        let (status, errors) = self.finish(wait);
+        let how = describe_end(status);
+        match errors {
+            Some(errors) if !errors.is_empty() => format!("{how}: {errors}"),
             _ => how,
         }
+    }
+
+    /// The same as `end`, in parts. Each is `None` if nobody knows it.
+    fn finish(mut self, wait: Duration) -> (Option<ExitStatus>, Option<String>) {
+        self.wait_for_end(wait);
+        let status = self.reap();
+        (status, self.errors.recv_timeout(LAST_OUTPUT).ok())
     }
 }
 
@@ -439,6 +452,10 @@ impl Drop for Process {
             self.reap();
         }
     }
+}
+
+fn describe_end(status: Option<ExitStatus>) -> String {
+    status.map_or("it did not end after SIGKILL".into(), describe)
 }
 
 fn describe(status: ExitStatus) -> String {
@@ -599,7 +616,14 @@ mod tests {
         let Next::Line(line) = process.next(LAST_OUTPUT) else {
             panic!("it prints a line")
         };
-        assert!(!has_interrupt(&line, "SigBlk:").unwrap(), "{line}");
+        let blocked = line.strip_prefix("SigBlk:").unwrap().trim();
+        // The lowest bit is for signal 1.
+        let interrupt = 1 << (signal_hook::consts::SIGINT - 1);
+        assert_eq!(
+            u64::from_str_radix(blocked, 16).unwrap() & interrupt,
+            0,
+            "{line}"
+        );
         // The runner itself is as before.
         assert!(
             SigSet::thread_get_mask()
@@ -611,7 +635,34 @@ mod tests {
     #[test]
     fn usage_accepts_the_observed_subscription_answer() {
         let program = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/claude.sh"));
-        assert_eq!(check_usage(program, CacheTime::FiveMinutes), Ok(()));
+        let result = check_usage(program, CacheTime::FiveMinutes, USAGE_TIME, || false);
+        assert_eq!(result, Ok(()));
+    }
+
+    /// The answer is right, but the program does not end.
+    #[test]
+    fn usage_has_a_time_limit() {
+        let _turn = take_turns();
+        let folder = crate::common::folder("process_usage");
+        fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("claude.sh");
+        let original = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/claude.sh");
+        fs::copy(original, &program).unwrap();
+        let script = "echo $$ >\"$(dirname \"$0\")/id\"
+            echo 'You are currently using your subscription to power your Claude Code usage'
+            echo 'Current session: 3% used'
+            sleep 1000";
+        fs::write(folder.join("usage.sh"), script).unwrap();
+        let start = Instant::now();
+        let limit = Duration::from_secs(2);
+        let error = check_usage(&program, CacheTime::FiveMinutes, limit, || false).unwrap_err();
+        assert!(error.contains("no complete answer in 2 seconds"), "{error}");
+        assert!(error.contains("Current session"), "{error}");
+        assert!((limit..USAGE_TIME).contains(&start.elapsed()));
+        let id = fs::read_to_string(folder.join("id")).unwrap();
+        assert!(!is_running(
+            Pid::from_raw(id.trim().parse().unwrap()).unwrap()
+        ));
     }
 
     #[test]
