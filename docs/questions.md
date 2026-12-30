@@ -65,14 +65,16 @@ If the solver gave two opposite answers about a rule, the file with its stored p
 
 **Recommendation:** a. A contradiction means that something is wrong with the prover or the solver, and `cargo test` is what everybody runs.
 
-### Q255: two details of the limits for agents
+### Q255: three details of the limits for agents
 
 **Waits for it:** the end of [the first attacks](https://github.com/jso8910/verified-backend/pull/63), from about 13:00 on 30 December.
 
 1. **One attempt that is too long for the list.** You decided that `work_list` shows only the newest attempts at an entry that fit into 100,000 characters (Q241). A submission has at most 64 KiB, but in the answer, each quotation mark becomes two characters. So one submission with 60,000 of them is longer than the limit, and the list then shows no attempts at all, only how many it left out (the reviewer tried it). (a) Such an attempt is shortened, with a note that says so, and the older ones that fit are still shown. (b) It is skipped, and the older ones that fit are shown. (c) As it is now.
 2. **Spaces that are not the normal one,** such as U+00A0, the space without a line break. You decided that rule files refuse control characters and invisible characters (Q243). These spaces look like a normal one, and the change refuses them too. (a) They stay refused. (b) They are allowed in comments.
 
-**Recommendation:** 1 b, because it is simple, and nobody writes such an attempt except as an attack. 2 a, because nobody can tell them from a normal space.
+3. **The name of the tool that an agent calls.** You decided that all arguments of a call together have at most 128 KiB (Q242), and did not mention the name. An unknown name of up to 4 MiB therefore goes into the log. (a) The name counts for the 128 KiB too. (b) It gets a limit of its own, such as 100 characters.
+
+**Recommendation:** 1 b, because it is simple, and nobody writes such an attempt except as an attack. 2 a, because nobody can tell them from a normal space. 3 a, because it needs no second limit.
 
 ### Q256: when does the random tester stop for a narrow condition?
 
