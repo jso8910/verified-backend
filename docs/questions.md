@@ -60,7 +60,7 @@ An agent can write `use NAME VALUE ...` for a fact of its own. The prover has on
 
 If two answers about a rule contradict each other, [one of them is a mistake of the tool](decisions.md#stored-proofs), and `vb prove` saves this at once. Every other answer is saved at the end. So if the program is killed, a first "wrong" is lost. If the rule is then proved in the next run, nobody notices that the two answers contradict each other. The review of the stored proofs tried this by killing the program.
 
-- **a) "Wrong", and "may move the stack pointer", are saved at once too.** These answers are rare, so this costs nearly no time.
+- **a) "Wrong" and `not-sp`** (the result must not go into the stack pointer) **are saved at once too.** These answers are rare, so this costs nearly no time.
 - b) It stays as it is.
 
 **Recommendation:** a.
