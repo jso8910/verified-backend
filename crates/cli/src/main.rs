@@ -17,6 +17,8 @@
 //! answers the tools for a client. It ends when its input ends.
 //! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
 //! real LLM. It prints the report. The name of this command is only a proposal.
+//! `vb run search <isa> <run> [--continue] [--seconds <limit>]` starts or continues a run with
+//! only the search, without an LLM. It ends the run, and prints and saves its report.
 //! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only
 //! with rules can they compile programs. Each rule must have a valid proof beside the
 //! rule file, and come from a run. `--allow-hand-written` and `--allow-unproved` are for
@@ -179,6 +181,13 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 Options::parse(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
             with_model_within(isa, question_limit, |model, _| {
                 let report = options.run(model, name).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{report}")?;
+                Ok(())
+            })
+        }
+        [run::COMMAND, "search", isa, name, options @ ..] => {
+            with_model_within(isa, question_limit, |model, _| {
+                let report = run::search(model, name, options).map_err(Error::msg)?;
                 write!(std::io::stdout(), "{report}")?;
                 Ok(())
             })

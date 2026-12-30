@@ -27,6 +27,22 @@ None of the tools below has to be trusted, except the prover. A search with a mi
 
 Decided on 28 December 2026. Before an LLM starts, the tool searches for selection rules itself, with a short time limit for each entry. It tries all instructions, then short sequences, and proves the ones that do the same as the operation. For larger patterns, it goes the other way: it reads the meaning of each instruction as a pattern. The LLM gets the results, and whatever the search could not solve.
 
+**Built: the run with only the search.** `vb run search ISA RUN [--continue] [--seconds LIMIT]` needs no LLM, no server and no key ([decided](decisions.md#operations-that-one-instruction-can-do)). `LIMIT` is for the solver and one rule, in the search and in the proofs after it. Without the option, it is 60 seconds. The command ends the run for good, writes its rules to `rules/ISA/RUN`, and prints a report, which is also in `report.txt` beside the log. After an error or a stop, `--continue` goes on. It refuses a run that has agents, because it would end that one too. **Not built:** the runner does not search yet, so agents still start without the rules of the search, and `work_list` says `not_searched` to them.
+
+`Run::search` in `crates/harness/src/run/search.rs` does the work:
+
+1. It [searches](search.md), and writes the whole result to `search.json` beside the log. If a file is there already, it counts only with the same ISA, versions and time limit. A damaged one does not count either. Then the run searches again.
+2. It writes `searched` to the log. The line is the number of all rules that come from the search, like the line of the call for the rules of an agent. So the log shows where each rule comes from.
+3. It proves each rule again, several at once, like a rule of an agent. **Nothing in the saved file counts as proved.** If a rule is wrong now, or two answers contradict each other, the run ends for good, as when a run continues.
+4. It checks all proved rules together like `vb generate`. If they are refused, it looks for the shortest beginning of the list that is refused, leaves out the last rule of it, and tries again. Rules for copies are tried first, because others can need them. The compiler gets the rules in the order of the search.
+5. It writes `search_checked` with the rules that are left out and the reasons, and then `changed` with all others.
+
+A rule that is not proved in time is left out and named, and the run goes on. The limit of 50 rules for a submission does not hold here. The search must come before every other change of the rules. No lock is held while it searches and proves.
+
+After a stop, the next start does only what is missing: before `searched`, it reads the file if it is complete, and searches otherwise. Before `changed`, it proves the rules of the file again. After it, only the proofs for continuing are repeated.
+
+The report has the versions, limits and times, how many rules were found, taken and left out, the covered entries by group, what the search says about each open one, and every rule that was left out or not decided. It says that only single instructions were tried.
+
 Drescher and Engelke already [synthesize GlobalISel rules](attribution.md) with a solver and without an LLM. So the search is also the baseline that shows what the LLM adds.
 
 #### Tools
@@ -58,7 +74,7 @@ Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `r
 
 Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, from many threads. It knows nothing about LLMs, MCP or HTTP. [Decisions](decisions.md#details-of-the-selection-harness) has the reasons.
 
-**The log is all that a run has on disk:** `$VB_RUNS/RUN/log.jsonl`, or `~/Research/compiler/vb-runs/RUN/log.jsonl` if `VB_RUNS` is not set. Each line is a JSON object with its number, the time and an event:
+**The log is all that a run needs on disk:** `$VB_RUNS/RUN/log.jsonl`, or `~/Research/compiler/vb-runs/RUN/log.jsonl` if `VB_RUNS` is not set. Beside it, [the search](#the-search-runs-first) saves its result, so that it need not run again. Nothing trusts that file. Each line of the log is a JSON object with its number, the time and an event:
 
 | Event | When |
 |---|---|
@@ -66,7 +82,9 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `assigned` | An agent gets entries. They replace the ones that it had. |
 | `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as text, with the error that the agent gets and the [reason](#reasons-for-refusals). |
 | `refused` | A call is over a limit. The error that the agent gets, the [reason](#reasons-for-refusals) and the name of the limit, but not its text. |
-| `changed` | The rules change: the names of the removed rules, and the texts of the new ones |
+| `searched` | [The search](#the-search-runs-first) is complete, and its result is saved. With its versions, limit, numbers and time. The time is missing if the program was killed right after it had saved the result. |
+| `search_checked` | The rules of the search are proved again. With [the proofs](#times-and-methods-are-only-in-the-log), and the rules that are left out, with the reasons. |
+| `changed` | The rules change: the names of the removed rules, and the texts of the new ones. With the line of the call, or of `searched`. |
 | `answered` | The agent gets this answer. The line also has what the agent does not see: the time of the call, [the proofs](#times-and-methods-are-only-in-the-log), and the [reasons](#reasons-for-refusals) if the call was refused. |
 | `proved_again` | All rules are proved again before `ending`. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `contradicted` | Two answers about a rule contradict each other, or a rule that was proved before is wrong. With the text of the rule and both answers. The run never continues. |
@@ -126,7 +144,7 @@ If a rule was proved again with more time, only the last attempt is there.
 **What is missing,** besides the other two tools:
 
 - `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and takes no [intermediate steps](#intermediate-steps). `work_list` lists no facts.
-- A run does not [search](#the-search-runs-first) yet. So the field `search` of each entry in `work_list` always says `not_searched`, or `null` for the section `frame`.
+- A run with agents does not [search](#the-search-runs-first) yet. So the field `search` of each entry in `work_list` always says `not_searched`, or `null` for the section `frame`.
 - `check` cannot compare instructions with instructions. That comes later, and the answer says so.
 - The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
 - A limit for the size of an answer, except for the earlier submissions in `work_list` and for `check` with `run`.
@@ -538,6 +556,7 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
+  `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time.
   `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input and access. They say what each attack tries. The other kinds are not written yet.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
   **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.

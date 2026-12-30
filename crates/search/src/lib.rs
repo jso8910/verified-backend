@@ -13,13 +13,15 @@ mod found;
 mod instructions;
 pub mod judge;
 mod numbers;
+mod parallel;
 pub mod pattern;
 mod trial;
 
 use model::TargetModel;
 use rules::Rule;
 
-pub use found::{Compared, Found, LIMIT, Undecided, Versions, find};
+pub use found::{Compared, Found, LIMIT, TRIED, Undecided, Versions, find};
+pub use parallel::in_parallel;
 
 use pattern::{Pattern, by_shape};
 

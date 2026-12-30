@@ -82,6 +82,10 @@ impl<'m> Marked<'m> {
         &self.rule
     }
 
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// Whether the solver had no answer in time.
     pub fn is_late(&self) -> bool {
         matches!(self.stack_pointer, Some((Answer::Unknown(_), _)))
@@ -239,17 +243,17 @@ fn prove_again<'m>(
         let (result, proof) = prove(limit);
         Ok((result?, proof))
     };
-    with_more_time(limit, prove, is_late).map_err(|why| not_again(name, text, why))
+    with_more_time(limit, prove, is_late).map_err(|why| unproved(name, text, why))
 }
 
 /// What it means if a rule that was proved before is not proved now.
-fn not_again(name: &str, text: &str, why: NotProved) -> NotAgain {
+pub fn unproved(name: &str, text: &str, why: NotProved) -> NotAgain {
     match why {
         NotProved::Wrong(example) => NotAgain::Wrong(Contradiction {
             reason: format!(
                 "SERIOUS MISTAKE: the rule `{name}` was proved before, and now there is an \
                  example for which it is wrong. The prover is wrong, or somebody changed the \
-                 log. Do not try again, and tell the designer. The example: {example}"
+                 files of the run. Do not try again, and tell the designer. The example: {example}"
             ),
             rule: text.into(),
         }),
@@ -441,7 +445,7 @@ impl<'m> Rules<'m> {
                 |limit| mark(&text, limit),
                 |marked| marked.as_ref().is_ok_and(Marked::is_late),
             );
-            let marked = marked.map_err(|why| not_again(&name, &text, why))?;
+            let marked = marked.map_err(|why| unproved(&name, &text, why))?;
             questions.stack_pointer.extend(marked.question());
             let prove = |limit| prove(&marked, limit);
             let (rule, proof) = prove_again(settings.proof_limit, &name, &text, prove)?;

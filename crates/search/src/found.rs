@@ -16,6 +16,10 @@ use crate::{candidates, judge::judge, pattern::patterns};
 /// everything was decided on all eight ISAs, also on a very busy computer.
 pub const LIMIT: Duration = Duration::from_secs(60);
 
+/// What [`find`] compares with the operations, for the report of a run. It must say
+/// exactly what was tried.
+pub const TRIED: &str = "single instructions";
+
 /// The result of comparing every instruction of an ISA with every operation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {

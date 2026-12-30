@@ -14,6 +14,7 @@ use std::{
 
 use prover::{Method, Times};
 use rules::Rule;
+use search::{Found, Versions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -78,6 +79,12 @@ pub enum Event {
         refused: BTreeSet<Reason>,
         limit: Limit,
     },
+    /// The search for rules without an LLM is complete, and its result is saved beside the
+    /// log. Its rules get the number of this line.
+    Searched(Searched),
+    /// The rules of the search are proved again, and the ones that the compiler can use
+    /// together are chosen. They are in the next [`Self::Changed`].
+    SearchChecked(SearchChecked),
     /// All rules are proved again, because the run is about to end, or stops before that.
     ProvedAgain(Questions),
     /// The rules changed. Only [`crate::proved`] writes this.
@@ -113,6 +120,53 @@ pub enum Event {
     },
     /// Only the program that starts the agents writes and reads this. No tool shows it.
     Runner(RunnerEvent),
+}
+
+/// The numbers of a search. The saved file has the rest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Searched {
+    pub versions: Versions,
+    /// For the solver and one candidate.
+    pub limit_seconds: u64,
+    pub patterns: usize,
+    pub proved: usize,
+    pub undecided: usize,
+    /// `None` if the program was killed right after it had saved the result. Then nobody
+    /// knows the time any more.
+    pub milliseconds: Option<u64>,
+}
+
+impl Searched {
+    pub fn new(found: &Found, milliseconds: Option<u64>) -> Self {
+        let compared = found.compared.iter();
+        Self {
+            versions: found.versions.clone(),
+            limit_seconds: found.limit_seconds,
+            patterns: found.compared.len(),
+            proved: found.rules().count(),
+            undecided: compared.map(|compared| compared.undecided.len()).sum(),
+            milliseconds,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SearchChecked {
+    pub left_out: Vec<LeftOut>,
+    #[serde(flatten)]
+    pub questions: Questions,
+    /// The limit for each proof.
+    pub proof_seconds: f64,
+    /// For the proofs and the choice.
+    pub milliseconds: u64,
+}
+
+/// A rule of the search that is not in the run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    /// Its text.
+    pub rule: String,
+    pub reason: String,
 }
 
 /// Two answers about a rule that cannot both be right.
