@@ -808,6 +808,18 @@ Codex agents, until 30 December 2026, 17:00 Central time. Passed on by vb-adviso
 - At most two at once, beside the three writers and two reviewers. None runs after 17:00 on 30 December.
 - Advice of vb-advisor, which the coordinator follows: nothing new starts above 60% of Codex's 5-hour limit, and running work stops at 85%. Small parts with a clear end, that need little computing. Not the prover, not what decides whether a rule is accepted, and no merges. Each gets its own worktree, its sandbox stays on, it has no GitHub credentials, and a Claude agent reviews its work.
 
+A server for long tests. Passed on by vb-advisor, and checked in its transcript (29 December, 22:49). The start of the first message ("yes do that.") is left out:
+
+> have it make a folder for verified-backend, install tools, etc. just make sure we dont use too much disc space if there's a limit
+>
+> then work towards moving tasks from here to the server and let me know when there's progress
+
+> have it use a low effort agent to set up the server and manage it
+
+- The designer also agreed to these limits: at most 32 of its 128 threads for all jobs together, always with `nice -n 19`, and less or nothing if others need it. Only tests and the builds that they need run there, and all agents stay on this computer. Only the public repositories go there, and no credentials or keys. Only our own files are deleted. No admin rights, and no login to other machines.
+- The agent that manages it comes in addition to the three writers and two reviewers. It writes no code of the tool.
+- The name of the server and of the account never go into git, because this repository is public. They are in `target/agent-tasks/server/login`.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
