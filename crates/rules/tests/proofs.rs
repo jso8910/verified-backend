@@ -315,10 +315,6 @@ fn registers_that_need_two_values() {
               ADD rd=$a -> $new ra=$b rb=$c
               ORI rd=r5 ra=$new imm=0
 
-            select into_a_value
-              (sub (sub (sub $a r5) $b) $c)
-              ADD rd=$a -> $dst ra=$b rb=$c
-
             select same
               (sub (sub (sub r5 r5) $b) $c) -> r5
               ADD rd=r5 -> r5 ra=$b rb=$c"
@@ -476,6 +472,16 @@ fn registers_beside_implicit_ones() {
     passes(
         writes(sum.clone()),
         "select sum\n (add $a $b) -> r5\n ADD rd=$t ra=$a rb=$b",
+    );
+    // A result that replaces an operand is not in a register that the instruction still
+    // reads.
+    let (mut machine, abi) = toymin();
+    let taken = add(a.clone(), read_fixed_register(Register(5), 4, 32));
+    let difference = sub(read_register_field("rd", 32), taken);
+    instruction(&mut machine, "xori").effects = vec![write_rd(difference)];
+    passes(
+        (machine, abi),
+        "select replaced\n (sub $a (add $b r5))\n XORI rd=$a -> $dst ra=$b imm=0",
     );
     // The rule itself puts both into one.
     is_wrong(
