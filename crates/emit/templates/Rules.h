@@ -31,6 +31,7 @@
 namespace llvm {
 class MachineMemOperand;
 class MCInstrDesc;
+class TargetInstrInfo;
 } // namespace llvm
 
 namespace llvm::@ID@ {
@@ -255,7 +256,7 @@ public:
   static bool covers(RuleOp Op);
 
   /// The branch with the opposite condition that can have these operands, or 0.
-  static unsigned oppositeBranch(unsigned Opcode,
+  static unsigned oppositeBranch(const TargetInstrInfo &TII, unsigned Opcode,
                                  ArrayRef<MachineOperand> Operands);
 
   /// Whether a branch can go this far from its start.
@@ -276,7 +277,8 @@ private:
   Node opposite(Node Comparison);
   bool match(const Rule &R, unsigned Index, Node N, Match &M);
   /// Puts each value that the rule's replacement uses more than once in a
-  /// register. Returns false if that is not possible.
+  /// register. If the pattern has a `select`, also those that it uses once.
+  /// Returns false if that is not possible.
   bool shareValues(const Rule &R, Match &M);
   Node replacement(const Rule &R, unsigned Index, const Match &M);
   /// Inserts the rule's instructions. Slots has the registers that are known.

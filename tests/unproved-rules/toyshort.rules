@@ -296,3 +296,58 @@ select index_of_4
   SRLI rd=$b -> $far shamt=5
   SLLI rd=$far -> $outside shamt=2
   ADD rd=$index -> $dst rs=$outside
+
+; Uses `$a` and `$b` once, for the test of a value that a `select` does not
+; choose.
+rewrite select_once
+  (select (lts (xor $t 343) 0) $a $b)
+  (add (and $a (shrs $t 31)) (and $b (xor (shrs $t 31) -1)))
+
+; Fits a part of the replacement above. For a shift by 32 or more, the result is
+; undefined, and this one is not 0 where the other rules for `and` give 0.
+select masked_shl
+  (and (shl $b $c) (xor (shrs $t 31) -1))
+  SLL rd=$b -> $shifted rs=$c
+  SRAI rd=$t -> $sign shamt=31
+  OR rd=$shifted -> $either rs=$sign
+  XOR rd=$either -> $kept rs=$sign
+  SRLI rd=$c -> $far shamt=5
+  ADD rd=$kept -> $dst rs=$far
+
+; Both branch in the same cases, so neither is the opposite of the other.
+select branch_lts_is_0
+  (branch (eq (lts $a $b) 0) @l)
+  CMP rs=$a rb=$b
+  BGE target=@l
+
+select branch_ges_is_not_0
+  (branch (ne (ges $a $b) 0) @l)
+  CMP rs=$a rb=$b
+  BGE target=@l
+
+; These two are opposites, but only the second one needs a register in between. So the
+; compiler cannot turn the first one around.
+select branch_ne_is_0
+  (branch (eq (ne $a $b) 0) @l)
+  CMP rs=$a rb=$b
+  BEQ target=@l
+
+select branch_ne_is_not_0
+  (branch (ne (ne $a $b) 0) @l)
+  ADDI rd=$a -> $copy imm=0
+  CMP rs=$copy rb=$b
+  BNE target=@l
+
+; These two are opposites, but only for the constant that the second one allows.
+select branch_moved_eq
+  (branch (eq (add $a 85) #c) @l)
+  ADDI rd=$a -> $moved imm=85
+  CMPI rs=$moved imm=c
+  BEQ target=@l
+
+select branch_moved_ne
+  (branch (ne (add $a 85) #c) @l)
+  if c == 0
+  ADDI rd=$a -> $moved imm=85
+  CMPI rs=$moved imm=0
+  BNE target=@l

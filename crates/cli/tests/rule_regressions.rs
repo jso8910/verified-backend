@@ -7,7 +7,7 @@ mod rule_queries;
 #[path = "mc/tools.rs"]
 mod tools;
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use cli::with_model;
 use model::TargetModel;
@@ -240,7 +240,8 @@ fn fixture(model: &TargetModel) -> (RuleSet, Queries) {
 #[ignore = "writes the toyshort target for the two LLVM checks"]
 fn generate_rule_regression_target() -> anyhow::Result<()> {
     with_model(ISA, |model, machine_number| {
-        let (set, _) = fixture(model);
+        let (mut set, _) = fixture(model);
+        prover::mark(model, &mut set, Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
         let files = emit::emit(model, machine_number, Some(&set)).map_err(anyhow::Error::msg)?;
         let output = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/rule-regression-targets")
