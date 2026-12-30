@@ -227,9 +227,9 @@ impl<'a> Job<'a> {
         let is_budget_used = loop {
             let progress = Progress::new(&run.runner_events()?);
             let before = weights.of(progress.tokens(|_| true));
-            // The rules may be fixed already.
-            if progress.is_finishing {
-                break before >= self.settings.budget;
+            // The rules may be fixed already. A larger budget does not change that.
+            if let Some(is_budget_used) = progress.finishing {
+                break is_budget_used;
             }
             match work(&run)? {
                 Ok(()) => break false,
@@ -250,7 +250,7 @@ impl<'a> Job<'a> {
                 }
             }
         };
-        run.record_runner(RunnerEvent::Finishing)?;
+        run.record_runner(RunnerEvent::Finishing { is_budget_used })?;
         let missing = run.finish(self.rules)?;
         let progress = Progress::new(&run.runner_events()?);
         let list = run.work_list()?;

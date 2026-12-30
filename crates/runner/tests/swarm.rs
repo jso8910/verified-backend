@@ -1018,7 +1018,7 @@ fn with_whole_run(mut test: Test) -> Test {
 /// is killed, and a budget that is used up.
 #[test]
 fn a_whole_run() {
-    let test = with_whole_run(Test::new(WHOLE, 3));
+    let mut test = with_whole_run(Test::new(WHOLE, 3));
     let begin = print(&[begun("session")]);
     // The first agent learns from its mistakes.
     let first = [
@@ -1130,7 +1130,8 @@ fn a_whole_run() {
     assert!(!test.log().contains("Bearer"));
     assert!(!test.folder.join(RUN).join("agents").exists());
 
-    // Nothing starts after the end, and the report stays the same.
+    // Nothing starts after the end, and the report stays the same, also with more budget.
+    test.settings.budget = 1e9;
     assert_eq!(test.resume().unwrap(), outcome);
     assert!(test.seen(THIRD, 2, "id").is_none());
 }

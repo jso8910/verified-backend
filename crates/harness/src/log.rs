@@ -173,7 +173,10 @@ pub enum RunnerEvent {
     /// All agents were stopped before their work was done.
     Stopped { reason: String },
     /// No agent starts any more. What remains is to end the run.
-    Finishing,
+    Finishing {
+        /// Otherwise, agents worked on all groups.
+        is_budget_used: bool,
+    },
 }
 
 /// What is known about the tokens of an agent.

@@ -20,8 +20,8 @@ pub struct Progress {
     pub waits: Waits,
     /// The processes whose last message had impossible numbers.
     pub wrong_ends: usize,
-    /// Agents could change nothing any more.
-    pub is_finishing: bool,
+    /// Agents could change nothing any more. Whether the budget was the reason.
+    pub finishing: Option<bool>,
 }
 
 /// What stays the same during a run, so that its results can be compared.
@@ -151,7 +151,7 @@ impl Progress {
                 self.last_pause = Some(until);
             }
             RunnerEvent::Unpaused => self.pause = None,
-            RunnerEvent::Finishing => self.is_finishing = true,
+            RunnerEvent::Finishing { is_budget_used } => self.finishing = Some(is_budget_used),
             RunnerEvent::Compared { is_possible, .. } => {
                 self.wrong_ends += usize::from(!is_possible);
             }
