@@ -142,6 +142,12 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
+| [Q259](questions.md#q259-may-run-refuse-an-instruction-whose-effects-are-not-all-described) | The merge of `run` |
+| [Q260](questions.md#q260-how-does-a-proof-in-steps-name-the-facts-that-the-prover-already-has), [Q261](questions.md#q261-may-a-step-say-something-about-memory-from-before-the-rule) | Later pieces of B9 |
+| [Q263](questions.md#q263-three-details-of-the-build-for-trials) | The merge of B1's second half |
+| [Q264](questions.md#q264-may-a-step-name-sp-and-registers-that-never-change) | The merge of helper facts, [#65](https://github.com/jso8910/verified-backend/pull/65) |
+| [Q265](questions.md#q265-does-vb-prove-save-wrong-at-once) | Nothing yet |
+| [Q262](questions.md#q262-does-the-list-of-an-entrys-rules-get-a-limit-too) | The first full run |
 
 ## 3. Instructions
 

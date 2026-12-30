@@ -565,7 +565,7 @@ On 30 December 2026, with the designer's permission (Q224). Haiku 5.5 with mediu
 
 | | |
 |---|---|
-| Entries | 54 of 54 required ones, and 10 optional comparisons |
+| Entries | 54 of 54 required ones, and 10 optional comparisons. The runner gave these out because they do not work before there are rules for branches. [Only optional entries for which the search finds an instruction](decisions.md#details-of-the-selection-harness) should be given out. This is being corrected |
 | Rules | 72, and 48 of them would be enough. The hand-written file has 51 |
 | Weighted tokens | 526,098 of 5,000,000 |
 | Cost at API prices | 5.3 cents |
