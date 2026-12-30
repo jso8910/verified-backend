@@ -133,7 +133,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None at the moment.
+| Question | Blocks |
+|---|---|
+| [Q171](questions.md#waiting-for-an-answer), other registers for each instruction in the random tester | Nothing yet. It would follow after the corrections of the prover |
 
 ## 3. Instructions
 
