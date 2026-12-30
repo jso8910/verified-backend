@@ -16,8 +16,10 @@ object = { version = "0.41", default-features = false, features = ["read_core", 
 prover = { path = "crates/prover" }
 rand = "0.10.2"
 rules = { path = "crates/rules" }
+search = { path = "crates/search" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 sim = { path = "crates/sim" }
 toy-isas = { path = "crates/toy-isas" }
 isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "53729834bf37450d2a103557e800bc8b66ecdea7" }

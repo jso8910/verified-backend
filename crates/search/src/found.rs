@@ -1,0 +1,214 @@
+//! What a search has found, for people, for the work list and for a run that
+//! continues later.
+use std::{collections::HashMap, fmt, num::NonZero, thread, time::Duration};
+
+use model::TargetModel;
+use rules::{
+    Rule, RuleSet,
+    work_list::{Search, SearchState, WorkList},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{candidates, judge::judge, pattern::patterns};
+
+/// The result of comparing every instruction of an ISA with every operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    pub isa: String,
+    pub versions: Versions,
+    /// For the solver and one candidate.
+    pub limit_seconds: u64,
+    pub compared: Vec<Compared>,
+}
+
+/// What the result depends on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Versions {
+    /// The revision of `isa-spec`. `None` if it is a folder on this computer, which
+    /// can change at any time.
+    pub specification: Option<String>,
+    /// A hash of the source code that can change the result, and of the versions of
+    /// all libraries.
+    pub tool: String,
+}
+
+/// The result for one pattern.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compared {
+    pub pattern: String,
+    /// The text of each proved rule. Whoever uses one must prove it again.
+    pub proved: Vec<String>,
+    pub undecided: Vec<Undecided>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undecided {
+    pub rule: String,
+    pub reason: String,
+}
+
+impl Versions {
+    pub fn current() -> Self {
+        let specification = env!("VB_SPECIFICATION");
+        Self {
+            specification: (!specification.is_empty()).then(|| specification.into()),
+            tool: env!("VB_TOOL").into(),
+        }
+    }
+}
+
+/// Compares every instruction with every operation of the catalogue, and proves the
+/// matches. `limit` is for the solver and one candidate. Uses all processors.
+///
+/// An error means that the prover or the random tester has a mistake.
+pub fn find(model: &TargetModel, limit: Duration) -> Result<Found, String> {
+    let patterns = patterns();
+    let (candidates, _) = candidates(model, &patterns);
+    let threads = thread::available_parallelism().map_or(1, NonZero::get);
+    let judged = judge(model, candidates, limit, threads)?;
+
+    let mut names = HashMap::new();
+    let mut text = |mut rule: Rule| {
+        // Rule files allow each name once.
+        let count = names.entry(rule.name.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            rule.name += &format!(".{count}");
+        }
+        rule.text(model)
+    };
+    let compared = patterns.iter().zip(judged).map(|(pattern, judged)| {
+        let undecided = judged.undecided.into_iter();
+        Compared {
+            pattern: pattern.node.text(model),
+            proved: judged.proved.into_iter().map(&mut text).collect(),
+            undecided: undecided
+                .map(|(rule, reason)| Undecided {
+                    rule: text(rule),
+                    reason,
+                })
+                .collect(),
+        }
+    });
+    Ok(Found {
+        isa: model.machine.name.clone(),
+        versions: Versions::current(),
+        limit_seconds: limit.as_secs(),
+        compared: compared.collect(),
+    })
+}
+
+impl Found {
+    /// Text that [`Self::read`] understands.
+    pub fn save(&self) -> String {
+        let text = serde_json::to_string_pretty(self);
+        text.expect("it has only texts and numbers") + "\n"
+    }
+
+    /// Reads a saved result. `None` if it is of another ISA, of another version of the
+    /// specification or the tool, or of a specification without a version. Then the
+    /// search must run again.
+    pub fn read(text: &str, isa: &str) -> Result<Option<Self>, String> {
+        let found: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        let is_current = found.isa == isa
+            && found.versions == Versions::current()
+            && found.versions.specification.is_some();
+        Ok(is_current.then_some(found))
+    }
+
+    /// Every proved rule.
+    pub fn rules(&self) -> impl Iterator<Item = &str> {
+        let compared = self.compared.iter();
+        compared.flat_map(|compared| compared.proved.iter().map(String::as_str))
+    }
+
+    /// Says at each entry of a work list what one instruction can do for it.
+    pub fn add_to(&self, model: &TargetModel, list: &mut WorkList) -> Result<(), String> {
+        let instructions = |rules: &mut dyn Iterator<Item = &str>| {
+            let mut names: Vec<String> = vec![];
+            for text in rules {
+                for rule in RuleSet::parse(model, text)?.rules {
+                    for step in rule.steps() {
+                        let name = &model.syntax.forms[step.form].form.name;
+                        if !names.contains(name) {
+                            names.push(name.clone());
+                        }
+                    }
+                }
+            }
+            Ok::<_, String>(names)
+        };
+        for entry in &mut list.entries {
+            let Some(search) = &mut entry.search else {
+                continue;
+            };
+            let compared = self.compared.iter();
+            let general = compared.filter(|c| entry.served_by.contains(&c.pattern));
+            let general: Vec<_> = general.collect();
+            if general.is_empty() {
+                return Err(format!("the search has no pattern for {}", entry.name));
+            }
+            let proved = general.iter().flat_map(|c| &c.proved);
+            let proved = instructions(&mut proved.map(String::as_str))?;
+            let undecided = general.iter().flat_map(|c| &c.undecided);
+            let undecided = instructions(&mut undecided.map(|u| u.rule.as_str()))?;
+
+            // Patterns of the same operation, with other operands.
+            let heads: Vec<_> = entry.served_by.iter().map(|p| head(p)).collect();
+            let special = self.compared.iter().filter(|compared| {
+                let head = head(&compared.pattern);
+                head.is_some()
+                    && heads.contains(&head)
+                    && !entry.served_by.contains(&compared.pattern)
+            });
+            let special = special.flat_map(|c| &c.proved);
+            let mut special = instructions(&mut special.map(String::as_str))?;
+            special.retain(|name| !proved.contains(name));
+
+            let (state, instructions) = match (&proved[..], &undecided[..]) {
+                ([], []) => (SearchState::NothingFits, vec![]),
+                ([], _) => (SearchState::OutOfTime, undecided),
+                _ => (SearchState::Found, proved),
+            };
+            *search = Search {
+                state,
+                instructions,
+                only_with_numbers: special,
+            };
+        }
+        Ok(())
+    }
+}
+
+/// The operations of a pattern with registers, without their operands. A pattern
+/// without a register has no version for any registers.
+fn head(pattern: &str) -> Option<&str> {
+    let operand = pattern.find(['$', '#'])?;
+    pattern.contains('$').then(|| &pattern[..operand])
+}
+
+/// A rule file. Everything besides the proved rules is a comment.
+impl fmt::Display for Found {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let undecided = || self.compared.iter().flat_map(|c| &c.undecided);
+        writeln!(
+            f,
+            "; What single instructions of {} can do. {} rules are proved. {} candidates were \
+             not decided, with {} seconds for each.",
+            self.isa,
+            self.rules().count(),
+            undecided().count(),
+            self.limit_seconds
+        )?;
+        for rule in self.rules() {
+            write!(f, "\n{rule}")?;
+        }
+        for Undecided { rule, reason } in undecided() {
+            writeln!(f, "\n; Not decided: {}", reason.replace('\n', " "))?;
+            for line in rule.lines() {
+                writeln!(f, "; {line}")?;
+            }
+        }
+        Ok(())
+    }
+}
