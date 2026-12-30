@@ -226,6 +226,16 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     let variable = tools.write("thread-local.ll", "@x = thread_local global i32 0\n");
     let message = "thread-local variables are not supported: x";
     assert_error(&tools.llc(&["-o", "-"], &variable), message);
+    // Another file defines this one.
+    let used = "@x = external thread_local global i32\n@p = global ptr @x\n";
+    let used = tools.write("used-thread-local.ll", used);
+    assert_error(&tools.llc(&["-o", "-"], &used), message);
+
+    // An intrinsic function that only some targets have.
+    let pointer = "define ptr @f() {\n%p = call ptr @llvm.thread.pointer.p0()\nret ptr %p\n}\n";
+    let run = tools.llc(&["-o", "-"], &tools.write("intrinsic.ll", pointer));
+    assert_clear_error(&run, "in function 'f': this operation is not supported: ");
+    assert_clear_error(&run, "@llvm.thread.pointer");
 
     // Some sanitizers only declare one, and nothing uses it.
     let unused = "int f(int x) { return x; }";
