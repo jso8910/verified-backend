@@ -19,15 +19,16 @@ ulimit -c 0
 mkdir -p "$1"
 out=$(realpath "$1")
 shift
-cargo build --quiet --package cli --bin vb --example trial-variants
-target=${CARGO_TARGET_DIR:-target}/debug
+# The search for the sets is slow without optimization.
+cargo build --quiet --release --package cli --bin vb --example trial-variants
+target=${CARGO_TARGET_DIR:-target}/release
 [[ $# -gt 0 ]] || read -ra known < <("$target/vb" list | tr '\n' ' ')
 isas=("$@" "${known[@]}")
 name=${VB_BUILD:-$(basename "$PWD")}
 root=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}
 embench=${VB_EMBENCH:-$HOME/Research/compiler/embench/embench-iot}
 export embench out
-rm -rf "$out"/{asm,libraries,final,trial,result}
+rm -rf "$out"/{asm,bitcode,names,libraries,final,trial,result,again}
 # Embench's board.c and chip.c are no programs: they need a config.h that nobody has here.
 mapfile -t files < <(find "$embench/src" "$embench/support" tests/c tests/embench -name '*.c' \
     ! -path "$embench/support/board.c" ! -path "$embench/support/chip.c" | sort)
@@ -39,7 +40,7 @@ compile() {
     local tool=$1 to=$2 file=$3 code=0
     shift 3
     local input=(-std=gnu17 -ffreestanding -fno-crash-diagnostics -w -Itests/libc/include
-        "-I$embench/support" -DWARMUP_HEAT=1 -DGLOBAL_SCALE_FACTOR=1 -S)
+        "-I$embench/support" -DWARMUP_HEAT=1 -DGLOBAL_SCALE_FACTOR=1)
     [[ $tool == */clang ]] || input=()
     timeout 120 prlimit --core=0 --data=4294967296 "$tool" "${input[@]}" "$@" \
         -o "$to" "$file" 2>"$to.err" || code=$?
@@ -57,7 +58,7 @@ assembly() {
     local bin=$root/build/$1/bin set=$2 side=$3 directory id triple to level levels rules
     for directory in "$out/${1#"$name-"}"/*/; do
         id=$(basename "$directory")
-        triple=$(sed -n 's/^.*TestFile("\(.*\)-test-rules".*/\1/p' "$directory/Rules.cpp")
+        triple=$(triple_of "${directory#"$out/"}")
         rules=()
         [[ $# -lt 4 ]] || rules=("-$triple-rules=$4/$id.so")
         levels=("-O0" "-O2" "-Os" "-O2 -mllvm -$triple-test-reach=256" "-O2 -mllvm -$triple-test-seed=1")
@@ -67,19 +68,40 @@ assembly() {
             # shellcheck disable=SC2086 # several options
             printf '%s\0' "${files[@]}" | xargs -0 -P6 -I{} bash -c \
                 'file=$1 to=$2 tool=$3; shift 3; compile "$tool" "$to/$(tr / _ <<<"$file").s" "$file" "$@"' \
-                _ {} "$to" "$bin/clang" "--target=$triple" ${levels[level]} ${rules[@]+-mllvm "${rules[@]}"}
+                _ {} "$to" "$bin/clang" -S "--target=$triple" ${levels[level]} ${rules[@]+-mllvm "${rules[@]}"}
+            has_all "$to"
         done
-        # As in a trial: saved bitcode, which one compiler wrote for all.
+        # As in a trial, from saved bitcode.
         to=$out/asm/$set/$side/$id/llc
-        mkdir -p "$to" "$out/bitcode/$id"
-        if [[ $set/$side == few/final ]]; then
-            printf '%s\0' "${files[@]}" | xargs -0 -P6 -I{} bash -c \
-                'compile "$2" "$1/$(tr / _ <<<"$3").bc" "$3" "${@:4}"' \
-                _ "$out/bitcode/$id" "$bin/clang" {} "--target=$triple" -O2 -emit-llvm
-        fi
+        mkdir -p "$to"
+        has_all "$out/bitcode/$id"
         find "$out/bitcode/$id" -name '*.bc' -print0 | xargs -0 -P6 -I{} bash -c \
             'compile "$2" "$1/$(basename "$3").s" "$3" "${@:4}"' \
             _ "$to" "$bin/llc" {} -O2 "${rules[@]}"
+        has_all "$to"
+    done
+}
+
+# FOLDER: must have one output for each program.
+has_all() {
+    local count
+    count=$(find "$1" -type f -size +0 | wc -l)
+    [[ $count == "${#files[@]}" ]] || { echo "$1: $count of ${#files[@]} files" >&2; exit 1; }
+}
+
+# The bitcode of all programs, which is the same for all compilers with these targets.
+# The final compiler writes it, because it needs no library.
+bitcode() {
+    local directory id triple
+    for directory in "$out"/final/*/; do
+        id=$(basename "$directory")
+        triple=$(triple_of "final/$id")
+        mkdir -p "$out/bitcode/$id"
+        printf '%s\0' "${files[@]}" | xargs -0 -P6 -I{} bash -c \
+            'compile "$2" "$1/$(tr / _ <<<"$3").bc" "$3" "${@:4}"' \
+            _ "$out/bitcode/$id" "$root/build/$name-final/bin/clang" {} "--target=$triple" \
+            -O2 -c -emit-llvm
+        has_all "$out/bitcode/$id"
     done
 }
 
@@ -112,13 +134,13 @@ compare() {
     done
 }
 
-# ID: the triple of a target for trials.
-triple_of() { sed -n 's/^.*TestFile("\(.*\)-test-rules".*/\1/p' "$out/trial/$1/Rules.cpp"; }
+# FOLDER: the triple of a target, by its folder in OUT.
+triple_of() { sed -n 's/^.*TestFile("\(.*\)-test-rules".*/\1/p' "$out/$1/Rules.cpp"; }
 
 # ID [LIBRARY]: compiles a small program with Clang for trials.
 small() {
     local triple bin=$root/build/$name-trial/bin
-    triple=$(triple_of "$1")
+    triple=$(triple_of "trial/$1")
     echo 'int f(int a, int b) { return a < b ? a + 1 : b; }' >"$out/small.c"
     "$bin/clang" "--target=$triple" -O2 -S -o /dev/null "$out/small.c" \
         ${2+-mllvm "-$triple-rules=$2"} 2>&1
@@ -141,9 +163,18 @@ refused() {
     grep -qF -e "$1" <<<"$text" || { printf '%s: expected "%s", got: %s\n' "$id" "$1" "$text" >&2; exit 1; }
 }
 
-variants() { "$target/examples/trial-variants" "$@" "${isas[@]}"; }
+# COMMAND ARGUMENT...
+variants() { "$target/examples/trial-variants" "$1" "$out/names" "${@:2}" "${isas[@]}"; }
+final() {
+    variants final "$1" "$out/final"
+    build final
+    [[ $1 != few ]] || bitcode
+    assembly "$name-final" "$1" final
+}
 build() { scripts/build-llvm.sh --targets "$out/$1" "$name-$1" clang llc; }
 
+variants choose
+final few
 variants trial few "$out/trial"
 build trial
 mapfile -t ids < <(cd "$out/trial" && printf '%s\n' *)
@@ -177,11 +208,7 @@ for set in all few; do
     variants library "$set" "$out/trial" "$root/build/$name-trial" "$out/libraries/later-$set"
     assembly "$name-trial" "$set" later "$out/libraries/later-$set"
 done
-for set in few turned required known all; do
-    variants final "$set" "$out/final"
-    build final
-    assembly "$name-final" "$set" final
-done
+for set in turned required known all; do final "$set"; done
 for set in few turned required known; do compare "$set" trial; done
 for set in all few; do compare "$set" later; done
 # Without a difference between the sets, the comparison would show nothing.
