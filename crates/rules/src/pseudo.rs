@@ -7,7 +7,7 @@ use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
 
 use crate::{
-    Node, Operand, Place, Rule, Slots,
+    Node, Operand, Place, RESULT, Rule, Slots,
     registers::{Overlap, Registers},
 };
 
@@ -38,6 +38,12 @@ impl Pseudo {
     pub fn new(model: &TargetModel, rule: &Rule, slots: &Slots, regs: &Registers) -> Option<Self> {
         rule.is_pseudo(model)
             .then(|| Self::analyze(model, rule, slots, regs))
+    }
+
+    /// How many registers LLVM reserves for it besides those of the pattern and of the
+    /// result, without fixed ones.
+    pub fn additional(&self) -> usize {
+        self.outs.iter().filter(|out| out.name != RESULT).count()
     }
 
     fn analyze(model: &TargetModel, rule: &Rule, slots: &Slots, regs: &Registers) -> Self {

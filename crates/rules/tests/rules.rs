@@ -1710,6 +1710,16 @@ fn additional_registers_are_those_at_the_same_time() {
         // `rd` must not be `rm`, but it can be `rs`.
         ("t=a+a; MUL rd=$dst rm=$t rs=$b", 1),
         ("t=a+a; MUL rd=$dst rm=$b rs=$t", 0),
+        // `$v` can only take the place of `$t`, so `$t` must leave the result's to
+        // `$u`.
+        ("t=a+a; u=b+b; v=t+b; MUL rd=$dst rm=$v rs=$u", 1),
+        // In a pseudo-instruction, LLVM reserves one for each value, except if the
+        // result replaces it in the same operand.
+        ("t=a+a; CMP_R rn=$t rm=$b; ADC_R rd=$dst rn=$t rm=$b", 1),
+        (
+            "t=a+a; u=t+t; CMP_R rn=$u rm=$b; ADC_R rd=$dst rn=$u rm=$b",
+            2,
+        ),
         // The old value is in the register of the result before `$t` is read.
         (
             "t=a+a; u=b+b; CMP_R rn=$a rm=$b; ADD_R_COND rd=$u -> $dst rn=$t rm=$b cond=eq",

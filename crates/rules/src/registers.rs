@@ -24,7 +24,7 @@ use isa_spec::isa_specification::ArchitecturalRegister;
 use model::{TargetModel, Write};
 use rand::{RngExt, rngs::StdRng, seq::IndexedRandom};
 
-use crate::{Node, Operand, Place, RESULT, Rule};
+use crate::{Node, Operand, Place, RESULT, Rule, pseudo::Pseudo};
 
 /// The register of each value that a rule names.
 pub type Assignment = BTreeMap<String, ArchitecturalRegister>;
@@ -262,11 +262,20 @@ impl Registers {
     }
 
     /// How many registers the rule needs at the same time besides its operands, its
-    /// result and flags, with one for each fixed register that it overwrites. A
-    /// value can take the place of the one before, in the same register, and be in
-    /// the result's before that is written. It cannot take the register of an
-    /// operand, because the program may need the operand again.
+    /// result and flags, with one for each fixed register that it overwrites. For a
+    /// pseudo-instruction, this is what LLVM reserves.
     pub fn additional(&self, model: &TargetModel, rule: &Rule) -> usize {
+        let pseudo = Pseudo::new(model, rule, &rule.slots(), self);
+        let values = pseudo.map_or_else(|| self.fewest(rule), |pseudo| pseudo.additional());
+        let changed = rule.changes(model).into_iter();
+        values + changed.filter(|register| register.width != 1).count()
+    }
+
+    /// The least number of registers for the values in between. A value can take the
+    /// place of the one before, in the same register, and be in the result's before
+    /// that is written. It cannot take the register of an operand, because the
+    /// program may need the operand again.
+    fn fewest(&self, rule: &Rule) -> usize {
         let in_between = self.values.iter().filter(|value| !value.is_input);
         let (result, values): (Vec<_>, Vec<_>) = in_between.partition(|v| v.name == RESULT);
         let mut shared: Vec<_> = result.into_iter().map(Shared::new).collect();
@@ -280,8 +289,7 @@ impl Registers {
         // With a register of its own for each value.
         let mut fewest = results + values.len();
         share(&conditions, &values, &mut shared, &mut fewest);
-        let changed = rule.changes(model).into_iter();
-        fewest - results + changed.filter(|register| register.width != 1).count()
+        fewest - results
     }
 
     /// A random choice. Values share a register where that is possible more
