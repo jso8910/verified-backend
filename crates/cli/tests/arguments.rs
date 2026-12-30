@@ -218,7 +218,8 @@ fn starts_and_continues_a_run() {
         let first = r#"{"type": "system", "subtype": "init", "session_id": "s",
             "model": "claude-haiku-5-5", "claude_code_version": "1.2.3",
             "tools": ["mcp__vb__check"], "mcp_servers": [{"name": "vb", "status": "connected"}]}"#;
-        let script = format!("echo '{}'\necho '{last}'\n", first.replace('\n', " "));
+        let [first, last] = [first, last].map(|message| message.replace('\n', " "));
+        let script = format!("echo '{first}'\necho '{last}'\n");
         fs::write(folder.join("steps/default.sh"), script).unwrap();
     };
     let options = |options: &str| {
@@ -266,7 +267,10 @@ fn starts_and_continues_a_run() {
     let continued = format!("--continue {ALL} --entries `add`");
     let stopped = error(&continued);
     assert!(!stopped.contains("Agents worked") && !folder.join("rules").exists());
-    step(r#"{"type": "result", "subtype": "success", "is_error": false, "result": ""}"#);
+    step(
+        r#"{"type": "result", "subtype": "success", "is_error": false, "result": "",
+            "modelUsage": {"claude-haiku-5-5": {"inputTokens": 0, "outputTokens": 0}}}"#,
+    );
     let output = options(&continued);
     let report = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success() && report.contains("Agents worked on all entries."));
