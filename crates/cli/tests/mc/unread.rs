@@ -1,6 +1,9 @@
 //! Checks which registers the compiler marks as dead. LLVM may only move an
 //! instruction that writes flags if they are.
-use std::{collections::BTreeMap, fs};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+};
 
 use emit::names;
 use isa_abi::Abi;
@@ -8,9 +11,52 @@ use model::TargetModel;
 
 use crate::{codegen::fixture, run, tools::Tools};
 
+/// What the audit knows about a basic block.
+#[derive(Default)]
+struct Block<'a> {
+    number: &'a str,
+    successors: Vec<&'a str>,
+    live_ins: Vec<&'a str>,
+    /// The flags that something here wrote.
+    written: BTreeSet<&'a str>,
+    /// The last write of each flag by a rule that nobody has read yet, and whether it is
+    /// marked.
+    open: BTreeMap<&'a str, (&'a str, bool)>,
+}
+
+/// The number of the block that a text such as `%bb.2(0x40000000)` begins with.
+fn block_number(text: &str) -> Option<&str> {
+    let number = text.trim_start_matches('%').strip_prefix("bb.")?;
+    let end = number.find(|c: char| !c.is_ascii_digit());
+    Some(&number[..end.unwrap_or(number.len())])
+}
+
+/// The mistakes at the ends of a function's blocks. Whoever reads a flag of another block
+/// has it as a live-in.
+fn wrong_ends(blocks: &[Block], problems: &mut Vec<String>) {
+    for block in blocks {
+        for (register, (write, is_dead)) in &block.open {
+            let mut others = blocks.iter();
+            let reader = others.find(|other| {
+                block.successors.contains(&other.number) && other.live_ins.contains(register)
+            });
+            let write = write.trim();
+            match reader {
+                Some(reader) if *is_dead => problems.push(format!(
+                    "bb.{} needs {register}, which is marked as dead: {write}",
+                    reader.number
+                )),
+                None if !is_dead => problems.push(format!("nobody reads {register}: {write}")),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// The mistakes in machine code that LLVM printed. Every flag and every
 /// hard-wired register that a rule writes must be marked as dead exactly if
-/// nobody reads it before the next write.
+/// nobody reads it before the next write, and every flag must have a value where
+/// something reads it.
 pub fn wrong_marks(abi: &Abi, printed: &str) -> Vec<String> {
     let registers = &abi.registers;
     // Whether a register is hard-wired, by its name in the text.
@@ -26,31 +72,29 @@ pub fn wrong_marks(abi: &Abi, printed: &str) -> Vec<String> {
         .map(|(name, is_constant, _)| (name, is_constant))
         .collect();
     let mut problems = vec![];
-    // The last write of each flag in this block that nobody has read yet, and
-    // whether it is marked. Only a flag that is a block's live-in may be read in
-    // another block.
-    let mut open: BTreeMap<&str, (&str, bool)> = BTreeMap::new();
-    let mut at_end: Vec<(&str, &str)> = vec![];
-    let mut live_ins: Vec<&str> = vec![];
-    for line in printed.lines().chain(["bb.end", "# End"]) {
-        let is_block = line.starts_with("bb.");
-        if is_block || line.starts_with("# ") {
-            let rest = std::mem::take(&mut open).into_iter();
-            at_end.extend(
-                rest.filter(|(_, (_, is_dead))| !is_dead)
-                    .map(|(register, (write, _))| (register, write)),
-            );
-        }
+    let mut blocks: Vec<Block> = vec![];
+    for line in printed.lines().chain(["# End"]) {
         if line.starts_with("# ") {
-            for (register, write) in at_end.drain(..) {
-                if !live_ins.contains(&register) {
-                    problems.push(format!("nobody reads {register}: {}", write.trim()));
-                }
-            }
-            live_ins.clear();
+            wrong_ends(&blocks, &mut problems);
+            blocks.clear();
         }
+        if let Some(number) = block_number(line) {
+            blocks.push(Block {
+                number,
+                ..Block::default()
+            });
+            continue;
+        }
+        let Some(block) = blocks.last_mut() else {
+            continue;
+        };
         if let Some(registers) = line.trim().strip_prefix("liveins: ") {
-            live_ins.extend(registers.split(", "));
+            block.live_ins.extend(registers.split(", "));
+            continue;
+        }
+        if let Some(others) = line.trim().strip_prefix("successors: ") {
+            let others = others.split(", ").filter_map(block_number);
+            block.successors.extend(others);
             continue;
         }
         // Without the memory that it accesses.
@@ -67,37 +111,45 @@ pub fn wrong_marks(abi: &Abi, printed: &str) -> Vec<String> {
         let results = results.split(", ").map(|operand| (operand, true));
         for (operand, is_result) in results.chain(rest.split(", ").map(|o| (o, false))) {
             let words: Vec<_> = operand.split_whitespace().collect();
-            let register = words.iter().find_map(|word| watched.get_key_value(*word));
+            let register = words
+                .iter()
+                .find_map(|word| Some((*word, *watched.get(*word)?)));
             let Some((register, is_constant)) = register else {
                 continue;
             };
             let is_dead = words.contains(&"dead");
             if !is_result && !words.contains(&"implicit-def") {
-                reads.push(&**register);
-            } else if *is_constant {
+                if !is_constant && !words.contains(&"undef") {
+                    reads.push(register);
+                }
+            } else if is_constant {
                 if is_rule && !is_dead {
                     problems.push(format!("nobody can read {register}: {}", line.trim()));
                 }
             } else {
-                writes.push((&**register, is_dead));
+                writes.push((register, is_dead));
             }
         }
         for register in reads {
-            if let Some((write, true)) = open.remove(register) {
+            if let Some((write, true)) = block.open.remove(register) {
                 problems.push(format!(
                     "{} reads {register}, which is marked as dead: {}",
                     line.trim(),
                     write.trim()
                 ));
             }
+            if !block.written.contains(register) && !block.live_ins.contains(&register) {
+                problems.push(format!("{} reads {register} without a value", line.trim()));
+            }
         }
         for (register, is_dead) in writes {
-            if let Some((write, false)) = open.remove(register) {
+            block.written.insert(register);
+            if let Some((write, false)) = block.open.remove(register) {
                 problems.push(format!("nobody reads {register}: {}", write.trim()));
             }
             // The compiler's own jumps and calls are no rules.
             if is_rule {
-                open.insert(register, (line, is_dead));
+                block.open.insert(register, (line, is_dead));
             }
         }
     }
@@ -180,5 +232,23 @@ fn wrong_marks_are_found() {
     assert_eq!(count(&[right.clone(), branch.clone()]), 0);
     assert_eq!(count(&[compare([dead; 4]), branch.clone()]), 1);
     // The addition overwrites what the branch should read.
-    assert_eq!(count(&[right, add([dead; 4]), branch]), 2);
+    assert_eq!(count(&[right.clone(), add([dead; 4]), branch.clone()]), 2);
+    // Nothing gave the flag a value.
+    assert_eq!(count(std::slice::from_ref(&branch)), 1);
+
+    // The block after the comparison needs a flag, or only an unrelated one does.
+    let across = |comparison: &String, successor, live_in| {
+        let text = format!(
+            "bb.0:\n  successors: %bb.{successor}(0x80000000)\n  {comparison}\n\n\
+             bb.1:\n  RETURN\n\nbb.2 (align 4):\n  liveins: $r_r1, {live_in}\n  {branch}\n"
+        );
+        wrong_marks(&abi, &text).len()
+    };
+    let all_dead = compare([dead; 4]);
+    assert_eq!(across(&right, 2, "$r_flag_z"), 0);
+    assert_eq!(across(&right, 1, "$r_flag_z"), 1);
+    assert_eq!(across(&all_dead, 2, "$r_flag_z"), 1);
+    assert_eq!(across(&all_dead, 1, "$r_flag_z"), 0);
+    // Without the live-in, the branch reads a flag without a value too.
+    assert_eq!(across(&right, 2, "$r_r2"), 2);
 }
