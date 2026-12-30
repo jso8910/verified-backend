@@ -382,7 +382,8 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 
 - **Where:** in a second argument of `submit_rule`, as `proof RULE` blocks. The format of rule files stays as it is. Expressions are written as in [rules](rules.md).
 - **The words** are `fact`, `if`, `use`, `unknown`, `case`, `then` for a step in between, and `with` for bits or whole numbers.
-- **What a step can name:** the operands of the pattern, values between two instructions such as `$t`, and the result `$dst`. Flags, memory between two instructions, and numbers without 32 bits are not possible at first. The answer then names what is missing.
+- **What a step can name:** the operands of the pattern, values between two instructions such as `$t`, the result `$dst`, and also `sp` before the rule and registers that never change, such as RISC-V's `x0` (30 December 2026, Q264, passed on by vb-advisor). Flags, memory, and numbers without 32 bits are not possible at first. That includes memory from before the rule (Q261). The answer then names what is missing.
+- **The built-in facts about division** have the fixed names `divide-unsigned` and `divide-signed`, so that `use` can name them for other values (30 December 2026, Q260, passed on by vb-advisor). An agent's own fact cannot have such a name. The prompt lists them with their text.
 - **A division by 0 or a shift by 32** means the value that the evaluator calculates. So every expression has a value, and a step can never prove too much. The instructions tell agents about it.
 - **An unknown value** replaces a part of an expression wherever the solver shows that it is equal.
 - **Cases** must cover everything, and the tool proves that. `case else` stands for all others.
