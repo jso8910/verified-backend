@@ -15,7 +15,7 @@ let call = program.call("add", &[2, 3], max_steps)?;
 
 ## How it works
 
-- **`Simulator::new`** checks the machine and the ABI once, for all programs. For ARM, this takes as long as about 180,000 instructions of a program. `Program::load` does both steps for a single program.
+- **`Simulator::new`** checks the machine and the ABI once, for all programs. For ARM, this takes as long as 100,000 instructions of a program or more. `Program::load` does both steps for a single program. `Simulator::with_syntax` takes the assembly syntax from a caller that has it already. Nothing checks that it is the syntax of this machine. A wrong one only makes the assembly in messages about failures wrong or missing.
 - **`Simulator::load`** checks the ELF file: 32 bits, the byte order of `machine.data_endianness`, the machine number of `abi.elf.machine`, type `ET_EXEC`, no overlapping `PT_LOAD` segments, and the symbols below. Bytes between `p_filesz` and `p_memsz` are 0.
 - **`Program::run`** starts at `e_entry` with the stack pointer as after a call, so that the entry point can be a compiled function: at `vb_stack_top`, or below it by the return address if the ABI passes that on the stack. It runs until a 4-byte store to `vb_exit`, a fault, or `max_steps`.
 - **Undefined cases.** Both stop with an error at an instruction that the ISA's manual does not define for these values, such as a division by 0 on OpenRISC. The specification calculates something there, but the hardware may do something else.

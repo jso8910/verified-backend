@@ -32,7 +32,7 @@ use load::Region;
 use state::{State, number};
 
 /// A machine and an ABI that are checked, for any number of programs. Checking a
-/// large machine takes as long as hundreds of thousands of instructions.
+/// large machine takes as long as 100,000 instructions or more.
 pub struct Simulator<'a> {
     machine: &'a Machine,
     abi: Abi,
@@ -180,7 +180,8 @@ impl<'a> Simulator<'a> {
 
     /// Takes the syntax of this machine from the caller. Only the messages of
     /// failures need it, and otherwise each of them prepares it again, which takes
-    /// seconds for a large machine.
+    /// seconds for a large machine. Nothing checks that it is of this machine: a
+    /// wrong one only makes the assembly in these messages wrong or missing.
     pub fn with_syntax(self, syntax: &'a ResolvedSyntax<'a>) -> Self {
         Self {
             syntax: Some(syntax),

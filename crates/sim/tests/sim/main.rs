@@ -263,8 +263,8 @@ fn failures_say_where_and_what() {
     assert_eq!(failure.to_string(), expected);
 }
 
-/// A program changes its registers and memory, which must not reach the next run,
-/// another call or another program.
+/// A program changes its registers and memory, which must not reach the next run or
+/// another program.
 #[test]
 fn every_run_starts_the_same() {
     let toy = Toy::new(toymin::machine());
@@ -292,6 +292,25 @@ fn every_run_starts_the_same() {
     for program in [&first, &second, &load(&toy, &abi, &program)] {
         assert_eq!(program.run(100).as_ref(), Ok(&exit));
     }
+}
+
+/// The same as above, for calls. The function returns the first word below its stack
+/// pointer plus r5, which nothing has set, and changes both.
+#[test]
+fn every_call_starts_the_same() {
+    let toy = Toy::new(toymin::machine());
+    let program = [
+        Inst("LW", &[Value(0), Value(-4), Value(14)]),
+        Inst("ADD", &[Value(0), Value(0), Value(5)]),
+        Inst("SW", &[Value(14), Value(-4), Value(14)]),
+        Inst("ADDI", &[Value(5), Value(14), Value(1)]),
+        Inst("JR", &[Value(15)]),
+    ];
+    let program = load(&toy, &toymin::abi(), &program);
+    let mut caller = program.caller();
+    let first = caller.call(CODE, &[], 100).unwrap();
+    assert_eq!(caller.call(CODE, &[], 100).as_ref(), Ok(&first));
+    assert_eq!(program.call(CODE, &[], 100), Ok(first));
 }
 
 #[test]
