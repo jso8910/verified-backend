@@ -247,7 +247,7 @@ If nothing changed that a proof depends on, a rule can't be `wrong` once and `pr
 - **b) Keep `wrong` for this rule, and store the others. Recommended.** `wrong` wins, whichever answer is newer. So the alarm comes back each time, and no compiler can use the rule. If the prover, the specification or Z3 changes, the rule is asked again as usual. The same holds if two answers about the stack pointer differ: then `not-sp` stays.
 - **c) A new word `contradiction`.** It says best what happened, but changes the decided format.
 
-`error` or `unknown` and then `proved` is no contradiction in any of them, because these are missing answers.
+**Corrected on 30 December, 8:50:** one run can also contradict itself, if random inputs and the solver disagree. That is stored as `error` today, so a later `proved` would hide it too. With b, the coordinator recommends storing `wrong` in this case, so that the same rule covers it. Every other `error`, and `unknown`, is only a missing answer. If `proved` comes later, that is no contradiction.
 
 ### Q215. Who sees which way proved a rule, and how long it took?
 
@@ -316,4 +316,14 @@ The file with the stored proofs names [the origin of each rule](decisions.md#sto
 - **b) Also `vb prove --again` checks it,** if the folder of the run is there. It would then need to read logs of runs.
 - **c) No check.** The files are in git, so every change can be seen there.
 
-The next one is Q221.
+### Q221. May one file of rules come from two runs?
+
+This is needed before a run writes such a file, so before the first full run with an LLM.
+
+[A run uses only its own rules](decisions.md#a-run-uses-only-its-own-rules), and `vb generate` refuses rules that come from no run. But it accepts a file in which one rule has the origin `search:run-1` and another `llm:run-2`. The reviewer of `stored-proofs` tried this. The decided format has an example with both a search and an LLM run in one file. Those two have the same name there, `2026-12-30-1`, so they are one run.
+
+- **a) Refuse it, wherever rules of a run are written or used: more than one name of a run is an error. Recommended.** `search` and `llm` of the same run stay allowed. `--allow-hand-written` changes nothing about this.
+- **b) `vb generate` accepts it, and the generated code names all runs.**
+- **c) Only the harness takes care of it,** when it writes the file.
+
+The next one is Q222.
