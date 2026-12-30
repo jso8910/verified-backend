@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use cli::{rule_files, targets, versions, with_model};
+use cli::{rule_files, targets, unseen::PUBLIC, versions, with_model};
 use proofs::{Allowed, Answer, Origin, ProofFile, Task, prove};
 use rules::RuleSet;
 
@@ -15,9 +15,9 @@ const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-r
 /// The rules and the proofs of an ISA.
 fn read(isa: &str) -> (String, ProofFile) {
     let path = Path::new(RULES).join(isa).with_extension("rules");
-    let proofs = rule_files::read_proofs(&path).unwrap();
+    let proofs = rule_files::read_proofs(&PUBLIC, &path).unwrap();
     let proofs = proofs.unwrap_or_else(|| panic!("{isa} has no file with proofs"));
-    (rule_files::read(&path).unwrap(), proofs)
+    (PUBLIC.read(&path).unwrap(), proofs)
 }
 
 /// What is wrong with the stored proofs of an ISA. First, whether the prover, the

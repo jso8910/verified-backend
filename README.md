@@ -50,9 +50,17 @@ scripts/e2e.sh rv32im mc             # build LLVM with the targets and test them
 
 The OpenRISC compiler needs [a chip with some optional instructions](docs/unsupported.md#openrisc-chips-without-optional-instructions), which an OR1200 with default settings does not have.
 
-`cargo run -p cli -- list` prints the known ISAs. After an intended change of a model, read the difference and run the second command again with `--update`.
+`cargo run -p cli -- list` prints the public ISAs. After an intended change of a model, read the difference and run the second command again with `--update`.
 
 `generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only rules so far are [hand-written and unproved](tests/unproved-rules), so `generate` needs `--rules DIR --allow-hand-written --allow-unproved` for a target that compiles C, and that target is only for tests.
+
+A command that names an unseen ISA prints only `passed` or `not passed` and
+returns the matching exit status. This also applies to `work-list --json`.
+`--show-unseen-details` is the option for authorized readers. It
+prints the warning before any details. The public end-to-end script and
+`generate` refuse unseen targets. Writing their files to `target/unseen-isa` is
+decided, but not built.
+See [unseen ISA tests](docs/testing.md#unseen-isas).
 
 ## What is tested
 

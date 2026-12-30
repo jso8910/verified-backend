@@ -210,10 +210,77 @@ I recommend to build a) before the end of phase A. Until then, [trust](trust.md#
 
 The merge of `register-choices` needs this. Its corrections after the review take a while, so nothing waits yet.
 
-[Decided](decisions.md#the-random-tester-and-the-choice-of-registers) is that it runs with `cargo test` if it needs less than about a minute, and otherwise only with the long tests. The reviewer measured 67 s with 3 threads and 47 s with 8, on a computer that was half busy. With much other work beside it, it took 162 s and 198 s. After the review, about 7 s are added, because the list missed one kind of mistake. Almost all of the time is the solver, and the reviewer sees no way to make it faster without checking less.
+[Decided](decisions.md#the-random-tester-and-the-choice-of-registers) is that it runs with `cargo test` if it needs less than about a minute, and otherwise only with the long tests. The reviewer measured 67 s with 3 threads and 47 s with 8, on a computer that was half busy. With much other work beside it, it took 162 s and 198 s. On the server it took 63 s with 8 threads (30 December, 6:20). After the review, about 7 s are added, because the list missed one kind of mistake. Almost all of the time is the solver, and the reviewer sees no way to make it faster without checking less.
 
 - **a) It stays in `cargo test`. Recommended.** It is the test that finds wrong proofs, and it runs beside other tests. The complete `cargo test` needs about 16 minutes on the server anyway.
 - **b) It runs only if the prover, the rule check or the model changed,** and before each merge of such a change.
 - **c) Only with the long tests.**
 
-The next one is Q212.
+### Q212. Can whole numbers also prove `select` rules?
+
+Nothing waits for this. It comes from [#49](https://github.com/jso8910/verified-backend/pull/49), where the prover tries whole numbers if bits run out of time.
+
+Today whole numbers prove only `rewrite` rules. In a `select` rule, LLVM chooses the registers, and the translation to whole numbers refuses a register whose number is unknown. With fixed registers, it proves the value of a division rule in 0.02 s, but a second claim, about memory, still needs bits, and no time is left for it. The author measured this. Asked alone, whole numbers proved 3 of the 636 hand-written rules, all of them `rewrite`.
+
+- **a) Leave it, and say so in [the prover's page](prover.md). Recommended.** No rule needs more today. If a run with an LLM leaves such a rule unproved, that is a good reason to change it.
+- **b) Ask the easy claims first.** This helps only with fixed registers.
+- **c) Give values in registers that LLVM chooses a name,** so that whole numbers can read them. This is the complete solution, and more code that a proof depends on.
+
+### Q213. What does the word `bits` or `whole-numbers` mean if a rule needed both?
+
+Nothing waits for this, because it can't happen today. It comes from the work on [stored proofs](decisions.md#stored-proofs).
+
+The decided format has one word for the method of a proof. But the prover can answer two questions about a rule: is it right, and may its result be in the stack pointer? Each one has a method of its own. Of the 636 hand-written rules, 37 have both questions, and all their proofs use bits (measured on 30 December, 60 seconds for each rule). Both could differ only if whole numbers can prove `select` rules, which is Q212.
+
+- **a) `vb prove` stops with an error that names the rule, and stores nothing. Recommended.** The file can never say something false. If Q212 allows whole numbers there, this gets decided again. The code does this until there is an answer.
+- **b) The word is only about the first question.** Then the file does not show that whole numbers proved the second one.
+- **c) `whole-numbers`, if either question needed them.** Then the file does not show which one.
+- **d) A second word after `sp` or `not-sp`.** This is exact, but changes the decided format.
+
+### Q214. What does the file with stored proofs keep if a new answer contradicts the old one?
+
+**The merge of [stored proofs](decisions.md#stored-proofs) waits for this.** Its review found the problem on 30 December 2026, and the coordinator read the code too.
+
+If nothing changed that a proof depends on, a rule can't be `wrong` once and `proved` the next time. One of the two answers is a mistake in our tools. Today `vb prove` prints an error then, but it has already stored the new answer. The next `vb prove` says that nothing has changed, and `vb generate` accepts the rule. So one overlooked error is enough. The reviewer showed this with a file that they had changed by hand, and not with a real rule. It could happen without that: random inputs stop after a second, so a busy computer can miss an input that shows the mistake.
+
+- **a) Store nothing at all.** The alarm comes back each time, but the proofs of all other rules are lost too.
+- **b) Keep `wrong` for this rule, and store the others. Recommended.** `wrong` wins, whichever answer is newer. So the alarm comes back each time, and no compiler can use the rule. If the prover, the specification or Z3 changes, the rule is asked again as usual. The same holds if two answers about the stack pointer differ: then `not-sp` stays.
+- **c) A new word `contradiction`.** It says best what happened, but changes the decided format.
+
+`error` or `unknown` and then `proved` is no contradiction in any of them, because these are missing answers.
+
+### Q215. Who sees which way proved a rule, and how long it took?
+
+**1. In the harness.** This is needed before the next run with a real LLM. [#49](https://github.com/jso8910/verified-backend/pull/49) lets the prover try whole numbers after bits. You decided that [the answer says which way worked, and how long each took](decisions.md#proof-timeouts-). `vb prove` does. The harness doesn't yet: its log has only one time for each proof, and no method. But a comment in the log's code says that an agent must not see the time, because it would show whether an answer was already stored. So both can't hold for agents. The review found this, and the coordinator read the code.
+
+- **a) The method and both times go only into the log. Recommended.** The analysis of a run needs them. An agent can do nothing with them, because it can't choose the method until [intermediate steps](harnesses.md#intermediate-steps) are built.
+- **b) Also the method without times in the agent's answer.**
+- **c) Neither for now.** It stays in the documents as not built.
+
+**2. A higher limit in one test.** `prints_an_answer_for_every_rule` gives 1 second to a rule that bits can't prove, and then 1 second to whole numbers. It failed once on a busy computer, and passed alone. Both proofs that must succeed need less than 0.1 s.
+
+- **a) 5 seconds. Recommended.** The test takes 4 seconds longer. The first way must run out of time in this test, so the time is always used up.
+- **b) Keep 1 second,** and repeat the test when it fails.
+
+### Q216. May a rule use the register with the return address for a value in between?
+
+Nothing waits for this. No hand-written rule does it, but an LLM could submit one.
+
+An example is a rule for toyshort that puts `$a` into `lr`, reads it from there, and goes on. The rule check and `vb generate` accept it, because a call may change this register anyway. But a compiler with such a rule stops at every function where another instruction reads this register: "an instruction reads R_LR, which other instructions can change before". So no program becomes wrong, but some don't compile. The reviewer of [#48](https://github.com/jso8910/verified-backend/pull/48) saw it for `__adddf3`, the addition of two `double`. The coordinator read the code that checks this, but did not repeat the test.
+
+- **a) The rule check refuses such a rule, with the reason. Recommended.** The LLM hears it at once, and one bad rule can't stop programs that don't even use it.
+- **b) The compiler saves the return address in functions that use such a rule,** and checks only these. Then the rule works, but these functions need more stack and time. This is only useful for an ISA with very few registers.
+- **c) Leave it.** It is safe, but the error comes only when somebody compiles a program.
+
+### Q217. Does the random tester also refuse a rule that is right only as one pseudo-instruction?
+
+The merge of `random-tester` needs this, probably in a few hours. The work goes on until then.
+
+The compiler inserts a rule in one of two ways. Usually, its instructions are separate, and LLVM can give each one new registers. If they pass a value in flags or in a fixed register, they stay together as one pseudo-instruction, and each value keeps its register. Some rules are right only in the second way. The prover asks about both ways for every rule, and refuses such a rule. But the generator could change, so the page about register choices says that a rule should be right for both.
+
+[You decided](decisions.md#the-random-tester-and-the-choice-of-registers) that the tester refuses all known kinds of wrong rules. Of the 11 rules in the prover's test for this, two are such rules. No program is wrong because of them today.
+
+- **a) Yes, the tester tries both ways for every `select` rule, like the prover. Recommended.** Then it is a second opinion on everything that the prover claims. Measured by the author: it refuses all 11 then, and none of the 636 hand-written rules, with 1,000 inputs each. The time stays the same.
+- **b) No, it tries only the way that the compiler uses today.** Then a mistake of the prover in the other way is not noticed, and two of the 11 stay a known gap of the tester.
+
+The next one is Q218.

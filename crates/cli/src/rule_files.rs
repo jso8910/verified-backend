@@ -1,16 +1,15 @@
 //! Reads rule files and the proofs beside them.
 use std::{
-    fs,
-    io::ErrorKind,
+    io,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Error, Result, anyhow, bail};
 use model::TargetModel;
 use proofs::{Allowed, ProofFile};
 use rules::RuleSet;
 
-use crate::versions;
+use crate::{unseen::Scope, versions};
 
 /// Where a backend gets its rules, and which.
 pub struct RuleSource<'r> {
@@ -24,15 +23,16 @@ impl RuleSource<'_> {
     /// Reads the rules of an ISA with their proofs. Each needs a valid one, unless
     /// something else is allowed. Leaves out nothing yet. Also gives what the generated
     /// code must say about the rules.
-    pub fn read(&self, model: &TargetModel) -> Result<(RuleSet, String)> {
+    pub fn read(&self, scope: &Scope<'_>, model: &TargetModel) -> Result<(RuleSet, String)> {
         let path = self
             .directory
             .join(&model.machine.name)
             .with_extension("rules");
         let file = path.display();
-        let mut rules = RuleSet::parse(model, &read(&path)?).map_err(|e| anyhow!("{file}: {e}"))?;
+        let mut rules =
+            RuleSet::parse(model, &scope.read(&path)?).map_err(|e| anyhow!("{file}: {e}"))?;
         let versions = versions(model)?;
-        let proofs = match read_proofs(&path)? {
+        let proofs = match read_proofs(scope, &path)? {
             Some(proofs) => proofs,
             None if self.allowed.unproved => ProofFile {
                 versions: versions.clone(),
@@ -48,25 +48,25 @@ impl RuleSource<'_> {
     }
 }
 
-pub fn read(file: &Path) -> Result<String> {
-    fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))
-}
-
 /// Where the proofs of a rule file are.
 pub fn proofs_of(rules: &Path) -> PathBuf {
     rules.with_extension("proofs")
 }
 
 /// The proofs beside a rule file, if there are any.
-pub fn read_proofs(rules: &Path) -> Result<Option<ProofFile>> {
+pub fn read_proofs(scope: &Scope<'_>, rules: &Path) -> Result<Option<ProofFile>> {
     let path = proofs_of(rules);
-    let explain = || format!("cannot read {}", path.display());
-    match fs::read_to_string(&path) {
+    let is_missing = |error: &Error| {
+        let error = error.downcast_ref::<io::Error>();
+        error.is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
+    };
+    match scope.read(&path) {
         Ok(text) => {
             let file = ProofFile::read(&text).map_err(|error| anyhow!("{error}"));
-            file.map(Some).with_context(explain)
+            file.map(Some)
+                .with_context(|| format!("cannot read {}", path.display()))
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(explain),
+        Err(error) if is_missing(&error) => Ok(None),
+        Err(error) => Err(error),
     }
 }

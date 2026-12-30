@@ -34,5 +34,6 @@
 Background only, nothing copied:
 
 - Sources of the [instruction costs](instruction-costs.md), only the numbers: the documentation of [Ibex](https://github.com/lowRISC/ibex) (lowRISC, Apache-2.0), ARM Limited's ARM7TDMI Technical Reference Manual (ARM DDI 0210C), the OpenRISC 1200 IP Core Specification (version 0.13, by Damjan Lampret and Julius Baxter, from [openrisc/or1200](https://github.com/openrisc/or1200)), the data sheet of the ARM7TDMI for the time of long multiplications, and LLVM's Lanai backend.
+- The [comparison with published numbers](instruction-costs.md#compared-with-published-numbers) used [CoreMark](https://github.com/eembc/coremark) (EEMBC, Apache-2.0, with an agreement about the use of its name) with Ibex's port and options, and the numbers in Ibex's README and in a paper by Noam Gallmann and others at CARRV 2021. This repository contains none of their code.
 - Florian Drescher and Alexis Engelke, [Synthesizing Instruction Selection Back-Ends from ISA Specifications Made Practical](https://db.in.tum.de/~drescher/paper-isel-syn.pdf). Synthesized, solver-checked GlobalISel rules for AArch64 and RISC-V.
 - Michael McLoughlin et al., [Scaling Instruction-Selection Verification against Authoritative ISA Semantics](https://doi.org/10.1145/3764383), OOPSLA 2025. Verification of Cranelift's instruction selection rules.

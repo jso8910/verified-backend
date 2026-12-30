@@ -2,7 +2,7 @@
 //! for every rule of the target on border and random constants.
 use std::{collections::BTreeSet, path::Path};
 
-use cli::rule_files::RuleSource;
+use cli::{rule_files::RuleSource, unseen::PUBLIC};
 use isa_spec::syntax::AsmInstruction;
 use model::TargetModel;
 use proofs::Allowed;
@@ -28,7 +28,7 @@ pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
         only_required: only_required(),
     };
     let (set, _) = source
-        .read(model)
+        .read(&PUBLIC, model)
         .unwrap_or_else(|error| panic!("{isa}: {error:#}"));
     match source.only_required {
         true => set.only_required(model).expect("complete rules"),

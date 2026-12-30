@@ -218,6 +218,8 @@ The solver gets every question with bits first. If their time is over, it gets t
 - A caller of `solve_with` or `decide` can choose one method. Then only that one is used. `vb prove` never does this.
 - The evaluator replays an example from whole numbers like every other one.
 
+The harness does not keep this yet. Its log has one time for each proof, and neither the log nor an answer names the method. Whether agents may see it is an open question (Q215).
+
 `vb prove` shows which method worked, and how long each took:
 
 ```text

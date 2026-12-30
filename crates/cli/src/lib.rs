@@ -1,5 +1,6 @@
 //! The targets that the `vb` command knows, and their rule files.
 pub mod rule_files;
+pub mod unseen;
 
 use std::time::Duration;
 
@@ -53,17 +54,35 @@ pub fn with_model_within<T>(
     question_limit: Duration,
     action: impl FnOnce(&TargetModel, u16) -> Result<T>,
 ) -> Result<T> {
+    let (index, machine, abi) = find_public(isa)?;
+    use_model(isa, index, machine, abi, question_limit, action)
+}
+
+/// A public target and its position. The error for another name lists the public ones.
+pub fn find_public(isa: &str) -> Result<(usize, Machine, Abi)> {
+    unseen::require_public(isa)?;
     let mut targets = targets();
     let mut names = targets.iter().map(|(machine, _)| machine.name.as_str());
     let Some(index) = names.position(|known| known == isa) else {
         let names: Vec<_> = targets.iter().map(|(m, _)| m.name.as_str()).collect();
         bail!("unknown ISA {isa}, expected one of: {}", names.join(", "));
     };
+    let (machine, abi) = targets.swap_remove(index);
+    Ok((index, machine, abi))
+}
+
+fn use_model<T>(
+    isa: &str,
+    index: usize,
+    machine: Machine,
+    abi: Abi,
+    question_limit: Duration,
+    action: impl FnOnce(&TargetModel, u16) -> Result<T>,
+) -> Result<T> {
     ensure!(
         index < MACHINE_NUMBERS,
         "no machine number is left for {isa}"
     );
-    let (machine, abi) = targets.swap_remove(index);
     let number = FIRST_MACHINE_NUMBER + u16::try_from(index)?;
     let model = TargetModel::derive_within(&machine, &abi, question_limit);
     action(&model.map_err(|error| anyhow!("{isa}: {error}"))?, number)

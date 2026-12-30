@@ -5,6 +5,7 @@
 //! mistakes but proves nothing. `docs/rules.md` describes the file format.
 mod check;
 pub mod compiler;
+mod cost;
 pub mod fits;
 pub mod number;
 pub mod operation;
