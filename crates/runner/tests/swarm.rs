@@ -3,14 +3,14 @@
 //! the run afterwards.
 use std::{
     env, fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-use harness::log::{Event, Line, RunnerEvent};
-use model::TargetModel;
+use harness::log::{Event, Line, Reason, RunnerEvent, now};
+use rules::work_list::WorkList;
 use runner::{Conversation, Job, Open, Outcome, Settings, process::CacheTime, tokens::Weights};
 use serde_json::{Value, json};
 
@@ -18,7 +18,10 @@ use serde_json::{Value, json};
 #[path = "../../server/tests/common/mod.rs"]
 #[allow(dead_code)]
 mod client;
+#[path = "../../harness/tests/common/mod.rs"]
+mod common;
 use client::Client;
+use common::{LIMIT, folder, model, path};
 
 const RUN: &str = "run";
 /// The version that `claude.sh` prints.
@@ -59,6 +62,7 @@ fn settings() -> Settings {
 /// The folders of a test, and what the agents do in it.
 struct Test {
     folder: PathBuf,
+    harness: harness::Settings,
     settings: Settings,
     entries: Vec<String>,
 }
@@ -67,7 +71,7 @@ impl Test {
     /// A run of toymin, with so many required entries.
     fn new(name: &str, entries: usize) -> Self {
         let test = Self::at(name, entries);
-        let _ = fs::remove_dir_all(&test.folder);
+        folder(name);
         fs::create_dir_all(test.steps()).unwrap();
         let tests = env::current_exe().unwrap();
         fs::write(test.steps().join("tests"), tests.to_str().unwrap()).unwrap();
@@ -77,17 +81,15 @@ impl Test {
 
     /// The same without deleting anything.
     fn at(name: &str, entries: usize) -> Self {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tests/runner");
-        let model = model();
-        let no_rules = rules::RuleSet::parse(&model, "").unwrap();
-        let list = rules::work_list::WorkList::new(&model, &no_rules).unwrap();
+        let list = work_list();
         // All from one group, so that the size of a group decides how many there are.
         let of_one_group = list.entries.iter().filter(|entry| {
             entry.is_required && harness::Group::of(entry) == harness::Group::Arithmetic
         });
         let names: Vec<_> = of_one_group.map(|entry| entry.name.clone()).collect();
         Self {
-            folder: folder.join(name),
+            folder: path(name),
+            harness: harness::Settings::new(LIMIT),
             settings: settings(),
             entries: names[..entries].to_vec(),
         }
@@ -120,11 +122,11 @@ impl Test {
 
     fn job(&self, act: impl FnOnce(&Job) -> Result<Outcome, String>) -> Result<Outcome, String> {
         act(&Job {
-            model: &model(),
+            model: model("toymin"),
             logs: &self.folder,
             name: RUN,
             rules: &self.folder.join("rules"),
-            harness: harness::Settings::new(LONG),
+            harness: self.harness.clone(),
             settings: self.settings.clone(),
             entries: Some(self.entries.clone()),
         })
@@ -152,15 +154,24 @@ impl Test {
         fs::read_to_string(self.folder.join(RUN).join("log.jsonl")).unwrap_or_default()
     }
 
+    /// Without a last line that is not complete yet.
+    fn lines(&self) -> Vec<Line> {
+        let log = self.log();
+        let lines = log
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'));
+        let lines = lines.map(|line| serde_json::from_str(line).unwrap());
+        lines.collect()
+    }
+
     fn events(&self) -> Vec<RunnerEvent> {
-        let lines = self.log();
-        let lines = lines
+        let events = self
             .lines()
-            .map(|line| serde_json::from_str(line).unwrap());
-        let events = lines.filter_map(|line: Line| match line.event {
-            Event::Runner(event) => Some(event),
-            _ => None,
-        });
+            .into_iter()
+            .filter_map(|line| match line.event {
+                Event::Runner(event) => Some(event),
+                _ => None,
+            });
         events.collect()
     }
 
@@ -191,11 +202,10 @@ impl Test {
     }
 }
 
-fn model() -> TargetModel<'static> {
-    let mut all = toy_isas::all().into_iter();
-    let target = all.find(|(machine, _)| machine.name == "toymin").unwrap();
-    let (machine, abi) = Box::leak(Box::new(target));
-    TargetModel::derive(machine, abi).unwrap()
+/// The work list of toymin without rules.
+fn work_list() -> WorkList {
+    let no_rules = rules::RuleSet::parse(model("toymin"), "").unwrap();
+    WorkList::new(model("toymin"), &no_rules).unwrap()
 }
 
 /// A command that prints these messages.
@@ -257,8 +267,7 @@ fn limited(resets_at: Option<u64>) -> Value {
 }
 
 fn seconds() -> u64 {
-    let time = SystemTime::now().duration_since(UNIX_EPOCH);
-    time.unwrap().as_secs()
+    now() / 1000
 }
 
 /// A process with one answer, which costs 100 + 5 * 10 = 150, and ends normally.
@@ -746,9 +755,18 @@ fn agent_that_calls_a_tool() {
 
 /// A command that submits a right rule for this operation of toymin.
 fn submit(operation: &str) -> String {
-    let name = operation.to_uppercase();
-    let rule = format!("select {operation}\n  ({operation} $a $b)\n  {name} rd=$dst ra=$a rb=$b");
-    format!("call submit_rule '{}'\n", json!({ "rules": rule }))
+    submit_with(operation, &operation.to_uppercase())
+}
+
+/// The same with an instruction that may be a wrong one.
+fn submit_with(operation: &str, instruction: &str) -> String {
+    submit_text(&format!(
+        "select {operation}\n  ({operation} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b"
+    ))
+}
+
+fn submit_text(rules: &str) -> String {
+    format!("call submit_rule '{}'\n", json!({ "rules": rules }))
 }
 
 #[test]
@@ -799,8 +817,7 @@ fn optional_entries_get_what_is_left() {
     test.settings.open.group_size = 1;
     test.settings.agents = 3;
     // An optional entry comes first here.
-    let no_rules = rules::RuleSet::parse(&model(), "").unwrap();
-    let list = rules::work_list::WorkList::new(&model(), &no_rules).unwrap();
+    let list = work_list();
     let optional = list
         .entries
         .iter()
@@ -830,8 +847,10 @@ fn optional_entries_get_what_is_left() {
 #[test]
 #[ignore = "another test starts it"]
 fn runner_in_another_process() {
-    if let Ok(name) = env::var("VB_TEST_RUNNER") {
-        Test::at(&name, 1).start().unwrap();
+    match env::var("VB_TEST_RUNNER").as_deref() {
+        Ok(WHOLE) => drop(with_whole_run(Test::at(WHOLE, 3)).start()),
+        Ok(name) => drop(Test::at(name, 1).start().unwrap()),
+        Err(_) => {}
     }
 }
 
@@ -910,10 +929,155 @@ fn a_killed_runner_takes_its_agents_with_it() {
     assert!(!configuration.exists());
 }
 
-/// Settings for a small run with the real Claude Code and Haiku 5.5, with so many weighted
-/// tokens. 100,000 are 1 cent. Nobody may start one unless the designer said so, also not
+const WHOLE: &str = "whole";
+const SECOND: &str = "round1-group2-agent1";
+const THIRD: &str = "round1-group3-agent1";
+
+/// Right, but no solver of ours finds it out in time.
+const SLOW: &str = "rewrite slow
+  (add (mul (and $a $b) (or $a $b)) (mul (and $a (xor $b -1)) (and $b (xor $a -1))))
+  (mul $a $b)";
+
+fn with_whole_run(mut test: Test) -> Test {
+    test.settings.open.group_size = 1;
+    test.settings.agents = 3;
+    test.settings.budget = 2000.0;
+    test.harness = harness::Settings::new(Duration::from_secs(10));
+    test
+}
+
+/// Everything that can happen in one run, from the start to the report: right and wrong
+/// rules, a proof that takes too long, an agent that crashes, a rate limit, a runner that
+/// is killed, and a budget that is used up.
+#[test]
+fn a_whole_run() {
+    let test = with_whole_run(Test::new(WHOLE, 3));
+    let begin = print(&[begun("session")]);
+    // The first agent learns from its mistakes.
+    let first = [
+        &submit_with("add", "SUB"),
+        &submit_text(SLOW),
+        &submit("add"),
+    ];
+    let first = first.map(String::as_str).concat();
+    test.step(FIRST, 0, &[&*first, &finished("done")].concat());
+    // The second one crashes, continues, is refused for two seconds, and continues again.
+    let mut answered = vec![begun("session")];
+    answered.extend(answer("a", 100, 10));
+    let crash = [&print(&answered), &*submit_with("sub", "ADD"), "exit 1\n"].concat();
+    test.step(SECOND, 0, &crash);
+    let limit = limited(Some(12345))
+        .to_string()
+        .replace("12345", "'$until'");
+    let limit = format!("until=$(($(date +%s) + 2))\n{begin}echo '{limit}'\n");
+    test.step(SECOND, 1, &[&*limit, &print(&[refused(429)])].concat());
+    test.step(SECOND, 2, &[&*submit("sub"), &working(100, 10)].concat());
+    // The third one only works.
+    test.step(THIRD, 0, &working(100, 10));
+
+    let mut runner = in_another_process(WHOLE).spawn().unwrap();
+    // All of them have said everything. The output comes last.
+    let has_output = |name: &str, answers: u64| {
+        test.events().iter().any(|event| match event {
+            RunnerEvent::Tokens { agent, count } => {
+                agent == name && count.total.output == 10 * answers
+            }
+            _ => false,
+        })
+    };
+    wait_until(|| test.ends().len() == 1 && has_output(SECOND, 2) && has_output(THIRD, 1));
+    let ids = [(SECOND, 2), (THIRD, 0)];
+    let ids = ids.map(|(agent, process)| test.seen(agent, process, "id").unwrap());
+    runner.kill().unwrap();
+    runner.wait().unwrap();
+    wait_until(|| !ids.iter().any(|id| is_running(id)));
+    let before = test.log();
+
+    // The next answer uses up the budget, and the agent is stopped before it does more.
+    let late = [&print(&answer("b", 1500, 0)), "hang\n", &submit("and")].concat();
+    test.step(THIRD, 1, &[&*begin, &late].concat());
+    let outcome = test.resume().unwrap();
+    // Nothing that was in the log is lost.
+    assert!(test.log().starts_with(&before));
+    assert!(outcome.is_budget_used);
+    assert_eq!(outcome.spent, 4.0 * 150.0 + 1500.0);
+    let report = outcome.to_string();
+    for part in [
+        "budget is used up",
+        "no rule covers `and`",
+        "Weighted tokens: 2100.",
+    ] {
+        assert!(report.contains(part), "{part} is missing in {report}");
+    }
+    for name in ["`add`", "`sub`"] {
+        assert!(
+            !report.contains(&format!("no rule covers {name}")),
+            "{report}"
+        );
+    }
+    let rules = test.folder.join("rules/toymin/run");
+    assert!(rules.join("INCOMPLETE.txt").exists());
+    let rules = fs::read_to_string(rules.join("toymin.rules")).unwrap();
+    assert_eq!(rules.matches("select ").count(), 2, "{rules}");
+    assert!(rules.contains("ADD rd=") && rules.contains("SUB rd=") && !rules.contains("slow"));
+
+    // The agents continued as they should.
+    assert!(test.failures().iter().eq(["exit code 1"]));
+    for (agent, processes) in [(FIRST, 1), (SECOND, 3), (THIRD, 2)] {
+        assert!(test.seen(agent, processes, "id").is_none());
+        for process in 0..processes {
+            let is_continued = test.arguments(agent, process).contains(&"--resume".into());
+            assert_eq!(is_continued, process > 0, "{agent} {process}");
+        }
+    }
+    let mut ends = test.ends();
+    ends.sort();
+    assert_eq!(
+        ends,
+        [
+            "all entries are covered",
+            "the agent has nothing more to do"
+        ]
+    );
+
+    // The log has every call with its answer, the reasons of the refusals, and how long
+    // the pause was.
+    let mut calls = vec![];
+    let mut answers = vec![];
+    let mut reasons = vec![];
+    let mut pause = None;
+    for line in test.lines() {
+        match line.event {
+            Event::Called { .. } => calls.push(line.number),
+            Event::Answered { call, refused, .. } => {
+                answers.push(call);
+                reasons.extend(refused);
+            }
+            Event::Runner(RunnerEvent::Paused { until, .. }) => pause = Some(until),
+            Event::Runner(RunnerEvent::Unpaused) => {
+                assert!(line.milliseconds >= pause.take().unwrap());
+            }
+            _ => {}
+        }
+    }
+    answers.sort();
+    assert_eq!((calls.len(), &calls), (5, &answers));
+    reasons.sort();
+    assert_eq!(reasons, [Reason::Wrong, Reason::Wrong, Reason::Unknown]);
+    assert!(!test.log().contains("Bearer"));
+    assert!(!test.folder.join(RUN).join("agents").exists());
+
+    // Nothing starts after the end, and the report stays the same.
+    assert_eq!(test.resume().unwrap(), outcome);
+    assert!(test.seen(THIRD, 2, "id").is_none());
+}
+
+/// A small run with the real Claude Code and Haiku 5.5, with so many weighted tokens.
+/// 100,000 are 1 cent. Nobody may start one unless the designer said so, also not
 /// together with other ignored tests.
-fn real(test: &mut Test, budget: f64) {
+///
+/// It is beside the logs of all other runs, and nothing deletes it, because it cost money.
+fn real(name: &str, entries: usize, budget: f64) -> Test {
     let allowed = env::var("VB_REAL_LLM").is_ok_and(|value| value == "yes");
     assert!(
         allowed,
@@ -934,13 +1098,28 @@ fn real(test: &mut Test, budget: f64) {
         budget,
         open,
     );
-    test.settings = Settings {
-        agents: 1,
-        // It pauses for a limit with a time. Otherwise, nobody wants to wait here.
-        retry_after: LONG,
-        give_up_after: LONG,
-        ..settings.unwrap()
+    Test {
+        folder: harness::default_folder().unwrap().join(name),
+        settings: Settings {
+            agents: 1,
+            // It pauses for a limit with a time. Otherwise, nobody wants to wait here.
+            retry_after: LONG,
+            give_up_after: LONG,
+            ..settings.unwrap()
+        },
+        ..Test::at(name, entries)
+    }
+}
+
+/// Starts the run, or continues it if it was stopped. A finished one only says again how
+/// it ended, and costs nothing.
+fn go_on(test: &Test) -> Outcome {
+    println!("the log is in {}", test.folder.join(RUN).display());
+    let outcome = match test.log().is_empty() {
+        true => test.start(),
+        false => test.resume(),
     };
+    outcome.unwrap()
 }
 
 /// What must hold for each small run. The runner itself stops with an error if Claude Code
@@ -972,13 +1151,13 @@ fn check_real(test: &Test, outcome: &Outcome) {
     assert!(tokens == 0 || characters > 0, "the thinking was left out");
 }
 
-/// Costs at most about 1 cent.
+/// Costs about 3 cents at most, and one answer more. In a test with questions, one long
+/// answer of Haiku cost almost 1 cent, so less could end before the first rule.
 #[test]
 #[ignore = "calls a real LLM, only if the designer allowed it"]
 fn a_small_run_with_haiku() {
-    let mut test = Test::new("real_small", 2);
-    real(&mut test, 100_000.0);
-    let outcome = test.start().unwrap();
+    let test = real("small-test-1", 2, 300_000.0);
+    let outcome = go_on(&test);
     check_real(&test, &outcome);
     // One more answer can begin before the budget is checked again.
     assert!(outcome.spent < 1.5 * test.settings.budget);
@@ -987,17 +1166,16 @@ fn a_small_run_with_haiku() {
 }
 
 /// Every agent is stopped after its first calls, writes a note, and is replaced, until the
-/// budget stops the run. Costs at most about 1 cent.
+/// budget stops the run. Costs about 2 cents at most, and one answer more.
 #[test]
 #[ignore = "calls a real LLM, only if the designer allowed it"]
 fn haiku_continues_after_it_was_stopped() {
-    let mut test = Test::new("real_continued", 1);
-    real(&mut test, 80_000.0);
+    let mut test = real("small-test-2", 1, 200_000.0);
     test.settings.conversation = Some(Conversation {
         note_at: 1,
         end_at: 90_000,
     });
-    let outcome = test.start().unwrap();
+    let outcome = go_on(&test);
     check_real(&test, &outcome);
     let of_first = |event: &RunnerEvent| match event {
         RunnerEvent::Session { agent, .. } if agent == FIRST => Some("start"),
