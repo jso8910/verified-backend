@@ -551,14 +551,9 @@ fn a_run_with_only_the_search() {
             .count(),
         1
     );
-    let proved = vb(&[
-        "prove",
-        "toymin",
-        rules.to_str().unwrap(),
-        "--seconds",
-        "60",
-    ])
-    .unwrap();
+    // A copy, because the file with the proofs may not be in the folder of the run.
+    fs::copy(&rules, folder.join("copy.rules")).unwrap();
+    let proved = vb(&["prove", "toymin", "copy.rules", "--seconds", "60"]).unwrap();
     assert!(proved.contains("1 proved, 0 wrong"), "{proved}");
 
     // The run has ended, and asking again changes nothing.
