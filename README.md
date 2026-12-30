@@ -6,7 +6,7 @@ Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code 
 
 **Work in progress.** What exists:
 
-- **The deterministic parts:** `vb generate` writes complete LLVM targets for RV32IM, ARM7TDMI, OpenRISC, Lanai and four toy ISAs. Their compilers pass [many tests](#what-is-tested). Their rules are hand-written, and most tests use them without asking for proofs.
+- **The deterministic parts:** `vb generate` writes complete LLVM targets for RV32IM, ARM7TDMI, OpenRISC, Lanai and four toy ISAs. Their compilers pass [many tests](#what-is-tested). Their rules are hand-written. 638 of the 639 are proved.
 - **The prover** decides with Z3 whether a rule is right for all inputs.
 - **Most of the harness in which an LLM writes rules.** In [a practice run](docs/harnesses.md#the-practice-run), Haiku 5.5 wrote proved rules for everything that a small toy ISA needs, and the compiler with these rules passed our tests. It has not been tried on a real ISA.
 
@@ -64,7 +64,7 @@ The OpenRISC compiler needs [a chip with some optional instructions](docs/unsupp
 
 `cargo run -p cli -- list` prints the public ISAs. After an intended change of a model, read the difference and run the second command again with `--update`.
 
-`generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only rules so far are [hand-written and unproved](tests/unproved-rules), so `generate` needs `--rules DIR --allow-hand-written --allow-unproved` for a target that compiles C, and that target is only for tests.
+`generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only complete sets of rules so far are [hand-written](tests/unproved-rules), with [stored proofs](docs/prover.md#stored-proofs) beside them. `generate` needs `--rules DIR --allow-hand-written` for them, and `--allow-unproved` too for OpenRISC, where one rule has no proof.
 
 A command that names an unseen ISA prints only `passed` or `not passed` and
 returns the matching exit status. This also applies to `work-list --json`.
