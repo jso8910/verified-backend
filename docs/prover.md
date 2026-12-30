@@ -302,7 +302,7 @@ The same day, all 14402 changed rules of the eight ISAs were tried on the final 
 | Unknown | 180 |
 | Still proved | 480 |
 
-The random tester found no mistake in the 480 either. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap, or swapped operands of an addition. No person has checked this. It shows no hole, but it is no proof that there is none.
+The random tester found no mistake in the 480 either. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap, or swapped operands of an addition. No person has checked this. It shows no hole, but it is no proof that there is none. Rules that were added later are not in this table. `cargo test` tries all changes for toymin, toyflags and toyshort, and has the list of those that may stay proved.
 
 Not built:
 

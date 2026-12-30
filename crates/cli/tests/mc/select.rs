@@ -611,7 +611,7 @@ fn check_functions(
         tests.push((name, text, inputs, results));
     }
     let name = format!("select-{steps}-{kind}{}.ll", arguments.concat());
-    let program = run::compile(model, tools, &name, &ir, arguments, library);
+    let program = run::compile(tools, &name, &ir, arguments, library);
     let mut caller = program.caller();
     for (name, text, inputs, results) in &tests {
         for (input, expected) in inputs.iter().zip(results) {
@@ -653,7 +653,7 @@ fn check_use(model: &TargetModel, tools: &Tools, library: &[PathBuf], rule: &Rul
     let compile = |level, options: &[&str]| {
         let name = format!("preferred{level}{}.ll", options.concat());
         let arguments = [&[level, "-verify-machineinstrs"], options].concat();
-        let program = run::compile(model, tools, &name, &source, &arguments, library);
+        let program = run::compile(tools, &name, &source, &arguments, library);
         let found = run::call(&program, &mut program.caller(), "sum", &[24]);
         assert_eq!(found[0], 24 + 1000, "{arguments:?}");
         let object = ElfFile::read(&tools.path(&format!("{name}.o")));
@@ -685,7 +685,7 @@ pub fn check_checks(isa: &str, model: &TargetModel, tools: &Tools) {
         ("shift_right", |a, b| a >> b, [0..32, 0..21]),
     ];
     let run_all = |name: &str, source: &str, arguments: &[&str]| {
-        let program = run::compile(model, tools, name, source, arguments, &library);
+        let program = run::compile(tools, name, source, arguments, &library);
         let mut caller = program.caller();
         for (name, calculate, [first, second]) in &functions {
             for b in [0, 1, 4, 5, 20, 21, 31, 32, 40, 1 << 31] {
@@ -757,7 +757,7 @@ pub fn check_undefined(model: &TargetModel, tools: &Tools) {
 
         let arguments = [level, "-verify-machineinstrs"];
         let name = format!("limits{level}.ll");
-        let program = run::compile(model, tools, &name, &limits, &arguments, &library);
+        let program = run::compile(tools, &name, &limits, &arguments, &library);
         let mut caller = program.caller();
         for name in defined(&limits) {
             for arguments in [[7, 9, 40], [0x8765_4321, 0, 0], [u32::MAX, 0, 0]] {
@@ -769,13 +769,14 @@ pub fn check_undefined(model: &TargetModel, tools: &Tools) {
         }
 
         let name = format!("undefined{level}.ll");
-        let program = run::compile(model, tools, &name, &source, &arguments, &library);
+        let program = run::compile(tools, &name, &source, &arguments, &library);
         let mut caller = program.caller();
         for name in defined(&source) {
             for [a, b] in [[7, 9], [0x8765_4321, 0x1234_5678], [u32::MAX, 0x8000_0001]] {
                 let expected = |t: u32| match name {
                     "select_constant_by_parts" if t < 1 << 31 => 7,
                     "select_i1" => a & 1,
+                    "select_inside_sum" => a.wrapping_add(b),
                     "select_i8" => a & 0xff,
                     "select_i16" => a & 0xffff,
                     "select_i64" | "select_half" => a.wrapping_sub(b),

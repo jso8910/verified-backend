@@ -12,7 +12,7 @@ use isa_abi::{Abi, registers::Preservation};
 use isa_spec::{
     bit::Bit,
     evaluator::State,
-    isa_specification::{ArchitecturalRegister, fields_differ},
+    isa_specification::{ArchitecturalRegister, and, field_in, fields_differ},
     machine::Machine,
     semantic_matching::{BitWord, MachineState},
     syntax::{NEGATIVE_ZERO, OperandKind},
@@ -1514,6 +1514,26 @@ fn rewrites_of_a_select_calculate_all_values() {
         Some(2),
         free
     ));
+
+    // The `select` can be anywhere in the pattern.
+    let sum = "rewrite sum\n (add (select (eq $a $b) $c $b) $b)\n (xor $c $b)";
+    let around = |[a, b]: [Tree; 2]| {
+        Tree::operation(Operation::Binary(Binary::Add), [choice([a, b.clone()]), b])
+    };
+    assert!(!compiles_late(
+        arm(),
+        &[sum, both, xor],
+        around,
+        Some(2),
+        free
+    ));
+    assert!(compiles_late(
+        arm(),
+        &[sum, both, xor, and],
+        around,
+        Some(2),
+        free
+    ));
 }
 
 /// Before a pseudo-instruction, LLVM copies a register of the pattern that it
@@ -1577,6 +1597,37 @@ fn registers_of_one_operand_are_the_same() {
     let multiplied = "MOV_I rd=$one imm=1\n MUL rd=$t rm=sp rs=$one\n CMP_R rn=$one rm=$one";
     assert!(!compiles(multiplied, Some(sp), &[3, 4]));
     assert!(compiles(multiplied, other, &[3]));
+}
+
+/// Each instruction must be able to name the register, also one that uses it for another
+/// value of the rule.
+#[test]
+fn registers_of_one_operand_can_be_named_by_all() {
+    let rule = "select add\n (add $a $b)\n MOV_R rd=$t rm=$a\n CMP_R rn=$t rm=$t\n \
+                ADD_R_COND rd=$t -> $dst rn=$t rm=$b cond=eq";
+    let sum = |values| Tree::operation(Operation::Binary(Binary::Add), values);
+    // `$dst` is in the third register. `$t` is there too.
+    let compiles = |model: &TargetModel| compiles_late(model, &[rule], sum, Some(2), &[]);
+    assert!(compiles(arm()));
+    let (mut machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let third = allocatable(arm())[2].identifier;
+    let others = (0..16).filter(|number| *number != third);
+    let others = field_in("rd_addr", others.map(|number| format!("{number:04b}")));
+    let form = &mut instruction(&mut machine, "move_s0_reg_op2").forms[0];
+    form.when = and([form.when.clone(), others]);
+    assert!(!compiles(&TargetModel::derive(&machine, &abi).unwrap()));
+}
+
+/// Without a free register, a rule that needs one leaves the operation to the next rule.
+#[test]
+fn rules_that_need_no_register_come_later() {
+    let two = "select sub_twice\n (sub $a $b)\n MOV_R rd=$t rm=$b\n SUB_R rd=$dst rn=$a rm=$t";
+    let one = "select sub\n (sub $a $b)\n SUB_R rd=$dst rn=$a rm=$b";
+    let compiles =
+        |rules: &[&str], free: &[usize]| compiles_late(arm(), rules, subtraction, Some(2), free);
+    assert!(compiles(&[two], &[3]));
+    assert!(!compiles(&[two], &[]));
+    assert!(compiles(&[two, one], &[]));
 }
 
 /// Before the first instruction of a rule, none of its values is in flags yet.

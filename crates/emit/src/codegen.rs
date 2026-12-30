@@ -3,7 +3,10 @@
 //! words near the code.
 use std::collections::HashSet;
 
-use isa_abi::{call::EvenRegister, registers::Preservation};
+use isa_abi::{
+    call::EvenRegister,
+    registers::{Preservation, ReturnAddress},
+};
 use model::TargetModel;
 
 use crate::{
@@ -64,6 +67,15 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
 fn emit_abi(model: &TargetModel, files: &mut Files) -> Result<(), String> {
     let regs = &model.abi.registers;
     let call = &model.abi.call;
+    if let ReturnAddress::Stack { offset } = regs.return_address
+        && offset < 0
+    {
+        return Err(format!(
+            "the return address is {} bytes below the stack pointer, where local variables could \
+             overwrite it. It must be in a register, or pushed by the call",
+            -offset
+        ));
+    }
     // C code finds variadic arguments with one pointer.
     let has_pairs = call.max_stack_argument_alignment > 4;
     let keeps_pairs =
@@ -165,7 +177,46 @@ fn emit_abi(model: &TargetModel, files: &mut Files) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use isa_spec::instruction_semantics::{
+        Effect, Register, add, constant, fixed_register, read_fixed_register, read_memory, sub,
+    };
+
     use super::*;
+
+    /// A call that stores the return address below the stack pointer and does not move it.
+    /// The generated code keeps nothing free for it.
+    #[test]
+    fn refuses_a_return_address_below_the_stack_pointer() {
+        let mut toys = toy_isas::all().into_iter();
+        let (mut machine, mut abi) = toys.find(|(m, _)| m.name == "toymin").unwrap();
+        let pc = machine.isa.pc;
+        let read = |register: Register, width| read_fixed_register(register, width, 32);
+        let next = add(
+            read(Register(pc.identifier), pc.identifier_width.into()),
+            constant(4, 32),
+        );
+        let slot = || sub(read(Register(14), 4), constant(4, 32));
+        for instruction in &mut machine.isa.instructions {
+            let jump = fixed_register(Register(pc.identifier), pc.identifier_width.into());
+            match &*instruction.name {
+                "call" => {
+                    instruction.effects.retain(|e| *e.destination() == jump);
+                    let store = Effect::write_memory(slot(), next.clone(), 32);
+                    instruction.effects.push(store);
+                }
+                // Now it returns.
+                "callr" => {
+                    instruction.effects =
+                        vec![Effect::write_register(jump, read_memory(slot(), 32))];
+                }
+                _ => {}
+            }
+        }
+        abi.registers.return_address = ReturnAddress::Stack { offset: -4 };
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let error = emit(&model, &mut Files::new()).unwrap_err();
+        assert!(error.contains("4 bytes below the stack pointer"), "{error}");
+    }
 
     #[test]
     fn emits_scaffolding_for_all_toy_isas() {

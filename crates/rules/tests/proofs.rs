@@ -4,7 +4,10 @@ mod common;
 
 use std::{collections::BTreeMap, time::Duration};
 
-use isa_abi::elf::{Range, Relocation};
+use isa_abi::{
+    elf::{Range, Relocation},
+    registers::Preservation,
+};
 use isa_spec::{
     evaluator::evaluate,
     instruction_semantics::{
@@ -19,7 +22,7 @@ use model::{Base, TargetModel};
 use prover::{Answer, NEVER, contradiction, decide, prove};
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
-    Place, RESULT, Rule, RuleSet,
+    Action, Place, RESULT, Rule, RuleSet,
     operation::{OPERATIONS, Operation},
     registers::Registers,
     stack_pointer,
@@ -539,6 +542,68 @@ fn registers_beside_implicit_ones() {
 }
 
 /// Each of these is wrong for a single constant.
+/// `r5` is the result, and LLVM allocates it to nothing else, so it has no value that the
+/// compiler gives to a rule. The prover must still follow what an instruction leaves there
+/// without an operand for it.
+#[test]
+fn results_that_an_instruction_writes_by_itself() {
+    let [a, b] = ["ra", "rb"].map(|field| read_register_field(field, 32));
+    let toy = |name: &str, value: Expr| {
+        let (mut machine, mut abi) = toymin();
+        let mut roles = abi.registers.roles.iter_mut();
+        let role = roles.find(|role| role.name == "r5").unwrap();
+        role.preservation = Preservation::Reserved;
+        let r5 = fixed_register(Register(5), 4);
+        instruction(&mut machine, name).effects = vec![
+            Effect::write_register(register_field("rd"), a.clone()),
+            Effect::write_register(r5, value),
+        ];
+        (machine, abi)
+    };
+    passes(
+        toy("add", add(a.clone(), b.clone())),
+        "select sum\n (add $a $b) -> r5\n ADD rd=$t ra=$a rb=$b",
+    );
+    // The XOR destroys the sum if its operands are in one register. With one register for
+    // each value, `$t` and `$a` are never in the same one.
+    let same = equal(number_of("ra"), number_of("rb"));
+    let r5 = read_fixed_register(Register(5), 4, 32);
+    let rule = "select wrong\n (add $a $b) -> r5\n ADD rd=r5 ra=$a rb=$b\n MOV rd=$t ra=$a\n \
+                XOR rd=$u ra=$t rb=$a";
+    is_wrong(
+        answer(toy("xor", select(same, constant(0, 32), r5.clone())), rule),
+        &["gives 0x0 instead of"],
+    );
+    passes(toy("xor", r5), rule);
+}
+
+/// A result can be in the stack pointer although LLVM does not allocate it. This `add`
+/// goes wrong only there, and only if the two copies of `$a` are in different registers.
+#[test]
+fn a_result_in_the_stack_pointer() {
+    let toy = |is_wrong_there: bool| {
+        let (mut machine, abi) = toymin();
+        let sp = machine.isa.sp.register;
+        let is_sp = equal(number_of("rd"), constant(sp.identifier.into(), 4));
+        let differ = not_expr(equal(number_of("ra"), number_of("rb")));
+        let sum = add(read_register_field("ra", 32), read_register_field("rb", 32));
+        let there = match is_wrong_there {
+            true => constant(0, 32),
+            false => sum.clone(),
+        };
+        let value = select(and_expr(is_sp, differ), there, sum);
+        instruction(&mut machine, "add").effects =
+            vec![Effect::write_register(register_field("rd"), value)];
+        (machine, abi)
+    };
+    let rule = "select double\n (shl $a 1)\n ADD rd=$dst ra=$a rb=$a";
+    is_wrong(
+        answer(toy(true), rule),
+        &["gives 0x0 instead of", "$dst in r14"],
+    );
+    passes(toy(false), rule);
+}
+
 #[test]
 fn constants() {
     let cases = [
@@ -1015,6 +1080,40 @@ fn a_mark_needs_an_answer() {
     );
     prover::mark(&model, &mut set, LIMIT).unwrap();
     assert_eq!(set.rules[0].moves_sp, Some(false));
+}
+
+/// Which rules the question is about, and that only `$dst` is put in the stack pointer.
+#[test]
+fn the_question_is_about_the_result() {
+    let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let rule = |text: &str| RuleSet::parse(&model, text).unwrap().rules.remove(0);
+    let ask = |rule: &Rule| prover::stack_pointer(&model, rule, LIMIT);
+
+    // The copy of `$a` is an unsafe step, unless `$a` is in the stack pointer already.
+    let mut sum = rule(
+        "select add\n (add $a #c)\n if c > 0 && c <= 200 && (c & 7) == 0\n \
+         CMP_R rn=$a rm=$a\n ADD_I_COND rd=$a -> $dst rn=$a imm=c cond=eq",
+    );
+    let answer = ask(&sum);
+    assert!(matches!(answer, Ok(Some(Answer::Wrong(_)))), "{answer:?}");
+    // The answer is there already. That `$a` can be in the stack pointer is no question.
+    sum.moves_sp = Some(false);
+    assert_eq!(ask(&sum), Ok(None));
+    // Only the result can be there.
+    let number = "select number\n (value #c)\n if c >= 0 && c <= 200\n MOV_I rd=$t imm=0\n \
+                  CMP_R rn=$t rm=$t\n ADD_I_COND rd=$t -> $dst rn=$t imm=c cond=eq";
+    let answer = ask(&rule(number));
+    assert!(matches!(answer, Ok(Some(_))), "{answer:?}");
+
+    // An error is no answer, such as one about a rule that the rule check refuses.
+    let mut twice = rule(number);
+    let Action::Select(steps) = &mut twice.action else {
+        panic!("it has instructions");
+    };
+    steps.push(steps[2].clone());
+    let error = ask(&twice).expect_err("it is not a rule");
+    assert!(error.contains("`$dst` has a value already"), "{error}");
 }
 
 /// The compiler never puts a result in the stack pointer that gets there in unsafe

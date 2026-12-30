@@ -63,11 +63,11 @@ pub(crate) fn emit_td(
     for rule in rule_set.iter().flat_map(|set| &set.rules) {
         let in_rule = |error| format!("rule `{}`: {error}", rule.name);
         let layout = RuleLayout::analyze(model, rule).map_err(in_rule)?;
+        check_copies(model, &copying, rule, &layout)
+            .map_err(|error| Refusal::MissingCopy(in_rule(error)))?;
         let Some(pseudo) = &layout.pseudo else {
             continue;
         };
-        check_copies(model, &copying, rule, &layout.slots, pseudo)
-            .map_err(|error| Refusal::MissingCopy(in_rule(error)))?;
         let opcode = names::pseudo(&rule.name);
         if !seen.insert(opcode.clone()) {
             return Err(in_rule(format!("another rule is also named {opcode}")).into());
@@ -100,6 +100,8 @@ struct RuleLayout {
     symbols: Vec<String>,
     labels: Vec<String>,
     slots: Slots,
+    /// The registers that each value can be in.
+    registers: Registers,
     /// If its instructions must stay together.
     pseudo: Option<Pseudo>,
     /// What must not share a register: what the instructions need, and what LLVM
@@ -126,16 +128,17 @@ impl RuleLayout {
             return Err("rule uses too many virtual register slots".into());
         }
         let moves_sp = rule.may_move_sp()?;
-        let regs = Registers::new(model, rule)?;
-        let pseudo = Pseudo::new(model, rule, &slots, &regs);
+        let registers = Registers::new(model, rule)?;
+        let pseudo = Pseudo::new(model, rule, &slots, &registers);
         let told = pseudo.iter().flat_map(|pseudo| &pseudo.overlaps);
-        let overlaps = regs.overlaps().iter().chain(told).cloned().collect();
+        let overlaps = registers.overlaps().iter().chain(told).cloned().collect();
 
         Ok(Self {
             constants,
             symbols,
             labels,
             slots,
+            registers,
             pseudo,
             overlaps,
             moves_sp,
@@ -241,27 +244,38 @@ impl Copying {
     }
 }
 
-/// `RuleSelector::expand` copies the old value of an operand to its new register
-/// if these are not the same one. Between the instructions of a rule, this must
-/// not destroy a value in flags, so there must be a copy that changes nothing
-/// else. The compiler never takes another one.
+/// The compiler copies the old value of an operand to its new register if these are not
+/// the same one. Between the instructions of a pseudo-instruction, this must not destroy
+/// a value in flags, so there must be a copy that changes nothing else. The compiler never
+/// takes another one. Flags are never in use between the instructions of any other rule,
+/// or it would have a pseudo-instruction.
 fn check_copies(
     model: &TargetModel,
     copying: &[Copying],
     rule: &Rule,
-    slots: &Slots,
-    pseudo: &Pseudo,
+    layout: &RuleLayout,
 ) -> Result<(), String> {
+    let RuleLayout {
+        slots,
+        registers,
+        pseudo,
+        ..
+    } = layout;
+    let pseudo = pseudo.as_ref();
+    let outs = pseudo.map_or(0, |pseudo| pseudo.outs.len());
     let operand = |place: &Place| match place {
-        Place::Virtual(name) => Some(pseudo.operands[slots.index(name)]),
+        Place::Virtual(name) => Some(pseudo?.operands[slots.index(name)]),
         Place::Fixed(_) => None,
     };
-    let outs = pseudo.outs.len();
-    let class = |place: &Place| match (operand(place), place) {
-        (Some(index), _) if index < outs => pseudo.outs[index].candidates.clone(),
-        (Some(index), _) => pseudo.classes[index - outs].clone(),
-        (None, Place::Fixed(register)) => vec![*register],
-        (None, Place::Virtual(_)) => unreachable!("every value is an operand"),
+    let class = |place: &Place| match (place, pseudo, operand(place)) {
+        (Place::Fixed(register), ..) => vec![*register],
+        (_, Some(pseudo), Some(index)) if index < outs => pseudo.outs[index].candidates.clone(),
+        (_, Some(pseudo), Some(index)) => pseudo.classes[index - outs].clone(),
+        (Place::Virtual(name), ..) => {
+            let mut classes = registers.classes();
+            let class = classes.find(|(value, _)| value == name);
+            class.expect("every value has a class").1.to_vec()
+        }
     };
     for (index, step) in rule.steps().iter().enumerate() {
         for changed in &step.operands {
@@ -273,27 +287,28 @@ fn check_copies(
                 continue;
             };
             // LLVM puts operands in one register if they are the same or tied.
-            let is_tied = operand(new).is_some_and(|new| {
+            let is_tied = pseudo.zip(operand(new)).is_some_and(|(pseudo, new)| {
                 let tied = pseudo.outs[new].tied_to;
                 operand(old) == Some(new) || tied.is_some_and(|k| operand(old) == Some(outs + k))
             });
             if is_tied {
                 continue;
             }
+            let can_change_flags = index == 0 || pseudo.is_none();
             for from in class(old) {
                 let missing = class(new).into_iter().find(|to| {
                     from != *to
                         && !copying.iter().any(|copy| {
-                            (index == 0 || copy.keeps_others)
+                            (can_change_flags || copy.keeps_others)
                                 && copy.from.contains(&from)
                                 && copy.to.contains(to)
                         })
                 });
                 if let Some(to) = missing {
                     let name = |register| register_name(model, register);
-                    let without = match index {
-                        0 => "without another register",
-                        _ => "without changing anything else, such as flags",
+                    let without = match can_change_flags {
+                        true => "without another register",
+                        false => "without changing anything else, such as flags",
                     };
                     return Err(format!(
                         "`{}` changes a register that may have to be copied first, but no rule \
@@ -794,6 +809,37 @@ mod tests {
         assert!(others.all(|line| line.contains("def P_BRANCH_")), "{text}");
     }
 
+    /// LLVM measures distances with the pseudo-instruction, so it must have the delay slots
+    /// of its last instruction. Only a no-operation is in them after it is expanded.
+    #[test]
+    fn branches_have_their_delay_slots() {
+        let or1k = include_str!("../../../tests/unproved-rules/or1k.rules");
+        let lanai = include_str!("../../../tests/unproved-rules/lanai.rules");
+        let toymin = include_str!("../../../tests/unproved-rules/toymin.rules");
+        for ((machine, abi), rules, slots) in [
+            ((isa_or1k::machine(), isa_or1k::abi::abi()), or1k, true),
+            ((isa_lanai::machine(), isa_lanai::abi::abi()), lanai, true),
+            (
+                (toy_isas::toymin::machine(), toy_isas::toymin::abi()),
+                toymin,
+                false,
+            ),
+        ] {
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let rules = marked(&model, rules);
+            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+            let text = files.remove("Rules.td").unwrap();
+            let mut count = 0;
+            for definition in text.split("let ").skip(1) {
+                let is_branch = definition.contains("isBranch = true");
+                let has_slot = definition.contains("DelaySlots = 1");
+                assert_eq!(has_slot, slots && is_branch, "{definition}");
+                count += usize::from(is_branch);
+            }
+            assert!(count > 5, "{text}");
+        }
+    }
+
     /// Such an instruction must not run before a check of its operands, neither
     /// alone nor with others.
     #[test]
@@ -872,6 +918,27 @@ mod tests {
         assert!(error(BRANCH_TWICE, &with_flags).contains("such as flags"));
         assert!(error(once, add).contains("without another register"));
         assert!(error(once, "").contains("without another register"));
+    }
+
+    /// LLVM copies `$a` for this one, or the compiler does after register allocation.
+    #[test]
+    fn rules_without_a_pseudo_instruction_need_copies_too() {
+        let sum = "select add\n  (add $a $b)\n  ADD rd=$a -> $dst rs=$b\n";
+        let twice = "select add_twice\n  (add (add $a $b) $c)\n  ADD rd=$a -> $t rs=$b\n  \
+             ADD rd=$t -> $dst rs=$c\n";
+        let result = |rules: &[&str]| try_pseudos("toyshort", &rules.concat());
+        for rule in [sum, twice] {
+            assert!(!result(&[rule, COPY_ON_TOYSHORT]).unwrap().contains("def "));
+            let error = result(&[rule]).expect_err("the copy is missing");
+            assert!(error.contains("no rule copies"), "{error}");
+            assert!(error.contains("without another register"), "{error}");
+            // No value is in flags between its instructions.
+            let with_flags = [COPY_ON_TOYSHORT, "  CMP rs=$dst rb=$dst\n"].concat();
+            assert!(result(&[rule, &with_flags]).is_ok());
+        }
+        // Nothing is copied.
+        let fixed = "select add_to_r5\n  (add r5 $b) -> r5\n  ADD rd=r5 rs=$b\n";
+        assert!(result(&[fixed]).is_ok());
     }
 
     #[test]

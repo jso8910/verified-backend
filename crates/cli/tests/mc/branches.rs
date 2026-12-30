@@ -85,7 +85,7 @@ pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O2"] {
         let arguments = [level, "-verify-machineinstrs"];
         let name = format!("opposites{level}.ll");
-        let program = run::compile(model, tools, &name, &ir, &arguments, &[]);
+        let program = run::compile(tools, &name, &ir, &arguments, &[]);
         let mut caller = program.caller();
         for (name, _, expected) in &cases {
             for [x, y] in [[1, 2], [2, 1], [3, 3], [-1, 1], [-78, 0], [-85, 0]] {
@@ -164,7 +164,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
             let ir = format!("@memory = global i32 0\n{functions}");
             let arguments = [level, "-verify-machineinstrs"];
             let name = format!("branches-{kind}{level}.ll");
-            run::compile(model, tools, &name, &ir, &arguments, &[])
+            run::compile(tools, &name, &ir, &arguments, &[])
         };
         let mut shapes: Vec<_> = (1..=constants.len()).map(|links| (links, 0)).collect();
         for links in [3, 20] {

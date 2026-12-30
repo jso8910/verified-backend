@@ -222,7 +222,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O2"] {
         let name = format!("operations{level}.mir");
         let arguments = [level, "-start-after=irtranslator", "-verify-machineinstrs"];
-        let program = run::compile(model, tools, &name, &code, &arguments, &library);
+        let program = run::compile(tools, &name, &code, &arguments, &library);
         let mut caller = program.caller();
         let mut defined = BTreeMap::new();
         for (opcode, function) in &all {
@@ -332,7 +332,7 @@ pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O2"] {
         let name = format!("fixed-point{level}.ll");
         let arguments = [level, "-verify-machineinstrs"];
-        let program = run::compile(model, tools, &name, &code, &arguments, &library);
+        let program = run::compile(tools, &name, &code, &arguments, &library);
         let mut caller = program.caller();
         for (name, is_signed, unused, scale) in &functions {
             let mut inputs: Vec<[u32; 2]> = vec![];

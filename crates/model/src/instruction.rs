@@ -31,6 +31,7 @@ impl<'a> Facts<'a> {
         let context = form.context;
         check_windows(&form)?;
         let reads = reads(context, &form.effects, &form.undefined);
+        check_lists(&form, &reads)?;
         let accesses = Accesses::new(&form, &reads)?;
         let (memory, addresses) = memory(&form, &reads)?;
         let (taken, transfer) = transfer(&form, &memory, &addresses)?;
@@ -201,6 +202,46 @@ fn check_windows(form: &Form) -> Result<(), String> {
              must stand for one fixed register",
             to.len()
         ));
+    }
+    Ok(())
+}
+
+/// Bit N of a register list must stand for register N, because the assembler and the
+/// disassembler take that for granted. So if the bit is set, the effects must use this
+/// register. They do not show the use of one that always has the same value. Then they must
+/// use no other register because of the bit.
+fn check_lists(form: &Form, reached: &[Reached]) -> Result<(), String> {
+    let reads = reached.iter().filter_map(|reached| match &reached.read {
+        Read::Register { selector, .. } => Some((selector, reached.path.clone())),
+        _ => None,
+    });
+    let writes = form.register_writes();
+    let writes = writes.map(|(guard, register, _)| (register, vec![guard.clone()]));
+    let mut used = vec![];
+    for (selector, path) in reads.chain(writes) {
+        if let Named::Fixed(register) = form.name(selector)? {
+            used.push((register, path));
+        }
+    }
+    for (index, operand) in form.syntax.operands.iter().enumerate() {
+        if operand.operand.kind != OperandKind::RegisterList {
+            continue;
+        }
+        for &(bit, register) in &form.registers[index] {
+            let is_constant = form.context.abi.registers.constant(register).is_some();
+            let listed = form.listed(index, bit);
+            let mut depends = false;
+            for (_, path) in used.iter().filter(|(r, _)| is_constant || *r == register) {
+                depends = depends || form.implies(path, &listed)?;
+            }
+            if depends == is_constant {
+                return Err(format!(
+                    "operand `{}`: bit {bit} of a register list must stand for register {bit}, \
+                     but the effects do not use that register if the bit is set",
+                    operand.operand.name
+                ));
+            }
+        }
     }
     Ok(())
 }

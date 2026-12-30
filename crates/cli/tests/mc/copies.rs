@@ -303,7 +303,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O2"] {
         let arguments = [level, "-verify-machineinstrs"];
         let name = format!("copies{level}.ll");
-        let program = run::compile(model, tools, &name, &ir(&functions), &arguments, &library);
+        let program = run::compile(tools, &name, &ir(&functions), &arguments, &library);
         let mut caller = program.caller();
         let [from, to] = ["from", "to"].map(|name| program.symbol(name).unwrap());
         for function in &functions {

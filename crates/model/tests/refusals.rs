@@ -51,6 +51,57 @@ fn accept(target: &Target) {
     Checker::new(&model).check_all(300);
 }
 
+/// Bit N of a list is register N, because the assembler and the disassembler write it like
+/// that. The effects can say something else.
+#[test]
+fn lists_of_other_registers() {
+    // `register_of` gives the register that is loaded for each bit.
+    let load = |bits: std::ops::Range<u8>, register_of: fn(u8) -> u8| {
+        let effects = bits.map(|bit| {
+            let listed = extract(immediate_field("list"), bit.into(), bit.into());
+            set_fixed_if(listed, register_of(bit), read_memory(field("ra"), 32))
+        });
+        let list = toy("load", "0 list:15 %ra:4 00000000 1110", effects.collect());
+        plain_with(vec![list.with(Operand::new(
+            "list",
+            OperandKind::RegisterList,
+            ["list"],
+        ))])
+    };
+    accept(&load(0..15, |bit| bit));
+    let swapped = |bit| match bit {
+        8 => LINK,
+        LINK => 8,
+        _ => bit,
+    };
+    for wrong in [
+        load(0..15, swapped),
+        // Two bits for no register, or most of them.
+        load(0..14, |bit| if bit == 8 { LINK } else { bit }),
+        load(0..8, |bit| bit),
+    ] {
+        refuse(&wrong, &["operand `list`", "bit 8", "register 8"]);
+    }
+
+    // The effects do not show a register that always reads the same value.
+    let store = |register_of: fn(u8) -> u8| {
+        let effects = (0..15).map(|bit| {
+            let listed = extract(immediate_field("list"), bit.into(), bit.into());
+            let address = add(field("ra"), c32(4 * i32::from(bit)));
+            Effect::write_memory_if(listed, address, fixed(register_of(bit)), 32)
+        });
+        let list = toy("store", "0 list:15 %ra:4 00000000 1110", effects.collect());
+        let list = list.with(Operand::new("list", OperandKind::RegisterList, ["list"]));
+        let mut target = plain_with(vec![list]);
+        target.abi.registers.constants = vec![(gpr(0), 0)];
+        target.abi.registers.roles[0].preservation = Preservation::Reserved;
+        target
+    };
+    accept(&store(|bit| bit));
+    let wrong = store(|bit| if bit == 0 { 8 } else { bit });
+    refuse(&wrong, &["operand `list`", "bit 0", "register 0"]);
+}
+
 /// Calculates with registers that match the patterns only.
 fn add_among(name: &str, opcode: &str, patterns: [&str; 1]) -> Toy {
     let mut toy = toy(
