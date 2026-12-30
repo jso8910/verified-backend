@@ -177,11 +177,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
-- **Proved rules can give wrong programs in three cases,** which [two reviews found](decisions.md#mistakes-found-by-a-review-of-main) by reading the code. They are not corrected yet, and no test shows them yet. None of our hand-written rules is known to do this.
-  - a branch rule with `pool(...)`
-  - a pattern with more than 32 nodes
-  - a `rewrite` whose replacement names a fixed register that can change, or the PC
-- On a new ISA, two more could give wrong results: a return address on the stack with a negative offset, and a list of registers whose bits are not the numbers of the registers.
+- On a new ISA, two things could give wrong results: a return address on the stack with a negative offset, and a list of registers whose bits are not the numbers of the registers.
 - [The check of the stack pointer](prover.md#the-stack-pointer-between-two-instructions) is only about steps inside one rule. It compares signed distances, which is exact if the first and the last value are less than 2 GB apart, and it assumes that both are aligned. That the code for stack frames never exposes data in use is not proved.
 - LLVM's combining and legalizing could rely on more than a proof promises for undefined operands. [Only a search](#3-what-a-proof-assumes-about-the-compiler) looked for such places.
 - Generated targets still accept rules without a proof, with an option for tests.

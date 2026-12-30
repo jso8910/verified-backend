@@ -41,7 +41,7 @@ pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
                 return Err("a rewrite cannot choose a register".into());
             }
             check_nesting(node, true)?;
-            bound.check_rewrite(node)?;
+            bound.check_rewrite(node, &Kept::of(model, &rule.pattern))?;
             let kept = matches!(node, Node::Operation(o, _) if !o.has_value());
             if kept == operation.has_value() {
                 return Err("only one side has a value".into());
@@ -165,15 +165,55 @@ impl Names {
         }
     }
 
-    fn check_rewrite(&self, node: &Node) -> Result<(), String> {
+    fn check_rewrite(&self, node: &Node, kept: &Kept) -> Result<(), String> {
         match node {
-            Node::Operation(_, operands) => operands.iter().try_for_each(|o| self.check_rewrite(o)),
+            Node::Operation(_, operands) => {
+                let mut operands = operands.iter();
+                operands.try_for_each(|operand| self.check_rewrite(operand, kept))
+            }
             Node::Register(name) => bound(&self.registers, "register", name),
             Node::Constant(name) => bound(&self.constants, "constant", name),
             Node::Symbol(name) => bound(&self.symbols, "symbol", name),
             Node::Label(name) => bound(&self.labels, "label", name),
             Node::Number(number) => self.check_number(number),
-            Node::Fixed(_) => Ok(()),
+            Node::Fixed(register) => kept.check(*register),
+        }
+    }
+}
+
+/// The fixed registers that a rule can read, in its instructions or in a
+/// replacement. A proof takes each as one value. Other code can change the others
+/// in between, because the compiler does not know that the rule needs them.
+struct Kept<'a> {
+    model: &'a TargetModel<'a>,
+    registers: HashSet<ArchitecturalRegister>,
+}
+
+impl<'a> Kept<'a> {
+    /// Before the first instruction.
+    fn of(model: &'a TargetModel<'a>, pattern: &Node) -> Self {
+        let mut registers = HashSet::from([model.abi.registers.stack_pointer]);
+        pattern.visit(&mut |node| {
+            if let Node::Fixed(register) = node {
+                registers.insert(*register);
+            }
+        });
+        Self { model, registers }
+    }
+
+    fn check(&self, register: ArchitecturalRegister) -> Result<(), String> {
+        let name = name(self.model, register);
+        // Also if the pattern names it.
+        if register == self.model.machine.isa.pc {
+            return Err(format!("{name} has another value at each instruction"));
+        }
+        let is_constant = self.model.abi.registers.constant(register).is_some();
+        match is_constant || self.registers.contains(&register) {
+            true => Ok(()),
+            false => Err(format!(
+                "{name} has no known value, because other code can change it. A rule can read the \
+                 stack pointer, registers in its pattern, and those that never change"
+            )),
         }
     }
 }
@@ -192,18 +232,8 @@ fn check_steps(
     bound: &Names,
     steps: &[Step],
 ) -> Result<(), String> {
-    let sp = model.abi.registers.stack_pointer;
     let mut values = bound.registers.clone();
-    // Fixed registers that hold a value of the rule.
-    let mut fixed: HashSet<ArchitecturalRegister> = HashSet::from([sp]);
-    let readable = |fixed: &HashSet<_>, register: ArchitecturalRegister| {
-        fixed.contains(&register) || model.abi.registers.constant(register).is_some()
-    };
-    rule.pattern.visit(&mut |node| {
-        if let Node::Fixed(register) = node {
-            fixed.insert(*register);
-        }
-    });
+    let mut kept = Kept::of(model, &rule.pattern);
     let name = |register| name(model, register);
     let mut has_result = false;
     for (index, step) in steps.iter().enumerate() {
@@ -233,9 +263,7 @@ fn check_steps(
                 Some(Place::Virtual(value)) if !values.contains(value) => {
                     return error(format!("`${value}` has no value yet"));
                 }
-                Some(Place::Fixed(register)) if !readable(&fixed, *register) => {
-                    return error(format!("{} has no known value", name(*register)));
-                }
+                Some(Place::Fixed(register)) => kept.check(*register).or_else(error)?,
                 _ => {}
             }
         }
@@ -248,16 +276,27 @@ fn check_steps(
             Err(reason) => return error(reason),
         }
         for (register, access) in &facts.implicit {
-            if access.read && !readable(&fixed, *register) {
-                return error(format!(
-                    "it reads {}, which has no known value",
-                    name(*register)
-                ));
+            if access.read {
+                let register = *register;
+                let explain =
+                    |reason| error(format!("it reads {} by itself: {reason}", name(register)));
+                kept.check(register).or_else(explain)?;
             }
         }
         check_replaced(model, step).or_else(error)?;
         for (index, operand) in step.operands.iter().enumerate() {
             check_address(model, step.form, index, operand).or_else(error)?;
+            // `WordPlacement` runs before `ExpandBranches`, so nothing would replace
+            // the value by the place of its word.
+            if operation == Operation::Branch && matches!(operand, Operand::Pool(_)) {
+                return error(format!(
+                    "operand `{}` cannot be `pool(...)` in a rule for `branch`, because branches \
+                     become instructions after the words near the code have got their places. Use \
+                     a register in the pattern, as in `(branch (eq $a $b) @l)`, and load the \
+                     constant or address in a rule of its own, for `(value #c)` or `(value @s)`",
+                    form.operands[index].operand.name
+                ));
+            }
             match operand {
                 Operand::Number(number)
                 | Operand::Named(number)
@@ -298,17 +337,6 @@ fn check_steps(
                 }
                 _ => {}
             }
-            // `WordPlacement` runs before `ExpandBranches`, so nothing would replace
-            // the value by the place of its word.
-            if operation == Operation::Branch && matches!(operand, Operand::Pool(_)) {
-                return error(format!(
-                    "operand `{}` cannot be `pool(...)` in a rule for `branch`, because branches \
-                     become instructions after the words near the code have got their places. Use \
-                     a register in the pattern, as in `(branch (eq $a $b) @l)`, and load the \
-                     constant or address in a rule of its own, for `(value #c)` or `(value @s)`",
-                    form.operands[index].operand.name
-                ));
-            }
         }
         for (register, access) in &facts.implicit {
             if access.write == Write::Never {
@@ -323,7 +351,9 @@ fn check_steps(
             } else if !is_free {
                 return error(format!("it changes {}", name(*register)));
             }
-            fixed.insert(*register);
+            // Nothing comes between two instructions if one needs what another one
+            // leaves there.
+            kept.registers.insert(*register);
         }
     }
     if has_result != operation.has_value() {
@@ -427,7 +457,6 @@ fn check_distinct(model: &TargetModel, step: &Step) -> Result<(), String> {
 /// Why no rule can use a form at all, if there is a reason.
 pub fn unusable(model: &TargetModel, form: usize) -> Option<String> {
     let resolved = &model.syntax.forms[form];
-    let mut pairs = resolved.distinct.iter();
     let effect = model::undescribed_effect(resolved.form).map(|effect| format!("it has {effect}"));
     let effect = effect.or_else(|| pairs.find_map(|pair| unequal_inputs(model, form, *pair)));
     // Without any register that the rule chooses.

@@ -51,6 +51,8 @@ rewrite sext8
 | `sp` | A register by its name in the ABI |
 | `@s` | The address of a symbol. The label, in `branch` |
 
+A pattern has at most 32 parts, because the compiler has a bit for each one. Every operation, value, constant, symbol and label is a part: `(add $a #c)` has three. A larger pattern is refused.
+
 A rewrite can calculate constants, as in `#(c + 1)`.
 
 ### Operations
@@ -171,6 +173,8 @@ Numbers are 64 bits wide while they are calculated. Constants start sign-extende
   - If two operands put different values in `r5`, as in `rd=$a -> r5 ra=$b -> r5`, write one of the results to a new value.
 
   `rd=r5 -> r5 ra=r5` is allowed, because all of them are the same value.
+- **Which fixed registers keep their value.** The instructions of a rule and the replacement of a `rewrite` can read the stack pointer, registers that the pattern names, and registers that the hardware never changes. Other code can change any other register in between, so a rule that reads one is refused. The PC is always refused, also if the pattern names it, because it has another value at each instruction ([decision](decisions.md#mistakes-found-by-a-review-of-main)).
+- **Words near the code.** A rule for `branch` cannot use `pool(...)`, because branches become instructions after these words have got their places. Use a register in the pattern, and load the constant or address in a rule of its own, for `(value #c)` or `(value @s)`.
 - **Copies inside a rule.** If an instruction changes a register whose old value must stay, or must come from another register, the compiler copies it first. After the rule's first instruction, flags can be in use. So some rule must copy these registers and change nothing else, not even flags: a rule for `copy`, or one for `add` that fits 0. Otherwise `vb generate` and `vb check-rules` refuse the rule set, and name the rule, the instruction and the registers ([decision](decisions.md#details-of-proofs)). They never take another copy. If no rule needs such a copy, it does not matter that all of them change flags.
 - **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, also inside a rewrite. LLVM replaces multiplication, division and the special operations if no rule matches them for any operands. This happens before rules are applied, so a rewrite may only use an operation that has a rule.
 

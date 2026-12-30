@@ -155,7 +155,7 @@ fn flags_and_delay_slots() {
           (branch (eq $a $b) @l)
           BEQ target=@l
         ",
-        "it reads `flag_z`, which has no known value",
+        "it reads `flag_z` by itself: `flag_z` has no known value",
     );
 }
 
@@ -461,6 +461,47 @@ fn branches_have_no_words_near_the_code() {
           LDPC rd=$dst target=pool(c)
         ",
     );
+}
+
+/// Other code can change a register between the operations of a replacement, unless
+/// the pattern reads it, or nothing ever changes it. The same holds between the
+/// instructions of a rule.
+#[test]
+fn fixed_registers_must_keep_their_value() {
+    let fails_with = |target: &dyn Fn() -> Toy, replacement: &str, reason: &str| {
+        let rule = format!("rewrite wrong\n (copy $a)\n {replacement}");
+        fails(target(), &rule, reason);
+    };
+    let unknown = "`r5` has no known value";
+    fails_with(&toyshort, "(sub (add r5 $a) r5)", unknown);
+    fails_with(&toymin, "(sub (add $a (xor r5 1)) (xor r5 1))", unknown);
+    fails(
+        toymin(),
+        "select wrong\n (copy $a)\n XOR rd=$t ra=$a rb=r5\n XOR rd=$dst ra=$t rb=r5",
+        unknown,
+    );
+    // Not even if the pattern reads the PC: it is different for each instruction.
+    let changes = "has another value at each instruction";
+    for rule in [
+        "rewrite wrong\n (copy $a)\n (sub (add pc $a) pc)",
+        "rewrite wrong\n (add pc $a)\n (sub pc (sub 0 $a))",
+        "select wrong\n (add pc $a)\n ADD_R rd=$dst rn=pc rm=$a",
+        "select wrong\n (copy $a)\n ADD_R rd=$t rn=pc rm=$a\n SUB_R rd=$dst rn=$t rm=pc",
+    ] {
+        fails(arm(), rule, changes);
+    }
+
+    // The stack pointer, a register of the pattern, and one that never changes.
+    let sum = "(sub (add {} $a) {})";
+    passes(
+        toymin(),
+        &format!("rewrite sp\n (copy $a)\n {}", sum.replace("{}", "sp")),
+    );
+    let r5 = "rewrite pattern\n (add r5 $a)\n (sub $a (sub 0 r5))";
+    passes(toymin(), r5);
+    let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let zero = format!("rewrite zero\n (copy $a)\n {}", sum.replace("{}", "zero"));
+    passes(riscv(), &zero);
 }
 
 #[test]

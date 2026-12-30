@@ -929,7 +929,7 @@ Three ways to prove a wrong rule were found on that day. The random tester accep
 
 ### Mistakes found by a review of main
 
-Decided on 29 December 2026, after two reviews of main (b9fe9d6) by another model, whose points the designer had checked by reading the code. Not built. First, a test must fail for each mistake.
+Decided on 29 December 2026, after two reviews of main (b9fe9d6) by another model, whose points the designer had checked by reading the code. The first three points and the one about fixed registers are built. The other two are not. First, a test must fail for each mistake.
 
 - **`pool(...)` is refused in branch rules,** with a clear error that says what to do instead: a rule of its own loads the constant. Conditional branches are expanded after the words near the code have got their places, so the constant itself would become the distance.
 - **Opposite branches differ only in the condition of the branch itself.** `RuleSelector::oppositeBranch` flips every comparison in the pattern today, so two rules that are true in the same cases can count as opposites.
