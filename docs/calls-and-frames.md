@@ -37,7 +37,7 @@ Decisions about [C calls](decisions.md#c-calls-), [frames and delay slots](decis
 
 ### The size of a frame
 
-Every function keeps the stack pointer aligned as the ABI requires, also one that calls nothing. LLVM makes such frames smaller unless `FrameLowering.h` gives it the same number for them. A large frame can take two steps, one before the registers are saved and one after. The first is rounded, so that the stack pointer is aligned in between, too.
+Every function with a frame keeps the stack pointer aligned as the ABI requires, also one that calls nothing. A function that has nothing on the stack and calls nothing leaves the stack pointer where it is. This makes a difference only if calls push the return address, as on Lanai: there, it is not aligned at the start of a function. LLVM makes such frames smaller unless `FrameLowering.h` gives it the same number for them. A large frame can take two steps, one before the registers are saved and one after. The first is rounded, so that the stack pointer is aligned in between, too.
 
 ## What is trusted
 
@@ -51,6 +51,6 @@ The ABI, the idioms that the model found, and all of this C++. It is tested, not
 |---|---|
 | `clang_calls` | The IR that Clang writes for random C calls, compared with the ABI |
 | `lowered_calls` | LLVM's code for random calls and functions, run in a small interpreter. Every word must be where `Abi::assign` puts it. |
-| `stack_frames` | Random functions in LLVM's machine code text, run in the simulator. It also checks saved registers, the stack pointer and the caller's stack, as well as copies, long jumps and delay slots. LLVM prefers rules there that must [never move the stack pointer](prover.md#the-stack-pointer-between-two-instructions), and the test checks that it uses them only for other values. It decodes the code, too, and checks that no slot changes what its jump reads. If a rule adds a constant with an instruction whose registers must differ, it checks stack addresses with it. A function with an array of 100,004 bytes is compiled with each of LLVM's three register allocators. |
+| `stack_frames` | Random functions in LLVM's machine code text, run in the simulator. It also checks saved registers, the stack pointer and the caller's stack, as well as copies, long jumps and delay slots. LLVM prefers rules there that must [never move the stack pointer](prover.md#the-stack-pointer-between-two-instructions), and the test checks that it uses them only for other values. It decodes the code, too, and checks that no slot changes what its jump reads. If a rule adds a constant with an instruction whose registers must differ, it checks stack addresses with it. Functions with small frames of all sizes keep the stack pointer aligned, and one without a frame does not move it. A function with an array of 100,004 bytes is compiled with each of LLVM's three register allocators. |
 | `distances` | Branches and loads of nearby words, close to the limit of their reach |
 | `codegen_scaffolding`, `single_function` | That the simplest functions compile and run |

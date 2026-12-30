@@ -24,7 +24,7 @@ use crate::{
     branches::reach,
     codegen::{assert_error, format_mir, mir_reg_of, return_mir},
     rules as rule_files,
-    run::{call, compile},
+    run::{call, check_return, compile, steps_of},
     tools::{ElfFile, Tools, decode},
 };
 
@@ -973,6 +973,55 @@ fn check_large_frame(tester: &Tester, tools: &Tools) {
     }
 }
 
+/// The simulator finds a stack pointer that is not aligned. Here it runs functions
+/// with small frames of all sizes that call nothing, and one that calls another. Only
+/// a function without a frame that calls nothing leaves the stack pointer as it is.
+fn check_small_frames(tester: &Tester, tools: &Tools) {
+    let alignment = tester.model.abi.stack_alignment;
+    let sizes = 1..=2 * alignment + 4;
+    let leaf = |size| {
+        format!(
+            "define i32 @leaf{size}(i32 %a) {{\n  %x = alloca [{size} x i8]\n  \
+             %byte = trunc i32 %a to i8\n  store volatile i8 %byte, ptr %x\n  \
+             %loaded = load volatile i8, ptr %x\n  %y = zext i8 %loaded to i32\n  \
+             ret i32 %y\n}}\n"
+        )
+    };
+    // The last ones are on the stack, which the function finds without a frame.
+    let parameters = (0..16).map(|i| format!("i32 %a{i}")).collect::<Vec<_>>();
+    let arguments = (0..16).map(|i| format!("i32 {i}")).collect::<Vec<_>>();
+    let (parameters, arguments) = (parameters.join(", "), arguments.join(", "));
+    let ir = format!(
+        "{}define void @empty() {{\n  ret void\n}}\n\
+         define i32 @last({parameters}) noinline {{\n  ret i32 %a15\n}}\n\
+         define i32 @caller(i32 %a) {{\n  %x = call i32 @last({arguments})\n  \
+         %y = add i32 %x, %a\n  ret i32 %y\n}}\n\
+         define i32 @address() noinline {{\n  %x = alloca i32, align {alignment}\n  \
+         store volatile i32 0, ptr %x\n  %y = ptrtoint ptr %x to i32\n  ret i32 %y\n}}\n\
+         define i32 @through() {{\n  %x = call i32 @address()\n  ret i32 %x\n}}\n",
+        sizes.clone().map(leaf).collect::<String>()
+    );
+    let steps = check_return(tester.model, tools);
+    for allocator in ALLOCATORS {
+        let arguments = [allocator, &["-verify-machineinstrs"]].concat();
+        let program = compile(tester.model, tools, "alignment.ll", &ir, &arguments, &[]);
+        let run = |name: &str, argument| {
+            let mut caller = program.caller().with_interrupts();
+            call(&program, &mut caller, name, &[argument])[0]
+        };
+        for size in sizes.clone() {
+            assert_eq!(run(&format!("leaf{size}"), 77), 77);
+        }
+        assert_eq!(run("caller", 100), 115);
+        // If the caller called from a wrong address, the simulator could not know,
+        // but the object of the called function would be at a wrong one.
+        for name in ["address", "through"] {
+            assert_eq!(run(name, 0) % alignment, 0, "{name} {allocator:?}");
+        }
+        assert_eq!(steps_of(&program, "empty"), steps, "{allocator:?}");
+    }
+}
+
 /// Sizes of stack objects for the rules that [`check_steps`] is about.
 const FAR: [i64; 2] = [100_000, 523_264];
 
@@ -1492,6 +1541,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_call_register(&tester, tools);
     check_delay_slots(&tester, tools, &mut rng);
     check_distinct(isa, model, tools);
+    check_small_frames(&tester, tools);
     check_large_frame(&tester, tools);
     check_steps(isa, model, tools);
 }

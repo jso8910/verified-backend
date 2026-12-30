@@ -101,13 +101,24 @@ pub fn call(program: &Program, caller: &mut Caller, function: &str, arguments: &
     }
 }
 
-/// Calls a function that only returns.
-pub fn check(model: &TargetModel, tools: &Tools) {
+/// How many instructions a function without arguments takes.
+pub fn steps_of(program: &Program, function: &str) -> u64 {
+    let address = program.symbol(function).expect("is in the program");
+    let call = program
+        .caller()
+        .with_interrupts()
+        .call(address, &[], 1_000_000);
+    call.unwrap_or_else(|failure| panic!("{function}: {failure}"))
+        .steps
+}
+
+/// Calls a function that only returns, and says how many instructions that takes.
+pub fn check_return(model: &TargetModel, tools: &Tools) -> u64 {
     let text = return_mir(model);
     let source = format!("---\nname: nothing\nbody: |\n  bb.0:\n    {text}\n...\n");
     let pass = format!("-start-before={}-asm-printer", model.names.triple);
     let program = compile(model, tools, "run.mir", &source, &[&pass], &[]);
-    call(&program, &mut program.caller(), "nothing", &[]);
+    steps_of(&program, "nothing")
 }
 
 /// Runs `work` for each item on a few threads, and returns the results in order.
