@@ -133,9 +133,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q175](questions.md#waiting-for-an-answer), a register that is 0 only by convention, in the prompt | The review of B4, probably on 30 December |
+None at the moment.
 
 ## 3. Instructions
 
@@ -802,6 +800,13 @@ After the summary of phase A, the coordinator no longer stops, but goes straight
 
 The summary still goes into the chat and into this file. No run with a real LLM starts without the designer's own message in the coordinator's chat.
 
+Codex agents, until 30 December 2026, 17:00 Central time. Passed on by vb-advisor, and checked in its transcript (29 December, 22:08):
+
+> can you tell build that it can use 1 or at most 2 codex subagents in addition to what it has? they can modify files, run commands, etc. this authorization expires at 5 PM Central time tomorrow. usage should also not be massive -- never fully run out of 5h quota. choose models accordingly
+
+- At most two at once, beside the three writers and two reviewers. None runs after 17:00 on 30 December.
+- Advice of vb-advisor, which the coordinator follows: nothing new starts above 60% of Codex's 5-hour limit, and running work stops at 85%. Small parts with a clear end, that need little computing. Not the prover, not what decides whether a rule is accepted, and no merges. Each gets its own worktree, its sandbox stays on, it has no GitHub credentials, and a Claude agent reviews its work.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -945,6 +950,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q170, passed on by vb-advisor: [an instruction that overwrites a fixed register and reads it](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it) is refused
 - 29 December 2026, Q171 to Q173, passed on by vb-advisor: [the random tester and the choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers), [entries that can no longer be decided](decisions.md#harnesses-for-the-llm), and [when the tool asks about the stack pointer](decisions.md#costs-before-the-proof)
 - 29 December 2026, Q174, passed on by vb-advisor: [registers inside a pseudo-instruction](decisions.md#rules-that-change-less)
+- 29 December 2026, Q175, passed on by vb-advisor: [a register that is 0 only by convention](decisions.md#what-the-prompt-says)
 
 ## 5. Merged pull requests
 
