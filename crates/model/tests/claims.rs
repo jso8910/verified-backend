@@ -582,6 +582,24 @@ fn a_fact_relates_products() {
     // Like an assumption, a fact cannot be about what an instruction calculates.
     let error = ask(&[], &[about(quotient)], &is_a(&sum)).unwrap_err();
     assert!(error.contains("that an instruction calculates"), "{error}");
+
+    // A contradiction can also be about the register that a quotient is put in: with a
+    // divisor of 1, two different values would have to be in one register.
+    let mut sequence = semantics.sequence();
+    let [a, b, other, address] = [1, 2, 5, 6].map(|number| value(&mut sequence, &x(number)));
+    push(&model, &mut sequence, "DIVU", &[3, 1, 2].map(x));
+    let quotient = value(&mut sequence, &x(3));
+    let placed = [(x(7), quotient.clone()), (x(7), other.clone())];
+    sequence.place(&address, &placed).unwrap();
+    let conclusion = equal(mul(quotient.clone(), b.clone()), mul(b.clone(), quotient));
+    let impossible = [equal(b, constant(1, 32)), differ(&other, &a)];
+    for (assumptions, verdict) in [
+        (&impossible[..1], Verdict::Proved),
+        (&impossible, Verdict::Contradiction),
+    ] {
+        let actual = prove(&semantics, &[&sequence], assumptions, &conclusion);
+        assert_eq!(actual, verdict);
+    }
 }
 
 /// Without any time, every question is for the other solver. If that one is Z3 with

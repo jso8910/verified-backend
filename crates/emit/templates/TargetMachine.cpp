@@ -3,6 +3,8 @@
 #include "MachineFunctionInfo.h"
 #include "Rules.h"
 #include "TargetInfo/TargetInfo.h"
+#include "llvm/Analysis/OptimizationRemarkEmitter.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
 #include "llvm/CodeGen/GlobalISel/IRTranslator.h"
 #include "llvm/CodeGen/GlobalISel/InstructionSelect.h"
@@ -11,6 +13,7 @@
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/PassRegistry.h"
@@ -46,6 +49,49 @@ using namespace llvm;
 
 namespace {
 
+/// Makes the index of a vector element some fixed number if it is undefined.
+/// LLVM may access an element early that the program does not use later. It
+/// keeps the address inside the vector with an operation on the index, but a
+/// proved rule may give any number if an operand is undefined.
+void freezeIndex(Instruction &I) {
+  if (!isa<ExtractElementInst, InsertElementInst>(I))
+    return;
+  Use &Index = I.getOperandUse(I.getNumOperands() - 1);
+  if (isGuaranteedNotToBeUndefOrPoison(Index))
+    return;
+  Value *V = Index;
+  std::optional<BasicBlock::iterator> Point;
+  if (auto *Definition = dyn_cast<Instruction>(V))
+    Point = Definition->getInsertionPointAfterDef();
+  else if (isa<Argument>(V))
+    Point = I.getFunction()->getEntryBlock().getFirstInsertionPt();
+  if (!Point) {
+    Index = new FreezeInst(V, "", I.getIterator());
+    return;
+  }
+  // One register for all uses is cheaper than a copy for the index.
+  auto *Frozen = new FreezeInst(V, "", *Point);
+  V->replaceUsesWithIf(Frozen,
+                       [&](Use &U) { return U.getUser() != Frozen; });
+}
+
+/// Prepares the IR for this backend, and translates it.
+class @ID@IRTranslator : public IRTranslator {
+public:
+  using IRTranslator::IRTranslator;
+
+  bool runOnMachineFunction(MachineFunction &MF) override {
+    for (Instruction &I : instructions(MF.getFunction())) {
+      // Leaves out what `-g` says about variables. Debug information is not
+      // supported, and passes could otherwise make other code because of it.
+      // The lines of the source stay, for error messages.
+      I.dropDbgRecords();
+      freezeIndex(I);
+    }
+    return IRTranslator::runOnMachineFunction(MF);
+  }
+};
+
 class @ID@PassConfig : public TargetPassConfig {
 public:
   @ID@PassConfig(@ID@TargetMachine &TM, PassManagerBase &PM)
@@ -61,7 +107,7 @@ public:
   }
 
   bool addIRTranslator() override {
-    addPass(new IRTranslator(getOptLevel()));
+    addPass(new @ID@IRTranslator(getOptLevel()));
     return false;
   }
 

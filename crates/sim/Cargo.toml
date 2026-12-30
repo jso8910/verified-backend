@@ -16,5 +16,6 @@ object.workspace = true
 rand.workspace = true
 
 [dev-dependencies]
+isa-arm.workspace = true
 isa-riscv.workspace = true
 toy-isas.workspace = true

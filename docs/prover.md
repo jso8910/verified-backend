@@ -82,7 +82,7 @@ A value can be in every register that LLVM allocates, and in the stack pointer, 
 | The label of a branch is aligned like an instruction | An instruction follows it, or the end of the function |
 | The address of a symbol fits its relocation | The linker reports an error otherwise |
 | A word near the code is aligned, in reach, and holds the value | `WordPlacement.cpp` |
-| If two values are in one register before an instruction, they are equal | One register holds one value. This is used only after all requirements are shown. **Not true for LLVM's undefined values:** after LLVM marks a use as undefined, nothing keeps the register, so two uses of one value can differ. [The fix](decisions.md#undefined-values) is decided and not built. |
+| If two values are in one register before an instruction, they are equal | One register holds one value. This is used only after all requirements are shown. For LLVM's undefined values, this holds because [selection replaces them by 0](instruction-selection.md#undefined-values). |
 
 Nothing is assumed about the values in registers. Even the alignment of the stack pointer is not used.
 
@@ -150,6 +150,8 @@ Our code took this long on 29 December 2026, on a computer with other work. The 
 | Unsigned | 0.14 s | 0.01 s |
 | Signed, each of the four cases | 0.01 to 0.07 s | 0.005 s |
 | Signed, all four cases in one question | 12 s | 9 to 10 s |
+
+**It makes some answers about wrong rules slower.** Six changed rules with a signed division went from "wrong" to "unknown" when the prover got the fact, with a limit of 5 seconds. Each was asked again three times, with and without the fact. Without it, all are found wrong in 0.3 to 1.2 seconds. With it, that takes 2 to 6.6 seconds, so three of the six are sometimes or always unknown after 5 seconds. With a limit of 60 seconds, all six are found wrong every time. The time goes into the comparisons of operands, which can now contain products, each with a limit of 2 seconds.
 
 ### Whole numbers
 
@@ -221,7 +223,7 @@ Some correct rules stay unknown, because the first question, in which [products]
 
 ### Stored proofs
 
-**Not built:** The result is stored with a hash of everything that it depends on: the rule, the ISA specification, the ABI, the meanings of operations and the version of the prover. If one of them changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-). [Where the proofs are](decisions.md#prover) is decided.
+**Not built.** [Decided](decisions.md#stored-proofs): a text file beside the rules, with a hash of everything that a proof depends on. If something changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
 
 ## What is trusted
 
@@ -259,7 +261,7 @@ If a rule applied to none or nearly none of the inputs, that is an answer of its
 
 `changes` prints how often each pair of answers came, also "never applied" and "nearly all skipped". If the solver was too slow, its answer is "unknown", which never counts as agreement and has a line of its own.
 
-A fixed selection runs with the normal tests. Run all changes whenever the prover, the solver or the model of the instructions changes, one ISA at a time:
+A fixed selection runs with the normal tests. Four rules of `tests/unproved-rules` are left out: they are odd on purpose to test the compiler, and many of their changes are right too. Run all changes whenever the prover, the solver or the model of the instructions changes, one ISA at a time:
 
 `VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test changes ISA::all_changed_rules -- --ignored --nocapture`
 
@@ -296,31 +298,31 @@ The evaluator also confirms each counterexample of the solver. So if the evaluat
 
 ### Results
 
-On 29 December 2026, 580 of the 581 hand-written rules were proved, none was wrong or unsupported, and one stayed unknown after 60 seconds: `clmul` on OpenRISC, which is long. Without [the fact about division](#the-fact-about-division), `remu` and `rems` of OpenRISC stayed unknown too. With it, each takes less than 0.2 seconds. The median time of a proof was 0.4 seconds, and the slowest took 4.3, on a computer with other work. With a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
+On 29 December 2026, 620 of the 621 hand-written rules were proved, none was wrong or unsupported, and one stayed unknown after 60 seconds: `clmul` on OpenRISC, which is long. Without [the fact about division](#the-fact-about-division), `remu` and `rems` of OpenRISC stayed unknown too. With it, each takes less than 0.2 seconds. The median time of a proof was 0.3 seconds, and the slowest took 7, on a computer with other work. Earlier that day, with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 
 | ISA | Proved | Unknown |
 |---|---|---|
-| ARM7TDMI | 90 | 0 |
-| Lanai | 89 | 0 |
-| OpenRISC | 112 | 1 |
-| RV32IM | 65 | 0 |
-| toyflags | 50 | 0 |
-| toymin | 46 | 0 |
-| toymixed | 71 | 0 |
-| toyshort | 57 | 0 |
+| ARM7TDMI | 95 | 0 |
+| Lanai | 94 | 0 |
+| OpenRISC | 117 | 1 |
+| RV32IM | 70 | 0 |
+| toyflags | 55 | 0 |
+| toymin | 51 | 0 |
+| toymixed | 76 | 0 |
+| toyshort | 62 | 0 |
 
-The same day, all 14402 changed rules of the eight ISAs were tried on the final code, with 5 seconds for the solver and each rule. The random inputs and the solver never disagreed:
+The same day, 14402 changed rules of the eight ISAs were tried, with 5 seconds for the solver and each rule. The results for toyflags, toymin and toyshort are from before the prover had [the fact about division](#the-fact-about-division). The random inputs and the solver never disagreed:
 
 | Answer | Changed rules |
 |---|---|
 | Refused before the proof | 1826 |
-| Wrong, and confirmed by the evaluator | 11880 |
+| Wrong, and confirmed by the evaluator | 11878 |
 | Can never apply | 4 |
 | Unsupported | 32 |
-| Unknown | 180 |
-| Still proved | 480 |
+| Unknown | 179 |
+| Still proved | 483 |
 
-The random tester found no mistake in the 480 either. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap, or swapped operands of an addition. No person has checked this. It shows no hole, but it is no proof that there is none.
+The random tester found no mistake in the 483 either. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap, or swapped operands of an addition. No person has checked this. It shows no hole, but it is no proof that there is none.
 
 Not built:
 

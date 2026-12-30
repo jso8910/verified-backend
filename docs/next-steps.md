@@ -7,7 +7,7 @@ The deterministic parts are built and tested. What is missing is the part that g
 | Step | Result | Design | Needs |
 |---|---|---|---|
 | [1. Operands that must differ](#1-operands-that-must-differ) | ARM can multiply. Built | Below | |
-| [2. Prover](#2-prover) | Rules can be proved, and proved rules need no `--allow-unproved` | [Prover](prover.md) | 1 |
+| [2. Prover](#2-prover) | Rules can be proved (built), and proved rules need no `--allow-unproved` (not built) | [Prover](prover.md) | 1 |
 | [3. Work list](#3-work-list) | The tool says exactly what the LLM still has to write | [Work list](work-list.md) | |
 | [4. Selection harness](#4-selection-harness) | LLMs can submit selection rules, and nothing else | [Harnesses](harnesses.md#selection-harness) | 2, 3 |
 | [5. First experiments](#5-first-experiments) | A backend whose rules all come from an LLM, with measurements | Below | 4 |
@@ -65,9 +65,13 @@ Each stage starts only when the designer says so, after seeing the results of th
 2. **`toymin` once with Haiku 5.5**, to test the harness.
 3. **Haiku 5.5, Sonnet 5.6 and Opus 5.6, three times each, on two ISAs:** the one with the most entries left, and a toy ISA with enough entries left. Not RV32IM: the search probably solves most of it, and all models know LLVM's backend for it.
 4. **The model that the designer chooses after stage 3, three times on each of the other ISAs.** Compare RV32IM also with LLVM's own backend.
-5. **The same model, three times on [MicroBlaze](decisions.md#the-isa-that-nobody-used)**, which nobody used while building the tool. This is the real test of the goal. The tool does not change because of the results. Compare the benchmark programs also with [GCC's backend](decisions.md#the-isa-that-nobody-used).
+5. **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. [The rules](decisions.md#the-isa-that-nobody-used).
+
+   **The same model, three times on MicroBlaze**, which nobody used while building the tool. This is the real test of the goal. The tool does not change because of the results. Compare the benchmark programs also with [GCC's backend](decisions.md#the-isa-that-nobody-used).
 
 No LLM can remember a backend for the toy ISAs, because they were invented for this project. Their hand-written rules are public, though, and later models could have seen them.
+
+**Proposal, not decided yet: a second unseen ISA,** besides MicroBlaze (29 December 2026). An agent that never worked on the tool invents it, after the tool is frozen for the final runs. Then neither the tool nor the models can know it. It must be as difficult as a real one, and use only what the tool claims to support. Claude asks the designer about it with the plan for the final runs.
 
 ### Rules for all runs
 
@@ -109,7 +113,7 @@ Dollars for a million tokens, from [Anthropic's price list](https://platform.cla
 | Sonnet 5.6 | 2 | 10 | 0.10 | 2.50 | 4 |
 | Opus 5.6 | 4 | 20 | 0.20 | 5 | 8 |
 
-- **The weights of the budget depend on the model.** Input is 1 and output 5 for all three. Reading from the cache is 0.05 for Opus and Sonnet, and 0.1 for Haiku. Writing to it is 1.25 if it is kept for 5 minutes, and 2 for an hour. Check which one Claude Code uses.
+- **The weights of the budget depend on the model.** Input is 1 and output 5 for all three. Reading from the cache is 0.05 for Opus and Sonnet, and 0.1 for Haiku. Writing to it is 1.25 if it is kept for 5 minutes, which is [the default for our agents](decisions.md#the-runner), and 2 for an hour.
 - **Models are compared in dollars at these prices**, not in weighted tokens. Input and output cost 20 times more with Sonnet than with Haiku, and 40 times more with Opus. Reading from the cache costs 10 and 20 times more.
 - **Haiku's conversations must stay under 100,000 tokens.** A longer prompt costs 5 times more, and tokens from the cache count too. [Compaction](harnesses.md#budget-rate-limits-and-context) starts at 150,000, and Claude Code's setting cannot go below 100,000. Check whether that is enough. If not, propose a solution.
 
@@ -117,8 +121,9 @@ To add an ISA today, someone has to write its specification in Rust, and add it 
 
 ### Before the specification of MicroBlaze
 
-Decided on 29 December 2026. This work comes after phase A:
+Decided on 29 December 2026. This work comes after phase A. It needs no knowledge of MicroBlaze, and [nobody who does it may look at any](decisions.md#who-may-see-what).
 
+- [The protection of the unseen ISA](decisions.md#the-warning): the output of the tool, the folders and the test for the warning.
 - [Two new effects in `isa-spec`](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away): a register or flag that gets an unknown value, and a load whose value is thrown away. Estimate the work for both first.
 - [Let LLVM move instructions if it is safe](decisions.md#may-llvm-move-such-instructions). Measure the gain and propose how first. Not urgent.
 
@@ -126,7 +131,58 @@ Decided on 29 December 2026. This work comes after phase A:
 
 [Its design](harnesses.md#optimization-harness) includes the [experiment](harnesses.md#experiment-areas-or-a-message-board) that compares two ways for agents to work at the same time.
 
-**Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a proved rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
+**`combine` rules must keep [one value, one calculation](decisions.md#one-value-one-calculation):** a value that the replacement uses twice must not be calculated again by different selection rules.
+
+[Areas are checked](decisions.md#areas-of-the-optimization-harness), by the server and by the orchestrator, and [attacks](decisions.md#attacks-on-the-harness) test that.
+
+### Proposal: `search_sequence` also searches for operations
+
+An idea of the designer from 29 December 2026, for the plan of this step. Not decided, and nothing is built for it. Today, `search_sequence` is planned only for instructions. It could also find or complete `combine` rules, which replace LLVM's operations by others: "`x * 10` with only shifts and additions", or the two constants in `(x << ?) + (x << ?)`. The answer compares the costs of both sides with the current selection rules.
+
+**Benefit:**
+- One such rule helps all programs and works with every selection rule. On RV32IM, `x * 10` costs 4 cycles today: 1 for the constant and [3 for the multiplication](instruction-costs.md). `(x << 3) + (x << 1)` costs 3. On ARM, one instruction can shift and add, so the gain is larger.
+- The agent decides which pattern is worth it, and the tool finds the constants. So the LLM does not have to calculate them.
+- It helps only where LLVM does not do the same already. Nobody has measured how often the visible programs have such places. This should come first, with a few hand-written rules.
+
+**What LLVM does already,** read in LLVM 23.1.7:
+- The rules for all targets in GlobalISel (`Combine.td`), which our compilers use, turn a multiplication by a power of two into a shift. I found none that splits one by another constant into shifts and additions.
+- AArch64 has code of its own for this, for constants such as 3, 6 and 7 (`matchAArch64MulConstCombine`), and says that more cases are missing. RISC-V and x86 have it only for the older SelectionDAG (`decomposeMulByConstant`).
+- So the gap is real for new targets. LLVM's many other rules for all targets already cover most simple identities.
+
+**Effort,** if [B3a](progress.md#plan-for-phase-b) keeps making candidates apart from testing and proving them:
+
+| Part | New work |
+|---|---|
+| Making candidates from operations | Small: the catalogue has the operations and their meanings |
+| Filling in constants | None beyond the search for instructions, which needs it too |
+| Testing and proving | None, if the prover takes `combine` rules, which this step needs anyway |
+| Comparing costs | None beyond [the costs of `combine` rules](decisions.md#costs-before-the-proof) |
+| A general condition, such as all `2^a + 2^b` | Small if the agent writes it, large if the search does: see below |
+| Tests and the tool's description | Small |
+
+**Who finds the general condition?** The search finds single examples, such as `x * 10` and `x * 12`. The rule should hold for all constants of this kind.
+
+| | The agent generalizes (the designer's idea) | The search generalizes by itself |
+|---|---|---|
+| New work in the tool | Hardly any: the answer lists examples, and constants for which the search found nothing | A second search, over conditions and formulas for the constants |
+| Which conditions are possible | Whatever [the rule format](rules.md) can say | Only the forms that somebody built in |
+| Cost for each rule | Tokens, and an attempt or more | Time of the processor, no tokens |
+| A condition that allows too much | The proof fails, with a counterexample | The same |
+| A condition that allows too little | Right, but nobody notices, unless the tool checks which of its examples the rule covers | The same check decides it |
+| Without an LLM | Nothing general is found | Works, so it would also show what the LLM adds |
+
+**The proof is the difficult part in both cases.** Tried on 29 December 2026 on RV32IM, with a `rewrite` rule for all sums of two powers of two, and 20 seconds for the solver:
+- The rule for the single constant 10 is proved in 0.03 seconds.
+- A general rule with a condition that allows too much is refused at once, with a counterexample.
+- **The right general rule is not decided in 20 seconds.** A multiplication by an unknown constant is hard for the solver.
+- There are only 496 such constants. So the tool could prove a rule for each constant that its condition allows, if these are few. At 0.03 seconds each, this would take about 15 seconds. [Intermediate steps](harnesses.md#intermediate-steps) may help too. Neither has been tried. Proving each constant stays a part of this proposal, and the prover does not change for it now (the designer, 29 December 2026).
+- The rule format has no way to say "the position of the highest bit". The tried rule calculates it from comparisons, which is hard to read.
+
+**Recommendation:** build it as a second kind of candidate in `search_sequence`, without a tool of its own. First only fixed patterns with open constants, and up to three operations. The agent generalizes, and the tool shows which of its examples a rule covers. A search that generalizes is only worth it if agents often fail at this.
+
+**First, a measurement** (agreed on 29 December 2026): how often the visible programs have such places, with a few hand-written rules. This stays a proposal until the designer has seen the numbers.
+
+**Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
 
 ## 7. Is a peephole step worth it?
 
@@ -152,6 +208,8 @@ The first C features to support, in this order (decided on 29 December 2026):
 3. Small vectors as arguments and results of functions, as each ABI says. [Calculations with vectors](decisions.md#calculations-with-vectors) are only half useful without them.
 4. Division and conversion of `_BitInt` with more than 64 bits. LLVM's pass `ExpandIRInsts` can split such a division into other operations. Our compilers then stop, because they cannot count the leading zeros of a number with 128 bits. What is missing after that is not known.
 5. Local variables with more alignment than the stack has, such as `_Alignas(16)`, by aligning the stack in functions that need it. LLVM's ARM backend does this. It also allows [the alignment of vectors that ARM's ABI asks for](decisions.md#applying-rules-).
+
+**Optional instructions** (decided on 29 December 2026). A specification can say which instructions are optional, and a run says which of them its target has. Rules cannot use the others, and the simulator stops with an error if a program contains one. Today, [OpenRISC](unsupported.md#openrisc-chips-without-optional-instructions) needs a chip with all of those that its rules use.
 
 ## Smaller improvements
 

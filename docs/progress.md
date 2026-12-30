@@ -1,6 +1,6 @@
 # Progress
 
-The log of building everything in [next steps](next-steps.md), coordinated by Claude. Someone with no other context can continue from here: read [the prompt](#the-prompt) first, then the current state.
+The log of building everything in [next steps](next-steps.md), coordinated by Claude. **[Section 1](#1-current-state) is enough to go on.** Everything after it is only for looking things up.
 
 Each fact has one home, and this page links to it. Sections 1 and 2 are rewritten to stay current. The others only grow: nothing in them is deleted or reworded, and a mistake gets a correction with its date. Only the coordinator edits this page.
 
@@ -8,10 +8,23 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 *29 December 2026*
 
-- **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is, and section 2 has the open questions.
-- **At most three agents write code,** and two review. The longest chain is 2, 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
-- **[The plan for phase B](#plan-for-phase-b)** is written, with its questions, and waits for the designer. Phase B starts only when the designer approves it.
+- **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
+- **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). So B2, B4 and B5 are paused, and phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). The longest chain is 5, 7, so that work goes first.
+- **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
+
+### How the work goes on
+
+The most important rules in short. Each link has the designer's own words.
+
+- **[The task](#the-prompt):** build everything in [next steps](next-steps.md). After phase A, write a summary and stop. No full run of an LLM harness without the designer's order for that run, and [no small one before the review of B2](#start-of-b4-and-b5).
+- **The designer decides.** New questions go in [questions](questions.md), with checked facts, options and a recommendation. An answer goes in [decisions](decisions.md) at once, and to the agents word for word.
+- **Agents:** Opus 5.6 with medium effort, and high effort for the prover, its review, and what decides whether a rule is accepted. Each has a worktree of its own. A task names the sections of decisions.md that it needs, not the whole file. The rules at the top of `AGENTS.md` hold for everybody.
+- **[Large conversations](#four-changes-to-the-workflow) are expensive:** an agent with more than about 200,000 tokens gets no new piece of work. A fresh one gets a short handover.
+- **A merge** needs a review by another agent, and [the short tests](decisions.md#order-of-the-work-and-long-tests). Prover, wrong programs and merges are also checked by the coordinator.
+- **Nothing runs twice:** [one ISA first](#no-runs-that-show-nothing-new), and no test again that passed on the same code (`passed.sh`). [Long tests](#long-tests-run-day-and-night) are on one list that runs day and night. Before that, check whether a merge waits for them.
+- **[Usage](#the-usage-limit):** checked about once an hour. Once a day, the designer gets one short message.
+- **What waits for something else** is in `target/agent-tasks/waiting-messages.md`, and the rules for all agents are in `common.md` and `review-common.md` beside it.
 
 ### Before phase B
 
@@ -20,18 +33,18 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | | Work | State | Waits for |
 |---|---|---|---|
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
-| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Reviewed,** also its last merge with main. `cargo test` passes on the final commit `04814ea`. Still running, and the merge waits for both: the proofs of all rules, and the full run of all changed rules | – |
-| 3 | [Undefined values](decisions.md#undefined-values) | Preparing: a list of LLVM's passes. By the agent of 10 | 2 |
-| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built.** Must follow the prover's changes, then review | 2 |
-| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | Not started | 2, and 3 for its merge. Its part for the work list waits for 4 |
-| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | 3 |
+| 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** `mc` passes on all eight ISAs, together with 10 and #34 | – |
+| 3 | [Undefined values](decisions.md#undefined-values), [#36](https://github.com/jso8910/verified-backend/pull/36) | **Merged,** with the fixes for [values that are used twice](decisions.md#one-value-one-calculation) and for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector). `mc` passes on OpenRISC, ARM and toyshort, and runs on main for the other five ISAs | – |
+| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built and reviewed twice.** The second review found no wrong program and no wrong answer. Its points are corrected, and #36 is being joined. Then the last tests run once | – |
+| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | Its tests. Its part for the work list waits for 4 |
+| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | A free place for a writer |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
-| 8 | Finding operations | Not started | 4 |
-| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | Tables approved. The part in the specifications and the simulator is being built | 4, only for its second part |
-| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Built,** with ignored prefetching. Its last tests are running, then review | – |
-| 11 | GCC's tests and TACLeBench | **Built.** All eight ISAs ran completely once, without a wrong result of our compiler. **Reviewed:** four points to fix, because some wrong results could go unnoticed. Its last tests wait for 10, and [a higher step limit](#6-problems) for numbers | 10 |
-| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | Not started | 10, 11 |
-| 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | 3 |
+| 8 | Finding operations | Being built on the branch of 4 (`find-operations`). [B3a](#plan-for-phase-b) continues it | 4 for its merge |
+| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | **The specifications are done,** [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20). **The simulator counts cycles,** [#37](https://github.com/jso8910/verified-backend/pull/37) is merged. Later the second part: the choice of rules uses the costs, ARM's typical sizes are measured, [the tools show costs](decisions.md#what-the-prompt-says), and the numbers are compared with published ones | 4, only for its second part |
+| 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** `mc` passes on all eight ISAs | – |
+| 11 | GCC's tests and TACLeBench | **Built and reviewed.** The last step is being done: joining main, and [the large programs](decisions.md#test-programs) | – |
+| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | **Being built** on top of 11. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10, and a clear error for [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | 11 for its merge |
+| 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | A free place for a writer |
 | 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
 
 13 and 16 moved [beside phase B](#beside-phase-b) on the same day. Then all tests on all ISAs run once, and the phase gets its summary.
@@ -42,12 +55,14 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 |---|---|---|
 | [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
-| [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are in review, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work and wait for a pull request. A reader still has to compare 154 forms with the manual. |
-| [The fact about division](decisions.md#a-fact-about-division), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. Starts right after 2, and the search (B3) profits from it | Not started |
+| [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is merged. Another model compared the other 154 forms with the manual, and found no new mistake. **Done.** |
+| [The fact about division](decisions.md#a-fact-about-division), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | The fact is built, [#35](https://github.com/jso8910/verified-backend/pull/35), and waits for its last tests and a review. `remu` and `rems` are proved. |
+| [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Not started |
+| [Calculating constants again](decisions.md#undefined-values) instead of storing them on the stack: measure with a small trial, then tell the designer | Any time, not urgent | Not started, waits for a free place |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
 | [LLVM's wrong rule for saturating shifts](decisions.md#a-wrong-combining-rule-in-llvm) | Any time | Started on a branch, paused |
-| 13. [Large structures](decisions.md#large-structures-passed-by-value) | After 10, before the first full run with an LLM | Not started |
+| 13. [Large structures](decisions.md#large-structures-passed-by-value), and [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | After 10, before the first full run with an LLM | Not started |
 | 16. [Csmith](decisions.md#test-programs) | After 12 and 13, before the first full run with an LLM | Not started |
 | Longer versions of GCC's tests, random mixes and Csmith | Any time | |
 | [The cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation, and tests for seven mistakes in unit 1 | Any time | Not started |
@@ -80,28 +95,33 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 
 ### Plan for phase B
 
-**State: a proposal, not approved.** Phase B is [step 4](next-steps.md#4-selection-harness), and the preparation of [step 5](next-steps.md#5-first-experiments). [Harnesses](harnesses.md) has the approved design. Each unit is one agent and one pull request, reviewed by another agent. No unit starts a full run with an LLM.
+**State: approved on 29 December 2026,** with [these additions](decisions.md#harnesses-for-the-llm). Phase B is [step 4](next-steps.md#4-selection-harness), and the preparation of [step 5](next-steps.md#5-first-experiments). [Harnesses](harnesses.md) has the approved design. Each unit is one agent and one pull request, reviewed by another agent. No unit starts a full run with an LLM.
 
 | Wave | Unit | Content | Needs |
 |---|---|---|---|
 | 1 | B1. Rules from a file | One pseudo-instruction for each description, and `llc` reads the rules for a trial from a file. A test compares its output with that of the final compiler. | 3, 4 |
-| 1 | B2. State of a run | Submitting, checking and removing rules, the log, stopping and continuing, `rules/ISA/RUN/`. All tools as plain functions, and the scripted client that plays an agent in `cargo test`. | 4, 7 |
-| 1 | B3. Search | Every instruction, every sequence of two, then three, and the constants in them. It also reads single instructions as larger patterns. Costs of sequences, and `search_sequence`. High effort, but it is not trusted. | 7, 8, 9 |
-| 2 | B4. Server and prompts | The MCP server over HTTP with a key for each run, progress messages, limits for the size of a submission, `vb prompt` and `prompts/selection/agent.md` | B2 |
-| 2 | B5. Runner | Starts the agents, counts weighted tokens, pauses at a rate limit, continues, gives an entry to a second agent, and stops at the budget. Small tests with Haiku 5.5 on toymin. | B2 |
+| 1 | B2. State of a run. **Built, not finished:** B4 and B5 can start | Submitting one or more rules, with [the check of `vb generate`](decisions.md#harnesses-for-the-llm), checking and removing them, the log, stopping and continuing, `rules/ISA/RUN/`. All tools as plain functions, and the scripted client that plays an agent in `cargo test`. | 4. The part with stored proofs waits for 7, and the one with costs for 9 |
+| 1 | B3a. First part of the search | All single instructions and sequences of two, with the constants in them, and instructions read as larger patterns. It extends 8 instead of repeating it, so 8 comes directly before it (29 December 2026). | 4, 8. It starts after B4 and B5 |
+| 1 | B3b. Rest of the search | Sequences of three, a time limit for each entry, `search_sequence`, and the connection to costs, stored proofs and the state of a run. High effort, but it is not trusted. | B3a, B2, 7, 9 |
+| 2 | B4. Server and prompts. **Being built** (branch `mcp-server`) | The MCP server over HTTP with a key for each run, progress messages, limits for the size of a submission, `vb prompt` and `prompts/selection/agent.md`, which also names [the limit for frames](decisions.md#legalization). It also shows [the built-in facts](decisions.md#facts-and-the-proof-helper). | B2 |
+| 2 | B5. Runner. **Being built** (branch `runner`) | Starts the agents, counts weighted tokens, pauses at a rate limit, continues, gives an entry to a second agent, and stops at the budget. Small tests with Haiku 5.5 on toymin. | B2 |
 | 2 | B6. `compile` and the benchmark | The tool `compile`, the file that lists the benchmark programs and their kinds, and the hidden half, with a proposal for its two limits | B1, B2, 11 |
-| 3 | B7. Attacks | [The attacks on the harness](decisions.md#attacks-on-the-harness), by an agent that wrote none of it | B4, B5, B6 |
-| 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client | B2, B5 |
+| 3 | B7. Attacks | [The attacks on the harness](decisions.md#attacks-on-the-harness), by an agent that wrote none of it. Also: [what the proof helper added](decisions.md#details-of-the-selection-harness) must not show in earlier attempts | B4, B5, B6 |
+| 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client. It also groups [proofs that stayed unknown or needed the helper](decisions.md#facts-and-the-proof-helper), and entries that were given up because of [the limit for frames](decisions.md#legalization). It counts [refused submissions by reason](decisions.md#refused-submissions-in-the-reports), and accepted rules for each million tokens. | B2, B5 |
 | 3 | B9. Intermediate steps | [Five kinds of steps](harnesses.md#intermediate-steps) that an agent can use, each proved separately, and `prompts/proofs.md`. High effort. Must be finished before the first full run with an LLM (decided). | B2, and the translation to whole numbers |
+| After B9 | B11. Proof helper | [A second agent for slow proofs](decisions.md#facts-and-the-proof-helper), tested with the scripted client and an attack. The first full run does not wait for it. | B5, B9 |
+| 3 | B12. The rest of `check` | [Comparing instructions with instructions, and running them on given values](decisions.md#details-of-the-selection-harness). Must be finished before the first full run, and before the small tests that compare how well agents work. | B2, 5 |
+| Before the specification of MicroBlaze | B10. Protection of the unseen ISA | [What the tool prints about it, its folders, and the test for the warning](decisions.md#the-warning), tested with a toy ISA that is marked as unseen | – |
 
 The numbers without a B are the pieces in [the list for phase A](#before-phase-b).
 
 **At the same time,** as places for writers become free:
 
-- What is listed under [beside phase B](#beside-phase-b), with its deadlines: the check at the end of each compilation, the important part of cargo-mutants, large structures, Csmith, and Lanai's 154 forms
-- [Two new effects in `isa-spec`](next-steps.md#before-the-specification-of-microblaze), after an estimate of the work, then [MicroBlaze](decisions.md#the-isa-that-nobody-used) and its comparison with GCC
+- What is listed under [beside phase B](#beside-phase-b), with its deadlines: the check at the end of each compilation, the important part of cargo-mutants, large structures, and Csmith
+- [Two new effects in `isa-spec`](next-steps.md#before-the-specification-of-microblaze), after an estimate of the work
+- **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. [The rules](decisions.md#the-isa-that-nobody-used). After B10 and the two new effects: its specification, by an agent that does nothing else, its review by another one, and the comparison with GCC
 
-**Then I stop.** The report has the runs in their order, starting with only the search on all eight ISAs, a token budget for each, and the settings that need measurements first: the time for each entry in the search, the limit of tokens for each entry, the effort level, and the limits for the hidden half.
+**Then I stop.** The report asks about [a second unseen ISA](next-steps.md#5-first-experiments). It has the runs in their order, starting with only the search on all eight ISAs, a token budget for each, and the settings that need measurements first: the time for each entry in the search, the limit of tokens for each entry, the effort level, and the limits for the hidden half.
 
 **Done when** [step 4's conditions](next-steps.md#4-selection-harness) hold, all attacks fail, and everything with the deadline "before the first full run" is finished.
 
@@ -111,13 +131,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q90](questions.md#q90-the-cost-of-an-instruction-that-the-processor-does-not-have), the cost of `l.adrp` | The merge of the cost tables in the specifications |
-| [Q98 to Q101](questions.md#stack-pointer-and-stored-proofs), details of the check of the stack pointer | Item 5, the next in the longest chain |
-| [Q102 to Q104](questions.md#stack-pointer-and-stored-proofs), stored proofs | Item 7 |
-| [The plan for phase B](#plan-for-phase-b) | All of phase B |
-| [Q91 to Q97](questions.md#phase-b) | Parts of phase B, as each question says |
+None at the moment.
 
 ## 3. Instructions
 
@@ -480,6 +494,160 @@ plan for phase B and docs/trust.md. If something here contradicts another decisi
 be built this way, ask me before you change it.
 ~~~
 
+### The usage limit
+
+Given on 29 December 2026 at about 16:18, word for word:
+
+> The 5-hour limit is at 71% at 16:18, and probably runs out between 17:20 and 17:40. It resets at 18:00. The weekly limit is at 30% and resets on Thursday at 9:00.
+>
+> - By 17:15, every agent commits its work on its branch and writes down its next step.
+> - Until 18:00, start no new agents and no new large reviews. Finish #36 and what the next merges need first.
+> - Put long tests into the queue before 17:15, so that they run while the agents cannot work. They write their results to files.
+> - After 18:00, check which agents stopped, and continue them where they were. Do not start them again from the beginning.
+> - For the weekly limit: agents wait for a test with one notification instead of checking again and again, and small follow-up tasks do not get an agent of their own.
+
+The next step of each agent is in `target/agent-tasks/next-steps/` of the main checkout, one file for each branch.
+
+A few minutes later, at 16:25, this replaced the pause:
+
+> Forget the pause at 17:20. Nobody stops because of the time. Work continues normally, also the reviews of #29 and #35, but with fewer tokens. Goal: the 5-hour limit lasts until 18:00, and the weekly limit until Thursday, 9:00. Quality, tests and reviews stay as they are.
+>
+> The largest waste since 13:00: agents that waited more than 5 minutes loaded their whole history again (51 times, about a quarter of all usage). So, for you and all agents:
+>
+> 1. Do not wake a waiting agent for something that can wait. Collect messages, and send them when its test is finished. No messages that only confirm or praise.
+> 2. Start a long test in the background and end the turn. One notification when it is finished, no checking in between.
+> 3. Put commands that belong together into one call.
+> 4. Write long output to a file, and read only the result and the errors. Search first, then read only the lines you need. Do not read a file again that has not changed.
+> 5. An agent that has finished its task gets no unrelated new one. A fresh agent with a short written handover is cheaper than a long history. Reviewers of a correction keep theirs.
+> 6. Check the usage about once an hour with: `claude -p "/usage" < /dev/null`. If it is too fast, start less work at the same time, but do not cut tests or reviews.
+
+And at about 16:32:
+
+> More ways to save tokens, without cutting tests or reviews:
+>
+> For you:
+>
+> 1. Handle several notifications together. If one arrives that changes nothing, do not report it or start new checks. Report to me for questions, merges, problems and corrections.
+> 2. Collect small changes to progress.md, and commit them together. Decisions are still recorded at once.
+> 3. Trust an agent's result if a log or a test proves it. Check important claims yourself (proofs, wrong programs, merges), but not every number again.
+>
+> For agents:
+>
+> 4. Test scripts print one line if all is well, and only the failures otherwise. Full output goes to a file. This also helps every later run, so it is worth a small change to the scripts.
+> 5. Deliberate mistakes and long comparisons run in one script, with one notification at the end and a short table, not one for each mistake.
+> 6. Fix all findings of a review together, then build and test once. The reviewer sends one complete list, except for a serious mistake, which is reported at once.
+> 7. The task for an agent names the files, functions and decisions that it needs, so that it does not have to search the whole project.
+> 8. An agent that is stuck after two attempts at the same problem writes down what it knows and asks, instead of trying more variants.
+
+And at about 16:45:
+
+> A sustainable rhythm. This replaces earlier numbers for the pace. The weekly limit decides: it rose from 2% to 30% between 0:30 and 16:18 today, so a full week would last about two and a half days.
+>
+> Until Thursday, 9:00: up to four writers, at most 40% of the weekly limit per day. While all agents wait for tests, start a part of phase A that does not depend on them.
+>
+> From Thursday:
+>
+> - About 14% of the weekly limit per day, on average. If a day used less, the rest stays for later days.
+> - At most two writers and one reviewer at the same time. Finish and merge a part before you start a new one, unless everybody waits for tests.
+> - Long tests, deliberate mistakes and measurements run mostly at night, in one list, with results in files. In the morning, read them once and send me one summary.
+> - Jobs that a merge needs never wait behind a long measurement.
+> - Before a run of an LLM harness, tell me how much of the weekly limit it will probably use.
+> - Once a day, tell me in one line: percent used, parts finished, and what comes next.
+>
+> Quality, tests and reviews stay as they are.
+
+And at about 16:50:
+
+> Most of phase B hardly needs LLVM builds or the queue. So use the waiting time of phase A:
+>
+> - Start B2 now, since the plan allows it when phase A does not need the writer's place. B4 and B5 follow as soon as B2 is far enough.
+> - Match the effort to the risk: the check that accepts a rule, B9, and what B11 may show are as strict as the prover. For the rest, one review and fast tests are enough.
+> - These parts run "cargo test" only for their own crates while they work, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
+> - Phase A still goes first when it needs the place or the queue.
+
+### Small commits
+
+Given on 29 December 2026 at about 17:30, word for word:
+
+> B2 has almost 3,000 lines that are not committed. From now on, all agents commit in small steps:
+>
+> - One commit for each finished step, such as one module with its tests, one fix, or one point of a review. The message says what changed and why. Do not collect a whole unit in one commit.
+> - Each commit builds, and the fast tests of the changed crates pass. If work is unfinished after 30 minutes, commit it anyway, marked as "WIP" with what is missing.
+> - Push after each commit. Small commits need no full test run and no place in the queue. The full tests run once before the merge, as before.
+> - Keep separate things separate: moved code, new behavior and documentation of something else do not go into the same commit.
+> - For B2: commit what exists now, split into sensible parts if that is quick, for example the meaning of instructions, the check that accepts a rule, the log, the run, and the tests. Do not spend much time on splitting it perfectly.
+>
+> Reviewers of a correction then read only the new commits, which also saves tokens.
+>
+> #29 now blocks the merge of B2. When its tests are finished, its second review goes before the reviews of #35 and #37. B4 and B5 start as soon as the functions of B2 are stable, and do not wait for the merge.
+
+### No runs that show nothing new
+
+Given on 29 December 2026 at about 17:55. The first rule was the coordinator's: try one ISA first, and end a run whose result no longer matters. The designer corrected it, word for word:
+
+> A small correction to the rule "one ISA first, stop at the first failure":
+> - On the first ISA, all tests run to the end, so that the agent sees every failure at once and corrects them together. Only the other ISAs do not start if something failed.
+> - The exception is a failure that makes the rest useless, such as a compiler that does not build.
+> - While working on a correction, run only the tests that failed. The complete run comes once at the end.
+> - What must pass before a merge stays the same.
+
+### Start of B4 and B5
+
+Given on 29 December 2026 at about 17:56, word for word:
+
+> Start B4 and B5 now, do not wait for 18:03. The 5-hour limit has enough left until the reset.
+>
+> - Both build on the current commit of run-state. If the review of B2 changes a function that they use, tell them directly what changed.
+> - Agree on the boundary between the two before they write code: which one starts the server, who creates the key of a run, and how the runner learns that an agent is finished or stuck. Write this down in one place that both read.
+> - No small tests with a real model yet. Both use the scripted client until B2 is reviewed. Then propose the first small test with its budget, and wait for my answer.
+> - Agents that only wait for tests do not count towards the four writers.
+
+### Three writing agents
+
+Given on 29 December 2026 at 18:50, in two messages:
+
+> can we switch to 3 agents for now?
+>
+> ie 3 writing agents
+
+### The final tests of #29
+
+Given on 29 December 2026 at about 19:04, word for word:
+
+> Final tests of #29, so that nothing runs twice:
+> - Before the merge, once on the final commit: mc on toyshort, OpenRISC and ARM, cargo test, and 8 of the 24 random sets, spread over the ISAs that they use.
+> - Do not run the comparison of the list with the compiler separately on these three ISAs, because mc already contains it.
+> - Directly after the merge: mc on the other five ISAs, which contains their comparison, and the other 16 random sets. If one of them fails, correct it before the next merge that changes the C++ templates or the work list.
+> - If only documentation or comments change after the tests, do not repeat them.
+>
+> These tests go first in the queue (VB_FIRST=1). The measurements of the costs of #36 can wait, because it is already merged. The mc runs of #36 on main go on, but if an ISA has not started yet when #29 merges, run it only once, with both changes.
+
+### Long tests run day and night
+
+Given on 29 December 2026 at about 19:10, word for word. It corrects "Long tests, deliberate mistakes and measurements run mostly at night":
+
+> Correction to "long tests run mostly at night": nothing starts at a fixed time any more. Remove the start at 23:43. The list runs in the background place (VB_BACKGROUND=1) whenever that is free, day and night, one job after the other.
+>
+> Order:
+> 1. What tests something that is already merged: 0-vectors-programs, then 9b-undefined-counts.
+> 2. What a next merge needs: 8-whole-numbers-mistakes.
+> 3. All others, in any order.
+>
+> - Before a job goes on this list, check whether a merge or another part waits for it. If so, it goes into the normal or the small place, not on the list. Check this again when something is merged, because a job can become urgent then.
+> - The TACLeBench measurement that runs in the background place now may finish if it needs less than about 30 minutes more. Otherwise stop it, and put it at the end of the list.
+> - If a job finds a mistake in something that is merged, tell me at once. All other results come in the one daily summary, so that nobody is woken up for them.
+
+### Four changes to the workflow
+
+Given on 29 December 2026 at about 19:15, word for word:
+
+> Codex reviewed the workflow, and we checked its points. Please change these four things. None is urgent, so do them between other work, and do not interrupt an agent for them.
+>
+> 1. before-merge.sh and after-merge.sh always end with exit code 0, also if a test failed, because the last command is tee. They must end with an error if any part failed. Try it once with a command that fails.
+> 2. Before a long test starts, check in the saved results whether the same test already passed on the same commit, or on one that differs only in documentation. If so, do not repeat it.
+> 3. Large conversations are now the largest avoidable cost (about 230,000 tokens for each request of an agent). If an agent has more than about 200,000 tokens and starts a new piece of work, such as the corrections after a review, give it to a fresh agent with a short handover: branch, what is done, what is next, open points, and where the logs are. Do not do this for a few last steps, or in the middle of a difficult error.
+> 4. At the top of docs/progress.md, say that section 1 is enough to go on, and that the rest is only for looking things up. A task for an agent names the sections of decisions.md that it needs, not the whole file. The rules at the top of AGENTS.md still hold for everybody.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -562,6 +730,58 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q88 and Q89: [three missing costs, the form of the tables, and tables that belong to a processor](decisions.md#costs-of-instructions), which adds to Q37
 - 29 December 2026: [a shorter way to phase B](decisions.md#order-of-the-work-and-long-tests). A second reviewer, end-to-end tests on three ISAs before a merge and on five after it, large structures and Csmith beside phase B, and the plan for phase B now
 - 29 December 2026: [the fact about division is proved with whole numbers](decisions.md#a-fact-about-division), which replaces the attempts of Q64, and [stronger intermediate steps](harnesses.md#intermediate-steps)
+- 29 December 2026: [the plan for phase B](#plan-for-phase-b) is approved
+- 29 December 2026, Q90: [the cost of `l.adrp`](decisions.md#costs-of-instructions), [what an OpenRISC chip needs](unsupported.md#openrisc-chips-without-optional-instructions), and [optional instructions after version 1](next-steps.md#after-version-1)
+- 29 December 2026, Q91 to Q95 and Q97: [details of the harnesses](decisions.md#harnesses-for-the-llm)
+- 29 December 2026, Q96: [who checks the specification of the unseen ISA](decisions.md#the-isa-that-nobody-used)
+- 29 December 2026, Q98 to Q101: [details of the check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule)
+- 29 December 2026, Q102 to Q104: [stored proofs](decisions.md#stored-proofs)
+- 29 December 2026: [MicroBlaze is documented as the unseen ISA, and protected](decisions.md#the-isa-that-nobody-used), with a log of exceptions
+- 29 December 2026: [up to four agents write code at once](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026: [the fact about division stays](decisions.md#a-fact-about-division), [which facts agents see, a helper for slow proofs, and what is evaluated after a run](decisions.md#facts-and-the-proof-helper)
+- 29 December 2026: [the order of the two new effects was influenced by the unseen ISA](decisions.md#was-anything-built-or-decided-because-of-microblaze), as the designer reported
+- 29 December 2026, Q105 to Q107: [details of facts and the proof helper](decisions.md#facts-and-the-proof-helper)
+- 29 December 2026: [costs are compared before the proof](decisions.md#costs-before-the-proof), which changes that only proved rules wait because of their cost
+- 29 December 2026: [MicroBlaze still counts as unseen](decisions.md#log-of-exceptions), with the listed exceptions
+- 29 December 2026: [areas of the optimization harness are checked](decisions.md#areas-of-the-optimization-harness), and what agents see of each other's rules
+- 29 December 2026, Q108 to Q110: [size, several rules and constants when costs are compared](decisions.md#costs-before-the-proof)
+- 29 December 2026, Q111: [when the orchestrator is asked about scope](decisions.md#areas-of-the-optimization-harness), rules that belong together, and the restrictions on areas as a trial
+- 29 December 2026: [MicroBlaze still counts as unseen after the accident](decisions.md#log-of-exceptions), and searches leave its folder out
+- 29 December 2026, Q112: [a copy that only one rule needs](decisions.md#legalization) in the work list, and [the same check for every submission](decisions.md#harnesses-for-the-llm)
+- 29 December 2026, Q113: [a cost for a single form of an instruction](decisions.md#costs-of-instructions)
+- 29 December 2026, Q114 and Q115: [AND, OR and NOT as whole numbers](decisions.md#a-fact-about-division), and [the time for whole numbers](decisions.md#proof-timeouts-)
+- 29 December 2026, Q116: [large test programs](decisions.md#test-programs), and [what happens if the short version takes too long](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026, Q117: [entries that the work list cannot decide are open](decisions.md#legalization)
+- 29 December 2026, Q118: [calls with very many arguments](decisions.md#calls-with-very-many-arguments) get a clear error first, and work later
+- 29 December 2026: [shorter waiting for tests, and a faster simulator](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026, Q119: [the lowest bits and zeros in front as whole numbers](decisions.md#a-fact-about-division)
+- 29 December 2026, Q120: [seven large programs take turns on three ISAs only](decisions.md#order-of-the-work-and-long-tests), until the simulator is faster
+- 29 December 2026, Q121: [a value that a replacement uses twice is calculated once](decisions.md#one-value-one-calculation)
+- 29 December 2026, Q122: [the cost of the fix for undefined values](decisions.md#undefined-values) is accepted, and calculating constants again is measured later
+- 29 December 2026, Q123: [rules for frames may need at most three new values at once](decisions.md#legalization)
+- 29 December 2026, Q124: [the index of a vector gets a `freeze`](decisions.md#an-undefined-index-of-a-vector) if it is not constant
+- 29 December 2026, Q125: [constants are left out](decisions.md#one-value-one-calculation) when a value is calculated only once
+- 29 December 2026, Q126 to Q129: [C features that have no effect](decisions.md#c-features-that-have-no-effect) become an error, a warning or a part of the documentation
+- 29 December 2026, Q130 to Q137: [details of the selection harness](decisions.md#details-of-the-selection-harness)
+- 29 December 2026, Q138: [the stack pointer stays aligned in every function](decisions.md#the-stack-pointer-inside-a-rule)
+- 29 December 2026, Q139 and Q140: [when unwinding is an error, and `-fdenormal-fp-math`](decisions.md#c-features-that-have-no-effect)
+- 29 December 2026, Q141: [line numbers are removed before instruction selection](decisions.md#line-numbers-and-debug-information)
+- 29 December 2026, Q142: [the libraries of the server](decisions.md#harnesses-for-the-llm), and which requests it refuses
+- 29 December 2026, Q143 to Q147: [the runner](decisions.md#the-runner): counting tokens, the time of the cache, the second attempt, rate limits, the log and the environment of an agent. Also one small test with a real model for long calls
+- 29 December 2026, Q148: [when the tool searches for operations that one instruction can do](decisions.md#operations-that-one-instruction-can-do)
+- 29 December 2026: [`setpriv` is a dependency of the runner](decisions.md#the-runner), so that no agent goes on without it
+- 29 December 2026, Q151 and Q152, and four more changes: [what the prompt of the selection harness says](decisions.md#what-the-prompt-says)
+- 29 December 2026, Q149: [`-fstack-usage` keeps the line of the function](decisions.md#line-numbers-and-debug-information), if the code stays the same
+- 29 December 2026, Q150: [optional entries that are not decided](decisions.md#legalization)
+- 29 December 2026, Q153: [the size of a submission](decisions.md#attacks-on-the-harness), and one entry at a time
+- 29 December 2026, Q154: [the examples in the prompt](decisions.md#what-the-prompt-says), and the names of special registers in the first message
+- 29 December 2026, Q155: [the limit of the search for operations](decisions.md#operations-that-one-instruction-can-do)
+- 29 December 2026, Q156 and Q157: [needed rules in a replacement, and searching for instructions](decisions.md#details-of-the-selection-harness)
+- 29 December 2026, Q158 to Q160: [the stack pointer on an ISA whose calls push the return address](decisions.md#the-stack-pointer-inside-a-rule), with an exception to Q138 for functions without a frame
+- 29 December 2026, Q161: [the solver's limit when the compiler is generated](decisions.md#target-model-)
+- 29 December 2026, Q162: [no step from one unaligned stack pointer to another, also in the proof](decisions.md#the-stack-pointer-inside-a-rule)
+- 29 December 2026, without a question: [refused submissions by reason, and accepted rules for each million tokens](decisions.md#refused-submissions-in-the-reports). Whether entries for frames and addresses get an example is [decided after the first small test](decisions.md#what-the-prompt-says).
+- 29 December 2026, Q163: [the proof allows a rule whose first and last stack pointer are both unaligned](decisions.md#the-stack-pointer-inside-a-rule), and trust.md says so
 
 ## 5. Merged pull requests
 
@@ -575,12 +795,32 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026: [verified-backend #31](https://github.com/jso8910/verified-backend/pull/31), `c6c0bd9`. The model lists only undefined cases that can happen, so five of Lanai's instructions lose LLVM's flag for them. A program tests this flag. A fresh reviewer compared the list with about 1.5 million runs of the evaluator. `cargo test` passes with 159 tests, and `mc` on all eight ISAs. For ARM, Lanai and OpenRISC, `mc` ran on the branch, which has the same code.
 - 29 December 2026: [isa-spec #16](https://github.com/jso8910/isa-spec/pull/16), `ff83126`. Four more cases that the manuals leave open are refused or marked. `cargo test` passes with 291 tests on `a4ad39e`, and only a document changed after that. A fresh reviewer compared the decoders before and after on 4.5 million random words for each of ARM, Lanai and OpenRISC. The fix that it asked for, `l.nop 0x0`, was checked by the coordinator.
 - 29 December 2026: [verified-backend #32](https://github.com/jso8910/verified-backend/pull/32), `36e077e`. It pins isa-spec #16, and one wrong use of a relocation is refused. `cargo test` passed with 162 tests on the branch, and the tests of the crates `rules` and `model` again on the merged version. `mc` passed for ARM, Lanai and OpenRISC on a commit with the same generated targets. It did not run for the other five ISAs, because their targets are the same as before.
+- 29 December 2026: [verified-backend #36](https://github.com/jso8910/verified-backend/pull/36), `b1001f9`. Every use of a value in a rule reads the same number: undefined values become 0, a value that a replacement uses twice is calculated once, and an undefined index of a vector element is fixed. The last corrections after its review changed only tests and documents. `cargo test` passes with 233 tests, `mc` on OpenRISC, ARM and toyshort, and the new test for undefined values on all eight ISAs. Without the fixes, it fails on all eight. [The cost](https://github.com/jso8910/verified-backend/pull/36) over 180 to 182 programs on these three ISAs is at most 0.06% more instructions, almost all of it from the constant 0. Single programs change more: `loops_goto` at `-O1` on ARM runs 4.2% more.
+- 29 December 2026: [verified-backend #37](https://github.com/jso8910/verified-backend/pull/37), `e662f04`. The simulator counts the clock cycles of a program, with the exact cost of each multiplication. A fresh reviewer counted five small programs on ARM, OpenRISC and Lanai by hand and found no wrong count. `cargo test` passes with 235 tests on the branch, and the simulator's tests again together with #36. `mc` passes on OpenRISC and ARM, and runs on main for the others. The simulator may be a few percent slower: 7% in one unfavourable loop, measured on a busy computer.
 
 Committed directly to main:
 
 - 28 December 2026: `scripts/fetch-llvm.sh`, with the pinned revision in `llvm/revision`. Tested with a full download, an interrupted one, an existing source and a wrong revision. The patch applied to the new download. `cargo fmt --check` and `cargo test` passed. LLVM was not built from the new download.
 - 29 December 2026: `847c20e`, three of the small points from the last review of unit 1. Target models are derived somewhat faster, and three comments are correct. All models are unchanged, and `cargo test` passes with 151 tests. The tests for seven mistakes that nothing noticed are still missing.
 - 29 December 2026: `5114a4a`, [limits for memory and time](testing.md#limits-for-memory-and-time) after the crash. `cargo test` passes with 160 tests, `scripts/check-c-tests.sh` passes, and `mc` on all eight ISAs, all with the limits.
+
+- 29 December 2026: [verified-backend #30](https://github.com/jso8910/verified-backend/pull/30), `8657a46`. The prover: `vb prove` decides with Z3 whether a `select` or `rewrite` rule holds for all inputs, and the evaluator checks each example of a wrong rule.
+  - **Reviews:** several, by agents that tried to break it with rules of their own. [The problems](#6-problems) list what they found. The last one found no false proof, and its look at the merge with #32 found nothing to change.
+  - **Tests on the merged code:** `cargo test` passes with 231 tests. 578 of 581 hand-written rules are proved, and `remu`, `rems` and `clmul` on OpenRISC are unknown. Of 14,402 changed rules, 480 are still proved and harmless, as an LLM agent read them, and no person. `mc` passes on ARM and OpenRISC, and two parts of it on toyshort.
+  - **Known gaps:** [undefined values](trust.md#2-the-prover), and [the stack pointer inside a rule](decisions.md#the-stack-pointer-inside-a-rule).
+
+- 29 December 2026: [verified-backend #33](https://github.com/jso8910/verified-backend/pull/33), `ee5d313`. Valid C that stopped the generated compilers now compiles.
+  - **Review:** by an agent that wrote none of it, with nothing left to fix. It found [one more crash](#6-problems) that #33 did not cause, which goes into item 12 of [the list](#before-phase-b).
+  - **Tests on the code that was merged:** `cargo test` passes with 231 tests, and 25 long ones are not part of it. `mc` passes on OpenRISC, ARM and toyshort, 20 of 20 each. The other five ISAs run after the merge, together with #34, which changes the generated compiler only for Lanai.
+
+- 29 December 2026: [verified-backend #34](https://github.com/jso8910/verified-backend/pull/34), `0c53906`. `scripts/e2e.sh lanai mc` also compiles our C programs with Google's Lanai backend and runs them in our simulator. The comparison of ARM and RV32IM with QEMU is pinned.
+  - **Review:** by an agent that wrote none of it. It corrected two sentences that claimed too much.
+  - **Tests:** `cargo test` passes with 233 tests. `mc` passes on OpenRISC, ARM and toyshort, 21 of 21 each. On Lanai, 20 of 21 passed on the first joined version. The other one was corrected, and passes. Its corrections by the coordinator had no second reviewer: the check for `-g` applies only to our compiler, and three more programs are listed that Clang compiles wrongly, with their causes.
+  - **What it says:** 89 of Lanai's 243 forms ran, and are checked as far as the programs use their results.
+
+- 29 December 2026: [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20), `04ac3ec`. Each instruction of the eight ISAs has a cost in clock cycles.
+  - **Review:** by an agent that wrote none of it. All 1,276 costs are right, and two small points were corrected.
+  - **Tests:** 311 pass and 2 are ignored. The tests noticed all 19 deliberate mistakes.
 
 ## 6. Problems
 
@@ -697,6 +937,25 @@ Committed directly to main:
   - Two tests could overwrite each other's program file, such as `statemate` of TACLeBench and Embench. Nobody saw this happen.
 
 - 29 December 2026: the runs of Z3 for the fact about division with bits are stopped. 16 bits unsigned took 153 s, 16 bits signed gave no answer in 1800 s, and 32 bits gave none in about an hour. With whole numbers, small questions written by hand take 0.02 s for the unsigned fact and 0.02 to 0.04 s for each of the four signed cases. Z3 refuses `a + 1 > a`, as it should. This was not checked with the project's own code yet.
+
+- 29 December 2026: the review of #33 found a crash in valid C that #33 did not cause. From `-O1` on, a signed bit-field of 33 to 55 bits stops RV32IM, ARM and toymin with an error, if its width is no multiple of 8 and another member uses the free bytes behind it. It never gives wrong code, and is fixed with the clear errors.
+- 29 December 2026: two tests run at the same time and wrote the same file `crc32-Os.elf`, one for `tests/c` and one for Embench. That can make `mc` fail, or give a wrong size, without a real mistake. #34 gives them different names.
+
+- 29 December 2026: the review of #34 put 13 mistakes into Lanai's specification, one at a time. The programs from Google's backend noticed 9. Three of the others are in instructions that no program contains, and the fourth is the carry flag of shifts, although shifts run. So a form that ran is only checked as far as the program uses its results. The reader who compares 154 forms with the manual should also look at the flags of the other 89.
+- 29 December 2026: the fact about division is proved with the project's own code: 0.14 s for unsigned with whole numbers, and at most 0.07 s for each of the four signed cases. All four in one question take 9 to 12 s. 580 of 581 hand-written rules are proved with it, and only `clmul` stays unknown.
+- 29 December 2026: the test queue got long because too many commands claimed priority. Now only the units on the longest chain may do that.
+- 29 December 2026: a call with very many arguments stops the generated compilers, such as one with 257 on toyshort. [It is fixed later](decisions.md#calls-with-very-many-arguments). RV32IM fails in one program with 600, and Lanai in one with 8,300. The review of #29 found it.
+- 29 December 2026: #33 and #34 passed their tests alone, but one test failed on Lanai with both. #33 checks that `-g` does not change the object file, and #34 runs the same programs with the installed Clang, which does write debug information. The check now applies only to our own compiler.
+- 29 December 2026: where the time in the test queue goes, from systemd's log of 174 heavy commands between 11:00 and 15:55. Together they used about 53% of the processors. While it runs, a command uses only 2.9 of 16, because the end-to-end tests start only 4 threads (`in_parallel` in `crates/cli/tests/mc/run.rs`). Of 123 commands of more than a minute, half stayed below 1.5 GB, 90% below 3.7 GB, and 8 needed more than 4 GB. Linux also shows 20 to 40% waiting for the disk, but the disk is idle, so this is free time too.
+- 29 December 2026: **three proved rules together give a wrong program,** found by the review of the undefined values with rules that it wrote for this. No hand-written rule is affected. The proof gives an operand one value, but a rewrite that uses it twice lets the compiler calculate it with two different rules. [The fix](decisions.md#one-value-one-calculation) is decided.
+- 29 December 2026: Google's Lanai backend aligns a vector on the stack to 16 bytes, but the stack only to 8, and then calculates some addresses wrongly (`volatile_structs`). LLVM's issues with "Lanai" in the title have no report of it. Nothing was reported to LLVM.
+- 29 December 2026: LLVM's GlobalISel limits a variable index of a vector without a `freeze` (`clampVectorIndex`), and its older instruction selector has one. With our proofs, a program could then read or write outside of the vector: [the fix](decisions.md#an-undefined-index-of-a-vector). Nothing was reported to LLVM.
+- 29 December 2026: **the reviewer of #36 showed the wrong program for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector).** With 57 proved rules that it wrote for this, LLVM IR for RV32IM reads and writes at unmapped addresses. With a `freeze` on the index, 2,160 calls gave no wrong result, and neither did 7,680 calls of functions with many other operations. Not covered: other ISAs, division, floating point, fixed point, saturating shifts and unusual widths.
+- 29 December 2026: in functions that call nothing, the stack pointer is not always aligned as the ABI requires, and the proof for the stack pointer would assume that it is: [the decision](decisions.md#the-stack-pointer-inside-a-rule). No wrong program is known.
+- 29 December 2026: with only the required rules, `-g` changes the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: [the decision](decisions.md#line-numbers-and-debug-information). Nothing was reported to LLVM.
+- 29 December 2026: a general rule for multiplications by all sums of two powers of two is not decided in 20 seconds, while the one for the constant 10 takes 0.03 seconds. [What this means for step 6](next-steps.md#6-optimization-harness).
+- 29 December 2026: Gemini compared 154 forms of Lanai with the manual, in a folder of its own. It found all five mistakes that the coordinator had hidden in its copy, and nothing new. The report is not in git: `target/agent-tasks/lanai-manual/report.md`.
+- 29 December 2026: **the test of long calls passes with a real model** (Claude Code 2.1.358, Haiku 5.5, one run, 0.05 cents by its own `total_cost_usd`). A tool that sends nothing for 70 seconds and one that works for 6 minutes with progress messages both give the agent their answer, with the settings of the runner. All writes to the cache were for 5 minutes. **The call of 6 minutes outlasted the cache,** so the next request read nothing from it and wrote all 1,660 tokens again. A long proof does the same in a real run. The model did not think, so the test says nothing about summaries of its thinking.
 
 ## 7. Summaries
 
