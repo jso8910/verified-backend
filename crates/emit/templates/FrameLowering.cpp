@@ -211,21 +211,6 @@ bool mayNeedScavenger(const MachineFunction &MF, MachineBasicBlock &MBB) {
   return false;
 }
 
-/// Whether LLVM's scavenger can no longer replace a virtual register that is
-/// made now. It looks at each block twice, and stops LLVM if one is left. The
-/// first time, the block still has a register that is not for one of its slots.
-bool isLastScavenging(const MachineBasicBlock &MBB) {
-  const MachineFunction &MF = *MBB.getParent();
-  ArrayRef<Register> Own =
-      MF.getInfo<@ID@MachineFunctionInfo>()->SlotRegisters;
-  return none_of(MBB, [&](const MachineInstr &MI) {
-    return any_of(MI.operands(), [&](const MachineOperand &Operand) {
-      return Operand.isReg() && Operand.getReg().isVirtual() &&
-             !is_contained(Own, Operand.getReg());
-    });
-  });
-}
-
 Register accessedSlot(const MachineInstr &MI, unsigned Opcode,
                       int &FrameIndex) {
   if (MI.getOpcode() != Opcode || !MI.getOperand(1).isFI() ||
@@ -425,33 +410,20 @@ bool @ID@RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
   // one, LLVM would look for it in a second pass, which does not know that the
   // slots are in use. It could overwrite them without an error.
   if (RS && RS->isScavengingFrameIndex(Index)) {
+    // The slots are above the arguments of calls. If there are so many that no
+    // access reaches a slot, this stays an error, and nobody sees the code.
     if (!accessWithoutRegister(MI, Access->Op, Base, Offset))
-      fail("no rule can save a register without another one", MF);
+      reportUnsupported(MF.getFunction(),
+                        "a call has too many arguments on the stack");
     MI.eraseFromParent();
     return true;
   }
   auto [Node, Result] =
       frameAccess(Selector, Access->Op, MI.getOperand(0).getReg(), Base, Offset,
                   MI.memoperands());
-  // The slots of the scavenger are above the arguments of calls. If there are so
-  // many that no access reaches a slot, it needs a register for that too.
-  bool IsFarSlot = RS && RS->isScavengingFrameIndex(Index) &&
-                   !Selector.fits(Node, Result);
-  if (IsFarSlot && isLastScavenging(MBB)) {
-    reportUnsupported(MF.getFunction(),
-                      "a call has too many arguments on the stack");
-    // LLVM would stop at another virtual register. Nobody sees this code.
-    Selector.useOnly(to_vector_of<Register>(GPRRegClass));
-  }
-  MachineRegisterInfo &MRI = MF.getRegInfo();
-  unsigned First = MRI.getNumVirtRegs();
   if (!Selector.select(Node, Result))
     internalError("no rule can access a stack object with the free registers",
                   MF.getName());
-  if (IsFarSlot)
-    for (unsigned I = First; I < MRI.getNumVirtRegs(); ++I)
-      MF.getInfo<@ID@MachineFunctionInfo>()->SlotRegisters.push_back(
-          Register::index2VirtReg(I));
   MI.eraseFromParent();
   return true;
 }

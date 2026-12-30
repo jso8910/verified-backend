@@ -18,9 +18,6 @@ struct @ID@MachineFunctionInfo : MachineFunctionInfo {
   /// Stack slots for registers that long jumps need, if there may be any.
   SmallVector<int, 2> JumpSlots;
 
-  /// Registers for the distance to a slot of the scavenger.
-  SmallVector<Register, 4> SlotRegisters;
-
   @ID@MachineFunctionInfo(const Function &F, const TargetSubtargetInfo *STI) {}
 
   MachineFunctionInfo *
