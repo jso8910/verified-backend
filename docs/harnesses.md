@@ -365,7 +365,7 @@ Decided on 29 December 2026. An agent can prove a rule in steps, from its first 
 | Helper fact | A statement with variables, and a condition if needed | Proves it for all values first. A later step names it and says which values to put in. The tool then assumes "if the condition holds, the fact holds", so a forgotten condition does no harm. A fact can only use facts that were proved before it. |
 | Unknown value | A part of the expression, and facts about it | Replaces the part everywhere by a value about which only these facts are known. If the proof succeeds, it holds for the real value too. If not, the answer is "unknown" and never "wrong", because the example may be impossible. |
 
-**The form** (30 December 2026, Q223, passed on by vb-advisor). Not built.
+**The form** (30 December 2026, Q223, passed on by vb-advisor). The prover [proves and uses helper facts](prover.md#helper-facts-of-an-agent). `unknown`, `case` and `then` are not built, and no tool takes steps yet.
 
 ```
 proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b))
