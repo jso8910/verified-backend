@@ -240,6 +240,7 @@ pub fn rules(
                 into: None,
                 condition: condition.clone(),
                 action: Action::Select(vec![step.clone()]),
+                moves_sp: None,
             };
             if check(model, &rule).is_ok() {
                 keep(index, rule);
