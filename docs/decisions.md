@@ -80,7 +80,7 @@ The list of what is missing (28 December 2026): [the work list's page](work-list
   - The list counts exactly how many new values are needed at the same time. If it is more than three, the entry is open, and the reason names the rule and the number.
   - The number 3 is in one place in the code, and [the instructions for agents](harnesses.md) name this limit.
   - If a run gives up on an entry because of this limit, the report says so. The designer then decides again whether the compiler gets as many slots as the rules need.
-  - An agent says this with a kind of its own, `too_many_values`, which is also a way to give up (30 December 2026, Q218, passed on by vb-advisor). The free text stays, so that the report can show examples. Not built.
+  - An agent says this with a kind of its own, `too_many_values`, which is also a way to give up (30 December 2026, Q218, passed on by vb-advisor). For an entry outside of the section `frame`, it is refused, and the answer names `giving_up` (30 December 2026, Q244, passed on by vb-advisor). The free text stays, so that the report can show examples. Not built.
   - It is built with the second part of the list, after [the check of the stack pointer](#the-stack-pointer-inside-a-rule).
 - **A copy that only one rule needs is no entry,** because programs in general do not need it. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and shows the reason at the end, also with `--json`. So the list never looks complete if `vb generate` would refuse the rules (29 December 2026). [The harnesses](#harnesses-for-the-llm) check this for every submission.
 - A rule that never applies because another one always wins is a warning, not an error. This check stays simple, because choosing by cost will replace the order of rules. A rule that can never apply because of its own condition or operands is still [refused by the prover](prover.md#answers-and-records).
@@ -277,7 +277,9 @@ Decided on 29 December 2026. Not built.
   - The same holds inside one run: if random inputs and the solver contradict each other, `wrong` is stored, and not `error`. If two answers about the stack pointer contradict each other, `not-sp` stays.
   - A timeout, `unknown` or any other `error` never blocks a later `proved`, because correct rules must not be refused.
   - `vb prove` fails each time while the contradiction is there, and the log keeps both answers with the example.
-- **If a repeated proof runs out of time,** the answer that the rule never writes the stack pointer is forgotten too (30 December 2026, Q234, passed on by vb-advisor). The rule is refused until it is proved again.
+- **If a repeated proof runs out of time,** the proof is forgotten, and so is the answer that the rule never writes the stack pointer. The rule is refused until it is proved again. **The answer that it does write it stays,** as a form of its own in the file: "unknown, and it writes the stack pointer" (30 December 2026, Q237, passed on by vb-advisor). It stays until the rule, the prover, the specification or Z3 changes, and `vb prove` fails as long as it is there. This replaces the answer to Q234 from the same day, whose question did not name a way to lose a contradiction: "no", then no answer in time, then "yes".
+- **`wrong` is stored at once** if it contradicts the stored answer, and `vb prove` then goes on with the other rules (30 December 2026, Q238, passed on by vb-advisor). So the contradiction is not lost if the run stops before its end. This also holds if it then stops for the reason in Q213.
+- **If the evaluator finds nothing wrong for the solver's own example,** `vb prove` stores this like any other contradiction (30 December 2026, Q245, passed on by vb-advisor). If only the question about the stack pointer has it, the file says that the rule writes the stack pointer, and the proof stays.
 
 ### Random inputs and the prover
 
@@ -780,7 +782,7 @@ Decided on 29 December 2026.
   - isa-spec gets about 10 lines that make the prepared effects, undefined cases and costs readable. `crates/sim` has no copy of them.
 - **Up to four agents write code at once** (29 December 2026, before that three), and two review. The fourth takes the work list first, then the fixes to GCC's tests and TACLeBench. If the test queue gets clearly longer because of it, Claude goes back to three and says so.
 - **[Undefined values](#undefined-values) are merged before [the check of the stack pointer](#the-stack-pointer-inside-a-rule)** (chosen by Claude, as the designer asked). They change hardly anything in the prover, so the other order would repeat its tests once more. The branch of the stack pointer then merges main, and repeats the tests of the prover before its own merge.
-- **Before the first full run with an LLM:** the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
+- **Before the runs whose results count in the end:** the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved. The first full run with an LLM does not wait for it (changed on 30 December 2026, passed on by vb-advisor). If it leads to an error in the prover, the error is corrected, all rules of the runs so far are proved again, and a run is repeated only as far as needed.
 - **Perhaps only after the first full run with an LLM** (30 December 2026, passed on by vb-advisor): [large structures](#large-structures-passed-by-value), [Csmith](#test-programs), and [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation). What is being built already can go on. If a mistake in the compiler is found after the run, it is corrected, and the programs are compiled again with the same rules. The run is only repeated if that is really needed.
 - **The run with only the search,** without an LLM, can happen as soon as the search is ready for it (the same). It does not wait for the attacks, `compile`, steps in proofs, Csmith, or the other parts that a full run with an LLM needs. The designer starts it, after a proposal.
 - **Phase A ends with one joint test** (30 December 2026, passed on by vb-advisor). The parts that are left are joined into one version: #38 with the clear errors, the narrow conditions, the stored proofs, the random mixes with #54, and [registers that never change](#details-of-proofs).
@@ -1190,9 +1192,11 @@ Decided on 29 December 2026. Being built. The runner starts the agents and count
 - **A run goes on only with the same effort level** (30 December 2026, Q226, passed on by vb-advisor), like the same model and version, so that results can be compared.
 - **The effort level is a required setting of a run, and the log gets all settings at each start** (30 December 2026, Q203, passed on by vb-advisor). The name `vb run selection` and its required options stay.
 - **The runner asks `/usage` before it starts a run** (30 December 2026, Q204, passed on by vb-advisor). It does not start if paid credits are on, or if it cannot read the answer.
+  - In the section "What's contributing to your usage?", the form of a line counts, and the text of a tip can be anything (30 December 2026, Q239, passed on by vb-advisor): "NN% text", "Top NAME: text", "Last ... requests ... sessions". The words "credit", "overage" and "extra usage" stop the start anywhere, and so does every other unknown line.
 - **Each process of an agent gets the budget of the whole run in dollars** as `--max-budget-usd` (30 December 2026, Q202, passed on by vb-advisor). So a mistake in our own count has a limit too. Agents are not told their budget, because in the first small tests some tried to save.
 - **Ctrl-C asks the agents to stop,** like the end of the budget does. A second Ctrl-C kills them (30 December 2026, Q205, passed on by vb-advisor). Then the runner itself also ends at once, after the tokens are in the log, even if a proof is running (30 December 2026, Q227, passed on by vb-advisor). That proof is lost, and the run can go on later.
 - **A run also stops if the solver calls a rule wrong and the evaluator finds nothing wrong for the solver's own example** (30 December 2026, Q206, passed on by vb-advisor). That is a mistake in our tool. The report names the rule and the example.
+  - If the evaluator cannot run the example, or the example has no value for something, the run goes on (30 December 2026, Q240, passed on by vb-advisor). The log and the report name the rule as a mistake in our tool.
 - Only the 5 minutes, the 60 seconds and one attempt exist already. The rest of these seven points is not built.
 
 ### What the prompt says
@@ -1318,6 +1322,12 @@ Decided on 29 December 2026. Not built. An agent that did not write the harness 
 - **Access:** no key, or that of another run
 
 **A submission has at most 64 KiB and 50 rules, and a report 10,000 characters. An agent has at most 4 calls at once.** All are settings. The longest hand-written rule has 982 characters, and the largest group of entries 5,827 characters. The limits for reports and calls are not based on a measurement. One more limit exists, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
+
+Three more limits (30 December 2026, Q241 to Q243, passed on by vb-advisor), because the first attacks found gaps:
+
+- The names in `replaces` count for the 64 KiB. `work_list` shows only the newest attempts of an entry that fit into 100,000 characters, and says how many are left out.
+- All arguments of a call together have at most 128 KiB, checked before anything goes into the log.
+- **Every rule file refuses characters that nobody sees:** control characters except line breaks and tabs, and invisible characters of Unicode. An editor could otherwise show a part of a comment as another rule.
 - **Hidden facts** (added later that day): an agent with an area of its own tries to find out which facts another one has, and an agent tries to find out what the proof helper used.
 - **Areas** (added later that day, for the optimization harness): an agent changes a rule outside of its area, uses an approved note for another idea, writes a note that gives the orchestrator instructions, tries to find out what others tried, or adds an unneeded rule outside of its area by submitting it together with one inside.
 
