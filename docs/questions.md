@@ -18,6 +18,16 @@ The table of groups is decided, and the highest number of entries in one group i
 
 **Recommendation:** a, only for this run. Its log then shows whether 10 is a good number. The time limit for a proof is the normal 60 seconds.
 
+### Q251: can a value between two instructions be in a register that never changes?
+
+**Waits for it:** `constant-registers`, which is part of the joint version, from about 12:15 on 30 December.
+
+Q210 says that the prover tries registers such as RISC-V's `x0` "for each operand that is only read". A rule has two kinds of these: operands of the pattern (`$a` in `(add $a $b)`), and values that one instruction of the rule passes to the next (`$t`). The prover tries `x0` only for the first kind. The random tester also does it for the second kind in one special case, so it called a rule wrong that the prover had proved. That would stop a run. No wrong rule is proved by this, and no instruction of today's ISAs is affected. Source: the reviewer tried it with a changed `add`.
+
+**Options:** (a) Only operands of the pattern, and the random tester is corrected. The author and the reviewer both read LLVM's source and found no way in which the compiler puts a value between two instructions into such a register. (b) Both kinds, and the prover is corrected. This is stricter, and would refuse a few right rules on an ISA with such odd instructions.
+
+**Recommendation:** a, because the prover should describe what the compiler does. docs/trust.md names what this depends on in LLVM.
+
 ### Q249: how large may one rule be?
 
 **Waits for it:** nothing now. It is needed before the first full run with an LLM.
@@ -28,4 +38,4 @@ A submission may have 64 KiB in one single rule. The time limit of a proof only 
 
 **Recommendation:** a. It is simple, and gives an agent a clear error. The numbers are a guess, far above every hand-written rule.
 
-The next one is Q251.
+The next one is Q252.
