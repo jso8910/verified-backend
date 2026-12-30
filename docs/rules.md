@@ -224,6 +224,7 @@ The meanings of the operations, the ISA specification, and the code that turns r
 ## How to test
 
 - `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. Rules that apply to few inputs, or that load words near the code, have tests of their own. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code, and which operations commute.
+- `cargo test -p rules --test given`: instructions that run on [given values](harnesses.md), with flags, memory, jumps and cases that the manual does not define.
 - `cargo test -p cli --test text`: every hand-written rule that is written as text and read again is the same.
 - `cargo test -p cli --test fits`: which numbers an operand can hold is decided in two ways. `select.rs` does it for known constants, and `fits.rs` for unknown ones, as an expression for the solver. The test compares both for every operand of every ISA.
 - `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists what [no rule covers](work-list.md). It also names the rules whose result the compiler never puts in the [stack pointer](prover.md#the-stack-pointer-between-two-instructions).

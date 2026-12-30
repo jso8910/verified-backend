@@ -3,6 +3,8 @@
 //!
 //! Everything in an answer is for the agent. So the times of proofs are only in the
 //! log, see [`crate::log::Proof`].
+use std::collections::BTreeMap;
+
 use rules::work_list::{Entry, Section, State, Warning};
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
@@ -93,9 +95,15 @@ pub fn descriptions() -> Vec<Description> {
         ),
         tool::<CheckArguments>(
             "check",
-            "Proves rules, or shows why they are wrong, without adding them. For a wrong rule, \
-             you get values for which it fails. It does not look at the other rules of the run. \
-             A proof can take minutes.",
+            "Give either `rules` or `run`. With `rules`, proves rules, or shows why they are \
+             wrong, without adding them. For a wrong rule, you get values for which it fails. It \
+             does not look at the other rules of the run. A proof can take minutes. With `run`, \
+             runs instructions on values that you choose, and shows what each one reads and \
+             changes. This is fast, but it proves nothing. It also runs what a rule may not do, \
+             such as changing the stack pointer. Different names are always in different \
+             registers. So it does not show what happens if the compiler puts two names in one \
+             register. A proof covers this. Example: {\"run\": {\"instructions\": \"ADD rd=$dst \
+             ra=$a rb=$b\", \"values\": {\"$a\": 5, \"$b\": \"0xff\"}}}",
         ),
         tool::<SubmitRuleArguments>(
             "submit_rule",
@@ -172,8 +180,60 @@ pub enum OperandType {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CheckArguments {
-    /// One or more rules.
-    pub rules: String,
+    /// One or more rules to prove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
+    /// Instructions to run on given values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunArguments>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunArguments {
+    /// One instruction on each line, written as in a rule. Only the last one can jump.
+    pub instructions: String,
+    /// The value of everything that the instructions need, by its name as in a pattern:
+    /// `$a`, `#c`, `@s`, and registers and flags by their ABI name. `pc` is the address of
+    /// the first instruction. The answer names what is missing.
+    #[serde(default)]
+    pub values: BTreeMap<String, GivenNumber>,
+    /// Bytes in the order of their addresses, by the address of the first one, such as
+    /// `"0x100": "78 56 34 12"`.
+    #[serde(default)]
+    pub memory: BTreeMap<String, String>,
+}
+
+/// A number, or a text such as `0xff`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum GivenNumber {
+    Number(i64),
+    Text(String),
+}
+
+impl GivenNumber {
+    pub fn read(&self) -> Result<i64, String> {
+        let text = match self {
+            Self::Number(number) => return Ok(*number),
+            Self::Text(text) => text,
+        };
+        let (sign, digits) = match text.strip_prefix('-') {
+            Some(digits) => (-1, digits),
+            None => (1, &**text),
+        };
+        let number = match digits.strip_prefix("0x") {
+            Some(digits) => u32::from_str_radix(digits, 16),
+            None => digits.parse(),
+        };
+        let is_plain = !digits.contains('+');
+        match number {
+            Ok(number) if is_plain => Ok(sign * i64::from(number)),
+            _ => Err(format!(
+                "`{text}` is no number with 32 bits, such as 10 or 0xff"
+            )),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -253,6 +313,8 @@ pub enum Answer {
     Entry(Box<EntryDetails>),
     Instructions(FoundInstructions),
     Check(Checked),
+    /// Of `check` with `run`.
+    Ran(Ran),
     /// Of `submit_rule` and `remove_rule`.
     Change(Changed),
     Report(Reported),
@@ -325,6 +387,14 @@ pub struct Checked {
     pub rules: Vec<RuleResult>,
     /// What this tool cannot do yet, so that no agent expects it.
     pub not_checked: &'static str,
+}
+
+/// What instructions did. This is no proof, so it has nothing that a rule could be added
+/// with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Ran {
+    /// A line for each instruction that ran, and for the one where the run stopped.
+    pub steps: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -7,10 +7,13 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::select::holds_numbers;
+use crate::{check::check_given, parse, select::holds_numbers};
 
 /// The value before an instruction, if nobody knows it.
 const UNKNOWN: &str = "unknown";
+
+/// The name of the PC, which has none in the ABI.
+const PC: &str = "pc";
 
 /// The values before the first instruction.
 #[derive(Clone, Debug, Default)]
@@ -25,9 +28,85 @@ pub struct Values {
     pub memory: BTreeMap<u32, u8>,
 }
 
+impl Values {
+    /// Adds a value with its name as in a rule: `$a`, `#c`, `@s`, the ABI name of a
+    /// register or flag, or `pc` for the address of the first instruction. A negative
+    /// number is one with 32 bits.
+    pub fn add(&mut self, model: &TargetModel, name: &str, value: i64) -> Result<(), String> {
+        if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&value) {
+            return Err(format!("the value of `{name}` does not fit in 32 bits"));
+        }
+        let value = value as u32;
+        match name.split_at_checked(1) {
+            Some(("$", name)) if !name.is_empty() => {
+                self.places.push((Place::Virtual(name.into()), value));
+                return Ok(());
+            }
+            Some(("#", name)) if !name.is_empty() => {
+                self.constants.insert(name.into(), (value as i32).into());
+                return Ok(());
+            }
+            Some(("@", name)) if !name.is_empty() => {
+                self.addresses.insert(name.into(), value);
+                return Ok(());
+            }
+            _ => {}
+        }
+        if name == PC {
+            let alignment = model.machine.instruction_alignment;
+            if !value.is_multiple_of(alignment) {
+                return Err(format!("`{PC}` must be a multiple of {alignment}"));
+            }
+            self.pc = Some(value);
+            return Ok(());
+        }
+        let abi = &model.abi.registers;
+        let role = abi.named(name).ok_or_else(|| {
+            format!(
+                "`{name}` is no name of a value. Write `$a`, `#c` or `@s` as in a rule, the ABI \
+                 name of a register or flag, or `{PC}` for the address of the first instruction"
+            )
+        })?;
+        let register = role.register;
+        if let Some(constant) = abi.constant(register).filter(|constant| *constant != value) {
+            return Err(format!("`{name}` is always {constant:#x}"));
+        }
+        if register.width < 32 && value >> register.width != 0 {
+            return Err(format!("`{name}` has only {} bits", register.width));
+        }
+        self.places.push((Place::Fixed(register), value));
+        Ok(())
+    }
+
+    /// Adds bytes in the order of their addresses, such as `78 56 34 12`.
+    pub fn add_memory(&mut self, address: u32, bytes: &str) -> Result<(), String> {
+        for (offset, text) in (0..).zip(bytes.split_whitespace()) {
+            let is_byte = text.len() == 2 && text.bytes().all(|c| c.is_ascii_hexdigit());
+            let byte = u8::from_str_radix(text, 16).ok().filter(|_| is_byte);
+            let byte = byte.ok_or_else(|| {
+                format!("`{text}` is no byte. Write each byte with two digits, as in `78 56 34 12`")
+            })?;
+            let address = address.wrapping_add(offset);
+            if self.memory.insert(address, byte).is_some() {
+                return Err(format!("the byte of memory at {address:#x} is given twice"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Reads instructions, written as in a rule. [`run`] says whether they can run.
+pub fn read(model: &TargetModel, text: &str) -> Result<Vec<Step>, String> {
+    let steps = parse::steps(model, text)?;
+    match steps.is_empty() {
+        true => Err("there are no instructions".into()),
+        false => Ok(steps),
+    }
+}
+
 /// Every value that the instructions need and that is not there, as an agent writes it.
 /// Leaves out memory, because the instructions calculate its addresses.
-pub fn missing(model: &TargetModel, steps: &[Step], values: &Values) -> BTreeSet<String> {
+fn missing(model: &TargetModel, steps: &[Step], values: &Values) -> BTreeSet<String> {
     let known = values.places.iter().map(|(place, _)| place.clone());
     let mut known: Vec<_> = known.collect();
     let mut missing = BTreeSet::new();
@@ -58,22 +137,18 @@ pub fn missing(model: &TargetModel, steps: &[Step], values: &Values) -> BTreeSet
         }
         let has_pool = step.operands.iter().any(|o| matches!(o, Operand::Pool(_)));
         if values.pc.is_none() && (facts.reads_pc || has_pool) {
-            missing.insert("pc".into());
+            missing.insert(PC.into());
         }
         known.extend(outputs(model, step));
     }
     missing
 }
 
-/// Runs the instructions in order. `registers` has the register of each operand of each
-/// instruction, `None` if it is no register. Returns a line for each instruction, and the
+/// Runs instructions in order, and refuses only those that cannot run. In each instruction, different names are in
+/// different registers, and between instructions each name keeps its value. Returns a line for each instruction, and the
 /// last one says why the run stopped there, if it did.
-pub fn run(
-    model: &TargetModel,
-    steps: &[Step],
-    values: &Values,
-    registers: Vec<Vec<Option<ArchitecturalRegister>>>,
-) -> Result<Vec<String>, String> {
+pub fn run(model: &TargetModel, steps: &[Step], values: &Values) -> Result<Vec<String>, String> {
+    check_given(model, steps)?;
     let missing = missing(model, steps, values);
     if !missing.is_empty() {
         let missing = Vec::from_iter(missing).join(", ");
@@ -87,6 +162,8 @@ pub fn run(
             ));
         }
     }
+    let registers = steps.iter().map(|step| choose_registers(model, step));
+    let registers = registers.collect::<Result<_, _>>()?;
     let decoder = model.machine.isa.decode_index();
     // Only the steps count, and a number has no inputs.
     let rule = Rule {
@@ -101,55 +178,51 @@ pub fn run(
         model,
         decoder: &decoder,
         rule: &rule,
+        compiler: None,
+        order: vec![],
+        values: vec![],
         case: case(model, steps, values, registers),
         loaded: vec![],
         stack_pointer: vec![],
         rng: StdRng::seed_from_u64(SEED),
     };
     let mut pools = vec![];
-    let words = (0..steps.len()).map(|index| {
-        let word = run.encode(index, &mut pools);
-        word.map_err(|stop| {
-            let (Stop::Skip(why) | Stop::Mistake(why) | Stop::Error(why)) = stop;
-            format!("instruction {} cannot be encoded: {why}", index + 1)
-        })
+    let numbers = (0..steps.len()).map(|index| {
+        let numbers = run.numbers(index, &mut pools);
+        numbers.map_err(|stop| cannot_encode(index, stop))
     });
-    let words = words.collect::<Result<Vec<_>, _>>()?;
+    let numbers = numbers.collect::<Result<Vec<_>, _>>()?;
     let mut state = Partial {
         model,
         state: run.case.before.clone(),
     };
-    let mut places = values.places.clone();
+    // Those that the caller gave come last, so they count.
+    let constants = model.abi.registers.constants.iter();
+    let constants = constants.map(|(register, value)| (Place::Fixed(*register), *value));
+    let mut places: Vec<_> = constants.chain(values.places.iter().cloned()).collect();
     let mut lines = vec![];
-    for (index, (step, word)) in steps.iter().zip(words).enumerate() {
+    for (index, (step, numbers)) in steps.iter().zip(&numbers).enumerate() {
         let name = &model.syntax.forms[step.form].form.name;
-        let known = |places: &[_], place: &Place| {
-            let constant = match place {
-                Place::Fixed(register) => model.abi.registers.constant(*register),
-                Place::Virtual(_) => None,
-            };
-            held(places, place).or(constant)
-        };
         let mut parts = vec![];
         for place in inputs(model, step) {
-            let value = known(&places, &place).expect("no value is missing");
+            let value = held(&places, &place).expect("no value is missing");
             parts.push(format!("{}={value:#x}", show(model, &place)));
         }
         if model.instructions[step.form].reads_pc {
-            parts.push(format!("pc={:#x}", run.case.placements[index].address));
+            parts.push(format!("{PC}={:#x}", run.case.placements[index].address));
         }
         if let Some(first) = parts.first_mut() {
             first.insert_str(0, "reads ");
         }
         let memory = state.state.clone();
         let old = places.clone();
-        let ran = run.step(index, word, &mut state, &mut places);
+        let ran = run.step(index, numbers, &mut state, &mut places);
         let ran = match ran {
             Ok(ran) => ran,
-            Err(NotRun::Error(error)) => return Err(format!("instruction {}: {error}", index + 1)),
+            Err(NotRun::Stopped(stop)) => return Err(cannot_encode(index, stop)),
             Err(error) => {
                 let why = match error {
-                    NotRun::NoInstruction => "it is no instruction with these operands".into(),
+                    NotRun::NoInstruction(_) => "it is no instruction with these operands".into(),
                     NotRun::Undefined(reason) => {
                         format!("the manual does not define it if {reason}")
                     }
@@ -158,7 +231,7 @@ pub fn run(
                         fault: Fault::Unmapped,
                     }) => format!("the byte of memory at {address:#x} is missing"),
                     NotRun::Failed(error) => error.to_string(),
-                    NotRun::Error(_) => unreachable!("handled before"),
+                    NotRun::Stopped(_) => unreachable!("handled before"),
                 };
                 let undefined = outputs(model, step).into_iter();
                 let undefined = undefined.map(|place| show(model, &place) + ": undefined");
@@ -169,7 +242,7 @@ pub fn run(
             }
         };
         for place in outputs(model, step) {
-            let before = known(&old, &place).map_or(UNKNOWN.into(), |value| format!("{value:#x}"));
+            let before = held(&old, &place).map_or(UNKNOWN.into(), |value| format!("{value:#x}"));
             let after = held(&places, &place).expect("the instruction wrote it");
             parts.push(format!("{}: {before} -> {after:#x}", show(model, &place)));
         }
@@ -183,7 +256,7 @@ pub fn run(
                 false => format!("loads {before} at {address:#x}"),
             });
         }
-        if model.instructions[step.form].transfer.is_some() {
+        if ran.target.is_some() || model.instructions[step.form].transfer.is_some() {
             parts.push(match ran.target {
                 Some(target) => format!("goes to {target:#x}"),
                 None => "does not jump".into(),
@@ -192,6 +265,72 @@ pub fn run(
         lines.push(line(index, name, &parts));
     }
     Ok(lines)
+}
+
+fn cannot_encode(index: usize, stop: Stop) -> String {
+    let (Stop::Skip(why) | Stop::Mistake(why) | Stop::Error(why)) = stop;
+    format!("instruction {} cannot be encoded: {why}", index + 1)
+}
+
+/// A register for each operand, `None` if it is no register. Different names are in
+/// different registers, and none is in one that the instruction uses besides.
+fn choose_registers(
+    model: &TargetModel,
+    step: &Step,
+) -> Result<Vec<Option<ArchitecturalRegister>>, String> {
+    let facts = &model.instructions[step.form];
+    let places: Vec<_> = step.operands.iter().map(Operand::register).collect();
+    let fixed = inputs(model, step).into_iter().chain(outputs(model, step));
+    let fixed = fixed.filter_map(|place| match place {
+        Place::Fixed(register) => Some(register),
+        Place::Virtual(_) => None,
+    });
+    let fixed: Vec<_> = fixed.collect();
+    // Every name with the registers that all of its operands can name.
+    let mut names: Vec<(&str, Vec<ArchitecturalRegister>)> = vec![];
+    for (place, facts) in places.iter().zip(&facts.operands) {
+        let Some(Place::Virtual(name)) = place else {
+            continue;
+        };
+        let can_be = |register: &_| facts.registers.iter().any(|(_, known)| known == register);
+        match names.iter_mut().find(|(known, _)| known == name) {
+            Some((_, registers)) => registers.retain(can_be),
+            None => {
+                let registers = facts.registers.iter().map(|(_, register)| *register);
+                let is_free = |r: &_| model.is_allocatable(*r) && !fixed.contains(r);
+                names.push((name, registers.filter(is_free).collect()));
+            }
+        }
+    }
+    let chosen = different(&names).ok_or_else(|| {
+        let name = &model.syntax.forms[step.form].form.name;
+        format!("`{name}` has too few registers for all of its names")
+    })?;
+    let registers = places.into_iter().map(|place| match place? {
+        Place::Fixed(register) => Some(*register),
+        Place::Virtual(name) => {
+            let index = names.iter().position(|(known, _)| known == name);
+            Some(chosen[index.expect("every name is in the list")])
+        }
+    });
+    Ok(registers.collect())
+}
+
+/// One register for each name, all of them different.
+fn different(names: &[(&str, Vec<ArchitecturalRegister>)]) -> Option<Vec<ArchitecturalRegister>> {
+    let Some(((_, registers), others)) = names.split_last() else {
+        return Some(vec![]);
+    };
+    // An instruction has few operands, so this is fast.
+    registers.iter().find_map(|register| {
+        let others = others.iter().map(|(name, registers)| {
+            let rest = registers.iter().filter(|other| *other != register);
+            (*name, rest.copied().collect())
+        });
+        let mut chosen = different(&others.collect::<Vec<_>>())?;
+        chosen.push(*register);
+        Some(chosen)
+    })
 }
 
 fn line(index: usize, name: &str, parts: &[String]) -> String {
@@ -289,7 +428,7 @@ fn show(model: &TargetModel, place: &Place) -> String {
         Place::Virtual(name) => format!("${name}"),
         Place::Fixed(register) => {
             let role = model.abi.registers.get(*register);
-            role.map_or("pc".into(), |role| role.name.clone())
+            role.map_or(PC.into(), |role| role.name.clone())
         }
     }
 }
@@ -317,7 +456,9 @@ impl ReadState for Partial<'_> {
     }
 
     fn register_width(&self, selector: BitWord) -> Result<u16, Fault> {
-        let mut registers = self.model.machine.isa.registers.iter();
+        let isa = &self.model.machine.isa;
+        // The list has no PC.
+        let mut registers = isa.registers.iter().chain([&isa.pc]);
         let register = registers.find(|register| self::selector(**register) == selector);
         register.map_or(Err(Fault::Unmapped), |register| Ok(register.width.into()))
     }

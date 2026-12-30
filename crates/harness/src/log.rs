@@ -344,6 +344,7 @@ impl From<&NotProved> for Reason {
 pub enum Limit {
     SubmissionBytes,
     SubmissionRules,
+    RunInstructions,
     ReportCharacters,
     CallsAtOnce,
 }

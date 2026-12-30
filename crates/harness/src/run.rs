@@ -13,7 +13,10 @@ use model::TargetModel;
 use prover::STACK_POINTER_LIMIT;
 use rules::{
     Rule, RuleSet,
-    test::{About, Failure},
+    test::{
+        About, Failure,
+        given::{self, Values},
+    },
     work_list::{NoList, Section, State as EntryState, WorkList},
 };
 use serde_json::Value;
@@ -31,8 +34,9 @@ use crate::{
     review::{differences, endless, missing, no_list, objections, review},
     tools::{
         Answer, Attempt, Call, Changed, CheckArguments, Checked, CurrentRule, EntryDetails,
-        FindInstructionsArguments, ForOthers, Overview, ProblemKind, ReportProblemArguments,
-        Reported, RuleId, RuleResult, SubmitRuleArguments, WorkListArguments,
+        FindInstructionsArguments, ForOthers, GivenNumber, Overview, ProblemKind, Ran,
+        ReportProblemArguments, Reported, RuleId, RuleResult, RunArguments, SubmitRuleArguments,
+        WorkListArguments,
     },
 };
 
@@ -59,6 +63,8 @@ pub struct Settings {
     pub submission_bytes: usize,
     /// How many rules one submission can have. Each can use the whole time of the solver.
     pub submission_rules: usize,
+    /// How many instructions one call can run. The answer has a line for each.
+    pub run_instructions: usize,
     pub report_characters: usize,
     /// For each agent.
     pub calls_at_once: usize,
@@ -72,6 +78,7 @@ impl Settings {
             full_matches: 20,
             submission_bytes: 64 << 10,
             submission_rules: 50,
+            run_instructions: 50,
             report_characters: 10_000,
             calls_at_once: 4,
         }
@@ -359,7 +366,17 @@ impl<'m> Run<'m> {
             match call {
                 Call::WorkList(arguments) => self.show(agent, arguments),
                 Call::FindInstructions(arguments) => self.find(&arguments),
-                Call::Check(arguments) => self.check(&arguments.rules, &mut notes),
+                Call::Check(arguments) => match arguments {
+                    CheckArguments {
+                        rules: Some(rules),
+                        run: None,
+                    } => self.check(&rules, &mut notes),
+                    CheckArguments {
+                        rules: None,
+                        run: Some(arguments),
+                    } => self.run_given(&arguments, &mut notes),
+                    _ => Err("give either `rules` or `run`".into()),
+                },
                 Call::SubmitRule(arguments) => {
                     let rules = self.read(&arguments.rules, &mut notes).and_then(|rules| {
                         let none = "there is no rule in the submission";
@@ -418,7 +435,20 @@ impl<'m> Run<'m> {
     /// Refuses a text that is too long. The log does not get it either.
     fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
         let (limit, what, unit, length, most, advice) = match call {
-            Call::Check(CheckArguments { rules })
+            Call::Check(CheckArguments { run: Some(run), .. }) => {
+                let text = serde_json::to_string(run).expect("it was read from such a text");
+                (
+                    Limit::SubmissionBytes,
+                    "text of the call",
+                    "bytes",
+                    text.len(),
+                    self.settings.submission_bytes,
+                    "Give fewer instructions or values",
+                )
+            }
+            Call::Check(CheckArguments {
+                rules: Some(rules), ..
+            })
             | Call::SubmitRule(SubmitRuleArguments { rules, .. }) => {
                 let most = self.settings.submission_bytes;
                 (
@@ -633,9 +663,33 @@ impl<'m> Run<'m> {
         })?;
         Ok(Answer::Check(Checked {
             rules: results_of(proofs, &results),
-            not_checked: "This tool cannot yet compare instructions with other instructions, or \
-                          run them on given values and show each step.",
+            not_checked: "This tool cannot yet compare instructions with other instructions.",
         }))
+    }
+
+    /// Runs instructions on the values of the agent. This asks no solver and makes no rule.
+    fn run_given(&self, arguments: &RunArguments, notes: &mut Notes) -> Result<Answer, String> {
+        let steps = given::read(self.model, &arguments.instructions)?;
+        let most = self.settings.run_instructions;
+        if steps.len() > most {
+            notes.limit = Some(Limit::RunInstructions);
+            return Err(format!(
+                "there are {} instructions, and at most {most} are allowed",
+                steps.len()
+            ));
+        }
+        let mut values = Values::default();
+        for (name, value) in &arguments.values {
+            let value = value.read().map_err(|error| format!("`{name}`: {error}"))?;
+            values.add(self.model, name, value)?;
+        }
+        for (address, bytes) in &arguments.memory {
+            let address = GivenNumber::Text(address.clone()).read()?;
+            let address = u32::try_from(address).map_err(|_| "an address cannot be negative")?;
+            values.add_memory(address, bytes)?;
+        }
+        let steps = given::run(self.model, &steps, &values)?;
+        Ok(Answer::Ran(Ran { steps }))
     }
 
     /// Asks whether a rule may move the stack pointer. Stops the run as [`Self::prove_all`]
