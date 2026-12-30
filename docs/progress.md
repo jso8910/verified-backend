@@ -140,7 +140,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None is open.
+| Question | Blocks |
+|---|---|
+| [Q272](questions.md#q272-four-details-of-the-changes-from-the-practice-run) | The merge of #70, so the next run with an LLM. Not the run with only the search |
 
 ## 3. Instructions
 
