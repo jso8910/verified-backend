@@ -232,6 +232,10 @@ impl<'m> Run<'m> {
         Ok(())
     }
 
+    pub fn model(&self) -> &'m TargetModel<'m> {
+        self.model
+    }
+
     /// The text of all rules, as a rule file.
     pub fn rules(&self) -> Result<String, String> {
         Ok(self.state()?.text())
@@ -872,6 +876,21 @@ mod tests {
             assert!(matches!(&after[1], Some(Err(error)) if error.contains("Nothing was changed")));
             assert!(after.iter().all(Option::is_some));
         }
+    }
+
+    /// The proof helper does not exist yet, so nothing else makes such a proof.
+    #[test]
+    fn says_only_that_there_are_hidden_steps() {
+        let proof = |hidden_steps: &[&str]| Proof {
+            rule: "add".into(),
+            milliseconds: 1,
+            tested: "tested".into(),
+            hidden_steps: hidden_steps.iter().map(|step| (*step).into()).collect(),
+        };
+        let results = results_of(&[proof(&["SECRET"]), proof(&[])], [None, None].into_iter());
+        let note = "proved, with additional steps that you cannot see";
+        assert_eq!((results[0].note, results[1].note), (Some(note), None));
+        assert!(!format!("{results:?}").contains("SECRET"));
     }
 
     /// Also for a tool that changes nothing.
