@@ -5,16 +5,25 @@ mod common;
 use std::{collections::BTreeMap, time::Duration};
 
 use isa_abi::elf::{Range, Relocation};
-use isa_spec::instruction_semantics::{
-    Effect, Expr, OperandRef, Register, add, constant, equal, extract, fixed_register, not_expr,
-    read_fixed_register, read_memory, read_register_field, register_field, select, sub,
+use isa_spec::{
+    evaluator::evaluate,
+    instruction_semantics::{
+        Effect, Expr, OperandRef, Register, add, and_expr, bool_const, constant, equal, extract,
+        fixed_register, not_expr, read_fixed_register, read_memory, read_register_field,
+        register_field, select, sub, xor_expr,
+    },
+    isa_specification::field_in,
+    semantic_matching::MachineState,
 };
-use model::TargetModel;
+use model::{Base, TargetModel};
 use prover::{Answer, NEVER, contradiction, decide, prove};
+use rand::{SeedableRng, rngs::StdRng};
 use rules::{
-    RuleSet,
+    Place, RESULT, Rule, RuleSet,
     operation::{OPERATIONS, Operation},
-    test::{Failure, Inputs, test, test_within},
+    registers::Registers,
+    stack_pointer,
+    test::{About, Failure, Inputs, test, test_within},
 };
 
 use common::{LIMIT, RUNS, Target, fails, instruction, passes, toyflags, toymin, toyshort};
@@ -102,6 +111,433 @@ fn shared_registers() {
     passes(toymin(), double);
 }
 
+/// LLVM looks at each operand by itself. So a value that an instruction reads twice can
+/// be in two registers, which hold the same.
+#[test]
+fn one_value_in_two_registers() {
+    let [a, b] = ["ra", "rb"].map(|field| read_register_field(field, 32));
+    let same = equal(number_of("ra"), number_of("rb"));
+    let with = |value: Expr| {
+        let (mut machine, abi) = toymin();
+        instruction(&mut machine, "add").effects =
+            vec![Effect::write_register(register_field("rd"), value)];
+        (machine, abi)
+    };
+    let sum = add(a.clone(), b.clone());
+    let only_same = || with(select(same.clone(), sum.clone(), constant(0, 32)));
+    let one_step = "select one_step\n (shl $a 1)\n ADD rd=$dst ra=$a rb=$a";
+    let two_steps = "select two_steps\n (shl (xor $a 1) 1)\n XORI rd=$t ra=$a imm=1\n \
+                     ADD rd=$dst ra=$t rb=$t";
+    is_wrong(
+        answer(only_same(), one_step),
+        &["gives 0x0 instead of", "(`ra`), $a in", "(`rb`)"],
+    );
+    is_wrong(
+        answer(only_same(), two_steps),
+        &["gives 0x0 instead of", "(`ra`), $t in", "(`rb`)"],
+    );
+    // A register that the rule names itself stays that one. If a target allows LLVM to
+    // replace operands, which ours do not, only those from a virtual register can get the
+    // mark `renamable` that this needs. Generated C++ never sets it.
+    passes(
+        only_same(),
+        "select one_step\n (shl sp 1)\n ADD rd=$dst ra=sp rb=sp\n
+         select allocated\n (shl r6 1)\n ADD rd=$dst ra=r6 rb=r6\n
+         select two_steps\n (shl r5 1)\n ADD rd=$t ra=r5 rb=r5\n ORI rd=$dst ra=$t imm=0",
+    );
+    // This compares the registers too, but it does the same for equal values.
+    let harmless = with(select(same.clone(), add(a.clone(), a.clone()), sum.clone()));
+    passes(harmless, &[one_step, two_steps].join("\n"));
+
+    // One of the operands is read and written. Both of the others are still free.
+    let old = read_register_field("rd", 32);
+    let with_old = |same: Expr| with(select(same, add(old.clone(), sum.clone()), old.clone()));
+    let tied = "select tied\n (add (shl $a 1) $a)\n ADD rd=$a -> $dst ra=$a rb=$a";
+    is_wrong(
+        answer(with_old(same.clone()), tied),
+        &["(`ra`), $a in", "(`rb`), $dst in"],
+    );
+    passes(with_old(bool_const(true)), tied);
+
+    // Each operand can be in every register that it can name, also if the other one
+    // cannot name it.
+    let is_high = equal(extract(number_of("ra"), 3, 3), constant(1, 1));
+    let narrow = |value: Expr| {
+        let (mut machine, abi) = with(value);
+        instruction(&mut machine, "add").forms[0].when = field_in("rb", ["1xxx"]);
+        (machine, abi)
+    };
+    let only_high = narrow(select(is_high, sum.clone(), constant(0, 32)));
+    is_wrong(answer(only_high, one_step), &["gives 0x0 instead of"]);
+    passes(narrow(sum), one_step);
+}
+
+/// The compiler copies `sp` to `r5` before the instruction. `$b` can be there too if it
+/// has the same value, although the pattern names no fixed register.
+#[test]
+fn values_beside_a_copy_to_a_fixed_register() {
+    let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
+    let same = equal(number_of("rd"), number_of("rb"));
+    let toy = |if_same: Expr| {
+        let (mut machine, abi) = toymin();
+        let value = select(same.clone(), if_same, sub(a.clone(), b.clone()));
+        instruction(&mut machine, "xor").effects =
+            vec![Effect::write_register(register_field("rd"), value)];
+        (machine, abi)
+    };
+    let rule = "select difference\n (sub $a $b) -> r5\n XOR rd=sp -> r5 ra=$a rb=$b";
+    is_wrong(answer(toy(old.clone()), rule), &["$b in r5"]);
+    passes(toy(sub(a.clone(), old.clone())), rule);
+    let into_r6 = rule.replace("r5", "r6");
+    is_wrong(answer(toy(old.clone()), &into_r6), &["$b in r6"]);
+    // With one register for each value, `$b` is never in that of the result.
+    let into_dst = rule.replace("-> r5\n", "\n").replace("-> r5", "-> $dst");
+    is_wrong(answer(toy(old), &into_dst), &["$b in"]);
+}
+
+/// `rd = rd - ra`, but `rd` stays as it is if `ra` and `rb` are the same register.
+fn toymin_that_may_keep_a_register() -> common::Toy {
+    let (mut machine, abi) = toymin();
+    let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
+    let same = equal(number_of("ra"), number_of("rb"));
+    let taken = select(same, sub(b, a.clone()), a);
+    instruction(&mut machine, "add").effects = vec![Effect::write_register(
+        register_field("rd"),
+        sub(old, taken),
+    )];
+    (machine, abi)
+}
+
+/// LLVM can put `$t` and its copy `$b` into one register, also if the result
+/// replaces a register that the pattern reads. The old value of that is no longer
+/// needed then, so nothing may follow from it.
+#[test]
+fn old_values_that_are_replaced() {
+    for (from, to) in [("$a", "$dst"), ("$a", "r5"), ("r5", "r6"), ("r5", "r5")] {
+        let into = match to {
+            "$dst" => String::new(),
+            register => format!(" -> {register}"),
+        };
+        let rule = format!(
+            "select wrong\n (sub (sub {from} $b) $b){into}\n SUB rd=$u ra={from} rb=$b\n \
+             ORI rd=$t ra=$b imm=0\n ADD rd=$u -> {to} ra=$t rb=$b"
+        );
+        let answer = answer(toymin_that_may_keep_a_register(), &rule);
+        is_wrong(answer, &["instruction 3 with $b in"]);
+    }
+}
+
+/// `$t` is in the register of the result before the last instruction, which is no
+/// contradiction to the old value there.
+#[test]
+fn old_values_that_the_result_replaces() {
+    for register in ["sp", "lr"] {
+        passes(
+            (isa_arm::machine(), isa_arm::abi::aapcs32()),
+            &format!(
+                "select down\n (add {register} #c) -> {register}\n if c <= -8 && c >= -200\n \
+                 CMP_R rn={register} rm={register}\n \
+                 SUB_I_COND rd={register} -> $t rn={register} imm=8 cond=eq\n \
+                 SUB_I_COND rd=$t -> {register} rn=$t imm=-8 - c cond=eq"
+            ),
+        );
+    }
+}
+
+/// An instruction that puts a new value in `r5` cannot also read the old one. The
+/// prover took both as equal, and proved the first two rules, where they differ.
+#[test]
+fn registers_that_need_two_values() {
+    let pattern = "select wrong\n (and (divu 1 (or (xor r5 $a) (eq $a 0))) 0) -> r5\n \
+                   ORI rd=$t ra=$a imm=0\n";
+    let old = "`ADD`: `rd` replaces the value of `r5`, which `ra` reads. Copy the old value in an \
+               instruction before, as in `$old`, and read `$old` instead of `r5`";
+    let toy = toymin_that_may_keep_a_register;
+    fails(
+        toy(),
+        &format!("{pattern} ADD rd=$t -> r5 ra=r5 rb=$a"),
+        old,
+    );
+    let copied = format!("{pattern} ORI rd=$u ra=$a imm=0\n ADD rd=$t -> r5 ra=r5 rb=$u");
+    fails(toy(), &copied, old);
+    fails(
+        toy(),
+        "select wrong\n (sub $a r5) -> r5\n ADD rd=$a -> r5 ra=r5 rb=$a",
+        old,
+    );
+
+    // The way out. The instruction also changes its register in place if all of
+    // them are the same value. These use XOR, which the solver decides fast.
+    let all_bits = |implicit: Option<Register>| {
+        let (mut machine, abi) = toymin();
+        let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
+        let old = match implicit {
+            Some(register) => xor_expr(old, read_fixed_register(register, 4, 32)),
+            None => old,
+        };
+        let result = Effect::write_register(register_field("rd"), xor_expr(xor_expr(old, a), b));
+        instruction(&mut machine, "add").effects = vec![result];
+        (machine, abi)
+    };
+    fails(
+        all_bits(None),
+        "select wrong\n (xor (xor $a r5) $b) -> r5\n ADD rd=$a -> r5 ra=r5 rb=$b",
+        old,
+    );
+    passes(
+        all_bits(None),
+        "select copied
+          (xor (xor $a r5) $b) -> r5
+          ORI rd=$old ra=r5 imm=0
+          ADD rd=$a -> r5 ra=$old rb=$b
+
+        select same
+          (xor (xor r5 r5) $b) -> r5
+          ADD rd=r5 -> r5 ra=r5 rb=$b",
+    );
+
+    // If the instruction reads the register by itself, only its result can move.
+    let by_itself = || all_bits(Some(Register(5)));
+    let reason = "`ADD`: `rd` replaces the value of `r5`, which the instruction needs without an \
+                  operand for it. \
+                  Write a new value instead, as in `rd=$a -> $new`, and copy `$new` to `r5` in an \
+                  instruction after it";
+    let pattern = "(xor (xor (xor $a r5) $b) $c) -> r5";
+    fails(
+        by_itself(),
+        &format!("select wrong\n {pattern}\n ADD rd=$a -> r5 ra=$b rb=$c"),
+        reason,
+    );
+    passes(
+        by_itself(),
+        &format!(
+            "select copied
+              {pattern}
+              ADD rd=$a -> $new ra=$b rb=$c
+              ORI rd=r5 ra=$new imm=0
+
+            select elsewhere
+              (xor (xor (xor $a r5) $b) $c)
+              ADD rd=$a -> $dst ra=$b rb=$c
+
+            select same
+              (xor (xor (xor r5 r5) $b) $c) -> r5
+              ADD rd=r5 -> r5 ra=$b rb=$c"
+        ),
+    );
+}
+
+/// Before an instruction, r5 can hold `$b` although the rule reads r5 there or later.
+/// Each rule is wrong only if it does, with another value than the old one of r5.
+#[test]
+fn registers_that_are_free() {
+    let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
+    // r15 is the return address, which LLVM can use for values after saving it.
+    // `add` has another result if `ra` names the register, and `xor` never.
+    let toy = |register: u128, named: Expr, otherwise: Expr| {
+        let (mut machine, abi) = toymin();
+        let write = |value| vec![Effect::write_register(register_field("rd"), value)];
+        let is_named = equal(number_of("ra"), constant(register, 4));
+        instruction(&mut machine, "add").effects = write(select(is_named, named, otherwise));
+        let difference = sub(sub(old.clone(), a.clone()), b.clone());
+        instruction(&mut machine, "xor").effects = write(difference);
+        (machine, abi)
+    };
+    let mut proved = vec![];
+    let mut try_rule = |toy: common::Toy, name: &str, rule: &str| {
+        let answer = answer(toy, &format!("select wrong\n {rule}"));
+        match &answer {
+            Ok(Answer::Wrong(example)) => assert!(example.contains(name), "{example}"),
+            Ok(Answer::Proved) => proved.push(rule.to_owned()),
+            _ => panic!("{rule}: {answer:?}"),
+        }
+    };
+    for (name, register) in [("r5", 5), ("r15", 15)] {
+        let negated = sub(constant(0, 32), b.clone());
+        let taken = sub(old.clone(), add(a.clone(), b.clone()));
+        for rule in [
+            // LLVM copies the old value to another register, just before.
+            "(sub r5 (add $b $b))\n ADD rd=r5 -> $dst ra=$b rb=$b",
+            "(sub (sub r5 (add $b $b)) $b)\n ADD rd=r5 -> $u ra=$b rb=$b\n \
+             SUB rd=$dst ra=$u rb=$b",
+            // The last instruction needs only a copy too, which LLVM can move up.
+            "(sub (sub r5 (sub r5 (add $b $b))) $b)\n ORI rd=$z ra=r5 imm=0\n \
+             ADD rd=$z -> $u ra=$b rb=$b\n XOR rd=r5 -> $dst ra=$u rb=$b",
+            // LLVM can move the second ORI before the ADD.
+            "(sub (sub r5 (add $b $b)) r5)\n ORI rd=$z ra=r5 imm=0\n \
+             ADD rd=$z -> $u ra=$b rb=$b\n ORI rd=$v ra=r5 imm=0\n SUB rd=$dst ra=$u rb=$v",
+            // LLVM can move the ADD before the second SUB, which writes r5.
+            "(sub (sub r5 $a) (sub (sub r5 $a) (add $b $b))) -> r5\n SUB rd=$z ra=r5 rb=$a\n \
+             SUB rd=r5 ra=r5 rb=$a\n ADD rd=$z -> $u ra=$b rb=$b\n SUB rd=r5 ra=r5 rb=$u",
+        ] {
+            let toy = toy(register, negated.clone(), taken.clone());
+            try_rule(toy, &format!("$b in {name}"), &rule.replace("r5", name));
+        }
+    }
+    // No instruction needs r5. If both were equal, the pattern would not be defined.
+    let toy = toy(5, constant(0, 32), add(a.clone(), b.clone()));
+    let rule = "(add (add $a (and (divu 1 (xor r5 $a)) 0)) $b)\n ADD rd=$dst ra=$a rb=$b";
+    try_rule(toy, "$a in r5", rule);
+    assert!(proved.is_empty(), "wrong rules are proved: {proved:#?}");
+}
+
+/// The first ADD is wrong if `$b` is in r5. After it, r5 has the value again that the
+/// rule means. Without that, the evaluator would find these counterexamples right.
+#[test]
+fn counterexamples_with_fixed_registers() {
+    let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
+    let toy = |xor: Effect| {
+        let (mut machine, abi) = toymin();
+        let is_r5 = equal(number_of("ra"), constant(5, 4));
+        let taken = sub(old.clone(), add(a.clone(), b.clone()));
+        let sum = select(is_r5, sub(constant(0, 32), b.clone()), taken);
+        instruction(&mut machine, "add").effects =
+            vec![Effect::write_register(register_field("rd"), sum)];
+        instruction(&mut machine, "xor").effects = vec![xor];
+        (machine, abi)
+    };
+    let same = || sub(a.clone(), b.clone());
+    // The last instruction reads r5 by itself.
+    let r5 = read_fixed_register(Register(5), 4, 32);
+    let reads = Effect::write_register(register_field("rd"), add(sub(r5, old.clone()), same()));
+    is_wrong(
+        answer(
+            toy(reads),
+            "select wrong\n (add (add $b $b) (and r5 0))\n ORI rd=$z ra=r5 imm=0\n \
+             ADD rd=$z -> $u ra=$b rb=$b\n XOR rd=$u -> $dst ra=$b rb=$b",
+        ),
+        &["$b in r5"],
+    );
+    // It writes r5 by itself.
+    let sum = add(old.clone(), add(a.clone(), b.clone()));
+    let writes = Effect::write_register(fixed_register(Register(5), 4), sum);
+    is_wrong(
+        answer(
+            toy(writes),
+            "select wrong\n (add r5 (and $b 0)) -> r5\n ORI rd=$z ra=r5 imm=0\n \
+             ADD rd=$z -> $u ra=$b rb=$b\n XOR rd=$u ra=$b rb=$b",
+        ),
+        &["$b in r5"],
+    );
+}
+
+/// If the instruction reads the register itself, another operand there has the same
+/// value.
+#[test]
+fn registers_that_an_instruction_reads() {
+    let (mut machine, abi) = toymin();
+    let [a, b] = ["ra", "rb"].map(|field| read_register_field(field, 32));
+    let same = equal(number_of("ra"), number_of("rb"));
+    let value = select(same, add(a.clone(), a.clone()), add(a, b));
+    let r5 = read_fixed_register(Register(5), 4, 32);
+    let is_r5 = equal(number_of("ra"), constant(5, 4));
+    let by_itself = select(is_r5, read_register_field("ra", 32), r5);
+    let mut implicit = machine.clone();
+    instruction(&mut machine, "add").effects =
+        vec![Effect::write_register(register_field("rd"), value)];
+    passes(
+        (machine, abi),
+        "select one_step\n (add r5 $b)\n ADD rd=$dst ra=r5 rb=$b\n
+         select two_steps\n (sub (add r5 $b) $b)\n ADD rd=$t ra=r5 rb=$b\n SUB rd=$dst ra=$t rb=$b",
+    );
+    let sum = add(read_register_field("rb", 32), by_itself);
+    instruction(&mut implicit, "add").effects =
+        vec![Effect::write_register(register_field("rd"), sum)];
+    passes(
+        (implicit, toymin().1),
+        "select one_step\n (add r5 $b)\n ADD rd=$dst ra=$b rb=$b\n
+         select two_steps\n (sub (add r5 $b) $b)\n ADD rd=$t ra=$b rb=$b\n SUB rd=$dst ra=$t rb=$b",
+    );
+
+    // The instruction leaves r5 as it is, or not. So it needs the old value.
+    let (mut machine, abi) = toymin();
+    let [a, b] = ["ra", "rb"].map(|field| read_register_field(field, 32));
+    let is_0 = equal(b, constant(0, 32));
+    instruction(&mut machine, "add").effects = vec![
+        Effect::write_register(register_field("rd"), a.clone()),
+        Effect::write_register_if(is_0, fixed_register(Register(5), 4), a),
+    ];
+    passes(
+        (machine, abi),
+        "select one_step\n (select (eq $b 0) $a r5) -> r5\n ADD rd=$t ra=$a rb=$b\n
+         select two_steps\n (select (eq $b 0) $a r5) -> r5\n ORI rd=$c ra=$b imm=0\n \
+         ADD rd=$t ra=$a rb=$c",
+    );
+}
+
+/// An operand and a register that the instruction uses by itself can be the same one in
+/// new registers for each instruction, unless the instruction writes both.
+#[test]
+fn registers_beside_implicit_ones() {
+    let [a, b] = ["ra", "rb"].map(|field| read_register_field(field, 32));
+    let r5 = || fixed_register(Register(5), 4);
+    let is_r5 = |field: &str| equal(number_of(field), constant(5, 4));
+    let zero = || constant(0, 32);
+    let write_rd = |value: Expr| Effect::write_register(register_field("rd"), value);
+    let toy = |effects: Vec<Effect>| {
+        let (mut machine, abi) = toymin();
+        instruction(&mut machine, "add").effects = effects;
+        (machine, abi)
+    };
+
+    // A result can be in a register that the instruction only reads. LLVM can move the
+    // ORI before the ADD, and then `$t` can be in r5.
+    let sum = add(
+        sub(a.clone(), b.clone()),
+        read_fixed_register(Register(5), 4, 32),
+    );
+    let reads = |if_r5: Expr| toy(vec![write_rd(select(is_r5("rd"), if_r5, sum.clone()))]);
+    let rule = "select result\n (sub (add (sub $a $b) r5) r5)\n ADD rd=$t ra=$a rb=$b\n \
+                ORI rd=$v ra=r5 imm=0\n SUB rd=$dst ra=$t rb=$v";
+    is_wrong(
+        answer(reads(zero()), rule),
+        &["instruction 1 with", "$t in r5"],
+    );
+    passes(reads(sum.clone()), rule);
+
+    // An operand that is read can be in a register that the instruction writes. LLVM
+    // can copy `$a` there for the ADD, and keep it in another register too.
+    let sum = add(a.clone(), b.clone());
+    let writes = |if_r5: Expr| {
+        let value = select(is_r5("ra"), if_r5, sum.clone());
+        toy(vec![
+            write_rd(a.clone()),
+            Effect::write_register(r5(), value),
+        ])
+    };
+    let rule = "select operand\n (sub (add $a $b) $a) -> r5\n ADD rd=$t ra=$a rb=$b\n \
+                SUB rd=r5 ra=r5 rb=$a";
+    is_wrong(
+        answer(writes(zero()), rule),
+        &["instruction 1 with $a in r5"],
+    );
+    passes(writes(sum.clone()), rule);
+    // Two results of an instruction are never in one register, also if it always writes
+    // both.
+    passes(
+        writes(sum.clone()),
+        "select sum\n (add $a $b) -> r5\n ADD rd=$t ra=$a rb=$b",
+    );
+    // A result that replaces an operand is not in a register that the instruction still
+    // reads.
+    let (mut machine, abi) = toymin();
+    let taken = add(a.clone(), read_fixed_register(Register(5), 4, 32));
+    let difference = sub(read_register_field("rd", 32), taken);
+    instruction(&mut machine, "xori").effects = vec![write_rd(difference)];
+    passes(
+        (machine, abi),
+        "select replaced\n (sub $a (add $b r5))\n XORI rd=$a -> $dst ra=$b imm=0",
+    );
+    // The rule itself puts both into one.
+    is_wrong(
+        answer(
+            writes(sum.clone()),
+            "select twice\n (add $a $b) -> r5\n ADD rd=r5 ra=$a rb=$b",
+        ),
+        &["written twice"],
+    );
+}
+
 /// Each of these is wrong for a single constant.
 #[test]
 fn constants() {
@@ -148,7 +584,6 @@ fn addresses_of_symbols() {
          ORI rd=$dst ra=$h imm=reloc(\"%lo\", @t)",
         "instead of",
     );
-    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
     // The linker takes an unsigned number too, if the signed one is out of range.
     let (machine, mut abi) = toymin();
     for relocation in &mut abi.elf.relocations {
@@ -182,35 +617,71 @@ fn branches_with_a_symbol() {
     let rule = |symbol: &str, label: &str, target: &str| {
         format!(
             "select branch\n (branch (eq $a (value @{symbol})) @{label})\n \
-             LDPC rd=$t target=pool(@{symbol})\n CMP rs=$a rb=$t\n BEQ target=@{target}"
+             LUI rd=$high imm=reloc(\"%hi\", @{symbol})\n \
+             ADDI rd=$t rs1=$high imm=reloc(\"%lo\", @{symbol})\n \
+             BEQ rs1=$a rs2=$t target=@{target}"
         )
     };
+    let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
     for (symbol, label) in [("s", "l"), ("a", "b"), ("b", "a")] {
-        passes(toyshort(), &rule(symbol, label, label));
+        passes(riscv(), &rule(symbol, label, label));
         fails(
-            toyshort(),
+            riscv(),
             &rule(symbol, label, symbol),
             "the label of the pattern",
         );
     }
     // One name for both would say that both are the same address. Then this rule
     // could rely on an aligned symbol.
-    let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
     let rule = "select wrong\n (branch (eq (and (value @l) 1) 1) @l)\n \
                 XORI rd=$t rs1=zero imm=1\n BEQ rs1=$t rs2=zero target=@l";
-    fails(riscv, rule, "the pattern has `l` twice");
+    fails(riscv(), rule, "the pattern has `l` twice");
 }
 
-/// In between, the stack pointer could be above data that is still in use.
+/// Adds a constant to the stack pointer in two steps.
+fn steps(condition: &str, first: i32) -> String {
+    format!(
+        "select steps\n (add sp #c) -> sp\n if {condition}\n ADDI rd=sp ra=sp imm={first}\n \
+         ADDI rd=sp ra=sp imm=c - {first}"
+    )
+}
+
+/// Its calls push the return address, 4 bytes. The stack pointer is aligned to 8.
+fn lanai() -> common::Toy {
+    let abi = isa_lanai::abi::abi();
+    let pushed = abi.registers.return_address.pushed_bytes();
+    assert_eq!((pushed, abi.stack_alignment), (4, 8));
+    (isa_lanai::machine(), abi)
+}
+
+/// An interrupt can come between two instructions. If the stack pointer is too high
+/// then, it overwrites data that is still in use.
 #[test]
-fn the_stack_pointer_moves_once() {
-    let twice = "select twice\n (add sp #c) -> sp\n ADDI rd=sp ra=sp imm=100\n \
-                 ADDI rd=sp ra=sp imm=c - 100";
-    let answer = answer(toymin(), twice);
-    let Ok(Answer::Unsupported(reason)) = &answer else {
-        panic!("{answer:?}");
-    };
-    assert!(reason.contains("more than one instruction"), "{reason}");
+fn steps_of_the_stack_pointer() {
+    let small = "c >= -100 && c <= 100";
+    passes(toymin(), &steps("c <= -40 && c >= -100", -40));
+    passes(toymin(), &steps("c >= 40 && c <= 100", 40));
+    // Too high, too low, the wrong way, and not aligned.
+    for (condition, first) in [
+        ("c >= 40 && c <= 100", 104),
+        ("c <= -40 && c >= -100", -104),
+        (small, 40),
+        (small, -40),
+        ("c <= -40 && c >= -100", 4),
+        ("c >= 40 && c <= 100", -4),
+        ("c <= -40 && c >= -100", -38),
+        ("c >= 40 && c <= 100", 38),
+    ] {
+        fails(toymin(), &steps(condition, first), "in unsafe steps");
+    }
+    // Too low for only one value.
+    let rare = "select steps\n (add sp #c) -> sp\n if c <= -40 && c >= -30000\n \
+                ADDI rd=sp ra=sp imm=-40 - 8000 * (c == -7776)\n \
+                ADDI rd=sp ra=sp imm=c + 40 + 8000 * (c == -7776)";
+    is_wrong(
+        answer(toymin(), rare),
+        &["in unsafe steps", "#c = 0xffffe1a0"],
+    );
     passes(
         toymin(),
         "select once\n (add sp #c) -> sp\n ADDI rd=$t ra=sp imm=100\n \
@@ -218,23 +689,410 @@ fn the_stack_pointer_moves_once() {
     );
 
     // The first of these writes the stack pointer without an operand for it.
-    let implicit = "select implicit\n (add sp #c) -> sp\n XORI rd=$t ra=sp imm=0\n \
-                    ADDI rd=sp ra=$t imm=c";
+    let implicit = "select implicit\n (add sp #c) -> sp\n if c <= 100\n \
+                    XORI rd=$t ra=sp imm=0\n ADDI rd=sp ra=$t imm=c";
     passes(toymin(), implicit);
     let (mut machine, abi) = toymin();
     let sp = machine.isa.sp.register;
     let (number, width) = (sp.identifier.into(), sp.identifier_width.into());
     let above = add(
         read_fixed_register(Register(number), width, 32),
-        constant(100, 32),
+        constant(104, 32),
     );
     let effect = Effect::write_register(fixed_register(Register(number), width), above);
     instruction(&mut machine, "xori").effects.push(effect);
-    let answer = self::answer((machine, abi), implicit);
-    let Ok(Answer::Unsupported(reason)) = &answer else {
-        panic!("{answer:?}");
+    fails((machine, abi), implicit, "in unsafe steps");
+}
+
+/// The definition of a safe step, compared with whole numbers.
+#[test]
+fn safe_steps() {
+    let distances = [-1024, -16, -8, -4, -2, 0, 2, 4, 8, 16, 1024].map(|n: i64| 2 * n);
+    let odd = [-12, -4, -1, 1, 4, 12, 1028];
+    let far = [(1 << 31) - 8, 8 - (1 << 31)];
+    let distances = [&distances[..], &odd, &far].concat();
+    let limits = [0, 0x100, 1 << 31, (1 << 31) - 0x100, (1 << 32) - 0x100];
+    for ((machine, abi), pushed) in [(toymin(), 0), (lanai(), 4)] {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let is_safe = |first: i64, distances: &[i64]| {
+            let values = [&[0], distances].concat().into_iter();
+            let values = values.map(|d| constant(((first + d) as u32).into(), 32));
+            let safe = stack_pointer::is_safe(&model, &values.collect::<Vec<_>>());
+            let value = evaluate(&safe, &MachineState::default()).unwrap();
+            value.value == 1
+        };
+        let is_aligned = |value: i64| value % 8 == 0;
+        let is_after_push = |value: i64| !is_aligned(value) && is_aligned(value + pushed);
+        let is_end = |value| is_aligned(value) || is_after_push(value);
+        let mut safe = 0;
+        // Nothing is known if the first or the last value is neither.
+        let mut unknown = 0;
+        for first in limits
+            .iter()
+            .flat_map(|limit| [limit + 0, limit + 1, limit + 4])
+        {
+            for last in distances.iter().copied() {
+                assert!(is_safe(first, &[last]));
+                let is_known = is_end(first) && is_end(first + last);
+                let may_be_after_push = is_after_push(first) || is_after_push(first + last);
+                for step in distances.iter().copied() {
+                    let value = first + step;
+                    let end = first + last;
+                    let is_kept =
+                        |from, to| from == to || !(is_after_push(from) && is_after_push(to));
+                    let is_right = (0.min(last)..=0.max(last)).contains(&step)
+                        && (is_aligned(value) || may_be_after_push && is_after_push(value))
+                        && (is_after_push(first) && is_after_push(end)
+                            || is_kept(first, value) && is_kept(value, end));
+                    let expected = !is_known || is_right;
+                    assert_eq!(
+                        is_safe(first, &[step, last]),
+                        expected,
+                        "{first:#x} {step} {last}, {pushed} pushed"
+                    );
+                    // It does not matter which step is wrong.
+                    assert_eq!(is_safe(first, &[0, step, last, last]), expected);
+                    safe += usize::from(is_known && is_right);
+                    unknown += usize::from(!is_known);
+                }
+            }
+        }
+        assert!(safe > 100 && unknown > 100, "{safe} {unknown}");
+    }
+}
+
+/// If a call pushes the return address, the stack pointer is not aligned at the start
+/// and at the end of a function. Only then, a step may be like that, too.
+#[test]
+fn steps_after_a_push() {
+    // Moves by about 40 to 1000 bytes, with this rest after a division by 8.
+    let steps = |is_down: bool, rest: i32, first: i32| {
+        let (low, high) = (40 + rest, 1000 + rest);
+        let range = match is_down {
+            true => format!("c <= -{low} && c >= -{high}"),
+            false => format!("c >= {low} && c <= {high}"),
+        };
+        // It goes back if the first step is too large.
+        let second = match is_down != (first.abs() > high) {
+            true => format!("SUB_RI_LO rd=sp rs1=sp imm={first} - c"),
+            false => format!("ADD_RI_LO rd=sp rs1=sp imm=c - {first}"),
+        };
+        let name = if first < 0 { "SUB_RI_LO" } else { "ADD_RI_LO" };
+        let first = first.abs();
+        format!(
+            "select steps\n (add sp #c) -> sp\n if {range} && (c & 7) == {rest}\n \
+             {name} rd=sp rs1=sp imm={first}\n {second}"
+        )
     };
-    assert!(reason.contains("more than one instruction"), "{reason}");
+    let unsafe_steps = |rule: &str| fails(lanai(), rule, "in unsafe steps");
+    for (is_down, sign) in [(true, -1), (false, 1)] {
+        // Between an aligned address and one that is not because of a push. The rule
+        // cannot know which of the two is the first one.
+        // From an aligned value to an unaligned one, and then to another one.
+        for first in [4, 12, 36] {
+            unsafe_steps(&steps(is_down, 4, sign * first));
+        }
+        // From an unaligned value to another one, and then to an aligned one.
+        for first in [8, 40] {
+            unsafe_steps(&steps(is_down, 4, sign * first));
+        }
+        // Not aligned at all, too far, and the wrong way.
+        for first in [2, 42, 1008, -4, -8] {
+            unsafe_steps(&steps(is_down, 4, sign * first));
+        }
+        // From one aligned address to another. A step must be aligned too.
+        for first in [8, 40] {
+            passes(lanai(), &steps(is_down, 0, sign * first));
+        }
+        for first in [4, 12, 36] {
+            unsafe_steps(&steps(is_down, 0, sign * first));
+        }
+    }
+    // From an unaligned start, two steps of 8 also end at an unaligned value. Then the
+    // whole distance is wrong, not a step, so the rule stays. It is right from an
+    // aligned start, and no rule can know which one it has.
+    for (total, name) in [(16, "ADD_RI_LO"), (-16, "SUB_RI_LO")] {
+        let step = format!("{name} rd=sp rs1=sp imm=8");
+        let rule = format!("select steps\n (add sp {total}) -> sp\n {step}\n {step}");
+        passes(lanai(), &rule);
+    }
+}
+
+/// The question about the stack pointer is only asked with the result there. If the
+/// random tester chose other registers too, it would hardly ever find a wrong step.
+#[test]
+fn the_question_puts_the_result_in_the_stack_pointer() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let text = "select add\n (add $a #c)\n ADDI rd=$dst ra=$a imm=c";
+    let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
+    let sizes = |about: About, name: &str| {
+        let registers = about.registers(&model, rule).unwrap();
+        let mut classes = registers.classes();
+        let (_, class) = classes.find(|(known, _)| *known == name).unwrap();
+        (class.len(), class.contains(&abi.registers.stack_pointer))
+    };
+    assert_eq!(sizes(About::StackPointer, RESULT), (1, true));
+    let (all, can_be_there) = sizes(About::Rule, RESULT);
+    assert!(all > 1 && can_be_there);
+    // The other values stay where they can be.
+    assert_eq!(sizes(About::StackPointer, "a"), sizes(About::Rule, "a"));
+}
+
+/// With `$dst` in the stack pointer, `$a` must be there too, because the instruction also
+/// reads the stack pointer. The random tester must not leave that to chance.
+#[test]
+fn the_result_decides_where_another_value_is() {
+    let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let decision = |text: &str| {
+        let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
+        let decision = decide(&model, rule, LIMIT).unwrap();
+        assert_eq!(decision.answer, Answer::Proved, "{text}");
+        decision.stack_pointer
+    };
+    let replaced = |old: &str, sum: &str| {
+        format!(
+            "select sum\n {sum}\n CMP_R rn={old} rm={old}\n \
+             ADD_R_COND rd={old} -> $dst rn={old} rm=sp cond=eq"
+        )
+    };
+    let safe = decision(&replaced("$a", "(add $a sp)"));
+    assert_eq!(safe, Some(Answer::Proved));
+    // The same through a value in between.
+    let twice = "select sum\n (add (add $a sp) sp)\n CMP_R rn=$a rm=$a\n \
+                 ADD_R_COND rd=$a -> $t rn=$a rm=sp cond=eq\n \
+                 ADD_R_COND rd=$t -> $dst rn=$t rm=sp cond=eq";
+    decision(twice);
+    // The old value can never be there.
+    let never = decision(&replaced("r5", "(add r5 sp)"));
+    assert!(!matches!(never, Some(Answer::Proved)), "{never:?}");
+}
+
+/// An operand can read the stack pointer although the pattern does not name it. A result
+/// that replaces another value is a copy of that value first, so it must stay out of the
+/// stack pointer unless the old value is there too.
+#[test]
+fn a_result_stays_out_of_a_stack_pointer_that_an_operand_reads() {
+    // The counterexample had `$u`, `$w` and `$j` in one register and `$dst` in the stack
+    // pointer. Neither proof had both at once, so the rule was proved.
+    let arm = |is_condition: bool| {
+        let (mut machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let effects = &mut instruction(&mut machine, "multiply_ops_mul").effects;
+        // Both effects need the condition of the instruction.
+        let mut kept = effects[0].clone();
+        let [rd, rm, rn, rs] = ["rd_addr", "rm_addr", "rn_addr", "rs_addr"]
+            .map(|field| read_register_field(field, 32));
+        let gap = sub(rm, rn);
+        let same = equal(number_of("rd_addr"), number_of("rn_addr"));
+        let gap = match is_condition {
+            true => select(same, gap, constant(0, 32)),
+            false => gap,
+        };
+        for (effect, new, field) in [
+            (&mut effects[0], add(rs, gap), "rs_addr"),
+            (&mut kept, rd, "rd_addr"),
+        ] {
+            let Effect::WriteRegister {
+                register, value, ..
+            } = effect
+            else {
+                panic!("a multiplication writes its result first");
+            };
+            *register = register_field(field);
+            *value = new;
+        }
+        effects.push(kept);
+        (machine, abi)
+    };
+    let combined = |end: &str| {
+        format!(
+            "select s\n (copy $a)\n MOV_R rd=$u rm=sp\n MOV_R rd=$w rm=sp\n \
+             MLA rd=$u -> $j rm=sp rs=$a -> {end}"
+        )
+    };
+    // The random tester called the other rules wrong, which are right by luck: the value of
+    // the operand in the stack pointer does not matter.
+    let toy = || {
+        let (mut machine, abi) = toymin();
+        let [old, a, b] = ["rd", "ra", "rb"].map(|field| read_register_field(field, 32));
+        let same = |x, y| equal(number_of(x), number_of(y));
+        let taken = select(same("ra", "rb"), sub(b.clone(), a.clone()), a.clone());
+        instruction(&mut machine, "xor").effects = vec![Effect::write_register(
+            register_field("rd"),
+            sub(old.clone(), taken),
+        )];
+        let either = select(same("rb", "rd"), a.clone(), sub(a, b));
+        instruction(&mut machine, "or").effects = vec![
+            Effect::write_register(register_field("rd"), either),
+            Effect::write_register(register_field("ra"), old),
+        ];
+        (machine, abi)
+    };
+    let one = |old: &str, other: &str| {
+        format!("select s\n (sub {old} {other})\n XOR rd={old} -> $dst ra={other} rb=sp")
+    };
+    let through = "select s\n (sub r5 r5)\n OR rd=r5 -> $t ra=sp -> $u rb=sp\n \
+                   XOR rd=$u -> $dst ra=r5 rb=sp";
+    let cases = [
+        (arm(true), combined("$dst rn=$w"), "$a"),
+        (arm(false), combined("$dst rn=$w"), "$a"),
+        (toy(), one("$c", "r5"), "$c"),
+        (toy(), one("r5", "r6"), "r5"),
+        (toy(), through.into(), "$u"),
+    ];
+    for ((machine, abi), text, old) in cases {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let sp = model.abi.registers.stack_pointer;
+        let rule = &RuleSet::parse(&model, &text).unwrap().rules[0];
+        let old = match old.strip_prefix('$') {
+            Some(name) => Place::Virtual(name.into()),
+            None => Place::Fixed(model.abi.registers.named(old).unwrap().register),
+        };
+        let registers = Registers::new(&model, rule).unwrap();
+        // The proofs and the tester follow these.
+        let is_kept = registers.conditions().any(|apart| {
+            apart.written == Place::Virtual(RESULT.into())
+                && apart.other == Place::Fixed(sp)
+                && apart.copied.as_ref() == Some(&old)
+        });
+        assert!(is_kept, "{text}");
+        let mut rng = StdRng::seed_from_u64(1);
+        for _ in 0..RUNS {
+            let choice = registers.assign(&mut rng).unwrap();
+            let is_there = |place: &Place| match place {
+                Place::Virtual(name) => choice[name] == sp,
+                Place::Fixed(register) => *register == sp,
+            };
+            assert!(choice[RESULT] != sp || is_there(&old), "{text}: {choice:?}");
+        }
+        // This fails if the tester contradicts the proof.
+        let answer = decide(&model, rule, LIMIT).expect(&text).answer;
+        assert_eq!(answer, Answer::Proved, "{text}");
+    }
+    passes(arm(true), &combined("$t rn=$w\n MOV_R rd=$dst rm=$t"));
+}
+
+/// Whether a result may be in the stack pointer is never a guess.
+#[test]
+fn a_mark_needs_an_answer() {
+    let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let copy = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n";
+    let eq = "select is_equal\n (eq $a $b)\n CMP_R rn=$a rm=$b\n MOV_I rd=$zero imm=0\n \
+              MOV_I_COND rd=$zero -> $dst imm=1 cond=eq\n";
+    let mark = |text: &str, limit| {
+        let mut set = RuleSet::parse(&model, text).unwrap();
+        prover::mark(&model, &mut set, limit)?;
+        Ok::<_, String>(
+            set.rules
+                .iter()
+                .map(|rule| rule.moves_sp)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(mark(copy, Duration::ZERO), Ok(vec![Some(true)]));
+    let both = [copy, eq].concat();
+    assert_eq!(mark(&both, LIMIT), Ok(vec![Some(true); 2]));
+    let error = mark(&both, Duration::ZERO).unwrap_err();
+    assert!(error.contains("is_equal: it is not known"), "{error}");
+
+    // If the prover cannot describe the rule, its result is never there.
+    let (mut machine, abi) = toymin();
+    let [old, a, b] = ["rd", "ra", "rb"].map(|field| read_register_field(field, 32));
+    let sum = sub(add(old, a), b);
+    let changed = Effect::write_register(fixed_register(Register(3), 4), constant(0, 32));
+    instruction(&mut machine, "add").effects =
+        vec![Effect::write_register(register_field("rd"), sum), changed];
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let text = "select copy\n (copy $a)\n ORI rd=$t ra=$a imm=0\n \
+                ADD rd=$t -> $dst ra=$a rb=$a\n";
+    let mut set = RuleSet::parse(&model, text).unwrap();
+    let there = prover::stack_pointer(&model, &set.rules[0], LIMIT);
+    assert!(
+        matches!(there, Ok(Some(Answer::Unsupported(_)))),
+        "{there:?}"
+    );
+    prover::mark(&model, &mut set, LIMIT).unwrap();
+    assert_eq!(set.rules[0].moves_sp, Some(false));
+}
+
+/// The compiler never puts a result in the stack pointer that gets there in unsafe
+/// steps. Its own copies count. These are all of the hand-written rules like that.
+#[test]
+fn results_that_are_never_the_stack_pointer() {
+    let never = |(machine, abi): common::Toy, text: &str| {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut set = RuleSet::parse(&model, text).unwrap();
+        let can_be_sp = |rule: &Rule| {
+            let registers = Registers::new(&model, rule).unwrap();
+            let mut classes = registers.classes();
+            let result = classes.find(|(name, _)| *name == RESULT);
+            let sp = model.abi.registers.stack_pointer;
+            result.is_some_and(|(_, class)| class.contains(&sp))
+        };
+        assert!(set.rules.iter().all(|rule| rule.moves_sp.is_none()));
+        let before: Vec<_> = set.rules.iter().map(can_be_sp).collect();
+        prover::mark(&model, &mut set, LIMIT).unwrap();
+        let mut never = vec![];
+        for (rule, before) in set.rules.iter().zip(before) {
+            let may_be_sp = rule.moves_sp.expect("every rule has a mark");
+            assert_eq!(can_be_sp(rule), before && may_be_sp, "{}", rule.name);
+            if before && !may_be_sp {
+                never.push(rule.name.clone());
+            }
+        }
+        never.join(" ")
+    };
+    macro_rules! never_of {
+        ($isa:literal, $target:expr) => {
+            never(
+                $target,
+                include_str!(concat!("../../../tests/unproved-rules/", $isa, ".rules")),
+            )
+        };
+    }
+    let selects = "select_ltu select_leu select_gtu select_geu select_lts select_les select_gts \
+                   select_ges";
+    let arm = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    assert_eq!(
+        never_of!("arm7tdmi", arm),
+        format!("add_late add_too_high_first select_product select_eq select_ne {selects}")
+    );
+    let toymixed = (toy_isas::toymixed::machine(), toy_isas::toymixed::abi());
+    assert_eq!(
+        never_of!("toymixed", toymixed),
+        format!("select_eq_zero select_ne_zero select_eq select_ne {selects}")
+    );
+    assert_eq!(never_of!("lanai", lanai()), "");
+    assert_eq!(
+        never_of!("or1k", (isa_or1k::machine(), isa_or1k::abi::abi())),
+        ""
+    );
+    assert_eq!(
+        never_of!("rv32im", (isa_riscv::machine(), isa_riscv::abi::ilp32())),
+        ""
+    );
+    assert_eq!(never_of!("toyflags", toyflags()), "");
+    assert_eq!(never_of!("toymin", toymin()), "");
+    assert_eq!(never_of!("toyshort", toyshort()), "");
+}
+
+/// The compiler copies the old value of a changed operand first.
+#[test]
+fn a_copy_moves_the_stack_pointer_too() {
+    let (mut machine, abi) = toymin();
+    // Both of the others are `$b` below.
+    let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
+    let other = select(equal(a.clone(), constant(0, 32)), b, a);
+    let sum = add(old, other);
+    instruction(&mut machine, "add").effects =
+        vec![Effect::write_register(register_field("rd"), sum)];
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let rule =
+        |old: &str| format!("select add\n (add {old} $b) -> sp\n ADD rd={old} -> sp ra=$b rb=$b");
+    fails(&model, &rule("$a"), "in unsafe steps");
+    passes(&model, &rule("sp"));
 }
 
 #[test]
@@ -266,6 +1124,39 @@ fn words_near_the_code() {
          LW rd=$u imm=0 rb=$a",
         "instead of",
     );
+}
+
+/// The rule check relies on the model's list of accesses. If that misses one, the
+/// prover still finds it.
+#[test]
+fn only_the_word_near_the_code_is_no_access() {
+    let (mut machine, abi) = toyshort();
+    let sp = machine.isa.sp.register;
+    let mut registers = machine.isa.registers.iter();
+    let flag = registers.find(|register| register.width == 1).unwrap();
+    let [sp, flag] = [sp, *flag].map(|r| (r.identifier.into(), r.identifier_width.into()));
+    // Aligned, so that nothing else is wrong.
+    let address = and_expr(
+        read_fixed_register(Register(sp.0), sp.1, 32),
+        constant(0xffff_fffc, 32),
+    );
+    let loaded = read_memory(address, 32);
+    let effect = Effect::write_register(
+        fixed_register(Register(flag.0), flag.1),
+        extract(loaded, 0, 0),
+    );
+    instruction(&mut machine, "ldpc").effects.push(effect);
+    let mut model = TargetModel::derive(&machine, &abi).unwrap();
+    let mut forms = model.syntax.forms.iter();
+    let ldpc = forms.position(|form| form.form.name == "LDPC").unwrap();
+    let rule = "select constant\n (value #c)\n LDPC rd=$dst target=pool(c)";
+    let refused = RuleSet::parse(&model, rule).unwrap_err();
+    assert!(refused.contains("not the distance"), "{refused}");
+    let listed = &mut model.instructions[ldpc].memory;
+    let pc = Base::Fixed(machine.isa.pc);
+    listed.retain(|access| access.address.as_ref().is_some_and(|a| a.base == pc));
+    assert_eq!(listed.len(), 1);
+    is_wrong(answer_in(&model, rule), &["unmapped"]);
 }
 
 /// A branch that is not taken continues after its delay slot.
@@ -793,7 +1684,6 @@ fn divisions_that_nobody_uses() {
 #[test]
 fn loads_that_a_specification_leaves_out() {
     let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
-    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
     let toymixed = || (toy_isas::toymixed::machine(), toy_isas::toymixed::abi());
     let refused = "leaves the access out";
     // Alone, and before a correct load.
@@ -835,6 +1725,25 @@ fn loads_that_a_specification_leaves_out() {
     );
 }
 
+/// The compiler can choose the register for which this instruction does not load.
+/// The rule check cannot see that, because the rule does not name it.
+#[test]
+fn loads_that_some_registers_leave_out() {
+    let (mut machine, abi) = toymin();
+    let effects = &mut instruction(&mut machine, "lw").effects;
+    let [Effect::WriteRegister { guard, .. }] = &mut effects[..] else {
+        panic!("{effects:?}");
+    };
+    *guard = not_expr(equal(number_of("rd"), constant(3, 4)));
+    let rule = |rd: &str| format!("select load\n (load32 $a)\n LW rd={rd} imm=0 ra=$a");
+    passes(toymin(), &rule("$dst"));
+    let answer = answer((machine, abi), &rule("$a -> $dst"));
+    let Ok(Answer::Unsupported(reason)) = &answer else {
+        panic!("{answer:?}");
+    };
+    assert!(reason.contains("leaves the access out"), "{reason}");
+}
+
 /// Random inputs answer first, but never say that a rule is right.
 #[test]
 fn random_inputs_come_first() {
@@ -845,7 +1754,7 @@ fn random_inputs_come_first() {
             let tested = test(model, rule, RUNS);
             // The inputs are the same ones every time.
             assert_eq!(tested, test(model, rule, RUNS));
-            let hurried = test_within(model, rule, RUNS, Duration::ZERO);
+            let hurried = test_within(model, rule, About::Rule, RUNS, Duration::ZERO);
             assert_eq!(hurried, Err(Failure::Timeout(Inputs::default())));
             let decision = decide(model, rule, limit).unwrap();
             // The second is over early on a busy computer.

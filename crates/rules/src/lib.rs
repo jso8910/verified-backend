@@ -14,12 +14,13 @@ pub mod pseudo;
 pub mod registers;
 pub mod select;
 pub mod sequence;
+pub mod stack_pointer;
 pub mod test;
 mod text;
 pub mod tree;
 pub mod work_list;
 
-pub use check::{check, name as register_name, pool_address, unequal_inputs, unusable};
+pub use check::{check, name as register_name, pool_address, unusable};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
@@ -41,6 +42,10 @@ pub struct Rule {
     /// The rule applies only if this is not 0.
     pub condition: Option<Number>,
     pub action: Action,
+    /// Whether the compiler may put the result `$dst` in the stack pointer. Only
+    /// the prover answers this, with `prover::mark`. Without an answer, the
+    /// generator refuses the rule.
+    pub moves_sp: Option<bool>,
 }
 
 /// A third kind, `combine`, is planned for improvements. "Combining" in
@@ -149,6 +154,24 @@ impl Slots {
 
 /// The name of the place for a pattern's value.
 pub const RESULT: &str = "dst";
+
+impl Rule {
+    /// Where the pattern's value goes, if it has one.
+    pub fn result(&self) -> Place {
+        match self.into {
+            Some(register) => Place::Fixed(register),
+            None => Place::Virtual(RESULT.into()),
+        }
+    }
+
+    /// [`Self::moves_sp`], for those that need the answer.
+    pub fn may_move_sp(&self) -> Result<bool, String> {
+        self.moves_sp.ok_or_else(|| {
+            let name = &self.name;
+            format!("the prover has not said whether `{name}` may move the stack pointer")
+        })
+    }
+}
 
 impl RuleSet {
     /// Reads a rule file. An error names the line.

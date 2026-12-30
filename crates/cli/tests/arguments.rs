@@ -180,7 +180,7 @@ fn stand_in_rules_are_complete() {
                 assert!(output.status.success(), "{output:?}");
                 let text = String::from_utf8(output.stdout).unwrap();
                 assert!(text.contains("\nMost inputs skipped: "), "{text}");
-                let most = "skipped: add_inverted, 1000 passed, ";
+                let most = "skipped: add_too_high_first, 1000 passed, ";
                 assert_eq!(text.contains(most), isa == "arm7tdmi", "{text}");
             });
         }
