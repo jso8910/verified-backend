@@ -22,7 +22,7 @@ use crate::tools::{ElfFile, Run, Tools, decode};
 
 pub fn check(model: &TargetModel, machine_number: u16, tools: &Tools) {
     check_unreachable(model, machine_number, tools);
-    check_unused(tools);
+    check_verified(tools);
     check_regbankselect(tools);
     check_moves(model, machine_number, tools);
     check_registers(model, tools);
@@ -464,11 +464,13 @@ fn check_moves(model: &TargetModel, machine_number: u16, tools: &Tools) {
     );
 }
 
-/// Checks that the legalizer accepts large values that nothing uses.
-fn check_unused(tools: &Tools) {
-    for level in ["-O0", "-O2"] {
-        let arguments = [level, "-verify-machineinstrs", "-o", "-"];
-        tools.llc(&arguments, &fixture("unused.ll")).succeeded();
+/// Checks that LLVM's verifier accepts the code of these files after each pass.
+fn check_verified(tools: &Tools) {
+    for input in ["unused.ll", "jumps.ll"] {
+        for level in ["-O0", "-O2"] {
+            let arguments = [level, "-verify-machineinstrs", "-o", "-"];
+            tools.llc(&arguments, &fixture(input)).succeeded();
+        }
     }
 }
 

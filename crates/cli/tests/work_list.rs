@@ -140,6 +140,16 @@ fn a_rule_must_be_safe_for_the_stack_pointer() {
     .unwrap();
 }
 
+/// On Lanai, a call pushes 4 bytes, but the stack is aligned to 8. So the compiler needs
+/// one step of 4.
+#[test]
+fn a_step_after_a_call_that_pushes() {
+    let limited = "select add_low\n (add $a #c)\n if (c & 7) == 0\n \
+                   ADD_RI_LO rs1=$a imm=c rd=$dst";
+    let missing: &[_] = &["adding 4 to `sp`"];
+    check("lanai", &[(&["select add_low"], limited, missing)]);
+}
+
 #[test]
 fn frame_entries() {
     // The rule for a sum needs a register for the number, but none is free.
