@@ -181,7 +181,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 - LLVM's combining and legalizing could rely on more than a proof promises for undefined operands. [Only a search](#3-what-a-proof-assumes-about-the-compiler) looked for such places.
 - Generated targets still accept rules without a proof, with an option for tests.
 - Proofs are not stored yet. Later, each has a hash of what it depends on, and runs again if that changes.
-- Random inputs test the prover least where a mistake is most likely: at narrow conditions, and next to undefined results. [Better inputs](decisions.md#random-inputs-for-narrow-conditions) are decided and not built.
+- Random inputs test the prover least where a mistake is most likely: at narrow conditions, and next to undefined results. They now also try the numbers in a rule and those next to them. If few inputs count for a proved rule, [the solver finds more](prover.md#comparing-random-inputs-with-the-solver) in the tests. But a mistake for a single number that is far from every number in the rule is still found only by the solver. That is so for 4 of 30 [rules that are wrong on purpose](../crates/rules/tests/narrow) for such cases.
 - An automatic change of the hand-written rules gave 480 that were still proved. An LLM looked at each one and found it harmless. No person has checked this list.
 - The specifications, the prover, the tests and the reviews were mostly written by LLMs, often the same model. The same misunderstanding could be in all of them. Checks against programs by other people count more for this reason.
 
