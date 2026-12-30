@@ -4,7 +4,7 @@ use std::{
     env, fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -21,6 +21,10 @@ use rules::{
 };
 use serde::Serialize;
 use serde_json::Value;
+
+mod search;
+mod search_report;
+use search::{Progress, Usable};
 
 use crate::{
     instructions::Catalog,
@@ -97,6 +101,8 @@ impl Settings {
 pub struct Run<'m> {
     model: &'m TargetModel<'m>,
     name: String,
+    /// Where the log is.
+    folder: PathBuf,
     settings: Settings,
     catalog: Catalog<'m>,
     /// How many calls of each agent have no answer yet.
@@ -109,6 +115,10 @@ pub struct Run<'m> {
     #[cfg(test)]
     contradicts: Mutex<Option<(About, String)>>,
     state: Mutex<State<'m>>,
+    /// Only one search at a time.
+    searching: Mutex<()>,
+    /// Set as soon as the search is complete. See [`Run::with_searches`].
+    searches: OnceLock<Usable>,
 }
 
 /// A place in a call, or in [`Run::finish`].
@@ -152,6 +162,7 @@ struct History {
     /// The entry that an agent gave up, with the reason, by the line of the call.
     given_up: BTreeMap<u64, (String, String)>,
     end: Option<End>,
+    search: Progress,
     /// See [`Event::Writing`]. The last one can be only in the log, if the program was
     /// killed before it had written them.
     written: Vec<Files>,
@@ -175,7 +186,8 @@ impl<'m> Run<'m> {
         name: &str,
         settings: Settings,
     ) -> Result<Self, String> {
-        let (mut log, lines) = Log::open(&folder_of(folder, name)?)?;
+        let folder = folder_of(folder, name)?;
+        let (mut log, lines) = Log::open(&folder)?;
         if !lines.is_empty() {
             return Err(format!("the run {name} has already started"));
         }
@@ -185,7 +197,7 @@ impl<'m> Run<'m> {
             question_seconds: model.question_limit.as_secs_f64(),
         })?;
         let rules = Rules::new(model);
-        Self::with(model, name, settings, log, rules, vec![])
+        Self::with(model, name, folder, settings, log, rules, vec![])
     }
 
     /// Continues a run from its log, whenever it stopped. All of its rules are proved
@@ -222,7 +234,7 @@ impl<'m> Run<'m> {
             questions,
         })?;
         let unanswered = unanswered(&lines);
-        let run = Self::with(model, name, settings, log, rules, lines)?;
+        let run = Self::with(model, name, folder, settings, log, rules, lines)?;
         for (call, (answer, refused)) in unanswered {
             run.state()?.record(
                 model,
@@ -242,6 +254,7 @@ impl<'m> Run<'m> {
     fn with(
         model: &'m TargetModel<'m>,
         name: &str,
+        folder: PathBuf,
         settings: Settings,
         log: Log,
         rules: Rules<'m>,
@@ -259,9 +272,10 @@ impl<'m> Run<'m> {
         for Line { number, event, .. } in lines {
             history.add(model, &list, number, &event);
         }
-        Ok(Self {
+        let run = Self {
             model,
             name: name.into(),
+            folder,
             settings,
             catalog: Catalog::new(model),
             calls: Mutex::default(),
@@ -275,7 +289,11 @@ impl<'m> Run<'m> {
                 list: Arc::new(list),
                 history,
             }),
-        })
+            searching: Mutex::default(),
+            searches: OnceLock::new(),
+        };
+        run.restore_searches()?;
+        Ok(run)
     }
 
     /// Gives an agent these entries, and takes away the ones that it had.
@@ -742,14 +760,25 @@ impl<'m> Run<'m> {
         Ok(Answer::Ran(Ran { steps }))
     }
 
-    /// Asks whether a rule may move the stack pointer. Stops the run as [`Self::prove_all`]
-    /// does.
+    /// Asks whether a rule may move the stack pointer.
     fn mark(
+        &self,
+        rule: &(String, Rule),
+        questions: &mut Vec<StackPointer>,
+    ) -> Result<Result<Marked<'m>, NotProved>, String> {
+        self.mark_with(rule, questions, |text, limit| {
+            Marked::new(self.model, text, limit)
+        })
+    }
+
+    /// The same, with `ask`. Stops the run as [`Self::prove_all`] does.
+    fn mark_with(
         &self,
         (text, rule): &(String, Rule),
         questions: &mut Vec<StackPointer>,
+        ask: impl FnOnce(&str, Duration) -> Result<Marked<'m>, NotProved>,
     ) -> Result<Result<Marked<'m>, NotProved>, String> {
-        let marked = Marked::new(self.model, text, self.settings.stack_pointer_limit);
+        let marked = ask(text, self.settings.stack_pointer_limit);
         #[cfg(test)]
         let marked = self.contradict(About::StackPointer, rule, marked);
         questions.extend(marked.as_ref().ok().and_then(Marked::question));
@@ -1070,7 +1099,7 @@ impl<'m> Run<'m> {
                 for_others,
                 warnings,
             });
-            let after = Arc::new(after);
+            let after = Arc::new(self.with_searches(after));
             self.reach(Step::Proved);
             let mut state = self.locked()?;
             // It can end during the proofs, and then its rules are written already.
@@ -1312,6 +1341,7 @@ impl State<'_> {
 impl History {
     /// Remembers what follows from a line of the log.
     fn add(&mut self, model: &TargetModel, list: &WorkList, number: u64, event: &Event) {
+        self.search.add(number, event);
         match event {
             Event::Assigned { agent, entries } => {
                 let entries = entries.iter().cloned().collect();
@@ -1414,7 +1444,10 @@ fn unanswered(lines: &[Line]) -> BTreeMap<u64, (String, BTreeSet<Reason>)> {
             }
             Event::Changed(change) => {
                 let answer = "the tool stopped before it could answer. The change was made";
-                calls.insert(change.call(), (answer.into(), BTreeSet::new()));
+                // The change of the search belongs to no call.
+                if let Some(call) = calls.get_mut(&change.call()) {
+                    *call = (answer.into(), BTreeSet::new());
+                }
             }
             Event::Answered { call, .. } => {
                 calls.remove(call);

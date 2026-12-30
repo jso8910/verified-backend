@@ -13,13 +13,8 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
-    num::NonZero,
     ops::Range,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-    thread,
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -45,6 +40,7 @@ use crate::{
     },
     judge::tried,
     numbers::all_of,
+    parallel::in_parallel,
     pattern::{CONSTANTS, Kind, Pattern, REGISTERS, Shape, by_shape},
     progress::{Looked, Progress},
     trial::{ADDRESS, Expected, Leaves, Outcome, SAMPLES, World, expected, values},
@@ -824,32 +820,6 @@ impl Walk<'_, '_> {
             same => self.found.push((group, same)),
         }
     }
-}
-
-/// Calls `action` with each number below `count`, on several threads. Each one has a
-/// state of its own, and all states come back.
-pub fn in_parallel<T: Send>(
-    count: usize,
-    state: impl Fn() -> T + Sync,
-    action: impl Fn(&mut T, usize) + Sync,
-) -> Vec<T> {
-    let next = AtomicUsize::new(0);
-    let threads = thread::available_parallelism().map_or(1, NonZero::get);
-    thread::scope(|scope| {
-        let run = || {
-            let mut state = state();
-            loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                if index >= count {
-                    return state;
-                }
-                action(&mut state, index);
-            }
-        };
-        let all: Vec<_> = (0..threads).map(|_| scope.spawn(run)).collect();
-        let all = all.into_iter().map(|thread| thread.join());
-        all.map(|state| state.expect("no thread crashes")).collect()
-    })
 }
 
 /// Rules with two instructions, and what it took to find them.
