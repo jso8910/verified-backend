@@ -174,7 +174,7 @@ fn describe(entry: &Entry) -> String {
         SearchState::Undecided if undecided.is_empty() => {
             ". Nothing that was compared fits, but not everything was compared"
         }
-        SearchState::Undecided => ". The search did not decide in time",
+        SearchState::Undecided => ". The search did not decide about some candidates",
     };
     for (what, names) in [
         ("found", instructions),
