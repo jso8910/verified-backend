@@ -21,6 +21,7 @@ use rules::{
 };
 use serde_json::{Value, json};
 
+mod attacks;
 mod common;
 use common::{LIMIT, folder, model, model_within};
 
