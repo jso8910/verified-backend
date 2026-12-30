@@ -405,6 +405,37 @@ fn some_short_rules() {
     assert_eq!(report.rules, 6_135);
 }
 
+/// The list has no rule that shows these.
+#[test]
+fn instructions_keep_an_order_that_matters() {
+    let (machine, abi) = (toytiny::machine(), toytiny::abi());
+    let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
+    let check = |rule: &str, orders: &[[usize; 2]], stays_together| {
+        let set = RuleSet::parse(&model, &format!("select it\n  {rule}"));
+        let set = set.expect("the rule check accepts it");
+        let rule = &set.rules[0];
+        let compiler = Compiler::new(&model, rule);
+        let mut found = vec![];
+        Every::first(|every| {
+            found.push(compiler.order(every));
+            None::<()>
+        });
+        assert_eq!(found, orders, "{rule:?}");
+        assert_eq!(compiler.stays_together(), stays_together, "{rule:?}");
+        assert_eq!(rule.is_pseudo(&model), stays_together, "{rule:?}");
+    };
+    // Nobody reads the flag of either instruction.
+    let flags = "(sub $a $b) -> r2\n  FLG_A1 rd=r2 ra=$a rb=$b\n  FLG_A1 rd=$u ra=$a rb=$b";
+    check(flags, &[[0, 1], [1, 0]], false);
+    // Nobody reads the first result, but the second one is that of the rule.
+    let replaced = "(sub $a $b) -> r2\n  MOV rd=r2 ra=$a\n  SUB rd=r2 ra=$a rb=$b";
+    check(replaced, &[[0, 1]], false);
+    // The second instruction reads `r1` without an operand.
+    let implicit = "(add (sub $a (sub $a $b)) (and r1 0))\n  WR1_AB ra=$a rb=$b\n  \
+                    RD1_A1 rd=$dst ra=$a";
+    check(implicit, &[[0, 1]], true);
+}
+
 /// If an operand is in the stack pointer already, the generated compiler lets the result
 /// replace it there, although the instruction still reads the stack pointer.
 #[test]
