@@ -124,7 +124,7 @@ We made these lists by looking at the templates, and by printing LLVM's passes w
 
 ### Undefined results
 
-[How they spread](decisions.md#prover) is defined exactly, and `tree.rs` is the only code for it. If the operand of a division is undefined, the pattern counts as defined whenever some value would make it so, and the replacement only if all values do ([decision](decisions.md#details-of-proofs)).
+[How they spread](decisions.md#prover) is defined in `tree.rs`. If either operand of a division or remainder is undefined, the pattern treats only its result as undefined. This includes `x / 0` when `x` is undefined. The replacement must have defined behavior for every possible value of an undefined operand ([decision](decisions.md#details-of-proofs)). This can refuse a correct rule.
 
 ### Symbols and jumps
 

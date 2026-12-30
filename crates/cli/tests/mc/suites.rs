@@ -8,8 +8,8 @@ use isa_spec::machine::Endianness;
 use model::TargetModel;
 
 use crate::{
-    run::{Excuse, Test, c_files, compile_file, entries, host_output, in_parallel, run_all, stem},
-    tools::Tools,
+    run::{Test, c_files, compile_file, entries, host_output, in_parallel, run_all, stem},
+    tools::{Excuse, Tools},
 };
 
 const LEVELS: [&str; 4] = ["-O0", "-O1", "-O2", "-Os"];
