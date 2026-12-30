@@ -1065,7 +1065,7 @@ mod tests {
         let once = "select once\n  (add (add $a $a) $b)\n  ADD rd=$t ra=$a rb=$a\n  \
                     ADD rd=$dst ra=$t rb=$b\n";
         let rules = format!("{rules}\n\n{twice}\n\n{once}");
-        let rules = RuleSet::parse(&model, &rules).unwrap();
+        let rules = marked(&model, &rules);
         let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
         let text = files.remove("Rules.inc").unwrap();
         let table = text

@@ -582,3 +582,83 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
     }
     overlaps
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+
+    /// The search skips what it has seen in another form. Here, every way to divide the
+    /// values is tried instead.
+    #[test]
+    fn finds_the_least_number_of_registers() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut counts = [0; 6];
+        for _ in 0..500 {
+            let register = |identifier| ArchitecturalRegister {
+                identifier,
+                identifier_width: 4,
+                width: 32,
+            };
+            let candidates = |rng: &mut StdRng| {
+                let one = rng.random_range(0..4);
+                let some = (0..4).filter(|other| *other == one || rng.random());
+                some.map(register).collect()
+            };
+            let values: Vec<_> = (0..5)
+                .map(|index| Value {
+                    name: format!("t{index}"),
+                    candidates: candidates(&mut rng),
+                    is_input: false,
+                })
+                .collect();
+            let mut conditions = vec![];
+            for a in 0..5 {
+                for b in 0..a {
+                    if rng.random_range(0..3) == 0 {
+                        conditions.push(Apart {
+                            written: Place::Virtual(format!("t{a}")),
+                            other: Place::Virtual(format!("t{b}")),
+                            copied: None,
+                        });
+                    }
+                }
+            }
+
+            let is_possible = |register: &Vec<usize>| {
+                let is_together = |a: usize, b: usize| register[a] == register[b];
+                let is_apart = conditions.iter().any(|apart| {
+                    let index = |place: &Place| {
+                        let place = Place::clone(place);
+                        (0..5).position(|i| place == Place::Virtual(format!("t{i}")))
+                    };
+                    is_together(index(&apart.written).unwrap(), index(&apart.other).unwrap())
+                });
+                let has_one = |number: usize| {
+                    let here = || (0..5).filter(|value| register[*value] == number);
+                    let mut first = values[here().next().unwrap_or(0)].candidates.iter();
+                    first.any(|r| here().all(|value| values[value].candidates.contains(r)))
+                };
+                !is_apart && (0..5).all(has_one)
+            };
+            let ways = (0..5usize.pow(5))
+                .map(|way| (0..5).map(|value| way / 5usize.pow(value) % 5).collect());
+            let expected = ways.filter(is_possible).map(|register: Vec<usize>| {
+                let used: HashSet<_> = register.into_iter().collect();
+                used.len()
+            });
+            let expected = expected.min().unwrap();
+
+            let mut search = Search {
+                conditions: &conditions,
+                fewest: values.len(),
+                seen: HashSet::new(),
+            };
+            search.share(&values.iter().collect::<Vec<_>>(), &mut vec![]);
+            assert_eq!(search.fewest, expected);
+            counts[expected] += 1;
+        }
+        // Not only easy cases.
+        assert!(counts[2..5].iter().all(|count| *count > 20), "{counts:?}");
+    }
+}
