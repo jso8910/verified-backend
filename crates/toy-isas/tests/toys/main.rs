@@ -8,7 +8,7 @@ use isa_spec::{
     machine::Machine,
     semantic_matching::{BitWord, MachineState},
 };
-use toy_isas::{all, asm::Toy, rejected, toymin};
+use toy_isas::{all, asm::Toy, rejected, toymin, toytiny};
 
 fn set_byte(state: &mut MachineState, address: u32, byte: u8) {
     let byte = BitWord::new(byte.into(), 8);
@@ -17,7 +17,8 @@ fn set_byte(state: &mut MachineState, address: u32, byte: u8) {
 
 #[test]
 fn toys_are_valid() {
-    for (machine, abi) in all() {
+    let tiny = (toytiny::machine(), toytiny::abi());
+    for (machine, abi) in all().into_iter().chain([tiny]) {
         let name = &machine.name;
         machine.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
         abi.validate(&machine.isa)

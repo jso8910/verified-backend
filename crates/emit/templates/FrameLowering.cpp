@@ -134,6 +134,17 @@ bool fits(RuleSelector &Selector, RuleOp Op, Register Reg, Register Base,
   return Selector.fits(Access, Result);
 }
 
+/// Accesses the frame before MI only with the registers that MI names. Returns
+/// false if no rule can.
+bool accessWithoutRegister(MachineInstr &MI, RuleOp Op, Register Base,
+                           int64_t Offset) {
+  RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc(), MI.getFlags());
+  Selector.useOnly({});
+  auto [Node, Result] = frameAccess(Selector, Op, MI.getOperand(0).getReg(),
+                                    Base, Offset, MI.memoperands());
+  return Selector.select(Node, Result);
+}
+
 /// Whether the function has something on the stack, or calls another one.
 bool needsFrame(const MachineFrameInfo &MFI) {
   if (MFI.hasCalls() || MFI.adjustsStack())
@@ -396,6 +407,15 @@ bool @ID@RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
     Selector.useOnly(freeRegisters(MBB, II));
   }
   Offset += MI.getOperand(FIOperandNum + 1).getImm();
+  // LLVM's scavenger uses its slots because no register is free. If this needed
+  // one, LLVM would look for it in a second pass, which does not know that the
+  // slots are in use. It could overwrite them without an error.
+  if (RS && RS->isScavengingFrameIndex(Index)) {
+    if (!accessWithoutRegister(MI, Access->Op, Base, Offset))
+      fail("no rule can save a register without another one", MF);
+    MI.eraseFromParent();
+    return true;
+  }
   auto [Node, Result] =
       frameAccess(Selector, Access->Op, MI.getOperand(0).getReg(), Base, Offset,
                   MI.memoperands());
