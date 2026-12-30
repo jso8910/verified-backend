@@ -314,7 +314,8 @@ const REFUSED: &[Refused] = &[
 /// Compiles with a result of an earlier run in place, and returns whether any
 /// output is there afterwards.
 fn compile(tools: &Tools, options: &[&str], file: &Path) -> (Run, bool) {
-    let output = tools.path("refused.o");
+    // Other tests run at the same time, so each file has a result of its own.
+    let output = file.with_extension("o");
     fs::write(&output, "an older result").unwrap();
     let fixed = [
         "-c",
@@ -397,7 +398,7 @@ fn check_warnings(tools: &Tools) {
         "-fexceptions",
     ] {
         let (run, has_output) = compile(tools, &["-O1", option], &file);
-        run.succeeded();
+        assert!(run.success, "{}", run.errors);
         assert!(has_output);
         assert_eq!(
             run.errors.matches(text).count(),
@@ -417,13 +418,14 @@ fn check_warnings(tools: &Tools) {
     let file = tools.write("cleanup.c", cleanup);
     for option in ["-fexceptions", "-ffast-math", "-fdenormal-fp-math=ieee"] {
         for level in ["-O0", "-O2"] {
-            compile(tools, &[level, option], &file).0.succeeded();
+            let (run, _) = compile(tools, &[level, option], &file);
+            assert!(run.success, "{}", run.errors);
         }
     }
 
     let interrupt = "__attribute__((interrupt)) void f(void) {}";
     let (run, _) = compile(tools, &["-O1"], &tools.write("interrupt.c", interrupt));
-    run.succeeded();
+    assert!(run.success, "{}", run.errors);
     assert!(run.errors.contains("unknown attribute 'interrupt' ignored"));
 }
 
@@ -519,10 +521,8 @@ fn check_internal(model: &TargetModel, tools: &Tools) {
 fn check_crashes(tools: &Tools) {
     let request = format!("PLEASE submit a bug report to {}", ADDRESS.trim());
     let file = tools.write("crash.c", "#pragma clang __debug crash\n");
-    let (run, _) = compile(tools, &["-O0"], &file);
-    assert!(!run.success);
-    assert!(run.errors.contains(&request), "{}", run.errors);
-    assert!(!run.errors.contains("llvm-project"), "{}", run.errors);
+    let run = tools.try_clang(&["-fno-crash-diagnostics", "-c", "-o", "/dev/null"], &file);
+    assert_internal_error(run, &request);
 
     // llc waits for its input, and the signal is what a wrong access causes.
     let mut llc = Command::new(tools.program("llc"))

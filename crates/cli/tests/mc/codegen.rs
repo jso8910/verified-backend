@@ -57,8 +57,8 @@ pub fn assert_clear_error(run: &Run, expected: &str) {
     assert!(!is_crash, "{}", run.errors);
 }
 
-/// Checks that the compiler stopped at a mistake of its own. LLVM's tools end with
-/// a signal then, but Clang does not.
+/// Checks that the compiler stopped at a mistake of its own. It can end with a
+/// signal then.
 pub fn assert_internal_error(run: Result<Run, String>, expected: &str) {
     let errors = match run {
         Ok(run) if run.success => panic!("no error {expected:?}"),
