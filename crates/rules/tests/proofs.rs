@@ -8,10 +8,11 @@ use isa_abi::elf::{Range, Relocation};
 use isa_spec::{
     evaluator::evaluate,
     instruction_semantics::{
-        Effect, Expr, OperandRef, Register, add, and_expr, constant, equal, extract,
+        Effect, Expr, OperandRef, Register, add, and_expr, bool_const, constant, equal, extract,
         fixed_register, not_expr, read_fixed_register, read_memory, read_register_field,
         register_field, select, sub,
     },
+    isa_specification::field_in,
     semantic_matching::MachineState,
 };
 use model::{Base, TargetModel};
@@ -107,6 +108,90 @@ fn shared_registers() {
         &["gives 0x0 instead of"],
     );
     passes(toymin(), double);
+}
+
+/// LLVM looks at each operand by itself. So a value that an instruction reads twice can
+/// be in two registers, which hold the same.
+#[test]
+fn one_value_in_two_registers() {
+    let [a, b] = ["ra", "rb"].map(|field| read_register_field(field, 32));
+    let same = equal(number_of("ra"), number_of("rb"));
+    let with = |value: Expr| {
+        let (mut machine, abi) = toymin();
+        instruction(&mut machine, "add").effects =
+            vec![Effect::write_register(register_field("rd"), value)];
+        (machine, abi)
+    };
+    let sum = add(a.clone(), b.clone());
+    let only_same = || with(select(same.clone(), sum.clone(), constant(0, 32)));
+    let one_step = "select one_step\n (shl $a 1)\n ADD rd=$dst ra=$a rb=$a";
+    let two_steps = "select two_steps\n (shl (xor $a 1) 1)\n XORI rd=$t ra=$a imm=1\n \
+                     ADD rd=$dst ra=$t rb=$t";
+    is_wrong(
+        answer(only_same(), one_step),
+        &["gives 0x0 instead of", "(`ra`), $a in", "(`rb`)"],
+    );
+    is_wrong(
+        answer(only_same(), two_steps),
+        &["gives 0x0 instead of", "(`ra`), $t in", "(`rb`)"],
+    );
+    // A register that the rule names itself stays that one. LLVM replaces only operands
+    // with the mark `renamable`, which those from a virtual register get, and generated
+    // C++ never sets.
+    passes(
+        only_same(),
+        "select one_step\n (shl sp 1)\n ADD rd=$dst ra=sp rb=sp\n
+         select allocated\n (shl r6 1)\n ADD rd=$dst ra=r6 rb=r6\n
+         select two_steps\n (shl r5 1)\n ADD rd=$t ra=r5 rb=r5\n ORI rd=$dst ra=$t imm=0",
+    );
+    // This compares the registers too, but it does the same for equal values.
+    let harmless = with(select(same.clone(), add(a.clone(), a.clone()), sum.clone()));
+    passes(harmless, &[one_step, two_steps].join("\n"));
+
+    // One of the operands is read and written. Both of the others are still free.
+    let old = read_register_field("rd", 32);
+    let with_old = |same: Expr| with(select(same, add(old.clone(), sum.clone()), old.clone()));
+    let tied = "select tied\n (add (shl $a 1) $a)\n ADD rd=$a -> $dst ra=$a rb=$a";
+    is_wrong(
+        answer(with_old(same.clone()), tied),
+        &["(`ra`), $a in", "(`rb`), $dst in"],
+    );
+    passes(with_old(bool_const(true)), tied);
+
+    // Each operand can be in every register that it can name, also if the other one
+    // cannot name it.
+    let is_high = equal(extract(number_of("ra"), 3, 3), constant(1, 1));
+    let narrow = |value: Expr| {
+        let (mut machine, abi) = with(value);
+        instruction(&mut machine, "add").forms[0].when = field_in("rb", ["1xxx"]);
+        (machine, abi)
+    };
+    let only_high = narrow(select(is_high, sum.clone(), constant(0, 32)));
+    is_wrong(answer(only_high, one_step), &["gives 0x0 instead of"]);
+    passes(narrow(sum), one_step);
+}
+
+/// The compiler copies `sp` to `r5` before the instruction. `$b` can be there too if it
+/// has the same value, although the pattern names no fixed register.
+#[test]
+fn values_beside_a_copy_to_a_fixed_register() {
+    let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
+    let same = equal(number_of("rd"), number_of("rb"));
+    let toy = |if_same: Expr| {
+        let (mut machine, abi) = toymin();
+        let value = select(same.clone(), if_same, sub(a.clone(), b.clone()));
+        instruction(&mut machine, "xor").effects =
+            vec![Effect::write_register(register_field("rd"), value)];
+        (machine, abi)
+    };
+    let rule = "select difference\n (sub $a $b) -> r5\n XOR rd=sp -> r5 ra=$a rb=$b";
+    is_wrong(answer(toy(old.clone()), rule), &["$b in r5"]);
+    passes(toy(sub(a.clone(), old.clone())), rule);
+    let into_r6 = rule.replace("r5", "r6");
+    is_wrong(answer(toy(old.clone()), &into_r6), &["$b in r6"]);
+    // With one register for each value, `$b` is never in that of the result.
+    let into_dst = rule.replace("-> r5\n", "\n").replace("-> r5", "-> $dst");
+    is_wrong(answer(toy(old), &into_dst), &["$b in"]);
 }
 
 /// `rd = rd - ra`, but `rd` stays as it is if `ra` and `rb` are the same register.
@@ -230,6 +315,10 @@ fn registers_that_need_two_values() {
               ADD rd=$a -> $new ra=$b rb=$c
               ORI rd=r5 ra=$new imm=0
 
+            select into_a_value
+              (sub (sub (sub $a r5) $b) $c)
+              ADD rd=$a -> $dst ra=$b rb=$c
+
             select same
               (sub (sub (sub r5 r5) $b) $c) -> r5
               ADD rd=r5 -> r5 ra=$b rb=$c"
@@ -332,6 +421,69 @@ fn registers_that_an_instruction_reads() {
         "select one_step\n (select (eq $b 0) $a r5) -> r5\n ADD rd=$t ra=$a rb=$b\n
          select two_steps\n (select (eq $b 0) $a r5) -> r5\n ORI rd=$c ra=$b imm=0\n \
          ADD rd=$t ra=$a rb=$c",
+    );
+}
+
+/// An operand and a register that the instruction uses by itself can be the same one in
+/// new registers for each instruction, unless the instruction writes both.
+#[test]
+fn registers_beside_implicit_ones() {
+    let [a, b] = ["ra", "rb"].map(|field| read_register_field(field, 32));
+    let r5 = || fixed_register(Register(5), 4);
+    let is_r5 = |field: &str| equal(number_of(field), constant(5, 4));
+    let zero = || constant(0, 32);
+    let write_rd = |value: Expr| Effect::write_register(register_field("rd"), value);
+    let toy = |effects: Vec<Effect>| {
+        let (mut machine, abi) = toymin();
+        instruction(&mut machine, "add").effects = effects;
+        (machine, abi)
+    };
+
+    // A result can be in a register that the instruction only reads. LLVM can move the
+    // ORI before the ADD, and then `$t` can be in r5.
+    let sum = add(
+        sub(a.clone(), b.clone()),
+        read_fixed_register(Register(5), 4, 32),
+    );
+    let reads = |if_r5: Expr| toy(vec![write_rd(select(is_r5("rd"), if_r5, sum.clone()))]);
+    let rule = "select result\n (sub (add (sub $a $b) r5) r5)\n ADD rd=$t ra=$a rb=$b\n \
+                ORI rd=$v ra=r5 imm=0\n SUB rd=$dst ra=$t rb=$v";
+    is_wrong(
+        answer(reads(zero()), rule),
+        &["instruction 1 with", "$t in r5"],
+    );
+    passes(reads(sum.clone()), rule);
+
+    // An operand that is read can be in a register that the instruction writes. LLVM
+    // can copy `$a` there for the ADD, and keep it in another register too.
+    let sum = add(a.clone(), b.clone());
+    let writes = |if_r5: Expr| {
+        let value = select(is_r5("ra"), if_r5, sum.clone());
+        toy(vec![
+            write_rd(a.clone()),
+            Effect::write_register(r5(), value),
+        ])
+    };
+    let rule = "select operand\n (sub (add $a $b) $a) -> r5\n ADD rd=$t ra=$a rb=$b\n \
+                SUB rd=r5 ra=r5 rb=$a";
+    is_wrong(
+        answer(writes(zero()), rule),
+        &["instruction 1 with $a in r5"],
+    );
+    passes(writes(sum.clone()), rule);
+    // Two results of an instruction are never in one register, also if it always writes
+    // both.
+    passes(
+        writes(sum.clone()),
+        "select sum\n (add $a $b) -> r5\n ADD rd=$t ra=$a rb=$b",
+    );
+    // The rule itself puts both into one.
+    is_wrong(
+        answer(
+            writes(sum.clone()),
+            "select twice\n (add $a $b) -> r5\n ADD rd=r5 ra=$a rb=$b",
+        ),
+        &["written twice"],
     );
 }
 

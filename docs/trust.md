@@ -110,7 +110,7 @@ So even after a run without a missed mistake, the prover is well tested, and not
 The prover assumes these facts. Generated C++, LLVM or the linker must make them true, and they are only tested:
 
 - A register that never changes, such as RISC-V's `x0`, has the value that the ABI states.
-- LLVM gives each operand a register of its class, and different registers where the rule or the ISA asks for it.
+- LLVM gives each operand a register of its class that holds the right value, and different registers where the rule or the ISA asks for it. A register that the rule names itself stays that one.
 - A rule is used only if its pattern matches, its condition holds and its numbers fit. C++ decides this with its own copy of the calculation.
 - C++ also uses rules for swapped operands of operations that commute, for swapped and opposite comparisons, and for an address without an offset. A test proves once for all ISAs that these are equal. That C++ uses them correctly is only tested.
 - If the ISA needs aligned accesses, the legalizer splits all others before a rule applies.

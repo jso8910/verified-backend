@@ -10,10 +10,11 @@
 //! pseudo-instruction. Of these, LLVM knows every register that each instruction
 //! reads and writes, and keeps the right value in each. So each instruction
 //! reads the same values as with a choice from here. What can be new is only
-//! which registers of one instruction are the same one. That matters only if the
-//! instruction does something else for equal registers than for equal values. The
-//! random tester does not try this, but the prover does. It proves such rules a
-//! second time with new registers for every instruction.
+//! which registers of one instruction are the same one, also for two operands that
+//! read the same value. That matters only if the instruction does something else
+//! for equal registers than for equal values. The random tester does not try this,
+//! but the prover does. It proves every rule a second time with new registers for
+//! every operand.
 //!
 //! The operands and the result of the pattern can also be in some registers that
 //! LLVM does not allocate. See `can_be_given`.
