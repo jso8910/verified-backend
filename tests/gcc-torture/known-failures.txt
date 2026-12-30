@@ -112,7 +112,3 @@ Inline assembly without instructions, which only limits the optimizer
 (128-bit long double, -O0) Calculations with 128-bit floating point
 => a calculation with 128-bit floating point is not supported
   20040208-1 ieee-20011123-1 ieee-inf-1 ieee-pr29302-1 pr44942
-
-(toyshort, -O1, -O2, -Os) It copies the stack pointer to `lr`, which no rule can do. docs/decisions.md#applying-rules will solve it, by not choosing this register
-=> no rule can copy R_SP to R_LR
-  pr43220

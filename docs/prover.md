@@ -89,7 +89,7 @@ Two rules that are each proved can still give a wrong program together. For exam
 
 These facts about LLVM's order of passes matter here:
 
-1. If an instruction of a rule reads a flag or a fixed register that an earlier one wrote, the rule is one pseudo-instruction at first. `Sequence::passes_value` in `crates/emit/src/sequence.rs` is the only place that decides this. A rule can read flags in no other way, because `check.rs` refuses it. So for all other rules, LLVM may put copies, spills and other instructions in between. They change flags at most, and the prover gives [every instruction new registers](#which-registers-a-proof-is-about).
+1. If an instruction of a rule reads a flag or a fixed register that an earlier one wrote, the rule is one pseudo-instruction at first. `Sequence::passes_value` in `crates/rules/src/sequence.rs` is the only place that decides this. A rule can read flags in no other way, because `check.rs` refuses it. So for all other rules, LLVM may put copies, spills and other instructions in between. They change flags at most, and the prover gives [every instruction new registers](#which-registers-a-proof-is-about).
 2. Until the pass "Post-RA pseudo instruction expansion", no flag is in use between two instructions. Register allocation and "Prologue/Epilogue Insertion" run before it. The latter checks this in every function, in `processFunctionBeforeFrameFinalized`.
 3. After it, flags can be in use between any two instructions, also at the end of a block, because "Branch Probability Basic Block Placement" can split blocks. "Branch relaxation" comes later, then our pass that expands conditional branches, and then the one for delay slots.
 
@@ -114,7 +114,7 @@ These run before registers are allocated, or insert nothing. The values are then
 |---|---|
 | Arguments, results and calls | `CallLowering.cpp: assignValueToReg`, `CallLowering.cpp: getStackAddress`, `CallLowering.cpp: lowerCall`, `CallLowering.cpp: lowerReturn`, `CallLowering.cpp: saveVariadicRegisters` |
 | LLVM's operations, written with others | `LegalizerInfo.cpp: lowerSignedHighProduct`, `LegalizerInfo.cpp: separateCast` |
-| Choosing rules | `InstructionSelector.cpp: becomes`, `InstructionSelector.cpp: select`, `InstructionSelector.cpp: selectAccess`, `InstructionSelector.cpp: selectBranch`, `Rules.cpp: branch`, `Rules.cpp: selectByBranch`, `TargetLowering.cpp: EmitInstrWithCustomInserter` |
+| Choosing rules | `InstructionSelector.cpp: becomes`, `InstructionSelector.cpp: select`, `InstructionSelector.cpp: selectAccess`, `InstructionSelector.cpp: selectBranch`, `InstructionSelector.cpp: selectCopy`, `Rules.cpp: branch`, `Rules.cpp: selectByBranch`, `TargetLowering.cpp: EmitInstrWithCustomInserter` |
 | The return of a function that has [an error](instruction-selection.md#errors), which is never written to a file | `Unsupported.cpp: runOnMachineFunction` |
 | Only asking whether a rule fits | `FrameLowering.cpp: mayNeedScavenger`, `FrameLowering.cpp: outerSize` |
 

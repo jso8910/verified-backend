@@ -29,7 +29,7 @@ Loads and stores that are too large or not aligned enough are split by our own c
 
 **Alignment on the stack.** LLVM often chooses the alignment of a local variable itself, and it must not choose more than the stack has. So the data layout says that a vector is aligned like its elements. If the stack is aligned to less than 8 bytes, as on OpenRISC, it also says that LLVM should prefer that alignment for structures. [Both are decisions](decisions.md#applying-rules-). If the program itself asks for more than the stack has, it is an error.
 
-**Hints and debug information.** A prefetch disappears, but its operands are still calculated. With `-g`, the compiler gives a warning and [writes no debug information](unsupported.md#debug-information). The descriptions of variables disappear before the first pass, so the code is the same as without `-g`. Support for debug information has to change this.
+**Hints and debug information.** A prefetch disappears, but its operands are still calculated. With `-g`, the compiler gives a warning and [writes no debug information](unsupported.md#debug-information). The descriptions of variables and the lines of the instructions disappear before instruction selection, so [the code is the same](unsupported.md#debug-information) as without `-g`. Errors that are found later cannot name the line of the operation. Some name that of the function, and so does `-fstack-usage` with `-g`. The warning about a call to a function with the attribute `warning` still does, because Clang writes the line at the call. Support for debug information has to change this.
 
 ### Errors
 
@@ -53,6 +53,8 @@ GlobalISel runs in the mode in which it does not stop at an operation that it ca
 - **What has no register yet.** A constant that fits no rule is first put into a register. Values between the instructions of a rule get new virtual registers.
 - **What must stay together.** A branch, or a rule that passes a value in flags or a fixed register, becomes one pseudo-instruction. It is expanded after register allocation. From then on, only rules are used that [change nothing else that is in use](prover.md#what-the-compiler-relies-on-besides-the-proofs), such as flags.
 - **What no rule covers.** A comparison or `select` without a rule becomes a branch. Otherwise the compiler reports an error. It never falls back to another way of selecting.
+
+- **Copies of the stack pointer** are selected with rules too ([decision](decisions.md#applying-rules-)). LLVM's own `COPY` can get any register, but perhaps no instruction can copy the stack pointer to or from each of them. The instruction of a rule limits the choice. All other copies stay LLVM's until registers are allocated.
 
 Stack frames, spills and copies use the same class, `RuleSelector`, later in the compiler. See [calls and frames](calls-and-frames.md).
 
@@ -135,6 +137,7 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `special_operations` | [Special integer operations](work-list.md#the-catalogue), such as counting zeros, with special and random operands. The meanings in `crates/rules` give the expected results. An operation must stay after the legalizer exactly if there is a rule. For OpenRISC and Lanai, C code must use the instructions of the rules. |
 | `fixed_point` | Fixed-point operations, which have no rules: [two give the right results, and the others are errors](work-list.md#the-catalogue) |
 | `wide_copies` | `volatile` loads and stores of vectors with every type of element, 2 to 5 elements, and more or less alignment than an element needs. Each byte must arrive, no other may change, and each must be accessed once, in the largest pieces that are allowed. Also the other operations on vectors that work, and integers of 5 to 16 bytes, with extensions and truncations. |
+| `work_list` | For random operations and constants, that the compiler uses the instructions of the same rules as [the work list's copy of it](work-list.md#how-it-is-decided), or fails if that does |
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
 | `combining` | Operations that LLVM's combining rules should replace |
 | `unsupported_features` | That unsupported code is an error, and that LLVM never chooses more alignment for a local variable than the stack has |

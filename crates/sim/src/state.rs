@@ -22,6 +22,7 @@ pub struct State<'a> {
     pub output: Vec<u8>,
     /// The addresses of the instructions that ran, if they are wanted.
     pub executed: Option<HashSet<u32>>,
+    pub cycles: u64,
     /// Bytes stored to the exit device, in memory order.
     exit: Vec<u8>,
     /// How many instructions ran before this one.
@@ -53,6 +54,7 @@ impl<'a> State<'a> {
             regions,
             output: vec![],
             executed: None,
+            cycles: 0,
             exit: vec![],
             step: 0,
             accesses: None,

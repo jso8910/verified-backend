@@ -154,7 +154,8 @@ pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync)
 const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
 
 /// Compiles C files with Clang, and returns the errors of those that fail. The
-/// machine code must have no undefined values, because rules rely on that.
+/// machine code of our own compiler must have no undefined values, because rules
+/// rely on that. An installed Clang has none of our rules.
 fn compile_c(
     tools: &Tools,
     prefix: &str,
@@ -162,20 +163,27 @@ fn compile_c(
     options: &[&str],
 ) -> Vec<Result<PathBuf, String>> {
     let print = tools.print_stages();
-    let print = ["-mllvm", &print[0], "-mllvm", &print[1]];
+    let print: &[&str] = match tools.installed_clang {
+        Some(_) => &[],
+        None => &["-mllvm", &print[0], "-mllvm", &print[1]],
+    };
     in_parallel(files, |file| {
         let model: &[&str] = match stem(file) {
             "long_branch" => &FAR_CALLS,
             _ => &[],
         };
         let options = [options, model].concat();
-        let printing = [&options[..], &print].concat();
+        let printing = [&options[..], print].concat();
         let Ok((object, printed)) = run_clang(tools, prefix, file, &printing) else {
             // Only the errors, without the machine code.
             let error = compile_file(tools, prefix, file, &options).err();
             return Err(error.unwrap_or("it only compiles without printing".to_owned()));
         };
-        match undefined_values(&printed)[..] {
+        let undefined = match tools.installed_clang {
+            Some(_) => vec![],
+            None => undefined_values(&printed),
+        };
+        match undefined[..] {
             [] => Ok(object),
             [first, ..] => Err(format!("undefined value: {first}")),
         }
@@ -350,8 +358,11 @@ impl Machine<'_> {
                     Some(status) => Ok(Exit {
                         status: status as u32,
                         output: run.stdout,
+                        // QEMU counts nothing, so only the simulator's numbers may be
+                        // compared or written down.
                         steps: 0,
                         executed: None,
+                        cycles: 0,
                     }),
                     None => Err(String::from_utf8_lossy(&run.stderr).into()),
                 }
@@ -448,6 +459,7 @@ fn bad_results_are_problems() {
             status,
             output: b"1\n2\n".to_vec(),
             steps: 0,
+            cycles: 0,
             executed: None,
         };
         test.problem(&test.check(&exit))

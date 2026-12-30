@@ -5,13 +5,12 @@ use std::{collections::HashSet, fmt::Write};
 use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 use model::{Destination, InstructionModel, TargetModel};
-use rules::RuleSet;
+use rules::{RuleSet, sequence::Sequence};
 
 use crate::{
     Files, idioms, names,
     operands::{Layout, layout},
     rules as emit_rules,
-    sequence::Sequence,
     template::template,
 };
 

@@ -16,6 +16,7 @@ mod run;
 mod select;
 mod suites;
 mod tools;
+mod work_list;
 
 use anyhow::Result;
 use cli::with_model;
@@ -71,6 +72,7 @@ checks! {
     gcc_torture: |t| suites::check_torture(t.isa, t.model, t.tools);
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.model, t.tools);
+    work_list: |t| work_list::check(t.isa, t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.model, t.tools);
     undefined_values: |t| select::check_undefined(t.model, t.tools);

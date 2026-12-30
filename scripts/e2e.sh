@@ -5,17 +5,19 @@
 #   scripts/e2e.sh ISA model --update   replace the expected model, after reading the diff
 #   scripts/e2e.sh ISA mc               generate LLVM targets, build them and test their machine code
 #   scripts/e2e.sh ISA mc-all           the same, with all of GCC's tests and TACLeBench, in the background
+#   scripts/e2e.sh ISA required         the same with only the rules that the work list requires
 #
-# mc builds the targets of all known ISAs at once, so testing the next ISA
-# builds nothing. llvm/README.md and build-llvm.sh explain the build. It waits
-# for its turn, and has a memory limit: see heavy.sh.
+# mc and required build the targets of all known ISAs at once, so testing the next
+# ISA builds nothing. Each has an LLVM build of its own. llvm/README.md and
+# build-llvm.sh explain the build. They wait for their turn, and have a memory
+# limit: see heavy.sh.
 #
 # VB_BUILD  the name of the LLVM build, by default that of this directory
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-    sed -n '4,7s/^# *//p' "$0" >&2
+    sed -n '4,8s/^# *//p' "$0" >&2
     exit 2
 }
 
@@ -43,7 +45,7 @@ model)
         echo "$isa model: ok"
     fi
     ;;
-mc | mc-all)
+mc | mc-all | required)
     if [[ $stage == mc-all ]]; then
         export VB_BACKGROUND=1 VB_COMPLETE=1
     fi
@@ -56,9 +58,17 @@ mc | mc-all)
         exit 1
     }
     targets=target/llvm-targets
-    # shellcheck disable=SC2086 # one argument for each ISA
-    "$vb" generate "$targets" --rules tests/unproved-rules --allow-unproved $known
     build=${VB_BUILD:-$(basename "$PWD")}
+    only=()
+    if [[ $stage == required ]]; then
+        targets+=-required
+        build+=-required
+        only=(--only-required)
+        # The tests read the rules too.
+        export VB_ONLY_REQUIRED=1
+    fi
+    # shellcheck disable=SC2086 # one argument for each ISA
+    "$vb" generate "$targets" --rules tests/unproved-rules --allow-unproved "${only[@]}" $known
     scripts/build-llvm.sh --targets "$targets" "$build" \
         llvm-mc lld yaml2obj llvm-objdump clang llc
     scripts/fetch-programs.sh
@@ -70,7 +80,7 @@ mc | mc-all)
     echo "$isa $stage: ok"
     ;;
 *)
-    echo "unknown stage $stage, expected: model, mc or mc-all" >&2
+    echo "unknown stage $stage, expected: model, mc, mc-all or required" >&2
     exit 2
     ;;
 esac
