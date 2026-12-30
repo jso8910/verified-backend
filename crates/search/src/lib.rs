@@ -19,6 +19,7 @@ pub mod judge;
 mod numbers;
 pub mod pairs;
 pub mod pattern;
+mod progress;
 pub mod reading;
 mod trial;
 
@@ -29,6 +30,8 @@ pub use found::{
     Compared, Found, LIMIT, Undecided, Unread, Versions, Work, Works, find, find_and_measure,
     find_larger,
 };
+
+pub use progress::{Looked, Progress};
 
 use pattern::{Pattern, by_shape};
 

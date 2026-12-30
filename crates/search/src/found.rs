@@ -19,9 +19,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     candidates,
     constant::single_constants,
-    judge::{Group, Judged, judge},
+    judge::{Group, Judged, judge, judge_and_say},
     pairs::{Pairs, pairs},
     pattern::{Pattern, patterns},
+    progress::{Decisions, Progress},
     reading::{Read, read},
 };
 
@@ -140,9 +141,11 @@ pub struct Works {
 ///
 /// An error means that a question about the target has no answer, or that the prover or
 /// the random tester has a mistake.
-pub fn find(model: &TargetModel, limit: Duration) -> Result<Found, String> {
-    let (mut found, _) = find_and_measure(model, &patterns(), 2, limit)?;
+pub fn find(model: &TargetModel, limit: Duration, progress: &Progress) -> Result<Found, String> {
+    let (mut found, _) = find_and_measure(model, &patterns(), 2, limit, progress)?;
+    progress.say("larger patterns: begin");
     (found.larger, found.unread) = find_larger(model, limit)?;
+    progress.say("larger patterns: end");
     Ok(found)
 }
 
@@ -257,6 +260,7 @@ pub fn find_and_measure(
     patterns: &[Pattern],
     instructions: usize,
     limit: Duration,
+    progress: &Progress,
 ) -> Result<(Found, Works), String> {
     let threads = threads();
     let mut works = Works {
@@ -264,6 +268,7 @@ pub fn find_and_measure(
         ..Works::default()
     };
     let start = Instant::now();
+    progress.say("candidates with one instruction: begin");
     let (mut candidates, _) = candidates(model, patterns)?;
     let constants = single_constants(model, patterns, limit)?;
     for (all, more) in candidates.iter_mut().zip(constants.candidates) {
@@ -274,7 +279,13 @@ pub fn find_and_measure(
     works.looking[0] = start.elapsed();
     let groups = candidates.into_iter().map(Group::new);
     let groups: Vec<_> = groups.collect();
-    let single = judge(model, &groups, limit, threads)?;
+    progress.say("candidates with one instruction: end, and decisions begin");
+    let no_pairs = HashMap::new();
+    let decisions = Decisions::new(progress, 1, patterns, &no_pairs);
+    let end = |index: usize, judged: &Judged| {
+        decisions.end(index, groups[index].candidates.len(), judged);
+    };
+    let single = judge_and_say(model, &groups, limit, threads, &end)?;
 
     // Sequences that cost more than rules which cover everything are never better. With
     // the same cost, they can need fewer registers or bytes.
@@ -289,7 +300,7 @@ pub fn find_and_measure(
     });
     let limits = limits.collect::<Result<Vec<_>, String>>()?;
     let start = Instant::now();
-    works.pairs = pairs(model, patterns, &limits, SHAPE_LIMIT)?;
+    works.pairs = pairs(model, patterns, &limits, SHAPE_LIMIT, progress)?;
     works.looking[1] = start.elapsed();
     let never_applied = works
         .pairs
@@ -303,7 +314,11 @@ pub fn find_and_measure(
         candidates,
     });
     let both: Vec<_> = both.collect();
-    let mut judged = judge(model, &both, limit, threads)?;
+    let decisions = Decisions::new(progress, 2, patterns, &works.pairs.looked);
+    let end = |index: usize, judged: &Judged| {
+        decisions.end(index, both[index].candidates.len(), judged);
+    };
+    let mut judged = judge_and_say(model, &both, limit, threads, &end)?;
     let of_constants = constants.undecided;
     for (index, (all, single)) in judged.iter_mut().zip(single).enumerate() {
         works.patterns[index] = Work {

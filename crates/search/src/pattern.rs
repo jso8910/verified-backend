@@ -1,5 +1,7 @@
 //! The patterns that the search looks for: one operation of the catalogue, with
 //! registers and constants as its operands.
+use std::fmt;
+
 use rules::{
     Node,
     number::Number,
@@ -33,6 +35,18 @@ pub struct Shape {
     pub registers: usize,
     pub constants: usize,
     pub has_symbol: bool,
+}
+
+/// Such as `Value 2 1`, for a value from two registers and one constant.
+impl fmt::Display for Shape {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let symbol = if self.has_symbol { " symbol" } else { "" };
+        write!(
+            f,
+            "{:?} {} {}{symbol}",
+            self.kind, self.registers, self.constants
+        )
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -14,7 +14,8 @@ use rules::{
     work_list::{SearchState, WorkList},
 };
 use search::{
-    Compared, Found, LIMIT, Undecided, Unread, Versions, candidates, find_and_measure, find_larger,
+    Compared, Found, LIMIT, Progress, Undecided, Unread, Versions, candidates, find_and_measure,
+    find_larger,
     judge::{Group, judge},
     pairs::pairs,
     pattern::{CONSTANTS, Kind, Pattern, REGISTERS, patterns},
@@ -53,7 +54,8 @@ fn general(model: &TargetModel, found: &Found) -> Vec<(String, String)> {
 /// without branches.
 fn finds(isa: &str, expected: &str) {
     with_model(isa, |model, _| {
-        let (found, _) = find_and_measure(model, &patterns(), 1, LIMIT).unwrap();
+        let (found, _) =
+            find_and_measure(model, &patterns(), 1, LIMIT, &Progress::quiet()).unwrap();
         let undecided: Vec<&Undecided> = found.compared.iter().flat_map(|c| &c.undecided).collect();
         assert!(undecided.is_empty(), "{undecided:?}");
         let general = general(model, &found);
@@ -167,7 +169,8 @@ fn proves(isa: &str, instructions: usize, expected: &[(&str, &[&str])]) {
         let mut wanted = patterns();
         wanted.retain(|p| expected.iter().any(|(text, _)| *text == p.node.text(model)));
         assert_eq!(wanted.len(), expected.len(), "a pattern is unknown");
-        let (found, _) = find_and_measure(model, &wanted, instructions, LIMIT).unwrap();
+        let (found, _) =
+            find_and_measure(model, &wanted, instructions, LIMIT, &Progress::quiet()).unwrap();
         for (text, expected) in expected {
             let mut compared = found.compared.iter();
             let compared = compared.find(|c| c.pattern == *text).unwrap();
@@ -216,7 +219,7 @@ fn more_constants_than_the_search_looks_for() {
     with_model("or1k", |model, _| {
         let mut wanted = patterns();
         wanted.retain(|p| p.node.text(model) == "(eq $a #c)");
-        let (found, _) = find_and_measure(model, &wanted, 1, LIMIT).unwrap();
+        let (found, _) = find_and_measure(model, &wanted, 1, LIMIT, &Progress::quiet()).unwrap();
         let expected = "SUB, XOR for more than 4 constants of (eq $a #c)";
         assert_eq!(found.left_out, [expected]);
         assert!(found.to_string().contains(expected));
@@ -298,7 +301,8 @@ fn finds_the_instructions_of_hand_written_rules() {
                     .for_each(|(limit, _)| *limit = 0);
             }
             let start = Instant::now();
-            let found = pairs(model, &patterns, &limits, Duration::MAX).unwrap();
+            let found =
+                pairs(model, &patterns, &limits, Duration::MAX, &Progress::quiet()).unwrap();
             println!(
                 "{}: {:?}, left out {:?}",
                 machine.name,
@@ -619,8 +623,11 @@ fn the_work_list_tells_four_cases_apart() {
 #[test]
 fn undecided_instructions_stay_visible() {
     with_model("toymin", |model, _| {
-        let [found, hasty] = [LIMIT, Duration::ZERO]
-            .map(|limit| find_and_measure(model, &patterns(), 1, limit).unwrap().0);
+        let [found, hasty] = [LIMIT, Duration::ZERO].map(|limit| {
+            find_and_measure(model, &patterns(), 1, limit, &Progress::quiet())
+                .unwrap()
+                .0
+        });
         assert_eq!(hasty.rules().count(), 0);
         for (found, hasty) in found.compared.iter().zip(&hasty.compared) {
             assert_eq!(found.pattern, hasty.pattern);
@@ -686,7 +693,8 @@ fn unanswered_questions_for_constants_stay_visible() {
     with_model("or1k", |model, _| {
         let mut wanted = patterns();
         wanted.retain(|p| p.node.text(model) == "(and $a #c)");
-        let (found, _) = find_and_measure(model, &wanted, 1, Duration::ZERO).unwrap();
+        let (found, _) =
+            find_and_measure(model, &wanted, 1, Duration::ZERO, &Progress::quiet()).unwrap();
         for form in ["EXTBZ", "EXTHZ", "FF1"] {
             let text = format!("(and $a #c)\n  {form} rd=$dst ra=$a");
             let is_named = |undecided: &&Undecided| undecided.rule.contains(&text);
@@ -805,13 +813,13 @@ fn measure() {
     with_model(&isa, |model, _| {
         let mut patterns = patterns();
         if let Ok(wanted) = std::env::var("VB_SHAPE") {
-            patterns.retain(|pattern| {
-                let shape = pattern.shape;
-                format!("{:?} {} {}", shape.kind, shape.registers, shape.constants) == wanted
-            });
+            patterns.retain(|pattern| pattern.shape.to_string() == wanted);
             assert!(!patterns.is_empty(), "no pattern has this shape");
         }
-        let (mut found, works) = find_and_measure(model, &patterns, instructions, LIMIT).unwrap();
+        let write = |line: &str| eprintln!("{line}");
+        let progress = Progress::new(&write);
+        let (mut found, works) =
+            find_and_measure(model, &patterns, instructions, LIMIT, &progress).unwrap();
         let start = Instant::now();
         (found.larger, found.unread) = find_larger(model, LIMIT).unwrap();
         let count = |all: &[Compared]| all.iter().map(|c| c.proved.len()).sum::<usize>();

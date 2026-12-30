@@ -10,6 +10,7 @@
 //! As with single instructions, nothing here decides that a rule is right, and it
 //! must only never leave out a right one that it can write.
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
     num::NonZero,
@@ -45,6 +46,7 @@ use crate::{
     judge::tried,
     numbers::all_of,
     pattern::{CONSTANTS, Kind, Pattern, REGISTERS, Shape, by_shape},
+    progress::{Looked, Progress},
     trial::{ADDRESS, Expected, Leaves, Outcome, SAMPLES, World, expected, values},
 };
 
@@ -856,6 +858,8 @@ pub struct Pairs {
     pub left_out: BTreeSet<String>,
     /// Patterns for which the time was over. They have no candidates.
     pub not_searched: BTreeSet<usize>,
+    /// The time for each shape that was searched. It depends on the computer.
+    pub looked: HashMap<Shape, Looked>,
 }
 
 /// Compares every sequence of two instructions with the patterns. `limits` has the
@@ -868,6 +872,7 @@ pub fn pairs(
     patterns: &[Pattern],
     limits: &[u32],
     time: Duration,
+    progress: &Progress,
 ) -> Result<Pairs, String> {
     let mut result = Pairs {
         candidates: vec![vec![]; patterns.len()],
@@ -876,12 +881,32 @@ pub fn pairs(
     for (shape, mut patterns) in by_shape(patterns) {
         patterns.retain(|(index, _)| limits[*index] > 0);
         for patterns in patterns.chunks(Patterns::BITS as usize) {
-            one_shape(model, shape, patterns, limits, time, &mut result)?;
+            let start = Instant::now();
+            progress.say(format_args!(
+                "{shape}, 2 instruction(s): begins. {} patterns",
+                patterns.len()
+            ));
+            let slowest = one_shape(model, shape, patterns, limits, time, &mut result)?;
+            let is_over = patterns
+                .iter()
+                .any(|(index, _)| result.not_searched.contains(index));
+            let candidates = patterns
+                .iter()
+                .map(|(index, _)| result.candidates[*index].len());
+            progress.say(format_args!(
+                "{shape}, 2 instruction(s): pairs end after {:.1} s, {} candidates. {slowest}",
+                start.elapsed().as_secs_f64(),
+                candidates.sum::<usize>()
+            ));
+            let looked = result.looked.entry(shape).or_default();
+            looked.time += start.elapsed();
+            looked.is_over |= is_over;
         }
     }
     Ok(result)
 }
 
+/// Also says where the time went.
 fn one_shape(
     model: &TargetModel,
     shape: Shape,
@@ -889,7 +914,7 @@ fn one_shape(
     limits: &[u32],
     time: Duration,
     result: &mut Pairs,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let deadline = Instant::now().checked_add(time);
     let is_over = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
     let samples = samples(shape);
@@ -944,13 +969,18 @@ fn one_shape(
     }
 
     let mut found: Vec<(usize, (u32, u64), (u32, u64))> = vec![];
+    let mut of_trees = Duration::ZERO;
+    let mut of_forms: BTreeMap<usize, Duration> = BTreeMap::new();
     for reads in &all_reads {
+        let start = Instant::now();
         let trees = trees(model, &samples, &firsts, reads, &mut result.left_out);
+        of_trees += start.elapsed();
         let search = |(runner, state): &mut (Runner, Walked), index: usize| {
             let second = &seconds[index];
             if self::reads(model, second.form, reads.values) != *reads {
                 return;
             }
+            let start = Instant::now();
             for choice in 0..second.count() {
                 if is_over() {
                     return;
@@ -1010,6 +1040,7 @@ fn one_shape(
                     }
                 }
             }
+            state.times.push((second.form, start.elapsed()));
         };
         let new = || (Runner::new(model, &samples), Walked::default());
         for (_, state) in in_parallel(seconds.len(), new, search) {
@@ -1017,13 +1048,30 @@ fn one_shape(
             effort.never_applied += state.never_applied;
             found.extend(state.found);
             result.left_out.extend(state.left_out);
+            for (form, time) in state.times {
+                *of_forms.entry(form).or_default() += time;
+            }
         }
     }
     result.effort.push((shape, effort));
+    let mut of_forms: Vec<_> = of_forms.into_iter().collect();
+    of_forms.sort_by_key(|(_, time)| Reverse(*time));
+    let slowest = of_forms.iter().take(5).map(|(form, time)| {
+        let name = &model.syntax.forms[*form].form.name;
+        format!("{name} {:.1} s", time.as_secs_f64())
+    });
+    let slowest = format!(
+        "{} x {} ways, {} runs, {:.1} s for first instructions. Slowest second ones, added up          over all processors: {}",
+        effort.first,
+        effort.second,
+        effort.runs,
+        of_trees.as_secs_f64(),
+        slowest.collect::<Vec<_>>().join(", ")
+    );
     if is_over() {
         let patterns = patterns.iter().map(|(index, _)| *index);
         result.not_searched.extend(patterns);
-        return Ok(());
+        return Ok(slowest);
     }
     // Threads finish in any order.
     found.sort_unstable();
@@ -1051,7 +1099,7 @@ fn one_shape(
     for (_, pattern, rule) in written {
         result.candidates[pattern].extend(rule?);
     }
-    Ok(())
+    Ok(slowest)
 }
 
 /// What a thread has found.
@@ -1062,6 +1110,8 @@ struct Walked {
     /// The pattern, the second instruction and the first one.
     found: Vec<(usize, (u32, u64), (u32, u64))>,
     left_out: BTreeSet<String>,
+    /// For each second instruction, by its form.
+    times: Vec<(usize, Duration)>,
 }
 
 fn reads(model: &TargetModel, form: usize, values: Names) -> Reads {
@@ -1226,7 +1276,14 @@ mod tests {
         let semantics = Semantics::new(&model);
         let mut random = StdRng::seed_from_u64(7);
         let all = patterns();
-        let found = pairs(&model, &all, &vec![u32::MAX; all.len()], Duration::MAX).unwrap();
+        let found = pairs(
+            &model,
+            &all,
+            &vec![u32::MAX; all.len()],
+            Duration::MAX,
+            &Progress::quiet(),
+        )
+        .unwrap();
         let [mut wrong, mut kept] = [0, 0];
         for pattern in 0..all.len() {
             let shape = all[pattern].shape;
@@ -1311,7 +1368,7 @@ mod tests {
         let patterns = &patterns()[..20];
         // The first one needs no sequence.
         let limits: Vec<_> = (0..20).map(|index| 3 * u32::from(index > 0)).collect();
-        let search = |time| pairs(&model, patterns, &limits, time).unwrap();
+        let search = |time| pairs(&model, patterns, &limits, time, &Progress::quiet()).unwrap();
         let hasty = search(Duration::ZERO);
         assert!(hasty.not_searched.iter().copied().eq(1..20));
         assert!(hasty.candidates.iter().all(Vec::is_empty));
@@ -1339,7 +1396,14 @@ mod tests {
             patterns.retain(|p| p.shape.kind == Kind::Store && p.shape.registers == 2);
             let search = |limit| {
                 let limits = vec![limit; patterns.len()];
-                pairs(&model, &patterns, &limits, Duration::MAX).unwrap()
+                pairs(
+                    &model,
+                    &patterns,
+                    &limits,
+                    Duration::MAX,
+                    &Progress::quiet(),
+                )
+                .unwrap()
             };
             let mut all = search(3).candidates;
             let count = all.iter().flatten().count();

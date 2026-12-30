@@ -67,6 +67,18 @@ pub fn judge(
     limit: Duration,
     threads: usize,
 ) -> Result<Vec<Judged>, String> {
+    judge_and_say(model, groups, limit, threads, &|_, _| ())
+}
+
+/// Like [`judge`]. Calls `end` with the index of each group and its result, as soon as
+/// it is decided.
+pub fn judge_and_say(
+    model: &TargetModel,
+    groups: &[Group],
+    limit: Duration,
+    threads: usize,
+    end: &(dyn Fn(usize, &Judged) + Sync),
+) -> Result<Vec<Judged>, String> {
     let next = AtomicUsize::new(0);
     let has_failed = AtomicBool::new(false);
     let results = Mutex::new(BTreeMap::new());
@@ -79,6 +91,9 @@ pub fn judge(
                         break;
                     };
                     let result = judge_group(model, group, limit);
+                    if let Ok(judged) = &result {
+                        end(index, judged);
+                    }
                     has_failed.fetch_or(result.is_err(), Ordering::Relaxed);
                     let mut results = results.lock().expect("no other thread has crashed");
                     results.insert(index, result);
