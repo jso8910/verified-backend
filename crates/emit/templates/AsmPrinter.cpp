@@ -159,10 +159,12 @@ bool @ID@AsmPrinter::doInitialization(Module &M) {
 }
 
 /// Reports thread-local variables. Some of LLVM's passes for sanitizers add
-/// them late, so this must come after all functions.
+/// them late, so this must come after all functions. They can also declare one
+/// that nothing uses.
 bool @ID@AsmPrinter::doFinalization(Module &M) {
   for (const GlobalVariable &Variable : M.globals())
-    if (Variable.isThreadLocal())
+    if (Variable.isThreadLocal() &&
+        !(Variable.isDeclaration() && Variable.use_empty()))
       M.getContext().diagnose(DiagnosticInfoGeneric(
           "thread-local variables are not supported: " + Variable.getName(),
           DS_Error));

@@ -687,9 +687,9 @@ void @ID@LegalizerInfo::legalizeVAStart(MachineInstr &MI,
 
 bool @ID@LegalizerInfo::legalizeIntrinsic(LegalizerHelper &Helper,
                                           MachineInstr &MI) const {
-  // The selector reports the others.
+  // No rule has any other. So this reports them as not supported.
   if (cast<GIntrinsic>(MI).getIntrinsicID() != Intrinsic::vacopy)
-    return true;
+    return false;
   MachineIRBuilder &Builder = Helper.MIRBuilder;
   Register To = MI.getOperand(1).getReg(), From = MI.getOperand(2).getReg();
   auto List = Builder.buildLoad(p0, From, MachinePointerInfo(), Align(4));

@@ -14,6 +14,8 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/Attributes.h"
+#include "llvm/IR/Constants.h"
 #include "llvm/IR/DiagnosticHandler.h"
 #include "llvm/IR/DiagnosticPrinter.h"
 #include "llvm/IR/Function.h"
@@ -69,6 +71,14 @@ StringRef nameOf(const IntrinsicInst &I) {
     return "__builtin_return_address";
   case Intrinsic::frameaddress:
     return "__builtin_frame_address";
+  case Intrinsic::stackaddress:
+    return "__builtin_stack_address";
+  case Intrinsic::clmul:
+    return "__builtin_elementwise_clmul";
+  case Intrinsic::pext:
+    return "__builtin_elementwise_pext";
+  case Intrinsic::pdep:
+    return "__builtin_elementwise_pdep";
   case Intrinsic::clear_cache:
     return "__builtin___clear_cache";
   case Intrinsic::eh_return_i32:
@@ -93,6 +103,61 @@ StringRef nameOf(const IntrinsicInst &I) {
   default:
     return "";
   }
+}
+
+/// Whether an argument or result with this attribute goes to the same place as
+/// without it. All others are errors, also those of new versions of LLVM.
+bool keepsPlace(Attribute A) {
+  if (A.isStringAttribute())
+    return false;
+  switch (A.getKindAsEnum()) {
+  // The calling convention handles these.
+  case Attribute::SExt:
+  case Attribute::StructRet:
+  case Attribute::ZExt:
+  // These only tell the optimizer something about the value or the memory.
+  case Attribute::Alignment:
+  case Attribute::AllocAlign:
+  case Attribute::AllocatedPointer:
+  case Attribute::Captures:
+  case Attribute::DeadOnReturn:
+  case Attribute::DeadOnUnwind:
+  case Attribute::Dereferenceable:
+  case Attribute::DereferenceableOrNull:
+  case Attribute::Initializes:
+  case Attribute::NoAlias:
+  case Attribute::NoFPClass:
+  case Attribute::NoFree:
+  case Attribute::NonNull:
+  case Attribute::NoUndef:
+  case Attribute::Range:
+  case Attribute::ReadNone:
+  case Attribute::ReadOnly:
+  case Attribute::Returned:
+  case Attribute::Writable:
+  case Attribute::WriteOnly:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/// Why a function or call with these attributes is an error, or an empty text.
+std::string problemOf(const AttributeList &Attributes) {
+  for (unsigned Index : Attributes.indexes()) {
+    if (Index == AttributeList::FunctionIndex)
+      continue;
+    for (Attribute A : Attributes.getAttributes(Index)) {
+      if (keepsPlace(A))
+        continue;
+      std::string Problem = "an argument or result with the attribute " +
+                            A.getAsString() + " is not supported";
+      if (A.hasAttribute(Attribute::Nest))
+        Problem += " (__builtin_call_with_static_chain)";
+      return Problem;
+    }
+  }
+  return "";
 }
 
 bool hasVector(Type *Ty) {
@@ -131,6 +196,9 @@ std::string problemOf(const Instruction &I) {
       CallingConv::ID CC = Call->getCallingConv();
       if (CC != CallingConv::C && CC != CallingConv::Fast)
         return "this calling convention is not supported";
+      if (std::string Problem = problemOf(Call->getAttributes());
+          !Problem.empty())
+        return Problem;
     }
   }
   auto *Intrinsic = dyn_cast<IntrinsicInst>(&I);
@@ -167,7 +235,12 @@ std::string problemOf(const Instruction &I) {
                                   : "conversion from or to floating point") +
            " of _BitInt with more than 64 bits is not supported yet, because "
            "the compiler cannot split it into smaller operations";
-  if (calculatesWith(I, [](Type *Ty) { return Ty->isHalfTy(); }))
+  // LLVM has an operation for a constant, also if I only copies it.
+  bool HasHalfConstant = any_of(I.operands(), [](const Use &Operand) {
+    return isa<ConstantFP>(Operand) && Operand->getType()->isHalfTy();
+  });
+  if (HasHalfConstant ||
+      calculatesWith(I, [](Type *Ty) { return Ty->isHalfTy(); }))
     return "__fp16 is not supported";
   if (calculatesWith(I, [](Type *Ty) { return Ty->isFP128Ty(); }))
     return ("a calculation with 128-bit floating point is not supported (" +
@@ -209,8 +282,8 @@ bool llvm::@ID@::checkFeatures(const Function &F) {
   CallingConv::ID CC = F.getCallingConv();
   Refuse(CC != CallingConv::C && CC != CallingConv::Fast,
          "this calling convention");
-  Refuse(any_of(F.args(), [](const Argument &A) { return A.hasByValAttr(); }),
-         "a byval argument");
+  if (std::string Problem = problemOf(F.getAttributes()); !Problem.empty())
+    Report(Problem, {});
   // The functions for floating point do not look at this setting.
   if (F.getDenormalFPEnv() != DenormalFPEnv::getDefault())
     Report("treating denormal numbers as zero is not supported, because they "

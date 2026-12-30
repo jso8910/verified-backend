@@ -6,11 +6,14 @@
 #include "Unsupported.h"
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/CodeGen/BasicTTIImpl.h"
 #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
 #include "llvm/CodeGen/GlobalISel/IRTranslator.h"
 #include "llvm/CodeGen/GlobalISel/InstructionSelect.h"
 #include "llvm/CodeGen/GlobalISel/Legalizer.h"
 #include "llvm/CodeGen/GlobalISel/RegBankSelect.h"
+#include "llvm/CodeGen/MachineBasicBlock.h"
+#include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
@@ -50,6 +53,20 @@ using namespace llvm;
 
 namespace {
 
+/// What LLVM's optimizer knows about this target.
+class @ID@TTIImpl final : public BasicTTIImpl {
+public:
+  using BasicTTIImpl::BasicTTIImpl;
+
+  /// Without vector registers, LLVM makes no vectors out of loops or other
+  /// scalar code, also if the user asks for it. No rule calculates with vectors.
+  /// Such a loop could also round a sum differently.
+  unsigned getNumberOfRegisters(unsigned ClassID) const override {
+    bool IsVector = ClassID == getRegisterClassForType(/*Vector=*/true);
+    return IsVector ? 0 : BasicTTIImpl::getNumberOfRegisters(ClassID);
+  }
+};
+
 /// Makes the index of a vector element some fixed number if it is undefined.
 /// LLVM may access an element early that the program does not use later. It
 /// keeps the address inside the vector with an operation on the index, but a
@@ -74,6 +91,15 @@ void freezeIndex(Instruction &I) {
   auto *Frozen = new FreezeInst(V, "", *Point);
   V->replaceUsesWithIf(Frozen,
                        [&](Use &U) { return U.getUser() != Frozen; });
+}
+
+/// Removes the marks of where the lifetime of a stack object begins and ends, so
+/// that `StackColoring` gives no two objects the same place.
+void removeLifetimeMarkers(MachineFunction &MF) {
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : make_early_inc_range(MBB))
+      if (MI.isLifetimeMarker())
+        MI.eraseFromParent();
 }
 
 /// Prepares the IR for this backend, and translates it.
@@ -106,7 +132,18 @@ public:
     F.setSubprogram(Description);
     for (Instruction &I : instructions(F))
       freezeIndex(I);
-    return IRTranslator::runOnMachineFunction(MF);
+    // After `longjmp`, a function that calls `setjmp` goes on with the stack as it
+    // is then. So a value that it still needs must have a place of its own, which
+    // LLVM's passes respect only with this mark. LLVM 23.1.7 sets it for its other
+    // instruction selectors, and its main branch also here (pull request 240861).
+    // `StackColoring` ignores the mark (issue 235647). Remove both corrections
+    // when LLVM has them.
+    bool ReturnsTwice = F.callsFunctionThatReturnsTwice();
+    MF.setExposesReturnsTwice(ReturnsTwice);
+    bool Changed = IRTranslator::runOnMachineFunction(MF);
+    if (ReturnsTwice)
+      removeLifetimeMarkers(MF);
+    return Changed;
   }
 };
 
@@ -173,6 +210,11 @@ public:
 };
 
 } // namespace
+
+TargetTransformInfo
+@ID@TargetMachine::getTargetTransformInfo(const Function &F) const {
+  return TargetTransformInfo(std::make_unique<@ID@TTIImpl>(this, F));
+}
 
 TargetPassConfig *@ID@TargetMachine::createPassConfig(PassManagerBase &PM) {
   return new @ID@PassConfig(*this, PM);

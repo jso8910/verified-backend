@@ -208,8 +208,8 @@ private:
   }
 };
 
-/// Refuses -mregparm. Warns if the user wants unwind tables, which are never made. LLVM IR does not
-/// say so for every option, and this comes once for each file.
+/// Refuses -mregparm. Warns if the user wants unwind tables, which are never made.
+/// LLVM IR does not say so for every option, and this comes once for each file.
 ///
 /// Also refuses vectors of `_Bool`, even if nothing uses the type. Eight elements
 /// share a byte in memory, and Clang and LLVM disagree about the size of some.

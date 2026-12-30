@@ -2,6 +2,7 @@
 #define LLVM_LIB_TARGET_@ID@_TARGETMACHINE_H
 
 #include "Subtarget.h"
+#include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
 #include "llvm/Support/Allocator.h"
 #include <memory>
@@ -44,6 +45,8 @@ public:
   /// Whether the user asked for position-independent code. It is an error, so the
   /// passes see static code.
   bool wantsPositionIndependent() const { return WantsPositionIndependent; }
+
+  TargetTransformInfo getTargetTransformInfo(const Function &F) const override;
 
   TargetPassConfig *createPassConfig(PassManagerBase &PM) override;
 
