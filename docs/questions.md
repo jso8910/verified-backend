@@ -74,4 +74,14 @@ If the solver gave two opposite answers about a rule, the file with its stored p
 
 **Recommendation:** 1 b, because it is simple, and nobody writes such an attempt except as an attack. 2 a, because nobody can tell them from a normal space.
 
-The next one is Q256.
+### Q256: when does the random tester stop for a narrow condition?
+
+**Waits for it:** nothing. It only saves time in the search, because each right rule with such a condition costs a second.
+
+For a rule with a condition such as `c == 16`, the tester first tries inputs near the numbers of the rule, and is finished with them after about 1,000 passed inputs. Then it tries normal ones, of which only few have `c == 16`. It stops early only if 5,000 were skipped and none passed ([rules](rules.md)). Here, a few pass by chance, so it uses the whole second. Source: measured by the author on OpenRISC. You decided that nearly all inputs count as skipped if there are more than 1,000 for each one that passed.
+
+**Options,** only for the case that the inputs near the numbers are finished: (a) As it is. (b) The normal inputs stop after 5,000 skipped ones if fewer than 5 passed, which is the same ratio of 1,000 to 1. The rule then gets the notice that it was tested only near its numbers. (c) A shorter time limit, only in the search.
+
+**Recommendation:** b. The 1,000 passed inputs near the numbers stay, and the proof decides anyway.
+
+The next one is Q257.
