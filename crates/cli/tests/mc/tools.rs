@@ -31,7 +31,7 @@ pub struct InstalledClang<'a> {
 
 pub struct Tools<'a> {
     /// Where the tools are.
-    bin: PathBuf,
+    pub bin: PathBuf,
     /// If it compiles the C programs, instead of the Clang in `bin`.
     pub installed_clang: Option<InstalledClang<'a>>,
     pub simulator: Simulator<'a>,
@@ -156,14 +156,15 @@ impl<'a> Tools<'a> {
     }
 
     pub fn run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Run {
-        Self::run_at(&self.bin.join(tool), arguments, files)
+        let run = Self::run_at(&self.bin.join(tool), arguments, files);
+        run.unwrap_or_else(|error| panic!("{error}"))
     }
 
-    fn run_at(tool: &Path, arguments: &[&str], files: &[&Path]) -> Run {
+    /// An error if the tool crashes or takes too long.
+    fn run_at(tool: &Path, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
         let arguments = arguments.iter().map(OsStr::new);
         let arguments = arguments.chain(files.iter().map(|file| file.as_os_str()));
-        let output = run_limited(tool, arguments, 120);
-        let output = output.unwrap_or_else(|error| panic!("{error}"));
+        let output = run_limited(tool, arguments, 120)?;
         let text = |bytes| String::from_utf8(bytes).unwrap();
         let run = Run {
             success: output.status.success(),
@@ -174,12 +175,13 @@ impl<'a> Tools<'a> {
         // signal on purpose.
         let is_verifier = run.errors.contains("*** Bad machine code");
         let crashed = output.status.code().is_none() && !is_verifier;
-        assert!(
-            !crashed,
-            "{tool:?} {files:?}: {}: {}",
-            output.status, run.errors
-        );
-        run
+        match crashed {
+            true => Err(format!(
+                "{tool:?} {files:?}: {}: {}",
+                output.status, run.errors
+            )),
+            false => Ok(run),
+        }
     }
 
     pub fn llvm_mc(&self, arguments: &[&str], file: &Path) -> Run {
@@ -189,6 +191,12 @@ impl<'a> Tools<'a> {
     }
 
     pub fn clang(&self, arguments: &[&str], file: &Path) -> Run {
+        let run = self.try_clang(arguments, file);
+        run.unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// An error if Clang crashes or takes too long.
+    pub fn try_clang(&self, arguments: &[&str], file: &Path) -> Result<Run, String> {
         let (clang, target) = match &self.installed_clang {
             Some(clang) => (PathBuf::from("clang"), clang.target),
             None => (self.bin.join("clang"), &*self.triple),
