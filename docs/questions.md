@@ -192,7 +192,7 @@ An agent measured this with LLVM's own allocators, and tried b) with all hand-wr
 
 ### Q210. A value can be in a register that never changes, and the prover does not try that
 
-**A gap in the prover on main,** found on 30 December 2026 by the reviewer of the test of register choices. The coordinator read the same code and agrees. Nobody has shown a wrong program, and no instruction of our 8 ISAs is known for which it matters. That is being checked now.
+**A gap in the prover on main,** found on 30 December 2026 by the reviewer of the test of register choices. The coordinator read the same code and agrees. Nobody has shown a wrong program. **No instruction of our 8 ISAs is affected:** the reviewer compared all 671 pairs of an operand and such a register on Lanai, RV32IM and toymixed, each with 3,000 random runs. The ABIs of the other five have no such register. This is tested and not proved, and a new ISA could have such an instruction.
 
 - **The prover** tries for each operand of a pattern the registers that LLVM allocates, the stack pointer, the frame pointer and the return address (`can_be_given` in `crates/rules/src/registers.rs`). Its comment says that no other register is given to a rule.
 - **The compiler** can give a rule another one: a register that never changes, such as RISC-V's `x0`. If a rewrite names it, as in `(copy $a)` to `(add zero $a)`, the rule for `add` gets it as its operand (`replacement` in `Rules.cpp`). LLVM also has code that can put such a register into an instruction instead of a copy of it (`isConstantPhysReg` in `RegisterCoalescer.cpp` and `MachineCopyPropagation.cpp`). Whether that happens here is not checked.
