@@ -1082,7 +1082,8 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
   - The agent never writes a question for the solver, and never the final claim. The tool builds the claim from the rule, and checks that the steps together prove exactly this.
   - The rule counts as proved only if every step is. The stored proof has the steps and facts, so that it can be repeated.
   - Facts belong to the run that proved them. [Which facts agents see](#facts-and-the-proof-helper) was decided later that day. [The fact about division](#a-fact-about-division) is part of the prover, so every run may use it.
-  - All of this is finished before the first full run with an LLM.
+  - All of this is built beside the tests and runs of phase B, and is finished before the runs of phase C. No run of phase B waits for it (30 December 2026, passed on by vb-advisor; before, it was needed for the first full run with an LLM).
+- **The instructions for agents name what is not built yet** (the same), and ask for examples where it would have helped noticeably. The designer's words: "this wasn't implemented, report examples of where you would've had a tangible benefit from them". Only what is missing in the version that runs is named. The report of a run counts these by feature.
 
 Decided on 29 December 2026, with approval of [the design of both harnesses](harnesses.md):
 
