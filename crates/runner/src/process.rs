@@ -4,18 +4,24 @@ use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
+    marker::PhantomData,
     os::unix::{
         fs::OpenOptionsExt,
         process::{CommandExt, ExitStatusExt},
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
+    rc::Rc,
     sync::mpsc::{Receiver, RecvTimeoutError, channel},
     thread::{self, JoinHandle},
     time::Duration,
 };
 
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+
+/// Ends a process when the thread that started it ends. It is part of util-linux.
+const SETPRIV: &str = "setpriv";
+const DEATH_SIGNAL: &str = "--pdeathsig";
 
 /// How much of the errors is kept, from the end.
 const ERRORS: usize = 2000;
@@ -89,10 +95,9 @@ impl Options<'_> {
     /// "Connection to the LLM" in `docs/harnesses.md` explains the options.
     pub fn command(&self) -> Command {
         // If the runner is killed, nobody counts the tokens of its agents. So the system
-        // kills them too. The setting belongs to the thread that starts the process,
-        // which waits for it.
-        let mut command = Command::new("setpriv");
-        command.args(["--pdeathsig", "KILL", "--"]);
+        // kills them too.
+        let mut command = Command::new(SETPRIV);
+        command.args([DEATH_SIGNAL, "KILL", "--"]);
         command.arg(self.program);
         command.args(["-p", self.message]);
         command.arg("--mcp-config").arg(self.configuration);
@@ -130,8 +135,30 @@ impl Options<'_> {
     }
 }
 
+/// Makes sure that no agent can go on without its runner.
+pub fn check_setpriv() -> Result<(), String> {
+    check_death_signal(SETPRIV)
+}
+
+fn check_death_signal(program: &str) -> Result<(), String> {
+    let needed = "Agents need it, so that none goes on alone if the runner is killed. It is part \
+                  of util-linux";
+    let output = Command::new(program).arg("--help").output();
+    let output = output.map_err(|error| format!("cannot start `{program}`: {error}. {needed}"))?;
+    match String::from_utf8_lossy(&output.stdout).contains(DEATH_SIGNAL) {
+        true => Ok(()),
+        false => Err(format!(
+            "`{program}` has no option {DEATH_SIGNAL}. {needed}"
+        )),
+    }
+}
+
 /// A process that is killed if nobody waits for it any more.
+///
+/// The system also kills it when the thread that started it ends, so it must stay in this
+/// thread. The compiler checks this, because an `Rc` cannot go to another one.
 pub struct Process {
+    _stays_in_its_thread: PhantomData<Rc<()>>,
     child: Child,
     lines: Receiver<String>,
     errors: Option<JoinHandle<String>>,
@@ -179,6 +206,7 @@ impl Process {
             String::from_utf8_lossy(&kept).trim().to_owned()
         });
         Ok(Self {
+            _stays_in_its_thread: PhantomData,
             child,
             lines,
             errors: Some(errors),
@@ -212,6 +240,10 @@ impl Process {
     /// How it ended, with the last errors that it printed. Kills it if it still runs
     /// after this time.
     pub fn end(mut self, wait: Duration) -> String {
+        if wait.is_zero() {
+            // Also what it may have started.
+            self.kill();
+        }
         let step = Duration::from_millis(10);
         let mut waited = Duration::ZERO;
         let status = loop {
@@ -286,15 +318,14 @@ impl Files {
         self.folder.join("empty")
     }
 
-    /// Writes the configuration of an agent, and returns its path.
-    pub fn write(&self, agent: &str, configuration: &str) -> Result<PathBuf, String> {
-        let path = self.folder.join(format!("{agent}.json"));
-        let _ = fs::remove_file(&path);
-        let mut options = OpenOptions::new();
-        let file = options.write(true).create_new(true).mode(0o600).open(&path);
-        let written = file.and_then(|mut file| file.write_all(configuration.as_bytes()));
-        written.map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(path)
+    /// Where the configuration of an agent belongs. Nothing is there yet.
+    pub fn configuration(&self, agent: &str) -> PathBuf {
+        self.folder.join(format!("{agent}.json"))
+    }
+
+    /// Deletes the configuration of an agent that has ended.
+    pub fn forget(&self, agent: &str) {
+        let _ = fs::remove_file(self.configuration(agent));
     }
 
     fn remove(&self) {
@@ -331,6 +362,50 @@ mod tests {
         let command = options(Path::new("claude"), session).command();
         let arguments = command.get_args().map(|part| part.to_string_lossy());
         arguments.map(|part| part.into_owned()).collect()
+    }
+
+    /// Whether a process still runs. One that nobody has reaped yet does not count.
+    fn is_running(id: Pid) -> bool {
+        let state = fs::read_to_string(format!("/proc/{}/stat", id.as_raw_nonzero()));
+        state.is_ok_and(|state| !state.contains(") Z "))
+    }
+
+    #[test]
+    fn nothing_starts_without_a_working_setpriv() {
+        check_setpriv().unwrap();
+        let missing = check_death_signal("/missing/setpriv").unwrap_err();
+        assert!(missing.contains("/missing/setpriv") && missing.contains("util-linux"));
+        // It ignores all options, so only its help can show that it does not know this one.
+        let old = check_death_signal("true").unwrap_err();
+        assert!(old.contains("`true` has no option --pdeathsig"), "{old}");
+    }
+
+    #[test]
+    fn a_process_ends_when_its_thread_panics_or_forgets_it() {
+        let program = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/never-ends.sh"));
+        for forgets in [false, true] {
+            let (sender, id) = channel();
+            let thread = thread::spawn(move || {
+                let process = Process::start(&options(program, None)).unwrap();
+                assert!(matches!(
+                    process.next(Duration::from_secs(10)),
+                    Next::Line(_)
+                ));
+                assert!(is_running(process.id()));
+                sender.send(process.id()).unwrap();
+                match forgets {
+                    true => std::mem::forget(process),
+                    false => panic!("on purpose"),
+                }
+            });
+            assert_eq!(thread.join().is_err(), !forgets);
+            let id = id.recv().unwrap();
+            let start = std::time::Instant::now();
+            while is_running(id) {
+                assert!(start.elapsed().as_secs() < 10, "forgets: {forgets}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 
     #[test]

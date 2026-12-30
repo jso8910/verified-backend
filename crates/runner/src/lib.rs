@@ -146,6 +146,7 @@ impl<'a> Job<'a> {
             cache,
             ..
         } = &self.settings;
+        process::check_setpriv()?;
         let installed = process::version(program)?;
         if installed != *version {
             return Err(format!(

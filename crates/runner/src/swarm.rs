@@ -293,6 +293,7 @@ impl<'a, 'm> Swarm<'a, 'm> {
         self.server.register(name).map_err(Stop::Everyone)?;
         let end = self.watch(name, &agent, place, limit, purpose);
         self.server.remove(name);
+        self.files.forget(name);
         self.stopped_trying(place);
         end
     }
@@ -305,8 +306,9 @@ impl<'a, 'm> Swarm<'a, 'm> {
         limit: f64,
         purpose: Purpose,
     ) -> Result<End, Stop> {
-        let configuration = self.server.configuration(name);
-        let configuration = self.files.write(name, &configuration);
+        let configuration = self.files.configuration(name);
+        let written = self.server.write_configuration(name, &configuration);
+        written.map_err(Stop::Everyone)?;
         let process = Process::start(&Options {
             program: &self.settings.program,
             model: &self.settings.model,
@@ -317,7 +319,7 @@ impl<'a, 'm> Swarm<'a, 'm> {
                 (_, Purpose::Note) => ask_for_note(),
             },
             session: agent.session.as_deref(),
-            configuration: &configuration.map_err(Stop::Everyone)?,
+            configuration: &configuration,
             folder: &self.files.empty_folder(),
             cache: self.settings.cache,
         });
@@ -342,29 +344,36 @@ impl<'a, 'm> Swarm<'a, 'm> {
             process.interrupt();
             *stopping = Some((why, Instant::now() + self.settings.stop_time));
         };
+        // Claude Code saves the tokens of the session when it ends by itself.
+        let mut time_to_end = self.settings.stop_time;
         loop {
             let why = match process.next(TICK) {
                 Next::Line(line) => watcher.read(&line).transpose(),
-                Next::Nothing => None,
+                // It has said everything, but does not end.
+                Next::Nothing if watcher.has_ended_for(self.settings.stop_time) => {
+                    time_to_end = Duration::ZERO;
+                    break;
+                }
+                Next::Nothing => watcher.is_stuck().map(Ok),
                 Next::End => break,
             };
             // After the first reason, only the tokens still matter.
             match &stopping {
-                Some((_, until)) if Instant::now() > *until => break,
+                Some((_, until)) if Instant::now() > *until => {
+                    time_to_end = Duration::ZERO;
+                    break;
+                }
                 Some(_) => {}
                 None => {
                     let why = why.or_else(|| self.must_stop(place, limit).transpose());
-                    if let Some(why) = why.or_else(|| watcher.is_stuck().map(Ok)) {
+                    if let Some(why) = why {
                         stop(why, &mut stopping);
                     }
                 }
             }
         }
         let has_ended = watcher.ended.is_some();
-        let how = process.end(match stopping {
-            Some((_, until)) => until.saturating_duration_since(Instant::now()),
-            None => self.settings.stop_time,
-        });
+        let how = process.end(time_to_end);
         // An answer that broke off counts too.
         let recorded = watcher.record_tokens();
         match stopping {
@@ -465,7 +474,7 @@ impl<'a, 'm> Swarm<'a, 'm> {
     }
 
     /// Pauses the run. Returns the end in milliseconds since 1970, if it is known.
-    fn pause(&self, limit: RateLimit) -> Result<Option<u64>, Stop> {
+    fn pause(&self, place: Place, limit: RateLimit) -> Result<Option<u64>, Stop> {
         if limit.needs_credits {
             let reason = "the account has no usage left, and the runner never buys credits";
             return Err(Stop::Everyone(reason.into()));
@@ -488,6 +497,10 @@ impl<'a, 'm> Swarm<'a, 'm> {
         }
         if let Some(pause) = pause {
             return Ok((!pause.is_guess).then_some(pause.until));
+        }
+        if state.first.is_some_and(|first| first != place) {
+            // An old request was refused late, while somebody already tries again.
+            return Ok(None);
         }
         let since = *state.guessing_since.get_or_insert_with(Instant::now);
         if since.elapsed() >= self.settings.give_up_after {
@@ -543,7 +556,13 @@ struct Watcher<'a, 'm> {
 impl Watcher<'_, '_> {
     /// Returns why the process must stop, if it must.
     fn read(&mut self, line: &str) -> Result<Option<End>, Stop> {
+        let result = self.read_message(line);
+        // Afterwards, because the disk can be slow, and that is not the agent's fault.
         self.last_message = Instant::now();
+        result
+    }
+
+    fn read_message(&mut self, line: &str) -> Result<Option<End>, Stop> {
         let message = match messages::parse(line) {
             Ok(message) => message,
             Err(error) => return Ok(Some(End::Failed(error))),
@@ -592,7 +611,7 @@ impl Watcher<'_, '_> {
                 }
             }
             Message::RateLimit(limit) => {
-                self.limited_until = self.swarm.pause(limit)?;
+                self.limited_until = self.swarm.pause(self.place, limit)?;
                 if self.limited_until.is_none() {
                     // Otherwise, it would try again by itself.
                     return Ok(Some(End::RateLimit));
@@ -696,6 +715,10 @@ impl Watcher<'_, '_> {
         is_too_long.then_some(End::TooLong { has_room })
     }
 
+    fn has_ended_for(&self, time: Duration) -> bool {
+        self.ended.is_some() && self.last_message.elapsed() >= time
+    }
+
     /// A call of a tool is work, however long it takes. Waiting for a rate limit is not
     /// stuck either.
     fn is_stuck(&self) -> Option<End> {
@@ -703,7 +726,11 @@ impl Watcher<'_, '_> {
         let last = activity.last_answer.max(Some(self.last_message))?;
         let is_waiting = self.limited_until.is_some_and(|until| now() < until);
         let after = self.swarm.settings.stuck_after;
-        if is_waiting || !activity.running.is_empty() || last.elapsed() < after {
+        if self.ended.is_some()
+            || is_waiting
+            || !activity.running.is_empty()
+            || last.elapsed() < after
+        {
             return None;
         }
         Some(match self.limited_until {
@@ -729,7 +756,7 @@ impl Watcher<'_, '_> {
                     resets_at: None,
                     needs_credits: false,
                 };
-                self.swarm.pause(limit)?;
+                self.swarm.pause(self.place, limit)?;
                 Ok(End::RateLimit)
             }
             // The login, the account or the model.
