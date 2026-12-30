@@ -18,6 +18,9 @@ use prover::Answer;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
     RuleSet,
+    compiler::{Compiler, Free, Register, Stage, Tree},
+    number::Number,
+    operation::{Binary, Operation},
     registers::{Assignment, Registers},
     test::{Case, Failure, Placement, test},
     work_list::{Entry, State as Coverage, Warning, WorkList},
@@ -1021,6 +1024,59 @@ fn rules_after_expansion() {
     assert_eq!(list(&fp_first, &symbols(&one("r7"))).0, [far_jump]);
     let both = [one("r0"), one("r7")].concat();
     assert_eq!(list(&fp_first, &symbols(&both)).0, [""; 0]);
+}
+
+/// A copy inside a pseudo-instruction has no free register. What comes after it has
+/// them again.
+#[test]
+fn copies_inside_a_rule_keep_free_registers() {
+    let model = arm();
+    // `$t` is needed again after the third instruction has changed it.
+    let text = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n\n\
+         select add\n (add $a #c)\n LDR_I_PCREL rd=$t offset=pool(c)\n CMP_R rn=$t rm=$t\n \
+         ADD_R_COND rd=$t -> $sum rn=$t rm=$a cond=eq\n ADD_R rd=$dst rn=$sum rm=$t\n\n\
+         select load\n (load32 $a)\n LDR_I rd=$t rn=$a offset=0\n MOV_R rd=$dst rm=$t\n";
+    let set = RuleSet::parse(model, text).unwrap();
+    let compiler = Compiler::new(model, &set).unwrap();
+    let registers = model.abi.registers.roles.iter().map(|role| role.register);
+    let registers: Vec<_> = registers.filter(|r| model.is_allocatable(*r)).collect();
+    let [base, result, free @ ..] = &*registers else {
+        panic!("too few registers");
+    };
+    let load = Operation::Load {
+        bits: 32,
+        signed: false,
+    };
+    let base = Tree::Value(Register::Physical(*base));
+    let address = Tree::operation(
+        Operation::Binary(Binary::Add),
+        [base, Tree::Constant(Number::Literal(70000))],
+    );
+    let compiles = |count: usize| {
+        let free = Free::Only(free[..count].to_vec(), Stage::BeforeExpansion);
+        let tree = Tree::operation(load, [address.clone()]);
+        let answer = compiler.select(&[true; 3], tree, 0, None, Some(*result), &free);
+        answer.unwrap().failed.is_empty()
+    };
+    // The address, two values of the addition, and one of the load.
+    assert!(!compiles(3));
+    assert!(compiles(4));
+}
+
+/// The result of a rule is not something that it changes besides its result.
+#[test]
+fn changes_leave_out_the_result() {
+    let text = include_str!("../../../tests/unproved-rules/toyshort.rules");
+    let (machine, abi) = toyshort();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let set = RuleSet::parse(&model, text).unwrap();
+    let changes = |name: &str| {
+        let rule = set.rules.iter().find(|rule| rule.name == name);
+        rule.unwrap().changes(&model)
+    };
+    assert_eq!(changes("copy_to_sp"), []);
+    assert_eq!(changes("add_sp_to_sp"), []);
+    assert_ne!(changes("symbol_with_flags"), []);
 }
 
 /// Changes an instruction so that two of its fields must differ.
