@@ -723,6 +723,47 @@ fn saved_results() {
     .unwrap();
 }
 
+/// For each hand-written rule, whether the search has found the same instructions, and
+/// otherwise the reason.
+fn compare_with_hand_written(model: &TargetModel, found: &Found) -> Vec<(String, String)> {
+    let forms = |rule: &Rule| -> Vec<_> { rule.steps().iter().map(|step| step.form).collect() };
+    let all = hand_written(model).rules.into_iter().map(|rule| {
+        let wanted = forms(&rule);
+        let pattern = renamed(&rule.pattern).text(model);
+        let answer = match found.compared.iter().find(|c| c.pattern == pattern) {
+            _ if wanted.is_empty() => "not compared: a rewrite".into(),
+            _ if rule.into.is_some() => "not compared: its result has a certain register".into(),
+            None => "not compared: the search has no such pattern".into(),
+            Some(compared) => {
+                let texts = compared.proved.iter();
+                let proved: Vec<_> = texts.flat_map(|text| parse(model, text)).collect();
+                let undecided = compared.undecided.iter();
+                let mut undecided = undecided.flat_map(|u| parse(model, &u.rule));
+                let costs = |rules: &[Rule]| {
+                    let costs = rules.iter().map(|rule| rule.cost(model).unwrap());
+                    costs.max().unwrap_or(0)
+                };
+                if proved.iter().any(|rule| forms(rule) == wanted) {
+                    "found".into()
+                } else if undecided.any(|rule| forms(&rule) == wanted) {
+                    "undecided".into()
+                } else if !proved.is_empty() {
+                    let cost = costs(std::slice::from_ref(&rule));
+                    format!("others found, cost {} instead of {cost}", costs(&proved))
+                } else if wanted.len() > 2 {
+                    format!("not found: {} instructions", wanted.len())
+                } else if found.not_searched.contains(&pattern) {
+                    "not searched for sequences".into()
+                } else {
+                    "NOT FOUND".into()
+                }
+            }
+        };
+        (rule.name, answer)
+    });
+    all.collect()
+}
+
 /// Prints what each entry took. The designer chooses the limits from this. `VB_ISA`
 /// names the ISA. `VB_SHAPE` is for some patterns only, such as `Value 2 1` for a value
 /// from two registers and one constant.
@@ -777,6 +818,10 @@ fn measure() {
             );
         }
         println!("{found}");
+        println!("Hand-written rules:");
+        for (rule, answer) in compare_with_hand_written(model, &found) {
+            println!("{answer:60} {rule}");
+        }
         Ok(())
     })
     .unwrap();

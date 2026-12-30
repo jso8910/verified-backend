@@ -1327,6 +1327,32 @@ mod tests {
         assert!(slow.candidates.iter().any(|all| !all.is_empty()));
     }
 
+    /// Leaving out pairs early by their forms must not change the result.
+    #[test]
+    fn leaves_out_exactly_those_that_cost_more() {
+        // The cost of Lanai's stores depends on a field.
+        for isa in ["toymin", "lanai"] {
+            let mut targets = cli::targets().into_iter();
+            let (machine, abi) = targets.find(|(m, _)| m.name == isa).unwrap();
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let mut patterns = patterns();
+            patterns.retain(|p| p.shape.kind == Kind::Store && p.shape.registers == 2);
+            let search = |limit| {
+                let limits = vec![limit; patterns.len()];
+                pairs(&model, &patterns, &limits, Duration::MAX).unwrap()
+            };
+            let mut all = search(3).candidates;
+            let count = all.iter().flatten().count();
+            for rules in &mut all {
+                rules.retain(|rule| rule.cost(&model).unwrap() <= 2);
+            }
+            let kept = all.iter().flatten().count();
+            assert!(kept > 0, "{isa}");
+            assert!(isa == "toymin" || kept < count);
+            assert_eq!(search(2).candidates, all, "{isa}");
+        }
+    }
+
     #[test]
     fn leaves_out_only_wrong_pairs() {
         // They differ in byte order, flags, sizes, and registers that are read and
