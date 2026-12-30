@@ -26,7 +26,7 @@ use model::TargetModel;
 
 use crate::template::template;
 
-pub use crate::rules::check as check_rules;
+pub use crate::rules::{Refusal, check as check_rules};
 
 /// File contents by path, relative to the target's directory.
 pub type Files = BTreeMap<String, String>;

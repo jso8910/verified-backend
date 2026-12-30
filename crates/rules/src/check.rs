@@ -2,9 +2,9 @@
 use std::collections::{BTreeSet, HashSet};
 
 use isa_abi::registers::Preservation;
-use isa_spec::isa_specification::ArchitecturalRegister;
+use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 pub use model::pool_address;
-use model::{Destination, TargetModel, Write};
+use model::{Destination, TargetModel, Transfer, Write};
 
 use crate::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, number::Number,
@@ -349,9 +349,29 @@ pub fn unusable(model: &TargetModel, form: usize) -> Option<String> {
     let mut pairs = resolved.distinct.iter();
     let effect = model::undescribed_effect(resolved.form).map(|effect| format!("it has {effect}"));
     let effect = effect.or_else(|| pairs.find_map(|pair| unequal_inputs(model, form, *pair)));
+    let mut operands = resolved.operands.iter();
+    let effect = effect.or_else(|| {
+        let has_list = operands.any(|o| o.operand.kind == OperandKind::RegisterList);
+        has_list.then(|| NO_LISTS.into())
+    });
+    let transfer = model.instructions[form].transfer.as_ref();
+    let effect = effect.or_else(|| label_of(transfer?).err());
     // Without any register that the rule chooses.
     let nothing = vec![None; resolved.operands.len()];
     effect.or_else(|| model::refuse_lost_access(model, form, &nothing).err())
+}
+
+/// Why no rule can use an instruction with such an operand.
+pub const NO_LISTS: &str = "rules cannot use register lists";
+
+/// The operand with the label of a jump. A rule can jump nowhere else.
+fn label_of(transfer: &Transfer) -> Result<usize, String> {
+    match transfer.target {
+        Destination::Label(operand) | Destination::Absolute(operand) => Ok(operand),
+        Destination::Register(_) | Destination::Memory(_) | Destination::Other => {
+            Err("it jumps, but not to a label".into())
+        }
+    }
 }
 
 /// Why no rule can use a form with this pair of operands that must differ, if
@@ -437,12 +457,10 @@ fn check_transfer(
             false => Ok(()),
         };
     };
+    let target = label_of(transfer)?;
     if !is_branch {
         return Err("it changes the PC".into());
     }
-    let (Destination::Label(target) | Destination::Absolute(target)) = transfer.target else {
-        return Err("it does not go to a label".into());
-    };
     match &step.operands[target] {
         Operand::Symbol {
             operator: None,

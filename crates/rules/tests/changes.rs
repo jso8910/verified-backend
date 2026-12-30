@@ -38,6 +38,15 @@ const RUNS: usize = 300;
 /// For each proof. Few changes need more, and those stay unknown.
 const LIMIT: Duration = Duration::from_secs(5);
 const PROVED: &str = "proved";
+/// These rules calculate in an odd way on purpose, so that a mistake of the
+/// compiler shows. Many of their changes are right too, for example because
+/// they only change what comes out for a far shift, which is undefined.
+const ODD_RULES: [&str; 4] = [
+    "select_by_parts",
+    "sub_shl_sub",
+    "select_shl_by_parts",
+    "index_of_4",
+];
 
 /// Every rule that differs from this one in a single place, with what differs.
 fn changed(model: &TargetModel, rule: &Rule) -> Vec<(String, Rule)> {
@@ -404,8 +413,11 @@ fn still_proved_of_all(target: impl Target, text: &str) -> Vec<String> {
 }
 
 fn all_changes(model: &TargetModel, text: &str) -> Vec<(String, Rule)> {
-    let set = RuleSet::parse(model, text).unwrap();
-    let changes = set.rules.iter().flat_map(|rule| {
+    let mut rules = RuleSet::parse(model, text).unwrap().rules;
+    let count = rules.len();
+    rules.retain(|rule| !ODD_RULES.contains(&&*rule.name));
+    assert_eq!(rules.len(), count - ODD_RULES.len());
+    let changes = rules.iter().flat_map(|rule| {
         let changes = changed(model, rule).into_iter();
         changes.map(|(what, changed)| (format!("{}: {what}", rule.name), changed))
     });
@@ -578,6 +590,9 @@ fn changed_rules_of_toymin() {
         "load16s: load16u to load16s",
         "branch_eq: 0 BEQ: ra and rb swapped",
         "branch_ne: 0 BNE: ra and rb swapped",
+        "select_masked: 1 XOR: ra and rb swapped",
+        "select_masked: 2 AND: ra and rb swapped",
+        "select_masked: 3 XOR: ra and rb swapped",
     ];
     assert_eq!(proved, harmless);
 }
@@ -599,6 +614,9 @@ fn changed_rules_of_toyshort() {
         EXTENSIONS[2],
         "branch_eq: 0 CMP: rs and rb swapped",
         "branch_ne: 0 CMP: rs and rb swapped",
+        "select_masked: 1 XOR: rd and rs swapped",
+        "select_masked: 2 AND: rd and rs swapped",
+        "select_masked: 3 XOR: rd and rs swapped",
     ];
     assert_eq!(proved, harmless);
 }
@@ -617,6 +635,9 @@ fn changed_rules_of_toyflags() {
         EXTENSIONS[2],
         "branch_eq: 0 CMP: ra and rb swapped",
         "branch_ne: 0 CMP: ra and rb swapped",
+        "select_masked: 1 XOR: ra and rb swapped",
+        "select_masked: 2 AND: ra and rb swapped",
+        "select_masked: 3 XOR: ra and rb swapped",
     ];
     assert_eq!(proved, harmless);
 }

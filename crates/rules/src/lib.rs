@@ -10,6 +10,7 @@ pub mod number;
 pub mod operation;
 mod parse;
 mod paths;
+pub mod pseudo;
 pub mod registers;
 pub mod select;
 pub mod sequence;

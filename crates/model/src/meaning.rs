@@ -56,7 +56,7 @@ pub struct Meaning {
 
 /// What a form does, for all operands.
 pub fn meaning(model: &TargetModel, form: usize) -> Result<Meaning, String> {
-    let context = Context::new(model.machine, model.abi);
+    let context = Context::new(model.machine, model.abi, model.question_limit);
     let syntax = &model.syntax.forms[form];
     let any = vec![None; syntax.operands.len()];
     let resolved = resolve(&context, syntax, &any)?;

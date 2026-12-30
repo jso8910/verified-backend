@@ -4,6 +4,7 @@ use model::{TargetModel, Write};
 
 use crate::{
     Action, Node, Operand, Place, PoolValue, Rule, Step,
+    check::NO_LISTS,
     number::{Number, NumberOperator, PRECEDENCE},
     operation::Operation,
 };
@@ -405,7 +406,7 @@ impl Parser<'_> {
                     },
                 })
             }
-            (OperandKind::RegisterList, _) => Err("rules cannot use register lists".into()),
+            (OperandKind::RegisterList, _) => Err(NO_LISTS.into()),
             (OperandKind::Names(names), Some(token)) => {
                 if let Token::Name(text) | Token::Text(text) = &token
                     && let Some((value, _)) = names.iter().find(|(_, name)| name == text)

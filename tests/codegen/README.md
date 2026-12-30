@@ -8,6 +8,8 @@
 - `combining.ll`: operations that LLVM's combining rules replace.
 - `checks.ll`: loops that check an operand before they use it. The simulator runs the result, and
   stops at an instruction that the manual does not define.
+- `undefined.ll`: functions that use undefined or frozen values, and still have a defined result.
+- `limits.ll`: operations on undefined values whose result has a limit.
 - `checks.mir`: the same loop as machine code, for one pass of LLVM and every instruction.
 - `regbankselect.mir`: register banks of generic instructions.
 - `stack_pointer.c`: C functions that keep copies of the stack pointer in registers, also with every register in use. They run in the simulator, for each optimization level and register allocator.

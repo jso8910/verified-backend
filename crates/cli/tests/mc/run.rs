@@ -21,7 +21,9 @@ use sim::{Caller, Exit, Program, Reason};
 
 use crate::{
     codegen::return_mir,
-    tools::{ElfFile, InstalledClang, Tools, decode, run_limited, set_machine_number},
+    tools::{
+        ElfFile, InstalledClang, Tools, decode, run_limited, set_machine_number, undefined_values,
+    },
 };
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
@@ -133,13 +135,20 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> 
 /// some call instructions do not reach past them.
 const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
 
-/// Compiles C files with Clang, and returns the errors of those that fail.
+/// Compiles C files with Clang, and returns the errors of those that fail. The
+/// machine code of our own compiler must have no undefined values, because rules
+/// rely on that. An installed Clang has none of our rules.
 fn compile_c(
     tools: &Tools,
     prefix: &str,
     files: &[PathBuf],
     options: &[&str],
 ) -> Vec<Result<PathBuf, String>> {
+    let print = tools.print_stages();
+    let print: &[&str] = match tools.installed_clang {
+        Some(_) => &[],
+        None => &["-mllvm", &print[0], "-mllvm", &print[1]],
+    };
     in_parallel(files, |file| {
         let name = stem(file);
         let object = tools.path(&format!("{prefix}{name}.o"));
@@ -155,13 +164,23 @@ fn compile_c(
             "long_branch" => &FAR_CALLS,
             _ => &[],
         };
-        let run = tools.clang(&[&arguments, options, model].concat(), file);
-        match run.success {
-            true => {
+        let arguments = [&arguments, options, model].concat();
+        let run = tools.clang(&[&arguments, print].concat(), file);
+        if !run.success {
+            // Only the errors, without the machine code.
+            let errors = tools.clang(&arguments, file).errors;
+            return Err(format!("{name} {options:?}: {errors}"));
+        }
+        let undefined = match tools.installed_clang {
+            Some(_) => vec![],
+            None => undefined_values(&run.errors),
+        };
+        match undefined[..] {
+            [] => {
                 set_machine_number(&object, tools.abi.elf.machine);
                 Ok(object)
             }
-            false => Err(format!("{name} {options:?}: {}", run.errors)),
+            [first, ..] => Err(format!("{name} {options:?}: undefined value: {first}")),
         }
     })
 }
@@ -273,7 +292,10 @@ impl Machine<'_> {
                     Some(status) => Ok(Exit {
                         status: status as u32,
                         output: run.stdout,
+                        // QEMU counts nothing, so only the simulator's numbers may be
+                        // compared or written down.
                         steps: 0,
+                        cycles: 0,
                         executed: HashSet::new(),
                     }),
                     None => Err(String::from_utf8_lossy(&run.stderr).into()),

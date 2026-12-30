@@ -62,12 +62,12 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 | Event | When |
 |---|---|
-| `started`, `continued` | The program starts the run, or continues it. With the time limit for proofs. |
+| `started`, `continued` | The program starts the run, or continues it. With the time limits for each proof, and for each question to the solver about the work list. |
 | `assigned` | An agent gets entries. They replace the ones that it had. |
-| `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as they came. |
-| `refused` | A call is over a limit. Its reason, but not its text. |
+| `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as they came, with the error that the agent gets and the [reason](#reasons-for-refusals). |
+| `refused` | A call is over a limit. The error that the agent gets and the [reason](#reasons-for-refusals), but not its text. |
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones |
-| `answered` | The agent gets this answer. It also has the time of the call and of each proof, which the agent does not see. |
+| `answered` | The agent gets this answer. It also has the time of the call and of each proof, and the [reasons](#reasons-for-refusals) if the call was refused, which the agent does not see. |
 | `contradicted` | A rule that was proved before is wrong. The run never continues. |
 | `finished` | The rules are in `rules/`, and never change again |
 
@@ -79,10 +79,13 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 1. Read the rules.
 2. Check that the replaced rules are still the same, and that each one is for an entry of this agent. An entry and a rule belong together if they have the same outermost operation.
-3. Check the whole new rule set like `vb generate`. No covered entry may get open or broken.
-4. Check that each new rule is for an entry of this agent, or that the submission would be refused without it.
-5. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2 to 4 are repeated, but not the proofs.
-6. Write the change to the log, then make it.
+3. Try each new rule with [random inputs](prover.md#how-it-works). If they show that rules are wrong, the answer has an example for each of them, and nothing is proved. They never accept a rule, and step 6 repeats them.
+4. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission.
+5. Check that each new rule is for an entry of this agent, or that the submission would be refused without it.
+6. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2, 4 and 5 are repeated, but not the random inputs and the proofs.
+7. Write the change to the log, then make it.
+
+Steps 4 and 5 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
 **Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): a submission or a `check` has at most 64 KiB and 50 rules, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which names the limit.
 
@@ -94,6 +97,7 @@ A rule is named by its name and a number, which is the line of the call that add
 
 **What is missing,** besides the other two tools:
 
+- The question whether a rule [may move the stack pointer](decisions.md#the-stack-pointer-inside-a-rule). It comes between steps 3 and 4 as soon as the prover can answer it.
 - `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and takes no [intermediate steps](#intermediate-steps). `work_list` lists no facts.
 - `check` only proves rules. Comparing instructions with instructions, and running them on given values, come later, and the answer says so.
 - The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
@@ -114,6 +118,26 @@ Built, in `crates/server`. `serve` starts it for a run, and it ends when the clo
 - **Long answers:** Claude Code writes an answer above 50,000 characters to a file, which agents cannot read. The server raises this to 500,000, the most that is possible. The longest answers without any earlier submissions had 24,000 for `work_list`, and 53,000 for `find_instructions` on ARM (measured on 29 December 2026).
 
 `vb mcp selection ISA RUN --seconds LIMIT` starts a new run and this server without agents. It prints the path of the configuration for one client that has all entries, and ends when its input ends.
+
+#### Reasons for refusals
+
+If `submit_rule` or `remove_rule` changes nothing, the answer explains it in words, and `refused` in the log has a fixed kind for each reason, so that [the reports](decisions.md#refused-submissions-in-the-reports) can count them. One call can have several. It is empty if the rules changed, and for all other tools.
+
+| Kind | Meaning |
+|---|---|
+| `arguments` | Nobody can read the arguments of the call |
+| `limit` | The call is over a [limit of the run](#the-state-of-a-run) |
+| `format` | Nobody can read the rules, one of them does not fit the ISA, or there is none |
+| `wrong`, `unknown`, `unsupported`, `proof_error` | What [the prover](prover.md) says about a rule. `unknown` usually means that the time was not enough. |
+| `missing_copy` | A rule needs a copy of a register, and no rule makes one that fits |
+| `rule_set` | `vb generate` refuses the rules together for another reason |
+| `no_answer` | The solver did not say in time what the rules cover together. This says nothing about the rules. |
+| `breaks`, `uncovers` | An entry would break. An entry that was covered would be open or undecided. |
+| `names` | The name of a new rule is taken, or a rule is replaced twice |
+| `not_yours` | The rule is for none of the entries of the agent |
+| `no_such_rule`, `outdated` | The replaced or removed rule does not exist, or has changed |
+| `ended` | The run has ended |
+| `tool_failed`, `stopped` | The tool failed or crashed, or the program was stopped during the call |
 
 ### Optimization harness
 
@@ -362,7 +386,7 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 
 **The budget is a number of tokens** (decided on 28 December 2026). Claude Code has no such limit, only one in dollars, so the runner counts.
 
-- The final `result` message has the exact numbers in `modelUsage`, including subagents (tested). Messages during a run have usage too, but their output tokens are incomplete, and a message can appear twice (tested). So the count during a run is an estimate, and the runner corrects it at the end.
+- The final `result` message has the exact numbers in `modelUsage`, including subagents (tested). Messages during a run have usage too, but their output tokens are incomplete, and a message can appear twice (tested). So the runner asks for [partial messages](decisions.md#the-runner), which have the real number at the end of each answer, and compares its count with the final result.
 - The tokens are weighted (decided on 28 December 2026). With each call, the model reads the whole conversation again from a cache, at a tenth of the price of new input or less, depending on the model. Output costs several times as much as input. A plain sum would mostly count cache reads. The weights are settings, [with a value for each model](next-steps.md#costs-of-the-models), and the log has all four numbers.
 
 **A rate limit only pauses a run** (decided on 28 December 2026). The runner saves its state, waits until the limit resets, and continues every agent.

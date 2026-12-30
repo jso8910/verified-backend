@@ -1,18 +1,44 @@
 //! The same check of a whole rule set as in `vb generate`, and what a change of the
 //! rules does to the work list.
+use emit::Refusal;
 use model::TargetModel;
 use rules::{
     RuleSet,
-    work_list::{Entry, State, WorkList},
+    work_list::{Entry, NoList, State, WorkList},
 };
 
-use crate::tools::EntryChange;
+use crate::{log::Reason, tools::EntryChange};
 
 /// The work list, and why the generator refuses the rules, if it does.
 pub fn work_list(model: &TargetModel, rules: &RuleSet) -> Result<WorkList, String> {
     let mut list = WorkList::new(model, rules)?;
-    list.refused = emit::check_rules(model, rules).err();
+    ask_generator(model, rules, &mut list);
     Ok(list)
+}
+
+/// The same for a run, and whether the generator refuses the rules because of a missing
+/// copy or something else. A run must not decide anything because the solver was too slow,
+/// so this is an error with a kind of its own.
+pub fn review(
+    model: &TargetModel,
+    rules: &RuleSet,
+) -> Result<(WorkList, Option<Reason>), (Reason, String)> {
+    let mut list = WorkList::decided(model, rules).map_err(|why| match why {
+        NoList::NoAnswer(error) => (Reason::NoAnswer, error),
+        NoList::Refused(error) => (Reason::RuleSet, error),
+    })?;
+    let reason = ask_generator(model, rules, &mut list);
+    Ok((list, reason))
+}
+
+fn ask_generator(model: &TargetModel, rules: &RuleSet, list: &mut WorkList) -> Option<Reason> {
+    let refusal = emit::check_rules(model, rules).err();
+    let reason = refusal.as_ref().map(|refusal| match refusal {
+        Refusal::MissingCopy(_) => Reason::MissingCopy,
+        Refusal::Other(_) => Reason::RuleSet,
+    });
+    list.refused = refusal.map(String::from);
+    reason
 }
 
 /// What the compiler would fail for.
@@ -31,20 +57,25 @@ pub fn missing(list: &WorkList) -> Vec<String> {
 /// Why a run does not accept a change: `vb generate` would refuse the rules because of
 /// it, or it takes away what was covered. A required entry that is still open is no
 /// reason, because a run starts without rules.
-pub fn objections(before: &WorkList, after: &WorkList) -> Vec<String> {
-    let refused = after.refused.iter().cloned();
+pub fn objections(
+    before: &WorkList,
+    (after, reason): (&WorkList, Option<Reason>),
+) -> Vec<(Reason, String)> {
+    let refused = reason.into_iter().zip(after.refused.iter().cloned());
     let worse = pairs(before, after).filter_map(|(before, after)| {
-        let what = match (before.state, after.state) {
-            (old, State::Broken) if old != State::Broken => "would break",
-            (State::Covered, State::Open) => "would no longer be covered",
+        let (reason, what) = match (before.state, after.state) {
+            (old, State::Broken) if old != State::Broken => (Reason::Breaks, "would break"),
+            (State::Covered, State::Open) => (Reason::Uncovers, "would no longer be covered"),
+            // Its problem has the chain of rewrites. What was not covered may become this.
+            (State::Covered, State::Undecided) => (
+                Reason::Uncovers,
+                "is covered now, and the tool could no longer decide whether it is",
+            ),
             _ => return None,
         };
         let problem = after.problem.iter().map(|problem| format!(": {problem}"));
-        Some(format!(
-            "{} {what}{}",
-            after.name,
-            problem.collect::<String>()
-        ))
+        let text = format!("{} {what}{}", after.name, problem.collect::<String>());
+        Some((reason, text))
     });
     refused.chain(worse).collect()
 }

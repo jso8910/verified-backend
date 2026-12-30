@@ -352,7 +352,10 @@ mod tests {
     use rules::test::{Failure, Inputs};
 
     use super::*;
-    use crate::common::{LIMIT, folder, model};
+    use crate::{
+        common::{LIMIT, folder, model},
+        log::Reason,
+    };
 
     const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
     const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
@@ -383,6 +386,14 @@ mod tests {
         let unsupported = Some(NotProved::Unsupported(text()));
         assert_eq!(answer(Ok(Answer::Unsupported(text()))), unsupported);
         assert_eq!(answer(Err(text())), Some(NotProved::Error(text())));
+        for (why, reason) in [
+            (NotProved::Wrong(text()), Reason::Wrong),
+            (NotProved::Unknown(text()), Reason::Unknown),
+            (NotProved::Unsupported(text()), Reason::Unsupported),
+            (NotProved::Error(text()), Reason::ProofError),
+        ] {
+            assert_eq!(Reason::from(&why), reason);
+        }
 
         let crashed = prove_with(model, ADD, |_| panic!("a crash for a test"))
             .0

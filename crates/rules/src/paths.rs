@@ -2,12 +2,16 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use isa_spec::{
-    claim::{Answer, Claim, Example},
+    claim::{Answer, Claim, Example, Unknown},
     instruction_semantics::{Expr, constant, read_register},
     machine::Endianness,
     semantic_matching::BitWord,
 };
-use model::conditions::negate;
+use model::{
+    TargetModel,
+    conditions::{both, negate},
+    no_answer,
+};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
@@ -15,9 +19,6 @@ use crate::{
     test::random_word,
 };
 
-/// Bounds one question to the solver. No answer in time is an error, never an
-/// answer.
-const TIMEOUT: Duration = Duration::from_secs(5);
 /// Identifier width of the registers that stand for constants.
 const WIDTH: u16 = 16;
 
@@ -41,10 +42,15 @@ type Question = (Vec<Expr>, Expr);
 
 /// Asks Z3 about cases. Keeps the answers, because removing one rule from a set
 /// changes few questions.
-#[derive(Default)]
 pub struct Solver {
+    /// For errors.
+    isa: String,
+    /// Bounds one question. No answer in time is an error, never an answer.
+    limit: Duration,
     /// A case without any example has the example `None`.
     answers: RefCell<HashMap<Question, Option<Constants>>>,
+    /// The first question that had no answer, as an error.
+    failure: RefCell<Option<String>>,
 }
 
 /// The name of the constant with this number.
@@ -83,13 +89,35 @@ pub fn everything(count: usize) -> Path {
 }
 
 impl Solver {
+    pub fn new(model: &TargetModel) -> Self {
+        Self {
+            isa: model.machine.name.clone(),
+            limit: model.question_limit,
+            answers: RefCell::default(),
+            failure: RefCell::default(),
+        }
+    }
+
+    /// The first error of a question. Whoever turns errors into something else, such
+    /// as the state of an entry, needs this to tell "no" from "no answer".
+    pub fn failure(&self) -> Option<String> {
+        self.failure.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub fn set_limit(&mut self, limit: Duration) {
+        self.limit = limit;
+    }
+
     /// The part of a path where a condition holds, and the rest. `condition` is
     /// an expression over [`unknowns`], and `holds` the same for known values.
+    /// `question` is for errors.
     pub fn split(
         &self,
         path: Path,
         condition: &Expr,
         holds: impl Fn(&Constants) -> bool,
+        question: &str,
     ) -> Result<[Option<Path>; 2], String> {
         match *condition {
             Expr::Const { value: 1, .. } => return Ok([Some(path), None]),
@@ -100,7 +128,8 @@ impl Solver {
         let (yes, no): (Vec<_>, Vec<_>) = examples.partition(|example| holds(example));
         let part = |mut examples: Vec<Rc<Constants>>, condition: Expr, is_yes: bool| {
             if examples.is_empty() {
-                let Some(mut example) = self.example(&path.conditions, &condition)? else {
+                let Some(mut example) = self.example(&path.conditions, &condition, question)?
+                else {
                     return Ok(None);
                 };
                 // It has only the constants that matter.
@@ -133,7 +162,26 @@ impl Solver {
     }
 
     /// Values for which these conditions hold.
-    fn example(&self, known: &[Expr], condition: &Expr) -> Result<Option<Constants>, String> {
+    fn example(
+        &self,
+        known: &[Expr],
+        condition: &Expr,
+        question: &str,
+    ) -> Result<Option<Constants>, String> {
+        let answer = self.ask(known, condition, question);
+        if let Err(error) = &answer {
+            let mut failure = self.failure.borrow_mut();
+            failure.get_or_insert_with(|| error.clone());
+        }
+        answer
+    }
+
+    fn ask(
+        &self,
+        known: &[Expr],
+        condition: &Expr,
+        question: &str,
+    ) -> Result<Option<Constants>, String> {
         let key = (known.to_vec(), condition.clone());
         if let Some(answer) = self.answers.borrow().get(&key) {
             return Ok(answer.clone());
@@ -144,11 +192,14 @@ impl Solver {
             conclusion: &negate(condition.clone()),
             data_endianness: Endianness::Little,
         };
-        let answer = match claim.check(TIMEOUT).map_err(|error| error.to_string())? {
+        let answer = match claim.check(self.limit).map_err(|error| error.to_string())? {
             Answer::AlwaysTrue => None,
             Answer::Counterexample(example) => Some(values(&example)),
             Answer::Contradiction => return Err("a case without any constants".into()),
-            Answer::Unknown(unknown) => return Err(unknown.to_string()),
+            Answer::Unknown(Unknown::Conclusion(reason) | Unknown::Assumptions(reason)) => {
+                let all = known.iter().cloned().fold(condition.clone(), both);
+                return Err(no_answer(&self.isa, &reason, question, &all));
+            }
         };
         self.answers.borrow_mut().insert(key, answer.clone());
         Ok(answer)

@@ -40,6 +40,11 @@ impl Call {
             Self::ReportProblem(_) => "report_problem",
         }
     }
+
+    /// Whether it asks for a change of the rules.
+    pub fn is_change(&self) -> bool {
+        matches!(self, Self::SubmitRule(_) | Self::RemoveRule(_))
+    }
 }
 
 /// What an LLM gets to know about a tool. The comments of its arguments are for the LLM,
@@ -320,7 +325,8 @@ pub struct Changed {
     pub is_done: bool,
     /// Why not.
     pub refused: Vec<String>,
-    /// What the prover says about each new rule, if it was asked.
+    /// What the prover says about each new rule, if it was asked. If random inputs show
+    /// that rules are wrong, only those are here, because nothing was proved.
     pub rules: Vec<RuleResult>,
     /// The number of the new rules, to replace or remove them later.
     pub number: Option<u64>,

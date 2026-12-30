@@ -61,9 +61,15 @@ const RANDOM_LIMIT: Duration = Duration::from_secs(1);
 /// Random inputs never make a rule count as proved.
 pub fn decide(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Decision, String> {
     check(model, rule)?;
-    let tested = test_within(model, rule, RUNS, RANDOM_LIMIT);
+    let tested = random_inputs(model, rule);
     let answer = combine(&tested, || prove(model, rule, limit))?;
     Ok(Decision { tested, answer })
+}
+
+/// The random inputs that [`decide`] tries first, the same ones each time. For whoever
+/// wants to refuse a wrong rule before it asks the solver anything.
+pub fn random_inputs(model: &TargetModel, rule: &Rule) -> Result<test::Inputs, test::Failure> {
+    test_within(model, rule, RUNS, RANDOM_LIMIT)
 }
 
 /// The answer after random inputs. Asks the solver if they show nothing wrong. Both
