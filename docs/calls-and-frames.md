@@ -52,7 +52,7 @@ The ABI, the idioms that the model found, and all of this C++. It is tested, not
 | `clang_calls` | The IR that Clang writes for random C calls, compared with the ABI |
 | `lowered_calls` | LLVM's code for random calls and functions, run in a small interpreter. Every word must be where `Abi::assign` puts it. |
 | `stack_frames` | Random functions in LLVM's machine code text, run in the simulator. It also checks saved registers, the stack pointer and the caller's stack, as well as copies, long jumps and delay slots. LLVM prefers rules there that must [never move the stack pointer](prover.md#the-stack-pointer-between-two-instructions), and the test checks that it uses them only for other values. It decodes the code, too, and checks that no slot changes what its jump reads. If a rule adds a constant with an instruction whose registers must differ, it checks stack addresses with it. Functions with small frames of all sizes keep the stack pointer aligned, and one without a frame does not move it. Functions with [arrays of variable length](../tests/codegen/stack_pointer.c), and one with an array of 100,004 bytes, are compiled with each of LLVM's three register allocators. No value that is copied to or from the stack pointer may have a register class with it. |
-| `distances` | Branches and loads of nearby words, close to the limit of their reach |
+| `distances` | Branches and loads of nearby words, close to the limit of their reach. On toyshort, also a branch whose rule needs a copy |
 | `codegen_scaffolding`, `single_function` | That the simplest functions compile and run |
 
 ### Compilers that are wrong on purpose
