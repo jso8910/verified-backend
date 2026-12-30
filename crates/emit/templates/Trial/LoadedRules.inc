@@ -30,10 +30,10 @@ const RuleTable &loadRules() {
       Library.getAddressOfSymbol("vbTrialFingerprint"));
   void *Table = Library.getAddressOfSymbol("vbTrialRules");
   if (!Found || !Table)
-    reportFatalUsageError(Path + " is no library from `vb trial-rules`");
+    reportFatalUsageError(Twine(Path) + " is no library from `vb trial-rules`");
   if (StringRef(Found) != Fingerprint)
     reportFatalUsageError(
-        Path +
+        Twine(Path) +
         " is for another ISA, version or build of this compiler. Make it again "
         "with `vb trial-rules`, which says whether LLVM must be built first");
   return *static_cast<const RuleTable *>(Table);
