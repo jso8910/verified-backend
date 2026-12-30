@@ -5,7 +5,7 @@ use std::{collections::HashMap, time::Duration};
 use isa_spec::{
     claim::{Example, Reason, Unknown},
     evaluator::{Fault, ReadState, evaluate_with_endianness},
-    instruction_semantics::{Expr, bool_const, constant, equal, extract},
+    instruction_semantics::{Expr, bool_const, constant, equal},
     isa_specification::ArchitecturalRegister,
     semantic_matching::{BitWord, MachineState},
 };
@@ -14,7 +14,9 @@ use model::{
     conditions::{all, any, both, choose, either, negate},
     lost_access,
     places::{is_multiple, number, offset, same_number, selector},
-    sequence::{NoVerdict, Requirement, RequirementKind, Semantics, Sequence, Verdict, with_limit},
+    sequence::{
+        self, NoVerdict, Requirement, RequirementKind, Semantics, Sequence, Verdict, with_limit,
+    },
 };
 use rules::{
     Action, Node, Rule,
@@ -25,9 +27,10 @@ use rules::{
 };
 
 use crate::{
-    Open,
+    Method, Open,
     division::{self, Fact},
-    method::{Budget, Method},
+    method::Budget,
+    steps::Help,
 };
 
 /// Why a rule is not proved.
@@ -36,6 +39,15 @@ pub enum Failure {
     Unknown(Open),
     Unsupported(String),
     Error(String),
+}
+
+impl Failure {
+    pub fn text(self) -> String {
+        match self {
+            Self::Unknown(open) => open.reason,
+            Self::Wrong(text) | Self::Unsupported(text) | Self::Error(text) => text,
+        }
+    }
 }
 
 /// For a problem that no rule should cause.
@@ -77,8 +89,11 @@ pub struct Question<'q> {
     /// Of symbols and labels.
     pub addresses: HashMap<String, Expr>,
     assumptions: Vec<Expr>,
+    pub help: &'q Help<'q>,
     /// About the divisions of both sides. They are always true.
     facts: Vec<Expr>,
+    /// Proved facts of an agent, for values of this rule. They are always true.
+    uses: Vec<Expr>,
     /// Whether the numbers that the rule calculates have a value.
     are_valid: Expr,
     /// The width of each unknown value.
@@ -91,6 +106,7 @@ impl<'q> Question<'q> {
         model: &'q TargetModel<'q>,
         semantics: &'q Semantics<'q>,
         rule: &'q Rule,
+        help: &'q Help<'q>,
     ) -> Result<Self, Failure> {
         let mut question = Self {
             model,
@@ -101,7 +117,9 @@ impl<'q> Question<'q> {
             constants: Unknowns::new(),
             addresses: HashMap::new(),
             assumptions: vec![],
+            help,
             facts: vec![],
+            uses: vec![],
             are_valid: bool_const(true),
             unknowns: vec![],
         };
@@ -141,6 +159,52 @@ impl<'q> Question<'q> {
         self.assumptions.push(condition);
     }
 
+    /// Adds the facts that an agent uses for this rule. `after` has the sequence of a
+    /// `select` rule, and each value that its instructions write.
+    ///
+    /// This assumes nothing about the rule: a proved fact is true for all values, also for
+    /// one that means nothing because a requirement does not hold.
+    pub fn use_facts(
+        &mut self,
+        mut after: Option<(&mut Sequence<'q>, &HashMap<String, Expr>)>,
+    ) -> Result<(), Failure> {
+        for used in self.help.uses {
+            let mut leaves = vec![];
+            for value in &used.values {
+                value.visit(&mut |node| {
+                    if !matches!(node, Node::Operation(..)) {
+                        leaves.push(node.clone());
+                    }
+                });
+            }
+            let mut is_before = true;
+            let mut known = vec![];
+            for leaf in leaves {
+                let value = match &leaf {
+                    Node::Register(name) if !self.values.contains_key(name) => {
+                        is_before = false;
+                        let written = after.as_ref().and_then(|(_, written)| written.get(name));
+                        written
+                            .ok_or_else(|| format!("`${name}` has no value"))?
+                            .clone()
+                    }
+                    // The rule does not depend on this number, so it does not have to be
+                    // valid. It has 32 bits anyway.
+                    Node::Number(number) => number.operand(&self.constants)?.value,
+                    leaf => self.leaf(leaf)?,
+                };
+                known.push((leaf, value));
+            }
+            let sequence = match &mut after {
+                Some((after, _)) if !is_before => after,
+                _ => &mut self.before,
+            };
+            let statement = self.help.proved.statement(used, &known, sequence)?;
+            self.uses.push(statement);
+        }
+        Ok(())
+    }
+
     /// An instruction is at this address, so the assembler has aligned it.
     pub fn assume_instruction(&mut self, address: &Expr) {
         let alignment = self.model.machine.instruction_alignment;
@@ -155,9 +219,9 @@ impl<'q> Question<'q> {
     /// A number that the rule calculates. The compiler does not check that it has
     /// a value, so the prover must show this.
     pub fn calculate(&mut self, number: &Number) -> Result<Expr, Failure> {
-        let number = number.calculated(&self.constants)?;
+        let number = number.operand(&self.constants)?;
         self.are_valid = both(self.are_valid.clone(), number.is_valid);
-        Ok(extract(number.value, 31, 0))
+        Ok(number.value)
     }
 
     /// The inputs that do not depend on the kind of rule. [`Self::show`] adds the
@@ -198,7 +262,6 @@ impl<'q> Question<'q> {
     ) -> Result<(), Failure> {
         parts.push(self.are_valid.clone());
         let sequences: Vec<_> = [&self.before].into_iter().chain(&after).collect();
-        let ask = |conclusion: &Expr| self.ask(&sequences, conclusion, budget);
         let unknown = |requirement: Option<(usize, Requirement)>, reason| {
             let place = match requirement {
                 Some((
@@ -212,15 +275,10 @@ impl<'q> Question<'q> {
                 }
                 None => String::new(),
             };
-            let for_agents = without_limit(&reason);
-            let reason = with_limit(reason, budget.limit);
-            Failure::Unknown(Open {
-                reason: format!("{reason}{place}"),
-                for_agents: format!("{for_agents}{place}"),
-            })
+            Failure::Unknown(open(reason, budget.limit, &place))
         };
         let never = || Failure::Error(crate::NEVER.into());
-        match ask(&all(parts))? {
+        match self.ask(&sequences, &all(parts), &self.uses, budget)? {
             Verdict::Proved => {}
             Verdict::Contradiction => return Err(never()),
             // There is nothing to run, because the evaluator leaves it out too.
@@ -243,8 +301,10 @@ impl<'q> Question<'q> {
             } => return Err(unknown(requirement, reason)),
         }
 
-        match ask(&negate(has_result.clone()))? {
-            Verdict::Refuted(_) => Ok(()),
+        // This is about the rule alone. So the example also shows that what the uses say
+        // is no contradiction, which would prove everything.
+        match self.ask(&sequences, &negate(has_result.clone()), &[], budget)? {
+            Verdict::Refuted(example) => self.check_uses(&sequences, &example),
             Verdict::Proved | Verdict::Contradiction => Err(never()),
             Verdict::Broken { .. } => Err(Failure::Error(
                 "the prover has a mistake: a requirement held only once".into(),
@@ -260,25 +320,41 @@ impl<'q> Question<'q> {
         &self,
         sequences: &[&Sequence],
         conclusion: &Expr,
+        uses: &[Expr],
         budget: &Budget,
     ) -> Result<Verdict, Failure> {
+        let facts = &self.facts;
         let verdict = budget.bits(|left| {
             self.semantics.prove_with(
                 sequences,
                 &self.assumptions,
-                &self.facts,
+                sequence::Help { facts, uses },
                 conclusion,
                 left,
                 &|claim| budget.whole_numbers(claim),
             )
         });
-        verdict.map_err(|error| {
-            Failure::Error(match error {
-                // Usually found here, before the rule runs with the example.
-                NoVerdict::NothingWrong(text) => nothing_wrong(&text),
-                NoVerdict::Error(text) => text,
-            })
-        })
+        verdict.map_err(Failure::from)
+    }
+
+    /// Whether everything that the uses say is true in this example, for the evaluator. A
+    /// proved fact is true everywhere, so anything else is a mistake of the prover.
+    fn check_uses(&self, sequences: &[&Sequence], example: &Example) -> Result<(), Failure> {
+        let wrong = self.in_example(sequences, example, |calculate| {
+            for used in &self.uses {
+                if calculate(used)? == 0 {
+                    return Ok(Some(used));
+                }
+            }
+            Ok(None)
+        });
+        match wrong? {
+            None => Ok(()),
+            Some(used) => Err(Failure::Error(crate::contradicts(
+                "the solver has proved a fact that is false for the evaluator",
+                &format!("{used:?} is 0 in {example:?}"),
+            ))),
+        }
     }
 
     /// [`Self::find`] for any input, and then for those at the edges of what the rule
@@ -366,7 +442,7 @@ impl<'q> Question<'q> {
         let none = negate(all(wanted.iter().cloned()));
         // Bits know every operation, and an input is easier to find than a proof.
         let budget = Budget::new(Some(Method::Bits), limit);
-        match self.ask(&sequences, &none, &budget)? {
+        match self.ask(&sequences, &none, &[], &budget)? {
             Verdict::Refuted(example) => {
                 let input = self.input(&sequences, &example, |calculate| case(self, calculate));
                 Ok(Ok(input?))
@@ -409,6 +485,22 @@ impl<'q> Question<'q> {
         example: &Example,
         case: impl Fn(Calculate) -> Result<Case, String>,
     ) -> Result<Case, String> {
+        let mut case = self.in_example(sequences, example, case)?;
+        case.before = Filled {
+            question: self,
+            example,
+        }
+        .state();
+        Ok(case)
+    }
+
+    /// Gives `work` the value of each expression of the claim in an example.
+    fn in_example<R>(
+        &self,
+        sequences: &[&Sequence],
+        example: &Example,
+        work: impl FnOnce(Calculate) -> Result<R, String>,
+    ) -> Result<R, String> {
         let filled = Filled {
             question: self,
             example,
@@ -426,11 +518,7 @@ impl<'q> Question<'q> {
             };
             Ok(value.map_err(text)?.value as u32)
         };
-        let case = case(&calculate).map(|mut case| {
-            case.before = filled.state();
-            case
-        });
-        case.map_err(|error| format!("the counterexample has no value: {error}"))
+        work(&calculate).map_err(|error| format!("the counterexample has no value: {error}"))
     }
 
     /// Runs a counterexample in the evaluator.
@@ -456,6 +544,26 @@ impl<'q> Question<'q> {
             },
             Err(error) => Failure::Error(error),
         }
+    }
+}
+
+impl From<NoVerdict> for Failure {
+    fn from(error: NoVerdict) -> Self {
+        Self::Error(match error {
+            // Usually found here, before the rule runs with the example.
+            NoVerdict::NothingWrong(text) => nothing_wrong(&text),
+            NoVerdict::Error(text) => text,
+        })
+    }
+}
+
+/// Why something is open. `place` comes at the end of both texts.
+pub fn open(reason: Unknown, limit: Duration, place: &str) -> Open {
+    let for_agents = without_limit(&reason);
+    let reason = with_limit(reason, limit);
+    Open {
+        reason: format!("{reason}{place}"),
+        for_agents: format!("{for_agents}{place}"),
     }
 }
 
@@ -499,7 +607,8 @@ impl Source for Question<'_> {
     }
 
     fn operation(&mut self, operation: Operation, operands: &[Expr]) {
-        if let Some(fact) = division::fact(operation, operands).map(Fact::always)
+        if !self.help.leaves_out_division
+            && let Some(fact) = division::fact(operation, operands).map(Fact::always)
             && !self.facts.contains(&fact)
         {
             self.facts.push(fact);
@@ -679,8 +788,10 @@ mod tests {
             ),
         ] {
             let rule = RuleSet::parse(&model, text).unwrap().rules.remove(0);
-            let semantics = Semantics::new(&model);
-            let mut question = Question::new(&model, &semantics, &rule).ok().unwrap();
+            let (semantics, help) = (Semantics::new(&model), Help::default());
+            let mut question = Question::new(&model, &semantics, &rule, &help)
+                .ok()
+                .unwrap();
             let value = question.unknown(32);
             question.values.insert("a".into(), value);
             question.assumptions.clear();
