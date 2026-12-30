@@ -150,6 +150,8 @@ Our code took this long on 29 December 2026, on a computer with other work. The 
 | Signed, each of the four cases | 0.01 to 0.07 s | 0.005 s |
 | Signed, all four cases in one question | 12 s | 9 to 10 s |
 
+**It makes some answers about wrong rules slower.** Six changed rules with a signed division went from "wrong" to "unknown" when the prover got the fact, with a limit of 5 seconds. Each was asked again three times, with and without the fact. Without it, all are found wrong in 0.3 to 1.2 seconds. With it, that takes 2 to 6.6 seconds, so three of the six are sometimes or always unknown after 5 seconds. With a limit of 60 seconds, all six are found wrong every time. The time goes into the comparisons of operands, which can now contain products, each with a limit of 2 seconds.
+
 ### Whole numbers
 
 Z3 sees a product of bits as a huge circuit, but knows the laws of arithmetic for whole numbers, which it calls `Int`. `whole::check` gets the same claims as `isa_spec::claim`, and gives the same answers.
@@ -286,18 +288,18 @@ On 29 December 2026, 580 of the 581 hand-written rules were proved, none was wro
 | toymixed | 71 | 0 |
 | toyshort | 57 | 0 |
 
-The same day, all 14402 changed rules of the eight ISAs were tried on the final code, with 5 seconds for the solver and each rule. The random inputs and the solver never disagreed:
+The same day, 14402 changed rules of the eight ISAs were tried, with 5 seconds for the solver and each rule. The results for toyflags, toymin and toyshort are from before the prover had [the fact about division](#the-fact-about-division). The random inputs and the solver never disagreed:
 
 | Answer | Changed rules |
 |---|---|
 | Refused before the proof | 1826 |
-| Wrong, and confirmed by the evaluator | 11880 |
+| Wrong, and confirmed by the evaluator | 11878 |
 | Can never apply | 4 |
 | Unsupported | 32 |
-| Unknown | 180 |
-| Still proved | 480 |
+| Unknown | 179 |
+| Still proved | 483 |
 
-The random tester found no mistake in the 480 either. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap, or swapped operands of an addition. No person has checked this. It shows no hole, but it is no proof that there is none.
+The random tester found no mistake in the 483 either. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap, or swapped operands of an addition. No person has checked this. It shows no hole, but it is no proof that there is none.
 
 Not built:
 
