@@ -811,8 +811,13 @@ fn finds_rewrites_that_lead_back_to_themselves() {
         // It ends at another rule, which is tried first.
         rule("a", "(rotl $a $b)", "(rotl $a $b)")
             + "select b\n (rotl $a $b)\n ADD rd=$dst ra=$a rb=$b\n",
-        // Nobody knows whether something that fails now would still lead back later.
+        // Something else fails first, for all constants or for some of them. The list
+        // refuses such a rewrite later, with the reason.
         rule("a", "(rotl $a $b)", "(or (mul $a $b) (rotl $a $b))"),
+        rule("a", "(rotl $a #c)", "(or (rotr $a #c) (rotl $a #c))")
+            + &*rule("b", "(rotr $a #c)", "(mul $a #c)")
+            + "select or\n (or $a $b)\n OR rd=$dst ra=$a rb=$b\n"
+            + "select mul\n (mul $a #c)\n if c == 7\n ADD rd=$dst ra=$a rb=$a\n",
     ] {
         assert_eq!(names(&text), [""; 0], "{text}");
     }
