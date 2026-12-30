@@ -51,6 +51,11 @@ select or_ri_lo_with_high_zero_in_split
   OR_RI_LO rs1=$t imm=1 rd=$dst
 
 ; proved
+select address_in_a_register_that_is_always_minus_1
+  (load32 $a)
+  LD_RM_ZERO rs1=$a rd=$dst
+
+; proved
 select symbol_21_bit
   (load32 (value @s))
   LD_SLS addr=@s rd=$dst
