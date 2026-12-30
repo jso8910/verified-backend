@@ -416,6 +416,45 @@ pub struct Test {
     pub excuse: Option<Excuse>,
 }
 
+/// Why a program failed.
+struct Failure {
+    error: String,
+    /// What it did in a second run without interrupts, if there was one.
+    without_interrupts: Option<Result<(), String>>,
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self {
+            error,
+            without_interrupts: None,
+        }
+    }
+}
+
+impl Failure {
+    fn message(&self) -> String {
+        let error = &self.error;
+        match &self.without_interrupts {
+            None => error.clone(),
+            Some(Ok(())) => format!("only with interrupts: {error}"),
+            Some(Err(same)) => format!("{error}\n  without interrupts: {same}"),
+        }
+    }
+
+    /// Whether every run failed in a listed way. One that works without interrupts
+    /// shows a mistake of ours that the list does not know.
+    fn is_known(&self, excuse: &Excuse) -> bool {
+        let is_listed = |error: &str| excuse.errors.iter().any(|known| has_text(error, known));
+        let is_same = match &self.without_interrupts {
+            None => true,
+            Some(Ok(())) => false,
+            Some(Err(error)) => is_listed(error),
+        };
+        is_same && is_listed(&self.error)
+    }
+}
+
 impl Test {
     /// Checks how the program ended.
     fn check(&self, exit: &Exit) -> Result<(), String> {
@@ -436,14 +475,12 @@ impl Test {
     }
 
     /// What to report about a result, if anything.
-    fn problem<T>(&self, result: &Result<T, String>) -> Option<String> {
+    fn problem<T>(&self, result: &Result<T, Failure>) -> Option<String> {
         match (result, &self.excuse) {
-            (Err(error), None) => Some(error.clone()),
+            (Err(failure), None) => Some(failure.message()),
             (Ok(_), Some(excuse)) => Some(format!("it works. {}", excuse.why)),
-            (Err(error), Some(excuse)) => {
-                let is_known = excuse.errors.iter().any(|known| has_text(error, known));
-                (!is_known).then(|| format!("another error than listed: {error}"))
-            }
+            (Err(failure), Some(excuse)) => (!failure.is_known(excuse))
+                .then(|| format!("another error than listed: {}", failure.message())),
             (Ok(_), None) => None,
         }
     }
@@ -483,7 +520,7 @@ fn bad_results_are_problems() {
             cycles: 0,
             executed: None,
         };
-        test.problem(&test.check(&exit))
+        test.problem(&test.check(&exit).map_err(Failure::from))
     };
     assert_eq!(problem(test(None, false), 0), None);
     assert_eq!(problem(test(Some(b"1\n2\n"), false), 0), None);
@@ -506,6 +543,35 @@ fn bad_results_are_problems() {
     }
     let works = Some("it works. Left out: a reason".to_owned());
     assert_eq!(problem(test(None, true), 0), works);
+    // The same must also happen without interrupts.
+    let twice = |is_listed, first: &str, second: Result<(), &str>| {
+        let failure = Failure {
+            error: first.to_owned(),
+            without_interrupts: Some(second.map_err(str::to_owned)),
+        };
+        test(None, is_listed).problem::<()>(&Err(failure))
+    };
+    let (known, new) = ("exit status 134", "the stack pointer is not aligned");
+    assert_eq!(twice(true, known, Err(known)), None);
+    assert_eq!(twice(true, known, Err("no such thing")), None);
+    for (first, second, message) in [
+        (known, Ok(()), format!("only with interrupts: {known}")),
+        (new, Ok(()), format!("only with interrupts: {new}")),
+        (
+            new,
+            Err(known),
+            format!("{new}\n  without interrupts: {known}"),
+        ),
+        (
+            known,
+            Err(new),
+            format!("{known}\n  without interrupts: {new}"),
+        ),
+    ] {
+        assert_eq!(twice(false, first, second), Some(message.clone()));
+        let other = format!("another error than listed: {message}");
+        assert_eq!(twice(true, first, second), Some(other));
+    }
 }
 
 /// The line of an error message that says most.
@@ -545,10 +611,10 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             Machine::Qemu(qemu) => (qemu.command, format!("{kind}-qemu")),
         };
         let found = in_parallel(&tests, |test| {
-            let objects = test.objects.as_ref()?;
+            let objects = test.objects.clone()?;
             // Two sets can have a program with the same name, and run at the same time.
             let name = format!("{prefix}-{}", test.name);
-            let program = try_link(tools, &name, objects, &library, test.options)?;
+            let program = try_link(tools, &name, &objects, &library, test.options)?;
             let run = |interrupts| {
                 let start = Instant::now();
                 let exit = machine.run(tools, &program, test.is_large, interrupts)?;
@@ -565,13 +631,11 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             // Google's compiler for Lanai reads below the stack pointer at the end of a
             // function, which only our own compilers must not do.
             let interrupts = tools.installed_clang.is_none();
-            match (run(interrupts), &machine) {
-                (Err(error), Machine::Simulator) if interrupts => Err(match run(false) {
-                    Ok(_) => format!("only with interrupts: {error}"),
-                    Err(same) => format!("{error}\n  without interrupts: {same}"),
-                }),
-                (result, _) => result,
-            }
+            run(interrupts).map_err(|error| Failure {
+                error,
+                without_interrupts: (interrupts && matches!(machine, Machine::Simulator))
+                    .then(|| run(false).map(|_| ())),
+            })
         });
         if let Machine::Simulator = machine {
             let quality = tests.iter().zip(&found).filter_map(|(test, result)| {
