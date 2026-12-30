@@ -1091,6 +1091,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026: Q271, a for all five points: [which programs count, and how the hidden half is chosen](decisions.md#test-programs), with two additions by vb-advisor that the designer saw. Also the plan for [a trial of a stochastic search](decisions.md#the-search-inside-a-run), an idea of the designer. About both, passed on by vb-advisor: "sure all sounds good"
 - 30 December 2026: Q272, 1 b and a for the others: [four details after the practice run](decisions.md#details-of-the-selection-harness), and what "nothing fits" means. Q273 a: [what counts as floating point](decisions.md#test-programs), which corrects Q271, because that question left out a fact. Passed on by vb-advisor: "Qs sound good"
 - 30 December 2026: Q274, 1 a, 2 a, 3 b (not as recommended) and 4 a: [details of the run with only the search](decisions.md#the-search-inside-a-run). Q275 a: [a refusal says only what is certain](decisions.md#details-of-the-selection-harness). Q276, all a: [limits of proofs with unknown values and cases](harnesses.md#intermediate-steps). Passed on by vb-advisor: "yes all good"
+- 30 December 2026: Q277, all a: [how the hidden half is chosen](decisions.md#test-programs), in detail. Passed on by vb-advisor: "ok that all sounds good". An additional rule in the designer's settings of Claude Code is not decided, so these stay as they are.
 
 ## 5. Merged pull requests
 
