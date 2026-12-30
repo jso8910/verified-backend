@@ -68,4 +68,16 @@ Now `vb prove` only prints its answers for an unseen ISA, and stores nothing.
 
 **Recommendation:** a.
 
-The next one is Q236.
+### Q236: may the prover tell the solver directly which registers a value cannot have?
+
+**Waits for it:** nothing yet. It would be a small change with its own review, after the joint version of phase A.
+
+The prover says which registers an operand can have: "register 0, or 1, or ... or 14". It follows that it is not register 15, ARM's program counter, but the solver does not use that early enough. The change says it once more in its own words: "not register 15". This follows from what is there already, so no additional rule can be proved wrongly by it.
+
+Source: measured by the agent that builds the search, in a trial copy on a busy computer, one run each. 30 ARM multiplications by a constant, which had no answer after 60 seconds, are proved in 0.3 to 0.4 seconds. All 636 hand-written rules keep their answers, except one of Lanai that was unknown and is now proved. The total time stays about the same. Not tried: the other tests of the prover, and other wrong rules.
+
+**Options:** (a) yes. (b) No, these 30 stay undecided.
+
+**Recommendation:** a.
+
+The next one is Q237.
