@@ -130,6 +130,7 @@ The prover assumes these facts. Generated C++, LLVM or the linker must make them
 - The first and the last value of a rule are less than 2 GB apart. [Why](decisions.md#the-stack-pointer-inside-a-rule).
 - Both are aligned to the number of the ABI. The compiler keeps this in every function. The simulator [checks it after every instruction](simulator.md#the-stack-pointer) in the tests. Hand-written assembly must keep the stack pointer aligned too, also between two instructions.
 - On an ISA whose calls push the return address, such as Lanai, each of the two can also be the pushed bytes below an aligned address. Only then, a step between them may be like that too, but [never two different ones after another](prover.md#the-stack-pointer-between-two-instructions).
+- There, the compiler asks only for a distance that fits the start: from an unaligned value to an aligned one, or back. The proof does not check this. A rule whose first and last value are both unaligned is allowed, because its distance is wrong and not one of its steps. The code for stack frames ensures the right distance, and the simulator tests it after every instruction. It is not proved.
 
 ### Why proved rules also work together
 

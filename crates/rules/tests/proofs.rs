@@ -377,6 +377,14 @@ fn steps_after_a_push() {
             unsafe_steps(&steps(is_down, 0, sign * first));
         }
     }
+    // From an unaligned start, two steps of 8 also end at an unaligned value. Then the
+    // whole distance is wrong, not a step, so the rule stays. It is right from an
+    // aligned start, and no rule can know which one it has.
+    for (total, name) in [(16, "ADD_RI_LO"), (-16, "SUB_RI_LO")] {
+        let step = format!("{name} rd=sp rs1=sp imm=8");
+        let rule = format!("select steps\n (add sp {total}) -> sp\n {step}\n {step}");
+        passes(lanai(), &rule);
+    }
 }
 
 /// Whether a result may be in the stack pointer is never a guess.
