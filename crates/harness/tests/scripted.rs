@@ -1423,11 +1423,124 @@ fn replaces_and_removes_exactly_the_named_rules() {
 }
 
 /// Exactly at a limit, everything still works.
+/// Running instructions proves nothing. So it adds no rule, and the log has no proof.
+#[test]
+fn runs_instructions_on_given_values() {
+    let folder = folder("run_given");
+    let run = start(model("toymin"), &folder);
+    let call = |arguments: Value| {
+        let answer = run.call_json("a", "check", &arguments)?;
+        Ok::<_, String>(serde_json::to_value(answer).unwrap())
+    };
+    let text = "ADD rd=$t ra=$a rb=$b\nLW rd=$dst ra=$t imm=c";
+    let given = json!({
+        "instructions": text,
+        "values": { "$a": "0x100", "$b": -4, "#c": 4 },
+        "memory": { "0x100": "78 56 34 12" },
+    });
+    assert_eq!(
+        call(json!({ "run": given })).unwrap(),
+        json!({ "steps": [
+            "1 ADD: reads $a=0x100, $b=0xfffffffc, $t: unknown -> 0xfc",
+            "2 LW: reads $t=0xfc, $dst: unknown -> 0x12345678, loads 78 56 34 12 at 0x100",
+        ] })
+    );
+    let last = fs::read_to_string(log(&folder)).unwrap();
+    let last = last.lines().last().unwrap().to_owned();
+    assert!(
+        last.contains(r#""proofs":[]"#) && last.contains(r#""stack_pointer":[]"#),
+        "{last}"
+    );
+    assert!(names(&run).is_empty());
+
+    let with = |key: &str, value: Value| {
+        let mut given = given.clone();
+        given[key] = value;
+        json!({ "run": given })
+    };
+    for (arguments, expected) in [
+        (json!({}), "give either `rules` or `run`"),
+        (
+            json!({ "rules": ADD, "run": given }),
+            "give either `rules` or `run`",
+        ),
+        (json!({ "run": text }), "invalid type"),
+        (
+            json!({ "run": { "values": {} } }),
+            "missing field `instructions`",
+        ),
+        (
+            with("registers", json!({ "$a": "r1" })),
+            "unknown field `registers`",
+        ),
+        (
+            with("values", json!({ "$a": 1.5 })),
+            "must be a whole number, or a text such as",
+        ),
+        (
+            with("values", json!({ "$a": "five" })),
+            "`$a`: `five` is no number",
+        ),
+        (
+            with("values", json!({ "$a": "--1" })),
+            "`$a`: `--1` is no number",
+        ),
+        (
+            with("values", json!({ "$a": "-+1" })),
+            "`$a`: `-+1` is no number",
+        ),
+        (
+            with("values", json!({ "$a": 1 })),
+            "these values are missing: #c, $b",
+        ),
+        (
+            with("memory", json!({ "-4": "00" })),
+            "an address cannot be negative",
+        ),
+        (
+            with("instructions", json!("NOTHING rd=$a")),
+            "no instruction form `NOTHING`",
+        ),
+        // A rule is no list of instructions.
+        (
+            with("instructions", json!(ADD)),
+            "no instruction form `select`",
+        ),
+    ] {
+        let error = call(arguments.clone()).unwrap_err();
+        assert!(error.contains(expected), "{arguments}: {error}");
+    }
+    let lines = |count| vec!["ADD rd=$a ra=$a rb=$b"; count].join("\n");
+    let most = call(with("instructions", json!(lines(50)))).unwrap();
+    assert_eq!(most["steps"].as_array().unwrap().len(), 50);
+    let error = call(with("instructions", json!(lines(51)))).unwrap_err();
+    assert!(error.contains("51 instructions, and at most 50"), "{error}");
+    assert_eq!(limit(&folder), Some(Limit::RunInstructions));
+    let error = call(with("memory", json!({ "0": "00 ".repeat(30_000) }))).unwrap_err();
+    assert!(error.contains("bytes, and at most 65536"), "{error}");
+    assert_eq!(limit(&folder), Some(Limit::SubmissionBytes));
+    let huge = json!({ "0": "00 ".repeat(50_000) });
+    let error = call(with("memory", huge)).unwrap_err();
+    assert!(error.contains("at most 131072"), "{error}");
+    assert_eq!(limit(&folder), Some(Limit::CallBytes));
+    // With the usual limits, a call is too long before its answer is.
+    let short = Settings {
+        shown_characters: 100,
+        ..settings()
+    };
+    let short = Run::start(model("toymin"), &folder.join("short"), RUN, short).unwrap();
+    let error = short.call_json("a", "check", &json!({ "run": given }));
+    let error = error.unwrap_err();
+    assert!(error.contains("characters, and at most 100 are"), "{error}");
+    assert!(names(&run).is_empty());
+}
+
 #[test]
 fn refuses_what_is_over_a_limit() {
     let known = settings();
     assert_eq!(known.submission_bytes, 65_536);
     assert_eq!(known.submission_rules, 50);
+    assert_eq!(known.run_instructions, 50);
     assert_eq!(known.report_characters, 10_000);
     assert_eq!(known.calls_at_once, 4);
     assert_eq!(known.call_bytes, 131_072);
@@ -1817,6 +1930,7 @@ fn no_agent_sees_a_time_or_a_method() {
             Ok(Answer::Entry(_)) => "entry",
             Ok(Answer::Instructions(_)) => "instructions",
             Ok(Answer::Check(_)) => "check",
+            Ok(Answer::Ran(_)) => "ran",
             Ok(Answer::Change(changed)) if changed.is_done => "change",
             Ok(Answer::Change(_)) => "refusal",
             Ok(Answer::Report(_)) => "report",
@@ -1857,6 +1971,9 @@ fn no_agent_sees_a_time_or_a_method() {
         );
         assert!(answer.contains("no answer in time"), "{answer}");
     }
+
+    let given = json!({ "instructions": "ADDI rd=$b rs1=$a imm=1", "values": { "$a": 1 } });
+    ask(&run, "check", json!({ "run": given }));
 
     let slow = model_within("toymin", Duration::ZERO);
     let run = start_alone(slow, &folder.join("list"));
@@ -1903,6 +2020,7 @@ fn no_agent_sees_a_time_or_a_method() {
         "entry",
         "error",
         "instructions",
+        "ran",
         "refusal",
         "report",
         "work list",
@@ -2025,7 +2143,10 @@ fn the_log_has_everything() {
     let run = start_alone(model, &folder);
     let answer = add(&run, "a", &[ADD]);
     let _ = run.call_json("b", "submit", &json!({ "text": 5 }));
-    let arguments = harness::tools::CheckArguments { rules: "?".into() };
+    let arguments = harness::tools::CheckArguments {
+        rules: Some("?".into()),
+        run: None,
+    };
     let error = run.call("b", Call::Check(arguments)).unwrap_err();
     let lines = fs::read_to_string(log(&folder)).unwrap();
     let lines: Vec<Value> = lines
