@@ -597,6 +597,18 @@ Given on 29 December 2026 at 18:50, in two messages:
 >
 > ie 3 writing agents
 
+### The final tests of #29
+
+Given on 29 December 2026 at about 19:07, word for word:
+
+> Final tests of #29, so that nothing runs twice:
+> - Before the merge, once on the final commit: mc on toyshort, OpenRISC and ARM, cargo test, and 8 of the 24 random sets, spread over the ISAs that they use.
+> - Do not run the comparison of the list with the compiler separately on these three ISAs, because mc already contains it.
+> - Directly after the merge: mc on the other five ISAs, which contains their comparison, and the other 16 random sets. If one of them fails, correct it before the next merge that changes the C++ templates or the work list.
+> - If only documentation or comments change after the tests, do not repeat them.
+>
+> These tests go first in the queue (VB_FIRST=1). The measurements of the costs of #36 can wait, because it is already merged. The mc runs of #36 on main go on, but if an ISA has not started yet when #29 merges, run it only once, with both changes.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
