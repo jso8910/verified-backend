@@ -1,5 +1,4 @@
 //! Proofs in steps: helper facts of an agent, and what must never happen with them.
-#[allow(dead_code)]
 mod common;
 
 use std::time::Duration;
@@ -341,6 +340,22 @@ fn a_use_hides_nothing() {
             is_wrong(&alone, "");
             is_wrong(&prove(model, &rule, &format!("{proof}{uses}")), "");
         });
+    }
+}
+
+/// The prover checks this itself, whoever has read the steps.
+#[test]
+fn steps_of_another_rule_are_refused() {
+    let rule = "rewrite r\n (mul $a $b)\n (mul $b $a)";
+    for (proof, expected) in [
+        (REMU_PROOF, "the steps are for remu, and not for r"),
+        (
+            "proof r\n  fact f $x\n    1\n  use f $c",
+            "the rule has no value `$c`",
+        ),
+    ] {
+        let error = prove_changed(toymin(), rule, proof, LIMIT, |_| {}).unwrap_err();
+        assert_eq!(error, expected);
     }
 }
 
