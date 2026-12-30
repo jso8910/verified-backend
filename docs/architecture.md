@@ -29,6 +29,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
 | Work list | `crates/rules/src/select.rs` | [Work list](work-list.md) | A first version |
+| Which registers the compiler may choose | | [Register choices](register-choices.md) | The description. Its checks are being built. |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
 | LLM harnesses | | [Harnesses](harnesses.md) | Not built |
 | Instruction costs | `isa-spec`, `crates/sim` | [Instruction costs](instruction-costs.md) | Tables and simulator built. Rules do not use them yet. |
