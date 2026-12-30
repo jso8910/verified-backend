@@ -43,6 +43,9 @@ fn a_linked_c_program_runs() {
     let output = String::from_utf8(exit.output).unwrap();
     assert_eq!(output, include_str!("../data/program.out"));
     assert_eq!(exit.status, 42);
+    // Added up separately from the text of each instruction that ran and the table
+    // in docs/instruction-costs.md.
+    assert_eq!((exit.steps, exit.cycles), (395, 644));
 
     // The program is unchanged by the first run.
     assert_eq!(program.run(exit.steps).unwrap().steps, exit.steps);
