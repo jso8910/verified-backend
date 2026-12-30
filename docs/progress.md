@@ -141,7 +141,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None is open.
+Q280 to Q293 are open, all about [phase C](next-steps.md#6-optimization-harness). No work of phase B waits for them. The plan for phase C follows after the answers.
 
 ## 3. Instructions
 
