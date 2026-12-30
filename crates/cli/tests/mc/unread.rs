@@ -147,11 +147,11 @@ pub fn check(model: &TargetModel, tools: &Tools) {
         let name = format!("unread{level}.ll");
         let program = run::compile(model, tools, &name, &source, &arguments, &library);
         let mut caller = program.caller();
-        for [a, b, c, n] in [[1, 2, 7, 9], [2, 1, 7, 9], [u32::MAX, 0, 5, 1]] {
-            let one = |i| if a < b { c } else { i };
+        for [a, b, n] in [[1, 2, 9], [2, 1, 9], [u32::MAX, 0, 1]] {
+            let one = |i| if a < b { 7 } else { i };
             let expected = (0..n).fold(0_u32, |sum, i| sum.wrapping_add(one(i)));
-            let found = run::call(&program, &mut caller, "compare", &[a, b, c, n]);
-            assert_eq!(found[0], expected, "{level}: {a} {b} {c} {n}");
+            let found = run::call(&program, &mut caller, "compare", &[a, b, n]);
+            assert_eq!(found[0], expected, "{level}: {a} {b} {n}");
         }
     }
     println!("registers that nobody reads are marked, and additions leave a loop");

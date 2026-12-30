@@ -1,6 +1,12 @@
 //! Compiles random functions, runs them in the simulator, and compares the
 //! results with the same calculations in Rust.
-use std::{collections::HashSet, fmt::Write, fs, ops::Range, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt::Write,
+    fs,
+    ops::Range,
+    path::PathBuf,
+};
 
 use ::rules::Rule;
 use emit::names;
@@ -651,7 +657,7 @@ fn check_use(model: &TargetModel, tools: &Tools, library: &[PathBuf], rule: &Rul
         let found = run::call(&program, &mut program.caller(), "sum", &[24]);
         assert_eq!(found[0], 24 + 1000, "{arguments:?}");
         let object = ElfFile::read(&tools.path(&format!("{name}.o")));
-        rules::count_uses(model, rule, &object.text)
+        rules::count_uses(model, rule, &BTreeMap::new(), &object.text)
     };
     compile("-O2", &[option]);
     // At -O2, LLVM deletes a comparison that nothing reads.

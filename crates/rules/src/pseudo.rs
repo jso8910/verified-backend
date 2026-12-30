@@ -176,6 +176,14 @@ impl Pseudo {
             Place::Virtual(name) => Some(slots.index(name)),
             Place::Fixed(_) => None,
         };
+        let mut fixed = rule.sequence(model).uses;
+        rule.pattern.visit(&mut |node| {
+            if let Node::Fixed(register) = node
+                && !fixed.contains(register)
+            {
+                fixed.push(*register);
+            }
+        });
         let mut temp_num = 0usize;
         let mut tied_inputs = vec![false; slots.inputs];
         for &rep in &out_reps {
@@ -201,6 +209,8 @@ impl Pseudo {
             }
             // LLVM gives tied operands one register, and other operands of
             // the instruction another one. So a copy does no harm then.
+            // A register that LLVM does not allocate, such as the stack pointer, is only
+            // chosen by `Rules.cpp`, which checks `overlaps`.
             let is_overwritten = |overlap: &Overlap| {
                 let is_read = match &overlap.other {
                     Place::Virtual(_) => slot_of(&overlap.other) < Some(slots.inputs),
@@ -235,14 +245,13 @@ impl Pseudo {
                     keep_apart(place(slot), &copied);
                 }
             }
-            let tied_place = tied_to.map(place);
-            rule.pattern.visit(&mut |node| {
-                if let Node::Fixed(register) = node
-                    && tied_place.is_some()
-                {
-                    keep_apart(Place::Fixed(*register), &tied_place);
+            // The copy destroys a fixed register for all instructions that read its value
+            // from before the rule, also if the pattern does not name it.
+            if let Some(tied_place) = tied_to.map(place) {
+                for register in &fixed {
+                    keep_apart(Place::Fixed(*register), &Some(tied_place.clone()));
                 }
-            });
+            }
             outs.push(PseudoOut {
                 name,
                 candidates: group_cands[rep].clone(),

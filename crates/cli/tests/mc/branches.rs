@@ -2,6 +2,7 @@
 //! limit. The assembler reports those that cannot reach their target.
 use std::fmt::Write;
 
+use emit::names;
 use model::{Destination, TargetModel};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
@@ -41,6 +42,104 @@ fn function(name: &str, constants: &[u32], stores: usize) -> String {
     writeln!(text, "link{}:", constants.len()).unwrap();
     text += &"  store volatile i32 %x, ptr @memory\n".repeat(stores);
     text + "  ret i32 2\nfar:\n  ret i32 1\n}\n"
+}
+
+/// LLVM turns a branch around if its target is too far away, or if this saves a
+/// jump. `-O0` leaves the first comparison of two alone.
+pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
+    let store = "  store volatile i32 %x, ptr @memory\n";
+    let function = |name: &str, condition: &str| {
+        let stores = store.repeat(200);
+        format!(
+            "define i32 @{name}(i32 %x, i32 %y) {{\n{condition}\
+             \x20 br i1 %c, label %yes, label %no\n\
+             no:\n{stores}  ret i32 0\nyes:\n  ret i32 1\n}}\n"
+        )
+    };
+    let nested = |inner: &str, outer: &str| {
+        format!(
+            "  %i = icmp {inner} i32 %x, %y\n  %w = zext i1 %i to i32\n  \
+             %c = icmp {outer} i32 %w, 0\n"
+        )
+    };
+    let moved = |comparison: &str, constant: i32| {
+        format!("  %m = add i32 %x, 85\n  %c = icmp {comparison} i32 %m, {constant}\n")
+    };
+    type Expected = fn(i32, i32) -> bool;
+    let cases: [(&str, String, Expected); 10] = [
+        ("lts_is_0", nested("slt", "eq"), |x, y| x >= y),
+        ("ges_is_not_0", nested("sge", "ne"), |x, y| x >= y),
+        ("ges_is_0", nested("sge", "eq"), |x, y| x < y),
+        ("lts_is_not_0", nested("slt", "ne"), |x, y| x < y),
+        ("ne_is_0", nested("ne", "eq"), |x, y| x == y),
+        ("ne_is_not_0", nested("ne", "ne"), |x, y| x != y),
+        ("moved_eq_7", moved("eq", 7), |x, _| x + 85 == 7),
+        ("moved_ne_7", moved("ne", 7), |x, _| x + 85 != 7),
+        ("moved_eq_0", moved("eq", 0), |x, _| x + 85 == 0),
+        ("moved_ne_0", moved("ne", 0), |x, _| x + 85 != 0),
+    ];
+    let functions = cases.iter().map(|(name, text, _)| function(name, text));
+    let functions: String = functions.collect();
+    let ir = format!("@memory = global i32 0\n{functions}");
+    let mut failures = vec![];
+    for level in ["-O0", "-O2"] {
+        let arguments = [level, "-verify-machineinstrs"];
+        let name = format!("opposites{level}.ll");
+        let program = run::compile(model, tools, &name, &ir, &arguments, &[]);
+        let mut caller = program.caller();
+        for (name, _, expected) in &cases {
+            for [x, y] in [[1, 2], [2, 1], [3, 3], [-1, 1], [-78, 0], [-85, 0]] {
+                let found = run::call(&program, &mut caller, name, &[x as u32, y as u32])[0];
+                if found != u32::from(expected(x, y)) {
+                    failures.push(format!("{level}: {name}({x}, {y}) = {found}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    if isa == "toyshort" {
+        let input = tools.path("opposites-O0.ll");
+        let run = tools.llc(&["-O0", "-stop-after=branch-relaxation", "-o", "-"], &input);
+        run.succeeded();
+        let functions: Vec<_> = run.output.split("\nname:").skip(1).collect();
+        for (name, rule) in [
+            ("lts_is_0", "branch_lts_is_0"),
+            ("ges_is_not_0", "branch_ges_is_not_0"),
+            ("ne_is_0", "branch_ne_is_0"),
+            ("moved_eq_7", "branch_moved_eq"),
+            ("moved_eq_0", "branch_moved_ne"),
+            ("moved_ne_0", "branch_moved_eq"),
+        ] {
+            let function = functions.iter().find(|f| {
+                let first = f.lines().next().unwrap();
+                first.trim() == name
+            });
+            let opcode = names::pseudo(rule) + " ";
+            assert!(
+                function.unwrap().contains(&opcode),
+                "{name}: {}",
+                run.output
+            );
+        }
+    }
+    // No program has a branch without any operand besides the label.
+    if isa == "rv32im" {
+        let [zero, not_zero] = ["branch_sp_is_0", "branch_sp_is_not_0"].map(names::pseudo);
+        let mir = format!(
+            "---\nname: f\nbody: |\n  bb.0:\n    successors: %bb.1, %bb.2\n    \
+             {zero} %bb.1, implicit $r_sp\n    JUMP %bb.2\n  bb.1:\n    successors: %bb.2\n    \
+             $r_a0 = COPY $r_a1\n  bb.2:\n    KILL $r_a0\n...\n"
+        );
+        let input = tools.write("opposite.mir", &mir);
+        let run = tools.llc(&["-run-pass=branch-folder", "-o", "-"], &input);
+        run.succeeded();
+        assert!(
+            run.output.contains(&format!("{not_zero} %bb.2")),
+            "{}",
+            run.output
+        );
+    }
 }
 
 pub fn check(model: &TargetModel, tools: &Tools) {

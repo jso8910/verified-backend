@@ -1,0 +1,4 @@
+# The unseen test ISA is off limits for everybody who develops the tool (AGENTS.md). With this line,
+# `git grep`, `git diff`, `git show` and `git log -p` do not print the content of its files.
+# The author and the reviewer of its specification see changes with `--text`.
+**/unseen-isa/** binary

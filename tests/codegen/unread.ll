@@ -32,14 +32,14 @@ exit:
 
 ; A comparison whose result is a number. Its rule can pass a flag, or it becomes
 ; a branch, which must stay.
-define i32 @compare(i32 %a, i32 %b, i32 %c, i32 %n) {
+define i32 @compare(i32 %a, i32 %b, i32 %n) {
 entry:
   br label %loop
 loop:
   %i = phi i32 [ 0, %entry ], [ %next, %loop ]
   %sum = phi i32 [ 0, %entry ], [ %new, %loop ]
   %less = icmp ult i32 %a, %b
-  %x = select i1 %less, i32 %c, i32 %i
+  %x = select i1 %less, i32 7, i32 %i
   %new = add i32 %sum, %x
   %next = add i32 %i, 1
   %more = icmp ne i32 %next, %n
