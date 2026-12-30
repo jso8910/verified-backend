@@ -580,7 +580,12 @@ fn a_copy_to_a_register_that_is_always_0() {
         |pattern: &str| format!("select it\n {pattern} -> r5\n CMOVZ rd=$a -> r0 rs1=$b rs2=$b");
     let toy = (machine, abi);
     passes(toy.clone(), &rule("(add $b (and $a 0))"));
-    refused_by_tester(&toy, &rule("(add $a $b)")).unwrap();
+    // It is wrong in both ways.
+    let tested = toy.clone().with(|model| {
+        let set = RuleSet::parse(model, &rule("(add $a $b)")).unwrap();
+        test(model, &set.rules[0], RUNS)
+    });
+    assert!(matches!(tested, Err(Failure::Example(_))), "{tested:?}");
     is_wrong(answer(toy, &rule("(add $a $b)")), &["$a = "]);
 }
 
