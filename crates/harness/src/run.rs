@@ -553,14 +553,17 @@ impl<'m> Run<'m> {
             let text = format!("{title}\n\n{}\n", missing.join("\n"));
             files.insert("INCOMPLETE.txt".into(), text);
         }
-        if !matches!(state.history.end, Some(End::Finished)) {
+        // Stopping again without anything new leaves the log as it is.
+        let has_new_files = state.history.written.last() != Some(&files);
+        let is_finished = matches!(state.history.end, Some(End::Finished));
+        if !is_finished && (is_last || has_new_files) {
             state.record(self.model, Event::ProvedAgain(questions))?;
         }
         let is_new = is_last && state.history.end.is_none();
         if is_new {
             state.record(self.model, Event::Ending)?;
         }
-        if !is_last && state.history.written.last() != Some(&files) {
+        if !is_last && has_new_files {
             let files = files.clone();
             state.record(self.model, Event::Writing { files })?;
         }
@@ -572,7 +575,7 @@ impl<'m> Run<'m> {
             }
             return Err(error);
         }
-        if is_last && !matches!(state.history.end, Some(End::Finished)) {
+        if is_last && !is_finished {
             state.record(self.model, Event::Finished)?;
         }
         Ok(missing)
