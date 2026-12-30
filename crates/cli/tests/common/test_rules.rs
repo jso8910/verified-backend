@@ -22,6 +22,42 @@ pub const CONDITIONAL: &str = "test_branch_ne_zero";
 /// Needs a register for the address, where the usual rule needs none.
 pub const THROUGH_REGISTER: &str = "test_store_through_register";
 
+/// Branches after a sum with 80 or 81, which no hand-written rule needs. The first two
+/// share a pseudo-instruction, but the second one is longer, so it reaches less far. The
+/// last two are also opposites, but need an additional register only once, so they have
+/// different pseudo-instructions.
+pub const SHARING: [&str; 2] = ["test_branch_short_eq", "test_branch_long_ne"];
+pub const NOT_SHARING: [&str; 2] = ["test_branch_plain_eq", "test_branch_register_ne"];
+const BRANCHES: &str = "
+select test_branch_short_eq
+  (branch (eq (add $a 80) #c) @l)
+  ADDI rd=$a -> $sum imm=80
+  CMPI rs=$sum imm=c
+  BEQ target=@l
+
+select test_branch_long_ne
+  (branch (ne (add $a 80) #c) @l)
+  ADDI rd=$a -> $sum imm=80
+  CMPI rs=$sum imm=1
+  CMPI rs=$sum imm=2
+  CMPI rs=$sum imm=3
+  CMPI rs=$sum imm=c
+  BNE target=@l
+
+select test_branch_plain_eq
+  (branch (eq (add $a 81) #c) @l)
+  ADDI rd=$a -> $sum imm=81
+  CMPI rs=$sum imm=c
+  BEQ target=@l
+
+select test_branch_register_ne
+  (branch (ne (add $a 81) #c) @l)
+  ADDI rd=$a -> $sum imm=81
+  MOVI rd=$other imm=c
+  CMP rs=$sum rb=$other
+  BNE target=@l
+";
+
 /// The constants of every calculation.
 const NAMES: [&str; 2] = ["c", "d"];
 
@@ -236,7 +272,7 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
          ADDI rd=$t -> $u imm=c\n  SW rs=$v imm=0 rb=$u\n"
     );
     set.rules
-        .extend(RuleSet::parse(model, &text).unwrap().rules);
+        .extend(RuleSet::parse(model, &(text + BRANCHES)).unwrap().rules);
     let ordered = set.by_priority(model).unwrap();
     let position = |name| ordered.iter().position(|rule| rule.name == name).unwrap();
     assert!(position(CONDITIONAL) < position(OPPOSITE));

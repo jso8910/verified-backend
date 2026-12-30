@@ -989,15 +989,42 @@ mod tests {
                 "BF target=@l",
             ),
         ];
-        let rules = marked(&model, &rules.concat());
+        // Rules with a result, which only describe what can be told apart.
+        let value = |name: &str, first: &str| {
+            format!(
+                "select {name}\n (maxu $a $b)\n {first} rd=$t ra=$a rb=$b\n \
+                 ADD rd=$s ra=$t rb=$b\n SFEQ ra=$s rb=$b\n CMOV rd=$dst ra=$s rb=$b\n\n"
+            )
+        };
+        let values = [
+            value("value", "XOR"),
+            value("same_value", "AND"),
+            // The manual leaves a division by 0 open, so LLVM must not run it early.
+            value("effect", "DIVU"),
+            // Its result cannot be in the stack pointer.
+            value("class", "XOR"),
+        ];
+        let mut rules = marked(&model, &[rules.concat(), values.concat()].concat());
+        let class = rules.rules.iter_mut().find(|rule| rule.name == "class");
+        class.unwrap().moves_sp = Some(StackPointer::MustNot);
         let pseudos = super::pseudos(&model, &rules).unwrap();
         let of = |name: &str| &pseudos[name];
+        assert_eq!(of("value").opcode, of("same_value").opcode);
         for same in ["opposite", "other_number", "longer"] {
             assert_eq!(of("base").opcode, of(same).opcode, "{same}");
         }
         assert_eq!(of("base").bytes, 12);
         assert_eq!(of("longer").bytes, 16);
-        let others = ["base", "load", "flags", "constant", "stack_pointer"];
+        let others = [
+            "base",
+            "load",
+            "flags",
+            "constant",
+            "stack_pointer",
+            "value",
+            "effect",
+            "class",
+        ];
         let different: HashSet<_> = others.map(|name| &of(name).opcode).into_iter().collect();
         assert_eq!(different.len(), others.len(), "{pseudos:?}");
         // The table has the shared opcode, and the size of each rule.
