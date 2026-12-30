@@ -10,6 +10,8 @@ mod forms;
 mod frames;
 mod operations;
 mod relocations;
+#[path = "../common/rule_queries.rs"]
+mod rule_queries;
 mod rules;
 mod run;
 mod select;
@@ -27,7 +29,7 @@ struct Target<'a> {
     isa: &'a str,
     model: &'a TargetModel<'a>,
     machine_number: u16,
-    tools: &'a Tools,
+    tools: &'a Tools<'a>,
 }
 
 fn with_target(check: impl FnOnce(&Target)) -> Result<()> {

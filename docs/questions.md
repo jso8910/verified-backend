@@ -8,6 +8,6 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-None at the moment.
+No question is open.
 
-The next one is Q170.
+The next one is Q195.
