@@ -484,7 +484,8 @@ mod tests {
         let folder = crate::common::folder("process_blocked");
         fs::create_dir_all(&folder).unwrap();
         let program = folder.join("prints-blocked.sh");
-        fs::write(&program, "#!/bin/sh\ngrep SigBlk /proc/$$/status\n").unwrap();
+        // `self` is grep. The shell sometimes blocks signals for a moment while it starts grep.
+        fs::write(&program, "#!/bin/sh\ngrep SigBlk /proc/self/status\n").unwrap();
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
         fs::set_permissions(&program, mode).unwrap();
         // Only for this thread, which ends with the test.
@@ -493,7 +494,6 @@ mod tests {
         let Next::Line(line) = process.next(LAST_OUTPUT) else {
             panic!("it prints a line")
         };
-        // The shell blocks other signals for itself.
         assert!(!has_interrupt(&line, "SigBlk:").unwrap(), "{line}");
         // The runner itself is as before.
         assert!(
