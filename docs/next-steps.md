@@ -141,7 +141,7 @@ An idea of the designer from 29 December 2026, for the plan of this step. Not de
 
 **Benefit:**
 - One such rule helps all programs and works with every selection rule. On RV32IM, `x * 10` costs 4 cycles today: 1 for the constant and [3 for the multiplication](instruction-costs.md). `(x << 3) + (x << 1)` costs 3. On ARM, one instruction can shift and add, so the gain is larger.
-- The agent decides which pattern is worth it, and the tool finds the constants. LLMs often make mistakes with those.
+- The agent decides which pattern is worth it, and the tool finds the constants. So the LLM does not have to calculate them.
 - It helps only where LLVM does not do the same already. Nobody has measured how often the visible programs have such places. This should come first, with a few hand-written rules.
 
 **What LLVM does already,** read in LLVM 23.1.7:
