@@ -10,7 +10,7 @@ use isa_spec::{
     instruction_semantics::{
         Effect, Expr, OperandRef, Register, add, and_expr, constant, equal, extract,
         fixed_register, not_expr, read_fixed_register, read_memory, read_register_field,
-        register_field, select, sub,
+        register_field, select, sub, xor_expr,
     },
     semantic_matching::MachineState,
 };
@@ -181,42 +181,42 @@ fn registers_that_need_two_values() {
     );
 
     // The way out. The instruction also changes its register in place if all of
-    // them are the same value.
-    let difference = |implicit: Option<Register>| {
+    // them are the same value. These use XOR, which the solver decides fast.
+    let all_bits = |implicit: Option<Register>| {
         let (mut machine, abi) = toymin();
         let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
         let old = match implicit {
-            Some(register) => sub(old, read_fixed_register(register, 4, 32)),
+            Some(register) => xor_expr(old, read_fixed_register(register, 4, 32)),
             None => old,
         };
-        let result = Effect::write_register(register_field("rd"), sub(sub(old, a), b));
+        let result = Effect::write_register(register_field("rd"), xor_expr(xor_expr(old, a), b));
         instruction(&mut machine, "add").effects = vec![result];
         (machine, abi)
     };
     fails(
-        difference(None),
-        "select wrong\n (sub (sub $a r5) $b) -> r5\n ADD rd=$a -> r5 ra=r5 rb=$b",
+        all_bits(None),
+        "select wrong\n (xor (xor $a r5) $b) -> r5\n ADD rd=$a -> r5 ra=r5 rb=$b",
         old,
     );
     passes(
-        difference(None),
+        all_bits(None),
         "select copied
-          (sub (sub $a r5) $b) -> r5
+          (xor (xor $a r5) $b) -> r5
           ORI rd=$old ra=r5 imm=0
           ADD rd=$a -> r5 ra=$old rb=$b
 
         select same
-          (sub (sub r5 r5) $b) -> r5
+          (xor (xor r5 r5) $b) -> r5
           ADD rd=r5 -> r5 ra=r5 rb=$b",
     );
 
     // If the instruction reads the register by itself, only its result can move.
-    let by_itself = || difference(Some(Register(5)));
+    let by_itself = || all_bits(Some(Register(5)));
     let reason = "`ADD`: `rd` replaces the value of `r5`, which the instruction needs without an \
                   operand for it. \
                   Write a new value instead, as in `rd=$a -> $new`, and copy `$new` to `r5` in an \
                   instruction after it";
-    let pattern = "(sub (sub (sub $a r5) $b) $c) -> r5";
+    let pattern = "(xor (xor (xor $a r5) $b) $c) -> r5";
     fails(
         by_itself(),
         &format!("select wrong\n {pattern}\n ADD rd=$a -> r5 ra=$b rb=$c"),
@@ -230,8 +230,12 @@ fn registers_that_need_two_values() {
               ADD rd=$a -> $new ra=$b rb=$c
               ORI rd=r5 ra=$new imm=0
 
+            select elsewhere
+              (xor (xor (xor $a r5) $b) $c)
+              ADD rd=$a -> $dst ra=$b rb=$c
+
             select same
-              (sub (sub (sub r5 r5) $b) $c) -> r5
+              (xor (xor (xor r5 r5) $b) $c) -> r5
               ADD rd=r5 -> r5 ra=$b rb=$c"
         ),
     );
@@ -289,6 +293,46 @@ fn registers_that_are_free() {
     let rule = "(add (add $a (and (divu 1 (xor r5 $a)) 0)) $b)\n ADD rd=$dst ra=$a rb=$b";
     try_rule(toy, "$a in r5", rule);
     assert!(proved.is_empty(), "wrong rules are proved: {proved:#?}");
+}
+
+/// The first ADD is wrong if `$b` is in r5. After it, r5 has the value again that the
+/// rule means. Without that, the evaluator would find these counterexamples right.
+#[test]
+fn counterexamples_with_fixed_registers() {
+    let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
+    let toy = |xor: Effect| {
+        let (mut machine, abi) = toymin();
+        let is_r5 = equal(number_of("ra"), constant(5, 4));
+        let taken = sub(old.clone(), add(a.clone(), b.clone()));
+        let sum = select(is_r5, sub(constant(0, 32), b.clone()), taken);
+        instruction(&mut machine, "add").effects =
+            vec![Effect::write_register(register_field("rd"), sum)];
+        instruction(&mut machine, "xor").effects = vec![xor];
+        (machine, abi)
+    };
+    let same = || sub(a.clone(), b.clone());
+    // The last instruction reads r5 by itself.
+    let r5 = read_fixed_register(Register(5), 4, 32);
+    let reads = Effect::write_register(register_field("rd"), add(sub(r5, old.clone()), same()));
+    is_wrong(
+        answer(
+            toy(reads),
+            "select wrong\n (add (add $b $b) (and r5 0))\n ORI rd=$z ra=r5 imm=0\n \
+             ADD rd=$z -> $u ra=$b rb=$b\n XOR rd=$u -> $dst ra=$b rb=$b",
+        ),
+        &["$b in r5"],
+    );
+    // It writes r5 by itself.
+    let sum = add(old.clone(), add(a.clone(), b.clone()));
+    let writes = Effect::write_register(fixed_register(Register(5), 4), sum);
+    is_wrong(
+        answer(
+            toy(writes),
+            "select wrong\n (add r5 (and $b 0)) -> r5\n ORI rd=$z ra=r5 imm=0\n \
+             ADD rd=$z -> $u ra=$b rb=$b\n XOR rd=$u ra=$b rb=$b",
+        ),
+        &["$b in r5"],
+    );
 }
 
 /// If the instruction reads the register itself, another operand there has the same
