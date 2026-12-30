@@ -1086,6 +1086,8 @@ In the order in which the designer made them, since this work began:
   - Q265: [`wrong` and `not-sp` are stored at once](decisions.md#stored-proofs)
 - 30 December 2026: Q266, a for all six points: [`compile`](decisions.md#details-of-the-selection-harness). Passed on by vb-advisor: "1. good as long as "test program" ≠ benchmark / 2. good / 3. good / 4. the "not yet" should either interrupt the agent later when it's ready, or tell the agent it will be ready later explicitly / 5-6 good". vb-advisor showed the designer an addition to point 3: without `function`, only an overview.
 - 30 December 2026: Q267: [`compile` can wait](decisions.md#details-of-the-selection-harness) for a new build of LLVM. Passed on by vb-advisor: "yes 267 is good"
+- 30 December 2026: Q268 to Q270, all as recommended: [the search inside a run](decisions.md#the-search-inside-a-run). Passed on by vb-advisor: "yes all good" (Q268, Q269) and "all parts are good" (Q270). vb-advisor told the designer that point 1 of Q270 changes an earlier decision: all found rules stay, not only the cheapest for each entry.
+- 30 December 2026: Q271, a for all five points: [which programs count, and how the hidden half is chosen](decisions.md#test-programs), with two additions by vb-advisor that the designer saw. Also the plan for [a trial of a stochastic search](decisions.md#the-search-inside-a-run), an idea of the designer. About both, passed on by vb-advisor: "sure all sounds good"
 
 ## 5. Merged pull requests
 
@@ -1173,6 +1175,7 @@ Committed directly to main:
   - **Not tested:** a real limit in dollars, and `/usage` with paid credits on. **Not built:** Q240.
 - 30 December 2026: [#66](https://github.com/jso8910/verified-backend/pull/66), `b2bc263`: the joint version of phase A. It contains #38, #51, #52, #55, #57 and #62, the stored proofs, the clear errors and the corrections of the mixes. [The tests](#phase-a-steps-1-to-3).
 - 30 December 2026: [#69](https://github.com/jso8910/verified-backend/pull/69), `fbd4860`, contains #59 and #63. [Whole numbers](prover.md#whole-numbers) know shifts, masks, bit ranges, choices and signs. [Attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken or very large input, and access to entries of others. Two reviews found no wrong proof and no way around the check. The complete `cargo test` passed, and all proofs were made again.
+- 30 December 2026: [#73](https://github.com/jso8910/verified-backend/pull/73), `961a5fd`, contains #68, the first half of B1. Rules that need the same registers and flags share one description in LLVM, so a changed rule seldom needs a new build. The assembly of 2,304 comparisons is the same as before. The complete `cargo test` and `mc` passed on seven ISAs. On `toyshort`, one large program ran out of time on the busy server. The same test passed on the development computer. Our pass that places words near the code takes 57% of its time, and gets faster next.
 
 ## 6. Problems
 
