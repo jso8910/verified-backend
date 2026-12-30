@@ -38,6 +38,8 @@ A compiler makes two kinds of errors, and `Unsupported.cpp` and `InternalError.c
 - **The program uses something that is [not supported](unsupported.md#c-features).** This is a normal error, like one about syntax. The compiler reports it and goes on with any code, because LLVM's fatal errors would look like a crash of Clang. LLVM writes no output after an error.
 - **The compiler has a mistake.** `internalError` says what happened and in which function, that this is a bug in the compiler backend and not in the program, that no output was written, and where to report it. It names the target and both versions. Nothing is sent. LLVM prints its own message for a crash too, with the same address: both come from `crates/emit/bug-report-url.txt`, which `scripts/build-llvm.sh` gives to LLVM.
 
+Most unsupported features are found by `checkFeatures`, which looks at LLVM's IR before instructions are chosen. Only these errors can name [a line of the source](decisions.md#line-numbers-and-debug-information). If there is one, the function is not compiled further, because later errors would only be consequences. Errors of later passes name the operation and the function, and the file if it is known.
+
 GlobalISel runs in the mode in which it does not stop at an operation that it cannot do. Each of its passes is wrapped in `Reporting`, which turns the reason into an error that names the operation. If the reason is not an operation, it is an internal error. LLVM then empties the function, and `StandIn` gives it a body that the later passes accept. It is never written.
 
 `assert` and `llvm_unreachable` in the templates are for mistakes of ours that a program should not reach. They end in LLVM's message for a crash, which has the same address.
