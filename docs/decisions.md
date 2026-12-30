@@ -657,7 +657,7 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 **The whole order of rules that fit** (Q164 to Q168, 29 December 2026):
 
 1. most operations, constants and symbols, then most fixed values and registers, as before
-2. a `select` before a `rewrite`. The cost comes after this, because the cost of a `rewrite` is not known yet. The question comes again when the tool can calculate the cost of whole expressions.
+2. a `select` before a `rewrite`. The cost comes after this, because the cost of a `rewrite` is not known yet. When the tool can calculate the cost of whole expressions, [another order](#choosing-by-the-cost-of-whole-expressions) replaces this one.
 3. fewer cycles
 4. fewer additional registers, without flags: how many the rule needs at the same time besides its operands and its result, and not how many names it has. If `$t1` is only read to make `$t2`, and `$t2` only to make `$dst`, the rule needs none, because each value can take the place of the one before. Two values that must exist at the same time need one more. Each fixed register that is overwritten counts as one.
 5. fewer bytes
@@ -673,6 +673,23 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 
 - If the search of phase B finds a rule that writes flags, it also looks for one of the same cost that does not.
 - Rules that write flags stay allowed.
+
+### Choosing by the cost of whole expressions
+
+Decided on 30 December 2026, passed on by vb-advisor (Q281, Q282). Not built. [Costs](harnesses.md#costs) says why the compiler compares whole expressions. The order is then:
+
+1. fewest cycles for the whole expression
+2. fewest additional registers
+3. fewest bytes
+4. fewest changed flags
+5. most operations, constants and symbols covered
+6. the order of the file
+
+A `rewrite` costs as much as the best instructions for its result, so it needs no place of its own.
+
+- **A value that is used several times** costs 0, because it may be in a register anyway. A rule may still cover it if that costs no more. For example, `a + (b << 2)` and `c + (b << 2)` can be two instructions that shift and add. They cost as much as two additions, and the shift alone becomes unnecessary. This is a rule of thumb, and not always the best for a function.
+- **Measured on `tests/c` by the same unit of work:** how this and counting the full cost at each use change the programs, and what happens at `-Os` if the size comes before the cycles. The second one is only a measurement: the order above holds at all levels until the designer has seen the numbers and decides.
+- **No run waits for this change,** although it changes which rules the compiler takes. If it is merged after a run, the programs of that run are compiled and measured again with the same rules before anything is compared, as [after a corrected mistake](#order-of-the-work-and-long-tests).
 - **The number of additional registers is what LLVM needs,** and not what the ISA needs (30 December 2026, Q209, passed on by vb-advisor). ARM's `MUL` is an example: its result must be apart from `rm` only, but LLVM can only keep it apart from all operands. Not built.
 
 ### Registers that nobody reads
@@ -998,7 +1015,7 @@ Decided on 29 December 2026. The tables and the simulator's cycles are built. Th
 
 Chosen by Claude, and open to change.
 
-- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`. [The rest of the order](#rules-that-change-less) is decided: cycles, additional registers, bytes, flags, and then the order of the file.
+- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`. [The rest of the order](#rules-that-change-less) is decided: cycles, additional registers, bytes, flags, and then the order of the file. [Whole expressions](#choosing-by-the-cost-of-whole-expressions) change this later.
 - The tool tries both orders of operands that commute, and swapped comparisons. An address without an offset matches a rule for one with an offset of 0. A constant that fits no rule is computed into a register first.
 - If the instructions of a rule pass a value in a fixed register or in flags, they are one pseudo-instruction until registers are allocated. Nothing can then come between them.
 - An access to the stack frame also stays a pseudo-instruction until its offset is known, because the offset decides which rule applies.
@@ -1116,9 +1133,10 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 - **Each run has a folder of its own.** Logs go to `$VB_RUNS`, by default `~/Research/compiler/vb-runs`, in `RUN/`. Rules and proofs of a finished run go to `rules/ISA/RUN/` in git.
 - **The server refuses to accept a change that**
   - makes the benchmark programs slower overall. That is the geometric mean of new cost divided by old cost over all visible benchmark programs, where the cost is the executed instructions, weighted by their costs. Above 1 is refused. A change that only reduces size is allowed if this mean does not get worse.
+    - **Speed means the cycles at `-O2`, and size the bytes at `-Os`** (Q285, 30 December 2026, passed on by vb-advisor). The other two numbers are always shown.
   - leaves a required entry of the work list without a rule, or makes any test program fail.
 - **A single program that gets clearly slower** needs a reason from the agent, which is logged. The limit is proposed after the first measurements.
-- **Results always show every program**, not only the mean, and code size the same way as a separate number. The final report has both for the hidden programs.
+- **Results always show every program**, not only the mean, and code size the same way as a separate number. The final report has both for the hidden programs. [Before the last run, they are only totals](#test-programs).
 - **If other rules changed since the measurement**, the benchmark runs again. If the result is still at least as good, the change is accepted. Otherwise nothing changes, and the agent sees the new result and decides again.
 - **LLVM's combining rules belong to no area.** An agent needs the orchestrator's permission to switch one off, because it affects everybody.
 - **Hidden programs:** agents see measurements of `tests/c` and half of Embench. The other half is only for the final result. [Test programs](#test-programs) says how they are chosen.
@@ -1126,6 +1144,7 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 Decided on 29 December 2026, with approval of [the plan for phase B](progress.md#plan-for-phase-b):
 
 - **Parts of phase B may start before phase A is done,** but only with a place for a writer that no work of phase A needs. The end of phase A stays the same.
+- **Four parts of phase C may start beside phase B** (Q280, 30 December 2026, passed on by vb-advisor), with places for writers that phase B does not need: the cost of whole expressions, `combine` rules in the rule format and the prover, `combine` rules in the compiler, and the measurement for [`search_sequence`](next-steps.md#proposal-search_sequence-also-searches-for-operations). The first three are strict. The last one waits for the draw of [the hidden half](#test-programs), so that nobody looks at programs that are hidden later.
 - **The effort follows the risk** (29 December 2026). The check that accepts a rule, [intermediate steps](harnesses.md#intermediate-steps), and what [the proof helper](#facts-and-the-proof-helper) may show are as strict as the prover. For the rest, one review and fast tests are enough.
 - **Tests of these parts** (29 December 2026): while an agent works, `cargo test` only for its own crates, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
 - **Only a separate trial build reads rules from a file.** `vb generate` leaves this code out unless it gets an option for trials, so the final compiler can use only the rules that are built in.
@@ -1282,6 +1301,19 @@ Decided on 29 December 2026. Built in [`vb breakdown`](harnesses.md#the-breakdow
 
 If one reason is frequent, the prompt or an error message is probably unclear there. Then Claude proposes a correction.
 
+### The breakdown of a run
+
+Decided on 30 December 2026, passed on by vb-advisor (Q294). [Built](harnesses.md#the-breakdown-of-a-run). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
+
+- **It is a command of its own** that prints Markdown. Somebody reads it before it goes into git.
+- **Difficulty** is the number of instructions in the shortest known rule for an entry, also if this rule is only for some constants. The report says so.
+- **Quality against a hand-written rule** compares only the number of instructions, because the log has no costs. Costs can follow later.
+- **The cost of a kind of entry** is the tokens of all agents that had such entries, because the log knows tokens only for each agent. So the rows overlap, and the report says so.
+- **Versions:** the log of each new run names the specification, Z3, the hash of the tool that the search uses, the git commit, and whether files were changed.
+- **Accepted rules for each million tokens** counts single rules and weighted tokens.
+- **Hidden programs:** a text of an agent that names any program or suite of the benchmark is left out, with its line in the log instead, because nobody may know which programs are hidden. Harmless texts are left out too, because some names are normal words. How many that is in a large run is not known.
+- **How the last run shows the hidden half and the unseen ISA** is decided when that run is prepared.
+
 ### Facts and the proof helper
 
 Decided on 29 December 2026. Not built. A fact is a statement about arithmetic that [a proof in steps](harnesses.md#intermediate-steps) can use. It contains no instructions of an ISA.
@@ -1422,6 +1454,8 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - **The length of a group** (Q277, 30 December 2026, passed on by vb-advisor): for each program, the geometric mean of its executed instructions over all ISAs and both levels, then the geometric mean of the group's programs that count. The smallest, largest and mean numbers are in `tests/benchmark.txt`.
   - **If a kind has an odd number of groups,** its longest one is left over. The left-over integer group and the left-over floating-point group form a pair (Q277).
   - **No agent reads this file,** as for the unseen ISA. It is in `~/.local/share/verified-backend-hidden-half/`, its first line is a warning, and it has no permissions at all. So it only opens after somebody runs `chmod` on purpose. `AGENTS.md` has the rule too (Q277). This prevents accidents, but not somebody who wants to read it, because all agents use the designer's account.
+  - **Results before the last run are only totals** (Q284, 30 December 2026, passed on by vb-advisor). After a run that counts, a command measures the hidden half and shows the geometric mean of cycles and of size, for all, integer and floating-point groups. The names and the numbers of single programs come after the last run, so until then this is an exception to "results always show every program". Practice runs never use the hidden half. The reason: if somebody who develops the tool sees single programs and then changes the tool or a prompt, these programs are not hidden any more.
+    - The designer opens the secret file for it. The command takes its permissions away again as soon as it has read it, also after an error, and logs each time that the file was opened.
   - **The groups stay as they are** (Q278, 30 December 2026, passed on by vb-advisor). A test fails if a program moves to another group, or if one is added, removed or renamed. Its hash covers only which program belongs to which group, so new measurements give no false alarm. If programs are added on purpose, the hash changes in the same commit. The reason: if a visible program moves to a hidden group before the last run, agents have already seen its numbers in all runs, and nobody can undo that.
   - **The draw happens once.** The script is reviewed and tried with invented groups first, and the designer is told before it runs. It waits until Claude has checked whether the benchmark is representative, and the designer has decided about more programs (30 December 2026, passed on by vb-advisor).
 - **The geometric mean** first combines the programs inside each group, then the groups. It is shown for all groups, and also separately for integer and floating-point groups, because the latter mostly run the same library functions.

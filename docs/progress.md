@@ -141,7 +141,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Q280 to Q293 are open, all about [phase C](next-steps.md#6-optimization-harness). No work of phase B waits for them. The plan for phase C follows after the answers. Q294 is about the evaluation of runs, and only its merge waits.
+Q283 and Q286 to Q293 are open, all about [phase C](next-steps.md#6-optimization-harness). No work of phase B waits for them. The plan for phase C follows after the answers. [Four parts of it](decisions.md#harnesses-for-the-llm) may already start.
 
 ## 3. Instructions
 
@@ -1111,6 +1111,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026: Q274, 1 a, 2 a, 3 b (not as recommended) and 4 a: [details of the run with only the search](decisions.md#the-search-inside-a-run). Q275 a: [a refusal says only what is certain](decisions.md#details-of-the-selection-harness). Q276, all a: [limits of proofs with unknown values and cases](harnesses.md#intermediate-steps). Passed on by vb-advisor: "yes all good"
 - 30 December 2026: Q277, all a: [how the hidden half is chosen](decisions.md#test-programs), in detail. Passed on by vb-advisor: "ok that all sounds good". An additional rule in the designer's settings of Claude Code is not decided, so these stay as they are.
 - 30 December 2026: Q278 b, changed (not as recommended): [a test protects the groups of the benchmark](decisions.md#test-programs). Its hash covers the groups and not the numbers of instructions. Q279 a: [two more tries after a crash of the prover](decisions.md#the-search-inside-a-run). Passed on by vb-advisor: "278 and 279 sound good", after it had explained both with an example and recommended b for Q278.
+- 30 December 2026, with the recommended answers and two additions, passed on by vb-advisor ("all Qs look good", after an explanation of each with an example): Q280 a: [four parts of phase C may start beside phase B](decisions.md#harnesses-for-the-llm). Q281 a and c, Q282 a: [choosing by the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions), with a measurement at `-Os` as an addition. Q284 a: [only totals of the hidden half before the last run](decisions.md#test-programs), and the command closes the secret file again as an addition. Q285 a: [speed at `-O2`, size at `-Os`](decisions.md#harnesses-for-the-llm). Q294 a: [the breakdown of a run](decisions.md#the-breakdown-of-a-run).
 
 ## 5. Merged pull requests
 
