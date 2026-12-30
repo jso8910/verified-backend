@@ -434,6 +434,16 @@ fn keeps_what_is_needed() {
         // negative numbers.
         assert_eq!(names, ["small", "two"]);
         assert_eq!(judged[0].unneeded, 1);
+
+        // Nobody tries 126. So a rule for all constants that are tried can hide that
+        // another one is for more.
+        let text = "select one\n (add $a #c)\n if c == 127\n ADDI rd=$dst ra=$a imm=c\n\
+            select more\n (add $a #c)\n if c > 125 && c < 128\n ADDI rd=$dst ra=$a imm=c\n\
+            select same\n (add $a #c)\n if c == 127\n ADDI rd=$dst ra=$a imm=127\n";
+        let judged = judge(model, &[Group::new(parse(model, text))], LIMIT, 1).unwrap();
+        let names: Vec<_> = judged[0].proved.iter().map(|rule| &*rule.name).collect();
+        assert_eq!(names, ["one", "more"]);
+        assert_eq!(judged[0].unneeded, 1);
         Ok(())
     })
     .unwrap();

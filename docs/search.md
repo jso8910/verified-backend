@@ -53,9 +53,13 @@ A candidate that the solver does not decide in time is neither right nor wrong. 
 OpenRISC's `l.extbz` has no number, but does the same as `and` with 255. The rule then has a condition, such as `if c == 255`. There is no list of such constants for any ISA:
 
 - Every instruction is compared with the pattern for each of about 200 constants, the same ones as [below](#decisions).
-- For instructions without any number, the solver looks for other constants that agree for all inputs of the trials. It stops after four, and then the result says so. For a rotation, it does not look for others, because 32 more does the same.
+- For instructions without any number, the solver looks for other constants that agree for all inputs of the trials. It stops after four, and then the result says so. For a rotation, it does not look for others, because 32 more does the same. If the solver has no answer in time, the instruction is listed as undecided, with a rule that has no condition.
 
-**Known problem:** this is too slow now. Many wrong rules for one constant pass the trials, because no input has a register close to that constant. The prover then has to sort them out.
+The same inputs are used for all constants, so many wrong rules agree by chance: `xor` of a register with itself is 0, like "equal to 17" for every input that is not 17. So each match runs again with registers close to its own constant: the constant itself, one less, one more, and the positions where a row of equal bits ends. Only then does the prover get it. For OpenRISC, this leaves 177 questions for the solver instead of 1,083.
+
+A rule for one constant never makes a more general rule unneeded. A few of them can cover every constant that is tried, but not all that the general one is for.
+
+On 30 December 2026, the search for one instruction needed 27 seconds for OpenRISC, in a debug build with all processors, and 569 seconds before with three. With three processors, it now needs 60 to 68 seconds. Most of that is the random tester: it never meets a condition such as `c == 16`, and gives up after a second.
 
 An instruction with a fixed number, such as ARM's `bic` with 5, is only compared for the first kind of constants. Sequences are not compared with single constants at all.
 
@@ -79,6 +83,8 @@ No solver and no random tester can look at each. So pairs are sorted out by resu
 1. **Each first instruction runs once for each input.** First instructions with the same results for all inputs form one group. They stay in a list, because equal results for a few inputs are no proof.
 2. **Each second instruction runs once for each result that a first one can have**, one input after the other. After each input, only groups remain that still agree with some pattern. So most of the groups are never looked at one by one.
 3. **For each group that agrees with a pattern for every input,** every pair in it becomes a candidate.
+
+The results of ARM's first instructions would need about 5 GB for three registers and a constant. So the first instructions are looked at in parts, with 1 GB of results at once. Each part meets every second instruction, so no pair is lost.
 
 `code.rs` runs one instruction for 32 inputs at once. The evaluator of `isa-spec` would be too slow. A test compares both for every form of every ISA.
 
@@ -144,6 +150,7 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
   - compares the trials with the random tester: for three toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
   - does the same for about 14,000 random sequences on each of four toy ISAs. If the tester finds nothing, the prover must find the mistake. Rules for constants that are not tried are an exception too.
   - compares `code.rs` with the evaluator, for random operands of every form
+  - expects the same sequences with little memory as with much
   - checks that the trials keep an instruction that the evaluator cannot run, that a question about the target without an answer is an error, and that the hash covers every crate that the search is built from
 - `cargo test -p cli --test search`
   - finds the rotation of OpenRISC, and that Lanai counts ones and zeros, and compares everything else that these two can do for any registers with a list from their manuals
@@ -152,6 +159,6 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
   - finds that `sltiu` with `c + 1` compares with "less or equal", but not for `c = -1`
   - gives wrong rules, rules without instructions, and no time to the decision
   - checks the four cases in the work list, and saved results
-  - searches without any time, and expects that everything that the solver would prove is named as undecided
+  - searches without any time, and expects that everything that the solver would prove is named as undecided, and also instructions for which it would look for a constant
 - The found rules for these operations of OpenRISC and Lanai are the same as the hand-written ones. The check `special_operations` of `scripts/e2e.sh ISA mc` shows that compiled C programs use their instructions.
 - `VB_ISA=or1k cargo test --release -p cli --test search measure -- --ignored --nocapture` prints how long each pattern takes, with the number of candidates and questions.

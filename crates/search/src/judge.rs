@@ -25,7 +25,7 @@ use rules::{
 #[derive(Clone, Debug, Default)]
 pub struct Judged {
     /// The best ones first. Each applies to constants that those before it do not
-    /// apply to.
+    /// apply to. If it is not for one single constant, only others like it count.
     pub proved: Vec<Rule>,
     /// The solver did not decide these in time, or cannot describe them, with the
     /// reason. They are neither right nor wrong.
@@ -108,11 +108,20 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
             missing.push(constants);
         }
     }
+    // The same without rules for one single constant. A few of these can cover every
+    // constant that is tried, but not all that a more general rule is for.
+    let mut missing_in_general = missing.clone();
     for (rule, is_proved) in rules {
+        let is_general = only(rule).is_none();
         let applies = |constants: &Constants| rule.applies(model, constants);
         // Without any constants, one proved rule is enough.
-        let mut is_needed = judged.proved.is_empty();
-        for constants in &missing {
+        let mut proved = judged.proved.iter();
+        let mut is_needed = proved.all(|known| is_general && only(known).is_some());
+        let all = match is_general {
+            true => &missing_in_general,
+            false => &missing,
+        };
+        for constants in all {
             is_needed = is_needed || applies(constants)?;
         }
         if !is_needed {
@@ -137,13 +146,19 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
         };
         match answer {
             Answer::Proved => {
-                let mut left = vec![];
-                for constants in missing {
-                    if !applies(&constants)? {
-                        left.push(constants);
+                let without = |all: Vec<Constants>| {
+                    let mut left = vec![];
+                    for constants in all {
+                        if !applies(&constants)? {
+                            left.push(constants);
+                        }
                     }
+                    Ok::<_, String>(left)
+                };
+                missing = without(missing)?;
+                if is_general {
+                    missing_in_general = without(missing_in_general)?;
                 }
-                missing = left;
                 judged.proved.push(rule.clone());
             }
             Answer::Wrong(_) => judged.wrong += 1,
