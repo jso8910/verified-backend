@@ -109,7 +109,7 @@ Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are le
 
 ### Speed and size
 
-For each successful simulator run, the tests write the number of executed instructions and the size of the ELF `.text` section in bytes to `*.quality` files. `scripts/compare-quality.sh BEFORE AFTER` compares two runs. Executed instructions are not time.
+For each successful simulator run, the tests write the number of executed instructions, the size of the ELF `.text` section in bytes and the [cycles](instruction-costs.md) to `*.quality` files. `scripts/compare-quality.sh BEFORE AFTER` compares two runs. The cycles are an estimate, and the toy ISAs have no costs of their own: there, each instruction counts as one.
 
 ## What is trusted
 

@@ -1,0 +1,184 @@
+//! Checks which registers the compiler marks as dead. LLVM may only move an
+//! instruction that writes flags if they are.
+use std::{collections::BTreeMap, fs};
+
+use emit::names;
+use isa_abi::Abi;
+use model::TargetModel;
+
+use crate::{codegen::fixture, run, tools::Tools};
+
+/// The mistakes in machine code that LLVM printed. Every flag and every
+/// hard-wired register that a rule writes must be marked as dead exactly if
+/// nobody reads it before the next write.
+pub fn wrong_marks(abi: &Abi, printed: &str) -> Vec<String> {
+    let registers = &abi.registers;
+    // Whether a register is hard-wired, by its name in the text.
+    let watched: BTreeMap<String, bool> = registers
+        .roles
+        .iter()
+        .map(|role| {
+            let name = format!("${}", names::register(role).to_ascii_lowercase());
+            let is_constant = registers.constant(role.register).is_some();
+            (name, is_constant, role.register.width)
+        })
+        .filter(|(_, is_constant, width)| *is_constant || *width == 1)
+        .map(|(name, is_constant, _)| (name, is_constant))
+        .collect();
+    let mut problems = vec![];
+    // The last write of each flag in this block that nobody has read yet, and
+    // whether it is marked. Only a flag that is a block's live-in may be read in
+    // another block.
+    let mut open: BTreeMap<&str, (&str, bool)> = BTreeMap::new();
+    let mut at_end: Vec<(&str, &str)> = vec![];
+    let mut live_ins: Vec<&str> = vec![];
+    for line in printed.lines().chain(["bb.end", "# End"]) {
+        let is_block = line.starts_with("bb.");
+        if is_block || line.starts_with("# ") {
+            let rest = std::mem::take(&mut open).into_iter();
+            at_end.extend(
+                rest.filter(|(_, (_, is_dead))| !is_dead)
+                    .map(|(register, (write, _))| (register, write)),
+            );
+        }
+        if line.starts_with("# ") {
+            for (register, write) in at_end.drain(..) {
+                if !live_ins.contains(&register) {
+                    problems.push(format!("nobody reads {register}: {}", write.trim()));
+                }
+            }
+            live_ins.clear();
+        }
+        if let Some(registers) = line.trim().strip_prefix("liveins: ") {
+            live_ins.extend(registers.split(", "));
+            continue;
+        }
+        // Without the memory that it accesses.
+        let text = line.split(" :: ").next().unwrap();
+        let (results, rest) = text.split_once(" = ").unwrap_or(("", text));
+        let (opcode, rest) = match rest.trim().split_once(' ') {
+            Some((opcode, rest)) => (opcode, rest),
+            None => (rest.trim(), ""),
+        };
+        // `frame-setup` and others can come before the opcode.
+        let mut words = [opcode].into_iter().chain(rest.split(' '));
+        let is_rule = words.any(|word| word.starts_with("I_") || word.starts_with("P_"));
+        let (mut reads, mut writes) = (vec![], vec![]);
+        let results = results.split(", ").map(|operand| (operand, true));
+        for (operand, is_result) in results.chain(rest.split(", ").map(|o| (o, false))) {
+            let words: Vec<_> = operand.split_whitespace().collect();
+            let register = words.iter().find_map(|word| watched.get_key_value(*word));
+            let Some((register, is_constant)) = register else {
+                continue;
+            };
+            let is_dead = words.contains(&"dead");
+            if !is_result && !words.contains(&"implicit-def") {
+                reads.push(&**register);
+            } else if *is_constant {
+                if is_rule && !is_dead {
+                    problems.push(format!("nobody can read {register}: {}", line.trim()));
+                }
+            } else {
+                writes.push((&**register, is_dead));
+            }
+        }
+        for register in reads {
+            if let Some((write, true)) = open.remove(register) {
+                problems.push(format!(
+                    "{} reads {register}, which is marked as dead: {}",
+                    line.trim(),
+                    write.trim()
+                ));
+            }
+        }
+        for (register, is_dead) in writes {
+            if let Some((write, false)) = open.remove(register) {
+                problems.push(format!("nobody reads {register}: {}", write.trim()));
+            }
+            // The compiler's own jumps and calls are no rules.
+            if is_rule {
+                open.insert(register, (line, is_dead));
+            }
+        }
+    }
+    problems
+}
+
+/// The instructions of a block in LLVM's text, without the block's edges.
+fn block<'a>(output: &'a str, function: &str, block: &str) -> Vec<&'a str> {
+    let start = format!("\nname:            {function}\n");
+    let (_, body) = output.split_once(&start).expect("is in the output");
+    let mut lines = body.lines();
+    let title = |line: &str| line.trim().starts_with("bb.") && line.contains(block);
+    lines.find(|line| title(line)).expect("the block is there");
+    lines
+        .map(str::trim)
+        .take_while(|line| !line.starts_with("bb.") && *line != "...")
+        .filter(|line| !line.is_empty() && !line.starts_with("successors:"))
+        .collect()
+}
+
+pub fn check(model: &TargetModel, tools: &Tools) {
+    let input = fixture("unread.ll");
+    let options = ["-O2", "-verify-machineinstrs"];
+    let stop = ["-stop-after=early-machinelicm", "-o", "-"];
+    let moved = tools.llc(&[&options[..], &stop].concat(), &input);
+    moved.succeeded();
+    let [inside, outside] =
+        ["add_inside", "add_outside"].map(|name| block(&moved.output, name, "loop"));
+    assert!(!outside.is_empty(), "{}", moved.output);
+    assert_eq!(
+        inside.len(),
+        outside.len(),
+        "the addition stays in the loop:\n{}",
+        inside.join("\n")
+    );
+
+    let source = fs::read_to_string(&input).unwrap();
+    let library = run::library(tools, "unread-", &[]);
+    for level in ["-O2", "-O0"] {
+        let print = tools.print_stages();
+        let printed = tools.llc(&[level, "-o", "-", &print[0], &print[1]], &input);
+        assert!(printed.success, "{}", printed.errors);
+        let problems = wrong_marks(model.abi, &printed.errors);
+        assert!(problems.is_empty(), "{level}: {}", problems.join("\n"));
+
+        let arguments = [level, "-verify-machineinstrs"];
+        let name = format!("unread{level}.ll");
+        let program = run::compile(model, tools, &name, &source, &arguments, &library);
+        let mut caller = program.caller();
+        for [a, b, n] in [[1, 2, 9], [2, 1, 9], [u32::MAX, 0, 1]] {
+            let one = |i| if a < b { 7 } else { i };
+            let expected = (0..n).fold(0_u32, |sum, i| sum.wrapping_add(one(i)));
+            let found = run::call(&program, &mut caller, "compare", &[a, b, n]);
+            assert_eq!(found[0], expected, "{level}: {a} {b} {n}");
+        }
+    }
+    println!("registers that nobody reads are marked, and additions leave a loop");
+}
+
+/// The check must notice each kind of mistake.
+#[test]
+fn wrong_marks_are_found() {
+    let abi = toy_isas::toyflags::abi();
+    let flags = |marks: [&str; 4]| {
+        let names = ["z", "n", "c", "v"].iter().zip(marks);
+        let flags = names.map(|(name, mark)| format!("implicit-def {mark}$r_flag_{name}"));
+        flags.collect::<Vec<_>>().join(", ")
+    };
+    let dead = "dead ";
+    let count = |lines: &[String]| {
+        let text = format!("bb.0:\n  {}\n", lines.join("\n  "));
+        wrong_marks(&abi, &text).len()
+    };
+    let add = |marks| format!("$r_r1 = I_ADD_R $r_r2, $r_r3, {}", flags(marks));
+    let compare = |marks| format!("I_CMP_R $r_r2, $r_r3, {}", flags(marks));
+    let branch = "I_BEQ_L %bb.0, implicit killed $r_flag_z".to_string();
+    assert_eq!(count(&[add([dead; 4])]), 0);
+    assert_eq!(count(&[add([dead, dead, "", dead])]), 1);
+    let right = compare(["", dead, dead, dead]);
+    assert_eq!(count(&[right.clone(), branch.clone()]), 0);
+    assert_eq!(count(&[compare([dead; 4]), branch.clone()]), 1);
+    // The addition overwrites what the branch should read.
+    assert_eq!(count(&[right, add([dead; 4]), branch]), 2);
+}
