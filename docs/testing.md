@@ -37,7 +37,9 @@ before the command runs.
   is 1 byte, because with 0 Linux still starts systemd-coredump, which logs the
   command line.
 - **After Ctrl-C** or another signal that ends the command, Linux ends the child
-  too, so no long proof goes on in the background.
+  too, so no long proof goes on in the background. This is not certain for a public
+  ISA, or for a marked one with details: the solver handles Ctrl-C itself during a
+  question, and `vb prove` once went on after it. Then end it with `kill`.
 - **Protected files need a marked target.** Otherwise the command prints only
   `not passed`. A file is protected if its path leads into an `unseen-isa/`
   directory, also through a link or from inside it, if its text has the warning, or
@@ -50,7 +52,9 @@ can open a marked target. New commands start in the public dispatcher.
 `generate` refuses a request that includes a marked target before it writes
 any files. The public end-to-end script builds `vb` and then refuses marked
 targets before it compares models, builds LLVM, or runs tests. Errors of this
-build and mistyped names of public ISAs stay visible. Direct machine-code tests
+build and mistyped names of public ISAs stay visible. **Known gap:** once an unseen
+specification has a crate of its own, a compiler error could quote it here. That
+must be hidden before such a crate exists. Direct machine-code tests
 also refuse marked targets before constructing a model.
 
 Generating and running a marked target is not built. Its files will go to

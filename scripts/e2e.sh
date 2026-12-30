@@ -22,7 +22,7 @@ usage() {
 }
 
 # Gate every stage before creating paths, logs or starting the heavy build.
-[[ $# -gt 0 ]] || usage
+[[ $# -gt 0 && $1 != -* ]] || usage
 # This build does not wait for a turn, but each of its processes has the same
 # memory limit as in heavy.sh.
 (ulimit -S -d $((4 * 1024 * 1024)) && cargo build --quiet --package cli)
