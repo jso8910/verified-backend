@@ -23,7 +23,7 @@ The most important rules in short. Each link has the designer's own words.
 - **[Large conversations](#four-changes-to-the-workflow) are expensive:** an agent with more than about 200,000 tokens gets no new piece of work. A fresh one gets a short handover.
 - **A merge** needs a review by another agent, and [the short tests](decisions.md#order-of-the-work-and-long-tests). Prover, wrong programs and merges are also checked by the coordinator.
 - **Nothing runs twice:** [one ISA first](#no-runs-that-show-nothing-new), and no test again that passed on the same code (`passed.sh`). It also says [which `mc` tests a change needs](decisions.md#order-of-the-work-and-long-tests). Finished branches are tested together. [Long tests](#long-tests-run-day-and-night) are on one list that runs day and night. Before that, check whether a merge waits for them.
-- **[Usage](#the-usage-limit):** checked about once an hour. Once a day, the designer gets one short message.
+- **[Usage](#the-usage-limit):** checked about once an hour. For the night of 29 to 30 December, [other limits hold](#the-night-of-29-to-30-december), and `night-plan.md` in `target/agent-tasks` says what starts next. Once a day, the designer gets one short message.
 - **What waits for something else** is in `target/agent-tasks/waiting-messages.md`, and the rules for all agents are in `common.md` and `review-common.md` beside it.
 
 ### Before phase B
@@ -774,6 +774,19 @@ Given on 29 December 2026 at about 20:50, word for word:
 > - These always need a message from me here: starting a run with a real LLM, a larger budget, deleting something that can't be restored, and anything about the unseen test ISA.
 > - Keep writing open questions to docs/questions.md as before, and push them at once. Say there what waits for the answer, and from when. That chat watches the file and asks me.
 > - Don't send it progress reports. It reads them itself.
+
+### The night of 29 to 30 December
+
+The coordinator wanted to start only one more agent that night, because of the usage. The designer answered at about 21:30, passed on by vb-advisor:
+
+> this seems concerning! there's no reason to only start one more agent overnight. I do want to get significant work done overnight....
+
+So the limit of 40% of the weekly limit per day does not hold for this night. That chat added, as [advice on resources](decisions.md#the-chat-that-may-pass-on-decisions):
+
+- All three writers' places and both reviewers' places stay filled whenever something is ready. Phase A goes first, then B2, B4 and B5.
+- What starts next is written down for the whole night: `target/agent-tasks/night-plan.md` of the main checkout.
+- If a part needs an answer, the question goes to [questions](questions.md), and the next part starts.
+- Work slows down only if the week reaches 70% before 8:00, or the 5-hour limit 90%. Then running work is finished, and nothing new starts until the reset.
 
 ## 4. Decisions
 
