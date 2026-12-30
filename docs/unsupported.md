@@ -16,9 +16,12 @@ Each error names the feature and the function, and the line if LLVM knows it. No
 | `__builtin_flt_rounds`, the current rounding mode | An error |
 | Most [fixed-point operations](work-list.md#the-catalogue) | An error |
 | Calculations, comparisons and conversions with 128-bit floating point, which some ABIs use for `long double` | An error |
-| Inline assembly, also with an empty text and `asm goto` | An error |
+| Inline assembly, also with an empty text and `asm goto` | An error. Assembly outside functions, such as `__asm__("nop");`, works: the assembler gets it, and an unknown instruction is an error with its line. |
 | [Calculations with vectors](#vectors-in-c), passing and returning them in registers, and vectors of `_Bool` | An error |
-| `setjmp` and `longjmp` | Clang refuses the built-in functions with an error |
+| `__builtin_setjmp` and `__builtin_longjmp` | Clang refuses them with an error. [`setjmp` of a C library works](#setjmp-of-a-c-library). |
+| `__builtin_call_with_static_chain` | An error, because no ABI here has a register for it |
+| `__builtin_stack_address` | An error |
+| `__builtin_elementwise_clmul`, `__builtin_elementwise_pext` and `__builtin_elementwise_pdep` | An error |
 | `__builtin_return_address` and `__builtin_frame_address` | An error |
 | `__builtin_eh_return`, `__builtin_unwind_init` and `__builtin_dwarf_cfa` | An error, because [the tables are missing](#unwinding-the-stack) |
 | Calling a function whose name starts with `_Unwind_`, or taking its address | The same |
@@ -41,8 +44,20 @@ Each error names the feature and the function, and the line if LLVM knows it. No
 | Stack objects with more alignment than the stack has | An error |
 | Position-independent code | An error |
 | Thread-local variables | An error |
+| Link-time optimization, `-flto` | Clang compiles the file, but LLD refuses it: "could not infer e_machine from bitcode target triple" |
 
 [Known failures](../tests/gcc-torture/known-failures.txt) of GCC's tests need some of these.
+
+Three more errors are only for LLVM IR from other front ends, because our Clang never writes it: arguments and results with an attribute that can change their place, such as `byval` or `inreg`, calling conventions other than `ccc` and `fastcc`, and thread-local variables. An attribute that a new version of LLVM adds is an error too.
+
+### `setjmp` of a C library
+
+It works if `setjmp` is declared with the attribute `returns_twice`, which Clang adds by itself to a function with this name. LLVM 23.1.7 needs two corrections for it, which are in [our compiler](decisions.md#calls-of-setjmp):
+
+- Without the first, a value that is still needed after `longjmp` can lose its place on the stack to another one.
+- Without the second, two variables whose lifetimes do not overlap can get the same place, although the first is still in use after `longjmp`.
+
+As the C standard says, a local variable that changes between `setjmp` and `longjmp` has no known value afterwards, unless it is `volatile`.
 
 ### Unwinding the stack
 
@@ -55,21 +70,24 @@ Each error names the feature and the function, and the line if LLVM knows it. No
 | **`interrupt`**, for functions that handle interrupts | **Such a function would destroy registers of the program that it interrupts,** because it is compiled like any other. Clang only warns that it does not know the attribute. Use `-Werror=unknown-attributes` for such code, which makes it an error. |
 | Other attributes that Clang does not know for our targets, and other calling conventions | They have no effect |
 | `-fstack-clash-protection` | It has no effect. Clang calls it an unused argument. |
+| `-frounding-math`, `-ffp-exception-behavior=strict`, `-ffp-model=strict`, `#pragma STDC FENV_ACCESS ON`, `#pragma STDC FENV_ROUND` and `#pragma float_control` | **They can change results.** Clang warns that the target does not support them, and compiles as without them: rounding is to nearest, and nothing keeps exceptions of floating point. Use `-Werror` if a program needs them. |
 
 ### Ignored without harm
 
 Clang drops some options before our code sees them, such as `-pg` and `-fstack-check`. It does so for every target, and an error would need a change of Clang. This is [an approved exception](decisions.md#c-features-that-have-no-effect).
+
+**Options after `-Xclang` are not checked.** They go around the checks of Clang's driver, so an unsupported one can be ignored without a message, or look like a crash. [This is a decision](decisions.md#c-features-that-have-no-effect).
 
 These have no effect either, but a program cannot notice it. Clang has no message for most of them. The documents are those of LLVM 23.1.7:
 
 | Feature | Why it may be ignored |
 |---|---|
 | `-mno-red-zone`, which Clang calls an unused argument | It forbids to use memory below the stack pointer. Our compilers never do, also where the ABI allows it, as for OpenRISC. (LangRef, `noredzone`) |
-| `-mstack-probe-size`, `-mno-stack-arg-probe` | They change or remove probes of the stack, and our compilers make none. (LangRef, `"stack-probe-size"` and `"no-stack-arg-probe"`: they are about the probes that `"probe-stack"` or the ABI asks for.) |
+| `-mstack-probe-size`, `-mstack-arg-probe`, `-mno-stack-arg-probe` | They change, allow or remove probes of the stack, and our compilers make none. (LangRef, `"stack-probe-size"` and `"no-stack-arg-probe"`: they are about the probes that `"probe-stack"` or the ABI asks for.) |
 | `-mrecip` | It allows approximate instructions for `1/x`. Our compilers use none, so the results are more exact. (Clang's User's Manual, `-mrecip`) |
 | `-mrelax-all` | It makes the assembler choose the long form of instructions. Our assembler never chooses between two forms. (Clang's User's Manual, `-mrelax-all`) |
 | `-fforce-dwarf-frame` without `-g` | It moves tables for debuggers to another section, and there are none. (LLVM's `TargetOptions.h`, `ForceDwarfFrameSection`) |
-| Hints for loops, such as `#pragma clang loop` | Unrolling works, but there are no vector instructions. Hints are ignored if an optimization is not safe, so they never change results. (Clang's Language Extensions, "Extensions for loop hint optimizations") |
+| Hints for loops that ask for vectors or for interleaving, such as `#pragma clang loop vectorize_width(4)`, `interleave_count(2)` and `#pragma omp simd` | [Clang makes no vectors out of loops](#vectors-in-c), so the loop is compiled as if the hint were not there. Hints for unrolling work. If the compiler optimizes, Clang warns "loop not vectorized" or "loop not interleaved". (Clang's Language Extensions, "Extensions for loop hint optimizations") |
 | `__builtin_prefetch` | It is a hint, and does not change what a program does. (LangRef, `llvm.prefetch`) |
 
 ### Functions of the C library
@@ -93,6 +111,7 @@ Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for ev
 
 - Vectors can be copied, and their elements read and written.
 - Calculations with vectors are errors, which name the operation and the function.
+- Clang makes no vectors by itself, also if a hint at a loop asks for it. LLVM then has to know that there are no registers for vectors, which `getNumberOfRegisters` in `TargetMachine.cpp` says. Otherwise, a hint could lead to an error, or let LLVM add the elements of a `float` array in another order, which rounds differently.
 - Functions cannot get or return vectors in registers yet. The error names the function. Large vectors, which go through memory, work.
 - Vectors of `_Bool`, which only Clang has, are an error, also if a program only names the type. Eight elements share a byte in memory, and Clang and LLVM disagree about the size if their number is no multiple of 8.
 - [A vector is aligned like its elements](decisions.md#applying-rules-), also where the ABI says something else:

@@ -79,6 +79,38 @@ const REFUSED: &[Refused] = &[
         &[],
         "void *f(void) { return __builtin_frame_address(0); }",
     ),
+    // Without the error, the pointer would be the first argument of `h`.
+    refused(
+        "`__builtin_call_with_static_chain`",
+        "in function 'f': an argument or result with the attribute nest is not supported \
+         (__builtin_call_with_static_chain)",
+        &[],
+        "int h(int);\nint f(int x, void *c) { return __builtin_call_with_static_chain(h(x), c); }",
+    ),
+    refused(
+        "`__builtin_stack_address`",
+        "__builtin_stack_address is not supported",
+        &[],
+        "void *f(void) { return __builtin_stack_address(); }",
+    ),
+    refused(
+        "`__builtin_elementwise_clmul`",
+        "__builtin_elementwise_clmul is not supported",
+        &[],
+        "unsigned f(unsigned x, unsigned y) { return __builtin_elementwise_clmul(x, y); }",
+    ),
+    refused(
+        "`__builtin_elementwise_pext`",
+        "__builtin_elementwise_pext is not supported",
+        &[],
+        "unsigned f(unsigned x, unsigned y) { return __builtin_elementwise_pext(x, y); }",
+    ),
+    refused(
+        "`__builtin_elementwise_pdep`",
+        "__builtin_elementwise_pdep is not supported",
+        &[],
+        "unsigned long long f(unsigned long long x) { return __builtin_elementwise_pdep(x, x); }",
+    ),
     refused(
         "`__builtin___clear_cache`",
         "__builtin___clear_cache is not supported",
@@ -132,6 +164,12 @@ const REFUSED: &[Refused] = &[
         "__fp16 is not supported",
         &[],
         "void f(__fp16 *p, double x) { *p = x; }",
+    ),
+    refused(
+        "`__fp16`",
+        "__fp16 is not supported",
+        &[],
+        "void f(__fp16 *p) { *p = 1.5; }",
     ),
     refused(
         WIDE_ROW,
@@ -367,6 +405,10 @@ fn check_lines(tools: &Tools) {
         "__atomic_thread_fence(5);",
         "*q = *q / 3;",
         "*q = x;",
+        "*h = 1.5;",
+        "*p = __builtin_stack_address();",
+        "x = __builtin_elementwise_clmul(*(unsigned *)q, 5u);",
+        "x = __builtin_call_with_static_chain(k(x), p);",
         "x = *h;",
         "*p = __builtin_return_address(0);",
         "__asm__(\"nop\");",
@@ -374,7 +416,7 @@ fn check_lines(tools: &Tools) {
         "*p = &&other; if (x == 7) goto *(p[1]); other: __builtin_trap();",
     ] {
         let code = format!(
-            "typedef int two __attribute__((vector_size(8)));\ntwo g(two);\n\
+            "typedef int two __attribute__((vector_size(8)));\ntwo g(two); float k(float);\n\
              void f(float x, void **p, _BitInt(100) *q, __fp16 *h, two *v) {{\n\
              *p = 0;\n{statement}\n*(volatile float *)h = x;\n}}\n"
         );
@@ -436,7 +478,7 @@ fn check_warnings(tools: &Tools) {
 fn check_ignored(tools: &Tools) {
     let code = "void g(char *);\nextern int w[64];\nextern volatile float v;\n\
                 float f(float x, int n) {\n  char a[9999];\n  g(a);\n\
-                #ifdef HINT\n#pragma clang loop vectorize(enable)\n#endif\n\
+                #ifdef HINT\n#define P(x) _Pragma(#x)\n#define Q(x) P(x)\nQ(HINT)\n#endif\n\
                 for (int i = 0; i < 64; i++)\n    w[i] *= n + a[i];\n\
                 v = x * 0x1p-140f;\n  return 1 / x;\n}\n";
     let file = tools.write("ignored.c", code);
@@ -451,6 +493,7 @@ fn check_ignored(tools: &Tools) {
             ("-fstack-clash-protection", unused),
             ("-mno-red-zone", unused),
             ("-mstack-probe-size=64", ""),
+            ("-mstack-arg-probe", ""),
             ("-mno-stack-arg-probe", ""),
             ("-mrecip=all", ""),
             ("-mrelax-all", ""),
@@ -466,11 +509,23 @@ fn check_ignored(tools: &Tools) {
             let name = option.split('=').next().unwrap();
             assert!(DOCUMENT.contains(&format!("`{name}`")), "{option}");
         }
-        let hint = tools.clang(&[&fixed[..], &["-DHINT"]].concat(), &file);
-        assert_eq!(
-            hint.output, plain.output,
-            "a hint for a loop changes the code"
-        );
+        // The loop is as without the hint, and Clang says so if it optimizes.
+        for hint in [
+            "clang loop vectorize(enable)",
+            "clang loop vectorize_width(4)",
+            "clang loop interleave_count(2)",
+            "clang loop vectorize(enable) interleave_count(2)",
+            "clang loop vectorize_width(4) interleave_count(4)",
+            "omp simd",
+            "omp simd simdlen(4)",
+        ] {
+            let define = format!("-DHINT={hint}");
+            let run = tools.clang(&[&fixed[..], &["-fopenmp-simd", &define]].concat(), &file);
+            assert!(run.success, "{hint}: {}", run.errors);
+            assert_eq!(run.output, plain.output, "{hint} changes the code");
+            let says_so = run.errors.contains("warning: loop not ");
+            assert_eq!(says_so, level == "-O2", "{hint}: {}", run.errors);
+        }
     }
     // LLVM counts the instructions by their names for this.
     let record = format!(

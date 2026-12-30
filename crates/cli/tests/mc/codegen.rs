@@ -227,6 +227,11 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     let message = "thread-local variables are not supported: x";
     assert_error(&tools.llc(&["-o", "-"], &variable), message);
 
+    // Some sanitizers only declare one, and nothing uses it.
+    let unused = "int f(int x) { return x; }";
+    let unused = tools.write("unused-thread-local.c", unused);
+    compile(&["-O0", "-fsanitize-coverage=trace-pc"], &unused).succeeded();
+
     check_operations(&compile, tools);
 
     let stack = model.abi.stack_alignment;
