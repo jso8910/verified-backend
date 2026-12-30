@@ -272,15 +272,13 @@ impl Shown<'_> {
 
 /// The ends that the text gives can be encoded, and nothing outside of them.
 fn check_numbers(operand: &ResolvedOperand, text: &str) {
-    let Some((before, ends)) = text.split_once("from ") else {
+    let Some((_, range)) = text.split_once(": from ") else {
         return;
     };
-    let ends = ends.split(';').next().unwrap();
-    let ends = ends.split_once(" to ").unwrap();
-    let every = before
-        .split_once("every ")
-        .map(|(_, rest)| rest.split_once("th").unwrap().0);
-    let step: i64 = every.map_or(1, |step| step.parse().unwrap());
+    let range = range.split(',').next().unwrap();
+    let (range, step) = range.split_once(" in steps of ").unwrap_or((range, "1"));
+    let step: i64 = step.parse().unwrap();
+    let ends = range.split_once(" to ").unwrap();
     let read = |text: &str| {
         let (sign, digits) = text
             .strip_prefix('-')
