@@ -484,7 +484,8 @@ enum End {
 /// Looks for constants besides those that are known, [`OTHERS`] at most.
 ///
 /// Many samples at once are hard for the solver, above all with divisions. So it gets
-/// only one at first, and then each for which its answer is wrong.
+/// only one at first, and then each for which its answer is wrong. For most instructions
+/// there is no constant at all, so it hears about the known ones only if it names one.
 fn others(
     semantics: &Semantics,
     model: &TargetModel,
@@ -494,8 +495,9 @@ fn others(
     known: &[u32],
     limit: Duration,
 ) -> Result<Others, String> {
-    let mut known = known.to_vec();
     let mut asked = vec![0];
+    // With one of them, every question names the constant, so every answer has a value.
+    let mut excluded = known[..1].to_vec();
     let mut result = Others {
         values: vec![],
         questions: 0,
@@ -505,7 +507,7 @@ fn others(
         result.questions += 1;
         let outcomes = &group.outcomes;
         let value = match for_some(
-            semantics, model, pattern, samples, outcomes, &asked, &known, limit,
+            semantics, model, pattern, samples, outcomes, &asked, &excluded, limit,
         )? {
             Ok(Some(value)) => value,
             Ok(None) => return Ok(result),
@@ -514,6 +516,11 @@ fn others(
                 return Ok(result);
             }
         };
+        if known.contains(&value) {
+            // Only the first time, because now it cannot name one again.
+            excluded.extend(known);
+            continue;
+        }
         let wrong = samples.iter().zip(outcomes).position(|(sample, outcome)| {
             !agrees(outcome.as_ref(), &wanted(model, pattern, sample, value))
         });
@@ -524,7 +531,7 @@ fn others(
             }
             None => {
                 result.values.push(value);
-                known.push(value);
+                excluded.push(value);
             }
             Some(index) if asked.contains(&index) => {
                 return Err("the solver and the evaluator do not agree".into());
