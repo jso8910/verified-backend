@@ -18,7 +18,7 @@
 //!
 //! The operands and the result of the pattern can also be in some registers that
 //! LLVM does not allocate. See `can_be_given`.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use isa_abi::registers::ReturnAddress;
 use isa_spec::isa_specification::ArchitecturalRegister;
@@ -311,9 +311,13 @@ impl Registers {
 
         let conditions: Vec<_> = self.conditions().collect();
         // With a register of its own for each value.
-        let mut fewest = results + values.len();
-        share(&conditions, &values, &mut shared, &mut fewest);
-        fewest - results
+        let mut search = Search {
+            conditions: &conditions,
+            fewest: results + values.len(),
+            seen: HashSet::new(),
+        };
+        search.share(&values, &mut shared);
+        search.fewest - results
     }
 
     /// A random choice. Values share a register where that is possible more
@@ -379,45 +383,86 @@ impl Shared {
         }
     }
 
-    /// With one more value, if that is possible.
-    fn with(&self, value: &Value, conditions: &[Apart]) -> Option<Self> {
-        let new = Self::new(value);
+    /// Whether a condition keeps the value out of this register.
+    fn is_apart(&self, value: &Value, conditions: &[Apart]) -> bool {
+        let new = Place::Virtual(value.name.clone());
         // `Apart::copied` changes nothing. Its value and `other` are read by the same
         // instruction, so they are in different registers, and `written` can never be
         // in both.
-        let are_apart = conditions.iter().any(|apart| {
+        conditions.iter().any(|apart| {
             let pair = [&apart.written, &apart.other];
-            pair.contains(&&new.places[0]) && pair.iter().any(|place| self.places.contains(place))
-        });
+            pair.contains(&&new) && pair.iter().any(|place| self.places.contains(place))
+        })
+    }
+
+    /// With one more value, if that is possible.
+    fn with(&self, value: &Value, conditions: &[Apart]) -> Option<Self> {
+        let new = Self::new(value);
         let mut candidates = self.candidates.clone();
         candidates.retain(|register| new.candidates.contains(register));
-        (!are_apart && !candidates.is_empty()).then(|| Self {
+        (!self.is_apart(value, conditions) && !candidates.is_empty()).then(|| Self {
             places: [&self.places[..], &new.places].concat(),
             candidates,
         })
     }
 }
 
-/// Tries every way to put the values into the registers that are there already, or
-/// into new ones, and lowers `fewest` to the least number of registers.
-fn share(conditions: &[Apart], values: &[&Value], shared: &mut Vec<Shared>, fewest: &mut usize) {
-    if shared.len() >= *fewest {
-        return;
-    }
-    let [value, rest @ ..] = values else {
-        *fewest = shared.len();
-        return;
-    };
-    for index in 0..shared.len() {
-        if let Some(larger) = shared[index].with(value, conditions) {
-            let smaller = std::mem::replace(&mut shared[index], larger);
-            share(conditions, rest, shared, fewest);
-            shared[index] = smaller;
+/// Looks for the least number of registers for the values.
+struct Search<'a> {
+    conditions: &'a [Apart],
+    fewest: usize,
+    /// What [`Self::share`] has tried already, see [`Self::is_new`].
+    seen: HashSet<(usize, Vec<Future>)>,
+}
+
+/// All that a register means for the values that have none yet: which of them cannot be
+/// there, and the numbers of the registers that can hold what it has.
+type Future = (Vec<bool>, Vec<[u8; 3]>);
+
+impl Search<'_> {
+    /// Tries every way to put the values into the registers that are there already, or
+    /// into new ones, and lowers `fewest` to the least number of registers.
+    fn share(&mut self, values: &[&Value], shared: &mut Vec<Shared>) {
+        if shared.len() >= self.fewest {
+            return;
         }
+        let [value, rest @ ..] = values else {
+            self.fewest = shared.len();
+            return;
+        };
+        if !self.is_new(values, shared) {
+            return;
+        }
+        for index in 0..shared.len() {
+            if let Some(larger) = shared[index].with(value, self.conditions) {
+                let smaller = std::mem::replace(&mut shared[index], larger);
+                self.share(rest, shared);
+                shared[index] = smaller;
+            }
+        }
+        shared.push(Shared::new(value));
+        self.share(rest, shared);
+        shared.pop();
     }
-    shared.push(Shared::new(value));
-    share(conditions, rest, shared, fewest);
-    shared.pop();
+
+    /// Whether these registers differ from all before in what they mean for the rest.
+    /// Values that nobody needs any more do not matter. Without this, the time doubles
+    /// or triples with each of them.
+    fn is_new(&mut self, rest: &[&Value], shared: &[Shared]) -> bool {
+        let future = |shared: &Shared| {
+            let is_apart = |value: &&Value| shared.is_apart(value, self.conditions);
+            let candidates = shared.candidates.iter();
+            (
+                rest.iter().map(is_apart).collect(),
+                candidates
+                    .map(|r| [r.identifier, r.identifier_width, r.width])
+                    .collect(),
+            )
+        };
+        let mut futures: Vec<Future> = shared.iter().map(future).collect();
+        futures.sort();
+        self.seen.insert((rest.len(), futures))
+    }
 }
 
 /// This place, and those whose values the instructions replace with its value one

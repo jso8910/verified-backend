@@ -2425,6 +2425,24 @@ fn additional_registers_are_those_at_the_same_time() {
     riscv.with(|model| assert_eq!(additional(model, zero), 0));
 }
 
+/// Each value that takes the place of the one before could be in several registers.
+/// Trying all of these ways would take years.
+#[test]
+fn many_values_take_no_time() {
+    let mut text = String::from("select rule\n(sub $a $b)\nADD_R rd=$t0 rn=$a rm=$a\n");
+    for index in 1..30 {
+        let old = index - 1;
+        text += &format!("ADD_R rd=$t{index} rn=$t{old} rm=$t{old}\n");
+    }
+    // Then five at the same time.
+    for index in 0..5 {
+        text += &format!("ADD_R rd=$u{index} rn=$a rm=$t29\n");
+    }
+    text += "ADD_R rd=$v0 rn=$u4 rm=$u0\nADD_R rd=$v1 rn=$v0 rm=$u1\n\
+             ADD_R rd=$v2 rn=$v1 rm=$u2\nADD_R rd=$dst rn=$v2 rm=$u3";
+    assert_eq!(additional(arm(), &text), 4, "{text}");
+}
+
 /// If an instruction replaces two values, the first result can be in the register
 /// of the second old value. The cost must not depend on that random choice, which
 /// more instructions in front change.
