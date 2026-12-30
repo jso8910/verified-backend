@@ -12,6 +12,27 @@ use rules::RuleSet;
 
 const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
 
+/// The rules that nobody could prove so far. `docs/prover.md` says why ("Results").
+const NOT_PROVED: [(&str, &str); 1] = [("or1k", "clmul")];
+
+/// What is wrong with the answers about an ISA's rules. Each rule must be proved, and those
+/// that are not must be exactly the known ones, with the answer `unknown`.
+fn unexpected(isa: &str, result: Result<String, String>) -> Option<String> {
+    let known = NOT_PROVED.iter().filter(|(of, _)| *of == isa);
+    let known: Vec<_> = known.map(|(_, rule)| *rule).collect();
+    let names = known.join(", ");
+    match (result, &known[..]) {
+        (Ok(_), []) => None,
+        (Ok(_), _) => Some(format!(
+            "these rules are proved now, so take them out of the list: {names}"
+        )),
+        (Err(error), [_, ..]) if error == format!("{names}: the stored answer is `unknown`") => {
+            None
+        }
+        (Err(error), _) => Some(error),
+    }
+}
+
 /// The rules and the proofs of an ISA.
 fn read(isa: &str) -> (String, ProofFile) {
     let path = Path::new(RULES).join(isa).with_extension("rules");
@@ -32,9 +53,35 @@ fn problems(isa: &str) -> (Option<String>, Option<String>) {
             unproved: false,
         };
         let result = file.allow(model, &file.versions, &mut set, allowed);
-        Ok((outdated, result.err()))
+        Ok((outdated, unexpected(isa, result)))
     })
     .unwrap()
+}
+
+#[test]
+fn only_the_known_rules_may_lack_a_proof() {
+    let error = |text: &str| Err(text.to_owned());
+    let known = "clmul: the stored answer is `unknown`";
+    assert_eq!(unexpected("or1k", error(known)), None);
+    assert_eq!(unexpected("toymin", Ok(String::new())), None);
+    // It is proved, or has another answer. Another rule or another ISA has a problem.
+    for (isa, result) in [
+        ("or1k", Ok(String::new())),
+        ("or1k", error("clmul: the stored answer is `wrong`")),
+        ("or1k", error("clmul: the rule has changed since its proof")),
+        ("or1k", error("clmul, rem: the stored answer is `unknown`")),
+        ("or1k", error("rem: the stored answer is `unknown`")),
+        (
+            "or1k",
+            error(&format!("add: the stored answer is `error`\n{known}")),
+        ),
+        ("toymin", error(known)),
+    ] {
+        assert!(
+            unexpected(isa, result.clone()).is_some(),
+            "{isa}: {result:?}"
+        );
+    }
 }
 
 /// A changed rule needs a new proof at once. If only the prover or a specification has
