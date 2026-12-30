@@ -10,6 +10,7 @@
   stops at an instruction that the manual does not define.
 - `undefined.ll`: functions that use undefined or frozen values, and still have a defined result.
 - `limits.ll`: operations on undefined values whose result has a limit.
-- `checks.mir`: the same loop as machine code, for one pass of LLVM and every instruction.
+- `checks.mir`: the same loop as machine code, for two passes of LLVM and every instruction.
+- `unread.ll`: an addition that LLVM must move out of a loop, also if it writes flags, and a comparison whose result is a number.
 - `regbankselect.mir`: register banks of generic instructions.
 - `stack_pointer.c`: C functions that keep copies of the stack pointer in registers, also with every register in use. They run in the simulator, for each optimization level and register allocator.

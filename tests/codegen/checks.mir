@@ -1,7 +1,8 @@
 # A loop with two checks, and INSTRUCTION behind each. MachineCSE moves one of
-# them before both checks, unless a flag says that this is not safe. The test
-# replaces INSTRUCTION, and the register classes of its operands, RESULT, FIRST and
-# SECOND. The IR only gives the blocks, which MachineCSE needs.
+# them before both checks, and MachineLICM before the loop, unless a flag says that
+# this is not safe. The test replaces INSTRUCTION, and the register classes of its
+# operands, RESULT, FIRST and SECOND. The IR only gives the blocks, which the passes
+# need.
 --- |
   define void @checks(i1 %check) {
   entry:
