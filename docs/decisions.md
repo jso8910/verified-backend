@@ -681,7 +681,7 @@ Decided on 29 December 2026. Built. With only the required rules, `-g` changed t
 
 ### Calls of setjmp
 
-Decided on 29 December 2026 (Q178, passed on by vb-advisor). Not built.
+Decided on 29 December 2026 (Q178, passed on by vb-advisor). Built.
 
 A function that calls `setjmp` of a C library can be translated silently wrong: a value that is still needed after `longjmp` loses its place on the stack. LLVM's passes leave such functions alone only if a mark is set, and GlobalISel does not set it in our version. LLVM's main branch does ([#240861](https://github.com/llvm/llvm-project/pull/240861)).
 

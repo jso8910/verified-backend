@@ -16,6 +16,7 @@ mod rule_queries;
 mod rules;
 mod run;
 mod select;
+mod setjmp;
 mod suites;
 mod tools;
 mod work_list;
@@ -66,6 +67,7 @@ checks! {
     many_arguments: |t| refused::check_many_arguments(t.isa, t.tools);
     combining: |t| codegen::check_combining(t.model, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
+    calls_of_setjmp: |t| setjmp::check(t.model, t.tools);
     single_function: |t| run::check(t.model, t.tools);
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
