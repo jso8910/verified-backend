@@ -1226,9 +1226,8 @@ impl Selector<'_> {
                 let Some(input) = out.tied_to.filter(|input| slots[*input] != to) else {
                     continue;
                 };
-                if slots[..prepared.slots.inputs].contains(&to) {
-                    return Err(changes_what_it_reads(prepared));
-                }
+                // `keeps_apart` has refused such registers, because LLVM is told so.
+                assert!(!slots[..prepared.slots.inputs].contains(&to));
                 let value = value_in(slots[input]);
                 outcome = self.then(outcome, |this, state| this.select(&value, to, state))?;
                 slots[input] = to;

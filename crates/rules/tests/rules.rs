@@ -20,7 +20,7 @@ use rules::{
     RuleSet,
     compiler::{Compiler, Free, Register, Stage, Tree},
     number::Number,
-    operation::{Binary, Operation},
+    operation::{Binary, Comparison, Operation},
     registers::{Assignment, Registers},
     test::{Case, Failure, Placement, test},
     work_list::{Entry, State as Coverage, Warning, WorkList},
@@ -1061,6 +1061,99 @@ fn copies_inside_a_rule_keep_free_registers() {
     // The address, two values of the addition, and one of the load.
     assert!(!compiles(3));
     assert!(compiles(4));
+}
+
+/// Whether these rules can do an operation with two registers after register
+/// allocation. Everything is the index of a register of the ABI.
+fn compiles_late(
+    model: &TargetModel,
+    rules: &[&str],
+    operation: impl Fn([Tree; 2]) -> Tree,
+    result: Option<usize>,
+    free: &[usize],
+) -> bool {
+    let set = RuleSet::parse(model, &rules.join("\n\n")).unwrap();
+    let compiler = Compiler::new(model, &set).unwrap();
+    let registers = model.abi.registers.roles.iter().map(|role| role.register);
+    let registers: Vec<_> = registers.filter(|r| model.is_allocatable(*r)).collect();
+    let values = [0, 1].map(|index| Tree::Value(Register::Physical(registers[index])));
+    let free = free.iter().map(|index| registers[*index]).collect();
+    let free = Free::Only(free, Stage::BeforeExpansion);
+    let used = vec![true; set.rules.len()];
+    let result = result.map(|index| registers[index]);
+    let answer = compiler.select(&used, operation(values), 0, None, result, &free);
+    answer.unwrap().failed.is_empty()
+}
+
+fn subtraction(values: [Tree; 2]) -> Tree {
+    Tree::operation(Operation::Binary(Binary::Sub), values)
+}
+
+/// A rule also serves the comparison that is the same with swapped operands, and
+/// no other one.
+#[test]
+fn rules_serve_swapped_comparisons() {
+    let lts = "select lts\n (lts $a $b)\n MOV_I rd=$zero imm=0\n CMP_R rn=$a rm=$b\n \
+         MOV_I_COND rd=$zero -> $dst imm=1 cond=lt";
+    let compiles = |comparison| {
+        let compare = |values| Tree::operation(Operation::Compare(comparison), values);
+        compiles_late(arm(), &[lts], compare, Some(2), &[3])
+    };
+    assert!(compiles(Comparison::LessSigned));
+    assert!(compiles(Comparison::GreaterSigned));
+    assert!(!compiles(Comparison::GreaterEqualSigned));
+    assert!(!compiles(Comparison::GreaterUnsigned));
+}
+
+/// Before a pseudo-instruction, LLVM copies a register of the pattern that it
+/// changes. Its own instructions then need no other copy.
+#[test]
+fn a_changed_register_is_copied_once() {
+    let sub = "select sub\n (sub $a $b)\n CMP_R rn=$a rm=$b\n \
+         SUB_R_COND rd=$a -> $dst rn=$a rm=$b cond=eq";
+    // Between the instructions of the other rule, this one would destroy flags.
+    let copy = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n CMP_R rn=$a rm=$a";
+    let compiles =
+        |rules: &[&str], result| compiles_late(arm(), rules, subtraction, Some(result), &[]);
+    assert!(compiles(&[sub], 0));
+    assert!(!compiles(&[sub], 2));
+    assert!(compiles(&[sub, copy], 2));
+    // The copy would destroy `$b`.
+    assert!(!compiles(&[sub, copy], 1));
+}
+
+/// LLVM keeps more registers of a pseudo-instruction apart than its instructions
+/// need.
+#[test]
+fn a_pseudo_instruction_keeps_registers_apart() {
+    // `$dst` must not be `$b`, so LLVM does not let it be `$a` either.
+    let sub = "select sub\n (sub $a $b)\n MOV_R rd=$t rm=$a\n CMP_R rn=$t rm=$t\n \
+         SUB_R_COND rd=$t -> $dst rn=$t rm=$b cond=eq";
+    let compiles = |result| compiles_late(arm(), &[sub], subtraction, Some(result), &[3]);
+    assert!(!compiles(0));
+    assert!(!compiles(1));
+    assert!(compiles(2));
+}
+
+/// Before the first instruction of a rule, none of its values is in flags yet.
+#[test]
+fn the_first_copy_can_change_flags() {
+    let (machine, abi) = toyshort();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    // `$a` is needed again, so LLVM does not copy it before the pseudo-instruction.
+    let first = "select branch\n (branch (eq $a $b) @l)\n SUB rd=$a -> $t rs=$b\n \
+         CMP rs=$a rb=$b\n BEQ target=@l";
+    let second = "select branch\n (branch (eq $a $b) @l)\n CMP rs=$a rb=$b\n \
+         SUB rd=$a -> $t rs=$b\n MOV rd=$u rs=$a\n BEQ target=@l";
+    let copy = "select copy\n (copy $a)\n MOV rd=$dst rs=$a\n CMP rs=$a rb=$a";
+    let branch = |values| {
+        let equal = Tree::operation(Operation::Compare(Comparison::Eq), values);
+        Tree::operation(Operation::Branch, [equal, Tree::Label])
+    };
+    let compiles = |rules: &[&str]| compiles_late(&model, rules, branch, None, &[2, 3]);
+    assert!(!compiles(&[first]));
+    assert!(compiles(&[first, copy]));
+    assert!(!compiles(&[second, copy]));
 }
 
 /// The result of a rule is not something that it changes besides its result.
