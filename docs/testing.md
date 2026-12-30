@@ -98,8 +98,8 @@ These rules are not proved, and exist only for these tests. `scripts/e2e.sh toys
 
 QEMU does not know Lanai. Clang has a backend for it by Google, which does not use our specification. The check `installed_clang` of `scripts/e2e.sh lanai mc` compiles the same programs with it, and runs them in our simulator. If one goes wrong, the specification, the simulator or Google's backend has a mistake. It needs a Clang with the target `lanai` in the `PATH`, such as the one of Arch Linux.
 
-- **It is no check of single instructions.** It prints the forms that ran and those that did not. In the original run, 89 of 243 forms ran.
-- **Undefined shifts.** When compiling 64-bit shifts, Google's backend can emit shifts by amounts that the manual leaves undefined, and then leave the result unused. The simulator stops at such a shift. This check then runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this. In the original run, 40 of 184 needed it.
+- **It is no check of single instructions.** It prints the forms that ran and those that did not. On 30 December 2026, 90 of 243 forms ran.
+- **Undefined shifts.** When compiling 64-bit shifts, Google's backend can emit shifts by amounts that the manual leaves undefined, and then leave the result unused. The simulator stops at such a shift. This check then runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this. On 30 December 2026, 52 of 200 needed it.
 - **Sixteen programs fail because of mistakes in Clang,** and the check names them with their errors. It fails if one of them works, or fails in another way, so that the list stays right.
   - `varargs` at all four levels: a function with variable arguments gets a small `struct` itself, but `va_arg` expects a pointer to it. `LanaiABIInfo` in Clang classifies the argument, but inherits `EmitVAArg` from `DefaultABIInfo`.
   - `library_wide` at all four levels: `va_arg` rounds the address of a `long long` or `double` up to a multiple of 8, but the caller puts it directly after the argument before it.
