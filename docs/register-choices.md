@@ -1,6 +1,6 @@
 # Which registers the compiler may choose
 
-**State: the description is complete, and [a test with every choice of registers](#how-to-test) follows it. The random tester does not follow it yet ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)).**
+**State: the description is complete. [A test with every choice of registers](#how-to-test) and [the random tester](#the-random-tester) follow it.**
 
 ## What it does
 
@@ -57,7 +57,11 @@ LLVM sees what each instruction reads and writes, also without an operand. It pr
    - It cannot be a fixed register that the instruction still reads. For the stack pointer, [only the generator ensures this](#the-result-in-the-stack-pointer), and it allows one case: `$a` is in `sp` already, so that the copy changes nothing.
    - If the register of `$b` is a fixed one, its old value is lost before the instruction reads. An operand that names this register reads `$a`. The rule check refuses such rules.
    - If `$a` is a fixed register, the copy is its last use there, if nothing reads it later. Then the instruction can already have another operand in this register.
-7. **A fixed register of the rule** holds its value from the start of the rule, or from the instruction that writes it, until the last instruction that reads it. If it is the result, it holds it until the end. Outside of these times, LLVM can use it for anything, if it can allocate it at all. It cannot allocate the stack pointer, so that always holds its own value. The register that a rule names, but does not change, can be in use after the rule or not.
+7. **A fixed register of the rule** holds its value from the start of the rule, or from the instruction that writes it, until the last instruction that needs it there. If it is the result, it holds it until the end. Outside of these times, LLVM can use it for anything, if it can allocate it at all. It cannot allocate the stack pointer, so that always holds its own value. The register that a rule names, but does not change, can be in use after the rule or not.
+
+   An instruction with `rd=r5 -> $b` does not need `r5` there, but only a copy of it. **LLVM can move this copy up, before other instructions of the rule,** and then use `r5` for something else. The scheduler prefers to put a copy from a fixed register next to where the value comes from (`biasPhysReg` in `MachineScheduler.cpp`). `llc` 23.1.7 does this for AArch64 with `-run-pass=twoaddressinstruction,machine-scheduler -mcpu=cortex-a57`: the copy of `$x5` for `%4:gpr64 = MOVKXi killed $x5, 7, 0` moves above an `ADDXrr` and a `MADDXrrr`. If the copy is written out before `machine-scheduler`, it also moves for `cortex-a53`, `cortex-a72` and `apple-m1`. It does not move for the generic processor. Nobody has tried this with our own compilers.
+
+   For `rd=r5 -> r6`, `choices.rs` keeps `r5` in use until this instruction. LLVM could move that copy too, if `r6` is free for so long.
 
 #### The result in the stack pointer
 
@@ -79,6 +83,18 @@ LLVM sees one instruction with all operands of the pattern, and one result for e
 - Two operands of the pattern can share a register only if their values are equal. Values between the instructions never move to another register.
 - A choice is possible if each instruction finds each value that it reads in its register. **This holds only if the generator knows every pair that must be apart** (`Registers::overlaps` in `registers.rs`), because after register allocation nothing but `keepsApart` in `Rules.cpp` checks it. If a pair is missing there, the compiler can make a choice that this page calls impossible.
 - An operand that is read and written gets its copy directly before the instruction, as above.
+
+### The random tester
+
+`test.rs` chooses registers with `choices.rs`, and with nothing from the prover or `registers.rs` ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)):
+
+- For half of its inputs, each value has one register for the whole rule.
+- For the other half, it chooses an order of the instructions, and new registers just before each one. It takes registers that hold an equal value more often than chance would. An instruction that reads one value twice can have it in two registers.
+- After half of those inputs, it runs the rule again, with one operand of the pattern equal to another value of the rule. Without this, a calculated value is nearly never equal to an operand.
+
+It tries both ways for every `select` rule, also if today the generator inserts the rule in only one of them ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)). The prover does the same. An example says which way failed: "inserted as separate instructions" or "inserted as one pseudo-instruction".
+
+If too few registers are left after some choices, the input counts as skipped.
 
 ### Which registers there are
 
@@ -107,6 +123,8 @@ The test uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operan
 1. **`programs.rs` writes the rules.** They are all of one or two instructions within these limits: at most one instruction with such an odd case, one fixed register and two other values in the pattern. For each, it writes the patterns that say what the instructions do in their usual and their odd case. Each pattern is also asked about only for two equal inputs, and only for two different ones.
 2. **`runs.rs` runs each rule** for all inputs with every choice from `choices.rs`, in every order and in both ways to insert a rule. If the generator's list lets the result replace `sp` while an operand reads it, it does so. It calculates with the evaluator of `isa-spec`, and not with the prover. It also runs every choice of one register for each value that the generator's own list (`Registers::conditions`) allows. If this page excludes such a choice, the test fails and names the rule, whether the rule is right with it or not.
 3. **`main.rs` asks the prover.** A rule that it calls proved must be right in every run. The test also counts the rules that are right although the prover refuses them. These are no mistakes.
+
+**These numbers are older than the correction of point 7** (a copy of a fixed register can move up). The short list has the same numbers with it.
 
 **The complete list on the prover of 409b657,** on 30 December 2026 with `DOMAINS=0 RIGHT=10`, in two halves of 8 threads and 31 minutes each. **No rule that it proved is wrong,** no proof ended without a decision, and the generator allowed no choice that this page excludes:
 

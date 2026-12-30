@@ -32,7 +32,7 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 | `crates/prover/src/whole.rs` | Asks Z3 the same kind of question [with whole numbers](#whole-numbers) |
 | `crates/prover/src/method.rs` | [When it gets bits and when whole numbers](#bits-first-then-whole-numbers), and how long each may take |
 | `crates/rules/src/tree.rs` | Says what a pattern or replacement calculates, which memory it accesses, and when it is undefined. The random tester uses it too. |
-| `crates/rules/src/registers.rs` | Says which registers LLVM can choose. The random tester uses it too. |
+| `crates/rules/src/registers.rs` | Says which registers LLVM can choose. The random tester does not use it: it follows [`choices.rs`](register-choices.md). |
 | `crates/rules/src/stack_pointer.rs` | Says which steps of the stack pointer are [safe](#the-stack-pointer-between-two-instructions). The random tester uses it too. |
 | [`model::sequence`](target-model.md#sequences-of-instructions) | Turns instructions into expressions. It shows that they meet their requirements, for example that no division reaches a case that the manual leaves undefined, and never assumes it. |
 | [`isa_spec::claim`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md) | Asks Z3 whether an expression is always true, under assumptions and within a time limit |
@@ -254,7 +254,7 @@ The second one replaces `(divu $a $b)` by `(divu (sub $a (remu $a $b)) $b)`.
 An attempt has one of four answers, and only the first one lets a rule be used:
 
 - **Proved.**
-- **Wrong**, with a counterexample: registers, constants, memory, and what each side gave. It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
+- **Wrong**, with a counterexample: registers, constants, memory, what each side gave, and whether the rule fails [as separate instructions or as one pseudo-instruction](#which-registers-a-proof-is-about). It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
 - **Unknown**, because of a timeout. [Whole numbers](#bits-first-then-whole-numbers) were tried too. The other [steps for timeouts](decisions.md#proof-timeouts-) are not built.
 - **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
 
@@ -344,7 +344,6 @@ This run writes a line with both answers for each changed rule, and with the inp
 | How a rule file is read, and which rules are refused | `parse.rs`, `check.rs` |
 | What operations mean | `operation.rs` |
 | When a pattern or replacement is undefined, and what it accesses | `tree.rs` |
-| Which registers LLVM can choose | `registers.rs` |
 | Where a word near the code can be | `pool_address` in `check.rs` |
 | What a rule may change besides its result | The implicit writes in the target model |
 
@@ -358,10 +357,11 @@ These parts exist twice, so the comparison tests them:
 | Bits of an instruction and its operands | Encodes and decodes it | `crates/model/src/form.rs` |
 | What the linker writes | `Relocation::apply` in `isa-abi` | `crates/model/src/relocation.rs` |
 | Several instructions after each other | Runs them | `crates/model/src/sequence.rs` |
+| Which registers LLVM can choose | [`choices.rs`](register-choices.md) | `registers.rs` |
 
-Some mistakes only the solver can see. The random tester keeps each value in one register, so it never tries [new registers for each instruction](#which-registers-a-proof-is-about). Its stack pointer is always aligned. It also rarely finds a mistake for a few inputs among billions, unless they are next to a number of the rule. The rules marked `(only the solver)` in `crates/rules/tests/narrow` are examples.
+Some mistakes only the solver can see. The tester's stack pointer is always aligned. It also rarely finds a mistake for a few inputs among billions, unless they are next to a number of the rule. The rules marked `(only the solver)` in `crates/rules/tests/narrow` are examples.
 
-**What is in the registers before an instruction** is in both, too. The random tester runs the counterexamples of the solver, so `execute` in `test.rs` has the same [table](#which-registers-a-proof-is-about) as `Run::run` in `select.rs`. So it does not notice if the prover assumes too much there: that only hides counterexamples. A test that [tries every choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers) covers this, and is not built yet.
+**What is in the registers before an instruction** is in both, too. The random tester also runs the counterexamples of the solver, so `execute` in `test.rs` has the same [table](#which-registers-a-proof-is-about) as `Run::run` in `select.rs`. For its own inputs, it [chooses the registers by itself](register-choices.md#the-random-tester). So it can notice if the prover assumes too much there. It tries only some choices. [Another test](register-choices.md#every-choice-of-registers) tries all of them, for short rules of a tiny ISA.
 
 The evaluator also confirms each counterexample of the solver. So if the evaluator is wrong, a wrong counterexample can look right. This never makes a rule count as proved.
 

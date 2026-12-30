@@ -21,12 +21,12 @@ use model::{Destination, TargetModel, Write};
 use prover::Answer;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
-    RuleSet,
+    RuleSet, choices,
     compiler::{Compiler, Free, Register, Stage, Tree},
     number::Number,
     operation::{Binary, Comparison, Operation},
     registers::{Assignment, Registers},
-    test::{About, Case, Chosen, Failure, Placement, test},
+    test::{About, Case, Chosen, Failure, Placement, assign, test},
     work_list::{Entry, NoList, State as Coverage, Warning, WorkList, cycles},
 };
 
@@ -1635,24 +1635,37 @@ fn choices_keep_registers_different() {
     let expected = [["a", "dst"], ["a", "low"], ["dst", "low"]];
     assert_eq!(distinct, expected);
     let mut rng = StdRng::seed_from_u64(1);
-    let mut shares_second_factor = false;
+    let compiler = choices::Compiler::new(model, &set.rules[0]);
+    let mut shares_second_factor = [false; 2];
     for _ in 0..RUNS {
-        let choice = registers.assign(&mut rng).unwrap();
-        for [a, b] in registers.distinct() {
-            assert_ne!(choice[a], choice[b], "`${a}` and `${b}`");
+        let of_generator = registers.assign(&mut rng).unwrap();
+        let of_tester = assign(&compiler, None, &mut rng).unwrap();
+        for (choice, shares) in [of_generator, of_tester]
+            .iter()
+            .zip(&mut shares_second_factor)
+        {
+            for [a, b] in registers.distinct() {
+                assert_ne!(choice[a], choice[b], "`${a}` and `${b}`");
+            }
+            *shares |= choice["dst"] == choice["b"];
         }
-        shares_second_factor |= choice["dst"] == choice["b"];
     }
-    assert!(shares_second_factor);
+    assert_eq!(shares_second_factor, [true; 2]);
 }
 
-/// Whether the test ever chooses registers for which `is_wanted` holds.
+/// Whether the test ever chooses registers for which `is_wanted` holds. The choices for
+/// the cycles of a rule come from the generator's list, and must agree.
 fn chooses(target: impl Target, text: &str, is_wanted: impl Fn(&Assignment) -> bool) -> bool {
     target.with(|model| {
         let set = RuleSet::parse(model, text).unwrap();
         let registers = Registers::new(model, &set.rules[0]).unwrap();
         let mut rng = StdRng::seed_from_u64(2);
-        (0..20 * RUNS).any(|_| is_wanted(&registers.assign(&mut rng).unwrap()))
+        let of_generator = (0..20 * RUNS).any(|_| is_wanted(&registers.assign(&mut rng).unwrap()));
+        let compiler = choices::Compiler::new(model, &set.rules[0]);
+        let of_tester =
+            (0..20 * RUNS).any(|_| is_wanted(&assign(&compiler, None, &mut rng).unwrap()));
+        assert_eq!(of_tester, of_generator, "{text}");
+        of_tester
     })
 }
 
