@@ -1,0 +1,28 @@
+[package]
+name = "harness"
+description = "The state of a run in which LLMs write rules, and the tools that they use"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+emit.workspace = true
+isa-spec.workspace = true
+model.workspace = true
+prover.workspace = true
+rules.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+isa-abi.workspace = true
+isa-arm.workspace = true
+isa-lanai.workspace = true
+isa-or1k.workspace = true
+isa-riscv.workspace = true
+toy-isas.workspace = true

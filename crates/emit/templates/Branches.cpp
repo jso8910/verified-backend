@@ -78,6 +78,8 @@ unsigned @ID@InstrInfo::insertBranch(MachineBasicBlock &MBB,
                     MachineBasicBlock *Target) {
     MachineInstr *MI =
         BuildMI(&MBB, DL, get(Opcode)).add(Operands).addMBB(Target);
+    if (MI->isConditionalBranch())
+      RuleSelector::markUnread(*MI);
     Bytes += getInstSizeInBytes(*MI);
     ++Count;
   };
@@ -93,7 +95,7 @@ unsigned @ID@InstrInfo::insertBranch(MachineBasicBlock &MBB,
 bool @ID@InstrInfo::reverseBranchCondition(
     SmallVectorImpl<MachineOperand> &Cond) const {
   unsigned Opposite =
-      RuleSelector::oppositeBranch(Cond[0].getImm(), drop_begin(Cond));
+      RuleSelector::oppositeBranch(*this, Cond[0].getImm(), drop_begin(Cond));
   if (Opposite)
     Cond[0].setImm(Opposite);
   return !Opposite;

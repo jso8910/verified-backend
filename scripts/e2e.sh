@@ -5,9 +5,10 @@
 #   scripts/e2e.sh ISA model --update   replace the expected model, after reading the diff
 #   scripts/e2e.sh ISA mc               generate LLVM targets, build them and test their machine code
 #   scripts/e2e.sh ISA required         the same with only the rules that the work list requires
+#   scripts/e2e.sh toyshort rules       compare how Rules.cpp and crates/rules treat extra test rules
 #
 # mc and required build the targets of all known ISAs at once, so testing the next
-# ISA builds nothing. Each has an LLVM build of its own. llvm/README.md and
+# ISA builds nothing. Each stage has an LLVM build of its own. llvm/README.md and
 # build-llvm.sh explain the build. They wait for their turn, and have a memory
 # limit: see heavy.sh.
 #
@@ -16,7 +17,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-    sed -n '4,7s/^# *//p' "$0" >&2
+    sed -n '4,8s/^# *//p' "$0" >&2
     exit 2
 }
 
@@ -75,8 +76,22 @@ mc | required)
         cargo test --quiet --package cli --test mc -- --ignored --nocapture
     echo "$isa $stage: ok"
     ;;
+rules)
+    [[ ${VB_HEAVY-} ]] || exec scripts/heavy.sh scripts/e2e.sh "$@"
+    [[ $isa == toyshort ]] || {
+        echo "the extra test rules are only for toyshort" >&2
+        exit 1
+    }
+    build=${VB_BUILD:-$(basename "$PWD")}-rules
+    run() { cargo test --quiet --package cli --test rule_regressions "$@"; }
+    run generate_rule_regression_target -- --ignored --exact
+    scripts/build-llvm.sh --targets target/rule-regression-targets "$build" llc
+    export VB_BIN=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}/build/$build/bin
+    run -- --ignored --nocapture --skip generate_rule_regression_target
+    echo "$isa $stage: ok"
+    ;;
 *)
-    echo "unknown stage $stage, expected: model, mc or required" >&2
+    echo "unknown stage $stage, expected: model, mc, required or rules" >&2
     exit 2
     ;;
 esac

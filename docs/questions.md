@@ -8,6 +8,212 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-None at the moment.
+### Q197. How are the hints for vectors switched off, so that a program's own vectors still work?
 
-The next one is Q174.
+The final tests and the merge of [#38](https://github.com/jso8910/verified-backend/pull/38) with the clear errors wait for this, from now on. The first small test with a real LLM does not.
+
+[Decided in Q193](decisions.md#c-features-that-are-refused): Clang makes no vectors out of loops for our targets, but vectors that a program writes itself still work. An agent built this by telling LLVM that our targets have no vector registers. That has a side effect: LLVM also switches off another optimization, `VectorCombine`. The coordinator checked this in LLVM's source (`VectorCombine::run`).
+
+Because of it, two of GCC's test programs that calculate with vectors are refused now, with a clear error: `scal-to-vec1` at `-O1`, `-O2` and `-O3`, and `scal-to-vec2` at `-O2` and `-O3`. They worked there before. At `-O0` and `-Os`, both were refused before too. The agent compared all 1,514 programs at `-O1`, `-O2` and `-Os` on RV32IM, OpenRISC and ARM, and no other one is newly refused. The coordinator did not repeat this comparison.
+
+- **a) Keep it, and list the two programs as refused.** The least work. But it changes Q193: some programs with their own vectors are refused until [calculations with vectors](decisions.md#calculations-with-vectors) are built.
+- **b) Delete the hints from the loops instead, before LLVM's optimizer starts. Recommended.** This needs a small pass of our own in the generated compiler. LLVM's other optimizations stay as they were, so both programs should work as before. This is not tried yet, and the tests run again.
+- **c) Undo it, and only correct the documentation.** Q193 allows this if the change becomes a lot of work. A hint can then still change how a sum of `float` values is rounded.
+
+### Q199. Does `-Werror` make our warning for `-g` an error?
+
+The merge of [#38](https://github.com/jso8910/verified-backend/pull/38) with the clear errors can wait for this, because it is a small change. It should be decided together with Q197, so that the final tests run only once.
+
+[Decided](decisions.md#version-1) is that `-g` gives a warning, because the program is still correct without debug information. [Also decided](decisions.md#c-features-that-have-no-effect) is a warning for `-funwind-tables` and similar options, because some build systems always pass them. As it is built now, `-Werror` makes the first one an error, but not the second one. This is in the documentation of the branch, and an agent tested it. So a project that compiles with `-g -Werror` cannot be built.
+
+- **a) Leave it, and document it.** Whoever uses `-g -Werror` has to remove one of the two.
+- **b) The warning for `-g` never becomes an error. Recommended.** Many build systems pass `-g`, and the program is the same with and without it.
+- **c) Both follow `-Werror`.** Then projects that always pass `-funwind-tables` with `-Werror` cannot be built either.
+
+### Q196. How many operations with swappable operands may a pattern have?
+
+Nothing waits for this. It belongs to the later corrections after the review of main, and it should be decided before the first full run with an LLM.
+
+For an operation such as `add`, the compiler tries both orders of the operands. With several in one pattern, it tries all combinations, so each one more doubles the work. The rule check allows up to 32 nodes in a pattern, and does not limit these operations. An agent measured the compiler for toyshort at `-O0` (30 December 2026), for each place in a program that has the rule's shape:
+
+| Such operations in the pattern | Combinations | Time |
+|---|---|---|
+| 8 | 256 | about 0.3 ms |
+| 10 | 1,024 | about 1 ms |
+| 12 | 4,096 | about 4 ms |
+| 15 | 32,768 | about 42 ms |
+
+The coordinator counted them in all our hand-written rules: none has more than 2.
+
+- **a) No limit.** A rule with 15 such operations can make the compiler slow. An LLM could write one without noticing.
+- **b) At most 10. Recommended.** The rule check refuses more, and says why. At 10, all combinations take about 1 ms.
+- **c) Try the orders at each operation by itself,** so that the work no longer doubles. That changes the code that matches rules in the compiler, and its copy in the tool.
+
+### Q198. Can a run continue if nobody knows whether one of its rules may move the stack pointer?
+
+Nothing waits for this. The first small test uses what is decided now. It should be decided before the first full run with an LLM.
+
+[A run asks this question again](decisions.md#details-of-the-selection-harness) for each accepted rule when it continues (Q184). Without an answer in time, the run does not continue. But a rule can also be accepted without ever having an answer (Q181). It then counts as a rule that may not move the stack pointer. If the solver never finds an answer for it, the run can never continue, even if no entry of the work list depends on the answer. This follows from the two decisions. It has not happened yet.
+
+- **a) Keep it.** Such a run stays stopped until the solver has an answer.
+- **b) Stop only if an entry of the work list depends on the answer. Recommended.** The reason for Q184 was that no covered entry gets lost unnoticed, and this still holds.
+- **c) Write the answer into the log of the run,** and use it when the run continues. Then a corrected prover does not check it again.
+
+A related point: at the end of a run, all proofs are repeated, but this question is not asked again. `vb generate` asks it itself, and stops without an answer. I recommend to leave it like that until [proofs are stored](decisions.md#stored-proofs).
+
+### Questions after the first small test
+
+[Both small tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm). They used the settings in Q200 to Q202 only for these tests. Q200 to Q203 should be decided before the next run with a real LLM, and Q204 to Q206 before the first full run. No run waits for them now, because the next one has not been proposed yet.
+
+### Q200. When does an agent count as stuck, and what happens then?
+
+The small tests used 5 minutes without a message or a running tool, one failure, and 60 seconds to stop. The longest silence was 2 seconds, and stopping took at most 1.4 seconds. But larger models can think much longer before they say something, and nobody has measured that here.
+
+- **a) 5 minutes, two attempts, 60 seconds. Recommended.** If an agent crashes or gets stuck, a new one tries its entries once more. Then they count as unsolved.
+- **b) The same with one attempt,** as in the small tests. A failure is seen at once, but a short problem of the network costs an entry.
+- **c) Other numbers.**
+
+How many entries an agent gets, and how many tokens for each, needs a run with more entries first. An easy entry cost about 15,000 weighted tokens.
+
+### Q201. How exactly must a run keep its budget?
+
+The runner knows the exact tokens of an answer only at its end, and checks the budget then. So each agent can go over it by one answer. For Haiku 5.5, that is at most 128,000 tokens, or about 6 cents by Anthropic's price list. For a more expensive model with several agents, it can be much more.
+
+- **a) Leave it.**
+- **b) Also count the estimate for the answer that is being written, and stop the agent when it reaches the budget. Recommended.** This needs no new number. What the agent was writing is lost.
+- **c) A limit for the length of each answer.** Claude Code has a variable with the name `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. The coordinator found the name in version 2.1.358, but nobody has tried it. It also cuts off long answers when there is enough budget left.
+
+**Related: may a run whose budget is used up go on with a larger one?** Now it cannot. I recommend to allow it before the first full run, because a new run cannot start with the rules of an old one. The report then names both budgets. A larger budget always needs the designer's own message.
+
+### Q202. Do other runs get a limit in dollars too?
+
+`--max-budget-usd` stops a process even if our runner counts wrongly. The small tests used 10 cents. But Claude Code seems to tell the model: 4 of 24 agents thought that they had to save because of the "0.10 dollars". So a low limit can change how well an agent works.
+
+- **a) No limit in dollars.** Only our own count protects the budget.
+- **b) The budget of the whole run in dollars, for each process. Recommended.** A mistake in our count can then cost at most this for each process, and agents have less reason to save.
+- **c) A low limit,** such as the expected cost of a group.
+
+### Q203. What must every run fix and write down?
+
+[Next steps](next-steps.md) says that all models use the same effort level, and that the log has it. Now the runner sets no effort, so Claude Code's default holds, and the log does not say which one. The budget and most other settings are not in the log either.
+
+- **a) The effort becomes a required setting, and the log gets all settings at each start. Recommended.** Without this, two runs cannot be compared. The name `vb run selection` and its required options stay.
+- **b) Only the log, with the default effort.**
+
+### Q204. Does the runner check for paid credits before it starts?
+
+A run stops when a message shows paid usage. That can be late, because nobody knows when Claude Code sends such a message. Before the small tests, the coordinator looked at `/usage` by hand.
+
+- **a) By hand before each run,** as now.
+- **b) The runner asks `/usage` itself, and does not start if credits are on or if it cannot read the answer. Recommended.** The text can change with a new version of Claude Code, but the version is fixed for a run.
+
+### Q205. What does Ctrl-C do in a run?
+
+Now it kills the agents at once, so the tokens of an answer that was being written are only an estimate.
+
+- **a) Leave it.**
+- **b) The runner first asks the agents to stop, like at the end of the budget, and a second Ctrl-C kills them. Recommended.**
+
+### Q206. What else stops a whole run?
+
+A run already stops if random inputs show that a rule is wrong which the solver calls proved. There is a similar case: the solver says that a rule is wrong, but our evaluator finds nothing wrong for the solver's own example (`crates/prover/src/question.rs`). That is a mistake in our tool too. Now the agent only gets an error, and the run goes on.
+
+- **a) Leave it.** No wrong rule is accepted this way.
+- **b) It stops the run too. Recommended.** The mistake is then seen at once, and does not cost tokens for hours.
+
+### Q207. What does the random tester say about a rule that passed only near its own numbers?
+
+**The merge of the branch `narrow-conditions` waits for this since 30 December 2026, 5:15.** No proof depends on it: the solver refuses such wrong rules before and after.
+
+[As decided](decisions.md#random-inputs-for-narrow-conditions), the tester now also tries the numbers of a rule, such as 49, 50 and 51 for `c == 50`. A rule with numbers is tested twice: first near its numbers, then with the same inputs as before. The review of the branch found two problems. The coordinator checked both in the code, but did not repeat the reviewer's runs.
+
+**1. A wrong rule can pass `vb check-rules` now.** An example for toymin that is right only for `c == 0x1234`:
+
+    (add $a #c)  if c & 0xffff == 0x1234
+    ADDI rd=$dst ra=$a imm=0x1234
+
+Before, the answer was the error that the rule applied to none of the inputs. Now it passes, because all 1000 inputs that passed had this one constant. In the tests of the prover, such a rule also counts as tested well, so the solver is not asked for more inputs.
+
+- **a) Say it separately: "passed only near its own numbers". Recommended.** This is a notice in `vb check-rules` and `vb prove`, and no error. In the tests of the prover, the solver then finds more inputs, as it does for rules with fewer than 100. Rules with `c == 50` get the notice too, although they are tested completely.
+- **b) The same, but as an error in `vb check-rules`.** Then a correct rule with `c == 50` is refused there, as it is now on main.
+- **c) Leave it, and only describe it.**
+
+**2. Both tests share the one second of `vb prove`, and the new inputs come first.** The reviewer measured this on a busy computer: 37 of 593 questions got none of the old inputs. For 27, the answer was "passed", and nothing said that the second test was not finished.
+
+- **a) Each test gets half of the time, and `vb prove` says if one of them was not finished. Recommended.** The total time stays the same.
+- **b) The old inputs first.** Then the new ones are often missing where they are needed most.
+- **c) One second for each.** Proving many rules then takes a little longer.
+
+### Q208. How do the two new parts of `check` work?
+
+**B12 waits for this since 30 December 2026, 5:25.** It must be finished before the first full run. [Decided](decisions.md#details-of-the-selection-harness) is only that `check` can also compare instructions with instructions, and run instructions on given values. An example for toymin of each, as I recommend it:
+
+    {"compare": {"first": "ADD rd=$dst ra=$a rb=$a", "second": "SLLI rd=$dst ra=$a shamt=1"}}
+      equal: $dst, memory. This is no proof of a rule. Submit the rule to use it.
+
+    {"run": {"instructions": "SLLI rd=$t ra=$a shamt=1\nADD rd=$dst ra=$t rb=$b", "values": {"$a": 5, "$b": 1}}}
+      1 SLLI: reads $a=0x5, $t: unknown -> 0xa
+      2 ADD: reads $t=0xa, $b=0x1, $dst: unknown -> 0xb
+
+These answers accept nothing: only `submit_rule` can add a rule, after its own proof. "Equal" is only said after a proof, and no answer in time is "undecided". You can answer "all a" if you agree with everything.
+
+1. **How does an agent send it?**
+   - **a) `check` gets three arguments: `rules` as now, `compare` and `run`. Each call has exactly one. Recommended.** The description of the tool then explains the format.
+   - b) New words in the text of the rules, beside `select`.
+2. **What does the answer compare?**
+   - **a) It names each place separately, as equal, different with an example, or undecided. Recommended.** The places are `$dst`, each fixed register or flag that one side writes, and memory. So an agent sees that two sequences differ only in a flag. Other registers with names, such as `$t`, are temporary and not compared.
+   - b) Only `$dst` and memory. Then the answer hides a changed flag.
+3. **What if the manual does not define a case, such as a division by 0?**
+   - **a) Nothing is called equal unless both sides are always defined. Recommended.** The answer names the side and an example.
+   - b) Only cases count in which the first side is defined. This needs a change in code that all proofs trust: now it refuses assumptions about values that instructions calculate (`Semantics::prove` in `crates/model/src/sequence.rs`).
+4. **For which registers must it hold?**
+   - **a) For all that the compiler may choose, as in the proof of a rule. Recommended.** So also if two values are in one register.
+   - b) Only for registers that the agent names.
+5. **What if a value is missing in `run`?**
+   - **a) It is never made up. Recommended.** The answer lists the missing values. If a byte of memory is missing, or the manual does not define a step, the run stops there and says why.
+   - b) Random values.
+6. **What is refused?**
+   - **a) More than 50 instructions on one side, and jumps in `compare`. Recommended.** For a jump, the answer says to check a `branch` rule instead. `run` shows where a jump at the end goes. A comparison has the time limit of one proof. The 50 is a guess, and not measured.
+   - b) Another number, or jumps too.
+
+### Q209. Does a rule's number of additional registers follow the ISA or LLVM?
+
+Nothing waits for this now. The branch `rule-order` can be merged with a), and b) is a small change afterwards.
+
+If two rules cover the same and cost the same, [the one with fewer additional registers wins](decisions.md#rules-that-change-less). For some rules, LLVM needs one more than the ISA does. Example: ARM's `MUL` cannot have its result in the same register as `rm`, but `rs` is fine. LLVM can only say that the result must be apart from all operands (`@earlyclobber`). So for this rule, the ISA needs no additional register, but the generated compiler needs one:
+
+    ADD_R rd=$t rn=$a rm=$b
+    MUL rd=$dst rm=$b rs=$t
+
+An agent measured this with LLVM's own allocators, and tried b) with all hand-written rules of the 8 ISAs. One number changes (ARM's `add_inverted`, from 1 to 2), and the order of the rules stays the same everywhere. The coordinator did not repeat this.
+
+- **a) Count what the ISA needs,** as the branch does now. The number is one too low for such rules.
+- **b) Count what LLVM needs. Recommended.** The number then says what programs really pay. For rules that become a pseudo-instruction, this is decided already (Q174).
+
+### Q210. A value can be in a register that never changes, and the prover does not try that
+
+**A gap in the prover on main,** found on 30 December 2026 by the reviewer of the test of register choices. The coordinator read the same code and agrees. Nobody has shown a wrong program. **No instruction of our 8 ISAs is affected:** the reviewer compared all 671 pairs of an operand and such a register on Lanai, RV32IM and toymixed, each with 3,000 random runs. The ABIs of the other five have no such register. This is tested and not proved, and a new ISA could have such an instruction.
+
+- **The prover** tries for each operand of a pattern the registers that LLVM allocates, the stack pointer, the frame pointer and the return address (`can_be_given` in `crates/rules/src/registers.rs`). Its comment says that no other register is given to a rule.
+- **The compiler** can give a rule another one: a register that never changes, such as RISC-V's `x0`. If a rewrite names it, as in `(copy $a)` to `(add zero $a)`, the rule for `add` gets it as its operand (`replacement` in `Rules.cpp`). LLVM also has code that can put such a register into an instruction instead of a copy of it (`isConstantPhysReg` in `RegisterCoalescer.cpp` and `MachineCopyPropagation.cpp`). Whether that happens here is not checked.
+- **It matters only** if an instruction does something else for the number of this register than for its value. The reviewer changed a toy ISA so that `ADD` adds 1 more if its field names the zero register. The prover still called the rule for `add` proved.
+
+Options:
+
+- **a) The prover also tries these registers for each operand that is only read. Recommended.** So do the random tester and the test of all register choices. A proof then covers what the compiler can do. A rule that is wrong only for such a register is refused.
+- **b) The compiler never gives such a register to a rule.** The generated code copies the value first, which costs an instruction. For LLVM's own passes, that would need another way.
+- **c) Leave it, and only name the gap.**
+
+I recommend to build a) before the end of phase A. Until then, [trust](trust.md#5-known-gaps-today) names the gap.
+
+### Q211. Does the short list of register choices stay in `cargo test`?
+
+The merge of `register-choices` needs this. Its corrections after the review take a while, so nothing waits yet.
+
+[Decided](decisions.md#the-random-tester-and-the-choice-of-registers) is that it runs with `cargo test` if it needs less than about a minute, and otherwise only with the long tests. The reviewer measured 67 s with 3 threads and 47 s with 8, on a computer that was half busy. With much other work beside it, it took 162 s and 198 s. After the review, about 7 s are added, because the list missed one kind of mistake. Almost all of the time is the solver, and the reviewer sees no way to make it faster without checking less.
+
+- **a) It stays in `cargo test`. Recommended.** It is the test that finds wrong proofs, and it runs beside other tests. The complete `cargo test` needs about 16 minutes on the server anyway.
+- **b) It runs only if the prover, the rule check or the model changed,** and before each merge of such a change.
+- **c) Only with the long tests.**
+
+The next one is Q212.

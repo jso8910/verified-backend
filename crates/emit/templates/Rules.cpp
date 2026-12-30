@@ -155,17 +155,36 @@ bool applies(const Rule &R, ArrayRef<int64_t> Constants) {
   });
 }
 
-/// Whether every instruction that uses the slot can name Reg.
+/// Whether two slots are one operand of the rule's pseudo-instruction. Then they
+/// always have the same register.
+bool shareOperand(const Rule &R, unsigned A, unsigned B) {
+  return A == B ||
+         (R.PseudoOpcode && R.PseudoOperands[A] == R.PseudoOperands[B]);
+}
+
+/// Puts Reg in the slot, and in those that share its operand.
+void setSlot(const Rule &R, unsigned Slot, Register Reg,
+             MutableArrayRef<Register> Slots) {
+  for (auto [Other, Place] : enumerate(Slots))
+    if (shareOperand(R, Slot, Other))
+      Place = Reg;
+}
+
+/// Whether every instruction that uses the slot, or one that shares its operand,
+/// can name Reg.
 bool allows(const Rule &R, unsigned Slot, Register Reg) {
   if (Reg.isVirtual())
     return true;
+  auto IsSlot = [&](RulePlace Place) {
+    return !Place.IsFixed && Place.Index != NoSlot &&
+           shareOperand(R, Slot, Place.Index);
+  };
   return all_of(R.Steps, [&](const RuleStep &Step) {
     return all_of(
         zip_equal(forms()[Step.Form].Operands, Step.Operands), [&](auto Pair) {
           auto &[Operand, S] = Pair;
           bool Uses = S.Kind == StepOperand::Register &&
-                      ((!S.Input.IsFixed && S.Input.Index == Slot) ||
-                       (!S.Output.IsFixed && S.Output.Index == Slot));
+                      (IsSlot(S.Input) || IsSlot(S.Output));
           return !Uses || any_of(Operand.Registers, [&](FormRegister Allowed) {
                    return Allowed.Register == Reg.id();
                  });
@@ -244,7 +263,8 @@ std::optional<RuleOp> llvm::@ID@::operationOf(unsigned Opcode) {
 
 /// What the parts of a pattern stand for.
 struct RuleSelector::Match {
-  /// A bit for each pattern node whose operands are tried in the other order.
+  /// A bit for each pattern node whose operands are tried in the other order. The
+  /// rule check refuses patterns with more than 32 nodes.
   unsigned Swaps = 0;
   SmallVector<Node, 4> Values;
   SmallVector<int64_t, 2> Constants;
@@ -366,13 +386,21 @@ bool RuleSelector::match(const Rule &R, unsigned Index, Node N, Match &M) {
 /// the result is undefined, as for a shift by 40. Such a value matters although
 /// LLVM's `select` does not choose it, because the replacement may calculate
 /// with it. A constant can stay one: every rule sees the same number.
+///
+/// `select` is the only operation with a defined result for an undefined operand.
+/// So if the pattern has one, a value matters also with a single use: a rule that
+/// takes it into its instructions, together with the operation around it, may give
+/// any number, where the replacement relies on `x & 0`, for example.
 bool RuleSelector::shareValues(const Rule &R, Match &M) {
+  bool HasSelect = any_of(R.Pattern, [](const PatternNode &P) {
+    return P.Kind == PatternNode::Operation && P.Op == RuleOp::Select;
+  });
   for (unsigned Index = 0; Index < M.Values.size(); ++Index) {
     Node &Value = M.Values[Index];
     auto Uses = count_if(R.Replacement, [&](const PatternNode &P) {
       return P.Kind == PatternNode::Register && P.Index == Index;
     });
-    if (Uses < 2 || Value->Kind == SelectNode::Constant)
+    if (Uses < (HasSelect ? 1 : 2) || Value->Kind == SelectNode::Constant)
       continue;
     // Operations from another replacement have no register yet.
     Register Reg = Value->Reg;
@@ -575,12 +603,9 @@ bool RuleSelector::applyRules(Node N, Register Result) {
           is_contained(ArrayRef(Slots).take_front(M.Values.size()), Register()))
         continue;
       if (R.ResultSlot != NoSlot)
-        Slots[R.ResultSlot] = Result;
-      if (!keepsApart(R, Slots))
-        continue;
-      unsigned NumOwnSlots =
-          R.NumSlots - R.NumPatternRegisters - (R.ResultSlot != NoSlot);
-      if (HasNoRegister && NumOwnSlots > 0)
+        setSlot(R, R.ResultSlot, Result, Slots);
+      if (!keepsApart(R, Slots) ||
+          (HasNoRegister && is_contained(Slots, Register())))
         continue;
       return IsTrial || emit(R, M, Slots);
     } while (Swaps);
@@ -616,11 +641,11 @@ Register RuleSelector::newRegister() {
 bool RuleSelector::fillSlot(const Rule &R, unsigned Slot,
                             MutableArrayRef<Register> Slots) {
   if (MakesRegisters) {
-    Slots[Slot] = newRegister();
+    setSlot(R, Slot, newRegister(), Slots);
     return true;
   }
   auto *Found = find_if(Free, [&](Register Reg) {
-    Slots[Slot] = Reg;
+    setSlot(R, Slot, Reg, Slots);
     // A free register is not one of the operands, but it can be the result's,
     // or a second one that a condition of the rule excludes.
     return allows(R, Slot, Reg) && keepsApart(R, Slots);
@@ -654,9 +679,7 @@ bool RuleSelector::emit(const Rule &R, const Match &M,
       MBB.getParent()->getSubtarget().getInstrInfo()->get(R.PseudoOpcode);
   SmallVector<MachineOperand, 8> Operands(Desc.getNumOperands(),
                                           MachineOperand::CreateImm(0));
-  // Several slots can share an operand. The result comes before the values in
-  // between, so it is written last.
-  for (auto [Operand, Reg] : reverse(zip_equal(R.PseudoOperands, Slots)))
+  for (auto [Operand, Reg] : zip_equal(R.PseudoOperands, Slots))
     Operands[Operand] =
         MachineOperand::CreateReg(Reg, Operand < Desc.getNumDefs());
   auto *Next = Operands.begin() + Desc.getNumDefs() + R.NumPatternRegisters;
@@ -664,7 +687,7 @@ bool RuleSelector::emit(const Rule &R, const Match &M,
     *Next++ = MachineOperand::CreateImm(Constant);
   for (Node Symbol : concat<const Node>(M.Symbols, M.Labels))
     *Next++ = *Symbol->Target;
-  insert(Desc, Operands, M);
+  insert(Desc, Operands, M, R.Changes);
   return true;
 }
 
@@ -710,12 +733,20 @@ void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
       break;
     }
   }
-  insert(Desc, Operands, M);
+  insert(Desc, Operands, M, Step.Unread);
+}
+
+/// Tells LLVM that nobody reads what MI writes to these registers. Otherwise it
+/// leaves MI where it is, for example in a loop.
+static void markDead(MachineInstr &MI, ArrayRef<MCPhysReg> Unread) {
+  for (MachineOperand &Operand : MI.all_defs())
+    if (is_contained(Unread, Operand.getReg().id()))
+      Operand.setIsDead();
 }
 
 void RuleSelector::insert(const MCInstrDesc &Desc,
                           SmallVectorImpl<MachineOperand> &Operands,
-                          const Match &M) {
+                          const Match &M, ArrayRef<MCPhysReg> Unread) {
   MachineFunction &MF = *MBB.getParent();
   const TargetSubtargetInfo &STI = MF.getSubtarget();
   // LLVM makes tied operands the same register before register allocation.
@@ -740,6 +771,7 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
   MI.setMIFlags(Flags);
   for (const MachineOperand &Operand : Operands)
     MI.add(Operand);
+  markDead(*MI, Unread);
   if (Desc.mayLoad() || Desc.mayStore())
     MI.setMemRefs(M.Memory);
   if (!MF.getProperties().hasNoVRegs())
@@ -756,25 +788,29 @@ static const Rule *ruleOf(unsigned Opcode) {
   return R == std::end(Rules) ? nullptr : R;
 }
 
-unsigned RuleSelector::oppositeBranch(unsigned Opcode,
+void RuleSelector::markUnread(MachineInstr &Branch) {
+  markDead(Branch, ruleOf(Branch.getOpcode())->Changes);
+}
+
+unsigned RuleSelector::oppositeBranch(const TargetInstrInfo &TII,
+                                      unsigned Opcode,
                                       ArrayRef<MachineOperand> Operands) {
   const Rule &R = *ruleOf(Opcode);
-  // The root is the branch, and its first operand is the comparison.
+  // The root is the branch, and its first operand is the condition. A comparison
+  // inside the condition stays the same.
+  const PatternNode &Condition = R.Pattern[R.Pattern[0].FirstChild];
   auto IsOpposite = [&](const Rule &Other) {
     return equal(R.Pattern, Other.Pattern,
                  [&](const PatternNode &A, const PatternNode &B) {
-                   bool IsComparison =
-                       A.Kind == PatternNode::Operation && isComparison(A.Op);
                    return A.Kind == B.Kind && A.FirstChild == B.FirstChild &&
                           A.NumChildren == B.NumChildren &&
                           A.Index == B.Index && A.Value == B.Value &&
-                          B.Op == (IsComparison ? infoOf(A.Op).Opposite : A.Op);
+                          B.Op == (&A == &Condition ? infoOf(A.Op).Opposite
+                                                    : A.Op);
                  });
   };
-  const TargetInstrInfo &TII =
-      *Operands[0].getParent()->getMF()->getSubtarget().getInstrInfo();
-  unsigned FirstConstant =
-      TII.get(Opcode).getNumDefs() + R.NumPatternRegisters;
+  const MCInstrDesc &Old = TII.get(Opcode);
+  unsigned FirstConstant = Old.getNumDefs() + R.NumPatternRegisters;
   SmallVector<int64_t, 2> Constants;
   for (const MachineOperand &Operand :
        Operands.slice(FirstConstant, R.NumConstants))
@@ -784,13 +820,25 @@ unsigned RuleSelector::oppositeBranch(unsigned Opcode,
     const Rule &Other = Rules[Index];
     if (Other.IsRewrite || !IsOpposite(Other) || !applies(Other, Constants))
       continue;
-    const MCInstrDesc &Desc = TII.get(Other.PseudoOpcode);
-    // Both use their operands in the same way.
+    const MCInstrDesc &New = TII.get(Other.PseudoOpcode);
+    // Both use their operands in the same way, and LLVM does not expect that
+    // another register changes.
     bool Fits = Other.PseudoOperands == R.PseudoOperands &&
-                Desc.getNumDefs() == TII.get(Opcode).getNumDefs();
-    for (unsigned I = 0; Fits && I < FirstConstant; ++I)
-      Fits = Desc.getOperandConstraint(I, MCOI::TIED_TO) ==
-             TII.get(Opcode).getOperandConstraint(I, MCOI::TIED_TO);
+                New.getNumDefs() == Old.getNumDefs() &&
+                all_of(Other.Changes, [&](MCPhysReg Reg) {
+                  return is_contained(R.Changes, Reg);
+                });
+    for (unsigned I = 0; Fits && I < FirstConstant; ++I) {
+      Fits = New.getOperandConstraint(I, MCOI::TIED_TO) ==
+             Old.getOperandConstraint(I, MCOI::TIED_TO);
+      // LLVM chooses a virtual register later, and does not look again at which
+      // ones the new instruction can name.
+      if (Operands[I].getReg().isVirtual())
+        Fits &= TII.getRegClass(New, I)->hasSubClassEq(TII.getRegClass(Old, I));
+    }
+    // Other can have more operands than there are.
+    if (!Fits)
+      continue;
     SmallVector<Register, 8> Slots;
     for (auto [Slot, Operand] : enumerate(Other.PseudoOperands)) {
       Slots.push_back(Operands[Operand].getReg());

@@ -13,12 +13,13 @@ use isa_spec::{
     semantic_matching::BitWord,
     syntax::OperandKind,
 };
-use model::TargetModel;
+use model::{TargetModel, places::selector};
 use rules::{
     Node, Operand, Place, RESULT, Step,
     number::{Constants, Number},
     operation::Meaning,
     select::operand_value,
+    test::is_mistake_of_rule,
     tree::{Access, Side, Source, describe},
 };
 
@@ -118,10 +119,6 @@ impl World {
         let found = registers.find(|(register, _)| self::selector(*register) == selector);
         found.copied().ok_or(Fault::Unmapped)
     }
-}
-
-fn selector(register: ArchitecturalRegister) -> BitWord {
-    BitWord::new(register.identifier.into(), register.identifier_width.into())
 }
 
 impl ReadState for World {
@@ -400,15 +397,22 @@ impl<'m> Trials<'m> {
             world.set(*register, known.unwrap_or(other) & mask);
         }
         for (operand, register) in step.operands.iter().zip(registers) {
-            if let Operand::Register {
-                input: Some(Place::Virtual(name)),
-                ..
-            } = operand
-                && let Some((_, register)) = register
-            {
-                let index = REGISTERS.iter().position(|known| known == name);
-                let index = index.expect("patterns only use these names");
-                world.set(*register, values[index]);
+            let (Operand::Register { input, .. }, Some((_, register))) = (operand, register) else {
+                continue;
+            };
+            match input {
+                Some(Place::Virtual(name)) => {
+                    let index = REGISTERS.iter().position(|known| known == name);
+                    let index = index.expect("patterns only use these names");
+                    world.set(*register, values[index]);
+                }
+                // If it is also written, the old value is copied to the output's register.
+                Some(Place::Fixed(fixed)) => {
+                    if let Some(known) = self.model.abi.registers.constant(*fixed) {
+                        world.set(*register, known);
+                    }
+                }
+                None => {}
             }
         }
         world.set(machine.isa.pc, ADDRESS.wrapping_add(machine.pc_read_offset));
@@ -416,13 +420,7 @@ impl<'m> Trials<'m> {
         let writes: WriteSet = match prepared.writes(&world) {
             Ok(writes) if writes.undefined().is_some() => return Ok(None),
             Ok(writes) => writes,
-            // It accesses memory in a way that the pattern does not, or writes twice
-            // to one place.
-            Err(
-                EvalError::Memory { .. }
-                | EvalError::ConflictingMemoryWrite { .. }
-                | EvalError::ConflictingRegisterWrite { .. },
-            ) => return Ok(None),
+            Err(error) if is_mistake_of_rule(&error) => return Ok(None),
             Err(_) => return Err(()),
         };
         let facts = &self.model.instructions[step.form];

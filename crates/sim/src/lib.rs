@@ -25,19 +25,36 @@ use isa_abi::{
 use isa_spec::{
     evaluator::{EvalError, Fault, Runner, State as _, StepError},
     machine::{Machine, word_to_bits},
-    syntax::OperandNames,
+    semantic_matching::BitWord,
+    syntax::{OperandNames, ResolvedSyntax},
 };
 
 use interrupts::Interrupts;
 use load::Region;
 use state::{State, number};
 
-/// A program in memory. Each run starts from the same state.
-pub struct Program {
-    machine: Machine,
+/// A machine and an ABI that are checked, for any number of programs. Checking a
+/// large machine takes as long as 100,000 instructions or more.
+pub struct Simulator<'a> {
+    machine: &'a Machine,
     abi: Abi,
+    /// It has not run anything. Each run gets a copy, because making a new one
+    /// would check the machine again.
+    runner: Runner<'a>,
+    syntax: Option<&'a ResolvedSyntax<'a>>,
+}
+
+/// A program in memory. Each run starts from the same state.
+pub struct Program<'a> {
+    machine: &'a Machine,
+    abi: Abi,
+    /// See [`Simulator`].
+    runner: Runner<'a>,
+    syntax: Option<&'a ResolvedSyntax<'a>>,
     entry: u32,
-    /// The stack is the last one.
+    /// The first value of each register, by identifier.
+    registers: Vec<Option<BitWord>>,
+    /// Memory before the first instruction. The stack is the last one.
     regions: Vec<Region>,
     symbols: HashMap<String, u32>,
     /// Symbols that are places in the program, sorted.
@@ -49,7 +66,7 @@ pub struct Program {
 /// Calls functions of a program. It keeps the instructions that it has decoded,
 /// so it is faster than [`Program::call`] for many calls.
 pub struct Caller<'a> {
-    program: &'a Program,
+    program: &'a Program<'a>,
     runner: Runner<'a>,
     are_interrupts: bool,
 }
@@ -163,9 +180,39 @@ impl Caller<'_> {
     }
 }
 
-impl Program {
-    pub fn load(machine: &Machine, abi: &Abi, file: &[u8]) -> Result<Self, String> {
-        load::load(machine, abi, file)
+impl<'a> Simulator<'a> {
+    /// Fails if the machine or the ABI is not valid.
+    pub fn new(machine: &'a Machine, abi: &Abi) -> Result<Self, String> {
+        let runner = Runner::new(machine)?;
+        abi.validate(&machine.isa)?;
+        Ok(Self {
+            machine,
+            abi: abi.clone(),
+            runner,
+            syntax: None,
+        })
+    }
+
+    /// Takes the syntax of this machine from the caller. Only the messages of
+    /// failures need it, and otherwise each of them prepares it again, which takes
+    /// seconds for a large machine. Nothing checks that it is of this machine: a
+    /// wrong one only makes the assembly in these messages wrong or missing.
+    pub fn with_syntax(self, syntax: &'a ResolvedSyntax<'a>) -> Self {
+        Self {
+            syntax: Some(syntax),
+            ..self
+        }
+    }
+
+    pub fn load(&self, file: &[u8]) -> Result<Program<'a>, String> {
+        load::load(self, file)
+    }
+}
+
+impl<'a> Program<'a> {
+    /// For a single program. [`Simulator::load`] is faster for more of them.
+    pub fn load(machine: &'a Machine, abi: &Abi, file: &[u8]) -> Result<Self, String> {
+        Simulator::new(machine, abi)?.load(file)
     }
 
     pub fn symbol(&self, name: &str) -> Option<u32> {
@@ -193,7 +240,7 @@ impl Program {
         state.set(registers.stack_pointer, sp);
         self.set_constants(&mut state);
         let interrupts = are_interrupts.then(|| Interrupts::new(self, &state));
-        let mut runner = self.runner();
+        let mut runner = self.runner.clone();
         let (status, steps) = self.steps(&mut runner, &mut state, None, interrupts, max_steps)?;
         Ok(Exit {
             status: status.expect("only an exit stops the program"),
@@ -212,14 +259,10 @@ impl Program {
         }
     }
 
-    fn runner(&self) -> Runner<'_> {
-        Runner::new(&self.machine).expect("the machine is valid")
-    }
-
     pub fn caller(&self) -> Caller<'_> {
         Caller {
             program: self,
-            runner: self.runner(),
+            runner: self.runner.clone(),
             are_interrupts: false,
         }
     }
@@ -426,7 +469,14 @@ impl Program {
         let decoder = self.machine.decoder().ok()?;
         let bytes = &bytes[..bytes.len().min(decoder.max_bytes())];
         let bits = decoder.decode(bytes).ok()?.bits;
-        let syntax = self.machine.syntax.resolve(&self.machine.isa).ok()?;
+        let resolved;
+        let syntax = match self.syntax {
+            Some(syntax) => syntax,
+            None => {
+                resolved = self.machine.syntax.resolve(&self.machine.isa).ok()?;
+                &resolved
+            }
+        };
         let instruction = syntax.decode(number(&bits), bits.len()).ok()?;
         let register = |number: u32| {
             let mut roles = self.abi.registers.roles.iter();

@@ -1,6 +1,6 @@
 # Architecture
 
-**State: the deterministic parts are built. The prover decides about single rules, and its answers are stored. The LLM harnesses are not built.**
+**State: the deterministic parts are built. The prover decides about single rules, and its answers are stored. The state of a run asks the prover itself. No LLM can write rules yet.**
 
 ## What it does
 
@@ -11,7 +11,7 @@ ISA specification + ABI ──> target model ──> generator ──> LLVM targ
                                  │               ↑
                                  └──> rules ─────┘
                                        ↑
-              LLM harnesses ──> prover ┘          (not built)
+              LLM harnesses ──> prover ┘          (built in part)
 ```
 
 Everything that follows mechanically from the ISA specification and the ABI is generated. The rest is data: rules that say which instructions carry out an operation. LLMs will write them, and each one must be proved. Until then, tests use hand-written rules.
@@ -32,7 +32,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one instruction can do. Sequences and larger patterns are not built. |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules |
 | Stored proofs | `crates/proofs`, `crates/source-hash` | [Stored proofs](prover.md#stored-proofs) | Built. No file is in the repository yet. |
-| LLM harnesses | | [Harnesses](harnesses.md) | Not built |
+| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The state of a run, most tools, the MCP server, the prompts and the runner of the selection harness. No LLM has used them yet. |
 | Instruction costs | `isa-spec`, `crates/sim` | [Instruction costs](instruction-costs.md) | Tables and simulator built. Rules do not use them yet. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |

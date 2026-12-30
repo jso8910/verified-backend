@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 emit.workspace = true
+harness.workspace = true
 isa-abi.workspace = true
 isa-arm.workspace = true
 isa-lanai.workspace = true
@@ -26,8 +27,10 @@ model.workspace = true
 proofs.workspace = true
 prover.workspace = true
 rules.workspace = true
+runner.workspace = true
 search.workspace = true
 serde_json.workspace = true
+server.workspace = true
 toy-isas.workspace = true
 
 [dev-dependencies]

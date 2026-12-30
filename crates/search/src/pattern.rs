@@ -57,6 +57,18 @@ pub fn patterns() -> Vec<Pattern> {
     operations.flat_map(of).collect()
 }
 
+/// The patterns of each shape, with their numbers. Every shape is there once.
+pub fn by_shape(patterns: &[Pattern]) -> Vec<(Shape, Vec<(usize, &Pattern)>)> {
+    let mut all: Vec<(Shape, Vec<_>)> = vec![];
+    for (index, pattern) in patterns.iter().enumerate() {
+        match all.iter_mut().find(|(shape, _)| *shape == pattern.shape) {
+            Some((_, same)) => same.push((index, pattern)),
+            None => all.push((pattern.shape, vec![(index, pattern)])),
+        }
+    }
+    all
+}
+
 fn of(operation: Operation) -> Vec<Pattern> {
     match operation {
         Operation::Value => {

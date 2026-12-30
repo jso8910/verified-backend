@@ -1,19 +1,14 @@
 //! Finds out the versions of the specification and of the tool, which a saved result
 //! of the search depends on.
+#[path = "src/files.rs"]
+mod files;
+
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
 };
 
-/// What can change the result of the search.
-const FILES: [&str; 6] = [
-    "Cargo.lock",
-    "crates/model/src",
-    "crates/prover/src",
-    "crates/rules/src",
-    "crates/search/src",
-    "crates/toy-isas/src",
-];
+use files::FILES;
 
 fn main() -> io::Result<()> {
     let root = Path::new(&env::var("CARGO_MANIFEST_DIR").expect("Cargo sets it")).join("../..");

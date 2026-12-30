@@ -7,8 +7,15 @@
 //! cover and what they do not. With a limit, it first does the same search.
 //! `vb prove <isa> <file> --seconds <limit> [--again]` decides for each rule whether it
 //! is correct for all inputs, and writes the answers into a file beside the rules, which
-//! ends in `.proofs`. The limit is for one rule. A proof from that file counts if nothing
-//! has changed. With `--again`, all proofs are repeated.
+//! ends in `.proofs`. The limit is for the solver and one rule. After bits have used it
+//! up, whole numbers get it again, so a rule can take twice as long. A proof from that
+//! file counts if nothing has changed. With `--again`, all proofs are repeated.
+//! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
+//! the work list at the start of a run.
+//! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
+//! answers the tools for a client. It ends when its input ends.
+//! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
+//! real LLM. It prints the report. The name of this command is only a proposal.
 //! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only
 //! with rules can they compile programs. Each rule must have a valid proof beside the
 //! rule file, and come from a run. `--allow-hand-written` and `--allow-unproved` are for
@@ -18,6 +25,7 @@
 //! `--question-seconds <limit>` works with every command. It bounds each question to
 //! the solver about a target or a work list, and has nothing to do with proofs.
 use std::{
+    fs,
     io::Write,
     path::Path,
     time::{Duration, Instant},
@@ -28,9 +36,10 @@ use cli::{
     rule_files::{RuleSource, proofs_of, read, read_proofs},
     targets, versions, with_model_within,
 };
+use harness::{Run, Settings, default_folder, missing, work_list};
 use model::{QUESTION_LIMIT, TargetModel};
 use proofs::{Allowed, Origin, Proved, Task};
-use prover::{Answer, Decision};
+use prover::{Answer, Decision, STACK_POINTER_LIMIT};
 use rules::{
     RuleSet,
     stack_pointer::{StackPointer, is_open},
@@ -38,19 +47,20 @@ use rules::{
     work_list::{Entry, State, WorkList},
 };
 
+mod run;
+use run::Options;
+
 const USAGE: &str = "usage: vb list\n       \
     vb model <isa>\n       \
     vb check-rules <isa> <file>\n       \
     vb find-operations <isa> [--seconds <limit>]\n       \
     vb work-list <isa> <file> [--seconds <limit>] [--json]\n       \
     vb prove <isa> <file> --seconds <limit> [--again]\n       \
+    vb prompt <isa> <entry>...\n       \
+    vb mcp selection <isa> <run> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> [--allow-hand-written] [--allow-unproved] \
     [--only-required]] <isa>...\n\
-    all of them also with --question-seconds <limit>";
-
-/// For each rule, to find out whether its result may be in the stack pointer. Only for
-/// commands that do not use stored proofs.
-const STACK_POINTER_LIMIT: Duration = Duration::from_secs(60);
+    all of them, and the next one, also with --question-seconds <limit>";
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -112,6 +122,33 @@ fn main() -> Result<()> {
                     .map_err(|error| anyhow!("{file}: {error:#}"))
             })
         }
+        ["prompt", isa, ref entries @ ..] if !entries.is_empty() => {
+            with_model_within(isa, question_limit, |model, _| {
+                let list = RuleSet::parse(model, "").and_then(|rules| work_list(model, &rules));
+                let list = list.map_err(Error::msg)?;
+                let entries: Vec<_> = entries.iter().map(|&entry| entry.to_owned()).collect();
+                let prompt =
+                    server::prompt_for(model, &list, &entries, None).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{prompt}")?;
+                Ok(())
+            })
+        }
+        [run::COMMAND, "selection", isa, name, ref options @ ..] => {
+            // Before the model, which takes a while, and before anything starts.
+            let options =
+                Options::parse(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
+            with_model_within(isa, question_limit, |model, _| {
+                let report = options.run(model, name).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{report}")?;
+                Ok(())
+            })
+        }
+        ["mcp", "selection", isa, run, "--seconds", limit] => {
+            let limit = seconds(limit)?;
+            with_model_within(isa, question_limit, |model, _| {
+                serve(model, run, limit).map_err(Error::msg)
+            })
+        }
         ["generate", directory, "--rules", rules, ref rest @ ..] => {
             let is_option = |argument: &&&str| argument.starts_with("--");
             let (options, isas) = rest.split_at(rest.iter().take_while(is_option).count());
@@ -137,8 +174,12 @@ fn main() -> Result<()> {
         ["generate", directory, ref isas @ ..] if are_names(isas) => {
             generate(directory, None, isas, question_limit)
         }
-        _ => bail!("{USAGE}"),
+        _ => bail!("{}", usage()),
     }
+}
+
+fn usage() -> String {
+    format!("{USAGE}\n{}", run::usage())
 }
 
 fn seconds(limit: &str) -> Result<Duration> {
@@ -163,9 +204,7 @@ fn print_work_list(
         let text = read(Path::new(file))?;
         let list = RuleSet::parse(model, &text).and_then(|mut rules| {
             prover::mark(model, &mut rules, STACK_POINTER_LIMIT)?;
-            let mut list = WorkList::new(model, &rules)?;
-            list.refused = emit::check_rules(model, &rules).err();
-            Ok(list)
+            work_list(model, &rules)
         });
         let mut list = list.map_err(|error| anyhow!("{file}: {error}"))?;
         if let Some(limit) = limit {
@@ -180,6 +219,27 @@ fn print_work_list(
         std::io::stdout().write_all(text.as_bytes())?;
         Ok(())
     })
+}
+
+/// Answers the tools of a new run until the input ends. One agent has all entries.
+fn serve(model: &TargetModel, name: &str, limit: Duration) -> Result<(), String> {
+    const AGENT: &str = "client";
+    let folder = default_folder()?;
+    let run = Run::start(model, &folder, name, Settings::new(limit))?;
+    let list = run.work_list()?;
+    let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
+    run.assign(AGENT, &entries)?;
+    // It has the key, so it is deleted at the end.
+    let file = folder.join(name).join("client.json");
+    let served = server::serve(&run, |server| {
+        server.register(AGENT)?;
+        server.write_configuration(AGENT, &file)?;
+        println!("{}", file.display());
+        let ended = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        ended.map(|_| ()).map_err(|error| error.to_string())
+    });
+    let _ = fs::remove_file(&file);
+    served?
 }
 
 /// Writes the targets of ISAs.
@@ -236,19 +296,6 @@ fn read_rules(model: &TargetModel, source: &RuleSource, isa: &str) -> Result<(Ru
     Ok((rules, note))
 }
 
-/// What the compiler would fail for.
-fn missing(list: &WorkList) -> Vec<String> {
-    let missing = list.errors().map(|entry| {
-        let problem = entry.problem.iter().map(|problem| format!(": {problem}"));
-        format!(
-            "no rule covers {}{}",
-            entry.name,
-            problem.collect::<String>()
-        )
-    });
-    missing.collect()
-}
-
 /// Tests every rule on random inputs, and lists what the rules do not cover. Also
 /// names the rule that skipped the most inputs, so that nobody mistakes a rule that
 /// was hardly tested for one that passed easily.
@@ -265,8 +312,8 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
             Err(failure) => problems.push(format!("{}: {failure}", rule.name)),
         }
     }
-    problems.extend(emit::check_rules(model, &set).err());
-    let list = WorkList::new(model, &set)?;
+    let list = work_list(model, &set)?;
+    problems.extend(list.refused.clone());
     problems.extend(missing(&list));
     for warning in &list.warnings {
         eprintln!("{warning}");
@@ -371,20 +418,26 @@ impl Counts {
         let stack_pointer = stack_pointer.and_then(|decision| decision.stack_pointer.as_ref());
         let stack_pointer = match stack_pointer {
             None => String::new(),
-            Some(Answer::Proved) => "\n  its result may be in the stack pointer".into(),
-            Some(Answer::Wrong(reason) | Answer::Unsupported(reason)) => {
-                format!("\n  its result is never put in the stack pointer: {reason}")
+            Some((Answer::Proved, times)) => {
+                format!("\n  its result may be in the stack pointer, proved{times}")
             }
-            Some(Answer::Unknown(reason)) => {
+            Some((Answer::Wrong(reason) | Answer::Unsupported(reason), times)) => {
+                format!("\n  its result is never put in the stack pointer{times}: {reason}")
+            }
+            Some((Answer::Unknown(reason), times)) => {
                 self.undecided += 1;
-                format!("\n  not known whether its result may be in the stack pointer: {reason}")
+                format!(
+                    "\n  not known{times} whether its result may be in the stack pointer: {reason}"
+                )
             }
         };
-        let (kind, answer) = match answer.as_ref().map(|decision| &decision.answer) {
-            Ok(Answer::Proved) => (0, "proved".into()),
-            Ok(Answer::Wrong(example)) => (1, format!("wrong: {example}")),
-            Ok(Answer::Unknown(reason)) => (2, format!("unknown: {reason}")),
-            Ok(Answer::Unsupported(reason)) => (3, format!("unsupported: {reason}")),
+        let (kind, answer) = match answer {
+            Ok(Decision { answer, times, .. }) => match answer {
+                Answer::Proved => (0, format!("proved{times}")),
+                Answer::Wrong(example) => (1, format!("wrong{times}: {example}")),
+                Answer::Unknown(reason) => (2, format!("unknown{times}: {reason}")),
+                Answer::Unsupported(reason) => (3, format!("unsupported: {reason}")),
+            },
             Err(error) => (4, format!("error: {error}")),
         };
         self.answers[kind] += 1;

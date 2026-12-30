@@ -13,9 +13,12 @@
 //! Whatever a claim assumes makes more rules look correct. So every assumption is
 //! added with [`question::Question::assume`], beside a comment that says why it
 //! always holds.
+mod division;
+mod method;
 mod question;
 mod rewrite;
 mod select;
+pub mod whole;
 
 use std::time::Duration;
 
@@ -26,7 +29,10 @@ use rules::{
     test::{self, About, test_within},
 };
 
+use method::Budget;
 use question::Failure;
+
+pub use method::{Method, Times};
 
 /// What is known about a rule. Only one of these lets it be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,14 +61,39 @@ impl Answer {
 /// The error of [`prove`] if no inputs fit a rule.
 pub const NEVER: &str = "it can never apply";
 
+/// In every error of [`decide`] that says that random inputs and the solver contradict
+/// each other, and in no other one.
+const CONTRADICTION: &str = "so the random tester or the prover has a mistake";
+
+/// Whether an error of [`decide`] is a [`contradiction`]. Then nobody can trust the
+/// prover any more, and all work must stop.
+pub fn is_contradiction(error: &str) -> bool {
+    error.contains(CONTRADICTION)
+}
+
 /// The answer for a rule, and what the random inputs showed before it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub tested: Result<test::Inputs, test::Failure>,
     pub answer: Answer,
-    /// The answer of [`stack_pointer()`], if the rule is proved.
-    pub stack_pointer: Option<Answer>,
+    /// Of the solver, for `answer`.
+    pub times: Times,
+    /// The answer of [`stack_pointer()`], if the rule is proved, and the solver's
+    /// times for it.
+    pub stack_pointer: Option<(Answer, Times)>,
 }
+
+/// Everything that Z3 reports about its version, for results that depend on it. It is
+/// the library that this program has loaded, which an update of the system can change
+/// without a new build.
+pub fn solver_version() -> &'static str {
+    z3::full_version()
+}
+
+/// For each rule, to find out whether its result may be in the stack pointer. The same
+/// everywhere, so that a run of an LLM and `vb generate` get the same answers.
+/// Whole numbers get it again after bits.
+pub const STACK_POINTER_LIMIT: Duration = Duration::from_secs(60);
 
 /// How many random inputs a rule gets before the solver.
 const RUNS: usize = 1000;
@@ -70,33 +101,57 @@ const RUNS: usize = 1000;
 const RANDOM_LIMIT: Duration = Duration::from_secs(1);
 
 /// Decides about one rule. The solver only runs if random inputs show nothing
-/// wrong, and has about `limit` for its part.
+/// wrong. `method` and `limit` are those of [`solve_with`].
 ///
 /// Random inputs never make a rule count as proved.
-pub fn decide(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Decision, String> {
-    let (tested, answer) = ask(model, rule, About::Rule, limit)?;
+pub fn decide(
+    model: &TargetModel,
+    rule: &Rule,
+    method: Option<Method>,
+    limit: Duration,
+) -> Result<Decision, String> {
+    let (tested, answer, times) = ask(model, rule, About::Rule, method, limit)?;
     let stack_pointer = match answer {
-        Answer::Proved => stack_pointer(model, rule, limit)?,
+        Answer::Proved => stack_pointer(model, rule, method, limit)?,
         _ => None,
     };
     Ok(Decision {
         tested,
         answer,
+        times,
         stack_pointer,
     })
 }
 
-/// Asks the random tester, and the solver if that shows nothing wrong.
-fn ask(
+/// Asks the random tester, and the solver if that shows nothing wrong. This is one of
+/// the two questions of [`decide`], for whoever asks them at different times. The rule
+/// must have no answer in [`Rule::moves_sp`], because the prover would believe it.
+pub fn ask(
     model: &TargetModel,
     rule: &Rule,
     about: About,
+    method: Option<Method>,
     limit: Duration,
-) -> Result<(Result<test::Inputs, test::Failure>, Answer), String> {
+) -> Result<(Result<test::Inputs, test::Failure>, Answer, Times), String> {
     check(model, rule)?;
-    let tested = test_within(model, rule, about, RUNS, RANDOM_LIMIT);
-    let answer = combine(&tested, || solve(model, rule, about, limit))?;
-    Ok((tested, answer))
+    let tested = random_inputs(model, rule, about);
+    let mut times = Times::default();
+    let answer = combine(&tested, || {
+        let (answer, used) = solve_with(model, rule, about, method, limit)?;
+        times = used;
+        Ok(answer)
+    })?;
+    Ok((tested, answer, times))
+}
+
+/// The random inputs that [`ask`] tries first, the same ones each time. For whoever
+/// wants to refuse a wrong rule before it asks the solver anything.
+pub fn random_inputs(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+) -> Result<test::Inputs, test::Failure> {
+    test_within(model, rule, about, RUNS, RANDOM_LIMIT)
 }
 
 /// The answer after random inputs. Asks the solver if they show nothing wrong. Both
@@ -119,8 +174,7 @@ fn combine(
             Err(error) => error,
         };
         return Err(format!(
-            "{what}, so the random tester or the prover has a mistake. Random inputs: {shown}. \
-             Solver: {answer}"
+            "{what}, {CONTRADICTION}. Random inputs: {shown}. Solver: {answer}"
         ));
     }
     // The solver may have an answer of its own, however little the inputs show.
@@ -151,10 +205,8 @@ pub fn contradiction(
     }
 }
 
-/// Decides about one rule with the solver alone, in about `limit` at most.
-///
-/// An error means that there is no answer: the rule can never apply, it is not a
-/// rule at all, or the prover itself has a mistake.
+/// Decides about one rule with the solver alone. See [`solve_with`], without a
+/// chosen method.
 pub fn prove(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Answer, String> {
     solve(model, rule, About::Rule, limit)
 }
@@ -166,15 +218,45 @@ pub fn solve(
     about: About,
     limit: Duration,
 ) -> Result<Answer, String> {
+    solve_with(model, rule, about, None, limit).map(|(answer, _)| answer)
+}
+
+/// Decides about one rule with the solver alone, for either question, and says how
+/// long that took.
+///
+/// Without a chosen method, the solver gets bits. If they need more than `limit`,
+/// whole numbers get up to `limit` again for what is still open. A chosen method
+/// is the only one.
+///
+/// An error means that there is no answer: the rule can never apply, it is not a
+/// rule at all, or the prover itself has a mistake.
+pub fn solve_with(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    method: Option<Method>,
+    limit: Duration,
+) -> Result<(Answer, Times), String> {
+    let budget = Budget::new(method, limit);
+    let answer = solve_within(model, rule, about, &budget)?;
+    Ok((answer, budget.times()))
+}
+
+fn solve_within(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    budget: &Budget,
+) -> Result<Answer, String> {
     check(model, rule)?;
     let answer = match &rule.action {
-        Action::Select(steps) => select::prove(model, rule, steps, about, limit),
-        Action::Rewrite(replacement) => rewrite::prove(model, rule, replacement, limit),
+        Action::Select(steps) => select::prove(model, rule, steps, about, budget),
+        Action::Rewrite(replacement) => rewrite::prove(model, rule, replacement, budget),
     };
     match answer {
         Ok(()) => Ok(Answer::Proved),
         Err(Failure::Wrong(example)) => Ok(Answer::Wrong(example)),
-        Err(Failure::Unknown(reason)) => Ok(Answer::Unknown(reason)),
+        Err(Failure::Unknown(reason)) => Ok(Answer::Unknown(budget.explain(reason))),
         Err(Failure::Unsupported(reason)) => Ok(Answer::Unsupported(reason)),
         Err(Failure::Error(error)) => Err(error),
     }
@@ -186,38 +268,189 @@ pub fn solve(
 pub fn stack_pointer(
     model: &TargetModel,
     rule: &Rule,
+    method: Option<Method>,
     limit: Duration,
-) -> Result<Option<Answer>, String> {
+) -> Result<Option<(Answer, Times)>, String> {
     if !is_open(model, rule)? {
         return Ok(None);
     }
-    match ask(model, rule, About::StackPointer, limit) {
-        Ok((_, answer)) => Ok(Some(answer)),
+    match ask(model, rule, About::StackPointer, method, limit) {
+        Ok((_, answer, times)) => Ok(Some((answer, times))),
         // The rule applies only to other registers.
-        Err(error) if error.starts_with(NEVER) => Ok(Some(Answer::Unsupported(error))),
+        Err(error) if error.starts_with(NEVER) => {
+            Ok(Some((Answer::Unsupported(error), Times::default())))
+        }
         Err(error) => Err(error),
+    }
+}
+
+/// What the answer of [`stack_pointer()`] means for [`Rule::moves_sp`].
+pub fn moves_sp(model: &TargetModel, rule: &Rule, answer: Option<&Answer>) -> StackPointer {
+    match answer {
+        Some(answer) => answer.for_stack_pointer(),
+        None if is_in_one_step(model, rule) => StackPointer::May,
+        None => StackPointer::MustNot,
     }
 }
 
 /// Writes [`Rule::moves_sp`] for each rule, which the generator and the work list need.
 /// Asks the solver only about rules with more than one step to the stack pointer, with
-/// about `limit` for each. An answer that takes longer is [`StackPointer::Unknown`].
+/// `limit` as in [`solve_with`]: each can take twice as long, because whole numbers are
+/// tried too. An answer that takes longer is [`StackPointer::Unknown`].
 pub fn mark(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(), String> {
     for rule in &mut set.rules {
-        let answer = stack_pointer(model, rule, limit);
+        let answer = stack_pointer(model, rule, None, limit);
         let answer = answer.map_err(|error| format!("{}: {error}", rule.name))?;
-        rule.moves_sp = Some(match answer {
-            Some(answer) => answer.for_stack_pointer(),
-            None if is_in_one_step(model, rule) => StackPointer::May,
-            None => StackPointer::MustNot,
-        });
+        let answer = answer.map(|(answer, _)| answer);
+        rule.moves_sp = Some(moves_sp(model, rule, answer.as_ref()));
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use isa_abi::Abi;
+    use isa_spec::{
+        claim::{self, Claim},
+        instruction_semantics::{
+            Effect, Expr, OperandRef, add, bool_const, constant, equal, not_expr,
+            read_register_field, register_field, select,
+        },
+        machine::Machine,
+    };
+
     use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    fn bits(claim: &Claim, limit: Duration) -> Result<claim::Answer, whole::Refusal> {
+        claim.check(limit).map_err(whole::Refusal::Error)
+    }
+
+    /// What bits leave open is asked about the same registers, conditions and
+    /// undefined values. Here, bits have no time, and the second attempt is Z3 with bits
+    /// again. So it must give the same answers, also for rules that are wrong only for
+    /// one choice of registers.
+    #[test]
+    fn a_second_attempt_gets_the_same_questions() {
+        let number = |field: &str| Expr::Operand(OperandRef::ImmediateField(field.into()));
+        let same = |a, b| equal(number(a), number(b));
+        // `add`, which gives 0 for some choices of registers.
+        let toymin = |is_wrong: Expr| {
+            let (mut machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+            let [a, b] = ["ra", "rb"].map(|field| read_register_field(field, 32));
+            let value = select(is_wrong, constant(0, 32), add(a, b));
+            let instructions = &mut machine.isa.instructions;
+            let changed = instructions.iter_mut().find(|i| i.name == "add").unwrap();
+            changed.effects = vec![Effect::write_register(register_field("rd"), value)];
+            (machine, abi)
+        };
+        let right = || toymin(bool_const(false));
+        let is_sp = || equal(number("ra"), constant(14, 4));
+        let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let arm = || (isa_arm::machine(), isa_arm::abi::aapcs32());
+
+        let sum = "(add $a $b)\n ADD rd=$dst ra=$a rb=$b";
+        let twice = "(shl $a 1)\n ADD rd=$dst ra=$a rb=$a";
+        let copied = "(shl $a 1)\n MOV rd=$t ra=$a\n ADD rd=$dst ra=$t rb=$a";
+        // The other value is there first.
+        let chosen = "(select (eq $a $b) $c $d)\n CMP_R rn=$a rm=$b\n \
+                      MOV_R_COND rd=$d -> $dst rm=$c cond=eq";
+        let steps = |first: &str| {
+            format!(
+                "(add sp #c) -> sp\n if c <= -40 && c >= -100\n ADDI rd=sp ra=sp imm={first}\n \
+                 ADDI rd=sp ra=sp imm=c - {first}"
+            )
+        };
+        let rule = About::Rule;
+        let sp = About::StackPointer;
+        type Target = (Machine, Abi);
+        // What the answer contains.
+        let cases: Vec<(Target, About, String, &str)> = vec![
+            (right(), rule, sum.into(), "Proved"),
+            (right(), rule, twice.into(), "Proved"),
+            (right(), rule, copied.into(), "Proved"),
+            // `$a` and `$b` share a register.
+            (toymin(same("ra", "rb")), rule, sum.into(), "gives 0x0"),
+            // The result is in the register of `$a`, or not.
+            (toymin(same("rd", "ra")), rule, sum.into(), "gives 0x0"),
+            // Only with registers of its own for each instruction: `$t` in that of `$a`,
+            // and the stack pointer in place of its copy
+            (toymin(same("ra", "rb")), rule, copied.into(), "gives 0x0"),
+            (toymin(is_sp()), rule, copied.into(), "$t in r14"),
+            // Only with a register of its own for each operand
+            (
+                toymin(not_expr(same("ra", "rb"))),
+                rule,
+                twice.into(),
+                "gives 0x0",
+            ),
+            // Conditions
+            (
+                right(),
+                rule,
+                "(add $a #c)\n if c == 5\n ADDI rd=$dst ra=$a imm=5".into(),
+                "Proved",
+            ),
+            (
+                right(),
+                rule,
+                "(add $a #c)\n if c == 5 || c == 0x12345\n ADDI rd=$dst ra=$a imm=5".into(),
+                "instead of 0x12345",
+            ),
+            // Undefined values. A shift by 32 has none, and a division by 0 is not run.
+            (
+                riscv(),
+                rule,
+                "(shl $a $b)\n SLL rd=$dst rs1=$a rs2=$b".into(),
+                "Proved",
+            ),
+            (
+                riscv(),
+                rule,
+                "(shl $a (and $b 63))\n SLL rd=$dst rs1=$a rs2=$b".into(),
+                "Proved",
+            ),
+            (
+                riscv(),
+                rule,
+                "(shl $a (and $b 31))\n ADDI rd=$t rs1=$b imm=1\n SLL rd=$dst rs1=$a rs2=$t".into(),
+                "instead of",
+            ),
+            // Two steps of the stack pointer, of which one can go too far
+            (right(), rule, steps("-40"), "Proved"),
+            (right(), rule, steps("-104"), "in unsafe steps"),
+            // The other question about the stack pointer
+            (
+                arm(),
+                sp,
+                "(add $a sp)\n CMP_R rn=$a rm=$a\n ADD_R_COND rd=$a -> $dst rn=$a rm=sp cond=eq"
+                    .into(),
+                "Proved",
+            ),
+            (arm(), rule, chosen.into(), "Proved"),
+            (arm(), sp, chosen.into(), "in unsafe steps"),
+        ];
+        for ((machine, abi), about, text, expected) in cases {
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let set = RuleSet::parse(&model, &format!("select rule\n {text}")).expect(&text);
+            let rule = &set.rules[0];
+            let first = Budget::new(Some(Method::Bits), LIMIT);
+            for budget in [first, Budget::only(bits, LIMIT)] {
+                let answer = solve_within(&model, rule, about, &budget);
+                let answer = format!("{answer:?}");
+                assert!(answer.contains(expected), "{answer} for {about:?}: {text}");
+            }
+            // Whole numbers refuse registers that are not known, so they never prove such
+            // a rule. They do not guess either.
+            let whole = solve_with(&model, rule, about, Some(Method::WholeNumbers), LIMIT);
+            let (whole, _) = whole.unwrap();
+            assert!(
+                matches!(&whole, Answer::Unknown(reason) if reason.contains("do not know")),
+                "{whole:?} for {about:?}: {text}"
+            );
+        }
+    }
 
     #[test]
     fn only_the_solver_proves() {
@@ -258,8 +491,10 @@ mod tests {
             assert_eq!(combine(tested, wrong), wrong());
             assert_eq!(combine(tested, unsupported), unsupported());
         }
-        for tested in [&Ok(passed(5)), &late(5), &few, &none] {
-            assert_eq!(combine(tested, failed), failed());
+        for tested in [&Ok(passed(5)), &late(5), &few, &none, &stuck] {
+            let error = combine(tested, failed).unwrap_err();
+            assert_eq!(error == "Z3 failed", tested != &stuck);
+            assert!(!is_contradiction(&error), "{error}");
         }
         for tested in [&late(0), &none] {
             assert_eq!(combine(tested, never), never());
@@ -283,6 +518,8 @@ mod tests {
         ] {
             let error = combine(tested, solve).unwrap_err();
             assert!(parts.iter().all(|part| error.contains(part)), "{error}");
+            let is_expected = contradiction(tested, &solve()).is_some();
+            assert_eq!(is_contradiction(&error), is_expected, "{error}");
         }
     }
 }

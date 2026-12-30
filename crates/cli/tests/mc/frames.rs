@@ -950,27 +950,34 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     run("fast.mir", &shapes, &fast);
 }
 
-/// A frame from LLVM IR, with each register allocator. Rules for large constants
-/// must work for the stack pointer, which is the operand and the result.
-fn check_large_frame(tester: &Tester, tools: &Tools) {
-    let ir = "
-        define i32 @large(i32 %a, i32 %b) {
-          %array = alloca [25001 x i32]
-          %last = getelementptr [25001 x i32], ptr %array, i32 0, i32 25000
-          store volatile i32 %a, ptr %array
-          store volatile i32 %b, ptr %last
-          %x = load volatile i32, ptr %array
-          %y = load volatile i32, ptr %last
-          %difference = sub i32 %x, %y
-          ret i32 %difference
+/// Frames from LLVM IR, with each register allocator. Rules for large constants
+/// must work for the stack pointer, which is the operand and the result. ARM has
+/// two for the smaller ones that must not be used there.
+fn check_large_frames(tester: &Tester, tools: &Tools) {
+    for words in [6_001, 10_001, 25_001] {
+        let ir = format!(
+            "
+            define i32 @large(i32 %a, i32 %b) {{
+              %array = alloca [{words} x i32]
+              %last = getelementptr [{words} x i32], ptr %array, i32 0, i32 {}
+              store volatile i32 %a, ptr %array
+              store volatile i32 %b, ptr %last
+              %x = load volatile i32, ptr %array
+              %y = load volatile i32, ptr %last
+              %difference = sub i32 %x, %y
+              ret i32 %difference
+            }}
+            ",
+            words - 1
+        );
+        for allocator in ALLOCATORS {
+            let arguments = [allocator, &["-verify-machineinstrs"]].concat();
+            let name = format!("large-{words}.ll");
+            let program = compile(tester.model, tools, &name, &ir, &arguments, &[]);
+            // This also checks that the stack pointer is restored.
+            let results = call(&program, &mut program.caller(), "large", &[50, 8]);
+            assert_eq!(results[0], 42, "{words} words, {allocator:?}");
         }
-        ";
-    for allocator in ALLOCATORS {
-        let arguments = [allocator, &["-verify-machineinstrs"]].concat();
-        let program = compile(tester.model, tools, "large.ll", ir, &arguments, &[]);
-        // This also checks that the stack pointer is restored.
-        let results = call(&program, &mut program.caller(), "large", &[50, 8]);
-        assert_eq!(results[0], 42, "{allocator:?}");
     }
 }
 
@@ -1203,6 +1210,40 @@ fn check_stack_pointer(isa: &str, tester: &Tester, tools: &Tools) {
     }
 }
 
+/// Once registers are chosen, LLVM replaces only operands that it marks `renamable`. It
+/// marks none for our targets, because they do not set `AllowRegisterRenaming`. So a
+/// register that a rule names stays that register, and two different ones stay different.
+fn check_no_renaming(tools: &Tools) {
+    let ir = "
+        declare void @use(ptr)
+        define i32 @near(i32 %a) {
+          %x = alloca i32
+          store volatile i32 %a, ptr %x
+          call void @use(ptr %x)
+          %b = load volatile i32, ptr %x
+          %c = icmp eq i32 %b, 0
+          %d = zext i1 %c to i32
+          ret i32 %d
+        }
+        ";
+    let input = tools.write("renaming.ll", ir);
+    for allocator in ALLOCATORS {
+        let arguments = [allocator, &["-print-after-all", "-o", "/dev/null"]].concat();
+        let run = tools.llc(&arguments, &input);
+        assert!(run.success, "{}", run.errors);
+        // This pass gives the marks, or the fast allocator, which has no such pass.
+        let is_allocated = ["(virtregrewriter)", "(regallocfast)"];
+        assert!(is_allocated.iter().any(|pass| run.errors.contains(pass)));
+        let marked = run.errors.lines().find(|line| line.contains("renamable "));
+        assert_eq!(
+            marked, None,
+            "{allocator:?}: LLVM can replace registers now. Check that it never does so for \
+             those that a rule names (Q179), and that the prover still covers two operands \
+             with the same value (Q180, docs/prover.md)"
+        );
+    }
+}
+
 /// Rules may name the stack pointer, but no value that is copied to or from it may
 /// have a register class with it. LLVM could then use it for that value.
 fn check_copied_class(isa: &str, model: &TargetModel, tools: &Tools, input: &Path) {
@@ -1408,7 +1449,9 @@ fn check_changes_of_long_jumps(isa: &str, tester: &Tester, tools: &Tools) {
                 &[&["-start-before=prolog-epilog"], &own[..]].concat(),
                 &path,
             );
+            // A write that nobody reads, which has a mark, changes a flag too.
             let changes_flags = |text: &str| {
+                let text = text.replace("implicit-def dead ", "implicit-def ");
                 let mut flags = flags.iter();
                 flags.any(|flag| text.contains(&format!("implicit-def {flag}")))
             };
@@ -1655,6 +1698,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_distinct(isa, model, tools);
     check_small_frames(&tester, tools);
     check_stack_pointer(isa, &tester, tools);
-    check_large_frame(&tester, tools);
+    check_large_frames(&tester, tools);
+    check_no_renaming(tools);
     check_steps(isa, model, tools);
 }

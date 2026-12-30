@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-use prover::Decision;
+use prover::{Decision, Method};
 use rules::stack_pointer::StackPointer;
 
 use crate::Versions;
@@ -44,12 +44,6 @@ pub enum Answer {
     Error,
 }
 
-/// How the solver has proved a rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Method {
-    Bits,
-}
-
 /// Where a rule comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -63,22 +57,37 @@ pub enum Origin {
 impl Answer {
     /// What the prover has said. Everything but a proof is something else than
     /// [`Answer::Proved`].
-    pub fn new(decision: &Result<Decision, String>) -> Self {
+    ///
+    /// The file has one word for the method. If the two questions about a rule were
+    /// proved in different ways, no word is right, so this is an error.
+    pub fn new(decision: &Result<Decision, String>) -> Result<Self, String> {
         let Ok(decision) = decision else {
-            return Self::Error;
+            return Ok(Self::Error);
         };
-        match &decision.answer {
-            prover::Answer::Proved => Self::Proved {
-                method: Method::Bits,
-                stack_pointer: decision
-                    .stack_pointer
-                    .as_ref()
-                    .map(prover::Answer::for_stack_pointer),
-            },
+        Ok(match &decision.answer {
+            prover::Answer::Proved => {
+                let method = decision.times.method();
+                let method = method.ok_or("a proof without the solver")?;
+                let stack_pointer = decision.stack_pointer.as_ref();
+                if let Some((prover::Answer::Proved, times)) = stack_pointer
+                    && times.method() != Some(method)
+                {
+                    return Err(
+                        "bits proved the rule and whole numbers its answer about the \
+                                stack pointer, or the other way round, which the file with \
+                                the proofs cannot say"
+                            .into(),
+                    );
+                }
+                Self::Proved {
+                    method,
+                    stack_pointer: stack_pointer.map(|(answer, _)| answer.for_stack_pointer()),
+                }
+            }
             prover::Answer::Wrong(_) => Self::Wrong,
             prover::Answer::Unknown(_) => Self::Unknown,
             prover::Answer::Unsupported(_) => Self::Unsupported,
-        }
+        })
     }
 
     /// Its first word in the file.
@@ -127,9 +136,10 @@ impl Answer {
     }
 }
 
-impl Method {
-    const ALL: [(Self, &str); 1] = [(Self::Bits, "bits")];
-}
+const METHODS: [(Method, &str); 2] = [
+    (Method::Bits, "bits"),
+    (Method::WholeNumbers, "whole-numbers"),
+];
 
 const STACK_POINTER: [(StackPointer, &str); 3] = [
     (StackPointer::May, "sp"),
@@ -166,7 +176,7 @@ impl Display for ProofFile {
                 stack_pointer,
             } = entry.answer
             {
-                write!(f, " {}", word(&Method::ALL, method))?;
+                write!(f, " {}", word(&METHODS, method))?;
                 if let Some(answer) = stack_pointer {
                     write!(f, " {}", word(&STACK_POINTER, answer))?;
                 }
@@ -251,7 +261,7 @@ fn read_entry(line: &str) -> Result<Entry, String> {
     };
     let answer = match (*answer, details) {
         ("proved", [method, details @ ..]) => {
-            let method = named(&Method::ALL, method)
+            let method = named(&METHODS, method)
                 .ok_or_else(|| format!("`{method}` is no way to prove a rule"))?;
             let stack_pointer = match details {
                 [] => None,

@@ -10,10 +10,13 @@ mod forms;
 mod frames;
 mod operations;
 mod relocations;
+#[path = "../common/rule_queries.rs"]
+mod rule_queries;
 mod rules;
 mod run;
 mod select;
 mod tools;
+mod unread;
 mod work_list;
 
 use anyhow::Result;
@@ -26,7 +29,7 @@ struct Target<'a> {
     isa: &'a str,
     model: &'a TargetModel<'a>,
     machine_number: u16,
-    tools: &'a Tools,
+    tools: &'a Tools<'a>,
 }
 
 fn with_target(check: impl FnOnce(&Target)) -> Result<()> {
@@ -66,10 +69,12 @@ checks! {
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, Tools::new(t.model, t.machine_number));
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.model, t.tools);
+    opposite_branches: |t| branches::check_opposites(t.isa, t.model, t.tools);
     work_list: |t| work_list::check(t.isa, t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.model, t.tools);
     undefined_values: |t| select::check_undefined(t.model, t.tools);
+    unread_registers: |t| unread::check(t.model, t.tools);
     special_operations: |t| operations::check(t.isa, t.model, t.tools);
     fixed_point: |t| operations::check_fixed_point(t.model, t.tools);
     wide_copies: |t| copies::check(t.model, t.tools);

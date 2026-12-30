@@ -14,7 +14,6 @@ model.workspace = true
 prover.workspace = true
 rules.workspace = true
 source-hash.workspace = true
-z3.workspace = true
 
 [build-dependencies]
 source-hash.workspace = true

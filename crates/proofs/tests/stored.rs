@@ -11,6 +11,7 @@ use isa_abi::Abi;
 use isa_spec::machine::{Endianness, Machine};
 use model::TargetModel;
 use proofs::{Allowed, Answer, Method, Origin, ProofFile, Task, Versions, prove, rule_hash};
+use prover::Times;
 use rules::{RuleSet, stack_pointer::StackPointer};
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -309,38 +310,59 @@ fn damaged_files_are_refused() {
 
 #[test]
 fn only_a_proof_is_stored_as_one() {
-    let tested = || Ok(rules::test::Inputs::default());
-    let decision = |answer| {
-        Ok(prover::Decision {
-            tested: tested(),
-            answer,
-            stack_pointer: None,
-        })
+    let one = Some(Duration::from_secs(1));
+    let [bits, whole, both] =
+        [(one, None), (None, one), (one, one)].map(|(bits, whole_numbers)| Times {
+            bits,
+            whole_numbers,
+        });
+    let decision = |answer, times| prover::Decision {
+        tested: Ok(rules::test::Inputs::default()),
+        answer,
+        times,
+        stack_pointer: None,
+    };
+    let proved = |method, stack_pointer| Answer::Proved {
+        method,
+        stack_pointer,
     };
     let text = String::new;
     for (answer, stored) in [
-        (decision(prover::Answer::Proved), PROVED),
-        (decision(prover::Answer::Wrong(text())), Answer::Wrong),
-        (decision(prover::Answer::Unknown(text())), Answer::Unknown),
+        (Ok(decision(prover::Answer::Proved, bits)), PROVED),
         (
-            decision(prover::Answer::Unsupported(text())),
+            Ok(decision(prover::Answer::Proved, whole)),
+            proved(Method::WholeNumbers, None),
+        ),
+        // Whole numbers proved what bits had left open.
+        (
+            Ok(decision(prover::Answer::Proved, both)),
+            proved(Method::WholeNumbers, None),
+        ),
+        (
+            Ok(decision(prover::Answer::Wrong(text()), both)),
+            Answer::Wrong,
+        ),
+        (
+            Ok(decision(prover::Answer::Unknown(text()), both)),
+            Answer::Unknown,
+        ),
+        (
+            Ok(decision(prover::Answer::Unsupported(text()), bits)),
             Answer::Unsupported,
         ),
         (Err(text()), Answer::Error),
     ] {
-        assert_eq!(Answer::new(&answer), stored);
+        assert_eq!(Answer::new(&answer), Ok(stored));
     }
+    // The solver never ran, so nobody can say how.
+    let nothing = decision(prover::Answer::Proved, Times::default());
+    assert!(Answer::new(&Ok(nothing)).is_err());
 
-    let about_sp = |stack_pointer| {
-        let decision = prover::Decision {
-            tested: tested(),
-            answer: prover::Answer::Proved,
-            stack_pointer: Some(stack_pointer),
-        };
-        match Answer::new(&Ok(decision)) {
-            Answer::Proved { stack_pointer, .. } => stack_pointer,
-            answer => panic!("{answer:?}"),
-        }
+    let about_sp = |times, answer, sp_times| {
+        Answer::new(&Ok(prover::Decision {
+            stack_pointer: Some((answer, sp_times)),
+            ..decision(prover::Answer::Proved, times)
+        }))
     };
     for (answer, stored) in [
         (prover::Answer::Proved, StackPointer::May),
@@ -348,7 +370,18 @@ fn only_a_proof_is_stored_as_one() {
         (prover::Answer::Unsupported(text()), StackPointer::MustNot),
         (prover::Answer::Unknown(text()), StackPointer::Unknown),
     ] {
-        assert_eq!(about_sp(answer), Some(stored));
+        let expected = Ok(proved(Method::Bits, Some(stored)));
+        assert_eq!(about_sp(bits, answer.clone(), bits), expected);
+        // The word is about proofs, and an example or no answer is none.
+        if answer != prover::Answer::Proved {
+            assert_eq!(about_sp(bits, answer.clone(), both), expected);
+            assert_eq!(about_sp(bits, answer, Times::default()), expected);
+        }
+    }
+    // One word cannot say both.
+    for (rule, sp) in [(bits, both), (both, bits), (bits, whole)] {
+        let error = about_sp(rule, prover::Answer::Proved, sp).unwrap_err();
+        assert!(error.contains("cannot say"), "{error}");
     }
 
     with(&toymin(), |model, versions| {

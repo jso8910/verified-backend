@@ -23,7 +23,7 @@ use isa_spec::{
     semantic_matching::{BitWord, MachineState},
     syntax::OperandKind,
 };
-use model::{TargetModel, Write};
+use model::{TargetModel, Write, places::selector};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
@@ -217,13 +217,23 @@ pub(crate) fn random_word(rng: &mut StdRng) -> u32 {
     }
 }
 
-/// Where one instruction is, and what its operands are.
+/// The registers that the compiler chooses for a rule.
+#[derive(Clone, Debug)]
+pub enum Chosen {
+    /// Every value stays in one register. Only the old value of a changed operand is
+    /// copied.
+    ForEachValue(Assignment),
+    /// Every operand of every instruction has its own, `None` if it is no register.
+    /// The compiler puts the values that an instruction needs there just before it.
+    /// So two operands with the same value can be in two registers.
+    ForEachOperand(Vec<Vec<Option<ArchitecturalRegister>>>),
+}
+
+/// Where one instruction is, and the word that it uses.
 #[derive(Clone, Debug, Default)]
 pub struct Placement {
     /// The instruction's own address.
     pub address: u32,
-    /// The register of each value that the instruction uses.
-    pub registers: Assignment,
     /// The address of the word near the code that it loads. `None` if it loads
     /// none, or for a random one.
     pub pool: Option<u32>,
@@ -235,10 +245,7 @@ pub struct Case {
     pub about: About,
     /// One for each instruction.
     pub placements: Vec<Placement>,
-    /// Whether the compiler puts the values that an instruction needs into its
-    /// registers just before it. Otherwise every value stays in one register, and
-    /// only the old value of a changed operand is copied.
-    pub is_split: bool,
+    pub registers: Chosen,
     /// Of the pattern's registers.
     pub values: BTreeMap<String, u32>,
     pub constants: Constants,
@@ -298,14 +305,14 @@ impl Case {
             own = own.wrapping_add(model.instructions[step.form].size.into());
             Placement {
                 address,
-                registers: assignment.clone(),
                 pool: None,
             }
         });
+        let placements = placements.collect();
         Self {
             about: About::Rule,
-            placements: placements.collect(),
-            is_split: false,
+            placements,
+            registers: Chosen::ForEachValue(assignment),
             values,
             constants,
             addresses,
@@ -484,21 +491,39 @@ impl Run<'_> {
         for (address, value) in &self.loaded {
             inputs.push(format!("{value:#x} in memory at {address:#x}"));
         }
-        // Without splitting, every instruction has the same registers.
-        let shown = match case.is_split {
-            true => &case.placements[..],
-            false => &case.placements[..case.placements.len().min(1)],
-        };
-        for (index, placement) in (1..).zip(shown) {
-            let registers = placement.registers.iter();
-            let registers = registers.map(|(name, r)| format!("${name} in {}", self.name(*r)));
-            let mut parts: Vec<_> = registers.collect();
-            parts.push(format!("code at {:#x}", placement.address));
-            let text = parts.join(", ");
-            inputs.push(match case.is_split {
-                true => format!("instruction {index} with {text}"),
-                false => text,
-            });
+        let code_at = |placement: &Placement| format!("code at {:#x}", placement.address);
+        match &case.registers {
+            Chosen::ForEachValue(assignment) => {
+                let registers = assignment.iter();
+                inputs.extend(registers.map(|(name, r)| format!("${name} in {}", self.name(*r))));
+                inputs.extend(case.placements.first().map(code_at));
+            }
+            Chosen::ForEachOperand(registers) => {
+                let steps = self.rule.steps().iter().zip(registers);
+                for (index, (step, registers)) in steps.enumerate() {
+                    let names = self.model.syntax.forms[step.form].operands.iter();
+                    let names = names.map(|operand| &operand.operand.name);
+                    let mut named = vec![];
+                    for ((operand, register), name) in
+                        step.operands.iter().zip(registers).zip(names)
+                    {
+                        if let (Some(Place::Virtual(value)), Some(register)) =
+                            (operand.register(), register)
+                        {
+                            named.push((value, name, *register));
+                        }
+                    }
+                    // The operands of a value stay in their order.
+                    named.sort_by_key(|(value, ..)| *value);
+                    let mut parts: Vec<_> = named
+                        .into_iter()
+                        .map(|(value, name, r)| format!("${value} in {} (`{name}`)", self.name(r)))
+                        .collect();
+                    parts.push(code_at(&case.placements[index]));
+                    let number = index + 1;
+                    inputs.push(format!("instruction {number} with {}", parts.join(", ")));
+                }
+            }
         }
         inputs.join(", ")
     }
@@ -591,35 +616,42 @@ impl Run<'_> {
         for (index, (step, word)) in steps.iter().zip(words).enumerate() {
             let form = &self.model.syntax.forms[step.form];
             let facts = &self.model.instructions[step.form];
-            let registers = &self.case.placements[index].registers;
             let own = self.case.placements[index].address;
             // LLVM copies an input whose output is in another register. An output
             // can be in the register of another one's input.
             let mut copies = vec![];
             let mut may_change = vec![];
-            for operand in &step.operands {
-                let Operand::Register { input, output } = operand else {
+            let registers = self.registers(index);
+            for (operand, register) in step.operands.iter().zip(&registers) {
+                let (Operand::Register { input, output }, Some(register)) = (operand, register)
+                else {
                     continue;
                 };
-                may_change.extend(output.as_ref().map(|output| register(registers, output)));
-                if let (Some(input), Some(place)) = (input, operand.register()) {
-                    let value = match self.case.is_split {
-                        true => held(&places, input),
-                        false => None,
+                may_change.extend(output.as_ref().map(|_| *register));
+                if let Some(input) = input {
+                    let value = match (&self.case.registers, held(&places, input), input) {
+                        (Chosen::ForEachValue(assignment), ..) => {
+                            get(&state, self::register(assignment, input))
+                        }
+                        (_, Some(value), _) => value,
+                        // Such as a register that is always 0.
+                        (_, None, Place::Fixed(register)) => get(&state, *register),
+                        (_, None, Place::Virtual(_)) => unreachable!("rules are checked before"),
                     };
-                    let value = value.unwrap_or_else(|| get(&state, register(registers, input)));
-                    copies.push((register(registers, place), value));
+                    copies.push((*register, value));
                     // If the instruction only reads the stack pointer, the value is
                     // there already.
-                    if output.is_some() && register(registers, place) == sp {
+                    if output.is_some() && *register == sp {
                         self.stack_pointer.push(value);
                     }
                 }
             }
-            let implicit = facts.implicit.iter();
-            for (register, _) in implicit.filter(|(_, access)| access.needs_old_value()) {
-                let value = held(&places, &Place::Fixed(*register));
-                copies.extend(value.filter(|_| self.case.is_split).map(|v| (*register, v)));
+            if let Chosen::ForEachOperand(_) = self.case.registers {
+                let implicit = facts.implicit.iter();
+                for (register, _) in implicit.filter(|(_, access)| access.needs_old_value()) {
+                    let value = held(&places, &Place::Fixed(*register));
+                    copies.extend(value.map(|value| (*register, value)));
+                }
             }
             for (register, value) in copies {
                 set(&mut state, register, value);
@@ -649,13 +681,9 @@ impl Run<'_> {
             // The behavior of the pattern is defined for these inputs.
             let failed = |error: EvalError| {
                 let message = format!("{}: {error}", text());
-                match error {
-                    // It uses other memory than the pattern or a wrong address, or
-                    // the instruction makes no sense for these operands.
-                    EvalError::Memory { .. }
-                    | EvalError::ConflictingMemoryWrite { .. }
-                    | EvalError::ConflictingRegisterWrite { .. } => Stop::Mistake(message),
-                    _ => Stop::Error(message),
+                match is_mistake_of_rule(&error) {
+                    true => Stop::Mistake(message),
+                    false => Stop::Error(message),
                 }
             };
             let undefined = convention.undefined(&prepared, &state);
@@ -694,13 +722,11 @@ impl Run<'_> {
                     false => loads.push((address, bytes)),
                 }
             }
-            for operand in &step.operands {
-                if let Operand::Register {
-                    output: Some(output),
-                    ..
-                } = operand
+            for (operand, register) in step.operands.iter().zip(&registers) {
+                if let (Operand::Register { output, .. }, Some(register)) = (operand, register)
+                    && let Some(output) = output
                 {
-                    places.push((output.clone(), get(&state, register(registers, output))));
+                    places.push((output.clone(), get(&state, *register)));
                 }
             }
             for register in written {
@@ -721,16 +747,12 @@ impl Run<'_> {
         self.compare_accesses(pattern, &loads, &stores, problems);
         Ok(match pattern.outcome {
             Outcome::Value(_) => {
-                let last = self.case.placements.last().expect("a rule has a step");
                 let result = self.rule.result();
-                let value = match self.case.is_split {
-                    true => held(&places, &result),
-                    false => None,
-                };
-                // An instruction can write a fixed register without an operand.
-                Outcome::Value(
-                    value.unwrap_or_else(|| get(&state, register(&last.registers, &result))),
-                )
+                Outcome::Value(match &self.case.registers {
+                    Chosen::ForEachValue(assignment) => get(&state, register(assignment, &result)),
+                    Chosen::ForEachOperand(_) => held(&places, &result)
+                        .ok_or_else(|| Stop::Error("no instruction writes the result".into()))?,
+                })
             }
             Outcome::Store { address, bytes, .. } => Outcome::Store {
                 address,
@@ -754,6 +776,20 @@ impl Run<'_> {
         })
     }
 
+    /// The register of each operand of an instruction, `None` for all others.
+    fn registers(&self, index: usize) -> Vec<Option<ArchitecturalRegister>> {
+        match &self.case.registers {
+            Chosen::ForEachValue(assignment) => {
+                let operands = self.rule.steps()[index].operands.iter();
+                let places = operands.map(Operand::register);
+                places
+                    .map(|place| Some(register(assignment, place?)))
+                    .collect()
+            }
+            Chosen::ForEachOperand(registers) => registers[index].clone(),
+        }
+    }
+
     /// The instruction with this position in the rule. Places the word that it
     /// loads from near the code in memory, and adds its address to `pools`.
     fn encode(&mut self, index: usize, pools: &mut Vec<(usize, u32)>) -> Result<u64, Stop> {
@@ -764,13 +800,13 @@ impl Run<'_> {
         } = self.case.placements[index];
         let form = &self.model.syntax.forms[step.form];
         let facts = &self.model.instructions[step.form];
+        let registers = self.registers(index);
         let mut values = vec![];
         let mut relocated = vec![];
         for (operand_index, operand) in step.operands.iter().enumerate() {
             values.push(match operand {
                 Operand::Register { .. } => {
-                    let place = operand.register().expect("rules are checked before");
-                    let register = register(&self.case.placements[index].registers, place);
+                    let register = registers[operand_index].expect("rules are checked before");
                     let mut named = facts.operands[operand_index].registers.iter();
                     let named = named.find(|(_, r)| *r == register);
                     named.expect("the class has only such registers").0
@@ -1080,8 +1116,16 @@ impl Display for Outcome {
     }
 }
 
-fn selector(register: ArchitecturalRegister) -> BitWord {
-    BitWord::new(register.identifier.into(), register.identifier_width.into())
+/// Whether the rule causes an error of the evaluator: it uses other memory than the
+/// pattern or a wrong address, or the instruction makes no sense for these operands.
+/// With any other error, nobody knows what the instruction does.
+pub fn is_mistake_of_rule(error: &EvalError) -> bool {
+    matches!(
+        error,
+        EvalError::Memory { .. }
+            | EvalError::ConflictingMemoryWrite { .. }
+            | EvalError::ConflictingRegisterWrite { .. }
+    )
 }
 
 fn set(state: &mut MachineState, register: ArchitecturalRegister, value: u32) {

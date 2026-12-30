@@ -47,13 +47,22 @@ pub fn templates(constant: &str, operand: &ResolvedOperand) -> Vec<Template> {
         condition: None,
         inverse: Inverse::Linear { factor, summand },
     };
+    let plus_1 = || linear(binary(NumberOperator::Add, c(), literal(1)), 1, -1);
+    let minus_1 = || linear(binary(NumberOperator::Subtract, c(), literal(1)), 1, 1);
+    // An unsigned comparison is wrong where 32 bits wrap around.
+    let not_at = |edge, template| Template {
+        condition: Some(binary(NumberOperator::NotEqual, c(), literal(edge))),
+        ..template
+    };
     let mut all = vec![
         linear(*c(), 1, 0),
         linear(Number::Negate(c()), -1, 0),
         linear(Number::Not(c()), -1, -1),
-        // Comparisons with "or equal".
-        linear(binary(NumberOperator::Add, c(), literal(1)), 1, -1),
-        linear(binary(NumberOperator::Subtract, c(), literal(1)), 1, 1),
+        // Comparisons with "or equal". The signed ones need no condition.
+        plus_1(),
+        not_at(-1, plus_1()),
+        minus_1(),
+        not_at(0, minus_1()),
         // Shifts in the other direction.
         linear(binary(NumberOperator::Subtract, literal(32), c()), -1, 32),
     ];
@@ -113,6 +122,11 @@ pub fn templates(constant: &str, operand: &ResolvedOperand) -> Vec<Template> {
     all
 }
 
+/// The condition that all of these are true.
+pub fn all_of(conditions: impl Iterator<Item = Number>) -> Option<Number> {
+    conditions.reduce(|a, b| Number::Binary(NumberOperator::Both, Box::new(a), Box::new(b)))
+}
+
 /// The numbers that names of an operand stand for, with the values of the operand.
 /// The names of ARM's distances are such numbers.
 pub fn named_numbers<'o>(
@@ -165,8 +179,32 @@ mod tests {
             .iter()
             .map(|t| t.number.evaluate(&constants).unwrap());
         let c = 0x5_0027;
-        let expected = [c, -c, -c - 1, c + 1, c - 1, 32 - c, 7, 25, 5, 5];
+        let expected = [
+            c,
+            -c,
+            -c - 1,
+            c + 1,
+            c + 1,
+            c - 1,
+            c - 1,
+            32 - c,
+            7,
+            25,
+            5,
+            5,
+        ];
         assert_eq!(numbers.collect::<Vec<_>>(), expected);
+
+        // Unsigned comparisons are right with these, and signed ones without.
+        let holds = |constant| {
+            let constants = Constants::from([("c".into(), constant)]);
+            let sums = templates[3..7].iter().map(|t| t.condition.as_ref());
+            let hold = sums.map(|c| c.is_none_or(|c| c.evaluate(&constants) == Ok(1)));
+            hold.collect::<Vec<_>>()
+        };
+        assert_eq!(holds(-1), [true, false, true, true]);
+        assert_eq!(holds(0), [true, true, true, false]);
+        assert_eq!(holds(1), [true; 4]);
     }
 
     /// Otherwise the samples of a template would never meet its operand.
@@ -177,15 +215,34 @@ mod tests {
         let form = syntax.forms.iter().find(|form| form.form.name == "LUI");
         let operand = &form.unwrap().operands[1];
         let templates = templates("c", operand);
-        assert_eq!(templates.len(), 10);
+        assert_eq!(templates.len(), 12);
         for template in templates {
             for number in [0, 1, 7, 31] {
                 let constant = template.constant_for(number, 0x123_4567);
                 let constants = Constants::from([("c".into(), (constant as i32).into())]);
                 let evaluate = |number: &Number| number.evaluate(&constants).unwrap();
                 assert_eq!(evaluate(&template.number), number, "{:?}", template.number);
-                assert!(template.condition.iter().all(|c| evaluate(c) == 1));
+                // The only exception: `c + 1` is 0 for the constant that is left out.
+                let is_left_out = |condition: &Number| {
+                    let is_edge = matches!(condition, Number::Binary(NumberOperator::NotEqual, ..));
+                    is_edge && constant == u32::MAX
+                };
+                let holds = |c: &Number| evaluate(c) == i64::from(!is_left_out(c));
+                assert!(template.condition.iter().all(holds));
             }
         }
+    }
+
+    /// An instruction can have two numbers with a condition each.
+    #[test]
+    fn joins_conditions() {
+        let is_not = |value: i64| {
+            let [c, value] = [Number::Constant("c".into()), Number::Literal(value)].map(Box::new);
+            Number::Binary(NumberOperator::NotEqual, c, value)
+        };
+        let joined = all_of([is_not(1), is_not(2)].into_iter()).unwrap();
+        let holds = |c| joined.evaluate(&Constants::from([("c".into(), c)]));
+        assert_eq!([1, 2, 3].map(holds), [Ok(0), Ok(0), Ok(1)]);
+        assert_eq!(all_of([].into_iter()), None);
     }
 }

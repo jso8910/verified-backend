@@ -28,7 +28,7 @@ An operand of an instruction can be:
 - a register of the pattern, also the same one twice, or in another order
 - a register that never changes, such as RISC-V's `x0`
 - a fixed number: every value of an operand with up to 5 bits, and otherwise numbers that are one group of ones or its inverse
-- a number from a constant `c` of the pattern: `c`, `-c`, `~c`, `c + 1`, `c - 1`, `32 - c`, the lowest five bits of `c` or `-c`, or the upper part of `c`. For the upper part, the rule gets the condition that all lower bits are 0, or that all are 1.
+- a number from a constant `c` of the pattern: `c`, `-c`, `~c`, `c + 1`, `c - 1`, `32 - c`, the lowest five bits of `c` or `-c`, or the upper part of `c`. `c + 1` is also tried with the condition `c != -1`, and `c - 1` with `c != 0`, because an unsigned comparison is wrong there. For the upper part, the rule gets the condition that all lower bits are 0, or that all are 1.
 - the address of a symbol, or a word near the code
 - a register for a second result that nobody uses, such as the lower half of a long product
 
@@ -44,23 +44,31 @@ For each pattern, the best candidate is proved first: the one with the smallest 
 
 If a rule is proved, others for the same pattern are only tried if they apply to constants that it does not apply to. So the output does not list every way to add two registers. Which constants a rule applies to is tried for about 200 numbers, so a rule that only helps for others can be missing.
 
-A candidate that the solver does not decide in time is neither right nor wrong. Only the prover's limit counts here. The setting `--question-seconds` is for other questions: about the target, where an unanswered one is an error, and about the rules of a work list. So the output counts these and names each with its operation, as comments. The work list and the saved result name them too, also if another instruction does the operation. An instruction is not named if it was not tried, because a better one had already been proved.
+A candidate that the solver does not decide in time is neither right nor wrong. Only the prover's limit counts here. The setting `--question-seconds` is for other questions: about the target, where an unanswered one is an error that ends the search, and about the rules of a work list. So the output counts these and names each with its operation, as comments. The work list and the saved result name them too, also if another instruction does the operation. An instruction is not named if it was not tried, because a better one had already been proved.
 
 ### Saved results
 
-`Found::save` writes a result as JSON, and `Found::read` reads it again. It has two versions: the revision of `isa-spec`, and a hash of the source code of `model`, `prover`, `rules`, `search` and `toy-isas` with `Cargo.lock`. `crates/source-hash` makes it when the tool is built. `Found::read` returns nothing if one of them has changed. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
+`Found::save` writes a result as JSON, and `Found::read` reads it again. It has three versions:
 
-A run of the harness will use this, so that it does not search again when it continues. Nothing in a saved file counts as proved: whoever uses its rules must prove them again.
+- the revision of `isa-spec`
+- a hash of all files here that can change the result. `crates/search/src/files.rs` lists them: `Cargo.lock`, the root `Cargo.toml`, all of `model`, `prover`, `rules`, `search`, `source-hash` and `toy-isas` without their tests, and the list of targets in `cli`. `crates/source-hash` makes the hash when the tool is built.
+- the version of Z3, which `prover::solver_version` asks the loaded library for while the tool runs. An update of the system can change it without a new build. [Stored proofs](decisions.md#stored-proofs) will use the same function.
+
+`Found::read` returns nothing if one of them has changed. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
+
+A run of the harness will use this, so that it does not search again when it continues. **The time limit is not compared.** A result made with `--seconds 1` is also read where 60 seconds are wanted, with everything that was undecided then. The file has its limit in `limit_seconds`, so whoever reads it can compare.
+
+Nothing in a saved file counts as proved: whoever uses its rules must prove them again.
 
 ## What it finds
 
-On 29 December 2026, with 60 seconds for each proof, everything was decided. The optional operations that one instruction can do for any registers, besides comparisons:
+On 30 December 2026, with 60 seconds for each proof, everything was decided. The optional operations that one instruction can do for any registers, besides comparisons:
 
 | ISA | Proved rules | Optional operations |
 |---|---|---|
-| toymin, toyflags, toyshort | 51, 30, 27 | None |
-| toymixed | 86 | None. `select` only if one side of the comparison is 0. |
-| RV32IM | 85 | `mul`, `mulhu`, `mulhs`, `divu`, `divs`, `remu`, `rems` |
+| toymin, toyflags, toyshort | 52, 30, 27 | None |
+| toymixed | 87 | None. `select` only if one side of the comparison is 0. |
+| RV32IM | 86 | `mul`, `mulhu`, `mulhs`, `divu`, `divs`, `remu`, `rems` |
 | OpenRISC | 40 | `mul`, `divu`, `divs`, `rotr`. `rotl` only by a constant. |
 | Lanai | 50 | `ctpop`, `ctlz`, `cttz` and the versions of the last two that are not defined for 0 |
 | ARM | 44 | `mul`, `mulhu`, `mulhs`, `rotr`. `rotl` only by a constant. |
@@ -86,10 +94,11 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
 ## How to test
 
 - `cargo test -p source-hash` changes files in several ways and expects another hash.
-- `cargo test -p search` compares the trials with the random tester: for two toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
+- `cargo test -p search` compares the trials with the random tester: for three toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0. Other tests check that the trials keep an instruction that the evaluator cannot run, that a question about the target without an answer is an error, and that the hash covers every crate that the search is built from.
 - `cargo test -p cli --test search`
   - finds the rotation of OpenRISC, and that Lanai counts ones and zeros, and compares everything else that these two can do for any registers with a list from their manuals
   - checks for all ISAs that the instruction of every hand-written rule with one instruction is among the candidates, if the rule is about one operation and not about certain registers
+  - finds that `sltiu` with `c + 1` compares with "less or equal", but not for `c = -1`
   - gives wrong rules, rules without instructions, and no time to the decision
   - checks the four cases in the work list, and saved results
   - searches without any time, and expects that everything that the solver would prove is named as undecided

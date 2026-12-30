@@ -17,7 +17,8 @@ use rules::{
 };
 use source_hash::Hash;
 
-pub use file::{Answer, Entry, Method, Origin, ProofFile};
+pub use file::{Answer, Entry, Origin, ProofFile};
+pub use prover::Method;
 pub use versions::Versions;
 
 /// What `vb generate` accepts besides proved rules of a run.
@@ -229,11 +230,11 @@ pub fn prove(
             entries.push(known.clone());
             continue;
         }
-        let decision = prover::decide(model, rule, limit);
+        let decision = prover::decide(model, rule, None, limit);
         let entry = Entry {
             name: rule.name.clone(),
             hash,
-            answer: Answer::new(&decision),
+            answer: Answer::new(&decision).map_err(|error| format!("{}: {error}", rule.name))?,
             origin: known.map_or(origin, |known| &known.origin).clone(),
         };
         let stored = known.filter(|_| is_current).map(|known| known.answer);

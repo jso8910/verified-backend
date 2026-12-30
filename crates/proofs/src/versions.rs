@@ -30,7 +30,7 @@ impl Versions {
             true => "with debug assertions",
             false => "without debug assertions",
         };
-        let z3 = z3::full_version().split_whitespace();
+        let z3 = prover::solver_version().split_whitespace();
         Ok(Self {
             prover: hash_of(&[env!("VB_PROVER"), checks]),
             isa: hash_of(&[source, &text_of(model.machine)]),

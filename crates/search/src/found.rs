@@ -3,6 +3,7 @@
 use std::{collections::HashMap, fmt, num::NonZero, thread, time::Duration};
 
 use model::TargetModel;
+use prover::solver_version;
 use rules::{
     Rule, RuleSet,
     work_list::{Search, SearchState, WorkList},
@@ -32,8 +33,10 @@ pub struct Versions {
     /// can change at any time.
     pub specification: Option<String>,
     /// A hash of the source code that can change the result, and of the versions of
-    /// all libraries.
+    /// all Rust libraries.
     pub tool: String,
+    /// Another version can decide other candidates in time.
+    pub z3: String,
 }
 
 /// The result for one pattern.
@@ -57,6 +60,7 @@ impl Versions {
         Self {
             specification: (!specification.is_empty()).then(|| specification.into()),
             tool: env!("VB_TOOL").into(),
+            z3: solver_version().into(),
         }
     }
 
@@ -70,10 +74,11 @@ impl Versions {
 /// Compares every instruction with every operation of the catalogue, and proves the
 /// matches. `limit` is for the solver and one candidate. Uses all processors.
 ///
-/// An error means that the prover or the random tester has a mistake.
+/// An error means that a question about the target has no answer, or that the prover or
+/// the random tester has a mistake.
 pub fn find(model: &TargetModel, limit: Duration) -> Result<Found, String> {
     let patterns = patterns();
-    let (candidates, _) = candidates(model, &patterns);
+    let (candidates, _) = candidates(model, &patterns)?;
     let threads = thread::available_parallelism().map_or(1, NonZero::get);
     let judged = judge(model, candidates, limit, threads)?;
 
@@ -116,7 +121,7 @@ impl Found {
     }
 
     /// Reads a saved result. `None` if it is of another ISA, of another version of the
-    /// specification or the tool, or of a specification without a version. Then the
+    /// specification, the tool or Z3, or of a specification without a version. Then the
     /// search must run again.
     pub fn read(text: &str, isa: &str) -> Result<Option<Self>, String> {
         let found: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;

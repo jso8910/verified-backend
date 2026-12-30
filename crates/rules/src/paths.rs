@@ -2,7 +2,7 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use isa_spec::{
-    claim::{Answer, Claim, Example, Unknown},
+    claim::{Answer, Claim, Example, Reason, Unknown},
     instruction_semantics::{Expr, constant, read_register},
     machine::Endianness,
     semantic_matching::BitWord,
@@ -49,8 +49,28 @@ pub struct Solver {
     limit: Duration,
     /// A case without any example has the example `None`.
     answers: RefCell<HashMap<Question, Option<Constants>>>,
-    /// The first question that had no answer, as an error.
-    failure: RefCell<Option<String>>,
+    /// See [`Solver::failure`].
+    failure: RefCell<Option<Failure>>,
+}
+
+/// Why a question has no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub error: String,
+    /// The time ran out, so the same question can have an answer later. Otherwise, the
+    /// solver or this tool has a problem.
+    pub is_late: bool,
+}
+
+impl Failure {
+    /// If the specification of an instruction does not say what a rule needs to know. No
+    /// solver is asked for this, so it is never late.
+    pub fn about_target(error: String) -> Self {
+        Self {
+            error,
+            is_late: false,
+        }
+    }
 }
 
 /// The name of the constant with this number.
@@ -98,10 +118,24 @@ impl Solver {
         }
     }
 
-    /// The first error of a question. Whoever turns errors into something else, such
-    /// as the state of an entry, needs this to tell "no" from "no answer".
-    pub fn failure(&self) -> Option<String> {
+    /// The first error of a question, but a problem of the tool before one that was only
+    /// late. Whoever turns errors into something else, such as the state of an entry,
+    /// needs this to tell "no" from "no answer".
+    pub fn failure(&self) -> Option<Failure> {
         self.failure.borrow().clone()
+    }
+
+    /// Remembers that a question has no answer, and returns the error.
+    pub fn fail(&self, next: Failure) -> String {
+        let mut failure = self.failure.borrow_mut();
+        let error = next.error.clone();
+        if failure
+            .as_ref()
+            .is_none_or(|old| old.is_late && !next.is_late)
+        {
+            *failure = Some(next);
+        }
+        error
     }
 
     #[cfg(test)]
@@ -137,9 +171,10 @@ impl Solver {
                     example.entry(name.clone()).or_insert(0);
                 }
                 if holds(&example) != is_yes {
-                    return Err(format!(
-                        "the solver and the rules disagree about {example:?}"
-                    ));
+                    return Err(self.fail(Failure {
+                        error: format!("the solver and the rules disagree about {example:?}"),
+                        is_late: false,
+                    }));
                 }
                 examples.push(example.into());
             }
@@ -169,11 +204,7 @@ impl Solver {
         question: &str,
     ) -> Result<Option<Constants>, String> {
         let answer = self.ask(known, condition, question);
-        if let Err(error) = &answer {
-            let mut failure = self.failure.borrow_mut();
-            failure.get_or_insert_with(|| error.clone());
-        }
-        answer
+        answer.map_err(|failure| self.fail(failure))
     }
 
     fn ask(
@@ -181,7 +212,11 @@ impl Solver {
         known: &[Expr],
         condition: &Expr,
         question: &str,
-    ) -> Result<Option<Constants>, String> {
+    ) -> Result<Option<Constants>, Failure> {
+        let broken = |error| Failure {
+            error,
+            is_late: false,
+        };
         let key = (known.to_vec(), condition.clone());
         if let Some(answer) = self.answers.borrow().get(&key) {
             return Ok(answer.clone());
@@ -192,13 +227,19 @@ impl Solver {
             conclusion: &negate(condition.clone()),
             data_endianness: Endianness::Little,
         };
-        let answer = match claim.check(self.limit).map_err(|error| error.to_string())? {
+        let answer = match claim
+            .check(self.limit)
+            .map_err(|error| broken(error.to_string()))?
+        {
             Answer::AlwaysTrue => None,
             Answer::Counterexample(example) => Some(values(&example)),
-            Answer::Contradiction => return Err("a case without any constants".into()),
+            Answer::Contradiction => return Err(broken("a case without any constants".into())),
             Answer::Unknown(Unknown::Conclusion(reason) | Unknown::Assumptions(reason)) => {
                 let all = known.iter().cloned().fold(condition.clone(), both);
-                return Err(no_answer(&self.isa, &reason, question, &all));
+                return Err(Failure {
+                    error: no_answer(&self.isa, &reason, question, &all),
+                    is_late: matches!(reason, Reason::TimeLimit(_)),
+                });
             }
         };
         self.answers.borrow_mut().insert(key, answer.clone());
@@ -212,4 +253,46 @@ fn values(example: &Example) -> Constants {
         (name(*index as usize), i64::from(word.value as i32))
     });
     known.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_time_makes_a_question_late() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut solver = Solver::new(&model);
+        solver.limit = Duration::ZERO;
+        let unknown = &unknowns(1)[&name(0)];
+        let is =
+            |value| isa_spec::instruction_semantics::equal(unknown.clone(), constant(value, 32));
+        // Nobody has an example for this value, so the solver has to find one.
+        let split = |solver: &Solver, path: Path, value: u128| {
+            let holds = |example: &Constants| example[&name(0)] == value as i64;
+            solver.split(path, &is(value), holds, "a test").map(|_| ())
+        };
+        let error = split(&solver, everything(1), 0x1234567).unwrap_err();
+        let failure = solver.failure().unwrap();
+        assert_eq!((failure.is_late, &failure.error), (true, &error));
+
+        // No path should ever be like this, so it is a mistake of the tool.
+        solver.limit = Duration::from_secs(60);
+        let mut path = everything(1);
+        path.conditions = vec![is(1), is(2)];
+        let error = split(&solver, path, 0x1234567).unwrap_err();
+        let failure = solver.failure().unwrap();
+        assert_eq!((failure.is_late, &failure.error), (false, &error));
+
+        // And so it is if the solver and the rules answer differently.
+        let solver = Solver::new(&model);
+        let never = |_: &Constants| false;
+        let error = solver.split(everything(1), &is(0x1234567), never, "a test");
+        let failure = solver.failure().unwrap();
+        assert_eq!(
+            (failure.is_late, failure.error),
+            (false, error.err().unwrap())
+        );
+    }
 }

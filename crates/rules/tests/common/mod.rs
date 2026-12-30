@@ -10,7 +10,7 @@ use model::TargetModel;
 use prover::{Answer, NEVER, contradiction, solve};
 use rules::{
     Rule, RuleSet,
-    stack_pointer::is_open,
+    stack_pointer::{StackPointer, is_open},
     test::{About, Failure, Inputs, test_within},
 };
 
@@ -110,6 +110,8 @@ fn both_about(
 pub fn marked(model: &TargetModel, text: &str) -> RuleSet {
     let mut rules = RuleSet::parse(model, text).unwrap();
     prover::mark(model, &mut rules, LIMIT).unwrap();
+    let is_late = |rule: &rules::Rule| rule.moves_sp == Some(StackPointer::Unknown);
+    assert!(!rules.rules.iter().any(is_late), "a mark took too long");
     rules
 }
 

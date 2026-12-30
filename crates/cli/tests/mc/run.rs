@@ -17,13 +17,14 @@ use isa_spec::{
     machine::Endianness,
 };
 use model::TargetModel;
-use sim::{Caller, Exit, Program, Reason};
+use sim::{Caller, Exit, Program, Reason, Simulator};
 
 use crate::{
     codegen::return_mir,
     tools::{
         ElfFile, InstalledClang, Tools, decode, run_limited, set_machine_number, undefined_values,
     },
+    unread::wrong_marks,
 };
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
@@ -31,14 +32,14 @@ pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c")
 /// Compiles a file of LLVM's assembly language or machine code text, and links
 /// it. `arguments` are for `llc`. Also checks that the program is the same if
 /// LLVM writes it as assembly text first.
-pub fn compile(
+pub fn compile<'a>(
     model: &TargetModel,
-    tools: &Tools,
+    tools: &Tools<'a>,
     name: &str,
     source: &str,
     arguments: &[&str],
     libraries: &[PathBuf],
-) -> Program {
+) -> Program<'a> {
     let input = tools.write(name, source);
     let llc = |kind: &str, extension: &str| {
         let output = tools.path(&format!("{name}.{extension}"));
@@ -59,11 +60,8 @@ pub fn compile(
     );
     // The tests call single functions, so there is no program to start.
     let options = ["--entry=0", "--defsym=main=0"];
-    load(
-        model.machine,
-        tools,
-        &link(tools, name, &[object], libraries, &options),
-    )
+    let program = link(tools, name, &[object], libraries, &options);
+    load(&tools.simulator, &program)
 }
 
 /// Links a program with those of the `libraries` that it needs, and returns its
@@ -88,8 +86,8 @@ fn link(
     program
 }
 
-fn load(machine: &isa_spec::machine::Machine, tools: &Tools, program: &Path) -> Program {
-    Program::load(machine, &tools.abi, &fs::read(program).unwrap()).unwrap()
+fn load<'a>(simulator: &Simulator<'a>, program: &Path) -> Program<'a> {
+    simulator.load(&fs::read(program).unwrap()).unwrap()
 }
 
 /// Calls a function and returns the contents of the result registers.
@@ -148,7 +146,8 @@ const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
 
 /// Compiles C files with Clang, and returns the errors of those that fail. The
 /// machine code of our own compiler must have no undefined values, because rules
-/// rely on that. An installed Clang has none of our rules.
+/// rely on that, and mark exactly the registers that nobody reads. An installed
+/// Clang has none of our rules.
 fn compile_c(
     tools: &Tools,
     prefix: &str,
@@ -182,17 +181,16 @@ fn compile_c(
             let errors = tools.clang(&arguments, file).errors;
             return Err(format!("{name} {options:?}: {errors}"));
         }
-        let undefined = match tools.installed_clang {
-            Some(_) => vec![],
-            None => undefined_values(&run.errors),
-        };
-        match undefined[..] {
-            [] => {
-                set_machine_number(&object, tools.abi.elf.machine);
-                Ok(object)
+        if tools.installed_clang.is_none() {
+            if let [first, ..] = undefined_values(&run.errors)[..] {
+                return Err(format!("{name} {options:?}: undefined value: {first}"));
             }
-            [first, ..] => Err(format!("{name} {options:?}: undefined value: {first}")),
+            if let [first, ..] = &wrong_marks(&tools.abi, &run.errors)[..] {
+                return Err(format!("{name} {options:?}: {first}"));
+            }
         }
+        set_machine_number(&object, tools.abi.elf.machine);
+        Ok(object)
     })
 }
 
@@ -224,8 +222,8 @@ pub fn library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
 const MAX_STEPS: u64 = 500_000_000;
 
 /// Runs programs of the target.
-enum Machine<'a> {
-    Simulator(&'a TargetModel<'a>),
+enum Machine {
+    Simulator,
     /// QEMU knows the ISA from its own source, not from ours.
     Qemu(Qemu),
 }
@@ -259,7 +257,7 @@ fn qemu(isa: &str) -> Option<Qemu> {
     })
 }
 
-impl Machine<'_> {
+impl Machine {
     fn library(&self, isa: &str, tools: &Tools, prefix: &str) -> Vec<PathBuf> {
         let Self::Qemu(qemu) = self else {
             return library(tools, prefix, &[]);
@@ -283,20 +281,20 @@ impl Machine<'_> {
     /// Only the simulator can act like interrupts.
     fn run(&self, tools: &Tools, program: &Path, interrupts: bool) -> Result<Exit, String> {
         match self {
-            Self::Simulator(model) => {
-                let run = |machine| {
-                    let program = load(machine, tools, program);
+            Self::Simulator => {
+                let run = |simulator| {
+                    let program = load(simulator, program);
                     match interrupts {
                         true => program.run_with_interrupts(MAX_STEPS),
                         false => program.run(MAX_STEPS),
                     }
                 };
-                let exit = match (run(model.machine), &tools.installed_clang) {
+                let exit = match (run(&tools.simulator), &tools.installed_clang) {
                     (Err(failure), Some(clang))
                         if failure.reason == Reason::Undefined(UNDEFINED_SHIFT.into()) =>
                     {
                         clang.undefined.fetch_add(1, Ordering::Relaxed);
-                        run(&clang.machine)
+                        run(&clang.simulator)
                     }
                     (exit, _) => exit,
                 };
@@ -336,19 +334,16 @@ struct Test {
 }
 
 /// Runs programs in the simulator, and also in QEMU if it has the ISA. Writes
-/// how many instructions each one executes, and its size in bytes, to a file for
-/// `scripts/compare-quality.sh`. Returns the forms that ran in the simulator.
+/// how many instructions each one executes, its size in bytes and its cycles, to a
+/// file for `scripts/compare-quality.sh`. Returns the forms that ran in the simulator.
 fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) -> Forms {
-    let machines = [
-        Some(Machine::Simulator(model)),
-        qemu(isa).map(Machine::Qemu),
-    ];
+    let machines = [Some(Machine::Simulator), qemu(isa).map(Machine::Qemu)];
     let mut problems = vec![];
     let forms = Mutex::new(Forms::new());
     for machine in machines.into_iter().flatten() {
         let library = machine.library(isa, tools, &format!("{kind}-"));
         let place = match &machine {
-            Machine::Simulator(_) => "the simulator",
+            Machine::Simulator => "the simulator",
             Machine::Qemu(qemu) => qemu.command,
         };
         let found = in_parallel(tests, |test| {
@@ -373,23 +368,26 @@ fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[T
                             Some(decode(model, bytes)?.0.form)
                         });
                         forms.lock().unwrap().extend(ran);
-                        Ok((exit.steps, elf.text.len()))
+                        Ok((exit.steps, elf.text.len(), exit.cycles))
                     }
                     false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
                 }
             };
-            match (run(true), &machine) {
-                (Err(error), Machine::Simulator(_)) => Err(match run(false) {
+            // Google's compiler for Lanai reads below the stack pointer at the end of a
+            // function, which only our own compilers must not do.
+            let interrupts = tools.installed_clang.is_none();
+            match (run(interrupts), &machine) {
+                (Err(error), Machine::Simulator) if interrupts => Err(match run(false) {
                     Ok(_) => format!("only with interrupts: {error}"),
                     Err(same) => format!("{error}\n  without interrupts: {same}"),
                 }),
                 (result, _) => result,
             }
         });
-        if let Machine::Simulator(_) = machine {
+        if let Machine::Simulator = machine {
             let quality = tests.iter().zip(&found).filter_map(|(test, result)| {
-                let (steps, size) = result.as_ref().ok()?;
-                Some(format!("{}\t{steps}\t{size}\n", test.name))
+                let (steps, size, cycles) = result.as_ref().ok()?;
+                Some(format!("{}\t{steps}\t{size}\t{cycles}\n", test.name))
             });
             tools.write(&format!("{kind}.quality"), &quality.collect::<String>());
         }
@@ -452,9 +450,10 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: Tools) {
             *value = select(condition.clone().unwrap(), meaningless, value.clone());
         }
     }
+    let simulator = Simulator::new(&machine, &tools.abi).unwrap();
     let tools = tools.with_installed_clang(InstalledClang {
         target: "lanai",
-        machine,
+        simulator,
         undefined: AtomicUsize::new(0),
         // - `varargs`: `va_arg` reads a pointer where the caller passed a small
         //   struct itself.
