@@ -131,9 +131,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q163](questions.md#q163-does-the-proof-refuse-a-rule-whose-first-and-last-value-are-both-unaligned), one more case of the stack pointer on Lanai | The merge of 5 |
+None at the moment.
 
 ## 3. Instructions
 
@@ -783,6 +781,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q161: [the solver's limit when the compiler is generated](decisions.md#target-model-)
 - 29 December 2026, Q162: [no step from one unaligned stack pointer to another, also in the proof](decisions.md#the-stack-pointer-inside-a-rule)
 - 29 December 2026, without a question: [refused submissions by reason, and accepted rules for each million tokens](decisions.md#refused-submissions-in-the-reports). Whether entries for frames and addresses get an example is [decided after the first small test](decisions.md#what-the-prompt-says).
+- 29 December 2026, Q163: [the proof allows a rule whose first and last stack pointer are both unaligned](decisions.md#the-stack-pointer-inside-a-rule), and trust.md says so
 
 ## 5. Merged pull requests
 
