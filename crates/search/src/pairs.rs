@@ -28,8 +28,9 @@ use isa_spec::{
 };
 use model::{Destination, TargetModel, Write, sequence::Semantics};
 use rules::{
-    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, check,
-    number::{Constants, Number, NumberOperator},
+    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step,
+    number::{Constants, Number},
+    refusal,
     select::operand_value,
 };
 
@@ -40,6 +41,7 @@ use crate::{
         needed, pool,
     },
     judge::tried,
+    numbers::all_of,
     pattern::{CONSTANTS, Kind, Pattern, REGISTERS, Shape},
     trial::{ADDRESS, Expected, Leaves, Outcome, SAMPLES, World, expected, values},
 };
@@ -189,16 +191,17 @@ pub struct Filled {
 }
 
 impl Filled {
-    /// Leaves out the form if it does something that these patterns do not.
+    /// `does` is what [`kind`] says about the form. Leaves it out if these patterns do
+    /// something else.
     pub fn new(
         model: &TargetModel,
         semantics: &Semantics,
-        form: usize,
+        (form, does): (usize, Option<Kind>),
         shape: Shape,
         position: Position,
         samples: &[Sample],
     ) -> Result<Option<Self>, String> {
-        let is_possible = match kind(model, form, position) {
+        let is_possible = match does {
             None => false,
             // An address can be calculated first, and a loaded value changed later.
             Some(Kind::Value) => {
@@ -895,18 +898,19 @@ fn one_shape(
     let mut filled = |position| {
         let mut all = vec![];
         for form in 0..model.syntax.forms.len() {
-            match Filled::new(model, &semantics, form, shape, position, &samples) {
+            let name = &model.syntax.forms[form].form.name;
+            let does = kind(model, form, position).map_err(|error| format!("{name}: {error}"))?;
+            match Filled::new(model, &semantics, (form, does), shape, position, &samples) {
                 Ok(filled) => all.extend(filled),
                 Err(reason) => {
-                    let name = &model.syntax.forms[form].form.name;
                     result.left_out.insert(format!("{name}: {reason}"));
                 }
             }
         }
-        all
+        Ok::<_, String>(all)
     };
-    let firsts = filled(Position::FirstOfTwo);
-    let seconds = filled(Position::SecondOfTwo);
+    let firsts = filled(Position::FirstOfTwo)?;
+    let seconds = filled(Position::SecondOfTwo)?;
     let count = |all: &[Filled]| all.iter().map(Filled::count).sum::<u64>() as usize;
     let mut effort = Effort {
         first: count(&firsts),
@@ -1019,7 +1023,7 @@ fn one_shape(
             .iter()
             .find(|(index, _)| *index == pattern)
             .expect("known");
-        if let Some(rule) = rule(model, &node.node, steps) {
+        if let Some(rule) = rule(model, &node.node, steps)? {
             result.candidates[pattern].push(rule);
         }
     }
@@ -1150,7 +1154,11 @@ fn trees(
 }
 
 /// `None` if it is no rule, for example because the ISA refuses an operand.
-fn rule(model: &TargetModel, pattern: &Node, steps: [(&Filled, u64); 2]) -> Option<Rule> {
+fn rule(
+    model: &TargetModel,
+    pattern: &Node,
+    steps: [(&Filled, u64); 2],
+) -> Result<Option<Rule>, String> {
     let Node::Operation(operation, _) = pattern else {
         unreachable!("every pattern is an operation");
     };
@@ -1165,16 +1173,16 @@ fn rule(model: &TargetModel, pattern: &Node, steps: [(&Filled, u64); 2]) -> Opti
             .and_then(|(_, t)| t.condition.clone());
         conditions.extend(condition.filter(|condition| !conditions.contains(condition)));
     }
-    let both = |a, b| Number::Binary(NumberOperator::Both, Box::new(a), Box::new(b));
     let names = steps.map(|(filled, _)| model.syntax.forms[filled.form].form.name.to_lowercase());
     let rule = Rule {
         name: format!("{}_{}", operation.name(), names.join("_")),
         pattern: pattern.clone(),
         into: None,
-        condition: conditions.into_iter().reduce(both),
+        condition: all_of(conditions.into_iter()),
         action: Action::Select(steps.map(|(filled, choice)| filled.step(choice)).into()),
+        moves_sp: None,
     };
-    check(model, &rule).is_ok().then_some(rule)
+    Ok(refusal(model, &rule)?.is_none().then_some(rule))
 }
 
 #[cfg(test)]
@@ -1205,7 +1213,9 @@ mod tests {
             let filled = |position| {
                 let forms = 0..model.syntax.forms.len();
                 let all = forms.filter_map(|form| {
-                    Filled::new(&model, &semantics, form, shape, position, &samples).unwrap()
+                    let does = kind(&model, form, position).unwrap();
+                    Filled::new(&model, &semantics, (form, does), shape, position, &samples)
+                        .unwrap()
                 });
                 all.filter(|filled| filled.count() > 0).collect::<Vec<_>>()
             };
@@ -1231,7 +1241,7 @@ mod tests {
                 {
                     continue;
                 }
-                let Some(rule) = rule(&model, &all[pattern].node, steps) else {
+                let Some(rule) = rule(&model, &all[pattern].node, steps).unwrap() else {
                     continue;
                 };
                 tested += 1;

@@ -13,17 +13,18 @@ use isa_spec::{
     semantic_matching::BitWord,
     syntax::OperandKind,
 };
-use model::TargetModel;
+use model::{TargetModel, places::selector};
 use rules::{
     Node, Operand, Place, RESULT, Step,
     number::{Constants, Number},
     operation::Meaning,
     select::operand_value,
+    test::is_mistake_of_rule,
     tree::{Access, Side, Source, describe},
 };
 
 use crate::{
-    code::{byte, bytes, selector},
+    code::{byte, bytes},
     instructions::{Choice, label},
     numbers::named_numbers,
     pattern::{CONSTANTS, Pattern, REGISTERS, Shape},
@@ -423,13 +424,7 @@ impl<'m> Trials<'m> {
         let writes: WriteSet = match prepared.writes(&world) {
             Ok(writes) if writes.undefined().is_some() => return Ok(None),
             Ok(writes) => writes,
-            // It accesses memory in a way that the pattern does not, or writes twice
-            // to one place.
-            Err(
-                EvalError::Memory { .. }
-                | EvalError::ConflictingMemoryWrite { .. }
-                | EvalError::ConflictingRegisterWrite { .. },
-            ) => return Ok(None),
+            Err(error) if is_mistake_of_rule(&error) => return Ok(None),
             Err(_) => return Err(()),
         };
         let facts = &self.model.instructions[step.form];

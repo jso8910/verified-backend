@@ -25,15 +25,16 @@ use model::{
     sequence::Semantics,
 };
 use rules::{
-    Action, Node, Operand, Rule, check,
+    Action, Node, Operand, Rule,
     number::{Number, NumberOperator},
     operation::{Meaning, Operation},
+    refusal,
     tree::{Access, Side, Source, describe},
 };
 
 use crate::{
     code::{LANES, bytes},
-    instructions::{Position, has_result, needed},
+    instructions::{Position, has_result, kind, needed},
     judge::tried,
     pairs::{Filled, Runner, Sample, samples},
     pattern::{CONSTANTS, NUMBERS, Pattern, REGISTERS, Shape},
@@ -85,7 +86,7 @@ pub fn single_constants(
             ..shape
         };
         let samples = samples(without);
-        let groups = instructions(model, &semantics, without, &samples, &mut result.left_out);
+        let groups = instructions(model, &semantics, without, &samples, &mut result.left_out)?;
         let names = |members: &[Fixed]| {
             let forms = members.iter().filter(|member| !member.has_number);
             let forms = forms.map(|member| groups.1[member.form].form);
@@ -99,9 +100,10 @@ pub fn single_constants(
         for (index, pattern) in same {
             let mut add = |form: &Filled, choice, value: u32| {
                 let rule = rule(model, pattern, form, choice, value);
-                if check(model, &rule).is_ok() {
+                if refusal(model, &rule)?.is_none() {
                     result.candidates[index].push(rule);
                 }
+                Ok::<_, String>(())
             };
             let known = tried(1).into_iter().map(|all| all[0]);
             let known: Vec<_> = known
@@ -120,7 +122,7 @@ pub fn single_constants(
                     let mut pairs = outcomes.iter().zip(&wanted);
                     if pairs.all(|(outcome, wanted)| agrees(outcome.as_ref(), wanted)) {
                         for member in members {
-                            add(&groups.1[member.form], member.choice, *value);
+                            add(&groups.1[member.form], member.choice, *value)?;
                         }
                     }
                 }
@@ -161,7 +163,7 @@ pub fn single_constants(
                         break;
                     }
                     for member in members.iter().filter(|member| !member.has_number) {
-                        add(&groups.1[member.form], member.choice, value);
+                        add(&groups.1[member.form], member.choice, value)?;
                     }
                     excluded.push(value);
                 }
@@ -181,7 +183,7 @@ fn instructions(
     shape: Shape,
     samples: &[Sample],
     left_out: &mut BTreeSet<String>,
-) -> Groups {
+) -> Result<Groups, String> {
     let mut runner = Runner::new(model, samples);
     let mut groups: HashMap<Vec<Option<Outcome>>, Vec<Fixed>> = HashMap::new();
     let mut forms = vec![];
@@ -190,7 +192,16 @@ fn instructions(
             let name = &model.syntax.forms[form].form.name;
             left_out.insert(format!("{name}: {reason}"));
         };
-        let filled = Filled::new(model, semantics, form, shape, Position::Only, samples);
+        let does = kind(model, form, Position::Only)
+            .map_err(|error| format!("{}: {error}", model.syntax.forms[form].form.name))?;
+        let filled = Filled::new(
+            model,
+            semantics,
+            (form, does),
+            shape,
+            Position::Only,
+            samples,
+        );
         let filled = match filled {
             Ok(Some(filled)) => filled,
             Ok(None) => continue,
@@ -233,7 +244,7 @@ fn instructions(
         }
         forms.push(filled);
     }
-    (groups, forms)
+    Ok((groups, forms))
 }
 
 fn wanted(model: &TargetModel, pattern: &Pattern, sample: &Sample, value: u32) -> Expected {
@@ -449,5 +460,6 @@ fn rule(model: &TargetModel, pattern: &Pattern, form: &Filled, choice: u64, valu
             Box::new(value),
         )),
         action: Action::Select(vec![form.step(choice)]),
+        moves_sp: None,
     }
 }

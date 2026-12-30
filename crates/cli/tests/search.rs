@@ -119,6 +119,38 @@ fn lanai() {
     );
 }
 
+/// The instruction has only "less than", so its number is `c + 1`. If this wraps
+/// around, an unsigned comparison is wrong, and a signed one has no such number.
+#[test]
+fn comparisons_with_or_equal() {
+    for isa in ["rv32im", "toymin", "toymixed"] {
+        with_model(isa, |model, _| {
+            let patterns = patterns();
+            let (mut candidates, _) = candidates(model, &patterns).unwrap();
+            for (pattern, form, condition) in [
+                ("(leu $a #c)", "SLTIU", Some("c != -1")),
+                ("(les $a #c)", "SLTI", None),
+            ] {
+                let mut all = patterns.iter();
+                let index = all.position(|p| p.node.text(model) == pattern);
+                let group = std::mem::take(&mut candidates[index.unwrap()]);
+                let judged = judge(model, &[Group::new(group)], LIMIT, 1).unwrap().remove(0);
+                let texts: Vec<_> = judged.proved.iter().map(|rule| rule.text(model)).collect();
+                let is_this = |text: &&String| {
+                    let has_condition = text.contains("\n  if ");
+                    text.contains(&format!("{form} "))
+                        && text.contains("imm=c + 1")
+                        && has_condition == condition.is_some()
+                        && condition.is_none_or(|condition| text.contains(condition))
+                };
+                assert!(texts.iter().any(|text| is_this(&text)), "{isa}: {texts:?}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
 /// The instructions of each rule that the search proves for some patterns.
 fn proves(isa: &str, instructions: usize, expected: &[(&str, &[&str])]) {
     with_model(isa, |model, _| {
@@ -216,7 +248,7 @@ fn finds_the_instructions_of_hand_written_rules() {
     for (machine, _) in targets() {
         with_model(&machine.name, |model, _| {
             let patterns = patterns();
-            let (candidates, _) = candidates(model, &patterns);
+            let (candidates, _) = candidates(model, &patterns).unwrap();
             let numbered = patterns.iter().enumerate();
             let indexes: BTreeMap<_, _> = numbered.map(|(i, p)| (p.node.text(model), i)).collect();
             // Only those that a hand-written rule with two instructions is for.
@@ -309,7 +341,7 @@ fn found_rules_are_those_that_programs_use() {
     ] {
         with_model(isa, |model, _| {
             let patterns = patterns();
-            let (candidates, _) = candidates(model, &patterns);
+            let (candidates, _) = candidates(model, &patterns).unwrap();
             for name in names {
                 let rules = hand_written(model).rules.into_iter();
                 let mut rules = rules.filter(|rule| rule.name == *name);
@@ -582,7 +614,7 @@ fn saved_results() {
             Found::read(&found.save(), "toymin"),
             Ok(Some(found.clone()))
         );
-        // Only for the same ISA, specification and tool.
+        // Only for the same ISA, specification, tool and Z3.
         assert_eq!(Found::read(&found.save(), "toyflags"), Ok(None));
         let changed = |change: fn(&mut Versions)| {
             let mut found = found.clone();
@@ -590,6 +622,7 @@ fn saved_results() {
             Found::read(&found.save(), "toymin")
         };
         assert_eq!(changed(|v| v.tool.push('0')), Ok(None));
+        assert_eq!(changed(|v| v.z3.push('0')), Ok(None));
         assert_eq!(changed(|v| v.specification = Some("0".into())), Ok(None));
         assert_eq!(changed(|v| v.specification = None), Ok(None));
         assert!(Found::read(&found.save()[1..], "toymin").is_err());
@@ -605,6 +638,9 @@ fn saved_results() {
         let lock = include_str!("../../../Cargo.lock");
         assert!(lock.contains(&format!("#{}\"", versions.specification.unwrap())));
         assert_eq!(versions.tool.len(), 64);
+        // Such as "Z3 5.3.3.0", from the loaded library.
+        assert!(versions.z3.contains(char::is_numeric), "{}", versions.z3);
+        assert_eq!(versions.z3, prover::solver_version());
         Ok(())
     })
     .unwrap();

@@ -10,7 +10,7 @@ The LLM needs to know what to write, and the tool must know when it is finished.
 
 An entry of the list is an operation, not an instruction of LLVM's IR. LLVM translates IR into operations such as `G_ADD`, which are the same for all backends. Each backend says which ones its CPU can do, and LLVM's legalizer rewrites the others until only those are left.
 
-`operation.rs` has one catalogue for all ISAs. The list of what an ISA should have must depend on the ISA (decided on 28 December 2026): OpenRISC can rotate, and Lanai can count ones and zeros. The list shows every operation without a rule, and [says at each one](#what-one-instruction-can-do) whether an instruction of the ISA can do it:
+`operation.rs` has one catalogue for all ISAs. The list of what an ISA should have must depend on the ISA (decided on 28 December 2026): OpenRISC can rotate, and Lanai can count ones and zeros. The list shows open optional entries even when the ISA cannot do them, and [says at each one](#what-one-instruction-can-do) whether an instruction of the ISA can do it:
 
 | Phase | Entries | Where they come from |
 |---|---|---|
@@ -28,7 +28,7 @@ An entry can need several rules. The hand-written RV32IM rules use three for con
 
 ### The catalogue
 
-`operation.rs` has 73 operations. 34 of them are the special ones that calculate one 32-bit result from 32-bit integers. An ISA needs no rule for them. If there is one, the operation is legal and the rule selects it. If not, LLVM's legalizer writes it with others, exactly as before the catalogue had it. [Rule files](rules.md#operations) says what each one gives.
+`operation.rs` has 73 operations. 34 of them are the special ones that calculate one 32-bit result from 32-bit integers. An ISA needs no rule for them. A rule for any registers makes the 32-bit operation legal. Without one, LLVM's legalizer writes it with others where it can. The seven below have no such expansion. [Rule files](rules.md#operations) says what each one gives.
 
 A test compares each meaning with LLVM's own code for the operation, for special and random operands. For seven there is no such code, so their meanings are compared only with a separate calculation in Rust:
 
@@ -39,11 +39,11 @@ A test compares each meaning with LLVM's own code for the operation, for special
 
 LLVM makes the averages, `G_UBFX` and `G_SBFX` only if they are legal, so a program never needs a rule for them.
 
-**LLVM never makes `G_CLMUL`, `G_ABDS` and `G_ABDU`** (`Operation::is_made_by_llvm`), neither from LLVM IR nor in its own rules. So a rule for them has no effect today, and they must not become entries of a list. For example, `llvm.clmul.i32` is an error on OpenRISC, although there is a rule for `clmul`. A `rewrite` or `combine` rule of ours could make them.
+**LLVM never makes `G_CLMUL`, `G_ABDS` and `G_ABDU`** (`Operation::is_made_by_llvm`), neither from LLVM IR nor in its own rules. They must not become entries of a list. A rule for one can take effect if a `rewrite` makes it. For example, `llvm.clmul.i32` is an error on OpenRISC, although there is a rule for `clmul`. A future `combine` rule could also make them.
 
 **Known problem,** which [will be avoided](decisions.md#a-wrong-combining-rule-in-llvm)**:** LLVM's combining rule `shift_of_shifted_logic_chain` is wrong for saturating shifts (`G_USHLSAT`, `G_SSHLSAT`). At `-O2`, programs in LLVM IR that use two of them in a row, with an `and`, `or` or `xor` in between, can get wrong results, on every ISA.
 
-LLVM also uses a rule for smaller values, by extending them first, but not for rotations, funnel shifts, `G_SCMP`, `G_UCMP` and averages: its legalizer cannot do that.
+LLVM also uses a rule for smaller values, by extending them first, but not for rotations, funnel shifts, `G_SCMP`, `G_UCMP`, averages, `G_UBFX`, `G_SBFX` or `G_CLMUL`: its legalizer cannot do that.
 
 Left out, with the reason:
 
@@ -58,7 +58,7 @@ Plain C has no fixed-point numbers, but Clang's `-ffixed-point` and LLVM IR do. 
 
 | Operation | A program that uses it |
 |---|---|
-| `G_SMULFIX`, `G_UMULFIX` | Compiles with LLVM's own code, which rounds down. The test runs it with 32 bits, and accepts both directions. With 64 bits, it is refused like the others. |
+| `G_SMULFIX`, `G_UMULFIX` | Compiles with LLVM's own code, which rounds down. The test runs it with 8, 16 and 32 bits, and accepts both rounding directions. With 64 bits, it is refused like the others. |
 | `G_SMULFIXSAT`, `G_UMULFIXSAT`, `G_SDIVFIX`, `G_UDIVFIX`, `G_SDIVFIXSAT`, `G_UDIVFIXSAT` | Is refused with an error that names the operation and the function. LLVM has no code for these in GlobalISel. |
 
 ### Entries
@@ -98,7 +98,7 @@ A far jump borrows the first two registers that are not reserved. So the frame p
 An entry has one of four states:
 
 - **Covered:** the compiler can always do it with these rules.
-- **Open:** it cannot, or not for all constants. For a required entry, this is an error. Without a rule for an optional one, LLVM uses other operations, or the compiler branches.
+- **Open:** it cannot, or not for all constants. For a required entry, this is an error. Without a rule for an optional one, LLVM avoids making it, uses other operations, or calls a library function. The compiler can also branch for comparisons and `select`.
 - **Undecided:** the list gave up on an optional entry, [see below](#how-it-is-decided). This is no error.
 - **Broken:** the compiler would use a rule for it, but then fails or never finishes. This is an error for optional entries too.
 
@@ -108,9 +108,10 @@ An entry has one of four states:
 
 `compiler.rs` follows the generated compiler, `RuleSelector` in `Rules.cpp`, step by step: the order of the rules, swapped operands, rewrites, registers, and what happens if no rule applies. A constant is not a number there but [any number](rules.md). Where a rule applies only to some, both cases are followed, and Z3 says whether there are any numbers of each kind. So a covered entry is covered for every constant and offset. If Z3 has no answer [in time](target-model.md#how-it-works), this is an error for the entry or for the whole list, and never an answer.
 
-For every rewrite that LLVM can lead to, the list also checks the program that the rewrite is for, also with constants as operands. The compiler tries no other rule after a rewrite, so one that does not work breaks the entry, even if another rule covers it.
+For every rewrite that LLVM can lead to, the list also checks the program that the rewrite is for, also with constants as operands. The matcher stops trying rules once it takes a rewrite. The list rejects a broken rewrite even if the compiler can still find another way.
 
 - **Rewrites that never end** are an error, if the same rewrite happens again and again with the same constants.
+- **Rewrites that surely lead back to each other** are also found by `cycles`, for operations that nothing covers yet. [The harness](harnesses.md#the-state-of-a-run) refuses them at once. It is certain if the compiler comes to a rewrite a second time with the same operation, operands, constants and free registers, because it then does the same again. The names of new registers may differ. It is not certain if something failed or was given up before, if the operation grows each time, or if it takes more steps than the list follows.
 - **Rewrites that may end** are followed for 20 steps inside each other, and 40 for one question. After that the list could not decide. A required entry is then open, and its reason shows the chain of rewrites where it gave up. An optional entry is then `undecided`, with the same reason, and `vb generate` accepts the rules. The rule where it gave up also gets a warning. An example is an addition of a large constant that becomes many of small ones. So `vb generate` also refuses rules that are right but need more steps.
 
 If a rule changes an operand in the middle of a pseudo-instruction, the operand must be copied there without changing anything else. This is no entry, because programs in general do not need this copy. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and says at the end why they [refuse](rules.md#what-the-tool-works-out-itself) the rules.
@@ -144,10 +145,14 @@ If there are only rules for some operands of an optional operation, such as rota
 The list names those that no rule can use, with the reason:
 
 - **It has an effect that the ISA specification does not describe.** The reason gives this effect, such as "it locks the memory bus between the load and the store".
-- **It needs two different registers for operands that it only reads.** LLVM cannot guarantee that. No known ISA has such an instruction.
+- **It has a list of registers as an operand,** as ARM's `LDM`. Rules cannot write one.
+- **It jumps, but not to a label,** such as a jump to a register. A rule can only jump to the label of its pattern. A call to a label is not in the list: a rule can use it, if the proof succeeds.
 - **It accesses memory, but the specification leaves this out** whatever registers a rule uses, because [a register that never changes](target-model.md#accesses-that-a-specification-leaves-out) is part of its encoding. No known ISA has such an instruction. If only some registers do this, rules can use it with others, and the list does not mention it.
 
-It also names those that rules can only use with care, because the manual leaves some cases undefined, such as a division by 0 on OpenRISC. A rule must [avoid these cases](rules.md#what-the-tool-works-out-itself).
+It also names those that rules can only use with care:
+
+- **It needs two different registers for operands that it only reads.** LLVM cannot keep two values apart, because both can be the same one. So a rule can use it only with two fixed registers ([decision](decisions.md#rule-files-)). No known ISA has such an instruction.
+- **The manual leaves some cases undefined,** such as a division by 0 on OpenRISC. A rule must [avoid these cases](rules.md#what-the-tool-works-out-itself).
 
 `unusable` in `check.rs` gives the reasons of the first kind. If a rule uses such an instruction, the error has the same words.
 

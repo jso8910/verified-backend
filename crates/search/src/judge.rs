@@ -210,7 +210,8 @@ fn constants(pattern: &Node) -> Vec<Constants> {
 }
 
 /// Values for this many constants, about 200 of each. Only the first one gets every
-/// value. The others are small.
+/// value. The others are small, and not 0 together with the first one: a field without
+/// any bits has no result, so nothing would be known about rules for 0.
 pub fn tried(count: usize) -> Vec<Vec<u32>> {
     let powers = (0..32).map(|bit| 1u32 << bit);
     let near = powers.flat_map(|power| [power - 1, power, power + 1, !power, power.wrapping_neg()]);
@@ -222,7 +223,7 @@ pub fn tried(count: usize) -> Vec<Vec<u32>> {
     values.dedup();
     let all = values.into_iter().enumerate();
     all.map(|(index, value)| {
-        let others = (1..count).map(|_| (index % 32) as u32);
+        let others = (1..count).map(|_| ((index + 1) % 32) as u32);
         [value].into_iter().chain(others).collect()
     })
     .collect()

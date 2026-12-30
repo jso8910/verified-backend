@@ -16,13 +16,13 @@ use model::{
     TargetModel,
     conditions::{all, any, both, choose, either, negate},
     lost_access,
-    places::{is_multiple, number, same_number},
+    places::{is_multiple, number, same_number, selector},
     sequence::{Requirement, RequirementKind, Semantics, Sequence, Verdict},
 };
 use rules::{
     Action, Node, Rule,
     number::{Number, Unknowns},
-    test::Case,
+    test::{About, Case, Chosen},
     tree::{Access, Side, Source, Tree, describe},
 };
 
@@ -151,8 +151,9 @@ impl<'q> Question<'q> {
         let constants =
             constants.map(|(name, value)| Ok((name.clone(), i64::from(calculate(value)? as i32))));
         Ok(Case {
+            about: About::Rule,
             placements: vec![],
-            is_split: false,
+            registers: Chosen::ForEachValue(Default::default()),
             values: named(&self.values)?,
             constants: constants.collect::<Result<_, String>>()?,
             addresses: named(&self.addresses)?,
@@ -330,8 +331,7 @@ impl Filled<'_> {
 
     fn architectural(&self, register: ArchitecturalRegister) -> BitWord {
         let constant = self.question.model.abi.registers.constant(register);
-        let selector = BitWord::new(register.identifier.into(), register.identifier_width.into());
-        let known = self.example.registers.get(&selector).copied();
+        let known = self.example.registers.get(&selector(register)).copied();
         let width = register.width.into();
         match constant {
             Some(value) => BitWord::new(value.into(), width),

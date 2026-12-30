@@ -8,28 +8,117 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q170. What happens to a rule in which one instruction overwrites a fixed register with another value and also reads it?
+### Q197. How are the hints for vectors switched off, so that a program's own vectors still work?
 
-**What waits:** the final tests of the stack pointer check, from about 22:15 on 29 December 2026. It holds up #35, the inputs for narrow conditions, stored proofs, and the corrections from the review of main.
+The final tests and the merge of [#38](https://github.com/jso8910/verified-backend/pull/38) with the clear errors wait for this, from now on. The first small test with a real LLM does not.
 
-**The case:** in `ADD rd=$a -> r5 ra=r5 rb=$b`, the instruction changes `$a` in place, and the result goes into `r5`. So the compiler has to copy `$a` to `r5` before the instruction. But the instruction also reads `r5`. Then `r5` would need two values at the same time, its old one and the copy of `$a`.
+[Decided in Q193](decisions.md#c-features-that-are-refused): Clang makes no vectors out of loops for our targets, but vectors that a program writes itself still work. An agent built this by telling LLVM that our targets have no vector registers. That has a side effect: LLVM also switches off another optimization, `VectorCombine`. The coordinator checked this in LLVM's source (`VectorCombine::run`).
 
-**Why it matters: the prover can prove a wrong rule of this form.** An agent found one while it corrected [the first mistake of this kind](trust.md#5-known-gaps-today). Its example needs a toy ISA that was changed for it: an `add` that does something else if two of its registers are the same. No wrong program is known.
+Because of it, two of GCC's test programs that calculate with vectors are refused now, with a clear error: `scal-to-vec1` at `-O1`, `-O2` and `-O3`, and `scal-to-vec2` at `-O2` and `-O3`. They worked there before. At `-O0` and `-Os`, both were refused before too. The agent compared all 1,514 programs at `-O1`, `-O2` and `-Os` on RV32IM, OpenRISC and ARM, and no other one is newly refused. The coordinator did not repeat this comparison.
 
-Today, each part does something else (read in the code):
+- **a) Keep it, and list the two programs as refused.** The least work. But it changes Q193: some programs with their own vectors are refused until [calculations with vectors](decisions.md#calculations-with-vectors) are built.
+- **b) Delete the hints from the loops instead, before LLVM's optimizer starts. Recommended.** This needs a small pass of our own in the generated compiler. LLVM's other optimizations stay as they were, so both programs should work as before. This is not tried yet, and the tests run again.
+- **c) Undo it, and only correct the documentation.** Q193 allows this if the change becomes a lot of work. A hint can then still change how a sum of `float` values is rounded.
 
-| Part | What it does |
-|---|---|
-| Prover, one register for each value | Reads the copy |
-| Prover, new registers for each instruction | Assumes that both values are equal, and so proves too little |
-| Random tester | Writes `r5` twice. The later operand wins. |
-| LLVM, before registers are allocated | Its comment says that this "will not work". Only debug builds check it (`TwoAddressInstructionPass.cpp`, from line 1634). |
-| Our compiler, after registers are allocated | Stops with an error (`Rules.cpp`, line 731 on main) |
+### Q199. Does `-Werror` make our warning for `-g` an error?
 
-A text search found no hand-written rule of this form. It does not cover registers that an instruction reads without naming them. But every rule may read `sp`, so an LLM could write one with `-> sp`.
+The merge of [#38](https://github.com/jso8910/verified-backend/pull/38) with the clear errors can wait for this, because it is a small change. It should be decided together with Q197, so that the final tests run only once.
 
-- **a. Refuse it when the rule is checked (recommended).** This holds for registers that an operand names, and for those that the instruction reads by itself. The error says to copy the old value in an instruction before. Prover, tester and compiler then never see such a rule. Nothing is lost, because the same calculation can be written with one more instruction. Before the merge, all hand-written rules are checked, also for registers that are not named.
-- **b. Only the prover answers "unsupported".** The tester still runs such a rule in its own way, and the agent hears only after the random tests that it cannot be used.
-- **c. Give it a meaning:** the instruction reads the copy. Then all five parts have to do the same, also LLVM's pass, which does not promise it.
+[Decided](decisions.md#version-1) is that `-g` gives a warning, because the program is still correct without debug information. [Also decided](decisions.md#c-features-that-have-no-effect) is a warning for `-funwind-tables` and similar options, because some build systems always pass them. As it is built now, `-Werror` makes the first one an error, but not the second one. This is in the documentation of the branch, and an agent tested it. So a project that compiles with `-g -Werror` cannot be built.
 
-The next one is Q171.
+- **a) Leave it, and document it.** Whoever uses `-g -Werror` has to remove one of the two.
+- **b) The warning for `-g` never becomes an error. Recommended.** Many build systems pass `-g`, and the program is the same with and without it.
+- **c) Both follow `-Werror`.** Then projects that always pass `-funwind-tables` with `-Werror` cannot be built either.
+
+### Q196. How many operations with swappable operands may a pattern have?
+
+Nothing waits for this. It belongs to the later corrections after the review of main, and it should be decided before the first full run with an LLM.
+
+For an operation such as `add`, the compiler tries both orders of the operands. With several in one pattern, it tries all combinations, so each one more doubles the work. The rule check allows up to 32 nodes in a pattern, and does not limit these operations. An agent measured the compiler for toyshort at `-O0` (30 December 2026), for each place in a program that has the rule's shape:
+
+| Such operations in the pattern | Combinations | Time |
+|---|---|---|
+| 8 | 256 | about 0.3 ms |
+| 10 | 1,024 | about 1 ms |
+| 12 | 4,096 | about 4 ms |
+| 15 | 32,768 | about 42 ms |
+
+The coordinator counted them in all our hand-written rules: none has more than 2.
+
+- **a) No limit.** A rule with 15 such operations can make the compiler slow. An LLM could write one without noticing.
+- **b) At most 10. Recommended.** The rule check refuses more, and says why. At 10, all combinations take about 1 ms.
+- **c) Try the orders at each operation by itself,** so that the work no longer doubles. That changes the code that matches rules in the compiler, and its copy in the tool.
+
+### Q198. Can a run continue if nobody knows whether one of its rules may move the stack pointer?
+
+Nothing waits for this. The first small test uses what is decided now. It should be decided before the first full run with an LLM.
+
+[A run asks this question again](decisions.md#details-of-the-selection-harness) for each accepted rule when it continues (Q184). Without an answer in time, the run does not continue. But a rule can also be accepted without ever having an answer (Q181). It then counts as a rule that may not move the stack pointer. If the solver never finds an answer for it, the run can never continue, even if no entry of the work list depends on the answer. This follows from the two decisions. It has not happened yet.
+
+- **a) Keep it.** Such a run stays stopped until the solver has an answer.
+- **b) Stop only if an entry of the work list depends on the answer. Recommended.** The reason for Q184 was that no covered entry gets lost unnoticed, and this still holds.
+- **c) Write the answer into the log of the run,** and use it when the run continues. Then a corrected prover does not check it again.
+
+A related point: at the end of a run, all proofs are repeated, but this question is not asked again. `vb generate` asks it itself, and stops without an answer. I recommend to leave it like that until [proofs are stored](decisions.md#stored-proofs).
+
+### Questions after the first small test
+
+[Both small tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm). They used the settings in Q200 to Q202 only for these tests. Q200 to Q203 should be decided before the next run with a real LLM, and Q204 to Q206 before the first full run. No run waits for them now, because the next one has not been proposed yet.
+
+### Q200. When does an agent count as stuck, and what happens then?
+
+The small tests used 5 minutes without a message or a running tool, one failure, and 60 seconds to stop. The longest silence was 2 seconds, and stopping took at most 1.4 seconds. But larger models can think much longer before they say something, and nobody has measured that here.
+
+- **a) 5 minutes, two attempts, 60 seconds. Recommended.** If an agent crashes or gets stuck, a new one tries its entries once more. Then they count as unsolved.
+- **b) The same with one attempt,** as in the small tests. A failure is seen at once, but a short problem of the network costs an entry.
+- **c) Other numbers.**
+
+How many entries an agent gets, and how many tokens for each, needs a run with more entries first. An easy entry cost about 15,000 weighted tokens.
+
+### Q201. How exactly must a run keep its budget?
+
+The runner knows the exact tokens of an answer only at its end, and checks the budget then. So each agent can go over it by one answer. For Haiku 5.5, that is at most 128,000 tokens, or about 6 cents by Anthropic's price list. For a more expensive model with several agents, it can be much more.
+
+- **a) Leave it.**
+- **b) Also count the estimate for the answer that is being written, and stop the agent when it reaches the budget. Recommended.** This needs no new number. What the agent was writing is lost.
+- **c) A limit for the length of each answer.** Claude Code has a variable with the name `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. The coordinator found the name in version 2.1.358, but nobody has tried it. It also cuts off long answers when there is enough budget left.
+
+**Related: may a run whose budget is used up go on with a larger one?** Now it cannot. I recommend to allow it before the first full run, because a new run cannot start with the rules of an old one. The report then names both budgets. A larger budget always needs the designer's own message.
+
+### Q202. Do other runs get a limit in dollars too?
+
+`--max-budget-usd` stops a process even if our runner counts wrongly. The small tests used 10 cents. But Claude Code seems to tell the model: 4 of 24 agents thought that they had to save because of the "0.10 dollars". So a low limit can change how well an agent works.
+
+- **a) No limit in dollars.** Only our own count protects the budget.
+- **b) The budget of the whole run in dollars, for each process. Recommended.** A mistake in our count can then cost at most this for each process, and agents have less reason to save.
+- **c) A low limit,** such as the expected cost of a group.
+
+### Q203. What must every run fix and write down?
+
+[Next steps](next-steps.md) says that all models use the same effort level, and that the log has it. Now the runner sets no effort, so Claude Code's default holds, and the log does not say which one. The budget and most other settings are not in the log either.
+
+- **a) The effort becomes a required setting, and the log gets all settings at each start. Recommended.** Without this, two runs cannot be compared. The name `vb run selection` and its required options stay.
+- **b) Only the log, with the default effort.**
+
+### Q204. Does the runner check for paid credits before it starts?
+
+A run stops when a message shows paid usage. That can be late, because nobody knows when Claude Code sends such a message. Before the small tests, the coordinator looked at `/usage` by hand.
+
+- **a) By hand before each run,** as now.
+- **b) The runner asks `/usage` itself, and does not start if credits are on or if it cannot read the answer. Recommended.** The text can change with a new version of Claude Code, but the version is fixed for a run.
+
+### Q205. What does Ctrl-C do in a run?
+
+Now it kills the agents at once, so the tokens of an answer that was being written are only an estimate.
+
+- **a) Leave it.**
+- **b) The runner first asks the agents to stop, like at the end of the budget, and a second Ctrl-C kills them. Recommended.**
+
+### Q206. What else stops a whole run?
+
+A run already stops if random inputs show that a rule is wrong which the solver calls proved. There is a similar case: the solver says that a rule is wrong, but our evaluator finds nothing wrong for the solver's own example (`crates/prover/src/question.rs`). That is a mistake in our tool too. Now the agent only gets an error, and the run goes on.
+
+- **a) Leave it.** No wrong rule is accepted this way.
+- **b) It stops the run too. Recommended.** The mistake is then seen at once, and does not cost tokens for hours.
+
+The next one is Q207.

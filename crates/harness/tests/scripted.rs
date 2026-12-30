@@ -1,0 +1,1781 @@
+//! A scripted client plays the agents of a run, with good, wrong and malformed
+//! submissions. After everything that can happen, the rules are still only proved ones.
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::Duration,
+};
+
+use harness::{
+    Group, NotProved, Run, Settings, groups,
+    log::{Event, Limit, Line, Reason, RunnerEvent},
+    tools::{Answer, Attempt, Call, Changed, EntryDetails, Overview, RuleId},
+};
+use model::TargetModel;
+use rules::{
+    RuleSet,
+    work_list::{Section, State},
+};
+use serde_json::{Value, json};
+
+mod common;
+use common::{LIMIT, folder, model, model_within};
+
+const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+const XOR: &str = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+const EQ: &str = "select eq\n  (eq $a $b)\n  XOR rd=$t ra=$a rb=$b\n  SLTIU rd=$dst ra=$t imm=1";
+const CONSTANT: &str = "select constant\n  (value #c)\n  LUI rd=$high imm=zext(c >> 16, 16)\n  ORI rd=$dst ra=$high imm=c & 0xffff";
+const RUN: &str = "run";
+
+type Target = &'static TargetModel<'static>;
+
+fn settings() -> Settings {
+    Settings::new(LIMIT)
+}
+
+fn start(model: Target, folder: &Path) -> Run<'static> {
+    Run::start(model, folder, RUN, settings()).unwrap()
+}
+
+fn resume(model: Target, folder: &Path) -> Run<'static> {
+    let run = Run::resume(model, folder, RUN, settings()).unwrap();
+    assert_only_proved(model, &run);
+    assert_reasons(folder);
+    run
+}
+
+fn lines(folder: &Path) -> Vec<Line> {
+    let text = fs::read_to_string(log(folder)).unwrap();
+    let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
+    lines.collect()
+}
+
+/// Every call has an answer, and exactly the changes that did not happen have a reason.
+fn assert_reasons(folder: &Path) {
+    let mut open = BTreeSet::new();
+    let mut others = BTreeSet::new();
+    for line in lines(folder) {
+        match line.event {
+            Event::Called { call, .. } => {
+                let calls = if call.is_change() {
+                    &mut open
+                } else {
+                    &mut others
+                };
+                calls.insert(line.number);
+            }
+            Event::Changed(change) => assert!(open.remove(&change.call())),
+            Event::Answered {
+                call,
+                refused,
+                limit,
+                ..
+            } => {
+                assert!(limit.is_some() || !refused.contains(&Reason::Limit));
+                assert_eq!(open.remove(&call), !refused.is_empty(), "call {call}");
+                others.remove(&call);
+            }
+            _ => {}
+        }
+    }
+    assert!(open.is_empty() && others.is_empty(), "{open:?} {others:?}");
+}
+
+/// The reasons in the last line of the log.
+fn reasons(folder: &Path) -> Vec<Reason> {
+    match lines(folder).pop().unwrap().event {
+        Event::Answered { refused, .. }
+        | Event::Malformed { refused, .. }
+        | Event::Refused { refused, .. } => refused.into_iter().collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The limit in the last line of the log, if the call was over one.
+fn limit(folder: &Path) -> Option<Limit> {
+    match lines(folder).pop().unwrap().event {
+        Event::Answered { limit, .. } => limit,
+        Event::Refused { limit, .. } => Some(limit),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A run in which one agent has all entries.
+fn start_alone(model: Target, folder: &Path) -> Run<'static> {
+    let run = start(model, folder);
+    assign_all(&run, "a");
+    run
+}
+
+fn assign_all(run: &Run, agent: &str) {
+    let list = run.work_list().unwrap();
+    let names: Vec<_> = list
+        .entries
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect();
+    run.assign(agent, &names).unwrap();
+}
+
+/// Asks the prover itself, and not the run.
+fn assert_only_proved(model: Target, run: &Run) {
+    for rule in RuleSet::parse(model, &run.rules().unwrap()).unwrap().rules {
+        let decision = prover::decide(model, &rule, LIMIT).unwrap();
+        assert_eq!(decision.answer, prover::Answer::Proved, "{}", rule.name);
+    }
+}
+
+fn names(run: &Run) -> Vec<String> {
+    let text = run.rules().unwrap();
+    let headers = text
+        .lines()
+        .filter(|line| !line.starts_with(' ') && !line.is_empty());
+    let names = headers.map(|line| line.split(' ').nth(1).unwrap().to_owned());
+    names.collect()
+}
+
+fn change(run: &Run, agent: &str, tool: &str, arguments: Value) -> Changed {
+    match run.call_json(agent, tool, &arguments) {
+        Ok(Answer::Change(changed)) => {
+            assert_eq!(changed.is_done, changed.refused.is_empty());
+            changed
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn submit(run: &Run, agent: &str, rules: &[&str]) -> Changed {
+    change(
+        run,
+        agent,
+        "submit_rule",
+        json!({ "rules": rules.join("\n") }),
+    )
+}
+
+fn replace(run: &Run, agent: &str, replaces: &[&RuleId], rules: &[&str]) -> Changed {
+    let arguments = json!({ "rules": rules.join("\n"), "replaces": replaces });
+    change(run, agent, "submit_rule", arguments)
+}
+
+/// Adds rules that nothing speaks against.
+fn add(run: &Run, agent: &str, rules: &[&str]) -> Changed {
+    let changed = submit(run, agent, rules);
+    assert!(changed.is_done, "{changed:?}");
+    changed
+}
+
+fn id(name: &str, changed: &Changed) -> RuleId {
+    RuleId {
+        name: name.into(),
+        number: changed.number.unwrap(),
+    }
+}
+
+fn overview(run: &Run, agent: &str, arguments: Value) -> Overview {
+    match run.call_json(agent, "work_list", &arguments) {
+        Ok(Answer::WorkList(overview)) => overview,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn entry(run: &Run, name: &str) -> EntryDetails {
+    match run.call_json("a", "work_list", &json!({ "entry": name })) {
+        Ok(Answer::Entry(entry)) => *entry,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn log(folder: &Path) -> PathBuf {
+    folder.join(RUN).join("log.jsonl")
+}
+
+/// The rules that the scripted agents know. The real ones have to find their own.
+fn known(model: &TargetModel) -> Vec<(String, rules::Rule)> {
+    let file = format!("tests/unproved-rules/{}.rules", model.machine.name);
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(file);
+    RuleSet::split(model, &fs::read_to_string(file).unwrap()).unwrap()
+}
+
+/// An agent that submits every rule for its entries, each one after a wrong one, until
+/// nothing changes any more.
+fn play(model: Target, run: &Run, agent: &str) {
+    let own = overview(run, agent, json!({})).yours;
+    let list = run.work_list().unwrap();
+    let is_own = |rule: &rules::Rule| {
+        let mut entries = list.entries.iter().filter(|entry| entry.is_for(rule));
+        entries.any(|entry| own.contains(&entry.name))
+    };
+    loop {
+        let mut has_changed = false;
+        for (text, rule) in known(model) {
+            if !is_own(&rule) || names(run).contains(&rule.name) {
+                continue;
+            }
+            assert!(
+                run.call_json(agent, "submit_rule", &json!({ "rule": text }))
+                    .is_err()
+            );
+            let wrong = WRONG.replace("select or", "select wrong");
+            assert!(!submit(run, agent, &[&text, &wrong]).is_done);
+            has_changed |= submit(run, agent, &[&text]).is_done;
+        }
+        if !has_changed {
+            break;
+        }
+    }
+}
+
+#[test]
+fn several_agents_complete_a_toy_isa() {
+    let model = model("toymin");
+    let folder = folder("complete");
+    let run = start(model, &folder);
+    let groups = groups(&run.work_list().unwrap().entries, 30);
+    let agents: Vec<_> = (0..groups.len())
+        .map(|index| format!("agent {index}"))
+        .collect();
+    for (agent, group) in agents.iter().zip(&groups) {
+        run.assign(agent, group).unwrap();
+    }
+    thread::scope(|scope| {
+        for agent in &agents {
+            scope.spawn(|| play(model, &run, agent));
+        }
+    });
+    // An agent may have stopped while it waited for a rule of another one.
+    for agent in &agents {
+        play(model, &run, agent);
+    }
+    assert_only_proved(model, &run);
+    let expected: BTreeSet<_> = known(model)
+        .into_iter()
+        .map(|(_, rule)| rule.name)
+        .collect();
+    assert_eq!(names(&run).into_iter().collect::<BTreeSet<_>>(), expected);
+    assert_eq!(run.work_list().unwrap().errors().count(), 0);
+
+    let rules = folder.join("rules");
+    assert_eq!(run.finish(&rules), Ok(vec![]));
+    let file = rules.join("toymin").join(RUN).join("toymin.rules");
+    assert_eq!(fs::read_to_string(file).unwrap(), run.rules().unwrap());
+    assert!(
+        !rules
+            .join("toymin")
+            .join(RUN)
+            .join("INCOMPLETE.txt")
+            .exists()
+    );
+
+    let text = run.rules().unwrap();
+    drop(run);
+    let run = Run::resume(model, &folder, RUN, settings()).unwrap();
+    assert_eq!(run.rules().unwrap(), text);
+    let late = submit(&run, &agents[0], &[WRONG]);
+    let ended = "the run has ended, and its rules do not change any more. Stop here";
+    assert_eq!(late.refused, [ended]);
+}
+
+/// Every entry goes to one agent, and the table decides which ones belong together.
+#[test]
+fn divides_the_entries_of_every_isa() {
+    let mut targets = toy_isas::all();
+    targets.extend([
+        (isa_arm::machine(), isa_arm::abi::aapcs32()),
+        (isa_lanai::machine(), isa_lanai::abi::abi()),
+        (isa_or1k::machine(), isa_or1k::abi::abi()),
+        (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+    ]);
+    for (machine, abi) in &targets {
+        let model = TargetModel::derive(machine, abi).unwrap();
+        let empty = RuleSet::parse(&model, "").unwrap();
+        let entries = harness::work_list(&model, &empty).unwrap().entries;
+        let all: BTreeSet<_> = entries.iter().map(|entry| entry.name.clone()).collect();
+        for most in [1, 7, usize::MAX] {
+            let groups = groups(&entries, most);
+            assert!(groups.iter().all(|group| (1..=most).contains(&group.len())));
+            let given: Vec<_> = groups.into_iter().flatten().collect();
+            assert_eq!(given.len(), all.len(), "{}", machine.name);
+            assert_eq!(given.into_iter().collect::<BTreeSet<_>>(), all);
+        }
+        // Somebody can submit each rule. LLVM never makes the operations of the others, so
+        // they need another rule that uses them, in the same submission.
+        let is_for_none = |rule: &rules::Rule| !entries.iter().any(|entry| entry.is_for(rule));
+        let others = known(&model).into_iter().map(|(_, rule)| rule);
+        let others: Vec<_> = others.filter(is_for_none).map(|rule| rule.name).collect();
+        let expected: &[&str] = match &*machine.name {
+            "or1k" => &["abds", "abdu", "clmul"],
+            _ => &[],
+        };
+        assert_eq!(others, expected, "{}", machine.name);
+        let of = |name: &str| {
+            let entry = entries.iter().find(|entry| entry.name.contains(name));
+            entry.map(Group::of)
+        };
+        use Group::*;
+        for (name, group) in [
+            ("a constant", ConstantsAndAddresses),
+            ("`load16s`", LoadsAndStores),
+            ("storing the return address", LoadsAndStores),
+            ("a branch on `eq`", ComparisonsAndBranches),
+            ("`ltu`", ComparisonsAndBranches),
+            ("`select`", ComparisonsAndBranches),
+            ("a copy of a register", FramesAndCopies),
+            ("adding 16 to", FramesAndCopies),
+            ("`add` at any distance", FramesAndCopies),
+            ("`add`", Arithmetic),
+            ("`sext8`", Arithmetic),
+            ("`remu`", Arithmetic),
+            ("`ctpop`", Rest),
+        ] {
+            let found = of(name);
+            assert_eq!(found.unwrap_or(group), group, "{}: {name}", machine.name);
+        }
+    }
+}
+
+#[test]
+fn only_proved_rules_are_added() {
+    let model = model("toymin");
+    let folder = folder("proved");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[ADD]);
+
+    // One that is wrong, also together with a good one.
+    for rules in [&[WRONG][..], &[SUB, WRONG], &[WRONG, SUB]] {
+        let changed = submit(&run, "a", rules);
+        assert!(!changed.is_done && changed.number.is_none(), "{changed:?}");
+        for rule in &changed.rules {
+            let is_wrong =
+                matches!(&rule.problem, Some(NotProved::Wrong(example)) if !example.is_empty());
+            assert_eq!((rule.is_proved, is_wrong), (false, true));
+        }
+        // Random inputs refuse it before anything is proved, so there is no word about SUB.
+        let rules: Vec<_> = changed.rules.iter().map(|rule| &*rule.name).collect();
+        assert_eq!(rules, ["or"]);
+        assert_eq!(names(&run), ["add"]);
+    }
+
+    // Malformed ones.
+    for rules in [
+        "",
+        "; nothing",
+        "select sub",
+        "sub",
+        "select sub\n  (sub $a $b\n",
+        "\0",
+        "(((((",
+    ] {
+        let answer = run.call_json("a", "submit_rule", &json!({ "rules": rules }));
+        assert!(answer.is_err(), "{rules}: {answer:?}");
+    }
+    for (tool, arguments) in [
+        ("submit_rule", json!({})),
+        ("submit_rule", json!({ "rules": 1 })),
+        ("submit_rule", json!({ "rules": SUB, "is_proved": true })),
+        ("submit_rule", Value::Null),
+        ("remove_rule", json!({ "rule": "add" })),
+        ("add_rule", json!({ "rules": SUB })),
+        ("", json!({})),
+    ] {
+        assert!(
+            run.call_json("a", tool, &arguments).is_err(),
+            "{tool} {arguments}"
+        );
+    }
+    assert_eq!(names(&run), ["add"]);
+    // `check` says the same as a submission, and changes nothing.
+    let rules = [SUB, WRONG].join("\n");
+    let checked = run.call_json("a", "check", &json!({ "rules": rules }));
+    let Ok(Answer::Check(checked)) = checked else {
+        panic!("{checked:?}");
+    };
+    let proved: Vec<_> = checked.rules.iter().map(|rule| rule.is_proved).collect();
+    assert_eq!(
+        (proved, checked.not_checked.is_empty()),
+        (vec![true, false], false)
+    );
+    assert_eq!(names(&run), ["add"]);
+    assert_only_proved(model, &run);
+    drop(run);
+    assert_eq!(names(&resume(model, &folder)), ["add"]);
+}
+
+#[test]
+fn a_timeout_is_not_a_proof() {
+    let model = model("toymin");
+    let folder = folder("timeout");
+    let limit = Settings::new(Duration::ZERO);
+    let run = Run::start(model, &folder, RUN, limit.clone()).unwrap();
+    assign_all(&run, "a");
+    let changed = submit(&run, "a", &[ADD]);
+    assert!(
+        matches!(changed.rules[0].problem, Some(NotProved::Unknown(_))),
+        "{changed:?}"
+    );
+    assert_eq!((changed.is_done, run.rules().unwrap().trim()), (false, ""));
+    assert_eq!(reasons(&folder), [Reason::Unknown]);
+    submit(&run, "a", &[ADD, WRONG]);
+    // Random inputs come before the first proof.
+    assert_eq!(reasons(&folder), [Reason::Wrong]);
+    drop(run);
+
+    // A run whose proofs take too long the next time does not continue, and loses nothing.
+    let run = resume(model, &folder);
+    add(&run, "a", &[ADD]);
+    drop(run);
+    let before = fs::read(log(&folder)).unwrap();
+    let error = Run::resume(model, &folder, RUN, limit.clone())
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("`add` was proved before, but not again"),
+        "{error}"
+    );
+    assert_eq!(fs::read(log(&folder)).unwrap(), before);
+    assert_eq!(names(&resume(model, &folder)), ["add"]);
+
+    // Ending a run can be repeated, too.
+    let rules = folder.join("rules");
+    let run = Run::resume(model, &folder, RUN, settings()).unwrap();
+    fs::write(folder.join("blocked"), "").unwrap();
+    assert!(run.finish(&folder.join("blocked")).is_err());
+    add(&run, "a", &[SUB]);
+    let missing = run.finish(&rules).unwrap();
+    assert!(
+        missing.contains(&"no rule covers `and`: no rule applies".to_owned()),
+        "{missing:?}"
+    );
+    let notice = rules.join("toymin").join(RUN).join("INCOMPLETE.txt");
+    let notice = fs::read_to_string(notice).unwrap();
+    assert!(
+        missing.iter().all(|entry| notice.contains(entry)),
+        "{notice}"
+    );
+}
+
+fn arm() -> Target {
+    let machine = Box::leak(Box::new(isa_arm::machine()));
+    let abi = Box::leak(Box::new(isa_arm::abi::aapcs32()));
+    Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
+}
+
+fn state(run: &Run, name: &str) -> State {
+    entry(run, name).entry.state
+}
+
+const LOWER: &str = "adding -8 to `sp`";
+
+/// A rule that is right, but would expose the stack for a moment if its result was the
+/// stack pointer, is accepted. It does not count where the stack pointer moves.
+#[test]
+fn a_rule_that_may_not_move_the_stack_pointer() {
+    const COPY: &str = "select copy\n  (copy $a)\n  MOV_R rd=$dst rm=$a";
+    // The compiler copies `$a` to the result first.
+    const COPIED: &str = "select lower\n  (add $a #c)\n  if c < 0\n  CMP_R rn=$a rm=$a\n  \
+                          SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=eq";
+    const DIRECT: &str = "select direct\n  (add $a #c)\n  if c < 0\n  SUB_I rd=$dst rn=$a imm=-c";
+    let model = arm();
+    let folder = folder("stack-pointer");
+    let run = start_alone(model, &folder);
+    let check = json!({ "rules": format!("{COPY}\n{COPIED}") });
+    let Ok(Answer::Check(checked)) = run.call_json("a", "check", &check) else {
+        panic!("the rules can be checked");
+    };
+    let changed = add(&run, "a", &[COPY, COPIED]);
+    for results in [&checked.rules, &changed.rules] {
+        let [copy, lower] = &results[..] else {
+            panic!("{results:?}");
+        };
+        assert!(copy.is_proved && lower.is_proved);
+        assert_eq!(copy.stack_pointer, None);
+        let reason = lower.stack_pointer.as_ref().unwrap();
+        assert!(
+            reason.starts_with("no: the compiler never puts"),
+            "{reason}"
+        );
+        assert!(!reason.contains("in time"), "{reason}");
+    }
+    assert_eq!(state(&run, "a copy to `sp`"), State::Covered);
+    let is_open = |run: &Run| {
+        let entry = entry(run, LOWER).entry;
+        assert_eq!(entry.state, State::Open);
+        // Nobody may think that more time would help.
+        let problem = entry.problem.unwrap_or_default();
+        assert!(!problem.contains("in time"), "{problem}");
+    };
+    is_open(&run);
+    drop(run);
+    let run = resume(model, &folder);
+    is_open(&run);
+    add(&run, "a", &[DIRECT]);
+    assert_eq!(state(&run, LOWER), State::Covered);
+}
+
+/// Q181 and Q184: without an answer, a rule is accepted and counts as one that may not
+/// move the stack pointer, and everybody hears why. A run does not continue without one.
+#[test]
+fn no_answer_about_the_stack_pointer() {
+    // Both write their result twice, and the second time without a change.
+    const ANY: &str = "select any\n  (add $a #c)\n  ADDI rd=$t rs1=$a imm=c\n  \
+                       CADD rd=$t -> $dst rs1=r0";
+    const NAMED: &str = "select named\n  (add sp #c) -> sp\n  ADDI rd=sp rs1=sp imm=c\n  \
+                         ADDI rd=sp rs1=sp imm=0";
+    const LOWER: &str = "adding -16 to `r2`";
+    let model = model("toymixed");
+    let folder = folder("stack-pointer-late");
+    let mut late = settings();
+    late.stack_pointer_limit = Duration::ZERO;
+    let start_late = || {
+        let run = Run::start(model, &folder, RUN, late.clone()).unwrap();
+        assign_all(&run, "a");
+        run
+    };
+    let check = |changed: &Changed, can_be_elsewhere: bool| {
+        assert!(changed.rules[0].is_proved);
+        let reason = changed.rules[0].stack_pointer.as_ref().unwrap();
+        assert!(reason.starts_with("no answer in time: "), "{reason}");
+        for part in ["help the proof", "leave the rule as it is"] {
+            assert!(reason.contains(part), "{reason}");
+        }
+        assert_eq!(reason.contains("everywhere else"), can_be_elsewhere);
+    };
+    let run = start_late();
+    check(&add(&run, "a", &[ANY]), true);
+    drop(run);
+    let resume_late = || {
+        let before = fs::read(log(&folder)).unwrap();
+        let error = Run::resume(model, &folder, RUN, late.clone())
+            .err()
+            .unwrap();
+        assert_eq!(fs::read(log(&folder)).unwrap(), before);
+        for part in ["Nothing is lost", "less busy"] {
+            assert!(error.contains(part), "{error}");
+        }
+        error
+    };
+    let error = resume_late();
+    assert!(error.contains("`any`. No entry depends on this"), "{error}");
+
+    let run = resume(model, &folder);
+    assert_eq!(
+        entry(&run, LOWER).entry.problem.as_deref(),
+        Some("for example by -16")
+    );
+    drop(run);
+
+    fs::remove_dir_all(&folder).unwrap();
+    let run = start_late();
+    let changed = add(&run, "a", &[NAMED]);
+    check(&changed, false);
+    let is_explained = |state: State, problem: &Option<String>| {
+        let problem = problem.as_ref().unwrap();
+        assert_eq!(state, State::Open);
+        for part in ["the result of `named`", "no answer in time", "by -16"] {
+            assert!(problem.contains(part), "{problem}");
+        }
+    };
+    let mut entries = changed.entries.iter();
+    let lower = entries.find(|entry| entry.name == LOWER).unwrap();
+    is_explained(lower.state, &lower.problem);
+    // Also after another change.
+    add(
+        &run,
+        "a",
+        &["select add\n  (add $a $b)\n  ADD rd=$dst rs1=$a rs2=$b"],
+    );
+    let lower = entry(&run, LOWER).entry;
+    is_explained(lower.state, &lower.problem);
+    drop(run);
+    let error = resume_late();
+    for part in [
+        "`named`. These entries depend on it: ",
+        LOWER,
+        "adding 16 to `r2`",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+
+    let run = resume(model, &folder);
+    let lower = entry(&run, LOWER).entry;
+    assert_eq!((lower.state, lower.problem), (State::Covered, None));
+}
+
+/// A rule that names the stack pointer needs an answer, because it is part of the proof.
+#[test]
+fn a_rule_for_the_stack_pointer_needs_its_full_proof() {
+    let steps = |first: &str, second: &str| {
+        format!(
+            "select steps\n  (add sp #c) -> sp\n  if c >= -1000 && c <= 1000\n  \
+             ADDI rd=sp ra=sp imm={first}\n  ADDI rd=sp ra=sp imm={second}"
+        )
+    };
+    let folder = folder("stack-pointer-named");
+    let mut settings = settings();
+    settings.stack_pointer_limit = Duration::ZERO;
+    let run = Run::start(model("toymin"), &folder, RUN, settings.clone()).unwrap();
+    assign_all(&run, "a");
+    let wrong = submit(&run, "a", &[&steps("1024", "c - 1024")]);
+    assert!(
+        !wrong.is_done && reasons(&folder) == [Reason::Wrong],
+        "{wrong:?}"
+    );
+    drop(run);
+    settings.proof_limit = Duration::ZERO;
+    let run = Run::resume(model("toymin"), &folder, RUN, settings).unwrap();
+    let unknown = submit(&run, "a", &[&steps("c", "0")]);
+    assert!(
+        !unknown.is_done && reasons(&folder) == [Reason::Unknown],
+        "{unknown:?}"
+    );
+    assert_eq!(names(&run), [""; 0]);
+}
+
+/// `tests/logs` has logs that the version before the question about the stack pointer
+/// wrote (commit 638c15f). Everything in them is checked as in a new run.
+#[test]
+fn reads_or_refuses_the_log_of_an_older_version() {
+    let folder = folder("older-version");
+    let write = |text: &str| {
+        fs::create_dir_all(folder.join(RUN)).unwrap();
+        fs::write(log(&folder), text).unwrap();
+    };
+    let old = include_str!("logs/unsafe-stack-pointer.jsonl");
+    assert!(old.contains(r#"{"name":"adding -8 to `sp`","problem":null,"state":"covered"}"#));
+    write(old);
+    let run = resume(arm(), &folder);
+    assert_eq!(names(&run), ["copy", "lower"]);
+    assert_eq!(state(&run, "a copy to `sp`"), State::Covered);
+    assert_eq!(state(&run, LOWER), State::Open);
+    drop(run);
+
+    // Other code can change `r5` between the instructions.
+    let old = include_str!("logs/changed-register.jsonl");
+    assert!(old.contains(r#""is_done":true"#));
+    write(old);
+    let error = Run::resume(model("toymin"), &folder, RUN, settings()).err();
+    let error = error.expect("the rule is refused today");
+    assert!(
+        error.contains("line 4 of the log") && error.contains("`r5`"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(log(&folder)).unwrap(), old);
+}
+
+/// Random inputs refuse a wrong rule before anything asks the solver, also about the work
+/// list. They never accept one: what they cannot test still needs a proof.
+#[test]
+fn random_inputs_come_before_the_solver() {
+    let slow = model_within("toymin", Duration::ZERO);
+    let folder = folder("random");
+    let run = Run::start(slow, &folder, RUN, Settings::new(Duration::ZERO)).unwrap();
+    assign_all(&run, "a");
+    let wrong = CONSTANT.replace("ORI", "ANDI");
+    let changed = submit(&run, "a", &[ADD, &wrong, WRONG]);
+    let rules: Vec<_> = changed.rules.iter().map(|rule| &*rule.name).collect();
+    assert_eq!(rules, ["constant", "or"]);
+    assert_eq!(reasons(&folder), [Reason::Wrong]);
+    // The log has the example of each.
+    let Event::Answered { proofs, .. } = lines(&folder).pop().unwrap().event else {
+        panic!("the last line is the answer");
+    };
+    let tested: Vec<_> = proofs.iter().map(|proof| &*proof.tested).collect();
+    let examples = changed.rules.iter().map(|rule| match &rule.problem {
+        Some(NotProved::Wrong(example)) => &**example,
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(tested, examples.collect::<Vec<_>>());
+    // It would also break an entry, and the example is more helpful.
+    submit(&run, "a", &[&EQ.replace("XOR", "OR")]);
+    assert_eq!(reasons(&folder), [Reason::Wrong]);
+    drop(run);
+
+    let run = resume(model("toymin"), &folder);
+    let rare = |form: &str| {
+        format!("select rare\n  (add $a #c)\n  if c - 1000 == 234\n  {form} rd=$dst ra=$a imm=c")
+    };
+    submit(&run, "a", &[&rare("XORI")]);
+    assert_eq!(reasons(&folder), [Reason::Wrong]);
+    add(&run, "a", &[&rare("ADDI")]);
+    let never = rare("ADDI").replace("c - 1000 == 234", "c < 0 && c > 0");
+    let never = never.replace("rare", "never");
+    submit(&run, "a", &[&never]);
+    assert_eq!(reasons(&folder), [Reason::ProofError]);
+    // The prover answers for each rule, also after one that is not proved.
+    let other = rare("XORI").replace("rare", "other");
+    let changed = submit(&run, "a", &[&other, &never]);
+    assert_eq!(reasons(&folder), [Reason::Wrong, Reason::ProofError]);
+    assert_eq!(changed.rules.len(), 2);
+    assert_eq!(names(&run), ["rare"]);
+}
+
+/// An optional entry that was covered may not become undecided, but one that was not may.
+#[test]
+fn a_covered_entry_stays_decided() {
+    let model = model("toymin");
+    let folder = folder("undecided");
+    let run = start_alone(model, &folder);
+    let all: Vec<_> = known(model).into_iter().map(|(text, _)| text).collect();
+    let texts: Vec<_> = all.iter().map(|text| &**text).collect();
+    // More than one submission may have.
+    for part in texts.chunks(settings().submission_rules) {
+        add(&run, "a", part);
+    }
+    let rotate = "rewrite rotl_b\n  (rotl $a $b)\n  \
+                  (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))";
+    // This is right and ends, but only after millions of steps.
+    let slowly = "rewrite rotl_c\n  (rotl $a #c)\n  if c > 31\n  (rotl $a #(c - 32))";
+    let state = || entry(&run, "`rotl`").entry.state;
+    let first = add(&run, "a", &[rotate]);
+    assert_eq!(state(), State::Covered);
+
+    let changed = submit(&run, "a", &[slowly]);
+    let [reason] = &changed.refused[..] else {
+        panic!("{changed:?}");
+    };
+    assert!(reason.starts_with("`rotl` is covered now"), "{reason}");
+    assert!(reason.contains("`rotl_c` 21 times"), "{reason}");
+    assert_eq!(reasons(&folder), [Reason::Uncovers]);
+    assert_eq!(state(), State::Covered);
+
+    // What counts is the state after the whole submission. This one leaves it open first.
+    let remove = |id: RuleId| change(&run, "a", "remove_rule", json!({ "rule": id }));
+    assert!(!remove(id("rotl_b", &first)).is_done);
+    assert!(!replace(&run, "a", &[&id("rotl_b", &first)], &[rotate, slowly]).is_done);
+    assert_eq!(names(&run).len(), all.len() + 1);
+    drop(run);
+
+    // From open to undecided, and other rules can still come.
+    let folder = common::folder("undecided-first");
+    let run = start_alone(model, &folder);
+    let state = || entry(&run, "`rotl`").entry.state;
+    let (last, others) = texts.split_last().unwrap();
+    add(&run, "a", others);
+    assert_eq!(state(), State::Open);
+    let both = add(&run, "a", &[rotate, slowly]);
+    assert_eq!(state(), State::Undecided);
+    let rotl = both.entries.iter().find(|entry| entry.name == "`rotl`");
+    assert_eq!(rotl.unwrap().state, State::Undecided);
+    add(&run, "a", &[last]);
+    assert_eq!(state(), State::Undecided);
+    let changed = change(
+        &run,
+        "a",
+        "remove_rule",
+        json!({ "rule": id("rotl_c", &both) }),
+    );
+    assert!(changed.is_done, "{changed:?}");
+    assert_eq!(state(), State::Covered);
+}
+
+/// Also for an entry that is open, because such a rule would later stand in the way of a
+/// right one.
+#[test]
+fn rewrites_that_lead_back_are_refused_at_once() {
+    let folder = folder("endless");
+    let run = start_alone(model("toymin"), &folder);
+    let rewrite = |name: &str, pattern: &str, replacement: &str| {
+        format!("rewrite {name}\n  {pattern}\n  {replacement}")
+    };
+    let refused = |changed: Changed, parts: &[&str]| {
+        assert!(!changed.is_done);
+        let [reason] = &changed.refused[..] else {
+            panic!("{changed:?}");
+        };
+        assert!(parts.iter().all(|part| reason.contains(part)), "{reason}");
+        assert_eq!(reasons(&folder), [Reason::Breaks]);
+    };
+    let itself = rewrite("same", "(rotl $a #c)", "(rotl $a #c)");
+    let text = "the rewrite `same` leads back to itself, for example the pattern of `same` for #c";
+    refused(submit(&run, "a", &[&itself]), &[text, "never finish"]);
+    assert_eq!(entry(&run, "`rotl`").entry.state, State::Open);
+
+    // Each one alone ends, but not both.
+    let left = rewrite("left", "(rotl $a #c)", "(rotr $a #(-c & 31))");
+    let right = rewrite("right", "(rotr $a #c)", "(rotl $a #(-c & 31))");
+    let both = submit(&run, "a", &[&left, &right]);
+    refused(both.clone(), &["the rewrites `", "lead back to each other"]);
+    assert!(
+        ["`left`", "`right`"]
+            .iter()
+            .all(|name| both.refused[0].contains(name))
+    );
+    assert!(!both.refused[0].contains("In the run already"), "{both:?}");
+    let first = add(&run, "a", &[&left]);
+    let number = first.number.unwrap();
+    let other = format!("In the run already: `left` with the number {number}. ");
+    refused(submit(&run, "a", &[&right]), &["`right`", &other]);
+    assert_eq!(names(&run), ["left"]);
+    // As the answer says, the other one can go instead.
+    let right = replace(&run, "a", &[&id("left", &first)], &[&right]);
+    assert!(right.is_done, "{right:?}");
+    assert_eq!(names(&run), ["right"]);
+
+    // These end, the last one after millions of steps.
+    let ends = rewrite("ends", "(rotl $a #c)\n  if c > 31", "(rotl $a #(c & 31))");
+    let ends = add(&run, "a", &[&ends]);
+    let slowly = rewrite("slowly", "(rotl $a #c)\n  if c > 31", "(rotl $a #(c - 32))");
+    assert!(replace(&run, "a", &[&id("ends", &ends)], &[&slowly]).is_done);
+    assert_eq!(names(&run), ["right", "slowly"]);
+}
+
+/// It counts what was covered before, not only what was open.
+#[test]
+fn a_covered_entry_does_not_break() {
+    const NE: &str = "select ne\n  (ne $a $b)\n  XOR rd=$t ra=$a rb=$b\n  \
+                      SLTIU rd=$u ra=$t imm=1\n  XORI rd=$dst ra=$u imm=1";
+    let folder = folder("covered-to-broken");
+    let run = start_alone(model("toymin"), &folder);
+    let both = add(&run, "a", &[EQ, NE]);
+    assert_eq!(entry(&run, "`ne`").entry.state, State::Covered);
+    // Without it, the compiler makes `ne` from `eq` and `xor`, and nothing covers `xor`.
+    let refused = change(&run, "a", "remove_rule", json!({ "rule": id("ne", &both) }));
+    assert_eq!(refused.refused.len(), 1, "{refused:?}");
+    let reason = &refused.refused[0];
+    assert!(reason.starts_with("`ne` would break: "), "{reason}");
+    assert_eq!(reasons(&folder), [Reason::Breaks]);
+    assert_eq!(names(&run), ["eq", "ne"]);
+}
+
+/// The solver also answers questions about all rules together. Without an answer, nobody
+/// may hear that the rules are bad, or see them accepted.
+#[test]
+fn no_answer_about_the_work_list_is_no_refusal() {
+    let slow = model_within("toymin", Duration::ZERO);
+    let folder = folder("questions");
+    let run = start_alone(slow, &folder);
+    let before = run.work_list().unwrap();
+    // These need no question.
+    add(&run, "a", &[ADD]);
+    let submission = json!({ "rules": CONSTANT });
+    let error = run.call_json("a", "submit_rule", &submission).unwrap_err();
+    let start = "toymin: the solver has no answer, because the time for one question ran out";
+    assert!(error.starts_with(start), "{error}");
+    assert!(error.ends_with("Nothing was changed"), "{error}");
+    assert_eq!(reasons(&folder), [Reason::NoAnswer]);
+    assert_eq!(names(&run), ["add"]);
+    let is_covered = |name: &str| {
+        let list = run.work_list().unwrap();
+        let entry = list.entries.iter().find(|entry| entry.name == name);
+        entry.unwrap().state == State::Covered
+    };
+    assert!(is_covered("`add`") && !is_covered("a constant"));
+    assert_eq!(before.entries.len(), run.work_list().unwrap().entries.len());
+    drop(run);
+
+    // With enough time, the same rule is right, and the log has both limits.
+    let model = model("toymin");
+    let run = resume(model, &folder);
+    add(&run, "a", &[CONSTANT]);
+    drop(run);
+    let limits = lines(&folder)
+        .into_iter()
+        .filter_map(|line| match line.event {
+            Event::Started {
+                question_seconds, ..
+            }
+            | Event::Continued {
+                question_seconds, ..
+            } => Some(question_seconds),
+            _ => None,
+        });
+    assert_eq!(limits.collect::<Vec<_>>(), [0.0, 60.0]);
+
+    // A run does not continue with a list that nobody could decide, but it can later.
+    let error = Run::resume(slow, &folder, RUN, settings()).err().unwrap();
+    assert!(error.starts_with(start), "{error}");
+    assert_eq!(names(&resume(model, &folder)), ["add", "constant"]);
+}
+
+/// The program can be killed between writing the folder and the last line of the log.
+#[test]
+fn ends_a_run_that_was_killed_while_it_ended() {
+    let model = model("toymin");
+    let folder = folder("ending");
+    let rules = folder.join("rules");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[ADD]);
+    let before = fs::read(log(&folder)).unwrap();
+    run.finish(&rules).unwrap();
+    drop(run);
+    fs::write(log(&folder), before).unwrap();
+    let run = resume(model, &folder);
+    run.finish(&rules).unwrap();
+    // Not if somebody else wrote it.
+    drop(run);
+    let file = rules.join("toymin").join(RUN).join("toymin.rules");
+    fs::write(&file, WRONG).unwrap();
+    let error = resume(model, &folder).finish(&rules).unwrap_err();
+    assert!(error.contains("has other files already"), "{error}");
+    assert_eq!(fs::read_to_string(file).unwrap(), WRONG);
+}
+
+/// Otherwise, a change could follow after the restart, and the run could never end,
+/// because the folder has other rules.
+#[test]
+fn a_run_that_was_killed_while_it_ended_accepts_no_change() {
+    let model = model("toymin");
+    for is_written in [true, false] {
+        let folder = folder(&format!("ending-{is_written}"));
+        let rules = folder.join("rules");
+        let run = start_alone(model, &folder);
+        add(&run, "a", &[ADD]);
+        run.finish(&rules).unwrap();
+        let text = run.rules().unwrap();
+        drop(run);
+        let all = fs::read_to_string(log(&folder)).unwrap();
+        let (before, last) = all.trim_end().rsplit_once('\n').unwrap();
+        assert!(last.contains("\"finished\""), "{last}");
+        fs::write(log(&folder), before.to_owned() + "\n").unwrap();
+        if !is_written {
+            fs::remove_dir_all(&rules).unwrap();
+        }
+
+        let run = resume(model, &folder);
+        let late = submit(&run, "a", &[SUB]);
+        assert!(!late.is_done && late.refused[0].starts_with("the run has ended"));
+        assert_eq!(reasons(&folder), [Reason::Ended]);
+        run.finish(&rules).unwrap();
+        let file = rules.join("toymin").join(RUN).join("toymin.rules");
+        assert_eq!(fs::read_to_string(file).unwrap(), text);
+        assert!(matches!(
+            lines(&folder).pop().unwrap().event,
+            Event::Finished
+        ));
+        // Once more is allowed, and changes nothing.
+        let count = lines(&folder).len();
+        run.finish(&rules).unwrap();
+        assert_eq!(lines(&folder).len(), count);
+    }
+
+    // If the rules cannot be written, the run goes on, also after a restart.
+    let folder = folder("ending-blocked");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[ADD]);
+    let blocked = folder.join("blocked");
+    fs::write(&blocked, "").unwrap();
+    assert!(run.finish(&blocked).is_err());
+    add(&run, "a", &[SUB]);
+    drop(run);
+    let run = resume(model, &folder);
+    add(&run, "a", &[XOR]);
+    run.finish(&folder.join("rules")).unwrap();
+}
+
+/// Only another version of the tool, or somebody who changes the log, can cause this.
+#[test]
+fn a_run_with_refused_rules_does_not_continue() {
+    let model = model("toyshort");
+    let folder = folder("refused-rules");
+    let run = start_alone(model, &folder);
+    let copy = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a";
+    let sum = "select branch_sum\n  (branch (eq (add $a $b) $a) @l)\n  \
+               ADD rd=$a -> $t rs=$b\n  CMP rs=$t rb=$a\n  BEQ target=@l";
+    add(&run, "a", &[copy, sum]);
+    drop(run);
+    let good = fs::read_to_string(log(&folder)).unwrap();
+    let quoted = |text: &str| serde_json::to_string(text).unwrap();
+    // The submission has both in one text, so this is only in the line of the change.
+    let without = good.replace(&(quoted(copy) + ","), "");
+    assert_ne!(good, without);
+    fs::write(log(&folder), &without).unwrap();
+    let error = Run::resume(model, &folder, RUN, settings()).err().unwrap();
+    assert!(
+        error.starts_with("`vb generate` refuses the rules of this run"),
+        "{error}"
+    );
+    assert!(error.contains("no rule copies"), "{error}");
+    // The log keeps everything, and only says that somebody tried.
+    let after = fs::read_to_string(log(&folder)).unwrap();
+    let added = after.strip_prefix(&without).expect("nothing is lost");
+    assert_eq!(added.lines().count(), 1, "{added}");
+    assert!(added.contains("\"continued\""), "{added}");
+    fs::write(log(&folder), good).unwrap();
+    assert_eq!(names(&resume(model, &folder)), ["copy", "branch_sum"]);
+}
+
+#[test]
+fn a_changed_log_proves_nothing() {
+    let model = model("toymin");
+    let folder = folder("changed-log");
+    let run = start_alone(model, &folder);
+    add(
+        &run,
+        "a",
+        &[ADD, "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b"],
+    );
+    drop(run);
+    let good = fs::read_to_string(log(&folder)).unwrap();
+    let wrong = good.replace("OR rd=", "XOR rd=");
+    fs::write(log(&folder), &wrong).unwrap();
+    for _ in 0..2 {
+        // The second time, not even the right log helps: nobody may try again.
+        let error = Run::resume(model, &folder, RUN, settings()).err().unwrap();
+        assert!(
+            error.starts_with("SERIOUS MISTAKE: the rule `or`"),
+            "{error}"
+        );
+        let text = fs::read_to_string(log(&folder)).unwrap();
+        fs::write(log(&folder), text.replace("XOR rd=", "OR rd=")).unwrap();
+    }
+    fs::write(log(&folder), &good).unwrap();
+    assert_eq!(names(&resume(model, &folder)), ["add", "or"]);
+
+    // Lines that are damaged, missing or twice there.
+    let lines: Vec<_> = good.split_inclusive('\n').collect();
+    let damaged = [
+        good.replacen("\"number\":1", "\"number\":2", 1),
+        [&lines[..1], &lines[2..]].concat().concat(),
+        [&lines[..2], &lines[1..]].concat().concat(),
+        good.replacen('{', "", 1),
+        lines[1..].concat(),
+    ];
+    for text in damaged {
+        fs::write(log(&folder), &text).unwrap();
+        let error = Run::resume(model, &folder, RUN, settings()).err();
+        assert!(error.expect(&text).contains("log.jsonl: line "));
+        assert_eq!(fs::read_to_string(log(&folder)).unwrap(), text);
+    }
+}
+
+/// Everything that the server can read may arrive here, however deeply it is nested.
+#[test]
+fn a_run_continues_after_nested_arguments() {
+    let model = model("toymin");
+    let folder = folder("nested");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[ADD]);
+    let nested = |depth| {
+        let arguments = format!("{{\"rules\":{}{}}}", "[".repeat(depth), "]".repeat(depth));
+        serde_json::from_str::<Value>(&arguments)
+    };
+    // The object around the lists counts as well.
+    assert!(nested(127).is_err());
+    for depth in 110..127 {
+        let answer = run.call_json("a", "submit_rule", &nested(depth).unwrap());
+        assert!(answer.unwrap_err().contains("expected a string"));
+        assert_eq!(reasons(&folder), [Reason::Arguments]);
+    }
+    let last = lines(&folder).pop().unwrap().event;
+    let Event::Malformed { arguments, .. } = last else {
+        panic!("{last:?}");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&arguments).unwrap(),
+        nested(126).unwrap()
+    );
+    drop(run);
+    assert_eq!(names(&resume(model, &folder)), ["add"]);
+}
+
+/// The file of the log is all that a run has on disk. So cutting it off anywhere is the
+/// same as killing the program there.
+#[test]
+fn a_run_continues_wherever_it_was_cut_off() {
+    let model = model("toymin");
+    let folder = folder("cut");
+    let run = start_alone(model, &folder);
+    let first = add(&run, "a", &[ADD]);
+    submit(&run, "a", &[WRONG]);
+    let sum = ADD.replace("add\n", "sum\n");
+    assert!(replace(&run, "a", &[&id("add", &first)], &[&sum, SUB]).is_done);
+    drop(run);
+    let all = fs::read(log(&folder)).unwrap();
+    let ends: Vec<_> = (1..=all.len())
+        .filter(|end| all[end - 1] == b'\n')
+        .collect();
+    let around = ends
+        .iter()
+        .flat_map(|end| [end - 1, *end, end + 1, end + 40]);
+    let cuts: BTreeSet<_> = around.filter(|cut| *cut <= all.len()).collect();
+    for cut in cuts {
+        fs::write(log(&folder), &all[..cut]).unwrap();
+        let text = String::from_utf8_lossy(&all[..cut]).into_owned();
+        let complete = text.rsplit_once('\n').map_or("", |(lines, _)| lines);
+        if complete.is_empty() {
+            // Nobody has started this run yet, so somebody can.
+            assert!(Run::resume(model, &folder, RUN, settings()).is_err());
+            start(model, &folder);
+            continue;
+        }
+        let expected: &[&str] = match complete.matches("{\"changed\":").count() {
+            0 => &[],
+            1 => &["add"],
+            _ => &["sum", "sub"],
+        };
+        let run = resume(model, &folder);
+        assert_eq!(names(&run), expected, "cut at {cut}");
+        // Each call has an answer now, and the run goes on.
+        assign_all(&run, "a");
+        let attempts = entry(&run, "`add`").attempts;
+        let is_answered = |attempt: &Attempt| attempt.answer.is_some() || attempt.error.is_some();
+        assert!(attempts.iter().all(is_answered));
+        add(&run, "a", &[XOR]);
+        drop(run);
+        let mut expected = expected.to_vec();
+        expected.push("xor");
+        assert_eq!(names(&resume(model, &folder)), expected);
+    }
+}
+
+const KILLED: &str = "VB_TEST_KILLED_RUN";
+
+/// Not a test of its own: the process that the next test kills.
+#[test]
+fn process_that_is_killed() {
+    let Some(folder) = env::var_os(KILLED) else {
+        return;
+    };
+    let model = model("toymin");
+    let run = Run::resume(model, Path::new(&folder), RUN, settings()).unwrap();
+    play(model, &run, "a");
+}
+
+#[test]
+fn a_run_continues_after_it_was_killed() {
+    let model = model("toymin");
+    let folder = folder("killed");
+    let run = start_alone(model, &folder);
+    let mut before = names(&run);
+    drop(run);
+    // The first answer has about 36,000 bytes. Only the last one is after it.
+    for more in [1, 700, 5000, 20_000, 33_333, 45_000] {
+        let size = || fs::metadata(log(&folder)).unwrap().len();
+        let enough = size() + more;
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args(["process_that_is_killed", "--exact"])
+            .env(KILLED, &folder)
+            .spawn()
+            .unwrap();
+        while size() < enough && child.try_wait().unwrap().is_none() {
+            thread::sleep(Duration::from_micros(300));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let after = names(&resume(model, &folder));
+        assert!(after.starts_with(&before), "{before:?} {after:?}");
+        before = after;
+    }
+    assert!(!before.is_empty());
+    let run = resume(model, &folder);
+    play(model, &run, "a");
+    assert_eq!(run.work_list().unwrap().errors().count(), 0);
+}
+
+/// Both see a version of the rules that the other one changes.
+#[test]
+fn two_submissions_at_the_same_time() {
+    let model = model("toymin");
+    let folder = folder("same-time");
+    let run = start_alone(model, &folder);
+    assign_all(&run, "b");
+    let both = |a: &[&str], b: &[&str]| {
+        thread::scope(|scope| {
+            let a = scope.spawn(|| submit(&run, "a", a).is_done);
+            let b = scope.spawn(|| submit(&run, "b", b).is_done);
+            [a.join().unwrap(), b.join().unwrap()]
+        })
+    };
+    assert_eq!(both(&[ADD], &[XOR]), [true, true]);
+    // Only one of two rules with the same name.
+    let other = "select sub\n  (sub $a #c)\n  ADDI rd=$dst ra=$a imm=-c";
+    let done = both(&[SUB], &[other]);
+    assert_eq!(done.iter().filter(|done| **done).count(), 1, "{done:?}");
+    assert_eq!(names(&run).len(), 3);
+    assert_only_proved(model, &run);
+    drop(run);
+    assert_eq!(names(&resume(model, &folder)).len(), 3);
+}
+
+#[test]
+fn replaces_and_removes_exactly_the_named_rules() {
+    let model = model("toymin");
+    let folder = folder("replace");
+    let run = start_alone(model, &folder);
+    let swapped = ADD.replace("ra=$a rb=$b", "ra=$b rb=$a");
+    let first = add(&run, "a", &[ADD, SUB]);
+    let second = replace(&run, "a", &[&id("add", &first)], &[&swapped]);
+    assert!(second.is_done, "{second:?}");
+    assert_eq!(names(&run), ["add", "sub"]);
+
+    // The old one is gone, so its number does not name the new one.
+    let old = replace(&run, "a", &[&id("add", &first)], &[ADD]);
+    let number = second.number.unwrap().to_string();
+    assert!(
+        old.refused[0].contains(&number) && old.refused[0].contains(&swapped),
+        "{old:?}"
+    );
+    let remove = |id: &RuleId| change(&run, "a", "remove_rule", json!({ "rule": id }));
+    assert!(!remove(&id("add", &first)).is_done);
+    assert!(!remove(&id("other", &first)).is_done);
+
+    // Nothing that was covered may get worse, but a rule that nobody needs can go.
+    let worse = remove(&id("sub", &first));
+    assert_eq!(
+        worse.refused,
+        ["`sub` would no longer be covered: no rule applies"]
+    );
+    let extra = add(
+        &run,
+        "a",
+        &["select more\n  (sub $a #c)\n  ADDI rd=$dst ra=$a imm=-c"],
+    );
+    assert!(remove(&id("more", &extra)).is_done);
+
+    // Several with one, and one with several.
+    let ids = [id("sub", &first), id("add", &second)];
+    let one = replace(&run, "a", &[&ids[0], &ids[1]], &[ADD]);
+    assert_eq!(one.refused, worse.refused);
+    let names_of = |rules: &str| rules.replace("select ", "select new_");
+    let two = replace(
+        &run,
+        "a",
+        &[&ids[0], &ids[1]],
+        &[&names_of(SUB), &names_of(ADD)],
+    );
+    assert!(two.is_done, "{two:?}");
+    assert_eq!(names(&run), ["new_sub", "new_add"]);
+    // Not if one of the new rules is wrong.
+    let wrong = replace(&run, "a", &[&id("new_add", &two)], &[ADD, WRONG]);
+    assert!(!wrong.is_done);
+    assert_eq!(names(&run), ["new_sub", "new_add"]);
+    drop(run);
+
+    // The numbers stay the same after a restart.
+    let run = resume(model, &folder);
+    assert_eq!(names(&run), ["new_sub", "new_add"]);
+    let rules = entry(&run, "`sub`").rules;
+    assert_eq!((rules.len(), &rules[0].id), (1, &id("new_sub", &two)));
+    assert_eq!(rules[0].text, names_of(SUB));
+}
+
+/// Exactly at a limit, everything still works.
+#[test]
+fn refuses_what_is_over_a_limit() {
+    let known = settings();
+    assert_eq!(known.submission_bytes, 65_536);
+    assert_eq!(known.submission_rules, 50);
+    assert_eq!(known.report_characters, 10_000);
+    assert_eq!(known.calls_at_once, 4);
+
+    let folder = folder("limits");
+    let both = [ADD, SUB].join("\n");
+    let start = |folder: &Path, submission_bytes, submission_rules| {
+        let settings = Settings {
+            submission_bytes,
+            submission_rules,
+            report_characters: 3,
+            ..settings()
+        };
+        let run = Run::start(model("toymin"), folder, RUN, settings).unwrap();
+        assign_all(&run, "a");
+        run
+    };
+    let error = |run: &Run, tool: &str, arguments: Value| {
+        let error = run.call_json("a", tool, &arguments).unwrap_err();
+        assert!(names(run).is_empty());
+        error
+    };
+    let bytes = start(&folder, both.len() + 2, 2);
+    let rules = start(&folder.join("rules"), 1000, 1);
+    for (tool, expected) in [("check", &[][..]), ("submit_rule", &[Reason::Limit])] {
+        // Bytes count here, not characters.
+        let text = error(&bytes, tool, json!({ "rules": format!("{both};ä") }));
+        assert!(text.contains("bytes, and at most"), "{text}");
+        assert_eq!(reasons(&folder), expected);
+        assert_eq!(limit(&folder), Some(Limit::SubmissionBytes));
+        let text = error(&rules, tool, json!({ "rules": both }));
+        assert!(text.contains("2 rules, and at most 1"), "{text}");
+        assert_eq!(reasons(&folder.join("rules")), expected);
+        assert_eq!(limit(&folder.join("rules")), Some(Limit::SubmissionRules));
+    }
+    // Here, characters count.
+    let report = |text: &str| json!({ "kind": "general", "text": text });
+    let text = error(&bytes, "report_problem", report("äöüß"));
+    assert!(text.contains("4 characters, and at most 3"), "{text}");
+    assert_eq!(limit(&folder), Some(Limit::ReportCharacters));
+    let log = fs::read_to_string(log(&folder)).unwrap();
+    assert!(
+        !log.contains("äöüß")
+            && log.contains(r#""tool":"report_problem","error":"the report has 4"#)
+    );
+
+    bytes
+        .call_json("a", "report_problem", &report("äöü"))
+        .unwrap();
+    add(&bytes, "a", &[ADD, SUB, ";"]);
+    assert_eq!(limit(&folder), None);
+    add(&rules, "a", &[ADD]);
+    // The refused calls are in the log, and the run can still continue from it.
+    drop(bytes);
+    assert_eq!(names(&resume(model("toymin"), &folder)), ["add", "sub"]);
+}
+
+#[test]
+fn an_agent_changes_only_rules_for_its_own_entries() {
+    let model = model("toymin");
+    let run = start(model, &folder("own"));
+    assert!(!submit(&run, "nobody", &[ADD]).is_done);
+    run.assign("a", &["`eq`".into(), "`sub`".into()]).unwrap();
+    let others = ["a constant", "storing a register near `r13`"].map(String::from);
+    run.assign("b", &others).unwrap();
+    add(&run, "b", &[CONSTANT]);
+    assert!(run.assign("c", &["`subtract`".into()]).is_err());
+
+    // The compiler calculates `ne` from `eq` and `xor`, and does not need `add` for it.
+    let alone = submit(&run, "a", &[EQ]);
+    let reason = "`ne` would break: ";
+    assert!(
+        !alone.is_done && alone.refused[0].starts_with(reason),
+        "{alone:?}"
+    );
+    let both = submit(&run, "a", &[EQ, XOR, ADD]);
+    let reason = "the rule `add` is for none of your entries";
+    assert!(
+        !both.is_done && both.refused[0].starts_with(reason),
+        "{both:?}"
+    );
+    assert_eq!(both.refused.len(), 1);
+    let both = add(&run, "a", &[EQ, XOR]);
+    let filled: Vec<_> = both
+        .for_others
+        .iter()
+        .map(|other| (&*other.rule, &*other.filled))
+        .collect();
+    assert_eq!(filled, [("xor", &["`xor`".to_owned()][..])]);
+
+    // It is not a rule for one of its own entries now, not even together with others.
+    let xor = id("xor", &both);
+    for changed in [
+        change(&run, "a", "remove_rule", json!({ "rule": xor })),
+        replace(&run, "a", &[&xor], &[XOR, SUB]),
+    ] {
+        assert_eq!(
+            changed.refused,
+            ["the rule `xor` is for none of your entries"]
+        );
+    }
+    assert!(add(&run, "a", &[SUB]).for_others.is_empty());
+
+    // A frame entry has the same operation as the general one.
+    let store = "select store32\n  (store32 (add $a #c) $v)\n  SW rs=$v imm=c ra=$a";
+    assert!(!submit(&run, "a", &[store]).is_done);
+    let stored = add(&run, "b", &[store]);
+    let covered: Vec<_> = stored.entries.iter().map(|entry| &*entry.name).collect();
+    assert!(
+        covered.contains(&"storing a register near `r13`"),
+        "{covered:?}"
+    );
+
+    // An agent has only the entries that it got last.
+    run.assign("a", &["`or`".into()]).unwrap();
+    assert!(!change(&run, "a", "remove_rule", json!({ "rule": id("eq", &both) })).is_done);
+}
+
+#[test]
+fn finds_instructions_with_their_meaning() {
+    let mut settings = settings();
+    settings.full_matches = 3;
+    let run = Run::start(model("toyflags"), &folder("find"), RUN, settings).unwrap();
+    let find = |arguments| match run.call_json("a", "find_instructions", &arguments) {
+        Ok(Answer::Instructions(found)) => Ok(found),
+        Err(error) => Err(error),
+        other => panic!("{other:?}"),
+    };
+    let all = find(json!({})).unwrap();
+    assert_eq!(all.instructions.len(), 3);
+    assert!(all.others.len() > 10);
+    // The one with exactly this name is first.
+    let found = find(json!({ "name": "add" })).unwrap();
+    let add = &found.instructions[0];
+    assert_eq!((&*add.name, add.is_usable, &add.note), ("ADD", true, &None));
+    assert_eq!(add.effects[0], "$rd = $ra + $rb");
+    assert_eq!(add.effects.len(), 5);
+    assert_eq!(add.operands[0], "$rd: 0..15=r0..r15, written");
+
+    let names = |arguments| {
+        let found = find(arguments).unwrap();
+        let names = found.instructions.into_iter().map(|found| found.name);
+        names.chain(found.others).collect::<Vec<_>>()
+    };
+    let sums = names(json!({ "operation": "+" }));
+    assert!(
+        sums.contains(&"ADD".into()) && !sums.contains(&"SUB".into()),
+        "{sums:?}"
+    );
+    let sums = names(json!({ "operation": "+", "operands": ["number", "register", "register"] }));
+    assert!(
+        !sums.is_empty() && !sums.contains(&"ADD".into()),
+        "{sums:?}"
+    );
+    let flags = names(json!({ "changes": ["flag_c", "flag_z"] }));
+    assert!(
+        flags.contains(&"ADD".into()) && !flags.contains(&"MOV".into()),
+        "{flags:?}"
+    );
+    assert_eq!(
+        names(json!({ "name": "ADD", "operation": "jump" })),
+        [""; 0]
+    );
+
+    for wrong in [
+        json!({ "operation": "add" }),
+        json!({ "changes": ["flag_x"] }),
+        json!({ "operands": ["immediate"] }),
+        json!({ "opcode": 1 }),
+    ] {
+        assert!(find(wrong.clone()).is_err(), "{wrong}");
+    }
+}
+
+/// An agent reads nothing else about its mistake.
+#[test]
+fn refusals_say_what_to_do_next() {
+    let folder = folder("hints");
+    let run = start_alone(model("toymin"), &folder);
+    let number = add(&run, "a", &[ADD]).number.unwrap();
+    let taken = format!(
+        "there is already a rule named `add`, with the number {number}. If yours is better, name \
+         the old one in `replaces`. Otherwise, give yours another name"
+    );
+    assert_eq!(submit(&run, "a", &[SUB, ADD]).refused, [taken]);
+    run.assign("b", &["`sub`".into()]).unwrap();
+    let other = submit(&run, "b", &[SUB, XOR]);
+    assert_eq!(other.refused.len(), 1);
+    assert!(other.refused[0].ends_with("Leave it out"), "{other:?}");
+
+    let error = |tool: &str, arguments: Value| run.call_json("a", tool, &arguments).unwrap_err();
+    let name = |name: &str| error("work_list", json!({ "entry": name }));
+    assert_eq!(
+        name("add"),
+        "the work list has no entry named add. Its name is `add`, with the backticks"
+    );
+    let unknown = name("adds");
+    assert!(unknown.contains("Copy the name from the list"), "{unknown}");
+    let rules = |rules: &str| error("submit_rule", json!({ "rules": rules }));
+    let open = rules("select or\n  (or $a $b\n  OR rd=$dst ra=$a rb=$b");
+    assert_eq!(
+        open,
+        "line 2: or: a `(` has no `)`, so the next lines count as a part of this one: the ABI has \
+         no register `OR`"
+    );
+    let wrong = rules("select or\n  (or $a $b)\n  OOR rd=$dst ra=$a rb=$b");
+    assert_eq!(
+        wrong,
+        "line 3: or: the target has no instruction form `OOR`. `find_instructions` shows which \
+         names there are"
+    );
+    // Without a missing parenthesis, nobody hears about one.
+    let register = rules("select or\n  (or $a b)\n  OR rd=$dst ra=$a rb=$b");
+    assert_eq!(register, "line 2: or: the ABI has no register `b`");
+
+    let find = |name: &str| {
+        let found = run.call_json("a", "find_instructions", &json!({ "name": name }));
+        serde_json::to_value(found.unwrap()).unwrap()
+    };
+    let nothing = find("nothing");
+    let hint = "No instruction fits everything that you gave. Try again with fewer filters";
+    assert_eq!(nothing["notation"], hint);
+    assert_ne!(find("ADD")["notation"], hint);
+
+    // Earlier attempts look like the answer that the agent got, without Rust's notation.
+    submit(&run, "a", &[WRONG]);
+    let attempts = serde_json::to_value(entry(&run, "`or`").attempts).unwrap();
+    assert_eq!(attempts.as_array().unwrap().len(), 1);
+    assert_eq!(attempts[0]["answer"]["is_done"], false);
+    assert_eq!(attempts[0].get("error"), None);
+    // One without an answer of the solver is an error.
+    let folder = common::folder("hints-late");
+    let run = start_alone(model_within("toymin", Duration::ZERO), &folder);
+    let late = run.call_json("a", "submit_rule", &json!({ "rules": CONSTANT }));
+    let attempts = serde_json::to_value(entry(&run, "a constant").attempts).unwrap();
+    assert_eq!(attempts[0]["error"], late.unwrap_err());
+    assert_eq!(attempts[0].get("answer"), None);
+}
+
+#[test]
+fn shows_what_is_missing_and_what_was_tried() {
+    let model = model("toymin");
+    let folder = folder("list");
+    let run = start(model, &folder);
+    run.assign("a", &["`or`".into()]).unwrap();
+    assign_all(&run, "b");
+    let all = overview(&run, "a", json!({}));
+    assert_eq!(
+        (all.yours, all.covered, all.all),
+        (vec!["`or`".to_owned()], 0, all.missing.len())
+    );
+    let core = overview(&run, "a", json!({ "section": "core" }));
+    assert!(
+        core.missing
+            .iter()
+            .all(|entry| entry.section == Section::Core)
+    );
+    assert!(!core.missing.is_empty() && core.all < all.all);
+
+    submit(&run, "a", &[WRONG]);
+    add(&run, "b", &[ADD]);
+    assert!(overview(&run, "a", json!({})).covered > 0);
+    // Also those of another agent, and after a restart.
+    drop(run);
+    let run = resume(model, &folder);
+    let tried = entry(&run, "`or`");
+    assert_eq!((tried.rules.len(), tried.attempts.len()), (0, 1));
+    assert_eq!(tried.attempts[0].rules, WRONG);
+    let answer = tried.attempts[0].answer.clone().unwrap();
+    assert!(
+        answer["rules"][0]["problem"]["wrong"].is_string(),
+        "{answer}"
+    );
+    let tried = entry(&run, "`add` at any distance from `r13`");
+    assert_eq!((tried.rules.len(), tried.attempts.len()), (1, 1));
+    assert!(
+        run.call_json("a", "work_list", &json!({ "entry": "add" }))
+            .is_err()
+    );
+
+    let report = |arguments| run.call_json("a", "report_problem", &arguments);
+    for (arguments, is_right) in [
+        (json!({ "kind": "harness", "text": "unclear" }), true),
+        (
+            json!({ "kind": "specification", "entry": "`add`", "text": "odd" }),
+            true,
+        ),
+        (
+            json!({ "kind": "specification", "entry": "`x`", "text": "odd" }),
+            false,
+        ),
+        (json!({ "kind": "other", "text": "odd" }), false),
+        (json!({ "kind": "giving_up", "text": "too hard" }), false),
+        (
+            json!({ "kind": "giving_up", "entry": "`add`", "text": "too hard" }),
+            false,
+        ),
+        (
+            json!({ "kind": "giving_up", "entry": "`or`", "text": "too hard" }),
+            true,
+        ),
+    ] {
+        assert_eq!(report(arguments.clone()).is_ok(), is_right, "{arguments}");
+    }
+    let given_up = vec![("`or`".to_owned(), "too hard".to_owned())];
+    assert_eq!(run.given_up().unwrap(), given_up);
+    drop(run);
+    assert_eq!(resume(model, &folder).given_up().unwrap(), given_up);
+}
+
+/// The proof helper does not exist yet, so the test writes its steps into the log.
+#[test]
+fn nobody_sees_the_steps_of_the_proof_helper() {
+    let model = model("toymin");
+    let folder = folder("hidden");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[ADD]);
+    drop(run);
+    let text = fs::read_to_string(log(&folder)).unwrap();
+    let hidden = text.replace("\"hidden_steps\":[]", "\"hidden_steps\":[\"SECRET\"]");
+    assert_ne!(text, hidden);
+    fs::write(log(&folder), hidden).unwrap();
+    let run = resume(model, &folder);
+    let mut calls = vec![
+        ("work_list", json!({})),
+        ("find_instructions", json!({})),
+        ("check", json!({ "rules": ADD })),
+        ("submit_rule", json!({ "rules": ADD })),
+        (
+            "remove_rule",
+            json!({ "rule": { "name": "add", "number": 0 } }),
+        ),
+        ("report_problem", json!({ "kind": "general", "text": "?" })),
+        ("steps", json!({})),
+    ];
+    for entry in &run.work_list().unwrap().entries {
+        calls.push(("work_list", json!({ "entry": entry.name })));
+    }
+    for (tool, arguments) in calls {
+        let answer = run.call_json("a", tool, &arguments);
+        let answer = serde_json::to_string(&answer).unwrap();
+        assert!(!answer.contains("SECRET"), "{tool}: {answer}");
+    }
+}
+
+#[test]
+fn a_run_belongs_to_one_isa_and_one_program() {
+    let model = model("toymin");
+    let folder = folder("one");
+    for name in ["", "..", "a/b", "/tmp", "a b", "a.b"] {
+        assert!(
+            Run::start(model, &folder, name, settings()).is_err(),
+            "{name}"
+        );
+    }
+    assert!(Run::resume(model, &folder, RUN, settings()).is_err());
+    assert!(!folder.exists());
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[ADD]);
+    let error = Run::resume(model, &folder, RUN, settings()).err().unwrap();
+    assert!(error.contains("another program uses this run"), "{error}");
+    drop(run);
+    let error = Run::start(model, &folder, RUN, settings()).err().unwrap();
+    assert!(error.contains("has already started"), "{error}");
+    let other = common::model("toymixed");
+    let error = Run::resume(other, &folder, RUN, settings()).err().unwrap();
+    assert!(error.contains("is for toymin, not toymixed"), "{error}");
+}
+
+#[test]
+fn the_log_has_the_reason_of_every_refusal() {
+    let model = model("toymin");
+    let folder = folder("reasons");
+    let run = start_alone(model, &folder);
+    run.assign("b", &["`or`".into()]).unwrap();
+    let expect = |agent: &str, tool: &str, arguments: Value, expected: &[Reason]| {
+        let _ = run.call_json(agent, tool, &arguments);
+        assert_eq!(reasons(&folder), expected, "{tool} {arguments}");
+    };
+    let submit = |rules: &[&str], replaces: &[RuleId], expected: &[Reason]| {
+        let arguments = json!({ "rules": rules.join("\n"), "replaces": replaces });
+        expect("a", "submit_rule", arguments, expected);
+    };
+    use Reason::*;
+    expect("a", "submit_rule", json!({ "rule": ADD }), &[Arguments]);
+    expect("a", "remove_rule", json!({}), &[Arguments]);
+    // These could not change anything.
+    expect("a", "work_list", json!({ "rule": ADD }), &[]);
+    expect("a", "work_list", json!({ "entry": "?" }), &[]);
+    expect("a", "check", json!({ "rules": WRONG }), &[]);
+    expect("a", "check", json!({ "rules": "select" }), &[]);
+    submit(&["select sub"], &[], &[Format]);
+    submit(&["; nothing"], &[], &[Format]);
+    submit(&[SUB, WRONG], &[], &[Wrong]);
+    submit(&[CONSTANT], &[], &[]);
+    // The compiler calculates `ne` from `eq` and `xor`.
+    submit(&[EQ], &[], &[Breaks]);
+    expect("b", "submit_rule", json!({ "rules": SUB }), &[NotYours]);
+
+    submit(&[ADD], &[], &[]);
+    let add = entry(&run, "`add`").rules.remove(0).id;
+    let old = RuleId {
+        number: 0,
+        ..add.clone()
+    };
+    let other = RuleId {
+        name: "other".into(),
+        ..add.clone()
+    };
+    submit(&[ADD], &[], &[Names]);
+    submit(&[ADD], &[add.clone(), add.clone()], &[Names]);
+    submit(&[ADD], std::slice::from_ref(&old), &[Outdated]);
+    submit(&[SUB], std::slice::from_ref(&add), &[Uncovers]);
+    expect("a", "remove_rule", json!({ "rule": other }), &[NoSuchRule]);
+    expect("a", "remove_rule", json!({ "rule": add }), &[Uncovers]);
+    let several = json!({ "rules": SUB, "replaces": [add, other] });
+    expect("b", "submit_rule", several, &[NotYours, NoSuchRule]);
+    run.finish(&folder.join("rules")).unwrap();
+    submit(&[SUB], &[], &[Ended]);
+    drop(run);
+    resume(model, &folder);
+}
+
+/// What the generator says about all rules together. A missing copy has its own kind.
+#[test]
+fn the_log_says_if_a_copy_is_missing() {
+    let folder = folder("copies");
+    let run = start_alone(model("toyshort"), &folder);
+    let sum = "select branch_sum\n  (branch (eq (add $a $b) $a) @l)\n  \
+               ADD rd=$a -> $t rs=$b\n  CMP rs=$t rb=$a\n  BEQ target=@l";
+    let changed = submit(&run, "a", &[sum]);
+    assert!(changed.refused[0].contains("no rule copies"), "{changed:?}");
+    assert_eq!(reasons(&folder), [Reason::MissingCopy]);
+    let copy = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a";
+    let same_name = sum.replace("branch_sum", "Branch_sum");
+    let changed = submit(&run, "a", &[copy, sum, &same_name]);
+    assert!(changed.refused[0].contains("is also named"), "{changed:?}");
+    assert_eq!(reasons(&folder), [Reason::RuleSet]);
+    add(&run, "a", &[copy, sum]);
+    assert_eq!(reasons(&folder), []);
+}
+
+/// Each call and its answer are there, with what only the log says.
+#[test]
+fn the_log_has_everything() {
+    let model = model("toymin");
+    let folder = folder("log");
+    let run = start_alone(model, &folder);
+    let answer = add(&run, "a", &[ADD]);
+    let _ = run.call_json("b", "submit", &json!({ "text": 5 }));
+    let arguments = harness::tools::CheckArguments { rules: "?".into() };
+    let error = run.call("b", Call::Check(arguments)).unwrap_err();
+    let lines = fs::read_to_string(log(&folder)).unwrap();
+    let lines: Vec<Value> = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let events: Vec<_> = lines.iter().map(|line| &line["event"]).collect();
+    assert_eq!(events.len(), 8);
+    assert_eq!(events[0]["started"]["isa"], "toymin");
+    assert_eq!(events[2]["called"]["call"]["arguments"]["rules"], ADD);
+    assert_eq!(
+        (
+            &events[2]["called"]["agent"],
+            &events[3]["changed"]["added"]
+        ),
+        (&json!("a"), &json!([ADD]))
+    );
+    let answered = &events[4]["answered"];
+    assert_eq!(
+        (&answered["call"], &answered["answer"]["Ok"]),
+        (&json!(2), &json!(answer))
+    );
+    let proof = &answered["proofs"][0];
+    assert!(proof["milliseconds"].is_u64() && proof["tested"].as_str().unwrap().contains("passed"));
+    let malformed = &events[5]["malformed"];
+    assert_eq!(malformed["arguments"], r#"{"text":5}"#);
+    assert!(malformed["error"].as_str().unwrap().contains("`submit`"));
+    assert_eq!(events[7]["answered"]["answer"]["Err"], error);
+}
+
+#[test]
+fn the_runner_finds_its_own_events_again_and_no_agent_sees_them() {
+    let model = model("toymin");
+    let folder = folder("runner_events");
+    let run = start_alone(model, &folder);
+    let events = [
+        RunnerEvent::Began {
+            version: "secret".into(),
+            model: "secret".into(),
+            cache: "secret".into(),
+            variables: vec!["secret".into()],
+        },
+        RunnerEvent::Failed {
+            agent: "a".into(),
+            reason: "secret".into(),
+        },
+        RunnerEvent::Unpaused,
+    ];
+    run.record_runner(events[0].clone()).unwrap();
+    add(&run, "a", &[ADD]);
+    run.record_runner(events[1].clone()).unwrap();
+    let message = RunnerEvent::Message {
+        agent: "a".into(),
+        message: "secret".into(),
+    };
+    run.record_runner(message).unwrap();
+    drop(run);
+    let run = resume(model, &folder);
+    run.record_runner(events[2].clone()).unwrap();
+    assert_eq!(run.runner_events().unwrap(), events);
+    let name = &run.work_list().unwrap().entries[0].name;
+    for arguments in [json!({}), json!({ "entry": name })] {
+        let answer = run.call_json("a", "work_list", &arguments);
+        let answer = serde_json::to_string(&answer.unwrap()).unwrap();
+        assert!(!answer.contains("secret"), "{answer}");
+    }
+}

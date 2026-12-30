@@ -14,17 +14,18 @@ pub mod pseudo;
 pub mod registers;
 pub mod select;
 pub mod sequence;
+pub mod stack_pointer;
 pub mod test;
 mod text;
 pub mod tree;
 pub mod work_list;
 
-pub use check::{check, name as register_name, pool_address, unequal_inputs, unusable};
+pub use check::{check, label_of, name as register_name, pool_address, refusal, unusable};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
 
-use crate::{number::Number, operation::Operation};
+use crate::{number::Number, operation::Operation, paths::Failure, work_list::NoList};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuleSet {
@@ -41,6 +42,10 @@ pub struct Rule {
     /// The rule applies only if this is not 0.
     pub condition: Option<Number>,
     pub action: Action,
+    /// Whether the compiler may put the result `$dst` in the stack pointer. Only
+    /// the prover answers this, with `prover::mark`. Without an answer, the
+    /// generator refuses the rule.
+    pub moves_sp: Option<bool>,
 }
 
 /// A third kind, `combine`, is planned for improvements. "Combining" in
@@ -150,18 +155,67 @@ impl Slots {
 /// The name of the place for a pattern's value.
 pub const RESULT: &str = "dst";
 
+impl Rule {
+    /// Where the pattern's value goes, if it has one.
+    pub fn result(&self) -> Place {
+        match self.into {
+            Some(register) => Place::Fixed(register),
+            None => Place::Virtual(RESULT.into()),
+        }
+    }
+
+    /// [`Self::moves_sp`], for those that need the answer.
+    pub fn may_move_sp(&self) -> Result<bool, String> {
+        self.moves_sp.ok_or_else(|| {
+            let name = &self.name;
+            format!("the prover has not said whether `{name}` may move the stack pointer")
+        })
+    }
+}
+
 impl RuleSet {
     /// Reads a rule file. An error names the line.
     pub fn parse(model: &TargetModel, text: &str) -> Result<Self, String> {
-        let mut rules: Vec<Rule> = vec![];
-        for (line, rule) in parse::rules(model, text)? {
-            check(model, &rule).map_err(|e| format!("line {line}: {}: {e}", rule.name))?;
-            if rules.iter().any(|other| other.name == rule.name) {
-                return Err(format!("line {line}: two rules are named {}", rule.name));
+        let rules = Self::parse_with_lines(model, text).map_err(String::from)?;
+        Ok(Self {
+            rules: rules.into_iter().map(|(_, rule)| rule).collect(),
+        })
+    }
+
+    /// Reads a rule file, and returns each rule with its own part of the text.
+    /// Comments after a rule are left out. The error tells a rule that nobody can use from
+    /// a question about the target without an answer.
+    pub fn split(model: &TargetModel, text: &str) -> Result<Vec<(String, Rule)>, NoList> {
+        let rules = Self::parse_with_lines(model, text)?;
+        let lines: Vec<_> = text.lines().collect();
+        let starts: Vec<_> = rules.iter().map(|(line, _)| line - 1).collect();
+        let ends = starts.iter().copied().skip(1).chain([lines.len()]);
+        let parts = starts.iter().zip(ends).map(|(start, end)| {
+            let is_code = |line: &&str| !line.trim().is_empty() && !line.trim().starts_with(';');
+            let part = &lines[*start..end];
+            let last = part.iter().rposition(is_code).expect("it has a header");
+            part[..=last].join("\n")
+        });
+        Ok(parts.zip(rules.into_iter().map(|(_, rule)| rule)).collect())
+    }
+
+    /// Each rule with the line where it starts, counted from 1.
+    fn parse_with_lines(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, NoList> {
+        let mut rules: Vec<(usize, Rule)> = vec![];
+        for (line, rule) in parse::rules(model, text).map_err(NoList::Refused)? {
+            let explain = |error| format!("line {line}: {}: {error}", rule.name);
+            match refusal(model, &rule) {
+                Ok(None) => {}
+                Ok(Some(reason)) => return Err(NoList::Refused(explain(reason))),
+                Err(error) => return Err(Failure::about_target(explain(error)).into()),
             }
-            rules.push(rule);
+            if rules.iter().any(|(_, other)| other.name == rule.name) {
+                let error = format!("line {line}: two rules are named {}", rule.name);
+                return Err(NoList::Refused(error));
+            }
+            rules.push((line, rule));
         }
-        Ok(Self { rules })
+        Ok(rules)
     }
 }
 

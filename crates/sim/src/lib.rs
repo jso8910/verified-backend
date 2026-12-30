@@ -8,6 +8,7 @@
 //!
 //! The simulator uses the same specification as the generator, so it finds
 //! mistakes of the generator but not of the specification.
+mod interrupts;
 mod load;
 mod state;
 
@@ -24,18 +25,36 @@ use isa_abi::{
 use isa_spec::{
     evaluator::{EvalError, Fault, Runner, State as _, StepError},
     machine::{Machine, word_to_bits},
-    syntax::OperandNames,
+    semantic_matching::BitWord,
+    syntax::{OperandNames, ResolvedSyntax},
 };
 
+use interrupts::Interrupts;
 use load::Region;
 use state::{State, number};
 
-/// A program in memory. Each run starts from the same state.
-pub struct Program {
-    machine: Machine,
+/// A machine and an ABI that are checked, for any number of programs. Checking a
+/// large machine takes as long as 100,000 instructions or more.
+pub struct Simulator<'a> {
+    machine: &'a Machine,
     abi: Abi,
+    /// It has not run anything. Each run gets a copy, because making a new one
+    /// would check the machine again.
+    runner: Runner<'a>,
+    syntax: Option<&'a ResolvedSyntax<'a>>,
+}
+
+/// A program in memory. Each run starts from the same state.
+pub struct Program<'a> {
+    machine: &'a Machine,
+    abi: Abi,
+    /// See [`Simulator`].
+    runner: Runner<'a>,
+    syntax: Option<&'a ResolvedSyntax<'a>>,
     entry: u32,
-    /// The stack is the last one.
+    /// The first value of each register, by identifier.
+    registers: Vec<Option<BitWord>>,
+    /// Memory before the first instruction. The stack is the last one.
     regions: Vec<Region>,
     symbols: HashMap<String, u32>,
     /// Symbols that are places in the program, sorted.
@@ -47,8 +66,9 @@ pub struct Program {
 /// Calls functions of a program. It keeps the instructions that it has decoded,
 /// so it is faster than [`Program::call`] for many calls.
 pub struct Caller<'a> {
-    program: &'a Program,
+    program: &'a Program<'a>,
     runner: Runner<'a>,
+    are_interrupts: bool,
 }
 
 /// Memory-mapped, and accepts only stores of its own size.
@@ -124,6 +144,11 @@ pub enum Reason {
     /// The manual does not define the instruction if this holds, as it does.
     Undefined(String),
     StepLimit,
+    /// An [interrupt](Program::run_with_interrupts) found this stack pointer.
+    OutsideStack(u32),
+    /// An instruction left the stack pointer at an address that is not aligned as
+    /// the ABI requires, and that no call can leave.
+    UnalignedStack(u32),
     /// A called function ended the program.
     Exited(u32),
     /// A called function returned with another value in this register.
@@ -136,6 +161,12 @@ pub enum Reason {
 const CALLER_BYTES: u32 = 256;
 
 impl Caller<'_> {
+    /// Calls functions as [`Program::run_with_interrupts`] runs a program.
+    pub fn with_interrupts(mut self) -> Self {
+        self.are_interrupts = true;
+        self
+    }
+
     /// Like [`Program::call`].
     pub fn call(
         &mut self,
@@ -144,13 +175,44 @@ impl Caller<'_> {
         max_steps: u64,
     ) -> Result<Call, Failure> {
         let program = self.program;
-        program.call_with(&mut self.runner, address, arguments, max_steps)
+        let runner = &mut self.runner;
+        program.call_with(runner, self.are_interrupts, address, arguments, max_steps)
     }
 }
 
-impl Program {
-    pub fn load(machine: &Machine, abi: &Abi, file: &[u8]) -> Result<Self, String> {
-        load::load(machine, abi, file)
+impl<'a> Simulator<'a> {
+    /// Fails if the machine or the ABI is not valid.
+    pub fn new(machine: &'a Machine, abi: &Abi) -> Result<Self, String> {
+        let runner = Runner::new(machine)?;
+        abi.validate(&machine.isa)?;
+        Ok(Self {
+            machine,
+            abi: abi.clone(),
+            runner,
+            syntax: None,
+        })
+    }
+
+    /// Takes the syntax of this machine from the caller. Only the messages of
+    /// failures need it, and otherwise each of them prepares it again, which takes
+    /// seconds for a large machine. Nothing checks that it is of this machine: a
+    /// wrong one only makes the assembly in these messages wrong or missing.
+    pub fn with_syntax(self, syntax: &'a ResolvedSyntax<'a>) -> Self {
+        Self {
+            syntax: Some(syntax),
+            ..self
+        }
+    }
+
+    pub fn load(&self, file: &[u8]) -> Result<Program<'a>, String> {
+        load::load(self, file)
+    }
+}
+
+impl<'a> Program<'a> {
+    /// For a single program. [`Simulator::load`] is faster for more of them.
+    pub fn load(machine: &'a Machine, abi: &Abi, file: &[u8]) -> Result<Self, String> {
+        Simulator::new(machine, abi)?.load(file)
     }
 
     pub fn symbol(&self, name: &str) -> Option<u32> {
@@ -159,6 +221,17 @@ impl Program {
 
     /// Runs from the entry point until the program exits.
     pub fn run(&self, max_steps: u64) -> Result<Exit, Failure> {
+        self.run_to_exit(max_steps, false)
+    }
+
+    /// Like [`Self::run`], but as if interrupts came again and again, which overwrite
+    /// the memory below the stack pointer. A correct program does the same as without
+    /// them.
+    pub fn run_with_interrupts(&self, max_steps: u64) -> Result<Exit, Failure> {
+        self.run_to_exit(max_steps, true)
+    }
+
+    fn run_to_exit(&self, max_steps: u64, are_interrupts: bool) -> Result<Exit, Failure> {
         let mut state = State::new(self);
         state.set(self.machine.isa.pc, self.entry);
         // As after a call, so that the entry point can be a compiled function.
@@ -166,7 +239,9 @@ impl Program {
         let sp = self.stack_top - registers.return_address.pushed_bytes();
         state.set(registers.stack_pointer, sp);
         self.set_constants(&mut state);
-        let (status, steps) = self.steps(&mut self.runner(), &mut state, None, max_steps)?;
+        let interrupts = are_interrupts.then(|| Interrupts::new(self, &state));
+        let mut runner = self.runner.clone();
+        let (status, steps) = self.steps(&mut runner, &mut state, None, interrupts, max_steps)?;
         Ok(Exit {
             status: status.expect("only an exit stops the program"),
             output: state.output,
@@ -184,14 +259,11 @@ impl Program {
         }
     }
 
-    fn runner(&self) -> Runner<'_> {
-        Runner::new(&self.machine).expect("the machine is valid")
-    }
-
     pub fn caller(&self) -> Caller<'_> {
         Caller {
             program: self,
-            runner: self.runner(),
+            runner: self.runner.clone(),
+            are_interrupts: false,
         }
     }
 
@@ -208,6 +280,7 @@ impl Program {
     fn call_with(
         &self,
         runner: &mut Runner,
+        are_interrupts: bool,
         address: u32,
         arguments: &[u32],
         max_steps: u64,
@@ -249,7 +322,9 @@ impl Program {
         kept.push((registers.stack_pointer, return_sp));
         let stack = state.bytes_at(return_sp).to_vec();
 
-        let (status, steps) = self.steps(runner, &mut state, Some(return_address), max_steps)?;
+        let interrupts = are_interrupts.then(|| Interrupts::new(self, &state));
+        let stop = Some(return_address);
+        let (status, steps) = self.steps(runner, &mut state, stop, interrupts, max_steps)?;
         let fail = |reason| Err(self.failure(reason, &state, steps));
         if let Some(status) = status {
             return fail(Reason::Exited(status));
@@ -286,8 +361,10 @@ impl Program {
         runner: &mut Runner,
         state: &mut State,
         stop: Option<u32>,
+        mut interrupts: Option<Interrupts>,
         max_steps: u64,
     ) -> Result<(Option<u32>, u64), Failure> {
+        let mut last_sp = state.get(self.abi.registers.stack_pointer);
         for steps in 0..=max_steps {
             if let Some(status) = state.exit_status() {
                 return Ok((Some(status), steps));
@@ -309,12 +386,29 @@ impl Program {
                 }
                 Err(error) => Some(self.reason(error)),
             };
-            if let Some(reason) = reason {
+            let sp = state.get(self.abi.registers.stack_pointer);
+            let reason = reason.or_else(|| self.unaligned_stack(last_sp, sp));
+            last_sp = sp;
+            let interrupted = || interrupts.as_mut()?.step(self, state).err();
+            if let Some(reason) = reason.or_else(interrupted) {
                 state.set(self.machine.isa.pc, pc);
                 return Err(self.failure(reason, state, steps));
             }
         }
         Err(self.failure(Reason::StepLimit, state, max_steps))
+    }
+
+    /// Whether an instruction that changed the stack pointer from `last` to `sp` broke
+    /// its alignment. Every step keeps it, not only a finished frame, because an
+    /// interrupt can come between two steps.
+    ///
+    /// If a call pushes the return address, the stack pointer is that far below an
+    /// aligned address, until the called function moves it to an aligned one.
+    fn unaligned_stack(&self, last: u32, sp: u32) -> Option<Reason> {
+        let is_aligned = |sp: u32| sp.is_multiple_of(self.abi.stack_alignment);
+        let pushed = self.abi.registers.return_address.pushed_bytes();
+        let is_after_push = is_aligned(sp.wrapping_add(pushed)) && (sp == last || is_aligned(last));
+        (!is_aligned(sp) && !is_after_push).then_some(Reason::UnalignedStack(sp))
     }
 
     fn reason(&self, error: StepError) -> Reason {
@@ -375,7 +469,14 @@ impl Program {
         let decoder = self.machine.decoder().ok()?;
         let bytes = &bytes[..bytes.len().min(decoder.max_bytes())];
         let bits = decoder.decode(bytes).ok()?.bits;
-        let syntax = self.machine.syntax.resolve(&self.machine.isa).ok()?;
+        let resolved;
+        let syntax = match self.syntax {
+            Some(syntax) => syntax,
+            None => {
+                resolved = self.machine.syntax.resolve(&self.machine.isa).ok()?;
+                &resolved
+            }
+        };
         let instruction = syntax.decode(number(&bits), bits.len()).ok()?;
         let register = |number: u32| {
             let mut roles = self.abi.registers.roles.iter();
@@ -422,6 +523,8 @@ impl fmt::Display for Reason {
                 write!(f, "the manual does not define the instruction if {case}")
             }
             Self::StepLimit => f.write_str("the program did not finish"),
+            Self::OutsideStack(sp) => write!(f, "the stack pointer {sp:#x} is outside the stack"),
+            Self::UnalignedStack(sp) => write!(f, "the stack pointer {sp:#x} is not aligned"),
             Self::Exited(status) => write!(f, "the function exited with status {status}"),
             Self::Register(name) => write!(f, "the function did not restore {name}"),
             Self::Stack(address) => {

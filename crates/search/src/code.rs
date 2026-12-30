@@ -15,6 +15,7 @@ use isa_spec::{
 };
 use model::{
     TargetModel,
+    places::selector,
     sequence::{RequirementKind, Semantics},
 };
 
@@ -423,10 +424,6 @@ pub fn bytes(
             (value >> (8 * position)) as u8,
         )
     })
-}
-
-pub fn selector(register: ArchitecturalRegister) -> BitWord {
-    BitWord::new(register.identifier.into(), register.identifier_width.into())
 }
 
 impl Step {

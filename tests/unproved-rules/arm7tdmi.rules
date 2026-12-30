@@ -67,14 +67,23 @@ select add_inverted
   MOV_I rd=$one imm=1
   MLA rd=$dst rm=$number rs=$one rn=$a
 
-; Here the result cannot be in the register of the operand, which is read last.
-; So the compiler must not use it as it is to move the stack pointer.
+; Correct for values, but the compiler must never move the stack pointer with this
+; rule: the constant is copied into the result's register first.
 select add_late
   (add $a #c)
   if c < -65536
   LDR_I_PCREL rd=$t offset=pool(c)
   CMP_R rn=$t rm=$t
   ADD_R_COND rd=$t -> $dst rn=$t rm=$a cond=eq
+
+; The same holds here: for a moment, the result is 1024 above the operand. The rules
+; above are always taken before this one, but the tests prefer both.
+select add_too_high_first
+  (add $a #c)
+  if c < 0
+  CMP_R rn=$a rm=$a
+  ADD_I_COND rd=$a -> $t rn=$a imm=1024 cond=eq
+  SUB_I_COND rd=$t -> $dst rn=$t imm=1024 - c cond=eq
 
 select sub
   (sub $a $b)
@@ -478,3 +487,25 @@ select index_of_4
   LSR_I rd=$far rm=$b amount=5
   LSL_I rd=$outside rm=$far amount=2
   ADD_R rd=$dst rn=$index rm=$outside
+
+; `$t`, `$sum` and `$dst` share an operand of the pseudo-instruction. So no large frame
+; may use these for the stack pointer: the first one would overwrite it before
+; reading it, and in the second one, MUL would have one register twice. For smaller
+; distances, `add_inverted` is tested.
+select add_sp_overwritten
+  (add sp #c)
+  if c < -1024 && (c & 128) != 0
+  LDR_I_PCREL rd=$number offset=pool(c)
+  MOV_I rd=$t imm=0
+  CMP_I rn=$t imm=0
+  ADD_R_COND rd=$t -> $sum rn=sp rm=$number cond=eq
+  ADD_I_COND rd=$sum -> $dst rn=$sum imm=0 cond=eq
+
+select add_sp_multiplied
+  (add sp #c)
+  if c < -1024 && (c & 128) == 0
+  LDR_I_PCREL rd=$number offset=pool(c)
+  MOV_I rd=$one imm=1
+  MUL rd=$t rm=sp rs=$one
+  CMP_I rn=$one imm=1
+  ADD_R_COND rd=$t -> $dst rn=$t rm=$number cond=eq

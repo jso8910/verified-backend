@@ -7,14 +7,14 @@ use std::collections::BTreeSet;
 
 use isa_abi::elf::Formula;
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
-use model::{Destination, InstructionModel, TargetModel, Write};
+use model::{InstructionModel, TargetModel, Write};
 use rules::{
-    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, check, number::Number,
-    pool_address, select::holds_numbers, unusable,
+    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, label_of, number::Number,
+    pool_address, refusal, select::holds_numbers, unusable,
 };
 
 use crate::{
-    numbers::{Template, literals, named_numbers, parts, templates},
+    numbers::{Template, all_of, literals, named_numbers, parts, templates},
     pattern::{CONSTANTS, Kind, LABEL, Pattern, REGISTERS, SYMBOL, Shape},
     trial::Trials,
 };
@@ -100,42 +100,33 @@ pub fn implicit_reads(
 
 /// What an instruction can be compared with, or `None` if no pattern of one
 /// operation can be the same.
-pub fn kind(model: &TargetModel, form: usize, position: Position) -> Option<Kind> {
+pub fn kind(model: &TargetModel, form: usize, position: Position) -> Result<Option<Kind>, String> {
     let facts = &model.instructions[form];
     // Nobody knows what is in them, unless an earlier instruction wrote it.
     let is_unknown =
         position != Position::SecondOfTwo && implicit_reads(model, form).next().is_some();
     let mut kinds = model.syntax.forms[form].operands.iter();
     let is_skipped = kinds.any(|operand| {
-        // Rules cannot name lists. An explicit rotation is another encoding of a
-        // number, which the form without one has too.
-        matches!(
-            operand.operand.kind,
-            OperandKind::RegisterList | OperandKind::ExplicitRotation { .. }
-        )
+        // This is another encoding of a number, which the form without one has too.
+        matches!(operand.operand.kind, OperandKind::ExplicitRotation { .. })
     });
-    if is_unknown || is_skipped || unusable(model, form).is_some() {
-        return None;
+    if is_unknown || is_skipped || unusable(model, form)?.is_some() {
+        return Ok(None);
     }
-    match (&facts.transfer, &facts.memory[..]) {
+    Ok(match (&facts.transfer, &facts.memory[..]) {
         (Some(_), []) => label(facts).map(|_| Kind::Branch),
         (None, []) => Some(Kind::Value),
         (None, [memory]) if memory.write => Some(Kind::Store),
         (None, [_]) if pool(model, form).is_some() => Some(Kind::Value),
         (None, [_]) => Some(Kind::Load),
         _ => None,
-    }
+    })
 }
 
 /// The operand with the target of a conditional jump.
 pub fn label(facts: &InstructionModel) -> Option<usize> {
     let transfer = facts.transfer.as_ref()?;
-    match transfer.target {
-        Destination::Label(target) | Destination::Absolute(target) if transfer.conditional => {
-            Some(target)
-        }
-        _ => None,
-    }
+    label_of(transfer).ok().filter(|_| transfer.conditional)
 }
 
 /// The operand that points to a word near the code.
@@ -292,7 +283,8 @@ fn between(model: &TargetModel, form: usize, index: usize) -> Vec<Option<Place>>
 
 /// Gives `keep` a rule for each pattern that one instruction of a form may do, with
 /// the pattern's number. All patterns have this shape. Without `trials`, it keeps
-/// every one. Returns how many choices of operands there were.
+/// every one. Returns how many choices of operands there were. An error means that a
+/// question about the target has no answer.
 pub fn rules(
     model: &TargetModel,
     form: usize,
@@ -300,9 +292,11 @@ pub fn rules(
     patterns: &[(usize, &Pattern)],
     mut trials: Option<&mut Trials>,
     keep: &mut impl FnMut(usize, Rule),
-) -> usize {
-    if kind(model, form, Position::Only) != Some(shape.kind) {
-        return 0;
+) -> Result<usize, String> {
+    let name = &model.syntax.forms[form].form.name;
+    let explain = |error| format!("{name}: {error}");
+    if kind(model, form, Position::Only).map_err(explain)? != Some(shape.kind) {
+        return Ok(0);
     }
     let operands = 0..model.syntax.forms[form].operands.len();
     let choices: Vec<_> = operands
@@ -313,19 +307,20 @@ pub fn rules(
         let used = chosen.iter().fold(0, |used, choice| used | choice.uses);
         let wanted = needed(shape) & !Name::Memory.bit();
         if used != wanted || !has_result(shape, chosen) {
-            return;
+            return Ok(());
         }
         let step = Step {
             form,
             operands: chosen.iter().map(|c| c.operand.clone()).collect(),
         };
         // The ISA can refuse a number that the operand has bits for.
-        if holds_numbers(model, &step, None) != Ok(true) {
-            return;
+        if !holds_numbers(model, &step, None).map_err(explain)? {
+            return Ok(());
         }
         count += 1;
-        let mut conditions = chosen.iter().filter_map(|c| c.template.as_ref());
-        let condition = conditions.find_map(|(_, template)| template.condition.clone());
+        let templates = chosen.iter().filter_map(|c| c.template.as_ref());
+        let conditions = templates.filter_map(|(_, template)| template.condition.clone());
+        let condition = all_of(conditions);
         // The assembler and linker fill in addresses, which only the tester does.
         let has_address = chosen
             .iter()
@@ -340,36 +335,38 @@ pub fn rules(
             let Node::Operation(operation, _) = pattern.node else {
                 unreachable!("every pattern is an operation");
             };
-            let form = &model.syntax.forms[form].form.name;
             let rule = Rule {
-                name: format!("{}_{}", operation.name(), form.to_lowercase()),
+                name: format!("{}_{}", operation.name(), name.to_lowercase()),
                 pattern: pattern.node.clone(),
                 into: None,
                 condition: condition.clone(),
                 action: Action::Select(vec![step.clone()]),
+                moves_sp: None,
             };
-            if check(model, &rule).is_ok() {
+            if refusal(model, &rule).map_err(explain)?.is_none() {
                 keep(index, rule);
             }
         }
-    });
-    count
+        Ok(())
+    })?;
+    Ok(count)
 }
 
-/// Calls `visit` with every combination of one choice for each operand.
+/// Calls `visit` with every combination of one choice for each operand, until it fails.
 pub fn combine<'c>(
     choices: &'c [Vec<Choice>],
     chosen: &mut Vec<&'c Choice>,
-    visit: &mut impl FnMut(&[&'c Choice]),
-) {
+    visit: &mut impl FnMut(&[&'c Choice]) -> Result<(), String>,
+) -> Result<(), String> {
     let Some(next) = choices.get(chosen.len()) else {
         return visit(chosen);
     };
     for choice in next {
         chosen.push(choice);
-        combine(choices, chosen, visit);
+        combine(choices, chosen, visit)?;
         chosen.pop();
     }
+    Ok(())
 }
 
 /// Whether exactly one operand gets the result, if the pattern has one.
@@ -380,13 +377,17 @@ pub fn has_result(shape: Shape, chosen: &[&Choice]) -> bool {
 
 #[cfg(test)]
 pub mod tests {
+    use isa_spec::instruction_semantics::{Effect, derived_value, read_register};
     use rules::{
+        RuleSet,
         number::Constants,
         test::{Failure, test},
+        work_list::{NoList, WorkList},
     };
+    use toy_isas::rejected::with_unknown_guards;
 
     use super::*;
-    use crate::pattern::patterns;
+    use crate::pattern::{by_shape, patterns};
 
     /// Such rules are left out on purpose.
     pub fn shifts_only_by_0(model: &TargetModel, pattern: &Pattern, rule: &Rule) -> bool {
@@ -403,19 +404,12 @@ pub mod tests {
         let model = TargetModel::derive(&isa.0, &isa.1).unwrap();
         let patterns = patterns();
         let mut trials = Trials::new(&model);
-        let mut shapes: Vec<_> = patterns.iter().map(|pattern| pattern.shape).collect();
-        shapes.dedup();
         let mut tested = 0;
         for form in 0..model.syntax.forms.len() {
-            for (index, shape) in shapes.iter().enumerate() {
-                if shapes[..index].contains(shape) {
-                    continue;
-                }
-                let same = patterns.iter().enumerate();
-                let same: Vec<_> = same.filter(|(_, p)| p.shape == *shape).collect();
+            for (shape, same) in by_shape(&patterns) {
                 let mut kept = vec![];
                 let mut keep = |index, rule: Rule| kept.push((index, rule));
-                rules(&model, form, *shape, &same, Some(&mut trials), &mut keep);
+                rules(&model, form, shape, &same, Some(&mut trials), &mut keep).unwrap();
                 let mut check = |index: usize, rule: Rule| {
                     let is_useless = shifts_only_by_0(&model, &patterns[index], &rule);
                     if kept.contains(&(index, rule.clone())) {
@@ -430,7 +424,7 @@ pub mod tests {
                         "{answer:?} {text}"
                     );
                 };
-                rules(&model, form, *shape, &same, None, &mut check);
+                rules(&model, form, shape, &same, None, &mut check).unwrap();
             }
         }
         assert!(tested > 5000, "{tested}");
@@ -443,5 +437,88 @@ pub mod tests {
         check((toy_isas::toyshort::machine(), toy_isas::toyshort::abi()));
         // It can replace a register that never changes.
         check((toy_isas::toymixed::machine(), toy_isas::toymixed::abi()));
+    }
+
+    /// Every candidate for one instruction with two registers and a result.
+    fn all(model: &TargetModel, name: &str, trials: Option<&mut Trials>) -> Vec<(usize, Rule)> {
+        let mut forms = model.syntax.forms.iter();
+        let form = forms.position(|form| form.form.name == name).unwrap();
+        let patterns = patterns();
+        let shapes = by_shape(&patterns);
+        let wanted = |shape: &Shape| {
+            (shape.kind, shape.registers) == (Kind::Value, 2)
+                && (shape.constants, shape.has_symbol) == (0, false)
+        };
+        let (shape, same) = shapes.iter().find(|(shape, _)| wanted(shape)).unwrap();
+        let mut kept = vec![];
+        let mut keep = |index, rule| kept.push((index, rule));
+        rules(model, form, *shape, same, trials, &mut keep).unwrap();
+        kept
+    }
+
+    #[test]
+    fn keeps_what_it_cannot_run() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let mut model = TargetModel::derive(&machine, &abi).unwrap();
+        let every = all(&model, "ADD", None);
+        let mut forms = model.syntax.forms.iter();
+        let add = forms.find(|form| form.form.name == "ADD").unwrap();
+        let name = add.instruction.name.clone();
+        assert!(all(&model, "ADD", Some(&mut Trials::new(&model))).len() < every.len());
+
+        // The evaluator refuses the first before it runs. The second reads the register
+        // with the number that it has calculated, and no register has such a number.
+        let broken = [false, true].map(|is_run| {
+            let mut machine = machine.clone();
+            let mut instructions = machine.isa.instructions.iter_mut();
+            let add = instructions.find(|i| i.name == name).unwrap();
+            let [Effect::WriteRegister { value, .. }] = &mut add.effects[..] else {
+                panic!("it only writes its result");
+            };
+            *value = match is_run {
+                true => read_register(value.clone(), 32),
+                false => derived_value("missing"),
+            };
+            machine
+        });
+        for machine in &broken {
+            model.machine = machine;
+            assert_eq!(all(&model, "ADD", Some(&mut Trials::new(&model))), every);
+        }
+    }
+
+    /// No answer about the target is not the same as "no".
+    #[test]
+    fn questions_without_an_answer_are_errors() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let good = TargetModel::derive(&machine, &abi).unwrap();
+        let mut forms = good.syntax.forms.iter();
+        let load = forms.position(|form| form.form.name == "LW").unwrap();
+        // Nobody knows if this one loads.
+        let instruction = with_unknown_guards(good.syntax.forms[load].instruction);
+        let mut model = TargetModel::derive(&machine, &abi).unwrap();
+        model.syntax.forms[load].instruction = &instruction;
+        let error = crate::candidates(&model, &patterns()).unwrap_err();
+        assert_eq!(error, "LW: no derived value missing");
+
+        // The same for the check of a rule and for the work list.
+        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+        let set = RuleSet::parse(&good, text).unwrap();
+        let uses_it = |rule: &&Rule| rule.steps().iter().any(|step| step.form == load);
+        let rule = set.rules.iter().find(uses_it).unwrap();
+        assert_eq!(refusal(&good, rule), Ok(None));
+        let error = "no derived value missing".to_owned();
+        assert_eq!(refusal(&model, rule), Err(error));
+        assert!(WorkList::new(&model, &set).is_err());
+
+        // It is no mistake of the rules, and no question of time.
+        let error = "LW: no derived value missing".to_owned();
+        let list = WorkList::decided(&model, &set);
+        assert_eq!(list.unwrap_err(), NoList::Failed(error));
+        let read = RuleSet::split(&model, text).unwrap_err();
+        assert!(
+            matches!(&read, NoList::Failed(error) if error.ends_with(": no derived value missing")),
+            "{read:?}"
+        );
     }
 }

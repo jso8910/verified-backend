@@ -9,15 +9,16 @@ use std::{
 use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, Node, Rule, RuleSet,
-    check::unusable,
-    compiler::{Answer, Compiler, Free, Register, Stage, Tree, Undecided},
+    check::{unequal_inputs, unusable},
+    compiler::{Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
-    paths::name as constant_name,
+    paths::{Failure, name as constant_name},
     registers::Registers,
 };
 
@@ -55,6 +56,8 @@ pub struct Entry {
     /// Every pattern for any registers or constants for which one rule helps here.
     #[serde(skip)]
     pub served_by: Vec<String>,
+    #[serde(skip)]
+    root: Root,
 }
 
 /// Whether one or two instructions do the same as an operation. This says nothing
@@ -87,7 +90,16 @@ pub enum SearchState {
     Undecided,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// What a rule has in common with every entry that it is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Root {
+    /// The outermost operation.
+    operation: Operation,
+    /// The condition of a branch or a `select`: the first of [`related`].
+    comparison: Option<Comparison>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Section {
     /// Operations that LLVM cannot replace by others.
@@ -125,7 +137,43 @@ pub struct Instruction {
     pub reason: String,
 }
 
+impl Root {
+    fn new(operation: Operation, condition: Option<Comparison>) -> Self {
+        let kind = |comparison| related(comparison).into_iter().min();
+        Self {
+            operation,
+            comparison: condition.and_then(kind),
+        }
+    }
+
+    fn of(pattern: &Node) -> Option<Self> {
+        let Node::Operation(operation, operands) = pattern else {
+            return None;
+        };
+        let condition = match (operation, operands.first()) {
+            (
+                Operation::Branch | Operation::Select,
+                Some(Node::Operation(Operation::Compare(comparison), _)),
+            ) => Some(*comparison),
+            _ => None,
+        };
+        Some(Self::new(*operation, condition))
+    }
+}
+
 impl Entry {
+    /// Whether the rule is for this entry: it has the same outermost operation, and for
+    /// a branch or a `select` the same kind of comparison. One rule can be for several
+    /// entries, and need not cover any of them.
+    pub fn is_for(&self, rule: &Rule) -> bool {
+        Root::of(&rule.pattern) == Some(self.root)
+    }
+
+    /// The outermost operation of the rules for it.
+    pub fn operation(&self) -> Operation {
+        self.root.operation
+    }
+
     /// Whether the compiler would fail for some program.
     pub fn is_error(&self) -> bool {
         match self.state {
@@ -190,6 +238,16 @@ fn related(comparison: Comparison) -> [Comparison; 4] {
 fn related_operations(comparison: Comparison) -> impl Iterator<Item = Operation> {
     let all: BTreeSet<_> = related(comparison).into();
     all.into_iter().map(Operation::Compare)
+}
+
+/// Which comparisons an entry for a branch or a `select` is about.
+fn one_is_enough(comparison: Comparison) -> String {
+    let names = related_operations(comparison).map(|o| format!("`{}`", o.name()));
+    let names: Vec<_> = names.collect();
+    format!(
+        "For {}. A rule for one of them is enough.",
+        names.join(", ")
+    )
 }
 
 /// Whether the legalizer replaces this operation if there is no rule for it.
@@ -264,6 +322,22 @@ impl Need {
         }
     }
 
+    fn root(&self) -> Root {
+        let operation = |operation| Root::new(operation, None);
+        match self {
+            Self::Constant | Self::Symbol => operation(Operation::Value),
+            Self::Operation(wanted) => operation(*wanted),
+            Self::Select(wanted) => Root::new(Operation::Select, Some(*wanted)),
+            Self::Branch(wanted) => Root::new(Operation::Branch, Some(*wanted)),
+            // All tasks of an entry do the same with different registers or constants.
+            Self::Frame(tasks) => match tasks.first().map(|task| &task.tree) {
+                Some(Tree::Operation(wanted, _)) => operation(*wanted),
+                Some(Tree::Value(_)) => operation(Operation::Copy),
+                _ => operation(Operation::Value),
+            },
+        }
+    }
+
     /// The program that needs it, with any registers.
     fn programs(&self) -> Vec<Tree> {
         let register = |index| Tree::Value(Register::Virtual(index));
@@ -333,8 +407,8 @@ impl Wants<'_> {
     fn add(&mut self, section: Section, need: Need, name: &str, pattern: &str, comment: &str) {
         let served_by = need.patterns();
         self.wanted.push(Wanted {
-            need,
             entry: Entry {
+                root: need.root(),
                 name: name.into(),
                 section,
                 is_required: section != Section::Optional,
@@ -345,6 +419,7 @@ impl Wants<'_> {
                 search: (section != Section::Frame).then(Search::default),
                 served_by,
             },
+            need,
         });
     }
 
@@ -381,14 +456,13 @@ impl Wants<'_> {
             let compare = Operation::Compare(comparison);
             let name = format!("a branch on `{}`", compare.name());
             let pattern = format!("(branch {} @l)", general(compare));
-            let comment =
-                "A rule for the opposite comparison is enough, also with swapped operands.";
+            let comment = one_is_enough(comparison);
             self.add(
                 Section::Core,
                 Need::Branch(comparison),
                 &name,
                 &pattern,
-                comment,
+                &comment,
             );
         }
     }
@@ -421,12 +495,13 @@ impl Wants<'_> {
             let compare = Operation::Compare(comparison);
             let name = format!("`select` on `{}`", compare.name());
             let pattern = format!("(select {} $c $d)", general(compare));
+            let comment = format!("{} {has_branch}", one_is_enough(comparison));
             self.add(
                 Section::Optional,
                 Need::Select(comparison),
                 &name,
                 &pattern,
-                has_branch,
+                &comment,
             );
         }
     }
@@ -658,9 +733,10 @@ impl Wants<'_> {
                     if borrowed.is_empty() {
                         "The instructions may need one other register."
                     } else {
-                        "The instructions must not need another register. For a far jump, there \
-                         must be some that change nothing that can be in use, such as flags \
-                         between the instructions of another rule."
+                        "The instructions must not need another register. The compiler also does \
+                         this around a jump that is too far for one instruction. Flags that a \
+                         rule passes from one instruction to the next can be in use there, so at \
+                         least one rule for each distance must not change them."
                     }
                 );
                 self.frame(&name, &pattern, &comment, tasks);
@@ -719,8 +795,8 @@ impl Wants<'_> {
             free: Free::Only(others.to_vec(), Stage::AfterExpansion),
         });
         let comment = "A jump that is too far for one instruction needs it. The instructions may \
-                       need one other register. They must not change what can be in use, such as \
-                       flags between the instructions of another rule.";
+                       need one other register. Flags that a rule passes from one instruction to \
+                       the next can be in use there, so at least one rule must not change them.";
         let tasks = tasks.collect();
         self.frame("the address of a far jump", "(value @s)", comment, tasks);
     }
@@ -923,23 +999,7 @@ impl<'a> Review<'a> {
         index: usize,
         mut is_decided: impl FnMut(&Answer, &str, &[String]) -> Result<(), String>,
     ) -> Result<(), String> {
-        let rule = self.compiler.rules().nth(index).expect("it is in the list");
-        let mut registers = vec![];
-        rule.pattern.visit(&mut |node| {
-            if let Node::Register(name) = node {
-                let name = format!("${name}");
-                if !registers.contains(&name) {
-                    registers.push(name);
-                }
-            }
-        });
-        let mut choices = vec![vec![]];
-        choices.extend(registers.iter().map(|name| vec![name.clone()]));
-        if registers.len() > 1 {
-            choices.push(registers);
-        }
-        for known in choices {
-            let (tree, constants) = self.compiler.program(index, &known)?;
+        for (tree, constants) in programs_of(self.compiler, index)? {
             let answer = self.select(tree, constants.len())?;
             is_decided(&answer, "", &constants)?;
         }
@@ -990,16 +1050,136 @@ impl<'a> Review<'a> {
     }
 }
 
+/// The programs that a rule is for, with the names of their constants: any registers as
+/// its operands, or constants instead of one or all of them.
+fn programs_of(compiler: &Compiler, index: usize) -> Result<Vec<(Tree, Vec<String>)>, String> {
+    let rule = compiler.rules().nth(index).expect("it is in the list");
+    let mut registers = vec![];
+    rule.pattern.visit(&mut |node| {
+        if let Node::Register(name) = node {
+            let name = format!("${name}");
+            if !registers.contains(&name) {
+                registers.push(name);
+            }
+        }
+    });
+    let mut choices = vec![vec![]];
+    choices.extend(registers.iter().map(|name| vec![name.clone()]));
+    if registers.len() > 1 {
+        choices.push(registers);
+    }
+    let programs = choices.iter().map(|known| compiler.program(index, known));
+    programs.collect()
+}
+
+/// Rewrites that surely lead back to each other, so the compiler never finishes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cycle {
+    /// The names of the rules, each one once, in the order in which they lead to each
+    /// other.
+    pub rules: Vec<String>,
+    /// An operation for which this happens: the pattern of this rule, and values for its
+    /// constants, if it has some.
+    pub start: String,
+    pub values: Option<String>,
+}
+
+/// Follows every rewrite, also those for operations that nothing covers yet. Rewrites
+/// that may end are not in the answer, however long they take: the list calls such an
+/// entry undecided, and some of them never end either.
+pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
+    let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
+    let mut cycles: Vec<Cycle> = vec![];
+    for (index, rule) in compiler.rules().enumerate() {
+        if !matches!(rule.action, Action::Rewrite(_)) {
+            continue;
+        }
+        for (tree, constants) in programs_of(&compiler, index).map_err(NoList::Refused)? {
+            let Some(Endless { cycle, example }) =
+                compiler.endless(tree, constants.len(), rule.into)
+            else {
+                continue;
+            };
+            let mut seen = BTreeSet::new();
+            let mut rules = cycle;
+            rules.retain(|name| seen.insert(name.clone()));
+            let is_known = |old: &Cycle| old.rules.iter().cloned().collect::<BTreeSet<_>>() == seen;
+            if !cycles.iter().any(is_known) {
+                cycles.push(Cycle {
+                    rules,
+                    start: rule.name.clone(),
+                    values: values_of(&constants, &example),
+                });
+            }
+        }
+    }
+    match compiler.failure() {
+        Some(failure) => Err(failure.into()),
+        None => Ok(cycles),
+    }
+}
+
+/// Why there is no list that says for sure what the rules cover, or why nobody can use
+/// the text of some rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoList {
+    /// The time for a question to the solver ran out. This says nothing about the rules.
+    NoAnswer(String),
+    /// A question has no answer for another reason, so the solver or this tool has a
+    /// problem. This says nothing about the rules either.
+    Failed(String),
+    /// No compiler can use these rules.
+    Refused(String),
+}
+
+impl From<Failure> for NoList {
+    fn from(failure: Failure) -> Self {
+        match failure.is_late {
+            true => Self::NoAnswer(failure.error),
+            false => Self::Failed(failure.error),
+        }
+    }
+}
+
+impl From<NoList> for String {
+    fn from(why: NoList) -> Self {
+        match why {
+            NoList::NoAnswer(error) | NoList::Failed(error) | NoList::Refused(error) => error,
+        }
+    }
+}
+
 impl WorkList {
+    /// If a question to the solver has no answer, this is an error, or the entry that it
+    /// is about has the error as its problem.
     pub fn new(model: &TargetModel, rules: &RuleSet) -> Result<Self, String> {
-        let compiler = Compiler::new(model, rules)?;
+        Self::of(&Compiler::new(model, rules)?)
+    }
+
+    /// The same list, but only if every question to the solver had an answer. Otherwise,
+    /// an entry could look open or broken only because the computer was busy.
+    pub fn decided(model: &TargetModel, rules: &RuleSet) -> Result<Self, NoList> {
+        let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
+        Self::decided_by(&compiler)
+    }
+
+    fn decided_by(compiler: &Compiler) -> Result<Self, NoList> {
+        let list = Self::of(compiler);
+        match compiler.failure() {
+            Some(failure) => Err(failure.into()),
+            None => list.map_err(NoList::Refused),
+        }
+    }
+
+    fn of(compiler: &Compiler) -> Result<Self, String> {
+        let model = compiler.model;
         let review = Review {
-            compiler: &compiler,
-            is_used: &vec![true; rules.rules.len()],
+            compiler,
+            is_used: &vec![true; compiler.rules().count()],
         };
         let mut undecided = BTreeMap::new();
         let mut entries = vec![];
-        for wanted in Wants::all(&compiler) {
+        for wanted in Wants::all(compiler) {
             let (state, problem) = review.state(&wanted, &mut undecided);
             entries.push(Entry {
                 state,
@@ -1015,24 +1195,35 @@ impl WorkList {
         warnings.extend(undecided);
         let forms = model.syntax.forms.iter().enumerate();
         let instructions = forms.filter_map(|(index, form)| {
-            let reason = unusable(model, index);
+            let reason = match unusable(model, index) {
+                Ok(reason) => reason,
+                Err(error) => {
+                    let error = format!("{}: {error}", form.form.name);
+                    return Some(Err(compiler.fail(Failure::about_target(error))));
+                }
+            };
+            let pairs = form.distinct.iter();
+            let mut care = pairs.filter_map(|pair| unequal_inputs(model, index, *pair));
+            let mut care = Vec::from_iter(care.next());
             let cases = form.encoding.undefined.iter().map(|case| &*case.reason);
             let cases: Vec<_> = cases.collect();
-            let care = format!(
-                "the manual does not define it if {}",
-                cases.join(", or if ")
-            );
-            Some(Instruction {
+            if !cases.is_empty() {
+                care.push(format!(
+                    "the manual does not define it if {}",
+                    cases.join(", or if ")
+                ));
+            }
+            Some(Ok(Instruction {
                 name: form.form.name.clone(),
                 is_usable: reason.is_none(),
-                reason: reason.or((!cases.is_empty()).then_some(care))?,
-            })
+                reason: reason.or((!care.is_empty()).then(|| care.join(". Also, ")))?,
+            }))
         });
         Ok(Self {
             isa: model.machine.name.clone(),
             entries,
             warnings,
-            instructions: instructions.collect(),
+            instructions: instructions.collect::<Result<_, String>>()?,
             refused: None,
         })
     }
@@ -1237,7 +1428,8 @@ fn needed(compiler: &Compiler) -> Result<Vec<bool>, String> {
             };
             !entry.is_error()
         });
-        compiler.failure().map_or(Ok(is_complete), Err)
+        let failure = compiler.failure();
+        failure.map_or(Ok(is_complete), |failure| Err(failure.error))
     };
     if !is_complete(&is_used)? {
         return Err("the rules do not cover every required entry".into());
@@ -1306,6 +1498,18 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn says_which_comparisons_an_entry_is_for() {
+        for (comparison, names) in COMPARISONS.into_iter().zip([
+            "`eq`, `ne`",
+            "`ltu`, `leu`, `gtu`, `geu`",
+            "`lts`, `les`, `gts`, `ges`",
+        ]) {
+            let expected = format!("For {names}. A rule for one of them is enough.");
+            assert_eq!(one_is_enough(comparison), expected);
+        }
+    }
+
     /// A question that runs out of time must not look like a missing rule, neither
     /// for all rules together nor while they are left out one by one.
     #[test]
@@ -1313,7 +1517,11 @@ mod tests {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let text = include_str!("../../../tests/unproved-rules/toymin.rules");
-        let rules = RuleSet::parse(&model, text).unwrap();
+        let mut rules = RuleSet::parse(&model, text).unwrap();
+        for rule in &mut rules.rules {
+            // All of them write it once, if at all.
+            rule.moves_sp = Some(true);
+        }
         let start = "toymin: the solver has no answer, because the time for one question ran out";
 
         let mut compiler = Compiler::new(&model, &rules).unwrap();
@@ -1334,5 +1542,47 @@ mod tests {
         compiler.set_question_limit(Duration::ZERO);
         let error = needed(&compiler).unwrap_err();
         assert!(error.starts_with(start), "{error}");
+    }
+
+    /// Here only the entries have no answer, and not the warnings. So there is a list, but
+    /// it says that entries are open although the rules cover them.
+    #[test]
+    fn a_decided_list_does_not_depend_on_time() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+        let mut rules = RuleSet::parse(&model, text).unwrap();
+        for rule in &mut rules.rules {
+            // All of them write it once, if at all.
+            rule.moves_sp = Some(true);
+        }
+        let list = WorkList::decided(&model, &rules).unwrap();
+        assert_eq!(list.errors().count(), 0);
+
+        let mut compiler = Compiler::new(&model, &rules).unwrap();
+        let review = Review {
+            compiler: &compiler,
+            is_used: &vec![true; rules.rules.len()],
+        };
+        review.warnings().unwrap();
+        compiler.set_question_limit(Duration::ZERO);
+        let list = WorkList::of(&compiler).unwrap();
+        let mut problems = list.errors().filter_map(|entry| entry.problem.as_deref());
+        let start = "toymin: the solver has no answer";
+        assert!(problems.any(|problem| problem.contains(start)));
+        let decided = WorkList::decided_by(&compiler);
+        assert!(
+            matches!(&decided, Err(NoList::NoAnswer(error)) if error.starts_with(start)),
+            "{decided:?}"
+        );
+        // A problem of the tool is no question of time, even if something was late before.
+        let broken = |error: &str| Failure {
+            error: error.into(),
+            is_late: false,
+        };
+        compiler.fail(broken("first"));
+        compiler.fail(broken("second"));
+        let decided = WorkList::decided_by(&compiler);
+        assert_eq!(decided.unwrap_err(), NoList::Failed("first".into()));
     }
 }
