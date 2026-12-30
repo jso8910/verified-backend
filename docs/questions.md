@@ -272,4 +272,15 @@ An example is a rule for toyshort that puts `$a` into `lr`, reads it from there,
 - **b) The compiler saves the return address in functions that use such a rule,** and checks only these. Then the rule works, but these functions need more stack and time. This is only useful for an ISA with very few registers.
 - **c) Leave it.** It is safe, but the error comes only when somebody compiles a program.
 
-The next one is Q217.
+### Q217. Does the random tester also refuse a rule that is right only as one pseudo-instruction?
+
+The merge of `random-tester` needs this, probably in a few hours. The work goes on until then.
+
+The compiler inserts a rule in one of two ways. Usually, its instructions are separate, and LLVM can give each one new registers. If they pass a value in flags or in a fixed register, they stay together as one pseudo-instruction, and each value keeps its register. Some rules are right only in the second way. The prover asks about both ways for every rule, and refuses such a rule. But the generator could change, so the page about register choices says that a rule should be right for both.
+
+[You decided](decisions.md#the-random-tester-and-the-choice-of-registers) that the tester refuses all known kinds of wrong rules. Of the 11 rules in the prover's test for this, two are such rules. No program is wrong because of them today.
+
+- **a) Yes, the tester tries both ways for every `select` rule, like the prover. Recommended.** Then it is a second opinion on everything that the prover claims. Measured by the author: it refuses all 11 then, and none of the 636 hand-written rules, with 1,000 inputs each. The time stays the same.
+- **b) No, it tries only the way that the compiler uses today.** Then a mistake of the prover in the other way is not noticed, and two of the 11 stay a known gap of the tester.
+
+The next one is Q218.
