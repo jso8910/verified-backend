@@ -16,6 +16,7 @@
 #ifndef LLVM_LIB_TARGET_@ID@_RULES_H
 #define LLVM_LIB_TARGET_@ID@_RULES_H
 
+#include "TrialMarks.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/LiveRegUnits.h"
@@ -186,6 +187,9 @@ struct Rule {
   ArrayRef<PatternNode> Replacement;
 };
 
+/// The rule with this index, for the trial.
+const Rule &ruleAt(uint16_t Index);
+
 /// Something to select instructions for.
 struct SelectNode {
   enum KindTy : uint8_t { Operation, Value, Constant, Symbol, Label };
@@ -288,6 +292,8 @@ private:
   /// the other slots. Returns false if none is left.
   bool fillSlot(const Rule &R, unsigned Slot, MutableArrayRef<Register> Slots);
   Node add(SelectNode N);
+  /// The mark of the first instruction of a new use of R.
+  std::optional<TrialMark> newMark(const Rule &R, bool WasPseudo);
 
   MachineBasicBlock &MBB;
   MachineBasicBlock::iterator Position;
@@ -301,6 +307,8 @@ private:
   bool IsExpanded = false;
   std::optional<LiveRegUnits> InUse;
   SmallVector<Register, 16> Free;
+  /// For the next instruction, if it belongs to a rule that is marked.
+  std::optional<TrialMark> Mark;
 };
 
 /// Prints how the rules treat the constants in a file and exits, if the option

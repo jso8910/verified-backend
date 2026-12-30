@@ -23,6 +23,8 @@ void initialize@ID@ExpandBranchesPass(PassRegistry &);
 FunctionPass *create@ID@ExpandBranchesPass();
 void initialize@ID@DelaySlotFillerPass(PassRegistry &);
 FunctionPass *create@ID@DelaySlotFillerPass();
+void initialize@ID@TrialReportPass(PassRegistry &);
+FunctionPass *create@ID@TrialReportPass();
 
 class @ID@TargetMachine : public CodeGenTargetMachineImpl {
   std::unique_ptr<TargetLoweringObjectFile> TLOF;

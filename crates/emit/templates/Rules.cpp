@@ -1,6 +1,7 @@
 #include "Rules.h"
 #include "ABI.h"
 #include "MCTargetDesc/Forms.h"
+#include "MachineFunctionInfo.h"
 #include "RegisterInfo.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Twine.h"
@@ -226,6 +227,8 @@ bool isConstant(const SelectNode &N, int64_t Number) {
 
 } // namespace
 
+const Rule &llvm::@ID@::ruleAt(uint16_t Index) { return Rules[Index]; }
+
 const RuleOpInfo &llvm::@ID@::infoOf(RuleOp Op) {
   return OperationInfo[unsigned(Op)];
 }
@@ -261,6 +264,15 @@ RuleSelector::RuleSelector(MachineBasicBlock &MBB,
                            MachineBasicBlock::iterator Position,
                            const DebugLoc &DL, uint32_t Flags)
     : MBB(MBB), Position(Position), DL(DL), Flags(Flags) {}
+
+std::optional<TrialMark> RuleSelector::newMark(const Rule &R, bool WasPseudo) {
+  MachineFunction &MF = *MBB.getParent();
+  // Before register allocation, LLVM can still change instructions.
+  if (!trialMarksRules() || MF.getRegInfo().isSSA())
+    return std::nullopt;
+  uint32_t Use = MF.getInfo<@ID@MachineFunctionInfo>()->Trial.NumUses++;
+  return TrialMark{Use, uint16_t(&R - std::begin(Rules)), 0, WasPseudo};
+}
 
 RuleSelector::Node RuleSelector::add(SelectNode N) {
   Nodes.push_back(std::move(N));
@@ -643,6 +655,7 @@ bool RuleSelector::emit(const Rule &R, const Match &M,
       return false;
   }
   if (!R.PseudoOpcode) {
+    SaveAndRestore Marking(Mark, newMark(R, /*WasPseudo=*/false));
     for (const RuleStep &Step : R.Steps)
       emitStep(Step, Slots, M);
     return true;
@@ -740,6 +753,10 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
     MI.add(Operand);
   if (Desc.mayLoad() || Desc.mayStore())
     MI.setMemRefs(M.Memory);
+  if (Mark) {
+    trialMark(*MI, *Mark);
+    ++Mark->Position;
+  }
   if (!MF.getProperties().hasNoVRegs())
     constrainSelectedInstRegOperands(*MI, *STI.getInstrInfo(),
                                      *STI.getRegisterInfo(),
@@ -834,6 +851,7 @@ bool RuleSelector::expand(MachineInstr &MI) {
   const TargetRegisterInfo &TRI =
       *MI.getMF()->getSubtarget().getRegisterInfo();
   Selector.useAfterExpansion(LiveRegUnits(TRI));
+  Selector.Mark = Selector.newMark(*R, /*WasPseudo=*/true);
   for (const RuleStep &Step : R->Steps) {
     Selector.emitStep(Step, Slots, M);
     Selector.useAfterExpansion(std::nullopt);

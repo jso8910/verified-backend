@@ -39,6 +39,7 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         template!("TargetLowering.h"),
         template!("TargetMachine.cpp"),
         template!("TargetMachine.h"),
+        template!("TrialMarks.h"),
     ] {
         template.fill(files, &[id]);
     }
@@ -46,6 +47,7 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         template!("AsmPrinter.cpp"),
         template!("Branches.cpp"),
         template!("DelaySlotFiller.cpp"),
+        template!("TrialMarks.cpp"),
         template!("WordPlacement.cpp"),
     ] {
         template.fill(files, &[id, name]);

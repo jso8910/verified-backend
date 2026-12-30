@@ -1,6 +1,7 @@
 #ifndef LLVM_LIB_TARGET_@ID@_MACHINEFUNCTIONINFO_H
 #define LLVM_LIB_TARGET_@ID@_MACHINEFUNCTIONINFO_H
 
+#include "TrialMarks.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/Register.h"
@@ -17,6 +18,8 @@ struct @ID@MachineFunctionInfo : MachineFunctionInfo {
 
   /// Stack slots for registers that long jumps need, if there may be any.
   SmallVector<int, 2> JumpSlots;
+
+  @ID@::TrialMarks Trial;
 
   @ID@MachineFunctionInfo(const Function &F, const TargetSubtargetInfo *STI) {}
 

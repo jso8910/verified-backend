@@ -145,6 +145,7 @@ public:
     addPass(create@ID@ExpandBranchesPass());
     if (@ID@::HasDelaySlots)
       addPass(create@ID@DelaySlotFillerPass());
+    addPass(create@ID@TrialReportPass());
   }
 };
 
@@ -171,4 +172,5 @@ extern "C" LLVM_EXTERNAL_VISIBILITY void LLVMInitialize@ID@Target() {
   initialize@ID@WordPlacementPass(PR);
   initialize@ID@ExpandBranchesPass(PR);
   initialize@ID@DelaySlotFillerPass(PR);
+  initialize@ID@TrialReportPass(PR);
 }
