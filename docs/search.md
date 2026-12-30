@@ -80,7 +80,7 @@ This is the number of ways to fill the operands of the first instruction, times 
 
 The search meets fewer: nobody knows the flags before the first instruction, so it cannot be one with a condition. For ARM, at most 44,678 ways are left for a first instruction, and 1.8 trillion pairs. Their results fit into 60 MB, by calculation.
 
-On 30 December 2026, ARM's pairs were searched for all patterns without a constant and with at most two registers, and for branches, stores and values with a constant and no more than one register, except values from one register and one constant. That one did not end in 24 minutes: finding its candidates for one instruction needs 23 seconds, but then up to 492 rules for one constant wait for the prover, one after the other for each pattern. The other patterns have not run. The largest one that ended needed 262 seconds and 1.1 GB.
+On 30 December 2026, ARM's pairs were searched for all patterns without a constant and with at most two registers, and for branches, stores and values with a constant and no more than one register, except values from one register and one constant. That one did not end in 24 minutes. With one instruction alone, `mul` by a constant needs 33 minutes, because the solver does not decide 30 rules for one constant in 60 seconds each, one after the other. All other patterns need at most 32 seconds each. The other patterns have not run. The largest one that ended needed 262 seconds and 1.1 GB.
 
 No solver and no random tester can look at each. So pairs are sorted out by results:
 
