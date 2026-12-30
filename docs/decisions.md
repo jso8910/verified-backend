@@ -402,8 +402,9 @@ Approved on 29 December 2026. [Built](instruction-selection.md#undefined-values)
 Decided on 29 December 2026. Built for `rewrite`, and not yet for `combine` or in the random mixes. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#3-what-a-proof-assumes-about-the-compiler) because of that.
 
 - **A value that the replacement uses more than once is calculated once into a register,** and all uses read this register. This holds always, and not only if the value can be undefined, because that is simpler and calculates nothing twice.
+- **If the pattern of a `rewrite` has a `select`, every value that is not a constant is calculated into a register first, also with one use** (29 December 2026, not built). A `select` can have a defined result although an operand that it does not choose is undefined. If a later rule covers this operand together with the operation around it, it may give any number. With the value in a register, that rule sees only a register, and is proved for every number in it. By our decisions, only `select` has this property. The correction checks whether that is true.
 - **Constants are left out,** because both uses see the same number anyway, and can keep it inside the instruction. This holds only for real constants, whose value is a fixed number. An undefined value does not count as a constant.
-- **`combine` rules get the same guarantee.** Different selection rules must not calculate a value again that is used twice. This is recorded for [step 6](next-steps.md#6-optimization-harness), because no code reads such rules yet.
+- **`combine` rules get the same guarantees.** Different selection rules must not calculate a value again that is used twice, and the values of a pattern with a `select` are calculated first. This is recorded for [step 6](next-steps.md#6-optimization-harness), because no code reads such rules yet.
 - **LLVM's own combining and legalizing are checked:** do they do this correctly together with our rules?
 - **[What is trusted](trust.md) names the guarantee:** every use of one value in a rule sees the same number.
 - **Tests:** the reviewer's three rules on all ISAs, which must fail without the fix, and such cases in [the random mixes of rules](#rules-together).
@@ -875,12 +876,13 @@ Approved on 29 December 2026, and built:
 
 ### Mistakes found by a review of main
 
-Decided on 29 December 2026, after another model had reviewed main (b9fe9d6) and the designer had checked its points by reading the code. Not built. First, a test must fail for each mistake.
+Decided on 29 December 2026, after two reviews of main (b9fe9d6) by another model, whose points the designer had checked by reading the code. Not built. First, a test must fail for each mistake.
 
 - **`pool(...)` is refused in branch rules,** with a clear error that says what to do instead: a rule of its own loads the constant. Conditional branches are expanded after the words near the code have got their places, so the constant itself would become the distance.
 - **Opposite branches differ only in the condition of the branch itself.** `RuleSelector::oppositeBranch` flips every comparison in the pattern today, so two rules that are true in the same cases can count as opposites.
 - **A pattern has at most 32 nodes.** A larger one is refused with a clear error when the rule is checked, and `rules.md` says so. `Rules.cpp` keeps the operations whose operands are swapped in 32 bits.
 - **A return address on the stack with a negative offset is refused by the generator,** with a clear error, for now. [Unsupported features](unsupported.md) lists it. Local variables could overwrite it, because the generator only knows how many bytes a call pushes.
+- **Fixed registers in the replacement of a `rewrite`** follow the same rule as in the instructions of a `select` rule, with one shared function. Allowed are registers that the hardware never changes, the stack pointer, and registers in the pattern. The PC is never allowed. The proof takes a fixed register as one value that never changes, but the register allocator can overwrite others in between, and the PC differs at each instruction.
 - **Lists of registers:** which bit stands for which register comes from the effects of the instruction, or a list where bit and register number do not match is refused.
 
 ## Harnesses for the LLM
