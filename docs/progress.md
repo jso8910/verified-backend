@@ -53,7 +53,7 @@ The most important rules in short. Each link has the designer's own words.
 
 | Work | Must be finished | State |
 |---|---|---|
-| **[Mistakes found by a review of main](#a-review-of-main):** three cases in which proved rules give wrong programs, two for new ISAs, five that stop with an error, and corrections of documents | The wrong programs: before the first run with a real LLM, also a small one | Waits for the merges of 4 and 5. Task: `target/agent-tasks/review-of-main.md` |
+| **[Mistakes found by a review of main](#a-review-of-main):** five cases in which proved rules give wrong programs, and perhaps a sixth, two for new ISAs, six that stop with an error, and corrections of documents | The wrong programs: before the first run with a real LLM, also a small one | Waits for the merges of 4 and 5. Task: `target/agent-tasks/review-of-main.md` |
 | [Two missing tests](#checked-findings-of-other-models): calculations with all operators in generated C++, and conditions that are neither 0 nor 1 | The first one before the first run with a real LLM, also a small one | The agent of 6 builds them |
 | [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
@@ -721,6 +721,47 @@ Given on 29 December 2026 at about 20:12, word for word. It corrects "Nothing in
 >
 > If a correction needs another decision, ask me.
 
+Four more points, at about 20:35, word for word:
+
+> Four more points for the unit with the 15 points from the review. They come from a second review of main (b9fe9d6), and I checked them by reading the code. Nothing was run. The same rules apply: first a test that fails for each, and tell me why if one can't fail. That review also found points 1 and 2 by itself.
+>
+> 16 and 17 belong to part A: wrong programs from proved rules, so merge them before the first run with a real LLM. 18 too, if its test shows a wrong program. trust.md lists them until they are corrected.
+>
+> 16. An unchosen value of a select. shareValues puts a value into a register only if the replacement uses it at least twice. If the pattern has a select, one use is enough for a wrong result:
+>
+>         rewrite select_branchless
+>           (select (eq $a $b) $c $d)
+>           (or (and $c (sub 0 (eq $a $b))) (and $d (sub 0 (ne $a $b))))
+>         select and_shl_odd                        ; RV32IM
+>           (and (shl $p $n) $m)
+>           SLL rd=$t1 rs1=$p rs2=$n
+>           AND rd=$t2 rs1=$t1 rs2=$m
+>           SLTIU rd=$t3 rs1=$n imm=32
+>           XORI rd=$t4 rs1=$t3 imm=1
+>           OR rd=$dst rs1=$t2 rs2=$t4
+>
+>     For a != b, n = 40 and d = 0, the right result is 0, and I expect 1. The mask is 0 at run time, so select did not choose the shift. But the second rule covers the shift and the "and" together, and may give any number, because the shift is undefined. Neither rule is wrong alone, so the prover refuses nothing here.
+>
+>     Decision: if the pattern of a rewrite has a select, every value that is not a constant is calculated into a register first, also with one use. Then the rule for "and" sees only a register, and is proved for every number in it. This extends "One value, one calculation" in decisions.md. It must hold for combine rules in step 6 too.
+>
+>     Check whether another operation can also have a defined result with an undefined operand. By our decisions, only select can.
+> 17. Fixed registers in the replacement of a rewrite. check_rewrite accepts every Node::Fixed, but the proof takes it as one value that never changes. This can be proved:
+>
+>         rewrite copy_via_r0
+>           (copy $a)
+>           (sub (add r0 $a) r0)
+>
+>     The register allocator can overwrite r0 in between. The PC is wrong too, because it has another value at each instruction. Decision: the same rule as check_steps already has for select rules. Allowed are hard-wired registers, the stack pointer and registers in the pattern. The PC is never allowed. Use one shared function for both.
+> 18. Registers that share an operand of a pseudo-instruction, in code after register allocation. If $t and $dst share one, applyRules and fillSlot check them with two different registers. Then emit writes both into the same operand, and $dst wins. So the checks were made with a register that is not used. Example on ARM for (add sp #c) -> sp:
+>
+>         MOV_I rd=$one imm=1
+>         MUL rd=$t rm=sp rs=$one
+>         CMP_I rn=$one imm=1
+>         ADD_I_COND rd=$t -> $dst rn=$t imm=c cond=eq
+>
+>     This gives MUL with rd = rm = sp, which ARM forbids. CodeEmitter should refuse that one. But keepsValues has the same gap: if $t is written before the rule reads sp for the last time, SP may be overwritten too early, without an error. Test that case too. Suggestion: give all slots of one operand the same register first, and then check allows and keepsApart.
+> 19. Part C: oppositeBranch before register allocation. allows() is always true for virtual registers, and insertBranch does not constrain them. If the opposite rule can name fewer registers, the allocator can choose one that it cannot name. I expect an error and no wrong program. This belongs to point 2, because it is the same function.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -856,6 +897,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, without a question: [refused submissions by reason, and accepted rules for each million tokens](decisions.md#refused-submissions-in-the-reports). Whether entries for frames and addresses get an example is [decided after the first small test](decisions.md#what-the-prompt-says).
 - 29 December 2026, Q163: [the proof allows a rule whose first and last stack pointer are both unaligned](decisions.md#the-stack-pointer-inside-a-rule), and trust.md says so
 - 29 December 2026, without a question: [what is refused after a review of main](decisions.md#mistakes-found-by-a-review-of-main), `pool` in branch rules, patterns with more than 32 nodes, and a return address with a negative offset
+- 29 December 2026, without a question: [values of a pattern with a `select` are calculated first](decisions.md#one-value-one-calculation), and [fixed registers in a `rewrite`](decisions.md#mistakes-found-by-a-review-of-main) follow the same rule as in a `select` rule
 
 ## 5. Merged pull requests
 
@@ -1032,6 +1074,7 @@ Committed directly to main:
 - 29 December 2026: **the test of long calls passes with a real model** (Claude Code 2.1.358, Haiku 5.5, one run, 0.05 cents by its own `total_cost_usd`). A tool that sends nothing for 70 seconds and one that works for 6 minutes with progress messages both give the agent their answer, with the settings of the runner. All writes to the cache were for 5 minutes. **The call of 6 minutes outlasted the cache,** so the next request read nothing from it and wrote all 1,660 tokens again. A long proof does the same in a real run. The model did not think, so the test says nothing about summaries of its thinking.
 - 29 December 2026: after #36 and #37, `mc` on Lanai failed in `installed_clang`. The new check for undefined values also read the output of Google's compiler, which has no such output, because it selects instructions in LLVM's older way. The check is only for our own compiler now. #36 was tested on Lanai only with its own test, and this ISA is one of the five that run after the merge.
 - 29 December 2026: **another model found [mistakes in merged code](#a-review-of-main),** by reading it. In three cases, proved rules give wrong programs on ISAs that we have. No test had found them, because none of the hand-written rules has such a form. Our reviews of the pull requests had missed them too.
+- 29 December 2026: a second review of main found two more such cases, a `rewrite` of a `select` and fixed registers in a `rewrite`, and perhaps a third. The first is a gap in [the correction of #36](decisions.md#one-value-one-calculation), which looked only at values with two uses.
 
 ## 7. Summaries
 
