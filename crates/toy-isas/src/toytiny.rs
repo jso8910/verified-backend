@@ -68,6 +68,8 @@ pub enum Kind {
     Narrow,
     /// `rd = rd + rb - ra`
     Accumulate,
+    /// `rd = ra - rb`, but it also reads the old value of `rd`.
+    Ignore,
     /// `rd = ra - r1`
     ReadsR1,
     /// `rd = rd + ra - r1`
@@ -78,7 +80,7 @@ pub enum Kind {
 
 /// The instructions that do something else for certain registers. There, the result
 /// is the last operand, and not what [`Kind`] says.
-pub const ODD: [(&str, Kind, When); 21] = [
+pub const ODD: [(&str, Kind, When); 23] = [
     ("sub", Kind::Plain, When::Never),
     ("sub_ab", Kind::Plain, When::Same("ra", "rb")),
     ("sub_da", Kind::Plain, When::Same("rd", "ra")),
@@ -94,6 +96,8 @@ pub const ODD: [(&str, Kind, When); 21] = [
     ("acc_da", Kind::Accumulate, When::Same("rd", "ra")),
     ("acc_a1", Kind::Accumulate, When::IsR1("ra")),
     ("acc_d1", Kind::Accumulate, When::IsR1("rd")),
+    ("ign_db", Kind::Ignore, When::Same("rd", "rb")),
+    ("ign_d1", Kind::Ignore, When::IsR1("rd")),
     ("rd1_a1", Kind::ReadsR1, When::IsR1("ra")),
     ("rd1_da", Kind::ReadsR1, When::Same("rd", "ra")),
     ("acr_a1", Kind::AccumulateR1, When::IsR1("ra")),
@@ -132,6 +136,11 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
         Kind::Accumulate => {
             let sum = add(read("rd"), read("rb"));
             (destination(true), b, sub(sum, read("ra")), "rb")
+        }
+        Kind::Ignore => {
+            let nothing = sub(read("rd"), read("rd"));
+            let usual = add(sub(read("ra"), read("rb")), nothing);
+            (destination(true), b, usual, "rb")
         }
         Kind::ReadsR1 => (destination(false), none(), sub(read("ra"), r1()), "ra"),
         Kind::AccumulateR1 => {

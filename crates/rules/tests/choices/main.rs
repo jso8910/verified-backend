@@ -89,6 +89,11 @@ fn place(model: &TargetModel, name: &str) -> Place {
     }
 }
 
+/// Whether the pattern does, which is the second line.
+fn names_sp(rule: &str) -> bool {
+    rule.lines().nth(1).is_some_and(|line| line.contains("sp"))
+}
+
 /// How often something happened, with the first examples.
 #[derive(Default)]
 struct Report {
@@ -135,6 +140,9 @@ impl Report {
 const NO_CHOICE: &str = "no choice of registers for one of the two ways";
 /// See Q180 in `docs/questions.md`.
 const KNOWN_MISTAKE: &str = "PROVED ALTHOUGH WRONG if one value is in two registers";
+/// One instruction changes a copy of `sp`, which the pattern does not name. The prover
+/// does not ask about registers that LLVM chooses for this instruction alone.
+const KNOWN_FOR_SP: &str = "PROVED ALTHOUGH WRONG if `sp` is changed in another register";
 const MISTAKE: &str = "PROVED ALTHOUGH WRONG";
 
 /// Compares the prover with the truth for one rule.
@@ -179,6 +187,7 @@ fn compare(cpu: &Cpu, program: &Program, term: &Term, domain: Domain, report: &m
         (Ok(Answer::Proved), Truth::Wrong(mistake)) => {
             let what = match is_known(runs) {
                 true => KNOWN_MISTAKE,
+                false if program.changes_a_copy_of_sp() && !names_sp(&text) => KNOWN_FOR_SP,
                 false => MISTAKE,
             };
             report.add(what, || format!("{text}\n{mistake}"));
@@ -255,10 +264,9 @@ fn run(size: &Size, domains: Domains, step: usize) -> Report {
             report.join(worker.join().expect("a worker does not panic"));
         }
     });
-    let rules: usize = report.counts.values().map(|(count, _)| count).sum();
     let [runs, proofs] = report.times;
     println!(
-        "{rules} rules in {:?}: {runs:?} for runs, {proofs:?} for proofs",
+        "{:?}: {runs:?} for runs, {proofs:?} for proofs",
         start.elapsed()
     );
     report.print();

@@ -37,9 +37,13 @@ pub struct Compiler<'r> {
     steps: Vec<Instruction<'r>>,
     /// Those that LLVM can use for any value.
     allocated: Vec<ArchitecturalRegister>,
-    /// Those that hold an operand of the pattern or a result only if the program
-    /// itself has it there.
+    /// Those that hold an operand of the pattern only if the program itself has it
+    /// there.
     special: Vec<ArchitecturalRegister>,
+    /// The same for the result.
+    special_for_result: Vec<ArchitecturalRegister>,
+    /// The pattern's registers.
+    inputs: Vec<String>,
     stack_pointer: ArchitecturalRegister,
     /// Those that the rule names or that an instruction uses without an operand.
     fixed: Vec<ArchitecturalRegister>,
@@ -205,6 +209,9 @@ impl<'r> Compiler<'r> {
         if let ReturnAddress::Register(register) = abi.return_address {
             special.push(register);
         }
+        // The generated compiler leaves the stack pointer out if the answer is no.
+        let mut special_for_result = special.clone();
+        special_for_result.retain(|r| rule.moves_sp != Some(false) || *r != abi.stack_pointer);
         let all = abi.roles.iter().map(|role| role.register);
         let allocated = all.filter(|register| model.is_allocatable(*register));
 
@@ -218,10 +225,11 @@ impl<'r> Compiler<'r> {
                 fixed.push(*register);
             }
         };
-        rule.pattern.visit(&mut |node| {
-            if let Node::Fixed(register) = node {
-                add(&Place::Fixed(*register));
-            }
+        let mut inputs = vec![];
+        rule.pattern.visit(&mut |node| match node {
+            Node::Fixed(register) => add(&Place::Fixed(*register)),
+            Node::Register(name) if !inputs.contains(name) => inputs.push(name.clone()),
+            _ => {}
         });
         add(&Place::Fixed(abi.stack_pointer));
         steps
@@ -233,6 +241,8 @@ impl<'r> Compiler<'r> {
             steps,
             allocated: allocated.collect(),
             special,
+            special_for_result,
+            inputs,
             stack_pointer: abi.stack_pointer,
             fixed,
             is_one_register_for_a_name: false,
@@ -300,7 +310,15 @@ impl<'r> Compiler<'r> {
     /// Where LLVM can put a value that an instruction writes.
     fn can_be_written(&self, place: &Place, register: ArchitecturalRegister) -> bool {
         let is_result = matches!(place, Place::Virtual(name) if name == RESULT);
-        self.allocated.contains(&register) || is_result && self.special.contains(&register)
+        self.allocated.contains(&register)
+            || is_result && self.special_for_result.contains(&register)
+    }
+
+    /// Where LLVM can have a value that an instruction reads, if the rule needs
+    /// nothing else there.
+    fn can_be_read(&self, place: &Place, register: ArchitecturalRegister) -> bool {
+        let is_input = matches!(place, Place::Virtual(name) if self.inputs.contains(name));
+        self.allocated.contains(&register) || is_input && self.special.contains(&register)
     }
 
     /// Registers for the operands of one instruction, if LLVM chooses new ones for
@@ -366,7 +384,7 @@ impl<'r> Compiler<'r> {
                     class.retain(|r| {
                         let is_right = match holds(&held, *r) {
                             Some(other) => other == value(input),
-                            None => self.allocated.contains(r),
+                            None => self.can_be_read(input, *r),
                         };
                         let mut others = step
                             .registers()
@@ -431,15 +449,7 @@ impl<'r> Compiler<'r> {
                 .map(|r| (*r, vec![Place::Fixed(*r)]))
                 .collect(),
         };
-        let mut inputs = vec![];
-        self.rule.pattern.visit(&mut |node| {
-            if let Node::Register(name) = node
-                && !inputs.contains(name)
-            {
-                inputs.push(name.clone());
-            }
-        });
-        for name in inputs {
+        for name in &self.inputs {
             let place = Place::Virtual(name.clone());
             let may_share = pick.may_share();
             let mut class = self.class(&place);
@@ -458,7 +468,7 @@ impl<'r> Compiler<'r> {
                 .places_at(register)
                 .retain(|other| are_equal(&place, other));
             homes.places_at(register).push(place);
-            homes.of.insert(name, register);
+            homes.of.insert(name.clone(), register);
         }
 
         let becomes_result = self.becomes_result();
@@ -510,7 +520,10 @@ impl<'r> Compiler<'r> {
                 };
                 let mut class = self.class(output);
                 if becomes_result.contains(&output) {
-                    let more = self.special.iter().filter(|r| !self.allocated.contains(r));
+                    let more = self
+                        .special_for_result
+                        .iter()
+                        .filter(|r| !self.allocated.contains(r));
                     class.extend(more);
                 }
                 if let Some(result) = result
@@ -527,7 +540,11 @@ impl<'r> Compiler<'r> {
 
             // Everything that it reads must still be there.
             for (_, o) in step.registers() {
+                // One with a value that never changes is always right.
+                let is_constant =
+                    |place: &Place| matches!(place, Place::Fixed(r) if !self.fixed.contains(r));
                 if let Some(input) = o.input
+                    && !is_constant(input)
                     && !homes.at(homes.register(input)?).contains(input)
                 {
                     return None;

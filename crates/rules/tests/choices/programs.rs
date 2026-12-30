@@ -90,7 +90,7 @@ impl Display for Line {
 }
 
 fn is_fixed(name: &str) -> bool {
-    name.starts_with('r')
+    !name.starts_with('$')
 }
 
 impl Line {
@@ -100,12 +100,6 @@ impl Line {
             _ => None,
         };
         [self.old, Some(self.a), self.b, implicit]
-            .into_iter()
-            .flatten()
-    }
-
-    fn named(&self) -> impl Iterator<Item = &'static str> {
-        [self.old, self.new, Some(self.a), self.b]
             .into_iter()
             .flatten()
     }
@@ -137,7 +131,7 @@ impl Line {
         }
         let old = || Box::new(value(self.old.expect("the kind has it")));
         Term::Low(Box::new(match self.kind {
-            Kind::Plain | Kind::Distinct | Kind::Narrow | Kind::WritesR1 => {
+            Kind::Plain | Kind::Distinct | Kind::Narrow | Kind::Ignore | Kind::WritesR1 => {
                 Term::Sub(a(), boxed(self.b))
             }
             Kind::Accumulate => Term::Sub(Box::new(Term::Add(old(), boxed(self.b))), a()),
@@ -159,7 +153,7 @@ fn lines(
 ) -> Vec<(Line, Vec<&'static str>)> {
     let mut found = vec![];
     for &(name, kind, when) in instructions {
-        let reads_old = matches!(kind, Kind::Accumulate | Kind::AccumulateR1);
+        let reads_old = matches!(kind, Kind::Accumulate | Kind::Ignore | Kind::AccumulateR1);
         let has_b = name != "mov" && !matches!(kind, Kind::ReadsR1 | Kind::AccumulateR1);
         let targets = match kind {
             Kind::WritesR1 => vec![None],
@@ -183,7 +177,12 @@ fn lines(
             all.collect()
         };
         for new in targets {
-            for (old, known) in sources(known, reads_old) {
+            let mut olds = sources(known, reads_old);
+            if reads_old {
+                // No operand can name it, but LLVM can copy it.
+                olds.push((Some("sp"), known.to_vec()));
+            }
+            for (old, known) in olds {
                 for (a, known) in sources(&known, true) {
                     for (b, known) in sources(&known, has_b) {
                         let a = a.expect("it is there");
@@ -221,7 +220,9 @@ pub struct Size {
     /// How many instructions with an odd case, besides others.
     pub odd: usize,
     /// How many fixed registers a program can name. An instruction that uses `r1` by
-    /// itself does not name it.
+    /// itself does not name it. One more is possible if an instruction changes its
+    /// value and writes the result to another fixed register, as in `rd=r2 -> r1`. The
+    /// stack pointer is not counted either.
     pub fixed: usize,
     /// How many other values the pattern can have.
     pub values: usize,
@@ -233,7 +234,13 @@ const FIXED: [&str; 2] = ["r1", "r2"];
 impl Size {
     fn contains(&self, program: &Program) -> bool {
         let is_odd = |line: &&Line| !matches!(line.when, When::Never);
-        let mut fixed: Vec<_> = program.lines.iter().flat_map(Line::named).collect();
+        let named = program.lines.iter().flat_map(|line| {
+            let moves =
+                |old: &&str| is_fixed(old) && is_fixed(line.target()) && *old != line.target();
+            let old = line.old.filter(|old| *old != "sp" && !moves(old));
+            [old, line.new, Some(line.a), line.b]
+        });
+        let mut fixed: Vec<_> = named.flatten().collect();
         fixed.sort_unstable();
         fixed.dedup();
         let values = fixed
@@ -362,7 +369,14 @@ impl Program {
             .expect("it is read")
     }
 
-    /// The rule in the form of a file. Names all inputs, as the rule check wants.
+    /// Whether it is one instruction that changes the stack pointer's value in another
+    /// register.
+    pub fn changes_a_copy_of_sp(&self) -> bool {
+        matches!(self.lines[..], [line] if line.old == Some("sp"))
+    }
+
+    /// The rule in the form of a file. Names all inputs, as the rule check wants. Only
+    /// the stack pointer can be read without that.
     pub fn rule(&self, term: &Term, domain: Domain) -> String {
         let mut pattern = match term {
             // A pattern must be an operation.
@@ -370,7 +384,7 @@ impl Program {
             _ => term.to_string(),
         };
         for input in self.inputs() {
-            if !pattern.contains(input) {
+            if input != "sp" && !pattern.contains(input) {
                 pattern = format!("(add {pattern} (and {input} 0))");
             }
         }
