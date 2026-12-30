@@ -200,7 +200,45 @@ The first and the third are [decided](decisions.md#details-of-proofs), and the s
 
 ### Stored proofs
 
-**Not built.** [Decided](decisions.md#stored-proofs): a text file beside the rules, with a hash of everything that a proof depends on. If something changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
+**Being built.** [Decided](decisions.md#stored-proofs): a text file beside the rules, with a hash of everything that a proof depends on. If something changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
+
+#### What an answer depends on
+
+If something is missing in this list, an old proof would count for a new question. So it comes from reading the code, starting at `prover::decide`. "First line" means the first line of the file, whose hashes all rules share.
+
+| What | Where it is in the code | Covered by |
+|---|---|---|
+| The rule: name, pattern, fixed result, condition, instructions or replacement | `rules::Rule`, as it was read | The hash of the rule. It is made from the rule in memory that was proved, written as text again, so comments and spaces do not count. |
+| Its intermediate steps and facts | Not built | The hash of the rule, once they exist |
+| `Rule::moves_sp`, which changes the registers that a result can have | `Registers::new` | Always `None` before a proof. Nothing is stored for a rule in which it is set. |
+| The instructions: encodings, effects, undefined cases, syntax, byte order, alignment, delay slots | `Machine`, from the crate of the ISA | `isa`, twice: the source code of the crate, and the `Machine` that the proof used |
+| Registers, constants such as `x0`, stack alignment, relocations | `Abi`, from the crate of the ISA | `abi`: the `Abi` that the proof used. Its source code is in `isa`. |
+| Which ABI belongs to an ISA | `targets` in `crates/cli/src/lib.rs`, in no crate of an ISA | `abi`, because it is made from the value and not from the source code |
+| What the tool derives from both, such as implicit writes | `crates/model` | `prover` |
+| What operations mean, which registers LLVM can choose, conditions, the steps of the stack pointer, the check of rules, random inputs with their seed and number | `crates/rules` | `prover` |
+| The claims, and how an answer is made | `crates/prover` | `prover` |
+| How an answer becomes a line of the file | `crates/proofs` | `prover` |
+| What expressions mean, their translation for Z3, the evaluator, the options of Z3 | `isa-spec`, which all ISAs share | `prover` |
+| The form of an ABI | `isa-abi`, which all ISAs share | `prover` |
+| Libraries of these crates, such as `z3`, `rand` and `rhai` | `Cargo.lock` | `prover`: name, version, source and features of each. If a folder replaces one, its content. |
+| Whether the tool checks for overflow while it calculates | The profile of Cargo | `prover`: whether debug assertions are on |
+| Z3 | The library of the system, chosen when the tool starts, and not in `Cargo.lock` | `z3`: the version that this library reports |
+
+These can change without making a proof invalid, for these reasons:
+
+| What | Why |
+|---|---|
+| `--seconds`, `--question-seconds`, the second for random inputs, and the speed of the computer | They only decide whether there is an answer. More time never turns "proved" into something else. If a question about the target has no answer, the tool stops with an error, and never continues with less knowledge. |
+| Other rules, and their order | A proof is about one rule alone |
+| Another ISA | It has a crate of its own. All toy ISAs share one, so a change of one of them counts for all. |
+| Tests of the crates above in `tests/` | No proof runs them |
+| `crates/emit` and the C++ templates | They are the reason why the [assumptions](#what-a-proof-assumes) hold, and are [trusted](trust.md). A change there needs a look at the assumptions, not a new proof. |
+
+These are covered by no hash, and trusted:
+
+- **The Rust compiler, its standard library and the C++ library of the system.**
+- **Two different builds of Z3 with the same version number.**
+- **The words in the file.** If somebody writes "proved" beside the right hash, [only a repetition of the proofs finds it](decisions.md#stored-proofs).
 
 ## What is trusted
 
