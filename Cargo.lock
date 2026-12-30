@@ -545,10 +545,12 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 name = "search"
 version = "0.1.0"
 dependencies = [
+ "cli",
  "isa-abi",
  "isa-spec",
  "model",
  "prover",
+ "rand",
  "rules",
  "serde",
  "serde_json",
