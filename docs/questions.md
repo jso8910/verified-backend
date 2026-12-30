@@ -144,4 +144,36 @@ Before, the answer was the error that the rule applied to none of the inputs. No
 - **b) The old inputs first.** Then the new ones are often missing where they are needed most.
 - **c) One second for each.** Proving many rules then takes a little longer.
 
-The next one is Q208.
+### Q208. How do the two new parts of `check` work?
+
+**B12 waits for this since 30 December 2026, 5:25.** It must be finished before the first full run. [Decided](decisions.md#details-of-the-selection-harness) is only that `check` can also compare instructions with instructions, and run instructions on given values. An example for toymin of each, as I recommend it:
+
+    {"compare": {"first": "ADD rd=$dst ra=$a rb=$a", "second": "SLLI rd=$dst ra=$a shamt=1"}}
+      equal: $dst, memory. This is no proof of a rule. Submit the rule to use it.
+
+    {"run": {"instructions": "SLLI rd=$t ra=$a shamt=1\nADD rd=$dst ra=$t rb=$b", "values": {"$a": 5, "$b": 1}}}
+      1 SLLI: reads $a=0x5, $t: unknown -> 0xa
+      2 ADD: reads $t=0xa, $b=0x1, $dst: unknown -> 0xb
+
+These answers accept nothing: only `submit_rule` can add a rule, after its own proof. "Equal" is only said after a proof, and no answer in time is "undecided". You can answer "all a" if you agree with everything.
+
+1. **How does an agent send it?**
+   - **a) `check` gets three arguments: `rules` as now, `compare` and `run`. Each call has exactly one. Recommended.** The description of the tool then explains the format.
+   - b) New words in the text of the rules, beside `select`.
+2. **What does the answer compare?**
+   - **a) It names each place separately, as equal, different with an example, or undecided. Recommended.** The places are `$dst`, each fixed register or flag that one side writes, and memory. So an agent sees that two sequences differ only in a flag. Other registers with names, such as `$t`, are temporary and not compared.
+   - b) Only `$dst` and memory. Then the answer hides a changed flag.
+3. **What if the manual does not define a case, such as a division by 0?**
+   - **a) Nothing is called equal unless both sides are always defined. Recommended.** The answer names the side and an example.
+   - b) Only cases count in which the first side is defined. This needs a change in code that all proofs trust: now it refuses assumptions about values that instructions calculate (`Semantics::prove` in `crates/model/src/sequence.rs`).
+4. **For which registers must it hold?**
+   - **a) For all that the compiler may choose, as in the proof of a rule. Recommended.** So also if two values are in one register.
+   - b) Only for registers that the agent names.
+5. **What if a value is missing in `run`?**
+   - **a) It is never made up. Recommended.** The answer lists the missing values. If a byte of memory is missing, or the manual does not define a step, the run stops there and says why.
+   - b) Random values.
+6. **What is refused?**
+   - **a) More than 50 instructions on one side, and jumps in `compare`. Recommended.** For a jump, the answer says to check a `branch` rule instead. `run` shows where a jump at the end goes. A comparison has the time limit of one proof. The 50 is a guess, and not measured.
+   - b) Another number, or jumps too.
+
+The next one is Q209.
