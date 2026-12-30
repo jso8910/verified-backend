@@ -68,8 +68,36 @@ pub struct RateLimit {
     pub needs_credits: bool,
 }
 
+/// What the subtype of the last message says. The names are from the documentation of the
+/// Agent SDK ("How the agent loop works", "Handle the result"), and are also in the
+/// program 2.1.358.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EndKind {
+    Known,
+    /// The process reached `--max-budget-usd`.
+    DollarLimit,
+    /// Nobody knows what it means, so it must not look like something harmless.
+    Unknown,
+}
+
+impl EndKind {
+    fn of(subtype: &str) -> Self {
+        match subtype {
+            "success"
+            | "error_during_execution"
+            | "error_max_turns"
+            | "error_max_structured_output_retries" => Self::Known,
+            "error_max_budget_usd" => Self::DollarLimit,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ended {
+    pub kind: EndKind,
+    /// What Claude Code estimates that the session cost, in dollars.
+    pub dollars: Option<f64>,
     /// Why it failed, if it did.
     pub error: Option<String>,
     /// The HTTP status of the API, if the error came from there.
@@ -410,6 +438,8 @@ pub fn read(message: &Value) -> Result<Message, Problem> {
             let error = error.into_iter().filter(|part| !part.is_empty());
             let status = message["api_error_status"].as_u64();
             Message::Ended(Ended {
+                kind: EndKind::of(kind),
+                dollars: message["total_cost_usd"].as_f64(),
                 error: is_error.then(|| error.collect::<Vec<_>>().join(": ")),
                 status: status.and_then(|status| status.try_into().ok()),
                 text: result.into(),
@@ -526,6 +556,8 @@ mod tests {
             },
         }));
         let expected = Ended {
+            kind: EndKind::Known,
+            dollars: None,
             error: None,
             status: None,
             text: "done".into(),
@@ -682,6 +714,17 @@ mod tests {
             "errors": ["one", "two"],
         }));
         assert_eq!(crash.error.unwrap(), "error_during_execution: one; two");
+        assert_eq!(crash.kind, EndKind::Known);
+        for (subtype, kind) in [
+            ("error_max_budget_usd", EndKind::DollarLimit),
+            ("error_max_budget", EndKind::Unknown),
+        ] {
+            let end = ended(json!({
+                "type": "result", "subtype": subtype, "is_error": false, "total_cost_usd": 0.25,
+            }));
+            assert_eq!((end.kind, end.dollars), (kind, Some(0.25)));
+            assert_eq!(end.error.as_deref(), Some(subtype));
+        }
         // Without numbers for each model, those of the process count.
         let cut_off = ended(json!({
             "type": "result", "subtype": "error_during_execution", "is_error": true,

@@ -13,10 +13,10 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 are merged.
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
 - **The first small test with a real LLM is done** (30 December 2026, 4:28): [both tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm), for 2.3 cents together. The harness (B2, B4, B5) is merged, [#46](https://github.com/jso8910/verified-backend/pull/46). Another run needs the designer's own message. Most questions from the tests [are decided](decisions.md#the-runner), and not built yet.
-- **Waiting for a merge,** first the two changes that the practice run needs:
-  - `runner-settings` ([#58](https://github.com/jso8910/verified-backend/pull/58)) and `harness-answers`: reviewed, last corrections. **[The practice run with Haiku](next-steps.md) may start** as soon as both are merged (designer's own message, Q224).
+- **[The practice run with Haiku](next-steps.md#stages) is ready to start** (designer's own message, Q224). Its two changes are merged, [#64](https://github.com/jso8910/verified-backend/pull/64). It waits only for Q250, how many entries one agent gets.
+- **Waiting for a merge:**
   - **The joint version for the end of phase A** (branch `joint-a`): #51 and #52, #38 with the clear errors, [random mixes](https://github.com/jso8910/verified-backend/pull/57), the random tester, registers that never change, narrow conditions, [the count of values in frames](https://github.com/jso8910/verified-backend/pull/55) and the stored proofs. All are built, and are being reviewed or corrected. Then one test on all eight ISAs.
-- **Being built for phase B:** the search with ARM and larger patterns (`pair-search`), whole numbers for [the steps in proofs](harnesses.md#intermediate-steps) ([#59](https://github.com/jso8910/verified-backend/pull/59)), and the first attacks on the harness (`harness-attacks`). B1 starts after the joint version.
+- **Being built for phase B:** the search with ARM and larger patterns (`pair-search`), whole numbers for [the steps in proofs](harnesses.md#intermediate-steps) ([#59](https://github.com/jso8910/verified-backend/pull/59)), the first attacks on the harness ([#63](https://github.com/jso8910/verified-backend/pull/63)), `run` for agents (B12), and the list of benchmark programs (B6). B1 starts after the joint version.
 - **`mc` passed on main** for Lanai, RV32IM, toymin, toymixed and toyflags, with everything merged until #49 (30 December 2026).
 - After a merge, other branches merge a local branch such as `joined-45`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -1049,6 +1049,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026: Q246, Q247: [contradictions in the file with stored proofs](decisions.md#stored-proofs). Passed on by vb-advisor
 - 30 December 2026: Q248: [how many values a store for frames needs](decisions.md#legalization). Passed on by vb-advisor
 - 30 December 2026: Q224: [the practice run with Haiku](next-steps.md#stages) may start as soon as both changes that it needs are merged. The designer's own words in the coordinator's chat: "Q224: a. Start the practice run with Haiku 5.5 on toymin with these numbers as soon as both changes are merged."
+- 30 December 2026: Q249: [the size of one rule](decisions.md#attacks-on-the-harness). Passed on by vb-advisor
 
 ## 5. Merged pull requests
 
@@ -1131,6 +1132,9 @@ Committed directly to main:
   - **Result:** 363,185 rules, and none is proved although it is wrong. Of the 86,653 right ones, it asked about 8,657: 8,023 are proved, 610 are refused, and 24 got no answer in time.
   - **Tests:** `cargo test` (521). One review, whose points are corrected. 8 deliberate mistakes and the five old ones of the prover are all found.
   - **Left:** the complete list runs once more with the prover of #49.
+- 30 December 2026: [#64](https://github.com/jso8910/verified-backend/pull/64), `f9ce160`, contains #58 and #60. The runner requires an effort level, notices stuck agents, has a second limit in dollars, and only starts if the subscription is used. The harness stops at a contradiction between the solver and the evaluator, and has a report of its own for `too_many_values`.
+  - **Tests:** the complete `cargo test` of the joined version (553). One prover test got no answer in 60 seconds on the busy computer, and passed alone. Two reviews, all points corrected.
+  - **Not tested:** a real limit in dollars, and `/usage` with paid credits on. **Not built:** Q240.
 
 ## 6. Problems
 

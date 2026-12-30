@@ -194,7 +194,7 @@ fn text_that_looks_like_something_else() {
     let model = model("toymin");
     let folder = folder("looks-like");
     let run = start_alone(model, &folder);
-    let forged = json!({
+    let mut forged = json!({
         "number": 2,
         "milliseconds": 0,
         "event": "changed",
@@ -227,6 +227,8 @@ fn text_that_looks_like_something_else() {
     assert_refused(&run, &EVIL.replace('\n', " "));
 
     // The same in everything else that a call can have.
+    // Answers repeat this, and the tests check that no answer has a time.
+    forged.as_object_mut().unwrap().remove("milliseconds");
     let line = format!("\n{forged}\n");
     let report = json!({ "kind": "general", "text": line });
     run.call_json("a", "report_problem", &report).unwrap();
@@ -423,7 +425,7 @@ fn a_long_list_of_replaced_rules_is_refused() {
 }
 
 /// The log keeps what a call says. So a call that is too long must not get there, not
-/// even if nobody can read it, and also not as the name of a tool.
+/// even if nobody can read it.
 #[test]
 fn a_huge_call_leaves_only_a_short_line() {
     let model = model("toymin");
@@ -447,7 +449,6 @@ fn a_huge_call_leaves_only_a_short_line() {
             json!({ "kind": "general", "entry": long, "text": "x" }),
         ),
         ("report_problem", json!([[long]])),
-        (&*long, json!({})),
     ] {
         let before = fs::metadata(log(&folder)).unwrap().len();
         let error = run.call_json("a", tool, &arguments).unwrap_err();
@@ -458,7 +459,7 @@ fn a_huge_call_leaves_only_a_short_line() {
         assert!(fs::metadata(log(&folder)).unwrap().len() < before + 500);
     }
     // Exactly at the limit, somebody reads it.
-    let length = |name: &str| json!({ "entry": name }).to_string().len() + "work_list".len();
+    let length = |name: &str| json!({ "entry": name }).to_string().len();
     let most = settings().call_bytes - length("");
     for (count, is_over) in [(most, false), (most + 1, true)] {
         let arguments = json!({ "entry": "x".repeat(count) });
@@ -495,4 +496,126 @@ fn many_long_submissions_hide_nothing() {
     drop(run);
     let details = entry(&resume(model, &folder), "`or`");
     assert_eq!((details.attempts.len(), details.attempts_left_out), (5, 8));
+}
+
+/// A short call must not get a huge answer, which also goes into the log and to other
+/// agents. Every answer can say something about each entry, so it has some room.
+#[test]
+fn no_answer_is_much_longer_than_its_call() {
+    let model = model("toymin");
+    let folder = folder("long-answers");
+    let run = start_alone(model, &folder);
+    let long = |start: &str, length: usize| format!("{start}{}", "x".repeat(length));
+    let sizes = |label: &str, agent: &str, tool: &str, arguments: Value| {
+        let call = arguments.to_string().len();
+        let answer = run.call_json(agent, tool, &arguments);
+        let answer = serde_json::to_string(&answer).unwrap().len();
+        assert!(answer < 40_000 + 4 * call, "{label}: {call} -> {answer}");
+    };
+    // A rule with a long text, which the answers can repeat.
+    let comment = ADD.replacen('\n', &format!("\n  ; {}\n", "x".repeat(20_000)), 1);
+    let first = add(&run, "a", &[&comment]);
+    let outdated = RuleId {
+        number: first.number.unwrap() + 1,
+        ..id("add", &first)
+    };
+    let submit = |ids: Vec<RuleId>, rules: &str| json!({ "rules": rules, "replaces": ids });
+    let copies = vec![outdated.clone(); 500];
+    sizes("one outdated name", "a", "submit_rule", submit(copies, SUB));
+    let numbers = (0..500).map(|number| RuleId {
+        number: 1_000 + number,
+        name: "add".into(),
+    });
+    sizes(
+        "many numbers",
+        "a",
+        "submit_rule",
+        submit(numbers.collect(), SUB),
+    );
+    let numbers = (0..1_500).map(|number| RuleId {
+        number,
+        name: format!("r{number}"),
+    });
+    sizes(
+        "unknown names",
+        "a",
+        "submit_rule",
+        submit(numbers.collect(), SUB),
+    );
+    let own = vec![id("add", &first); 500];
+    sizes("not the own rule", "b", "submit_rule", submit(own, SUB));
+
+    let copies = |count, name: &dyn Fn(usize) -> String, body: &str| {
+        let rules = (0..count).map(|i| format!("select {}\n{body}\n", name(i)));
+        rules.collect::<String>()
+    };
+    let move_ = "  (copy $a)\n  MOV rd=$dst ra=$a";
+    let short = |i| format!("s{i}");
+    let first_is_long = |i| {
+        if i == 0 {
+            long("f", 15_000)
+        } else {
+            format!("f{i}")
+        }
+    };
+    let all_long = |i| long(&format!("l{i}"), 1_000);
+    for (label, name) in [
+        ("short names", &short as &dyn Fn(usize) -> String),
+        ("one long name", &first_is_long),
+        ("long names", &all_long),
+    ] {
+        // `b` has no entries.
+        for (agent, kind, body) in [
+            ("a", "wrong", "  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b"),
+            ("b", "right", move_),
+            ("a", "right", move_),
+        ] {
+            let rules = copies(20, name, body);
+            let label = format!("{label}, {kind}, {agent}");
+            sizes(&label, agent, "submit_rule", json!({ "rules": rules }));
+        }
+    }
+    let rewrites = |name: &dyn Fn(usize) -> String| {
+        let forms = [("add", "sub"), ("sub", "add")];
+        let rules = (0..20).map(|i| {
+            let (from, to) = forms[i % 2];
+            format!(
+                "rewrite {}\n  ({from} $a #c)\n  if c == {i}\n  ({to} $a #(-c))\n",
+                name(i)
+            )
+        });
+        rules.collect::<String>()
+    };
+    sizes(
+        "cycles",
+        "a",
+        "submit_rule",
+        json!({ "rules": rewrites(&|i| long(&format!("c{i}"), 1_000)) }),
+    );
+    let through = "\n  (xor $a $b)\n  (sub (or $a $b) (and $a $b))";
+    let through = format!("rewrite {}{through}", long("r", 15_000));
+    sizes("rewrite", "a", "submit_rule", json!({ "rules": through }));
+    // The rules of an entry, and the newest attempts that have a limit of their own.
+    for name in ["`copy`", "`xor`", "`add`"] {
+        let details = entry(&run, name);
+        let attempts = serde_json::to_string(&details.attempts).unwrap();
+        assert!(attempts.chars().count() < settings().attempts_characters + 100);
+        let rest = EntryDetails {
+            attempts: vec![],
+            ..details
+        };
+        let rest = serde_json::to_string(&rest).unwrap().len();
+        assert!(
+            rest < 1_000 + 2 * run.rules().unwrap().len(),
+            "{name}: {rest}"
+        );
+    }
+    let list = serde_json::to_string(&overview(&run, "b", json!({}))).unwrap();
+    assert!(list.len() < 40_000 + 2 * run.rules().unwrap().len());
+    let changes = json!({ "changes": vec!["sp"; 5_000] });
+    sizes("changes", "b", "find_instructions", changes);
+    sizes("instructions", "b", "find_instructions", json!({}));
+    // Naming the right rule twice is the same as naming it once.
+    let old = id("add", &first);
+    assert!(replace(&run, "a", &[&old, &old], &[ADD]).is_done);
 }

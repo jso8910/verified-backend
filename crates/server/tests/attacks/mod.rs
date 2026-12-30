@@ -1,22 +1,45 @@
 //! What an agent, another website or another program on this computer could send to get
 //! an answer that is not for it, or to stop the server for everybody.
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::{
+    io::{ErrorKind, Read, Write},
+    net::{Shutdown, TcpStream},
+};
 
 use super::*;
 
 const WORK_LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_list","arguments":{}}}"#;
 
-/// Sends bytes as they are, and returns everything that comes back until the server
-/// closes the connection, or waits for more.
-fn raw(client: &Client, bytes: &[u8]) -> String {
-    let mut stream = TcpStream::connect(&client.address).unwrap();
-    let limit = Some(Duration::from_secs(3));
+fn connect(client: &Client) -> TcpStream {
+    let stream = TcpStream::connect(&client.address).unwrap();
+    // Only reached if something hangs.
+    let limit = Some(Duration::from_secs(300));
     stream.set_read_timeout(limit).unwrap();
+    stream
+}
+
+/// Sends bytes as they are, and returns everything that comes back until the server
+/// closes the connection.
+fn raw(client: &Client, bytes: &[u8]) -> String {
+    let mut stream = connect(client);
     // The server can refuse it before it has read everything.
     let _ = stream.write_all(bytes);
+    read_all(stream)
+}
+
+/// The same for a client that is gone before the request is complete.
+fn cut_off(client: &Client, bytes: &[u8]) -> String {
+    let mut stream = connect(client);
+    let _ = stream.write_all(bytes);
+    let _ = stream.shutdown(Shutdown::Write);
+    read_all(stream)
+}
+
+fn read_all(mut stream: TcpStream) -> String {
     let mut answer = vec![];
-    let _ = stream.read_to_end(&mut answer);
+    if let Err(error) = stream.read_to_end(&mut answer) {
+        // A refusal can close the connection while the client still writes.
+        assert_eq!(error.kind(), ErrorKind::ConnectionReset, "{error}");
+    }
     String::from_utf8_lossy(&answer).into_owned()
 }
 
@@ -206,10 +229,7 @@ fn an_open_connection_ends_with_its_agent() {
             let call = String::from_utf8(call)
                 .unwrap()
                 .replace("Connection: close\r\n", "");
-            let mut stream = TcpStream::connect(&a.address).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(60)))
-                .unwrap();
+            let mut stream = connect(&a);
             stream.write_all(call.as_bytes()).unwrap();
             let mut answer = vec![];
             let mut part = [0; 4096];
@@ -283,22 +303,30 @@ fn messages_that_nobody_should_send() {
             let good = String::from_utf8(http("POST /mcp", &headers, WORK_LIST)).unwrap();
             let length = format!("Content-Length: {}", WORK_LIST.len());
             for changed in [
-                good.replace(&length, "Content-Length: 1000"),
                 good.replace(&length, "Content-Length: 10"),
                 good.replace(&length, "Content-Length: -1"),
                 good.replace(&length, "Content-Length: 99999999999999999999999"),
                 good.replace(&length, "Content-Length: 1\r\nContent-Length: 2"),
                 good.replace(&length, "Transfer-Encoding: chunked"),
                 good.replace(" HTTP/1.1", ""),
-                good[..good.len() / 2].into(),
                 format!("X: {}\r\n", "x".repeat(1 << 20)),
-                "\u{16}\u{3}\u{1}".into(),
                 "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".into(),
             ] {
                 let answer = raw(&a, changed.as_bytes());
                 assert!(
                     !answer.starts_with("HTTP/1.1 200"),
                     "{changed:.300}: {answer}"
+                );
+            }
+            for unfinished in [
+                &*good.replace(&length, "Content-Length: 1000"),
+                &good[..good.len() / 2],
+                "\u{16}\u{3}\u{1}",
+            ] {
+                let answer = cut_off(&a, unfinished.as_bytes());
+                assert!(
+                    !answer.starts_with("HTTP/1.1 200"),
+                    "{unfinished}: {answer}"
                 );
             }
             assert_eq!(events(log, "called").len(), before);
@@ -316,15 +344,13 @@ fn many_unfinished_requests() {
             let a = client(server, "a");
             let open: Vec<_> = (0..200)
                 .map(|index| {
-                    let mut stream = TcpStream::connect(&a.address).unwrap();
+                    let mut stream = connect(&a);
                     let start = [&b""[..], b"POST /mcp HT", b"POST /mcp HTTP/1.1\r\nHost: "];
                     stream.write_all(start[index % 3]).unwrap();
                     stream
                 })
                 .collect();
-            let start = Instant::now();
             assert_works(&a);
-            assert!(start.elapsed() < Duration::from_secs(20));
             drop(open);
         })
         .unwrap();

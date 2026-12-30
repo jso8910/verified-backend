@@ -753,6 +753,7 @@ dependencies = [
  "model",
  "rand",
  "rules",
+ "serde",
  "toy-isas",
  "z3",
 ]
@@ -927,6 +928,7 @@ dependencies = [
  "harness",
  "model",
  "nix",
+ "prover",
  "rules",
  "rustix",
  "serde",

@@ -9,6 +9,12 @@ impl Display for Outcome {
             true => writeln!(f, "The budget is used up, so the run stopped.")?,
             false => writeln!(f, "Agents worked on all entries.")?,
         }
+        for (before, after) in &self.budget_raises {
+            writeln!(
+                f,
+                "The designer raised the budget from {before} to {after} weighted tokens."
+            )?;
+        }
         match self.missing.is_empty() {
             true => writeln!(f, "Nothing is missing.")?,
             false => list(f, "Still missing:", &self.missing)?,
@@ -78,6 +84,7 @@ mod tests {
     fn a_report_says_what_is_missing_and_what_everything_cost() {
         let mut outcome = Outcome {
             is_budget_used: true,
+            budget_raises: vec![],
             missing: vec!["no rule covers `add`".into()],
             given_up: vec![("`sub`".into(), "too hard".into())],
             tokens: Tokens {

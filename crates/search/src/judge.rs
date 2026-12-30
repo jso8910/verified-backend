@@ -107,9 +107,8 @@ fn judge_group(model: &TargetModel, group: &[Rule], limit: Duration) -> Result<J
                 judged.proved.push(rule.clone());
             }
             Answer::Wrong(_) => judged.wrong += 1,
-            Answer::Unknown(reason) | Answer::Unsupported(reason) => {
-                judged.undecided.push((rule.clone(), reason));
-            }
+            Answer::Unknown(open) => judged.undecided.push((rule.clone(), open.reason)),
+            Answer::Unsupported(reason) => judged.undecided.push((rule.clone(), reason)),
         }
     }
     judged.time = start.elapsed();
