@@ -1191,6 +1191,25 @@ fn results_that_are_never_the_stack_pointer() {
     assert_eq!(never_of!("toyflags", toyflags()), "");
     assert_eq!(never_of!("toymin", toymin()), "");
     assert_eq!(never_of!("toyshort", toyshort()), "");
+    // `$t` needs a register besides those of `$dst` or `$a`, but the instruction that
+    // replaces it reads the stack pointer. So if `$dst` were there, the copy of the old
+    // value would destroy what that instruction reads.
+    let reading = "
+        select late_sp
+          (add $a $b)
+          CMP_R rn=$a rm=$a
+          ADD_R rd=$t rn=$a rm=$b
+          ADD_R_COND rd=$t -> $dst rn=$t rm=sp cond=ne
+          CMP_R rn=$t rm=$t
+
+        select odd_add
+          (add $a $b)
+          CMP_R rn=$a rm=$a
+          MOV_R_COND rd=$a -> $t rm=sp cond=ne
+          ADD_R_COND rd=$t -> $dst rn=$a rm=$b cond=eq
+        ";
+    let arm = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    assert_eq!(never(arm, reading), "late_sp odd_add");
 }
 
 /// The compiler copies the old value of a changed operand first.
