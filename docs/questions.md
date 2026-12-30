@@ -28,6 +28,18 @@ Q210 says that the prover tries registers such as RISC-V's `x0` "for each operan
 
 **Recommendation:** a, because the prover should describe what the compiler does. docs/trust.md names what this depends on in LLVM.
 
+### Q252: three details of `run`
+
+**Waits for it:** the end of B12, from about 13:00 on 30 December. The rest of it is being built.
+
+`run` shows an agent what a few instructions do with given values. What is decided about it (Q208) shows only values such as `$a`.
+
+1. **How does an agent give the other values?** (a) Everything with a name goes into `values`, written as in a rule: `$a`, `#c`, `@s`, and registers and flags by their ABI name, such as `sp`. The address of the first instruction is asked for only if an instruction depends on it. Memory is a second, optional argument with bytes in the order of their addresses, such as `"0x100": "78 56 34 12"`. (b) The same, but memory as 32-bit words in the byte order of the ISA. That is shorter, but awkward for bytes and halfwords.
+2. **Can an agent choose the registers?** (a) Not now. Different names are in different registers. The answer cannot show what happens if the compiler puts two names in one register, and the tool's description says so. A proof covers that case, because it is about all registers. (b) An optional argument for it, with more text for every agent.
+3. **What does `run` refuse,** besides more than 50 instructions? (a) What can't be run: wrong operands, one register that needs two values, two operands that must differ, and a jump before the end. It runs what a rule may not do, such as writing `sp`, and shows it. (b) Everything that a rule may not do.
+
+**Recommendation:** a for all three. Nothing is accepted because of an answer of `run`, so 3 (a) lets nothing wrong through.
+
 ### Q249: how large may one rule be?
 
 **Waits for it:** nothing now. It is needed before the first full run with an LLM.
@@ -38,4 +50,4 @@ A submission may have 64 KiB in one single rule. The time limit of a proof only 
 
 **Recommendation:** a. It is simple, and gives an agent a clear error. The numbers are a guess, far above every hand-written rule.
 
-The next one is Q252.
+The next one is Q253.
