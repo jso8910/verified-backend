@@ -19,7 +19,7 @@
 //! for rules with one instruction, too.
 use std::{
     collections::{BTreeMap, HashMap},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use isa_abi::elf::Formula;
@@ -47,6 +47,7 @@ use rules::{
 };
 
 use crate::{
+    method::Budget,
     question::{
         Calculate, Failure, Guarded, Question, Search, chosen_register, implies, same_accesses,
     },
@@ -67,15 +68,14 @@ pub fn prove(
     rule: &Rule,
     steps: &[Step],
     about: About,
-    limit: Duration,
+    budget: &Budget,
 ) -> Result<(), Failure> {
-    let deadline = Instant::now().checked_add(limit);
     check_values(model, steps)?;
     check_implicit_writes(model, rule, steps)?;
     let registers = about.registers(model, rule)?;
     let semantics = Semantics::new(model);
     for choice in CHOICES {
-        Run::new(model, &semantics, rule, steps, &registers, about, choice)?.prove(deadline)?;
+        Run::new(model, &semantics, rule, steps, &registers, about, choice)?.prove(budget)?;
     }
     Ok(())
 }
@@ -270,12 +270,12 @@ impl<'r> Run<'r> {
         Ok(after)
     }
 
-    fn prove(mut self, deadline: Option<Instant>) -> Result<(), Failure> {
+    fn prove(mut self, budget: &Budget) -> Result<(), Failure> {
         let pattern = self.start()?;
         let mut after = self.execute()?;
         if self.about == About::StackPointer {
             let is_safe = is_safe(self.question.model, &self.stack_pointer);
-            return self.show(after, vec![is_safe], &pattern.has_result, deadline);
+            return self.show(after, vec![is_safe], &pattern.has_result, budget);
         }
         let mut parts = self.writes(&mut after);
         if self.is_about_sp {
@@ -300,7 +300,7 @@ impl<'r> Run<'r> {
             Meaning::Branch(condition) => self.jumps(&mut after, condition)?,
         });
         parts.push(self.keeps_memory(&mut after, &stores)?);
-        self.show(after, parts, &pattern.has_result, deadline)
+        self.show(after, parts, &pattern.has_result, budget)
     }
 
     fn code(&self) -> Code<'_> {
@@ -318,10 +318,10 @@ impl<'r> Run<'r> {
         after: Sequence,
         parts: Vec<Expr>,
         has_result: &Expr,
-        deadline: Option<Instant>,
+        budget: &Budget,
     ) -> Result<(), Failure> {
         self.question
-            .show(Some(after), parts, has_result, deadline, |calculate| {
+            .show(Some(after), parts, has_result, budget, |calculate| {
                 self.code().case(&self.question, calculate)
             })
     }
@@ -920,6 +920,8 @@ impl Code<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use isa_spec::instruction_semantics::{
         Effect, Register, constant, fixed_register, read_register, read_register_field,
         register_field,
@@ -1009,8 +1011,8 @@ mod tests {
             rule.action = Action::Select(vec![step]);
             let error = rules::check(&model, &rule).expect_err("no rule may do this");
             assert!(error.contains(reason), "{error}");
-            let limit = Duration::from_secs(60);
-            let answer = prove(&model, &rule, rule.steps(), About::Rule, limit);
+            let budget = Budget::new(None, Duration::from_secs(60));
+            let answer = prove(&model, &rule, rule.steps(), About::Rule, &budget);
             let Err(Failure::Unsupported(reason)) = answer else {
                 panic!(
                     "the prover must refuse {operands:?}",

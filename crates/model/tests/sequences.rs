@@ -17,7 +17,7 @@ use isa_spec::{
     syntax::OperandKind,
 };
 use model::{
-    TargetModel, Write, refuse_lost_access,
+    TargetModel, Write, find_lost_access,
     sequence::{RequirementKind, Semantics, Sequence},
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
@@ -652,12 +652,12 @@ fn accesses_that_a_register_removes_are_refused() {
                 .collect();
             let unknown = vec![None; widths.len()];
             // No instruction loses an access whatever its registers are.
-            assert_eq!(refuse_lost_access(&model, form, &unknown), Ok(()));
+            assert_eq!(find_lost_access(&model, form, &unknown), Ok(None));
             for (position, operand) in facts.operands.iter().enumerate() {
                 for &raw in &named[position].0 {
                     let mut chosen = unknown.clone();
                     chosen[position] = Some(raw);
-                    let is_refused = refuse_lost_access(&model, form, &chosen).is_err();
+                    let is_refused = find_lost_access(&model, form, &chosen).unwrap().is_some();
                     // No other operand may be the reason.
                     let step = (0..1000).find_map(|_| {
                         let values = tester.checker.operands(form).into_iter();

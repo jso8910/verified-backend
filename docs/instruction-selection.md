@@ -1,6 +1,6 @@
 # Instruction selection
 
-**State: built**, except for combining rules of the LLM and choosing by cost. The C++ is in `crates/emit/templates`.
+**State: built**, except for combining rules of the LLM and comparing the cost of whole expressions. Between rules that cover the same, [the cycles count](#applying-rules). The C++ is in `crates/emit/templates`.
 
 ## What it does
 
@@ -35,10 +35,20 @@ Loads and stores that are too large or not aligned enough are split by our own c
 
 `InstructionSelector.cpp` builds a small tree for each operation, with the operations that calculate its operands. `Rules.cpp` compares it with the patterns in `Rules.inc`, and inserts the instructions of the first rule that fits.
 
-- **Order.** The generator sorts the rules: the largest pattern first, then the most specific, then `select` before `rewrite`, then the fewest bytes, then the order in the file. Choosing by cost will [replace this](harnesses.md#costs).
+- **Order.** If several rules fit, the compiler takes the first one in this order ([decision](decisions.md#rules-that-change-less)). The generator sorts the rules, and each criterion counts only if all before it are equal:
+  1. most operations, constants and symbols of the program, then most fixed values and registers
+  2. a `select` before a `rewrite`, whose cost is not known
+  3. [fewest cycles](instruction-costs.md)
+  4. fewest additional registers at the same time, besides the operands and the result. Values that take the place of each other need one together, and none if the result can be in the same register. Two values share no register if both are needed at once, if an instruction needs them to be different, or if no register fits both. A value never takes the place of an operand. Each fixed register that is overwritten counts as one, without flags. `Registers::additional` in `crates/rules/src/registers.rs` calculates this. The number follows the ISA, and can be one too low where LLVM keeps a result apart from all operands although the ISA only needs that for one, as in ARM's `MUL` ([decided](decisions.md#rules-that-change-less): it will follow LLVM there). For a pseudo-instruction, it counts what LLVM reserves, from `Pseudo` in `crates/rules/src/pseudo.rs`. There, only a value that replaces another one in the same operand shares its register.
+  5. fewest bytes
+  6. fewest changed flags. A flag is a register with one bit.
+  7. the order of the file
+
+  `RuleSet::by_priority` in `crates/rules/src/select.rs` is the only place of this order. [The work list](work-list.md) uses it too, so it predicts the same choices. `cargo test -p rules --test rules` compares two rules for each criterion.
 - **What fits.** The condition must hold, every number must fit its operand, and the ISA must allow the instruction with these numbers. If registers are already known, as after register allocation, those that must differ must do so, and no instruction of the rule may overwrite a value that it still needs. Otherwise the next rule is tried. For example, a rule that writes its result before it last reads the operand cannot move the stack pointer directly. Values that share an operand of a pseudo-instruction are one register from the beginning, so all of these checks see the register that is used. The matcher also tries both orders of operands that commute, and swapped comparisons.
 - **What has no register yet.** A constant that fits no rule is first put into a register. Values between the instructions of a rule get new virtual registers.
 - **What must stay together.** A branch, or a rule that passes a value in flags or a fixed register, becomes one pseudo-instruction. It is expanded after register allocation. LLVM can turn a branch around. Then it becomes that of a rule with the opposite condition and otherwise the same pattern, if this rule applies to the constants, can name the registers, and changes no other ones. From then on, only rules are used that [change nothing else that is in use](prover.md#what-the-compiler-relies-on-besides-the-proofs), such as flags.
+- **What nobody reads.** LLVM leaves an instruction where it is if it may write a value that somebody reads, for example an addition in a loop that also writes flags. So each fixed register that an instruction of a rule writes and nobody reads is marked as `dead` ([decision](decisions.md#registers-that-nobody-reads)). Only the result leaves a rule, so a value is read only if a later instruction of the rule reads it before the next write. An instruction that may keep the old value reads it. The result of a rule with `-> REGISTER` is never marked. `Rule::unread_writes` in `crates/rules/src/sequence.rs` calculates this from the model for each instruction, when the compiler is generated. A pseudo-instruction has marks for everything that it changes besides its result, and its instructions get their own when it is expanded. LLVM also makes new branches from old ones, and `insertBranch` marks those.
 - **What no rule covers.** A comparison or `select` without a rule becomes a branch. Otherwise the compiler reports an error. It never falls back to another way of selecting.
 
 - **Copies of the stack pointer** are selected with rules too ([decision](decisions.md#applying-rules-)). LLVM's own `COPY` can get any register, but perhaps no instruction can copy the stack pointer to or from each of them. The instruction of a rule limits the choice. All other copies stay LLVM's until registers are allocated.
@@ -64,7 +74,7 @@ BranchFolding moves an instruction before a branch only if both following blocks
 
 These tests notice a missing flag:
 
-- `codegen_scaffolding` on Lanai, for MachineCSE and its shifts by a register.
+- `codegen_scaffolding` on Lanai and OpenRISC, for MachineCSE and MachineLICM. MachineCSE never moves an instruction that writes flags. MachineLICM does if they are [marked as dead](#applying-rules), so OpenRISC's divisions need the flag too.
 - `checks_before_operations` on Lanai, where a missing flag gives a wrong program.
 - Two unit tests in `crates/emit`, for the generated descriptions: `undefined_cases_are_side_effects` for OpenRISC's division, and `keeps_undefined_cases_behind_their_checks` for a pseudo-instruction that contains one.
 
@@ -120,9 +130,10 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | Test | What it checks |
 |---|---|
 | `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. Some keep more products alive than there are registers, with three of LLVM's register allocators, and must reach every instruction of the rules whose registers must differ. |
-| `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops at an instruction that the manual does not define. Lanai's rules limit the amount of a shift, so one that LLVM moves is still defined. So the test removes this limit after selection and runs the loops again. Then only the [flag](#instructions-with-undefined-cases) keeps them right. On OpenRISC, the test cannot notice a missing flag: the division also writes a flag of the processor, so MachineCSE does not move it. |
+| `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops at an instruction that the manual does not define. Lanai's rules limit the amount of a shift, so one that LLVM moves is still defined. So the test removes this limit after selection and runs the loops again. Then only the [flag](#instructions-with-undefined-cases) keeps them right. On OpenRISC, a missing flag fails the first loop already: the division's own flags are marked as dead, so LLVM moves it before the check. |
 | `undefined_values` | Functions with undefined values and operations whose result is still defined, also with rules that use such a value twice. They must give the right result, and the machine code must have no undefined value. `c_programs` checks the same machine code for all C programs. |
-| `codegen_scaffolding` | Among other things, that MachineCSE moves every calculation with two operands before a check, except those with undefined cases and those that write another register, such as flags |
+| `codegen_scaffolding` | Among other things, that MachineCSE and MachineLICM move every calculation with two operands before a check, except those with undefined cases. If it writes another register, such as flags, only MachineLICM moves it, and only if that register is marked as dead. |
+| `unread_registers` | That LLVM moves an addition out of a loop, also if it writes flags. In all code that LLVM prints, each write to a flag or a hard-wired register must be marked as dead exactly if nobody reads it, as far as the test sees: it follows each basic block alone. A dead write that only a later block reads, or a read without any write, goes unnoticed. `c_programs` and `embench` check the same for their code. |
 | `special_operations` | [Special integer operations](work-list.md#the-catalogue), such as counting zeros, with special and random operands. The meanings in `crates/rules` give the expected results. An operation must stay after the legalizer exactly if there is a rule. For OpenRISC and Lanai, C code must use the instructions of the rules. |
 | `fixed_point` | Fixed-point operations, which have no rules: [two give the right results, and the others are errors](work-list.md#the-catalogue) |
 | `wide_copies` | `volatile` loads and stores of vectors with every type of element, 2 to 5 elements, and more or less alignment than an element needs. Each byte must arrive, no other may change, and each must be accessed once, in the largest pieces that are allowed. Also the other operations on vectors that work, and integers of 5 to 16 bytes, with extensions and truncations. |

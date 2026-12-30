@@ -31,7 +31,7 @@ This design is decided (28 December 2026). The restriction belongs to the instru
 1. **`isa-spec`** has a condition that fields differ, `fields_differ`. An encoding that breaks it is not an instruction, so [the assembler and disassembler](machine-code.md#how-it-works) refuse it and the simulator stops.
 2. **The generator** marks the result `@earlyclobber`. LLVM's register allocator then never gives it the register of an input. This is slightly stricter than ARM needs, and LLVM's ARM backend does the same. The generator sometimes reuses the register of an input for a result on purpose, but not here.
 3. **The rule check** [refuses a rule](rules.md#what-the-tool-works-out-itself) that forces two such operands into one register.
-4. **The random tester** leaves out assignments of registers that cannot happen. `registers.rs` in `crates/rules` is the one place that decides this, and the prover must use it too.
+4. **The random tester** leaves out assignments of registers that cannot happen. The prover and the generator take this from `registers.rs` in `crates/rules`. The tester must not use that file. It follows [`choices.rs`](register-choices.md), so that it does not repeat a mistake of the prover ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)).
 
 ## 2. Prover
 
@@ -41,7 +41,7 @@ This design is decided (28 December 2026). The restriction belongs to the instru
 
 ## 3. Work list
 
-**State: the list is built.** What is left makes it [depend on the ISA](work-list.md#how-it-works).
+**State: built.** The list says at each entry [what one instruction can do](work-list.md#what-one-instruction-can-do).
 
 **Done when** the tool finds, without help, that OpenRISC can rotate and that Lanai can count ones and zeros, and compiled programs use these instructions. Also, a set of rules only for required entries compiles all test programs, and removing any needed rule from it adds an entry (built).
 

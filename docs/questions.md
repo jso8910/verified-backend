@@ -8,28 +8,6 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q197. How are the hints for vectors switched off, so that a program's own vectors still work?
-
-The final tests and the merge of [#38](https://github.com/jso8910/verified-backend/pull/38) with the clear errors wait for this, from now on. The first small test with a real LLM does not.
-
-[Decided in Q193](decisions.md#c-features-that-are-refused): Clang makes no vectors out of loops for our targets, but vectors that a program writes itself still work. An agent built this by telling LLVM that our targets have no vector registers. That has a side effect: LLVM also switches off another optimization, `VectorCombine`. The coordinator checked this in LLVM's source (`VectorCombine::run`).
-
-Because of it, two of GCC's test programs that calculate with vectors are refused now, with a clear error: `scal-to-vec1` at `-O1`, `-O2` and `-O3`, and `scal-to-vec2` at `-O2` and `-O3`. They worked there before. At `-O0` and `-Os`, both were refused before too. The agent compared all 1,514 programs at `-O1`, `-O2` and `-Os` on RV32IM, OpenRISC and ARM, and no other one is newly refused. The coordinator did not repeat this comparison.
-
-- **a) Keep it, and list the two programs as refused.** The least work. But it changes Q193: some programs with their own vectors are refused until [calculations with vectors](decisions.md#calculations-with-vectors) are built.
-- **b) Delete the hints from the loops instead, before LLVM's optimizer starts. Recommended.** This needs a small pass of our own in the generated compiler. LLVM's other optimizations stay as they were, so both programs should work as before. This is not tried yet, and the tests run again.
-- **c) Undo it, and only correct the documentation.** Q193 allows this if the change becomes a lot of work. A hint can then still change how a sum of `float` values is rounded.
-
-### Q199. Does `-Werror` make our warning for `-g` an error?
-
-The merge of [#38](https://github.com/jso8910/verified-backend/pull/38) with the clear errors can wait for this, because it is a small change. It should be decided together with Q197, so that the final tests run only once.
-
-[Decided](decisions.md#version-1) is that `-g` gives a warning, because the program is still correct without debug information. [Also decided](decisions.md#c-features-that-have-no-effect) is a warning for `-funwind-tables` and similar options, because some build systems always pass them. As it is built now, `-Werror` makes the first one an error, but not the second one. This is in the documentation of the branch, and an agent tested it. So a project that compiles with `-g -Werror` cannot be built.
-
-- **a) Leave it, and document it.** Whoever uses `-g -Werror` has to remove one of the two.
-- **b) The warning for `-g` never becomes an error. Recommended.** Many build systems pass `-g`, and the program is the same with and without it.
-- **c) Both follow `-Werror`.** Then projects that always pass `-funwind-tables` with `-Werror` cannot be built either.
-
 ### Q196. How many operations with swappable operands may a pattern have?
 
 Nothing waits for this. It belongs to the later corrections after the review of main, and it should be decided before the first full run with an LLM.
@@ -49,41 +27,9 @@ The coordinator counted them in all our hand-written rules: none has more than 2
 - **b) At most 10. Recommended.** The rule check refuses more, and says why. At 10, all combinations take about 1 ms.
 - **c) Try the orders at each operation by itself,** so that the work no longer doubles. That changes the code that matches rules in the compiler, and its copy in the tool.
 
-### Q198. Can a run continue if nobody knows whether one of its rules may move the stack pointer?
-
-Nothing waits for this. The first small test uses what is decided now. It should be decided before the first full run with an LLM.
-
-[A run asks this question again](decisions.md#details-of-the-selection-harness) for each accepted rule when it continues (Q184). Without an answer in time, the run does not continue. But a rule can also be accepted without ever having an answer (Q181). It then counts as a rule that may not move the stack pointer. If the solver never finds an answer for it, the run can never continue, even if no entry of the work list depends on the answer. This follows from the two decisions. It has not happened yet.
-
-- **a) Keep it.** Such a run stays stopped until the solver has an answer.
-- **b) Stop only if an entry of the work list depends on the answer. Recommended.** The reason for Q184 was that no covered entry gets lost unnoticed, and this still holds.
-- **c) Write the answer into the log of the run,** and use it when the run continues. Then a corrected prover does not check it again.
-
-A related point: at the end of a run, all proofs are repeated, but this question is not asked again. `vb generate` asks it itself, and stops without an answer. I recommend to leave it like that until [proofs are stored](decisions.md#stored-proofs).
-
 ### Questions after the first small test
 
-[Both small tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm). They used the settings in Q200 to Q202 only for these tests. Q200 to Q203 should be decided before the next run with a real LLM, and Q204 to Q206 before the first full run. No run waits for them now, because the next one has not been proposed yet.
-
-### Q200. When does an agent count as stuck, and what happens then?
-
-The small tests used 5 minutes without a message or a running tool, one failure, and 60 seconds to stop. The longest silence was 2 seconds, and stopping took at most 1.4 seconds. But larger models can think much longer before they say something, and nobody has measured that here.
-
-- **a) 5 minutes, two attempts, 60 seconds. Recommended.** If an agent crashes or gets stuck, a new one tries its entries once more. Then they count as unsolved.
-- **b) The same with one attempt,** as in the small tests. A failure is seen at once, but a short problem of the network costs an entry.
-- **c) Other numbers.**
-
-How many entries an agent gets, and how many tokens for each, needs a run with more entries first. An easy entry cost about 15,000 weighted tokens.
-
-### Q201. How exactly must a run keep its budget?
-
-The runner knows the exact tokens of an answer only at its end, and checks the budget then. So each agent can go over it by one answer. For Haiku 5.5, that is at most 128,000 tokens, or about 6 cents by Anthropic's price list. For a more expensive model with several agents, it can be much more.
-
-- **a) Leave it.**
-- **b) Also count the estimate for the answer that is being written, and stop the agent when it reaches the budget. Recommended.** This needs no new number. What the agent was writing is lost.
-- **c) A limit for the length of each answer.** Claude Code has a variable with the name `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. The coordinator found the name in version 2.1.358, but nobody has tried it. It also cuts off long answers when there is enough budget left.
-
-**Related: may a run whose budget is used up go on with a larger one?** Now it cannot. I recommend to allow it before the first full run, because a new run cannot start with the rules of an old one. The report then names both budgets. A larger budget always needs the designer's own message.
+[Both small tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm). They used their settings only for these tests. Q202 is the only question that is left, and should be decided before the next run with a real LLM. No run waits for them now, because the next one has not been proposed yet.
 
 ### Q202. Do other runs get a limit in dollars too?
 
@@ -93,32 +39,96 @@ The runner knows the exact tokens of an answer only at its end, and checks the b
 - **b) The budget of the whole run in dollars, for each process. Recommended.** A mistake in our count can then cost at most this for each process, and agents have less reason to save.
 - **c) A low limit,** such as the expected cost of a group.
 
-### Q203. What must every run fix and write down?
+### Q212. Can whole numbers also prove `select` rules?
 
-[Next steps](next-steps.md) says that all models use the same effort level, and that the log has it. Now the runner sets no effort, so Claude Code's default holds, and the log does not say which one. The budget and most other settings are not in the log either.
+Nothing waits for this. It comes from [#49](https://github.com/jso8910/verified-backend/pull/49), where the prover tries whole numbers if bits run out of time.
 
-- **a) The effort becomes a required setting, and the log gets all settings at each start. Recommended.** Without this, two runs cannot be compared. The name `vb run selection` and its required options stay.
-- **b) Only the log, with the default effort.**
+Today whole numbers prove only `rewrite` rules. In a `select` rule, LLVM chooses the registers, and the translation to whole numbers refuses a register whose number is unknown. With fixed registers, it proves the value of a division rule in 0.02 s, but a second claim, about memory, still needs bits, and no time is left for it. The author measured this. Asked alone, whole numbers proved 3 of the 636 hand-written rules, all of them `rewrite`.
 
-### Q204. Does the runner check for paid credits before it starts?
+- **a) Leave it, and say so in [the prover's page](prover.md). Recommended.** No rule needs more today. If a run with an LLM leaves such a rule unproved, that is a good reason to change it.
+- **b) Ask the easy claims first.** This helps only with fixed registers.
+- **c) Give values in registers that LLVM chooses a name,** so that whole numbers can read them. This is the complete solution, and more code that a proof depends on.
 
-A run stops when a message shows paid usage. That can be late, because nobody knows when Claude Code sends such a message. Before the small tests, the coordinator looked at `/usage` by hand.
+### Q214. What does the file with stored proofs keep if a new answer contradicts the old one?
 
-- **a) By hand before each run,** as now.
-- **b) The runner asks `/usage` itself, and does not start if credits are on or if it cannot read the answer. Recommended.** The text can change with a new version of Claude Code, but the version is fixed for a run.
+**The merge of [stored proofs](decisions.md#stored-proofs) waits for this.** Its review found the problem on 30 December 2026, and the coordinator read the code too.
 
-### Q205. What does Ctrl-C do in a run?
+If nothing changed that a proof depends on, a rule can't be `wrong` once and `proved` the next time. One of the two answers is a mistake in our tools. Today `vb prove` prints an error then, but it has already stored the new answer. The next `vb prove` says that nothing has changed, and `vb generate` accepts the rule. So one overlooked error is enough. The reviewer showed this with a file that they had changed by hand, and not with a real rule. It could happen without that: random inputs stop after a second, so a busy computer can miss an input that shows the mistake.
 
-Now it kills the agents at once, so the tokens of an answer that was being written are only an estimate.
+- **a) Store nothing at all.** The alarm comes back each time, but the proofs of all other rules are lost too.
+- **b) Keep `wrong` for this rule, and store the others. Recommended.** `wrong` wins, whichever answer is newer. So the alarm comes back each time, and no compiler can use the rule. If the prover, the specification or Z3 changes, the rule is asked again as usual. The same holds if two answers about the stack pointer differ: then `not-sp` stays.
+- **c) A new word `contradiction`.** It says best what happened, but changes the decided format.
 
-- **a) Leave it.**
-- **b) The runner first asks the agents to stop, like at the end of the budget, and a second Ctrl-C kills them. Recommended.**
+**Corrected on 30 December, 8:50:** one run can also contradict itself, if random inputs and the solver disagree. That is stored as `error` today, so a later `proved` would hide it too. With b, the coordinator recommends storing `wrong` in this case, so that the same rule covers it. Every other `error`, and `unknown`, is only a missing answer. If `proved` comes later, that is no contradiction.
 
-### Q206. What else stops a whole run?
+### Q218. How does a run record that an agent gave up because of the limit for frames?
 
-A run already stops if random inputs show that a rule is wrong which the solver calls proved. There is a similar case: the solver says that a rule is wrong, but our evaluator finds nothing wrong for the solver's own example (`crates/prover/src/question.rs`). That is a mistake in our tool too. Now the agent only gets an error, and the run goes on.
+This is needed before the first full run with an LLM.
 
-- **a) Leave it.** No wrong rule is accepted this way.
-- **b) It stops the run too. Recommended.** The mistake is then seen at once, and does not cost tokens for hours.
+[You decided](decisions.md#legalization) that rules for stack frames need at most three new values at once, and that the report of a run says if an entry was given up because of this. Today an agent gives up with `report_problem`, the kind `giving_up` and a free text. The instructions ask it to name this limit there. So a script can't count these cases reliably. (Read in the code by the author of `frame-values`, checked by the coordinator.)
 
-The next one is Q207.
+- **a) A new kind, `too_many_values`, which is also a way to give up. Recommended.** The agent chooses it. It also counts agents that never submitted such a rule, because they already knew the limit. The description of the tool and the instructions get one more line.
+- **b) The server decides:** when an agent gives up, the log says whether this limit is the entry's problem at that moment. Agents see nothing new, but the server misses agents that never submitted such a rule.
+- **c) Both.** Then the evaluation can compare them.
+
+**What the coordinator took from your decision:** a value that is in the register of the rule's own result for a while counts as a new value too. The compiler could probably handle a load with four then, so this refuses a few rules that would work. If you want to allow them, say so.
+
+### Q220. Does the tool check where a rule comes from?
+
+This is needed before the first full run with an LLM. Nothing waits for it now.
+
+The file with the stored proofs names [the origin of each rule](decisions.md#stored-proofs): `hand-written`, `search:RUN` or `llm:RUN`. The tool writes it. But if somebody changes the word by hand, nothing notices, not even `vb prove --again`. A wrong word can't make a program wrong. It could only make a count wrong, such as how many rules an LLM wrote. (From the report of the author of `stored-proofs`.)
+
+- **a) The evaluation of a run compares the origins with the log of the run,** and names each difference. **Recommended.** The log has every rule that was submitted and accepted, so this is a small script, as part of B8.
+- **b) Also `vb prove --again` checks it,** if the folder of the run is there. It would then need to read logs of runs.
+- **c) No check.** The files are in git, so every change can be seen there.
+
+### Q223. In what form does an agent write the steps of a proof?
+
+**The next piece of B9 waits for points 1, 3 and 4, probably from about 12:00 on 30 December.** Points 2, 5 and 6 block the piece after that. B9 must be finished before the first full run with an LLM.
+
+[The five kinds of steps](harnesses.md#intermediate-steps) are decided, but not their form. This is the proposal, with `remu` as the example. Without steps, bits find no answer for it in 20 seconds if the built-in fact about division is off:
+
+```
+proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b))
+  fact division $x $y
+    if (ne $y 0)
+    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
+    with whole-numbers
+  unknown $q (divu $a $b)
+  unknown $r (remu $a $b)
+  use division $a $b
+```
+
+The tool first proves the fact for all numbers. Then it replaces both hard parts by unknown values, uses the fact, and proves what is left. The other kinds look like this: `case (lts $a 0)` and `case (ges $a 0)`, `then (sub $a (mul $q $b))` for a step in between, and `up-to $n 31` in a fact for an induction. Expressions are written as in [rules](rules.md).
+
+The coordinator read the whole proposal and the reasons why the steps together prove exactly the rule, and found no mistake. The author timed the facts with Z3, but nothing is built. You can answer "all a" if you agree with everything.
+
+1. **Where does an agent write the steps?**
+   - **a) In a second argument of `submit_rule`, as `proof RULE` blocks. Recommended.** The format of rule files stays as it is. The words `fact`, `if`, `use`, `unknown`, `case`, `then`, `up-to` and `with` are part of this answer.
+   - b) Below the instructions of the rule, in the rule file itself.
+   - c) As JSON.
+2. **May a step name values between two instructions, such as `$t`, and the result `$dst`?**
+   - **a) Yes. Recommended.** The upper half of a multiplication from four smaller ones needs it.
+   - b) Only the operands of the pattern.
+3. **May a step name flags, memory between two instructions, or numbers that don't have 32 bits?**
+   - **a) Not at first. Recommended.** The answer then names what is missing. Neither of the two decided examples needs them.
+   - b) Flags, as `(flag NAME)`.
+   - c) Flags and other widths, such as `$x:64`.
+4. **What do a division by 0 or a shift by 32 mean in a step?**
+   - **a) The value that our evaluator calculates for them. Recommended.** Then every expression has a value, and a step can never prove too much. The instructions tell agents about it.
+   - b) An agent must also show that every step is defined.
+5. **When is a part of an expression replaced by an unknown value?**
+   - **a) Wherever the solver shows that it is equal. Recommended.** In a `select` rule, the same operand is often read from another register.
+   - b) Only where it is written the same.
+6. **Must the cases cover everything by themselves?**
+   - **a) Yes, and the tool proves it. `case else` stands for all others. Recommended.**
+   - b) The same without `else`.
+7. **Which word does [the stored proof](decisions.md#stored-proofs) of such a rule have?** The decided format has only `bits` and `whole-numbers`, and steps can use both.
+   - **a) A third word, `steps`. Each step below it has its own word. Recommended.**
+   - b) `whole-numbers`, if any step used them.
+8. **May the translation to whole numbers also learn "exclusive or" for one bit, and NOT for any width?** They are not in [the decided list](harnesses.md#intermediate-steps). Signed divisions in `isa-spec` need both.
+   - **a) Yes. Recommended.** Both are exact: `a != b`, and `2^w - 1 - a`.
+   - b) No. Then signed divisions need bits and several cases.
+
+The next one is Q224.

@@ -62,6 +62,17 @@ pub struct Failure {
     pub is_late: bool,
 }
 
+impl Failure {
+    /// If the specification of an instruction does not say what a rule needs to know. No
+    /// solver is asked for this, so it is never late.
+    pub fn about_target(error: String) -> Self {
+        Self {
+            error,
+            is_late: false,
+        }
+    }
+}
+
 /// The name of the constant with this number.
 pub fn name(constant: usize) -> String {
     format!("c{constant}")

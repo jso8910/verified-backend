@@ -14,7 +14,7 @@ use prover::STACK_POINTER_LIMIT;
 use rules::{
     Rule, RuleSet,
     test::{About, Failure},
-    work_list::{State as EntryState, WorkList},
+    work_list::{NoList, State as EntryState, WorkList},
 };
 use serde_json::Value;
 
@@ -25,7 +25,7 @@ use crate::{
         Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview,
         prove, set_of,
     },
-    review::{differences, endless, missing, objections, review},
+    review::{differences, endless, missing, no_list, objections, review},
     tools::{
         Answer, Attempt, Call, Changed, CheckArguments, Checked, CurrentRule, EntryDetails,
         FindInstructionsArguments, ForOthers, Overview, ProblemKind, ReportProblemArguments,
@@ -449,7 +449,11 @@ impl<'m> Run<'m> {
 
     /// The rules of a submission, each with its text.
     fn read(&self, text: &str, notes: &mut Notes) -> Result<Vec<(String, Rule)>, (Reason, String)> {
-        let rules = RuleSet::split(self.model, text).map_err(|error| {
+        let rules = RuleSet::split(self.model, text).map_err(|why| {
+            // Otherwise, nobody knows whether the rules are wrong.
+            let NoList::Refused(error) = why else {
+                return no_list(why);
+            };
             let hint = match error.contains("has no instruction form") {
                 true => ". `find_instructions` shows which names there are",
                 false => "",
@@ -1221,6 +1225,7 @@ fn unanswered(lines: &[Line]) -> BTreeMap<u64, (String, BTreeSet<Reason>)> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use toy_isas::rejected::with_unknown_guards;
 
     use super::*;
     use crate::common::{LIMIT, folder, model};
@@ -1459,6 +1464,46 @@ mod tests {
         let written = fs::read_to_string(file).unwrap();
         assert_eq!(written, run.rules().unwrap());
         assert!(written.contains("select sub"), "{written}");
+    }
+
+    /// Neither the check of a rule nor the work list may then say that a rule is wrong, or
+    /// accept it.
+    #[test]
+    fn a_question_about_the_target_without_an_answer_is_no_refusal() {
+        let model = model("toymin");
+        let folder = folder("unknown-target");
+        let mut run = Run::start(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
+        run.assign("a", &["`add`", "`sub`", "`xor`"].map(String::from))
+            .unwrap();
+        submit(&run, "sub", "SUB").unwrap();
+        assert_eq!(names(&run), ["sub"]);
+        let before = run.work_list().unwrap();
+
+        let target = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let (machine, abi) = Box::leak(Box::new(target));
+        let mut unknown = TargetModel::derive(machine, abi).unwrap();
+        let mut forms = unknown.syntax.forms.iter_mut();
+        let form = forms.find(|form| form.form.name == "LW").unwrap();
+        form.instruction = Box::leak(Box::new(with_unknown_guards(form.instruction)));
+        run.model = Box::leak(Box::new(unknown));
+
+        let load = "select load\n  (load32 $a)\n  LW rd=$dst ra=$a imm=0";
+        let load = run.call_json("a", "submit_rule", &json!({ "rules": load }));
+        // This one does not use the instruction, but the work list has it.
+        let add = submit(&run, "add", "ADD");
+        for (answer, start) in [(load, "line 1: load: "), (add, "LW: ")] {
+            let error = answer.unwrap_err();
+            let expected =
+                format!("the tool failed, which is not your mistake: {start}no derived value");
+            assert!(error.starts_with(&expected), "{error}");
+        }
+        assert_eq!(names(&run), ["sub"]);
+        let after = run.work_list().unwrap();
+        let states = |list: &WorkList| Vec::from_iter(list.entries.iter().map(|entry| entry.state));
+        assert_eq!(states(&before), states(&after));
+        drop(run);
+        let failed = vec![Reason::ToolFailed];
+        assert_eq!(reasons(&folder), [vec![], failed.clone(), failed]);
     }
 
     /// The proof helper does not exist yet, so nothing else makes such a proof.

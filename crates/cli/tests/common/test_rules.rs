@@ -229,7 +229,7 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
     restricted.condition = Some(binary(Equal, constant("c"), Number::Literal(0)));
     // With equal patterns and sizes, the candidate with the condition comes first.
     set.rules.insert(index, restricted);
-    let ordered = set.by_priority(model);
+    let ordered = set.by_priority(model).unwrap();
     let position = |name| ordered.iter().position(|rule| rule.name == name).unwrap();
     assert!(position(CONDITIONAL) < position(OPPOSITE));
     for (c, applies) in [(0, true), (1, false)] {
