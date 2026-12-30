@@ -78,7 +78,7 @@ The numbers were calculated on 29 December 2026 from the forms and operands of e
 
 This is the number of ways to fill the operands of the first instruction, times that of the second, added up for all kinds of patterns. Nearly all of ARM's come from fixed shift distances in both instructions and from the 14 conditions.
 
-The search meets fewer: nobody knows the flags before the first instruction, so it cannot be one with a condition. For ARM, at most 44,678 ways are left for a first instruction, and 1.5 trillion pairs. Their results fit into 60 MB, by calculation.
+The search meets fewer: nobody knows the flags before the first instruction, so it cannot be one with a condition. For ARM, at most 44,678 ways are left for a first instruction, and 1.8 trillion pairs. Their results fit into 60 MB, by calculation.
 
 On 30 December 2026, ARM's pairs were searched for all patterns without a constant and with at most two registers, and for branches, stores and values with a constant and no more than one register, except values from one register and one constant. That one did not end in 24 minutes: finding its candidates for one instruction needs 23 seconds, but then up to 492 rules for one constant wait for the prover, one after the other for each pattern. The other patterns have not run. The largest one that ended needed 262 seconds and 1.1 GB.
 
