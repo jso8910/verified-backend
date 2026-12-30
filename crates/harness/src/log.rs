@@ -90,7 +90,9 @@ pub enum RunnerEvent {
         agent: String,
         round: usize,
         group: usize,
-        prompt: String,
+        system: String,
+        first_message: String,
+        tools: String,
     },
     /// A process of Claude Code started for this agent. A session that continues can get
     /// a new ID.
@@ -123,6 +125,8 @@ pub enum RunnerEvent {
     Unpaused,
     /// All agents were stopped before their work was done.
     Stopped { reason: String },
+    /// No agent starts any more. What remains is to end the run.
+    Finishing,
 }
 
 /// Numbers of tokens, by what they cost.

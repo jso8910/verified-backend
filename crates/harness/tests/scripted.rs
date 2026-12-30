@@ -954,7 +954,8 @@ fn the_runner_finds_its_own_events_again_and_no_agent_sees_them() {
     let run = resume(model, &folder);
     run.record_runner(events[2].clone()).unwrap();
     assert_eq!(run.runner_events().unwrap(), events);
-    for arguments in [json!({}), json!({"entry": "add"})] {
+    let name = &run.work_list().unwrap().entries[0].name;
+    for arguments in [json!({}), json!({ "entry": name })] {
         let answer = run.call_json("a", "work_list", &arguments);
         let answer = serde_json::to_string(&answer.unwrap()).unwrap();
         assert!(!answer.contains("secret"), "{answer}");

@@ -1,0 +1,367 @@
+//! What Claude Code prints with `--output-format stream-json`: one JSON object in each
+//! line. Only the fields that the runner needs are read. Their names are from the
+//! documentation of version 2.1.358, except where `docs/harnesses.md` says that something
+//! was tested.
+use std::collections::BTreeMap;
+
+use harness::log::Tokens;
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Message {
+    /// The first message of each process.
+    Started(Started),
+    Answer(Answer),
+    /// The results of these calls went back to the LLM.
+    Results(Vec<String>),
+    /// The API refused a request because of a rate limit.
+    RateLimit(RateLimit),
+    /// The end of a process.
+    Ended(Ended),
+    /// A message that only shows that the process is alive.
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Started {
+    pub session_id: String,
+    pub claude_code_version: String,
+    pub model: String,
+    pub tools: Vec<String>,
+    pub mcp_servers: Vec<Server>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Server {
+    pub name: String,
+    pub status: String,
+}
+
+/// A part of an answer of the LLM. An answer with several parts comes as several messages
+/// with the same ID, and each one has the tokens of the whole answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    pub id: String,
+    /// The output is only what the API had counted when the answer began.
+    pub tokens: Tokens,
+    pub text: String,
+    /// The calls of tools in this part.
+    pub calls: Vec<String>,
+    /// The kind of error, if Claude Code wrote this instead of the LLM.
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RateLimit {
+    /// Seconds since 1970. The documentation does not promise that it is there.
+    pub resets_at: Option<u64>,
+    /// Waiting does not help, because the account would have to buy credits.
+    pub needs_credits: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ended {
+    /// Why it failed, if it did.
+    pub error: Option<String>,
+    /// The HTTP status of the API, if the error came from there.
+    pub status: Option<u16>,
+    pub text: String,
+    /// The tokens of all models. Whether earlier processes of the session are included
+    /// depends on how they ended: see [`crate::tokens::Counter`].
+    pub tokens: Tokens,
+}
+
+/// The tokens in one answer, with the names of the API.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Usage {
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_input_tokens: u64,
+    cache_creation_input_tokens: u64,
+    cache_creation: Creation,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Creation {
+    ephemeral_5m_input_tokens: u64,
+}
+
+impl From<Usage> for Tokens {
+    fn from(usage: Usage) -> Self {
+        Self {
+            input: usage.input_tokens,
+            output: usage.output_tokens,
+            cache_read: usage.cache_read_input_tokens,
+            ..written(
+                usage.cache_creation_input_tokens,
+                usage.cache_creation.ephemeral_5m_input_tokens,
+            )
+        }
+    }
+}
+
+/// The tokens of one model in the last message.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ModelUsage {
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_input_tokens: u64,
+    cache_creation_input_tokens: u64,
+    #[serde(rename = "cacheCreationEphemeral5mInputTokens")]
+    five_minutes: u64,
+}
+
+impl From<ModelUsage> for Tokens {
+    fn from(usage: ModelUsage) -> Self {
+        Self {
+            input: usage.input_tokens,
+            output: usage.output_tokens,
+            cache_read: usage.cache_read_input_tokens,
+            ..written(usage.cache_creation_input_tokens, usage.five_minutes)
+        }
+    }
+}
+
+/// What is not known to be kept for 5 minutes counts as an hour, which costs more.
+fn written(all: u64, five_minutes: u64) -> Tokens {
+    let cache_write_5_minutes = five_minutes.min(all);
+    Tokens {
+        cache_write_5_minutes,
+        cache_write_1_hour: all - cache_write_5_minutes,
+        ..Tokens::default()
+    }
+}
+
+/// The error is for a line that the runner needs and cannot understand. A kind of message
+/// that is not known is no error.
+pub fn read(line: &str) -> Result<Message, String> {
+    let explain = |error: serde_json::Error| {
+        let start: String = line.chars().take(200).collect();
+        format!("Claude Code printed something unexpected ({error}): {start}")
+    };
+    let message: Value = serde_json::from_str(line).map_err(explain)?;
+    let text = |name: &str| message[name].as_str().unwrap_or_default();
+    // An agent of ours has no subagents. If one appears, its tokens are in the last message.
+    let is_main = message["parent_tool_use_id"].is_null();
+    Ok(match (text("type"), text("subtype")) {
+        ("system", "init") => Message::Started(Started::deserialize(&message).map_err(explain)?),
+        // Without `usage_limit`, it is a short pause that Claude Code makes by itself.
+        ("system", "api_retry") if !message["usage_limit"].is_null() => {
+            Message::RateLimit(RateLimit {
+                resets_at: message["usage_limit"]["resets_at"].as_u64(),
+                needs_credits: false,
+            })
+        }
+        ("rate_limit_event", _) if message["rate_limit_info"]["status"] == "rejected" => {
+            let limit = &message["rate_limit_info"];
+            Message::RateLimit(RateLimit {
+                resets_at: limit["resetsAt"].as_u64(),
+                needs_credits: limit["errorCode"] == "credits_required",
+            })
+        }
+        ("assistant", _) if is_main => {
+            let answer = &message["message"];
+            let usage = Usage::deserialize(&answer["usage"]).map_err(explain)?;
+            Message::Answer(Answer {
+                id: String::deserialize(&answer["id"]).map_err(explain)?,
+                tokens: usage.into(),
+                text: parts(answer, "text", "text").concat(),
+                calls: parts(answer, "tool_use", "id"),
+                error: message["error"].as_str().map(str::to_owned),
+            })
+        }
+        ("user", _) if is_main => {
+            Message::Results(parts(&message["message"], "tool_result", "tool_use_id"))
+        }
+        ("result", kind) => {
+            let models = &message["modelUsage"];
+            let models = match models.is_null() {
+                true => BTreeMap::new(),
+                false => BTreeMap::<String, ModelUsage>::deserialize(models).map_err(explain)?,
+            };
+            // An error of the API has the kind `success` too.
+            let is_error = message["is_error"] == true || kind != "success";
+            let errors = message["errors"].as_array().into_iter().flatten();
+            let errors: Vec<_> = errors.filter_map(Value::as_str).collect();
+            let result = text("result");
+            let error = [kind, result, &errors.join("; ")].map(str::to_owned);
+            let error = error.into_iter().filter(|part| !part.is_empty());
+            let status = message["api_error_status"].as_u64();
+            Message::Ended(Ended {
+                error: is_error.then(|| error.collect::<Vec<_>>().join(": ")),
+                status: status.and_then(|status| status.try_into().ok()),
+                text: result.into(),
+                tokens: models.into_values().map(Tokens::from).sum(),
+            })
+        }
+        _ => Message::Other,
+    })
+}
+
+/// One field of each part of this kind.
+fn parts(message: &Value, kind: &str, field: &str) -> Vec<String> {
+    let parts = message["content"].as_array().into_iter().flatten();
+    let parts = parts.filter(|part| part["type"] == kind);
+    let fields = parts.filter_map(|part| part[field].as_str());
+    fields.map(str::to_owned).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn message(value: Value) -> Message {
+        read(&value.to_string()).unwrap()
+    }
+
+    fn ended(value: Value) -> Ended {
+        match message(value) {
+            Message::Ended(ended) => ended,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_answer_has_its_tokens_text_and_calls() {
+        let answer = message(json!({
+            "type": "assistant", "parent_tool_use_id": null, "session_id": "s",
+            "message": {
+                "id": "msg_1",
+                "content": [
+                    {"type": "thinking", "thinking": "hidden"},
+                    {"type": "text", "text": "I look. "},
+                    {"type": "tool_use", "id": "toolu_1", "name": "mcp__vb__work_list", "input": {}},
+                    {"type": "text", "text": "Then more."},
+                ],
+                "usage": {
+                    "input_tokens": 3, "output_tokens": 5, "cache_read_input_tokens": 7,
+                    "cache_creation_input_tokens": 30,
+                    "cache_creation": {
+                        "ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 20,
+                    },
+                },
+            },
+        }));
+        let tokens = Tokens {
+            input: 3,
+            output: 5,
+            cache_read: 7,
+            cache_write_5_minutes: 10,
+            cache_write_1_hour: 20,
+        };
+        let expected = Answer {
+            id: "msg_1".into(),
+            tokens,
+            text: "I look. Then more.".into(),
+            calls: vec!["toolu_1".into()],
+            error: None,
+        };
+        assert_eq!(answer, Message::Answer(expected));
+    }
+
+    #[test]
+    fn the_last_message_has_the_tokens_of_all_models() {
+        let ended = ended(json!({
+            "type": "result", "subtype": "success", "is_error": false, "result": "done",
+            "modelUsage": {
+                "a": {"inputTokens": 1, "outputTokens": 2, "cacheReadInputTokens": 3,
+                      "cacheCreationInputTokens": 4, "costUSD": 0.1},
+                "b": {"inputTokens": 10, "outputTokens": 20, "cacheReadInputTokens": 30,
+                      "cacheCreationInputTokens": 40, "cacheCreationEphemeral5mInputTokens": 15},
+            },
+        }));
+        let expected = Ended {
+            error: None,
+            status: None,
+            text: "done".into(),
+            tokens: Tokens {
+                input: 11,
+                output: 22,
+                cache_read: 33,
+                cache_write_5_minutes: 15,
+                // Those of `a` too, because nobody knows for how long they are kept.
+                cache_write_1_hour: 29,
+            },
+        };
+        assert_eq!(ended, expected);
+    }
+
+    #[test]
+    fn an_error_of_the_api_is_an_error_although_it_is_called_success() {
+        let limit = ended(json!({
+            "type": "result", "subtype": "success", "is_error": true, "api_error_status": 429,
+            "result": "You've hit your session limit",
+        }));
+        assert_eq!(limit.status, Some(429));
+        assert!(limit.error.unwrap().contains("session limit"));
+        // This kind has no `result`, and says what happened in a list.
+        let crash = ended(json!({
+            "type": "result", "subtype": "error_during_execution", "is_error": false,
+            "errors": ["one", "two"],
+        }));
+        assert_eq!(crash.error.unwrap(), "error_during_execution: one; two");
+        let login = message(json!({
+            "type": "assistant", "error": "authentication_failed",
+            "message": {"id": "m", "usage": {}, "content": []},
+        }));
+        let error = Some("authentication_failed".to_owned());
+        assert!(matches!(login, Message::Answer(answer) if answer.error == error));
+    }
+
+    #[test]
+    fn only_a_refused_request_is_a_rate_limit() {
+        let event = |info| json!({"type": "rate_limit_event", "rate_limit_info": info});
+        let limit = |resets_at, needs_credits| {
+            Message::RateLimit(RateLimit {
+                resets_at,
+                needs_credits,
+            })
+        };
+        for status in ["allowed", "allowed_warning"] {
+            let event = event(json!({"status": status, "resetsAt": 9}));
+            assert_eq!(message(event), Message::Other);
+        }
+        let refused = event(json!({"status": "rejected", "resetsAt": 9}));
+        assert_eq!(message(refused), limit(Some(9), false));
+        let credits = event(json!({"status": "rejected", "errorCode": "credits_required"}));
+        assert_eq!(message(credits), limit(None, true));
+        let mut retry = json!({"type": "system", "subtype": "api_retry", "error": "rate_limit"});
+        assert_eq!(message(retry.clone()), Message::Other);
+        retry["usage_limit"] = json!({"resets_at": 5});
+        assert_eq!(message(retry), limit(Some(5), false));
+    }
+
+    #[test]
+    fn messages_of_a_subagent_are_not_those_of_the_agent() {
+        let answer = json!({"type": "assistant", "parent_tool_use_id": "toolu_1",
+                            "message": {"id": "m", "usage": {}, "content": []}});
+        assert_eq!(message(answer), Message::Other);
+        let result = json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_2"}]}});
+        assert_eq!(message(result), Message::Results(vec!["toolu_2".into()]));
+        let text = json!({"type": "user", "message": {"content": "only a text"}});
+        assert_eq!(message(text), Message::Results(vec![]));
+    }
+
+    #[test]
+    fn broken_lines_are_errors_and_new_kinds_are_not() {
+        assert_eq!(message(json!({"type": "new"})), Message::Other);
+        for line in [
+            "Warning: something",
+            r#"{"type": "assist"#,
+            r#"{"type": "system", "subtype": "init"}"#,
+            r#"{"type": "assistant", "message": {"id": "m", "usage": {"input_tokens": -1}}}"#,
+            r#"{"type": "assistant", "message": {"id": "m"}}"#,
+            r#"{"type": "assistant", "message": {"usage": {}}}"#,
+            r#"{"type": "result", "subtype": "success", "modelUsage": 3}"#,
+        ] {
+            assert!(read(line).is_err(), "{line}");
+        }
+    }
+}
