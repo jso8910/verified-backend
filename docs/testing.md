@@ -228,6 +228,8 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 - **13 programs are left out,** because they need fewer than 10,000 instructions on at least one ISA: `cover`, `fac`, `prime`, `binarysearch`, `petrinet`, `insertsort`, `recursion`, `jfdctint`, `iir`, `duff`, `matrix1`, `bitonic` and `countnegative`. So 36 of the 42 groups are left. The tests still run these programs.
 - **Five programs wait for a faster simulator,** because they need more than 200 million instructions on at least one ISA: `ammunition`, `pm`, `mpeg2`, `test3` and `filterbank`. They get their place in the visible or the hidden half like all others, but are not measured until then.
 
+**The groups stay as they are.** The test `the_groups_stay_as_they_are` fails if a program moves to another group, or if one is added, removed or renamed. New numbers of instructions do no harm. Whoever adds programs on purpose, after a decision of the designer, changes its hash in the same commit.
+
 **The hidden half is not chosen yet.** The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) does it once, for all ISAs and runs, and prints nothing:
 
 - **Pairs:** integer groups, floating-point groups, and groups that have only programs that wait are sorted by length. Neighbours form pairs. If the longest group of a kind is left over, it forms a pair with that of another kind. The pairs are no secret.
@@ -235,7 +237,7 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 - **The choice:** one random bit for each pair says which group is hidden.
 - **The secret file** has the seed, both halves and 128 more random bits. It is `~/.local/share/verified-backend-hidden-half/hidden-half.txt`, outside of every repository. **No agent reads it.** It begins with a warning, and has no permissions from the first moment, so nobody can read it without `chmod`. This prevents accidents, but not reading it on purpose.
 - **Git gets only its SHA-256,** in `tests/hidden-half.sha256`. The script refuses to run if one of the two files exists. After the last run, `chmod 400` on the secret file, and then `sha256sum --check` in its folder with the path of the public file, show whether it is still the same.
-- **The draw:** the designer is told first. It runs in a clean checkout of main, and `tests/hidden-half.sha256` is committed and pushed at once, because until then nothing public binds the choice.
+- **The draw** waits for [the check whether the benchmark is representative](decisions.md#test-programs), and for the designer's own message. It runs in a clean checkout of main, and `tests/hidden-half.sha256` is committed and pushed at once, because until then nothing public binds the choice.
 - **If the script stops with an error or in the middle,** nobody opens, changes or deletes one of the two files, and nobody starts it again. The designer decides what happens. The secret file can be complete although the hash is missing.
 
 `cargo test -p cli --test hidden_half` tests this with invented groups only. **Never run the script to try it.**

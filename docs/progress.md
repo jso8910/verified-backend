@@ -9,14 +9,14 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *30 December 2026*
 
 - **Phase:** B. Phase A is finished since 30 December 2026, 14:09 ([summary](#phase-a-steps-1-to-3)).
-- **At most five agents write code, and three review,** until Thursday, 31 December, 9:00, and then four and three until 3 January, 18:00 ([details](#the-end-of-phase-a-and-more-agents)). At most two [helpers for the coordinator](#helpers-for-the-coordinator) come on top.
+- **At most five agents write code, and three review,** with up to four [extra ones](#extra-agents-until-31-december-900), until Thursday, 31 December, 9:00, and then four and three until 3 January, 18:00 ([details](#the-end-of-phase-a-and-more-agents)). At most two [helpers for the coordinator](#helpers-for-the-coordinator) come on top.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4, B5, the first half of B1, the first piece of B9 and `run` of B12 are merged.
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
 - **The first small test with a real LLM is done** (30 December 2026, 4:28): [both tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm), for 2.3 cents together. The harness (B2, B4, B5) is merged, [#46](https://github.com/jso8910/verified-backend/pull/46). Another run needs the designer's own message. Most questions from the tests [are decided](decisions.md#the-runner), and not built yet.
 - **[The practice run with Haiku](harnesses.md#the-practice-run) is done** (30 December 2026, 13:03, Q224): all 54 required entries of `toymin` are covered, for 5.3 cents, and the compiler with these rules passes `mc`. Its log and rules are in `~/Research/compiler/vb-runs/practice-1` on the designer's computer. Another run needs the designer's own message. [Six small changes](decisions.md#details-of-the-selection-harness) follow from it (Q258).
 - **The coordinator's session was restarted** on 30 December 2026, 16:00, as the designer asked. The smaller limit for summaries takes effect since then. `waiting-messages.md` in `target/agent-tasks` says which agents work on what.
 - **The next goal is [the run with only the search](decisions.md#the-search-inside-a-run),** without an LLM. It needs the search for pairs and larger patterns (`pair-search-join-4`, in review, and joined with main again), and the command `vb run search` ([#77](https://github.com/jso8910/verified-backend/pull/77), in review). Both are being joined (`search-run-joined`). Then the coordinator proposes it with measured times, and the designer starts it.
-- **Before the first full run with an LLM,** also: the changes from the practice run ([#70](https://github.com/jso8910/verified-backend/pull/70), in review), `compile` (the first piece, `compile-programs`, is being built), which needs the second half of B1 (`trial-build`), agents that get only what the search leaves open, [the hidden half](decisions.md#test-programs), and missing tests for the budget.
+- **Before the first full run with an LLM,** also: the changes from the practice run ([#70](https://github.com/jso8910/verified-backend/pull/70), in review), `compile` (the first piece, `compile-programs`, is being built), which needs the second half of B1 (`trial-build`), agents that get only what the search leaves open, the draw of [the hidden half](decisions.md#test-programs) (the script is ready, but first comes the check whether the benchmark is representative), and missing tests for the budget.
 - **Also being built:** unknown values and cases in proofs (`proof-unknown`, in review), and a correction for a branch that does not reach its target on ARM, found with an artificially small reach (`branch-reach`).
 - **`mc` passed on main** on all eight ISAs, with everything merged until #73 (30 December 2026). On `toyshort`, one test ran out of time on the busy server and passed on the development computer.
 - After a merge, other branches merge a local branch such as `joined-45`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
@@ -141,8 +141,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-- [Q278](questions.md#q278-what-if-the-benchmark-list-changes-after-the-hidden-half-is-chosen): the benchmark list after the draw.
-- [Q279](questions.md#q279-what-if-the-prover-crashes-on-a-rule-that-the-search-found): a crash of the prover for a found rule.
+Q280 to Q293 are open, all about [phase C](next-steps.md#6-optimization-harness). No work of phase B waits for them. The plan for phase C follows after the answers.
 
 ## 3. Instructions
 
@@ -890,6 +889,24 @@ Given on 30 December 2026 at about 14:40, passed on by vb-advisor. The designer 
 
 vb-advisor measures the cost, and asks that the description of each helper starts with "Helper:" or "Planner:". If a helper costs more than it saves, the coordinator tells vb-advisor.
 
+### Extra agents until 31 December, 9:00
+
+30 December 2026, 17:33, passed on by vb-advisor. The question to the designer: "Should I tell vb-build to start up to four extra agents until 9 AM tomorrow for the work in the table, and to hold the draw until the benchmark check is done?" The answer:
+
+> yes. but also tell it to be careful and stop those agents if it's ever worried about hitting 100% before 7:30-8am
+
+Before that: "we want to use 100% by tomorrow morning. we need to think of useful work to achieve that --- not burning tokens". And about the stop rule: "or the 5h limit".
+
+- **Up to four extra agents,** on top of five writers, three reviewers and two helpers, only for this work:
+  - a. A fresh review of the whole prover and of everything that decides whether a rule is accepted, by an agent that wrote none of it. The goal is to find a wrong rule that is accepted.
+  - b. Is the benchmark representative? If not, a proposal for more programs.
+  - c. The plan for phase C, with its open questions.
+  - d. B8, the evaluation of a run.
+  - e. The rest of B10 that is decided.
+  - f. Missing tests, first the strict ones, above all for the budget.
+- **They stop,** after they have saved their work and written a handover, if the week could reach 100% before 7:30 to 8:00, or the five hours before their reset.
+- **The draw of the hidden half waits** until b is done and the designer has decided about new programs. Then it still needs the designer's own message.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1093,6 +1110,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026: Q272, 1 b and a for the others: [four details after the practice run](decisions.md#details-of-the-selection-harness), and what "nothing fits" means. Q273 a: [what counts as floating point](decisions.md#test-programs), which corrects Q271, because that question left out a fact. Passed on by vb-advisor: "Qs sound good"
 - 30 December 2026: Q274, 1 a, 2 a, 3 b (not as recommended) and 4 a: [details of the run with only the search](decisions.md#the-search-inside-a-run). Q275 a: [a refusal says only what is certain](decisions.md#details-of-the-selection-harness). Q276, all a: [limits of proofs with unknown values and cases](harnesses.md#intermediate-steps). Passed on by vb-advisor: "yes all good"
 - 30 December 2026: Q277, all a: [how the hidden half is chosen](decisions.md#test-programs), in detail. Passed on by vb-advisor: "ok that all sounds good". An additional rule in the designer's settings of Claude Code is not decided, so these stay as they are.
+- 30 December 2026: Q278 b, changed (not as recommended): [a test protects the groups of the benchmark](decisions.md#test-programs). Its hash covers the groups and not the numbers of instructions. Q279 a: [two more tries after a crash of the prover](decisions.md#the-search-inside-a-run). Passed on by vb-advisor: "278 and 279 sound good", after it had explained both with an example and recommended b for Q278.
 
 ## 5. Merged pull requests
 
@@ -1184,6 +1202,7 @@ Committed directly to main:
 - 30 December 2026: [#75](https://github.com/jso8910/verified-backend/pull/75), `a627021`, contains #65, #67 and #71. [Helper facts](prover.md#helper-facts-of-an-agent) in proofs are the first piece of B9, and `run` is the first part of B12. More tests cover places where deliberate mistakes stayed unnoticed. Reviews found no way to prove a wrong rule. All proofs were made again, and the complete `cargo test` passed. The generated compilers are the same, so `mc` did not run again.
 - 30 December 2026: [#78](https://github.com/jso8910/verified-backend/pull/78), `dd6000f`, contains #72. The work list asks the solver each question only once, and is two to three times as fast on ARM. A review compared 71 changed sets of rules on four ISAs: the results are the same. All proofs were made again, and the complete `cargo test` passed (655 tests). The generated compilers are the same (552 files), so `mc` did not run again.
 - 30 December 2026: [#79](https://github.com/jso8910/verified-backend/pull/79), `2337122`, contains #74. [tests/benchmark.txt](../tests/benchmark.txt) lists the 74 programs of Embench and TACLeBench in 42 groups, and the tests fail if a suite has other programs. It changes only tests and documents, so the generated compilers stay the same. The complete `cargo test` passed (659 tests on the server, and those of the runner here). The tests of Embench, TACLeBench and GCC passed on ARM and toyshort, those of the first two also on OpenRISC.
+- 30 December 2026: [#80](https://github.com/jso8910/verified-backend/pull/80), `81320d3`: the script that chooses [the hidden half of the benchmark](testing.md#benchmark-programs). **It has not run for real yet.** A review found that the secret file could be read while it was written, and four deliberate mistakes that no test noticed. All are corrected. The complete `cargo test` passed (667 tests on the server, and those of the runner here), and the tests of Embench and TACLeBench passed on toymin. The generated compilers stay the same, because no code for them changed.
 
 ## 6. Problems
 
