@@ -216,4 +216,14 @@ The merge of `register-choices` needs this. Its corrections after the review tak
 - **b) It runs only if the prover, the rule check or the model changed,** and before each merge of such a change.
 - **c) Only with the long tests.**
 
-The next one is Q212.
+### Q212. Can whole numbers also prove `select` rules?
+
+Nothing waits for this. It comes from [#49](https://github.com/jso8910/verified-backend/pull/49), where the prover tries whole numbers if bits run out of time.
+
+Today whole numbers prove only `rewrite` rules. In a `select` rule, LLVM chooses the registers, and the translation to whole numbers refuses a register whose number is unknown. With fixed registers, it proves the value of a division rule in 0.02 s, but a second claim, about memory, still needs bits, and no time is left for it. The author measured this. Asked alone, whole numbers proved 3 of the 636 hand-written rules, all of them `rewrite`.
+
+- **a) Leave it, and say so in [the prover's page](prover.md). Recommended.** No rule needs more today. If a run with an LLM leaves such a rule unproved, that is a good reason to change it.
+- **b) Ask the easy claims first.** This helps only with fixed registers.
+- **c) Give values in registers that LLVM chooses a name,** so that whole numbers can read them. This is the complete solution, and more code that a proof depends on.
+
+The next one is Q213.
