@@ -886,6 +886,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, reported at 11:18 | The agent for the attacks on the harness | A search for unusual characters left out only the protected folder in docs/, and printed three file names from the folder with the tests of the protection. It opened none of them, and saw no contents. | No |
 | 30 December 2026, 11:20 | The coordinator | A list of all rule files printed the names of three files from the same folder with the tests of the protection, against the rule for searches. It opened none of them. | No |
 | 30 December 2026, reported at 12:26 | The agent for narrow conditions | Two of its searches did not leave out the protected folders. It says that they showed nothing from there. | No |
+| 30 December 2026, reported at 16:18 | The coordinator, and once the agent for the benchmark list | The script that checks links in the documentation opened every Markdown file under `docs/`, also in the protected folder. The coordinator ran it before each push of documentation. It would have printed file names and links only for a broken link, and it printed "links ok" when the agent ran it. The agent noticed it in the source of the script, and the script leaves the folder out since then. | No |
 
 ## Stand-in rules †
 
