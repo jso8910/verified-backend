@@ -11,8 +11,11 @@ using namespace llvm::@ID@;
 std::pair<const char *, uint64_t>
 @ID@InstPrinter::getMnemonic(const MCInst &MI) const {
   const Form *F = formOf(MI.getOpcode());
-  // The text of every form starts with its mnemonic.
-  return {F ? F->Text.front().Literal : nullptr, 0};
+  if (!F)
+    return {nullptr, 0};
+  // The text of every form starts with its mnemonic. LLVM only checks that the
+  // number is not 0, and TableGen's printers keep bits of the operands there.
+  return {F->Text.front().Literal, 1};
 }
 
 /// Whether the alias can spell this instruction.

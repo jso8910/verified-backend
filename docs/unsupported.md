@@ -54,22 +54,22 @@ Each error names the feature and the function, and the line if LLVM knows it. No
 |---|---|
 | **`interrupt`**, for functions that handle interrupts | **Such a function would destroy registers of the program that it interrupts,** because it is compiled like any other. Clang only warns that it does not know the attribute. Use `-Werror=unknown-attributes` for such code, which makes it an error. |
 | Other attributes that Clang does not know for our targets, and other calling conventions | They have no effect |
-| `-fstack-clash-protection` | It has no effect |
+| `-fstack-clash-protection` | It has no effect. Clang calls it an unused argument. |
 
-### Ignored without a message
+### Ignored without harm
 
 Clang drops some options before our code sees them, such as `-pg` and `-fstack-check`. It does so for every target, and an error would need a change of Clang. This is [an approved exception](decisions.md#c-features-that-have-no-effect).
 
-These have no effect either, but a program cannot notice it. The documents are those of LLVM 23.1.7:
+These have no effect either, but a program cannot notice it. Clang has no message for most of them. The documents are those of LLVM 23.1.7:
 
 | Feature | Why it may be ignored |
 |---|---|
-| `-mno-red-zone` | It forbids to use memory below the stack pointer. Our compilers never do, also where the ABI allows it, as for OpenRISC. (LangRef, `noredzone`) |
+| `-mno-red-zone`, which Clang calls an unused argument | It forbids to use memory below the stack pointer. Our compilers never do, also where the ABI allows it, as for OpenRISC. (LangRef, `noredzone`) |
 | `-mstack-probe-size`, `-mno-stack-arg-probe` | They change or remove probes of the stack, and our compilers make none. (LangRef, `"stack-probe-size"` and `"no-stack-arg-probe"`: they are about the probes that `"probe-stack"` or the ABI asks for.) |
 | `-mrecip` | It allows approximate instructions for `1/x`. Our compilers use none, so the results are more exact. (Clang's User's Manual, `-mrecip`) |
 | `-mrelax-all` | It makes the assembler choose the long form of instructions. Our assembler never chooses between two forms. (Clang's User's Manual, `-mrelax-all`) |
 | `-fforce-dwarf-frame` without `-g` | It moves tables for debuggers to another section, and there are none. (LLVM's `TargetOptions.h`, `ForceDwarfFrameSection`) |
-| Hints for loops, such as `#pragma clang loop` | They are ignored if an optimization is not safe, so they never change results. (Clang's Language Extensions, "Extensions for loop hint optimizations") |
+| Hints for loops, such as `#pragma clang loop` | Unrolling works, but there are no vector instructions. Hints are ignored if an optimization is not safe, so they never change results. (Clang's Language Extensions, "Extensions for loop hint optimizations") |
 | `__builtin_prefetch` | It is a hint, and does not change what a program does. (LangRef, `llvm.prefetch`) |
 
 ### Functions of the C library

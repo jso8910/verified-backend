@@ -353,6 +353,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
     }
     check_lines(tools);
     check_warnings(tools);
+    check_ignored(tools);
     check_library(tools);
     check_internal(model, tools);
     check_crashes(tools);
@@ -427,6 +428,75 @@ fn check_warnings(tools: &Tools) {
     let (run, _) = compile(tools, &["-O1"], &tools.write("interrupt.c", interrupt));
     assert!(run.success, "{}", run.errors);
     assert!(run.errors.contains("unknown attribute 'interrupt' ignored"));
+}
+
+/// Checks that what docs/unsupported.md calls ignored still changes nothing, and
+/// which of these Clang warns about. If a new version of LLVM differs, the reason
+/// in the document must be checked again.
+fn check_ignored(tools: &Tools) {
+    let code = "void g(char *);\nextern int w[64];\nextern volatile float v;\n\
+                float f(float x, int n) {\n  char a[9999];\n  g(a);\n\
+                #ifdef HINT\n#pragma clang loop vectorize(enable)\n#endif\n\
+                for (int i = 0; i < 64; i++)\n    w[i] *= n + a[i];\n\
+                v = x * 0x1p-140f;\n  return 1 / x;\n}\n";
+    let file = tools.write("ignored.c", code);
+    let unused = "argument unused during compilation";
+    for level in ["-O0", "-O2"] {
+        let fixed = [level, "-S", "-o", "-"];
+        let plain = tools.clang(&fixed, &file);
+        plain.succeeded();
+        for (option, warning) in [
+            ("-pg", ""),
+            ("-fstack-check", ""),
+            ("-fstack-clash-protection", unused),
+            ("-mno-red-zone", unused),
+            ("-mstack-probe-size=64", ""),
+            ("-mno-stack-arg-probe", ""),
+            ("-mrecip=all", ""),
+            ("-mrelax-all", ""),
+            ("-fforce-dwarf-frame", ""),
+        ] {
+            let run = tools.clang(&[&fixed[..], &[option]].concat(), &file);
+            assert_eq!(run.output, plain.output, "{option} changes the code");
+            let is_expected = match warning {
+                "" => run.errors.is_empty(),
+                text => run.errors.contains(text),
+            };
+            assert!(run.success && is_expected, "{option}: {}", run.errors);
+            let name = option.split('=').next().unwrap();
+            assert!(DOCUMENT.contains(&format!("`{name}`")), "{option}");
+        }
+        let hint = tools.clang(&[&fixed[..], &["-DHINT"]].concat(), &file);
+        assert_eq!(
+            hint.output, plain.output,
+            "a hint for a loop changes the code"
+        );
+    }
+    // LLVM counts the instructions by their names for this.
+    let record = format!(
+        "-foptimization-record-file={}",
+        tools.path("record.yaml").display()
+    );
+    let options = [
+        "-O2",
+        "-fsave-optimization-record",
+        &record,
+        "-S",
+        "-o",
+        "-",
+    ];
+    let run = tools.clang(&options, &file);
+    assert!(run.success, "{}", run.errors);
+    for attribute in ["fastcall", "preserve_most", "regcall"] {
+        let code = format!("__attribute__(({attribute})) int f(int x) {{ return x; }}");
+        let run = tools.clang(&["-S", "-o", "-"], &tools.write("convention.c", &code));
+        let message = format!("'{attribute}' calling convention is not supported for this target");
+        assert!(
+            run.success && run.errors.contains(&message),
+            "{}",
+            run.errors
+        );
+    }
 }
 
 /// Checks that operations that are the same as a function of the C library call it.
