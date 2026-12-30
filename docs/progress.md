@@ -118,7 +118,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None at the moment.
+| Question | Blocks |
+|---|---|
+| [Q162](questions.md#q162-may-a-step-go-from-one-unaligned-value-to-another-in-the-proof), one step of the stack pointer on Lanai | The merge of 5 |
 
 ## 3. Instructions
 
@@ -608,6 +610,21 @@ Given on 29 December 2026 at about 19:04, word for word:
 > - If only documentation or comments change after the tests, do not repeat them.
 >
 > These tests go first in the queue (VB_FIRST=1). The measurements of the costs of #36 can wait, because it is already merged. The mc runs of #36 on main go on, but if an ISA has not started yet when #29 merges, run it only once, with both changes.
+
+### Long tests run day and night
+
+Given on 29 December 2026 at about 19:10, word for word. It corrects "Long tests, deliberate mistakes and measurements run mostly at night":
+
+> Correction to "long tests run mostly at night": nothing starts at a fixed time any more. Remove the start at 23:43. The list runs in the background place (VB_BACKGROUND=1) whenever that is free, day and night, one job after the other.
+>
+> Order:
+> 1. What tests something that is already merged: 0-vectors-programs, then 9b-undefined-counts.
+> 2. What a next merge needs: 8-whole-numbers-mistakes.
+> 3. All others, in any order.
+>
+> - Before a job goes on this list, check whether a merge or another part waits for it. If so, it goes into the normal or the small place, not on the list. Check this again when something is merged, because a job can become urgent then.
+> - The TACLeBench measurement that runs in the background place now may finish if it needs less than about 30 minutes more. Otherwise stop it, and put it at the end of the list.
+> - If a job finds a mistake in something that is merged, tell me at once. All other results come in the one daily summary, so that nobody is woken up for them.
 
 ## 4. Decisions
 
