@@ -3,6 +3,8 @@
 //!
 //! Everything in an answer is for the agent. So the times of proofs are only in the
 //! log, see [`crate::log::Proof`].
+use std::collections::BTreeMap;
+
 use rules::work_list::{Entry, Section, State, Warning};
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
@@ -26,7 +28,13 @@ impl Call {
     /// Reads a call from the name of the tool and its arguments.
     pub fn read(tool: &str, arguments: &Value) -> Result<Self, String> {
         let call = json!({ "tool": tool, "arguments": arguments });
-        serde_json::from_value(call).map_err(|error| error.to_string())
+        let call = serde_json::from_value(call).map_err(|error| error.to_string())?;
+        match &call {
+            Self::Check(arguments) if arguments.rules.is_some() == arguments.run.is_some() => {
+                Err(CheckArguments::NOT_ONE.into())
+            }
+            _ => Ok(call),
+        }
     }
 
     /// The name of the tool, as in [`descriptions`].
@@ -43,8 +51,13 @@ impl Call {
 
     /// Whether it asks for a change of the rules.
     pub fn is_change(&self) -> bool {
-        matches!(self, Self::SubmitRule(_) | Self::RemoveRule(_))
+        is_change(self.tool())
     }
+}
+
+/// The same for the name of a tool, also if nobody can read its arguments.
+pub fn is_change(tool: &str) -> bool {
+    matches!(tool, "submit_rule" | "remove_rule")
 }
 
 /// What an LLM gets to know about a tool. The comments of its arguments are for the LLM,
@@ -93,9 +106,15 @@ pub fn descriptions() -> Vec<Description> {
         ),
         tool::<CheckArguments>(
             "check",
-            "Proves rules, or shows why they are wrong, without adding them. For a wrong rule, \
-             you get values for which it fails. It does not look at the other rules of the run. \
-             A proof can take minutes.",
+            "Give either `rules` or `run`. With `rules`, proves rules, or shows why they are \
+             wrong, without adding them. For a wrong rule, you get values for which it fails. It \
+             does not look at the other rules of the run. A proof can take minutes. With `run`, \
+             runs instructions on values that you choose, and shows what each one reads and \
+             changes. This is fast, but it proves nothing. It also runs what a rule may not do, \
+             such as changing the stack pointer. Different names are always in different \
+             registers. So it does not show what happens if the compiler puts two names in one \
+             register. A proof covers this. Example: {\"run\": {\"instructions\": \"ADD rd=$dst \
+             ra=$a rb=$b\", \"values\": {\"$a\": 5, \"$b\": \"0xff\"}}}",
         ),
         tool::<SubmitRuleArguments>(
             "submit_rule",
@@ -114,7 +133,9 @@ pub fn descriptions() -> Vec<Description> {
         tool::<ReportProblemArguments>(
             "report_problem",
             "Tells the people who develop this tool about anything that gets in your way, also \
-             small things, and about ideas. Or gives up an entry. A report changes nothing by \
+             small things, and about ideas. Or gives up an entry, with the kind `giving_up`, or \
+             `too_many_values` if every rule for it needs more new values at once than a rule for \
+             stack frames can have. A report changes nothing by \
              itself, and nobody answers it. So go on with your work, except for an entry that you \
              gave up.",
         ),
@@ -170,8 +191,68 @@ pub enum OperandType {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CheckArguments {
-    /// One or more rules.
-    pub rules: String,
+    /// One or more rules to prove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
+    /// Instructions to run on given values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunArguments>,
+}
+
+impl CheckArguments {
+    /// The error for a call with both arguments, or with none.
+    pub(crate) const NOT_ONE: &str = "give either `rules` or `run`";
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunArguments {
+    /// One instruction on each line, written as in a rule. Only the last one can jump.
+    pub instructions: String,
+    /// The value of everything that the instructions need, by its name as in a pattern:
+    /// `$a`, `#c`, `@s`, and registers and flags by their ABI name. `pc` is the address of
+    /// the first instruction. The answer names what is missing.
+    #[serde(default)]
+    pub values: BTreeMap<String, GivenNumber>,
+    /// Bytes in the order of their addresses, by the address of the first one, such as
+    /// `"0x100": "78 56 34 12"`.
+    #[serde(default)]
+    pub memory: BTreeMap<String, String>,
+}
+
+/// A number, or a text such as `0xff`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    untagged,
+    expecting = "a value must be a whole number, or a text such as \"0xff\""
+)]
+pub enum GivenNumber {
+    Number(i64),
+    Text(String),
+}
+
+impl GivenNumber {
+    pub fn read(&self) -> Result<i64, String> {
+        let text = match self {
+            Self::Number(number) => return Ok(*number),
+            Self::Text(text) => text,
+        };
+        let (sign, digits) = match text.strip_prefix('-') {
+            Some(digits) => (-1, digits),
+            None => (1, &**text),
+        };
+        let number = match digits.strip_prefix("0x") {
+            Some(digits) => u32::from_str_radix(digits, 16),
+            None => digits.parse(),
+        };
+        let is_plain = !digits.contains('+');
+        match number {
+            Ok(number) if is_plain => Ok(sign * i64::from(number)),
+            _ => Err(format!(
+                "`{text}` is no number with 32 bits, such as 10 or 0xff"
+            )),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -206,7 +287,8 @@ pub struct RuleId {
 pub struct ReportProblemArguments {
     /// What the report is about.
     pub kind: ProblemKind,
-    /// The entry that it is about, by its exact name. Giving up needs one.
+    /// The entry that it is about, by its exact name. Giving up needs one, also
+    /// with `too_many_values`.
     #[serde(default)]
     pub entry: Option<String>,
     /// What is wrong, and what would help. For giving up, what you tried and why it
@@ -227,8 +309,19 @@ pub enum ProblemKind {
     /// work easier or faster, such as a missing filter, a missing tool or a clearer
     /// answer, even if nothing is broken.
     General,
-    /// The agent cannot solve an entry.
+    /// The agent cannot solve an entry, for any other reason than `too_many_values`.
     GivingUp,
+    /// The agent gives up an entry, because every rule for it would need more new values at
+    /// once than a rule for stack frames can have. Only for the section `frame`. The text
+    /// has the best rule and its values.
+    TooManyValues,
+}
+
+impl ProblemKind {
+    /// Whether the agent stops working on the entry, which it must name then.
+    pub fn gives_up(self) -> bool {
+        matches!(self, Self::GivingUp | Self::TooManyValues)
+    }
 }
 
 /// The answer of a tool.
@@ -239,6 +332,8 @@ pub enum Answer {
     Entry(Box<EntryDetails>),
     Instructions(FoundInstructions),
     Check(Checked),
+    /// Of `check` with `run`.
+    Ran(Ran),
     /// Of `submit_rule` and `remove_rule`.
     Change(Changed),
     Report(Reported),
@@ -285,8 +380,10 @@ pub struct EntryDetails {
     pub entry: Entry,
     /// The current rules for it.
     pub rules: Vec<CurrentRule>,
-    /// The earlier submissions for it, of all agents.
+    /// The newest submissions for it, of all agents. One that is very long is left out.
     pub attempts: Vec<Attempt>,
+    /// How many are not shown, because the answer would be too long.
+    pub attempts_left_out: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -313,6 +410,14 @@ pub struct Checked {
     pub not_checked: &'static str,
 }
 
+/// What instructions did. This is no proof, so it has nothing that a rule could be added
+/// with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Ran {
+    /// A line for each instruction that ran, and for the one where the run stopped.
+    pub steps: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RuleResult {
     pub name: String,
@@ -321,6 +426,9 @@ pub struct RuleResult {
     pub problem: Option<NotProved>,
     /// What the agent may know about the proof, besides.
     pub note: Option<&'static str>,
+    /// If random inputs tested the rule only near its own numbers: that, and that it is
+    /// no error.
+    pub random_inputs: Option<String>,
     /// If the compiler never puts the result of the proved rule in the stack pointer: why,
     /// and whether that is known or the solver had no answer in time.
     pub stack_pointer: Option<String>,
@@ -373,6 +481,29 @@ mod tests {
 
     /// Claude Code cuts longer descriptions.
     const MOST_CHARACTERS: usize = 4096;
+
+    /// Every kind has a description, and two of them need an entry.
+    #[test]
+    fn describes_every_kind_of_report() {
+        let tools = descriptions();
+        let report = tools.last().unwrap();
+        let kinds = report.arguments["properties"]["kind"]["oneOf"].as_array();
+        let kinds: Vec<ProblemKind> = kinds
+            .unwrap()
+            .iter()
+            .map(|kind| {
+                assert!(kind["description"].is_string(), "{kind}");
+                serde_json::from_value(kind["const"].clone()).unwrap()
+            })
+            .collect();
+        assert_eq!(kinds.len(), 6);
+        for kind in kinds {
+            let name = json!(kind);
+            let name = name.as_str().unwrap();
+            let is_named = report.description.contains(&format!("`{name}`"));
+            assert_eq!(kind.gives_up(), is_named, "{name}");
+        }
+    }
 
     #[test]
     fn describes_every_tool() {

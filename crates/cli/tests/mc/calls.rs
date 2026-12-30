@@ -546,8 +546,57 @@ fn check_errors(model: &TargetModel, tools: &Tools) {
     };
     let tail = "declare void @g()\ndefine void @f() {\n  musttail call void @g()\n  ret void\n}\n";
     refuse("musttail.ll", tail, "musttail");
-    let copy = "define void @f(ptr byval(i32) %p) {\n  ret void\n}\n";
-    refuse("byval.ll", copy, "byval");
+    // The complete texts, because the later passes have others for some of these.
+    let refuse_place = |attribute: &str, name: &str| {
+        let text = format!(
+            "in function 'f': an argument or result with the attribute {name} is not supported"
+        );
+        let argument = format!("define void @f(ptr {attribute} %p) {{\n  ret void\n}}\n");
+        refuse("attribute.ll", &argument, &text);
+        let call = format!(
+            "declare void @g(...)\ndefine void @f(ptr %p) {{\n  \
+             call void @g(i32 1, ptr {attribute} %p)\n  ret void\n}}\n"
+        );
+        refuse("attribute-call.ll", &call, &text);
+        // Only where the other function is declared.
+        let declared = format!(
+            "declare void @g(ptr {attribute}, i32)\ndefine void @f(ptr %p) {{\n  \
+             call void @g(ptr %p, i32 1)\n  ret void\n}}\n"
+        );
+        refuse("attribute-declared.ll", &declared, &text);
+    };
+    refuse_place("byval(i32)", "byval(i32)");
+    refuse_place("byref(i32)", "byref(i32)");
+    refuse_place("inreg", "inreg");
+    refuse_place("nest", "nest");
+    refuse_place("swiftself", "swiftself");
+    refuse_place("alignstack(8)", "alignstack(8)");
+    refuse_place("\"unknown\"", "\"unknown\"");
+    let result = "define inreg i32 @f() {\n  ret i32 1\n}\n";
+    refuse(
+        "attribute-result.ll",
+        result,
+        "the attribute inreg is not supported",
+    );
+    let convention = "in function 'f': this calling convention is not supported";
+    let function = "define preserve_mostcc void @f() {\n  ret void\n}\n";
+    refuse("convention.ll", function, convention);
+    let call = "declare preserve_mostcc void @g()\ndefine void @f() {\n  \
+                call preserve_mostcc void @g()\n  ret void\n}\n";
+    refuse("convention-call.ll", call, convention);
+    let aligned = format!(
+        "define ptr @f() {{\n  %x = alloca i32, align {}\n  ret ptr %x\n}}\n",
+        2 * model.abi.stack_alignment
+    );
+    let message = "in function 'f': a stack object needs more alignment than the stack has";
+    refuse("aligned.ll", &aligned, message);
+    // Attributes that change no place are fine, on arguments, results and calls.
+    let known = "define noundef nonnull ptr @f(ptr noalias nocapture nonnull readonly align 8 \
+                 dereferenceable(4) returned %p, i8 zeroext %x, i16 signext range(i16 0, 5) %y) \
+                 {\n  %r = call noundef ptr @f(ptr noundef dead_on_unwind writable nofree %p, \
+                 i8 zeroext %x, i16 signext %y)\n  ret ptr %r\n}\n";
+    let known = tools.write("attributes.ll", known);
+    tools.llc(&["-o", "-"], &known).succeeded();
     if model.idioms.call_register.is_none() {
         let call = "define void @f(ptr %g) {\n  call void %g()\n  ret void\n}\n";
         refuse("indirect.ll", call, "address in a register");

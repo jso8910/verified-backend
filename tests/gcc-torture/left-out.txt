@@ -1,0 +1,167 @@
+# Programs of GCC's torture tests that cannot work with our compilers, because of the
+# program itself. The test compiles and runs them too, and fails if one of them works.
+#
+# Each group has a heading with the exact reason, then lines with `=>`, and then indented
+# names of programs. The error of each program must contain one of the texts after `=>`.
+# Otherwise it fails for another reason, which may be a mistake of ours, so the test fails.
+#
+# A heading can start with conditions in parentheses: levels such as -O0, `big-endian`,
+# `128-bit long double`, `structures passed directly` for an ABI that never passes them by
+# reference, `structures passed by reference` for all others, `vectors passed directly`,
+# `stack aligned to less than 16 bytes`, or the name of an ISA. Without them, a group is
+# for all levels and ISAs. At most one group can have a program at a level.
+# `slow to compile` means that the compiler needs far too much time or memory, so it gets
+# less time than usual.
+
+A GNU extension that Clang refuses, functions inside functions
+=> function definition is not allowed here
+  20000822-1 20010209-1 20010605-1 20030501-1 20040520-1 20061220-1 20090219-1 920415-1
+  920428-2 920501-7 920612-2 920721-4 921017-1 921215-1 931002-1 comp-goto-2
+  nest-align-1 nest-stdar-1 nestfunc-1 nestfunc-2 nestfunc-3 nestfunc-5 nestfunc-6
+  nestfunc-7 pr22061-3 pr22061-4 pr24135 pr51447 pr71494
+
+A GNU extension that Clang refuses, arrays of variable length in structures
+=> fields must have a constant size
+  20020412-1 20040308-1 20040423-1 20041218-2 20070919-1 align-nest pr41935 pr82210
+
+A GNU extension that Clang refuses, a flexible array with initial values inside another array or structure
+=> initialization of flexible array member is not allowed
+  pr28865
+
+A GNU extension that Clang refuses, arrays whose elements have a larger alignment than size
+=> a multiple of its alignment
+  pr36093 pr43783
+
+A GNU extension that Clang refuses, decimal floating point
+=> GNU decimal type extension not supported
+  pr80692
+
+A GNU extension that Clang refuses, `__builtin_shuffle`
+=> from incompatible type 'int'
+  pr85331
+
+A GNU extension that Clang refuses, `__builtin_apply`
+=> undefined symbol: __builtin_apply_args
+  pr47237
+
+A GNU extension that Clang refuses, `__builtin_va_arg_pack`
+=> undefined symbol: __builtin_va_arg_pack
+=> a calculation with 128-bit floating point is not supported
+  va-arg-pack-1
+
+A GNU extension that Clang refuses, `__builtin_isinff`
+=> undefined symbol: __builtin_isinff
+=> a calculation with 128-bit floating point is not supported
+=> G_FCONSTANT fp128
+  pr39228
+
+A GNU extension that Clang refuses, `__builtin_imaxabs`
+=> undefined symbol: __builtin_imaxabs
+  builtins-abs-3
+
+A GNU extension that Clang refuses, `__builtin_fputs`, `__builtin_putchar` or `__builtin_fprintf_unlocked`
+=> undefined symbol: __builtin_fputs
+=> undefined symbol: __builtin_putchar
+=> undefined symbol: __builtin_fprintf_unlocked
+  builtins-fprintf builtins-fputs builtins-printf
+
+It needs a 64-bit target, for `__int128`
+=> __int128 is not supported on this target
+  pr84748
+
+Inline assembly for x86
+=> invalid output constraint '=t' in asm
+  990413-2
+
+It needs a file system, for `tmpnam` and `freopen`
+=> undefined symbol: tmpnam
+  fprintf-2 printf-2 user-printf
+
+It needs an operating system, for `mmap`
+=> 'sys/types.h' file not found
+  loop-2f loop-2g
+
+(-O0) Undefined behavior, 2^31 as a floating-point number does not fit `int`
+=> exit status 134
+  20031003-1
+
+(-O1, -O2, -Os) Undefined behavior, 2^31 as a floating-point number does not fit `int`. Clang then leaves the function `main` empty, so what follows it in memory runs
+=> exit status 1
+  20031003-1
+
+(lanai, -O1, -O2, -Os) Undefined behavior, it uses the results of functions that return none, and variables without a value. Clang then leaves the function `main` empty, so what follows it in memory runs. On the other ISAs, that happens to work
+=> no instruction matches the bytes
+  921202-1
+
+(-O2, -Os) Undefined behavior, addition with overflow
+=> exit status 134
+  950704-1
+
+(-O0) Undefined behavior, its own `strncmp` uses variables without a value if the length is 0
+=> exit status 134
+  builtins-strncmp
+
+(-O1, -O2, -Os) Undefined behavior in C, it writes an `int` as a `float`. GCC allows it with an attribute that Clang ignores
+=> exit status 134
+  alias-1 pr79043
+
+The type of a bit-field with more bits than `int` has exactly these bits in GCC, but the declared type in Clang
+=> exit status 134
+  bitfld-3 pr32244-1 pr34971
+
+The type of a bit-field with more bits than `int` has exactly these bits in GCC, but the declared type in Clang. It also needs empty inline assembly
+=> inline assembly is not supported
+  bitfld-5
+
+The start-up code must set all variables again, except those with the attribute `noinit`, which Clang ignores (LLVM issue 44156)
+=> exit status 134
+  noinit-attribute
+
+(-O1, -O2, -Os) GCC must inline a function that takes the address of a label. Clang does not inline it
+=> exit status 134
+  990208-1
+
+(-O0) GCC must remove code that cannot run, also without optimization
+=> undefined symbol: link_error
+  ieee-fp-cmp-7 medce-1
+
+(-O1, -O2, -Os) GCC must replace calls of `printf` and similar functions with a `_chk` name by simpler ones
+=> exit status 134
+  fprintf-chk-1 printf-chk-1 vfprintf-chk-1 vprintf-chk-1
+
+(-O1, -O2, -Os) GCC must replace calls of `memcpy` and similar functions with a `_chk` name by simpler ones. It also needs `__builtin_setjmp` or empty inline assembly
+=> __builtin_setjmp is not supported for the current target
+=> inline assembly is not supported
+  builtins-mempcpy-chk builtins-pr23484-chk builtins-sprintf-chk builtins-stpcpy-chk
+  builtins-strcat-chk builtins-strncat-chk builtins-vsprintf-chk
+
+(-O1, -O2, -Os) The compiler must replace calls of `memcpy` and similar functions with a `_chk` name by simpler ones. GCC 16 also fails at some of these levels without `-fno-tree-dse -fno-tree-loop-distribute-patterns`. It also needs `__builtin_setjmp` or empty inline assembly
+=> __builtin_setjmp is not supported for the current target
+=> inline assembly is not supported
+  builtins-memcpy-chk builtins-memmove-chk builtins-memset-chk builtins-stpncpy-chk
+  builtins-strcpy-chk builtins-strncpy-chk
+
+(-O1, -Os) GCC must replace calls of `snprintf` and `vsnprintf` with a `_chk` name by simpler ones. It also needs `__builtin_setjmp`
+=> __builtin_setjmp is not supported for the current target
+  builtins-snprintf-chk builtins-vsnprintf-chk
+
+(-O1, -O2, -Os) A variable that is not `volatile` must keep its new value after `__builtin_longjmp`. C does not promise this for `longjmp`, and Clang does not do it
+=> __builtin_longjmp is not supported for the current target
+  pr60003
+
+(-O1, -O2, -Os) It compares the address of a new array with one that it calculated from others. Clang assumes that they are different
+=> __builtin_longjmp is not supported for the current target
+  pr64242
+
+(-O1, -O2, -Os) It reads the return address of its caller, which works only with frame pointers and without tail calls. Clang leaves both to an option
+=> __builtin_return_address is not supported
+  20010122-1
+
+(-O1, -O2, -Os) GCC must replace or calculate all calls of the tested function. Clang leaves some
+=> exit status 134
+=> undefined symbol: link_error
+  builtins-abs-2 builtins-strchr builtins-strncat builtins-strrchr
+
+A built-in function must use the name that its declaration sets with `asm`. Clang uses the usual name
+=> exit status 134
+  builtins-memops-asm builtins-strstr-asm

@@ -6,6 +6,9 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
+
 #[allow(dead_code, reason = "the tests of the server need more of it")]
 #[path = "../../server/tests/common/mod.rs"]
 mod client;
@@ -71,6 +74,22 @@ fn rejects_wrong_arguments() {
             &["prove", "toymin", "no file", "--seconds", "1"],
             "cannot read",
         ),
+        (
+            &["prove", "toymin", "file", "--seconds", "1", "--all"],
+            "usage",
+        ),
+        (
+            &[
+                "generate",
+                "directory",
+                "--rules",
+                "r",
+                "--allow-all",
+                "toymin",
+            ],
+            "usage",
+        ),
+        (&["generate", "directory", "--rules", "r"], "usage"),
         (&["find-operations"], "usage"),
         (&["find-operations", "toymin", "--seconds"], "usage"),
         (
@@ -116,6 +135,8 @@ fn prints_an_answer_for_every_rule() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("answers.rules");
     let prove = |text: String, seconds: &str| {
         fs::write(&file, text).unwrap();
+        // Otherwise the proofs of the last call would count.
+        let _ = fs::remove_file(file.with_extension("proofs"));
         let output = vb(&[
             "prove",
             "toymin",
@@ -141,7 +162,7 @@ fn prints_an_answer_for_every_rule() {
 
     // Bits are not enough for the second. Each answer says what was, and the times.
     let quotient = "rewrite quotient\n (divu $a $b)\n (divu (sub $a (remu $a $b)) $b)";
-    let (is_success, text, _) = prove(format!("{sum}\n{quotient}"), "1");
+    let (is_success, text, _) = prove(format!("{sum}\n{quotient}"), "5");
     assert!(is_success, "{text}");
     let lines: Vec<_> = text.lines().collect();
     assert!(lines[0].contains(": proved with bits in "), "{text}");
@@ -158,22 +179,26 @@ fn shows_rules_that_were_hardly_tested() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hardly-tested.rules");
     let file = file.to_str().unwrap();
     let few = "it could hardly be tested, because nearly all random inputs were skipped: ";
-    for (condition, hidden) in [
-        ("c == 50", few),
+    // Random inputs try the numbers in a rule, so 50 and 0x12345000 are not among them.
+    for (rule, hidden) in [
         (
-            "c == 1234",
+            "(add $a #c)\n if c * 2 == 100\n ADDI rd=$dst rs1=$a imm=c",
+            few,
+        ),
+        // Practically no random number is this one. A small number, such as 1777, can be
+        // among the first inputs by chance after each change of the choices.
+        (
+            "(value #c)\n if c - 0x1000 == 0x12344000\n LUI rd=$dst imm=(c >> 12 & 0xfffff)",
             "it could not be tested, because it applied to none of the random inputs: 0 passed, ",
         ),
     ] {
-        let rule =
-            format!("select rare\n (add $a #c)\n if {condition}\n ADDI rd=$dst rs1=$a imm=c\n");
-        fs::write(file, rule).unwrap();
+        fs::write(file, format!("select rare\n {rule}\n")).unwrap();
         let checked = vb(&["check-rules", "rv32im", file]);
         let error = String::from_utf8(checked.stderr).unwrap();
         assert!(!checked.status.success(), "{error}");
         assert!(error.contains(&format!("rare: {hidden}")), "{error}");
 
-        let proved = vb(&["prove", "rv32im", file, "--seconds", "60"]);
+        let proved = vb(&["prove", "rv32im", file, "--seconds", "60", "--again"]);
         let text = String::from_utf8(proved.stdout).unwrap();
         assert!(proved.status.success(), "{text}");
         assert!(
@@ -188,22 +213,45 @@ fn shows_rules_that_were_hardly_tested() {
     }
 }
 
+/// A rule that passed only near its own numbers gets a notice, which is no error.
+#[test]
+fn names_rules_that_passed_only_near_their_numbers() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("only-near.rules");
+    let rules = include_str!("../../../tests/unproved-rules/toymin.rules");
+    let narrow = "select narrow\n (add $a #c)\n if c == 0x1235\n ADDI rd=$dst ra=$a imm=c\n";
+    fs::write(&file, format!("{rules}\n{narrow}")).unwrap();
+    let file = file.to_str().unwrap();
+    let checked = vb(&["check-rules", "toymin", file]);
+    let text = String::from_utf8(checked.stdout).unwrap();
+    assert!(checked.status.success(), "{text}");
+    let notice = "it passed only near its own numbers: 1000 inputs passed there, and with other \
+                  inputs, 0 passed and 5000 were skipped";
+    let named = format!("Notice, no error: narrow: {notice}\n");
+    assert!(text.contains(&named), "{text}");
+
+    fs::write(file, narrow).unwrap();
+    let proved = vb(&["prove", "toymin", file, "--seconds", "60"]);
+    let text = String::from_utf8(proved.stdout).unwrap();
+    assert!(proved.status.success(), "{text}");
+    let named = format!("\n  random inputs, no error: {notice}\n");
+    assert!(text.contains(&named), "{text}");
+}
+
 /// Every target has a complete set of rules that pass random tests.
 #[test]
 fn stand_in_rules_are_complete() {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/unproved-rules");
     let expected = Path::new(env!("CARGO_MANIFEST_DIR")).join("expected");
     let isas = fs::read_dir(expected).unwrap();
     std::thread::scope(|scope| {
         for isa in isas {
             let isa = isa.unwrap().path().file_stem().unwrap().to_owned();
-            let file = directory.join(&isa).with_extension("rules");
+            let file = hand_written::rule_file(isa.to_str().unwrap());
             scope.spawn(move || {
                 let output = vb(&["check-rules", isa.to_str().unwrap(), file.to_str().unwrap()]);
                 assert!(output.status.success(), "{output:?}");
                 let text = String::from_utf8(output.stdout).unwrap();
                 assert!(text.contains("\nMost inputs skipped: "), "{text}");
-                let most = "skipped: add_too_high_first, 1000 passed, ";
+                let most = "skipped: add_too_high_first, 2000 passed, ";
                 assert_eq!(text.contains(most), isa == "arm7tdmi", "{text}");
             });
         }
@@ -268,7 +316,7 @@ fn starts_and_continues_a_run() {
         command.env("VB_RUNS", &folder).current_dir(&folder);
         command.output().unwrap()
     };
-    const ALL: &str = "--claude-version 1.2.3 --model claude-haiku-5-5 --budget 1000 \
+    const ALL: &str = "--claude-version 1.2.3 --model claude-haiku-5-5 --effort xhigh --budget 1000 \
         --entry-limit 100 --agents 1 --group-size 1 --attempts 2 --stuck-seconds 60 \
         --stop-seconds 60 --seconds 10";
     let error = |arguments: &str| {
@@ -287,6 +335,7 @@ fn starts_and_continues_a_run() {
         ("--agents 2", "--agents is there twice"),
         ("--agents", "--agents needs a value"),
         ("--entries", "at least one entry"),
+        ("--raise-budget-to 2000", "requires --continue"),
     ] {
         assert!(
             error(&format!("{ALL} {change}")).contains(message),
@@ -295,6 +344,8 @@ fn starts_and_continues_a_run() {
     }
     let without_budget = ALL.replace("--budget 1000", "--budget 0");
     assert!(error(&without_budget).contains("--budget must be"));
+    let invalid_effort = ALL.replace("--effort xhigh", "--effort extreme");
+    assert!(error(&invalid_effort).contains("--effort must be one of"));
     assert!(error(&ALL.replace("haiku", "other")).contains("nobody wrote down"));
     assert!(!folder.join("test").exists());
 
@@ -305,6 +356,7 @@ fn starts_and_continues_a_run() {
     step(r#"{"type": "result", "subtype": "success", "is_error": true, "api_error_status": 401}"#);
     let continued = format!("--continue {ALL} --entries `add`");
     let stopped = error(&continued);
+    assert!(stopped.contains("error 401"), "{stopped}");
     assert!(!stopped.contains("Agents worked") && !folder.join("rules").exists());
     step(
         r#"{"type": "result", "subtype": "success", "is_error": false, "result": "",
@@ -312,7 +364,11 @@ fn starts_and_continues_a_run() {
     );
     let output = options(&continued);
     let report = String::from_utf8(output.stdout).unwrap();
-    assert!(output.status.success() && report.contains("Agents worked on all entries."));
+    assert!(
+        output.status.success() && report.contains("Agents worked on all entries."),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(report.contains("no rule covers `add`") && report.contains("0 of 1 entries solved"));
     assert!(folder.join("rules/toymin/test/INCOMPLETE.txt").exists());
 }

@@ -2,11 +2,15 @@
 //! limit. The assembler reports those that cannot reach their target.
 use std::fmt::Write;
 
-use emit::names;
 use model::{Destination, TargetModel};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
-use crate::{run, tools::Tools};
+use crate::{
+    rules::{self, RuleNumbers},
+    run,
+    test_rules::{self, CONDITIONAL, FORWARD, OPPOSITE, base_rules},
+    tools::Tools,
+};
 
 /// No test needs more code than this between two places.
 const MAX_REACH: i64 = 1 << 21;
@@ -47,6 +51,7 @@ fn function(name: &str, constants: &[u32], stores: usize) -> String {
 /// LLVM turns a branch around if its target is too far away, or if this saves a
 /// jump. `-O0` leaves the first comparison of two alone.
 pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
+    let numbers = RuleNumbers::get(isa, model);
     let store = "  store volatile i32 %x, ptr @memory\n";
     let function = |name: &str, condition: &str| {
         let stores = store.repeat(200);
@@ -85,7 +90,7 @@ pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O2"] {
         let arguments = [level, "-verify-machineinstrs"];
         let name = format!("opposites{level}.ll");
-        let program = run::compile(model, tools, &name, &ir, &arguments, &[]);
+        let program = run::compile(tools, &name, &ir, &arguments, &[]);
         let mut caller = program.caller();
         for (name, _, expected) in &cases {
             for [x, y] in [[1, 2], [2, 1], [3, 3], [-1, 1], [-78, 0], [-85, 0]] {
@@ -115,34 +120,175 @@ pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
                 let first = f.lines().next().unwrap();
                 first.trim() == name
             });
-            let opcode = names::pseudo(rule) + " ";
-            assert!(
-                function.unwrap().contains(&opcode),
-                "{name}: {}",
-                run.output
-            );
+            let rules = numbers.all_in(function.unwrap());
+            assert!(rules.contains(&rule), "{name}: {}", run.output);
         }
     }
     // No program has a branch without any operand besides the label.
     if isa == "rv32im" {
-        let [zero, not_zero] = ["branch_sp_is_0", "branch_sp_is_not_0"].map(names::pseudo);
+        let (opcode, number) = numbers.of("branch_sp_is_0");
         let mir = format!(
             "---\nname: f\nbody: |\n  bb.0:\n    successors: %bb.1, %bb.2\n    \
-             {zero} %bb.1, implicit $r_sp\n    JUMP %bb.2\n  bb.1:\n    successors: %bb.2\n    \
+             {opcode} {number}, %bb.1, implicit $r_sp\n    JUMP %bb.2\n  bb.1:\n    successors: %bb.2\n    \
              $r_a0 = COPY $r_a1\n  bb.2:\n    KILL $r_a0\n...\n"
         );
         let input = tools.write("opposite.mir", &mir);
         let run = tools.llc(&["-run-pass=branch-folder", "-o", "-"], &input);
         run.succeeded();
-        assert!(
-            run.output.contains(&format!("{not_zero} %bb.2")),
-            "{}",
-            run.output
-        );
+        let mut lines = run.output.lines();
+        let turned = lines.find_map(|line| Some((numbers.rule_in(line)?.0, line)));
+        let (rule, line) = turned.unwrap();
+        assert_eq!(rule, "branch_sp_is_not_0", "{}", run.output);
+        assert!(line.contains(", %bb.2"), "{}", run.output);
     }
 }
 
-pub fn check(model: &TargetModel, tools: &Tools) {
+/// Turns a branch with each comparison around, and runs it. Rules for opposite conditions
+/// mostly have the same pseudo-instruction, so only the number of the rule says which one
+/// it is. If LLVM kept the old number, the program would do the opposite, without an error.
+pub fn check_turned(isa: &str, model: &TargetModel, tools: &Tools) {
+    type Comparison = (&'static str, fn(i32, i32) -> bool);
+    let comparisons: [Comparison; 10] = [
+        ("eq", |x, y| x == y),
+        ("ne", |x, y| x != y),
+        ("slt", |x, y| x < y),
+        ("sle", |x, y| x <= y),
+        ("sgt", |x, y| x > y),
+        ("sge", |x, y| x >= y),
+        ("ult", |x, y| (x as u32) < y as u32),
+        ("ule", |x, y| x as u32 <= y as u32),
+        ("ugt", |x, y| x as u32 > y as u32),
+        ("uge", |x, y| x as u32 >= y as u32),
+    ];
+    let mut ir = "@memory = global i32 0\n".to_owned();
+    let stores = "  store volatile i32 %x, ptr @memory\n".repeat(200);
+    for (name, _) in &comparisons {
+        for (kind, right) in [("register", "%y"), ("constant", "3")] {
+            write!(
+                ir,
+                "define i32 @{name}_{kind}(i32 %x, i32 %y) {{\n  \
+                 %c = icmp {name} i32 %x, {right}\n  \
+                 br i1 %c, label %far, label %near\nnear:\n{stores}  ret i32 2\n\
+                 far:\n  ret i32 1\n}}\n"
+            )
+            .unwrap();
+        }
+    }
+    let reach = format!("-{}-test-reach=256", model.names.triple);
+    let numbers = RuleNumbers::get(isa, model);
+    let mut turned = 0;
+    for level in ["-O0", "-O2"] {
+        let arguments = [level, "-verify-machineinstrs", &reach];
+        let name = format!("turned{level}.ll");
+        let program = run::compile(tools, &name, &ir, &arguments, &[]);
+        let mut caller = program.caller();
+        for (name, expected) in &comparisons {
+            for [x, y] in [[1, 3], [3, 1], [3, 3], [-1, 3], [3, -1], [-2, -1]] {
+                for (kind, right) in [("register", y), ("constant", 3)] {
+                    let name = format!("{name}_{kind}");
+                    let found = run::call(&program, &mut caller, &name, &[x as u32, y as u32]);
+                    let expected = if expected(x, right) { 1 } else { 2 };
+                    assert_eq!(found[0], expected, "{level}: {name}({x}, {y})");
+                }
+            }
+        }
+        let input = tools.path(&name);
+        let branches = |place: &str| {
+            let place = format!("-stop-{place}=branch-relaxation");
+            let run = tools.llc(&[&arguments[..], &[&place, "-o", "-"]].concat(), &input);
+            run.succeeded();
+            let lines = run.output.lines();
+            let rules = lines.filter_map(|line| numbers.rule_in(line));
+            let rules = rules.map(|(rule, opcode)| (rule.to_owned(), opcode.to_owned()));
+            rules.collect::<Vec<_>>()
+        };
+        let (before, after) = (branches("before"), branches("after"));
+        assert_eq!(before.len(), after.len());
+        let pairs = before.iter().zip(&after);
+        let only_number = pairs.filter(|(old, new)| old.0 != new.0 && old.1 == new.1);
+        let count = only_number.count();
+        println!(
+            "{count} of {} branches changed only their number {level}",
+            before.len()
+        );
+        turned += count;
+    }
+    // Otherwise the test would pass if LLVM turned nothing around. With optimization, it can
+    // do that before the pass that this looks at.
+    assert!(turned > 0 || rules::only_required());
+}
+
+/// A branch at its limit whose rule needs a copy, which is only inserted after LLVM has
+/// measured the distances. Each store is one short instruction, so every distance occurs.
+fn check_copies(numbers: &RuleNumbers, tools: &Tools) {
+    let stores = 90..150;
+    let functions = stores.clone().map(|count| {
+        let stores = "  store volatile i32 %x, ptr %p\n".repeat(count);
+        let condition = "  %s = add i32 %x, %y\n  %d = sub i32 %x, %y\n  \
+                         %c = icmp eq i32 %s, %d\n";
+        format!(
+            "define i32 @forward{count}(i32 %x, i32 %y, ptr %p) {{\n{condition}\
+             \x20 br i1 %c, label %far, label %near\nnear:\n{stores}  ret i32 2\n\
+             far:\n  ret i32 1\n}}\n\
+             define i32 @backward{count}(i32 %x, i32 %y, ptr %p) {{\n  br label %loop\n\
+             loop:\n{stores}{condition}  br i1 %c, label %loop, label %end\n\
+             end:\n  ret i32 2\n}}\n"
+        )
+    });
+    let ir = format!("@memory = global i32 0\n{}", functions.collect::<String>());
+    for level in ["-O0", "-O2"] {
+        let arguments = [level, "-verify-machineinstrs"];
+        let name = format!("copies{level}.ll");
+        let program = run::compile(tools, &name, &ir, &arguments, &[]);
+        let memory = program.symbol("memory").unwrap();
+        let mut caller = program.caller();
+        for count in stores.clone() {
+            // The loop would never end if the numbers were equal.
+            for (kind, y, expected) in [("forward", 0, 1), ("forward", 1, 2), ("backward", 1, 2)] {
+                let name = format!("{kind}{count}");
+                let found = run::call(&program, &mut caller, &name, &[7, y, memory]);
+                assert_eq!(found[0], expected, "{level}: {name}, {y}");
+            }
+        }
+    }
+    let input = tools.path("copies-O2.ll");
+    let run = tools.llc(&["-O2", "-stop-after=branch-relaxation", "-o", "-"], &input);
+    run.succeeded();
+    let rules = numbers.all_in(&run.output);
+    assert!(
+        rules.contains(&"branch_sum_is_difference"),
+        "{}",
+        run.output
+    );
+}
+
+/// Words whose loads are before the common target of many long jumps. The code
+/// that restores registers for these jumps comes between a load and its word.
+fn check_words(tools: &Tools) {
+    for (cases, terms) in [(40, 6), (60, 3), (80, 3)] {
+        let mut code = "double f(double x) {\ndouble t;\nswitch ((int)x) {\n".to_owned();
+        for case in 0..cases {
+            let polynomial = (0..terms).fold(format!("0.{}e-14", 1591 + case * 37), |rest, i| {
+                let digits = 71234 - case * 311 - i * 997;
+                format!("(0.{digits}e-{} + {rest} * t)", 3 + 2 * i)
+            });
+            let odd = 2 * case + 1;
+            writeln!(code, "case {case}: t = 2 * x - {odd}; return {polynomial};").unwrap();
+        }
+        code += "}\nreturn 1;\n}\n";
+        let file = tools.write(&format!("words{cases}.c"), &code);
+        for level in ["-O1", "-O2"] {
+            let object = run::compile_file(tools, &format!("far{level}-"), &file, &[level]);
+            object.unwrap_or_else(|error| panic!("{cases} cases {level}: {error}"));
+        }
+    }
+}
+
+pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
+    check_words(tools);
+    if isa == "toyshort" {
+        check_copies(RuleNumbers::get(isa, model), tools);
+    }
     let mut rng = StdRng::seed_from_u64(0);
     let constants: Vec<u32> = (0..80).map(|_| rng.random()).collect();
     let conditional = model.instructions.iter().enumerate().filter(|(_, facts)| {
@@ -164,7 +310,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
             let ir = format!("@memory = global i32 0\n{functions}");
             let arguments = [level, "-verify-machineinstrs"];
             let name = format!("branches-{kind}{level}.ll");
-            run::compile(model, tools, &name, &ir, &arguments, &[])
+            run::compile(tools, &name, &ir, &arguments, &[])
         };
         let mut shapes: Vec<_> = (1..=constants.len()).map(|links| (links, 0)).collect();
         for links in [3, 20] {
@@ -193,5 +339,52 @@ pub fn check(model: &TargetModel, tools: &Tools) {
             "{} functions near the reaches {reaches:?} {level}",
             shapes.len()
         );
+    }
+}
+
+/// LLVM turns a branch around only with a rule that applies to its constant. The rule
+/// that applies only to 0 comes first.
+pub fn check_opposite_condition(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !rules::has_test_rules(isa) {
+        println!("only {} has a rule for this", test_rules::ISA);
+        return;
+    }
+    let numbers = RuleNumbers::get(isa, model);
+    let (forward, number) = numbers.of(FORWARD);
+    let argument = model
+        .abi
+        .registers
+        .roles
+        .iter()
+        .find(|role| model.is_allocatable(role.register))
+        .unwrap();
+    let argument = emit::names::register(argument).to_lowercase();
+    let base = base_rules(model);
+    let rule = base.rules.iter().find(|rule| rule.name == FORWARD).unwrap();
+    // CMPI writes flags. MIR needs the pseudo's implicit definitions too.
+    let defs: String = rule
+        .sequence(model)
+        .defs
+        .into_iter()
+        .map(|reg| {
+            let reg = emit::names::register_of(model, reg).unwrap().to_lowercase();
+            format!(", implicit-def ${reg}")
+        })
+        .collect();
+    for (c, expected) in [(0, CONDITIONAL), (1, OPPOSITE)] {
+        // 512 bytes is outside the conditional branch's reach but inside
+        // the jump's reach. The pass must reverse EQ to branch to bb.1.
+        let mir = format!(
+            "---\nname: branch\ntracksRegLiveness: true\nselected: true\nbody: |\n\
+             \x20 bb.0:\n    successors: %bb.1, %bb.2\n    liveins: ${argument}\n\
+             \x20   {forward} ${argument}, {number}, {c}, %bb.2{defs}\n    JUMP %bb.1\n\
+             \x20 bb.1:\n    RETURN\n\
+             \x20 bb.2 (align 512):\n    RETURN\n...\n"
+        );
+        let input = tools.write(&format!("opposite-branch-{c}.mir"), &mir);
+        let run = tools.llc(&["-run-pass=branch-relaxation", "-o", "-"], &input);
+        run.succeeded();
+        let found = numbers.all_in(&run.output);
+        assert_eq!(found, [expected], "c={c}\n{}", run.output);
     }
 }

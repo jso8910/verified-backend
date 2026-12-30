@@ -2,10 +2,12 @@
 //!
 //! This finds mistakes in rules. It proves nothing, so a rule that passes is
 //! still unproved.
+pub mod given;
+
 use std::{
     cell::RefCell,
     cmp::Reverse,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},
     time::{Duration, Instant},
 };
@@ -24,14 +26,19 @@ use isa_spec::{
     syntax::OperandKind,
 };
 use model::{TargetModel, Write, places::selector};
-use rand::{RngExt, SeedableRng, rngs::StdRng};
+use rand::{
+    RngExt, SeedableRng,
+    rngs::StdRng,
+    seq::{IndexedRandom, IteratorRandom},
+};
 
 use crate::{
     Action, Node, Operand, Place, PoolValue, Rule, Step,
     check::pool_address,
+    choices::{Assignment, Compiler, Pick, SameName},
     number::{Constants, Number},
     operation::Meaning,
-    registers::{Assignment, Registers, given},
+    registers::Registers,
     select::{operand_value, placeholder},
     stack_pointer::{can_be_end, is_safe},
     tree::{Access, Side, Source, describe},
@@ -42,22 +49,110 @@ use crate::{
 const ATTEMPTS: usize = 5000;
 
 /// Nearly all inputs are skipped if there are more than this many for each one that
-/// passes. The hand-written rules skip up to 268, see `docs/rules.md`.
+/// passes. The hand-written rules skip up to 257, see `docs/rules.md`.
 const NEARLY_ALL: usize = 1000;
+
+/// In an example, how the compiler inserts the rule: with one register for each value,
+/// or with new ones for each instruction.
+pub const INSERTED_AS_ONE: &str = "inserted as one pseudo-instruction";
+pub const INSERTED_SEPARATELY: &str = "inserted as separate instructions";
+
+/// How often the compiler chooses new registers for each instruction. This costs next to
+/// nothing: all hand-written rules together, with 1,000 inputs each, took 127 and 135 s
+/// of processor time, and 131 and 121 s when each value always had one register.
+const NEW_REGISTERS: f64 = 0.5;
 
 /// Every run gets the same inputs.
 pub const SEED: u64 = 1;
 
-/// How often a rule passed, and how often it did not apply, with the reasons.
+/// The reasons to skip an input to which the rule applies.
+const NO_BEHAVIOR: &str = "the behavior of the pattern is not defined";
+const NO_RESULT: &str = "the result of the pattern is not defined";
+
+/// How many inputs counted, and how many were skipped for each reason.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inputs {
+    /// The rule applied, the pattern had a defined result, and both sides agreed.
     pub passed: usize,
     pub skips: BTreeMap<String, usize>,
+    /// What the sums above hide, if the rule has numbers of its own. Then they are those
+    /// of two tests.
+    pub notices: Vec<Notice>,
+}
+
+/// The two tests of a rule with numbers of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Its inputs are often the numbers in the rule and those next to them.
+    NearItsNumbers,
+    /// It gets the same inputs as a rule without numbers.
+    Others,
+}
+
+/// Something about the two tests of a rule that is no error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The rule passed, but so few of the others count that they show next to nothing.
+    /// The rule can be wrong wherever it applies far from its numbers.
+    OnlyNearItsNumbers {
+        near: usize,
+        others: usize,
+        skipped: usize,
+    },
+    /// The time was up before this test had enough inputs.
+    NotFinished {
+        part: Part,
+        passed: usize,
+        skipped: usize,
+    },
+}
+
+impl Display for Notice {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match self {
+            Self::OnlyNearItsNumbers {
+                near,
+                others,
+                skipped,
+            } => write!(
+                f,
+                "it passed only near its own numbers: {near} inputs passed there, and with \
+                 other inputs, {others} passed and {skipped} were skipped"
+            ),
+            Self::NotFinished {
+                part,
+                passed,
+                skipped,
+            } => {
+                let part = match part {
+                    Part::NearItsNumbers => "near its own numbers",
+                    Part::Others => "with other inputs",
+                };
+                write!(
+                    f,
+                    "the test {part} was not finished in time: {passed} passed, {skipped} skipped"
+                )
+            }
+        }
+    }
 }
 
 impl Inputs {
     pub fn skipped(&self) -> usize {
         self.skips.values().sum()
+    }
+
+    /// The skipped inputs for which the pattern was not defined, although the rule
+    /// applied.
+    pub fn undefined(&self) -> usize {
+        let reasons = [NO_BEHAVIOR, NO_RESULT].iter();
+        reasons.filter_map(|reason| self.skips.get(*reason)).sum()
+    }
+
+    /// That the rule passed only near its own numbers.
+    pub fn only_near(&self) -> Option<&Notice> {
+        let mut notices = self.notices.iter();
+        notices.find(|notice| matches!(notice, Notice::OnlyNearItsNumbers { .. }))
     }
 }
 
@@ -88,6 +183,18 @@ pub enum Failure {
     Timeout(Inputs),
     /// The tester could not calculate something. Neither side is to blame.
     Error(String),
+}
+
+impl Failure {
+    /// The inputs that were tried, if there were too few that count.
+    pub fn inputs(&self) -> Option<&Inputs> {
+        match self {
+            Self::NeverApplied(inputs) | Self::NearlyAllSkipped(inputs) | Self::Timeout(inputs) => {
+                Some(inputs)
+            }
+            Self::Example(_) | Self::Error(_) => None,
+        }
+    }
 }
 
 impl Display for Failure {
@@ -151,15 +258,16 @@ impl From<String> for Stop {
     }
 }
 
-/// Runs a rule until it has passed for `runs` inputs. The error describes the first
-/// difference, or why there were not enough inputs.
+/// Runs a rule until it has passed for `runs` inputs, and twice if it has numbers of
+/// its own: first with inputs near these numbers, and then with others. The error
+/// describes the first difference, or why there were not enough inputs.
 pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<Inputs, Failure> {
     test_within(model, rule, About::Rule, runs, Duration::MAX)
 }
 
-/// Like [`test`], for either question, but stops after about `limit`. The inputs are
-/// the same ones every time, but how many of them there is time for depends on the
-/// computer.
+/// Like [`test`], for either question, but stops after about `limit`. Each of the two
+/// tests gets half of the time, and what the other one leaves. The inputs are the same
+/// ones every time, but how many of them there is time for depends on the computer.
 pub fn test_within(
     model: &TargetModel,
     rule: &Rule,
@@ -167,26 +275,180 @@ pub fn test_within(
     runs: usize,
     limit: Duration,
 ) -> Result<Inputs, Failure> {
-    let start = Instant::now();
-    let registers = about.registers(model, rule).map_err(Failure::Error)?;
-    let decoder = model.machine.isa.decode_index();
-    let mut rng = StdRng::seed_from_u64(SEED);
-    let mut inputs = Inputs::default();
-    while inputs.passed < runs {
-        if let Some(why) = why_to_stop(&inputs, runs, start.elapsed() >= limit) {
-            return Err(why(inputs));
+    let mut compiler = Compiler::new(model, rule);
+    compiler.same_name = SameName::TwoRegisters;
+    let tester = Tester {
+        model,
+        decoder: &model.machine.isa.decode_index(),
+        rule,
+        about,
+        compiler,
+        runs,
+        start: Instant::now(),
+    };
+    // Apart from each other, so that no input near the numbers takes the place of another.
+    let mut others = Trial::new(&[]);
+    let numbers = numbers_of(rule);
+    if numbers.is_empty() {
+        tester.run(&mut others, limit)?;
+        let is_late = !tester.is_finished(&others);
+        return tester.verdict(others.inputs, is_late);
+    }
+    let mut near = Trial::new(&numbers);
+    tester.run(&mut near, limit / 2)?;
+    tester.run(&mut others, limit)?;
+    // It goes on where it stopped, or does nothing if it is finished.
+    tester.run(&mut near, limit)?;
+
+    let mut both = Inputs::default();
+    for (part, trial) in [(Part::NearItsNumbers, &near), (Part::Others, &others)] {
+        both.passed += trial.inputs.passed;
+        for (reason, count) in &trial.inputs.skips {
+            *both.skips.entry(reason.clone()).or_default() += count;
         }
-        let assignment = registers.assign(&mut rng).map_err(Failure::Error)?;
-        let mut case = Case::random(model, rule, assignment, &mut rng);
-        case.about = about;
-        match case.run(model, &decoder, rule, &mut rng) {
-            Ok(()) => inputs.passed += 1,
-            Err(Stop::Skip(reason)) => *inputs.skips.entry(reason).or_default() += 1,
-            Err(Stop::Mistake(mistake)) => return Err(Failure::Example(mistake)),
-            Err(Stop::Error(error)) => return Err(Failure::Error(error)),
+        if !tester.is_finished(trial) {
+            both.notices.push(Notice::NotFinished {
+                part,
+                passed: trial.inputs.passed,
+                skipped: trial.inputs.skipped(),
+            });
         }
     }
-    Ok(inputs)
+    let is_late = !both.notices.is_empty();
+    let mut both = tester.verdict(both, is_late)?;
+    let is_late = !tester.is_finished(&others);
+    if let Err(Failure::NeverApplied(few) | Failure::NearlyAllSkipped(few)) =
+        tester.verdict(others.inputs, is_late)
+    {
+        both.notices.push(Notice::OnlyNearItsNumbers {
+            near: near.inputs.passed,
+            others: few.passed,
+            skipped: few.skipped(),
+        });
+    }
+    Ok(both)
+}
+
+/// One test of a rule, which can go on after a pause with the inputs that come next.
+struct Trial<'n> {
+    /// See [`random_input`].
+    numbers: &'n [u32],
+    rng: StdRng,
+    inputs: Inputs,
+    /// The last inputs again, but an operand is equal to another value of the rule.
+    equal: Option<Case>,
+}
+
+impl<'n> Trial<'n> {
+    fn new(numbers: &'n [u32]) -> Self {
+        Self {
+            numbers,
+            rng: StdRng::seed_from_u64(SEED),
+            inputs: Inputs::default(),
+            equal: None,
+        }
+    }
+}
+
+/// What stays the same for all inputs of a rule.
+struct Tester<'t> {
+    model: &'t TargetModel<'t>,
+    decoder: &'t DecodeIndex<'t>,
+    rule: &'t Rule,
+    about: About,
+    compiler: Compiler<'t>,
+    runs: usize,
+    start: Instant,
+}
+
+impl Tester<'_> {
+    /// Tries inputs until the rule has passed for enough of them, until more would show
+    /// next to nothing, or until this time after the start. An error is an example, or one
+    /// of the tester.
+    fn run(&self, trial: &mut Trial, until: Duration) -> Result<(), Failure> {
+        // A value between two instructions is never in the stack pointer, so only one
+        // register for each value says something about that question.
+        // The prover asks about new registers for every rule, also if it becomes one
+        // pseudo-instruction today.
+        let can_be_new = self.about == About::Rule && !self.rule.steps().is_empty();
+        let sp = self.model.abi.registers.stack_pointer;
+        let result = (self.about == About::StackPointer).then_some(sp);
+        let Trial {
+            numbers,
+            rng,
+            inputs,
+            equal,
+        } = trial;
+        while inputs.passed < self.runs
+            && why_to_stop(inputs, self.runs, self.start.elapsed() >= until).is_none()
+        {
+            let (case, is_new, is_last) = match equal.take() {
+                Some(case) => (case, true, true),
+                None => {
+                    let assignment = assign(&self.compiler, result, rng);
+                    let assignment = assignment.map_err(Failure::Error)?;
+                    let mut case = Case::random(self.model, self.rule, assignment, numbers, rng);
+                    case.about = self.about;
+                    (
+                        case,
+                        can_be_new && rng.random_bool(NEW_REGISTERS),
+                        rng.random(),
+                    )
+                }
+            };
+            let again = (is_new && !is_last).then(|| case.clone());
+            let compiler = is_new.then_some(&self.compiler);
+            match case.run(self.model, self.decoder, self.rule, compiler, rng) {
+                Ok(values) => {
+                    inputs.passed += 1;
+                    *equal = again.map(|case| case.with_one_of(&values, rng));
+                }
+                Err(Stop::Skip(reason)) => *inputs.skips.entry(reason).or_default() += 1,
+                Err(Stop::Mistake(mistake)) => return Err(Failure::Example(mistake)),
+                Err(Stop::Error(error)) => return Err(Failure::Error(error)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether it stopped for another reason than the time.
+    fn is_finished(&self, trial: &Trial) -> bool {
+        let Inputs { passed, .. } = trial.inputs;
+        passed >= self.runs || why_to_stop(&trial.inputs, self.runs, false).is_some()
+    }
+
+    /// What these inputs show about the rule. `is_late` if there was no time for more.
+    fn verdict(&self, inputs: Inputs, is_late: bool) -> Result<Inputs, Failure> {
+        if inputs.passed >= self.runs {
+            return Ok(inputs);
+        }
+        let why = why_to_stop(&inputs, self.runs, is_late);
+        Err(why.expect("each test stopped for a reason")(inputs))
+    }
+}
+
+/// Registers that hold something already show the most mistakes, so they are frequent.
+impl Pick for StdRng {
+    fn pick(&mut self, preferred: usize, all: usize) -> usize {
+        let is_preferred = preferred > 0 && self.random();
+        self.random_range(0..if is_preferred { preferred } else { all })
+    }
+
+    fn may_share(&mut self) -> bool {
+        self.random_range(0..8) == 0
+    }
+}
+
+/// One register for each value. The operands of the pattern get the values that are in
+/// their registers, so those in one register are equal.
+pub fn assign(
+    compiler: &Compiler,
+    result: Option<ArchitecturalRegister>,
+    rng: &mut StdRng,
+) -> Result<Assignment, String> {
+    let mut attempts = (0..100).map(|_| compiler.whole(|_, _| true, result, rng));
+    let found = attempts.find_map(|assignment| assignment);
+    found.ok_or_else(|| "there are too few registers for its values".into())
 }
 
 /// Why no more inputs are tried, although the rule has not passed for `runs` yet.
@@ -215,6 +477,48 @@ pub(crate) fn random_word(rng: &mut StdRng) -> u32 {
         5 => word << rng.random_range(0..32),
         _ => word,
     }
+}
+
+/// The numbers in a rule's pattern, condition and action, and the two next to each,
+/// cut to 32 bits. A narrow condition is true only near these, and many mistakes are
+/// at the last number that a condition or an operand allows.
+fn numbers_of(rule: &Rule) -> Vec<u32> {
+    let mut numbers = BTreeSet::new();
+    let mut add = |number: &Number| {
+        number.visit_known(&mut |value| {
+            numbers.extend([-1, 0, 1].map(|distance| value.wrapping_add(distance) as u32));
+        });
+    };
+    rule.condition.iter().for_each(&mut add);
+    let mut add_node = |node: &Node| {
+        if let Node::Number(number) = node {
+            add(number);
+        }
+    };
+    rule.pattern.visit(&mut add_node);
+    match &rule.action {
+        Action::Rewrite(replacement) => replacement.visit(&mut add_node),
+        Action::Select(steps) => {
+            for operand in steps.iter().flat_map(|step| &step.operands) {
+                if let Operand::Number(number)
+                | Operand::Named(number)
+                | Operand::Pool(PoolValue::Number(number)) = operand
+                {
+                    add(number);
+                }
+            }
+        }
+    }
+    numbers.into_iter().collect()
+}
+
+/// One of `numbers` in a quarter of the cases, if there are any, and otherwise a
+/// random word.
+fn random_input(numbers: &[u32], rng: &mut StdRng) -> u32 {
+    if !numbers.is_empty() && rng.random_range(0..4) == 0 {
+        return numbers[rng.random_range(0..numbers.len())];
+    }
+    random_word(rng)
 }
 
 /// The registers that the compiler chooses for a rule.
@@ -256,13 +560,20 @@ pub struct Case {
 }
 
 impl Case {
-    fn random(model: &TargetModel, rule: &Rule, assignment: Assignment, rng: &mut StdRng) -> Self {
+    /// `numbers` are those of [`numbers_of`].
+    fn random(
+        model: &TargetModel,
+        rule: &Rule,
+        assignment: Assignment,
+        numbers: &[u32],
+        rng: &mut StdRng,
+    ) -> Self {
         let machine = model.machine;
         let mut before = MachineState::default();
         for register in &machine.isa.registers {
             let constant = model.abi.registers.constant(*register);
             let value = constant.unwrap_or_else(|| match register.width {
-                32 => random_word(rng),
+                32 => random_input(numbers, rng),
                 _ => rng.random::<bool>().into(),
             });
             set(&mut before, *register, value);
@@ -287,7 +598,7 @@ impl Case {
                 values.insert(name.clone(), get(&before, assignment[name]));
             }
             Node::Constant(name) => {
-                constants.insert(name.clone(), (random_word(rng) as i32).into());
+                constants.insert(name.clone(), (random_input(numbers, rng) as i32).into());
             }
             Node::Symbol(name) => {
                 addresses.insert(name.clone(), random_word(rng));
@@ -320,17 +631,38 @@ impl Case {
         }
     }
 
+    /// Gives one of these values to an operand of the pattern. Two operands of an
+    /// instruction can be in one register only if they are equal, and what an instruction
+    /// calculates from random values nearly never is equal to another one.
+    fn with_one_of(mut self, values: &[u32], rng: &mut StdRng) -> Self {
+        let input = self.values.values_mut().choose(rng);
+        if let (Some(input), Some(value)) = (input, values.choose(rng)) {
+            *input = *value;
+        }
+        self
+    }
+
+    /// If `compiler` is there, it chooses an order, and new registers for each
+    /// instruction. Returns the values that the rule had in registers then.
     fn run(
-        self,
+        mut self,
         model: &TargetModel,
         decoder: &DecodeIndex,
         rule: &Rule,
+        compiler: Option<&Compiler>,
         rng: &mut StdRng,
-    ) -> Result<(), Stop> {
+    ) -> Result<Vec<u32>, Stop> {
+        let count = rule.steps().len();
+        if compiler.is_some() {
+            self.registers = Chosen::ForEachOperand(vec![vec![]; count]);
+        }
         let run = Run {
             model,
             decoder,
             rule,
+            compiler,
+            order: (0..count).collect(),
+            values: vec![],
             case: self,
             loaded: vec![],
             stack_pointer: vec![],
@@ -339,22 +671,54 @@ impl Case {
         run.run()
     }
 
-    /// What a rule does wrong here, in words. `None` if both sides agree, or if
-    /// the rule does not apply. The error is one of the tester.
-    pub fn mistake(self, model: &TargetModel, rule: &Rule) -> Result<Option<String>, String> {
+    /// The value of a register before the rule.
+    pub fn before_of(&self, register: ArchitecturalRegister) -> u32 {
+        get(&self.before, register)
+    }
+
+    /// Runs both sides of the rule for these inputs. The error is one of the tester.
+    pub fn judge(self, model: &TargetModel, rule: &Rule) -> Result<Judgment, String> {
         let decoder = model.machine.isa.decode_index();
-        match self.run(model, &decoder, rule, &mut StdRng::seed_from_u64(SEED)) {
-            Err(Stop::Mistake(mistake)) => Ok(Some(mistake)),
-            Err(Stop::Skip(_)) | Ok(()) => Ok(None),
+        let mut rng = StdRng::seed_from_u64(SEED);
+        match self.run(model, &decoder, rule, None, &mut rng) {
+            Ok(_) => Ok(Judgment::Counted),
+            Err(Stop::Skip(reason)) => Ok(Judgment::Skipped(reason)),
+            Err(Stop::Mistake(mistake)) => Ok(Judgment::Mistake(mistake)),
             Err(Stop::Error(error)) => Err(error),
         }
     }
+
+    /// What a rule does wrong here, in words. `None` if both sides agree, or if
+    /// the rule does not apply.
+    pub fn mistake(self, model: &TargetModel, rule: &Rule) -> Result<Option<String>, String> {
+        Ok(match self.judge(model, rule)? {
+            Judgment::Mistake(mistake) => Some(mistake),
+            Judgment::Counted | Judgment::Skipped(_) => None,
+        })
+    }
+}
+
+/// What the evaluator says about a rule and one input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Judgment {
+    /// The rule applies, the pattern has a defined result, and both sides agree.
+    Counted,
+    /// The input says nothing about the result, for this reason.
+    Skipped(String),
+    /// The rule does this wrong.
+    Mistake(String),
 }
 
 struct Run<'r> {
     model: &'r TargetModel<'r>,
     decoder: &'r DecodeIndex<'r>,
     rule: &'r Rule,
+    /// Chooses new registers for each instruction, just before it runs.
+    compiler: Option<&'r Compiler<'r>>,
+    /// The instructions in the order in which they run.
+    order: Vec<usize>,
+    /// What the rule had in registers, if `compiler` is there.
+    values: Vec<u32>,
     case: Case,
     /// What the pattern has loaded, for messages.
     loaded: Vec<(u32, u32)>,
@@ -365,7 +729,7 @@ struct Run<'r> {
 }
 
 impl Run<'_> {
-    fn run(mut self) -> Result<(), Stop> {
+    fn run(mut self) -> Result<Vec<u32>, Stop> {
         let rule = self.rule;
         if !self.rule.applies(self.model, &self.case.constants)? {
             return Err(Stop::Skip(
@@ -376,9 +740,7 @@ impl Run<'_> {
         // uses other memory fails.
         let pattern = self.evaluate(&rule.pattern, Side::Pattern)?;
         if !pattern.has_behavior {
-            return Err(Stop::Skip(
-                "the behavior of the pattern is not defined".into(),
-            ));
+            return Err(Stop::Skip(NO_BEHAVIOR.into()));
         }
         for (address, bytes) in &pattern.loads {
             let value = memory(self.model, &self.case.before, *address, *bytes);
@@ -421,7 +783,7 @@ impl Run<'_> {
                     }
                 }
                 return match pattern.has_result {
-                    true => Ok(()),
+                    true => Ok(self.values),
                     false => Err(undefined_result()),
                 };
             }
@@ -434,7 +796,7 @@ impl Run<'_> {
             return Err(self.mistake(&format!("it gives {actual}"), &pattern.outcome, &problems));
         }
         match pattern.has_result {
-            true => Ok(()),
+            true => Ok(self.values),
             // Only what happens besides the result was tested.
             false => Err(undefined_result()),
         }
@@ -491,6 +853,13 @@ impl Run<'_> {
         for (address, value) in &self.loaded {
             inputs.push(format!("{value:#x} in memory at {address:#x}"));
         }
+        // A rule must be right in both ways, and can be wrong in only one.
+        if !self.rule.steps().is_empty() {
+            inputs.push(match case.registers {
+                Chosen::ForEachValue(_) => INSERTED_AS_ONE.into(),
+                Chosen::ForEachOperand(_) => INSERTED_SEPARATELY.into(),
+            });
+        }
         let code_at = |placement: &Placement| format!("code at {:#x}", placement.address);
         match &case.registers {
             Chosen::ForEachValue(assignment) => {
@@ -499,8 +868,16 @@ impl Run<'_> {
                 inputs.extend(case.placements.first().map(code_at));
             }
             Chosen::ForEachOperand(registers) => {
+                if !self.order.is_sorted() {
+                    let order: Vec<_> = self.order.iter().map(|i| (i + 1).to_string()).collect();
+                    inputs.push(format!("instructions in the order {}", order.join(" ")));
+                }
                 let steps = self.rule.steps().iter().zip(registers);
                 for (index, (step, registers)) in steps.enumerate() {
+                    if registers.len() < step.operands.len() {
+                        // It did not run.
+                        continue;
+                    }
                     let names = self.model.syntax.forms[step.form].operands.iter();
                     let names = names.map(|operand| &operand.operand.name);
                     let mut named = vec![];
@@ -587,9 +964,10 @@ impl Run<'_> {
     ) -> Result<Outcome, Stop> {
         let machine = self.model.machine;
         let pc = machine.isa.pc;
+        self.reorder();
         let mut pools = vec![];
-        let words = (0..steps.len()).map(|index| self.encode(index, &mut pools));
-        let words: Vec<_> = words.collect::<Result<_, Stop>>()?;
+        let numbers = (0..steps.len()).map(|index| self.numbers(index, &mut pools));
+        let numbers: Vec<_> = numbers.collect::<Result<_, Stop>>()?;
 
         let mut state = self.case.before.clone();
         let sp = self.model.abi.registers.stack_pointer;
@@ -600,106 +978,36 @@ impl Run<'_> {
         for (name, value) in &self.case.values {
             places.push((Place::Virtual(name.clone()), *value));
         }
-        for register in given(self.model) {
-            places.push((Place::Fixed(register), get(&state, register)));
+        for role in &self.model.abi.registers.roles {
+            places.push((Place::Fixed(role.register), get(&state, role.register)));
         }
-        let held = |places: &[(Place, u32)], place: &Place| {
-            let known = places.iter().rev().find(|(known, _)| known == place);
-            known.map(|(_, value)| *value)
-        };
         let mut loads = vec![];
         let mut stores = vec![];
         let mut target = None;
         // The address after the last instruction and its delay slots.
         let mut end = 0;
         let is_branch = matches!(pattern.outcome, Outcome::Branch(_));
-        for (index, (step, word)) in steps.iter().zip(words).enumerate() {
-            let form = &self.model.syntax.forms[step.form];
+        for (position, index) in self.order.clone().into_iter().enumerate() {
+            let step = &steps[index];
             let facts = &self.model.instructions[step.form];
             let own = self.case.placements[index].address;
-            // LLVM copies an input whose output is in another register. An output
-            // can be in the register of another one's input.
-            let mut copies = vec![];
-            let mut may_change = vec![];
-            let registers = self.registers(index);
-            for (operand, register) in step.operands.iter().zip(&registers) {
-                let (Operand::Register { input, output }, Some(register)) = (operand, register)
-                else {
-                    continue;
-                };
-                may_change.extend(output.as_ref().map(|_| *register));
-                if let Some(input) = input {
-                    let value = match (&self.case.registers, held(&places, input), input) {
-                        (Chosen::ForEachValue(assignment), ..) => {
-                            get(&state, self::register(assignment, input))
-                        }
-                        (_, Some(value), _) => value,
-                        // Such as a register that is always 0.
-                        (_, None, Place::Fixed(register)) => get(&state, *register),
-                        (_, None, Place::Virtual(_)) => unreachable!("rules are checked before"),
-                    };
-                    copies.push((*register, value));
-                    // If the instruction only reads the stack pointer, the value is
-                    // there already.
-                    if output.is_some() && *register == sp {
-                        self.stack_pointer.push(value);
-                    }
-                }
+            if let (Some(compiler), Chosen::ForEachOperand(all)) =
+                (self.compiler, &mut self.case.registers)
+            {
+                let value = |place: &Place| held(&places, place).expect("it is written before");
+                let chosen = compiler.separate(&self.order, position, value, &mut self.rng);
+                all[index] =
+                    chosen.ok_or_else(|| Stop::Skip("too few registers are free".into()))?;
             }
-            if let Chosen::ForEachOperand(_) = self.case.registers {
-                let implicit = facts.implicit.iter();
-                for (register, _) in implicit.filter(|(_, access)| access.needs_old_value()) {
-                    let value = held(&places, &Place::Fixed(*register));
-                    copies.extend(value.map(|value| (*register, value)));
-                }
-            }
-            for (register, value) in copies {
-                set(&mut state, register, value);
-            }
-            let written = facts.implicit.iter();
-            let written = written.filter(|(_, access)| access.write != Write::Never);
-            let written: Vec<_> = written.map(|(register, _)| *register).collect();
-            may_change.extend(&written);
-
-            // A linker can turn the instruction into one of another form.
-            let bits = word_to_bits(word.into(), form.pattern.len());
-            let decoded = self.decoder.decode(&bits).ok_or_else(|| {
-                let name = &form.form.name;
-                Stop::Mistake(format!(
-                    "`{name}`: {word:#x} is not an instruction, for {}",
-                    self.inputs()
-                ))
-            })?;
-            let prepared = PreparedInstruction::for_machine(&decoded, machine);
-            let prepared = prepared.map_err(|e| e.to_string())?;
-            set(&mut state, pc, own);
-            let convention = PcConvention {
-                read_offset: machine.pc_read_offset,
-                instruction_bytes: facts.size.into(),
-            };
-            let text = || format!("`{}` for {}", form.form.name, self.inputs());
-            // The behavior of the pattern is defined for these inputs.
-            let failed = |error: EvalError| {
-                let message = format!("{}: {error}", text());
-                match is_mistake_of_rule(&error) {
-                    true => Stop::Mistake(message),
-                    false => Stop::Error(message),
-                }
-            };
-            let undefined = convention.undefined(&prepared, &state);
-            if let Some(reason) = undefined.map_err(failed)? {
-                let mistake = format!("the manual does not define {} if {reason}", text());
-                return Err(Stop::Mistake(mistake));
-            }
-            let mut watched = Watched::new(&mut state);
-            target = convention.step(&prepared, &mut watched).map_err(failed)?;
-            let Watched {
-                registers: changed,
-                accesses,
-                ..
-            } = watched;
-            for selector in changed {
-                let known = may_change.iter().any(|r| self::selector(*r) == selector);
+            let ran = self.step(index, &numbers[index], &mut state, &mut places);
+            let ran = ran.map_err(|error| self.failed(step, error))?;
+            target = ran.target;
+            self.stack_pointer.extend(ran.stack_pointer);
+            for selector in ran.changed {
+                let known = ran
+                    .may_change
+                    .iter()
+                    .any(|r| self::selector(*r) == selector);
                 // Every step also writes the PC, which `target` is about.
                 if !known && selector != self::selector(pc) {
                     let mut all = machine.isa.registers.iter();
@@ -708,29 +1016,12 @@ impl Run<'_> {
                     problems.push(format!("it changed {name}"));
                 }
             }
-            if may_change.contains(&sp) {
-                self.stack_pointer.push(get(&state, sp));
-            }
-            // An instruction loads once, however often its effects use the value.
-            let mut accesses = accesses.into_inner();
-            accesses.sort_unstable();
-            accesses.dedup_by(|a, b| a == b && !a.2);
-            for (address, bytes, is_store) in accesses {
+            for (address, bytes, is_store) in ran.accesses {
                 match is_store {
                     true => stores.push((address, bytes)),
                     false if pools.contains(&(index, address)) && bytes == 4 => {}
                     false => loads.push((address, bytes)),
                 }
-            }
-            for (operand, register) in step.operands.iter().zip(&registers) {
-                if let (Operand::Register { output, .. }, Some(register)) = (operand, register)
-                    && let Some(output) = output
-                {
-                    places.push((output.clone(), get(&state, *register)));
-                }
-            }
-            for register in written {
-                places.push((Place::Fixed(register), get(&state, register)));
             }
 
             let next = own.wrapping_add(facts.size.into());
@@ -739,11 +1030,19 @@ impl Run<'_> {
             let slot = self.model.instructions[self.model.idioms.nop.form].size;
             let after = u32::from(facts.delay_slots) * u32::from(slot);
             end = next.wrapping_add(after);
-            if target.is_some() && !(is_branch && index + 1 == steps.len()) {
+            if target.is_some() && !(is_branch && position + 1 == steps.len()) {
                 problems.push("it changed the PC".into());
             }
         }
 
+        if let Some(compiler) = self.compiler {
+            let is_used = |place: &Place| match place {
+                Place::Virtual(_) => true,
+                Place::Fixed(register) => compiler.fixed().contains(register),
+            };
+            let used = places.iter().filter(|(place, _)| is_used(place));
+            self.values = used.map(|(_, value)| *value).collect();
+        }
         self.compare_accesses(pattern, &loads, &stores, problems);
         Ok(match pattern.outcome {
             Outcome::Value(_) => {
@@ -776,6 +1075,142 @@ impl Run<'_> {
         })
     }
 
+    /// Runs the instruction with this position in the rule. `places` is what each place
+    /// holds, if the compiler moves values between instructions.
+    fn step<S: State>(
+        &self,
+        index: usize,
+        numbers: &Numbers,
+        state: &mut S,
+        places: &mut Vec<(Place, u32)>,
+    ) -> Result<Ran, NotRun> {
+        let step = &self.rule.steps()[index];
+        let form = &self.model.syntax.forms[step.form];
+        let facts = &self.model.instructions[step.form];
+        let machine = self.model.machine;
+        let pc = machine.isa.pc;
+        let sp = self.model.abi.registers.stack_pointer;
+        let own = self.case.placements[index].address;
+        let mut stack_pointer = vec![];
+        // LLVM copies an input whose output is in another register. An output
+        // can be in the register of another one's input.
+        let mut copies = vec![];
+        let mut may_change = vec![];
+        let registers = self.registers(index);
+        let word = self
+            .encode(index, numbers, &registers)
+            .map_err(NotRun::Stopped)?;
+        for (operand, register) in step.operands.iter().zip(&registers) {
+            let (Operand::Register { input, output }, Some(register)) = (operand, register) else {
+                continue;
+            };
+            may_change.extend(output.as_ref().map(|_| *register));
+            if let Some(input) = input {
+                let value = match (&self.case.registers, held(places, input), input) {
+                    (Chosen::ForEachValue(assignment), ..) => {
+                        get(state, self::register(assignment, input))
+                    }
+                    (_, value, _) => value.expect("rules are checked before"),
+                };
+                copies.push((*register, value));
+                // If the instruction only reads the stack pointer, the value is
+                // there already.
+                if output.is_some() && *register == sp {
+                    stack_pointer.push(value);
+                }
+            }
+        }
+        if let Chosen::ForEachOperand(_) = self.case.registers {
+            let implicit = facts.implicit.iter();
+            for (register, _) in implicit.filter(|(_, access)| access.needs_old_value()) {
+                let value = held(places, &Place::Fixed(*register));
+                copies.extend(value.map(|value| (*register, value)));
+            }
+        }
+        // A copy to a register that is always 0 changes nothing.
+        let is_constant = |r| self.model.abi.registers.constant(r).is_some();
+        copies.retain(|(register, _)| !is_constant(*register));
+        for (register, value) in copies {
+            set(state, register, value);
+        }
+        let written = facts.implicit.iter();
+        let written = written.filter(|(_, access)| access.write != Write::Never);
+        let written: Vec<_> = written.map(|(register, _)| *register).collect();
+        may_change.extend(&written);
+
+        // A linker can turn the instruction into one of another form.
+        let bits = word_to_bits(word.into(), form.pattern.len());
+        let decoded = self
+            .decoder
+            .decode(&bits)
+            .ok_or(NotRun::NoInstruction(word))?;
+        let prepared = PreparedInstruction::for_machine(&decoded, machine);
+        let prepared = prepared.map_err(|e| NotRun::Stopped(e.to_string().into()))?;
+        set(state, pc, own);
+        let convention = PcConvention {
+            read_offset: machine.pc_read_offset,
+            instruction_bytes: facts.size.into(),
+        };
+        let undefined = convention.undefined(&prepared, state);
+        if let Some(reason) = undefined.map_err(NotRun::Failed)? {
+            return Err(NotRun::Undefined(reason));
+        }
+        let mut watched = Watched::new(state);
+        let target = convention.step(&prepared, &mut watched);
+        let target = target.map_err(NotRun::Failed)?;
+        let Watched {
+            registers: changed,
+            accesses,
+            ..
+        } = watched;
+        if may_change.contains(&sp) {
+            stack_pointer.push(get(state, sp));
+        }
+        // An instruction loads once, however often its effects use the value.
+        let mut accesses = accesses.into_inner();
+        accesses.sort_unstable();
+        accesses.dedup_by(|a, b| a == b && !a.2);
+        for (operand, register) in step.operands.iter().zip(&registers) {
+            if let (Operand::Register { output, .. }, Some(register)) = (operand, register)
+                && let Some(output) = output
+            {
+                places.push((output.clone(), get(state, *register)));
+            }
+        }
+        for register in written {
+            places.push((Place::Fixed(register), get(state, register)));
+        }
+
+        Ok(Ran {
+            changed,
+            may_change,
+            accesses,
+            target,
+            stack_pointer,
+        })
+    }
+
+    /// Why a rule is wrong if one of its instructions cannot run. The behavior of the
+    /// pattern is defined for these inputs.
+    fn failed(&self, step: &Step, error: NotRun) -> Stop {
+        let name = &self.model.syntax.forms[step.form].form.name;
+        let text = || format!("`{name}` for {}", self.inputs());
+        match error {
+            NotRun::NoInstruction(word) => Stop::Mistake(format!(
+                "`{name}`: {word:#x} is not an instruction, for {}",
+                self.inputs()
+            )),
+            NotRun::Undefined(reason) => {
+                Stop::Mistake(format!("the manual does not define {} if {reason}", text()))
+            }
+            NotRun::Failed(error) => match is_mistake_of_rule(&error) {
+                true => Stop::Mistake(format!("{}: {error}", text())),
+                false => Stop::Error(format!("{}: {error}", text())),
+            },
+            NotRun::Stopped(stop) => stop,
+        }
+    }
+
     /// The register of each operand of an instruction, `None` for all others.
     fn registers(&self, index: usize) -> Vec<Option<ArchitecturalRegister>> {
         match &self.case.registers {
@@ -790,27 +1225,32 @@ impl Run<'_> {
         }
     }
 
-    /// The instruction with this position in the rule. Places the word that it
-    /// loads from near the code in memory, and adds its address to `pools`.
-    fn encode(&mut self, index: usize, pools: &mut Vec<(usize, u32)>) -> Result<u64, Stop> {
+    /// Lets the compiler choose an order of the instructions, and moves their code.
+    fn reorder(&mut self) {
+        let Some(compiler) = self.compiler else {
+            return;
+        };
+        self.order = compiler.order(&mut self.rng);
+        let mut next = self.case.placements[0].address;
+        for &index in &self.order {
+            self.case.placements[index].address = next;
+            let form = self.rule.steps()[index].form;
+            next = next.wrapping_add(self.model.instructions[form].size.into());
+        }
+    }
+
+    /// Everything of the instruction with this position in the rule that does not depend
+    /// on registers. Places the word that it loads from near the code in memory, and
+    /// adds its address to `pools`.
+    fn numbers(&mut self, index: usize, pools: &mut Vec<(usize, u32)>) -> Result<Numbers, Stop> {
         let rule = self.rule;
         let step = &rule.steps()[index];
-        let Placement {
-            address: own, pool, ..
-        } = self.case.placements[index];
-        let form = &self.model.syntax.forms[step.form];
-        let facts = &self.model.instructions[step.form];
-        let registers = self.registers(index);
+        let Placement { address: own, pool } = self.case.placements[index];
         let mut values = vec![];
         let mut relocated = vec![];
         for (operand_index, operand) in step.operands.iter().enumerate() {
             values.push(match operand {
-                Operand::Register { .. } => {
-                    let register = registers[operand_index].expect("rules are checked before");
-                    let mut named = facts.operands[operand_index].registers.iter();
-                    let named = named.find(|(_, r)| *r == register);
-                    named.expect("the class has only such registers").0
-                }
+                Operand::Register { .. } => 0,
                 Operand::Number(_) | Operand::Named(_) => {
                     let constants = &self.case.constants;
                     let value =
@@ -819,7 +1259,7 @@ impl Run<'_> {
                 }
                 Operand::Symbol { operator, symbol } => {
                     let address = self.case.addresses[symbol];
-                    relocated.push((operand_index, operator.as_deref(), address));
+                    relocated.push((operand_index, operator.clone(), address));
                     placeholder(self.model, step, operand_index)?
                 }
                 Operand::Pool(value) => {
@@ -834,13 +1274,31 @@ impl Run<'_> {
                 }
             });
         }
-        let word = form.encode(&values)?;
-        let word = relocated
-            .into_iter()
-            .try_fold(word, |word, (index, operator, address)| {
-                self.relocate(step.form, index, operator, address, own, word)
-            })?;
-        Ok(word)
+        Ok(Numbers { values, relocated })
+    }
+
+    /// The instruction with this position in the rule, with these registers.
+    fn encode(
+        &self,
+        index: usize,
+        numbers: &Numbers,
+        registers: &[Option<ArchitecturalRegister>],
+    ) -> Result<u64, Stop> {
+        let form = self.rule.steps()[index].form;
+        let own = self.case.placements[index].address;
+        let operands = &self.model.instructions[form].operands;
+        let mut values = numbers.values.clone();
+        for ((value, register), facts) in values.iter_mut().zip(registers).zip(operands) {
+            if let Some(register) = register {
+                let named = facts.registers.iter().find(|(_, r)| r == register);
+                *value = named.expect("the class has only such registers").0;
+            }
+        }
+        let word = self.model.syntax.forms[form].encode(&values)?;
+        let mut relocated = numbers.relocated.iter();
+        relocated.try_fold(word, |word, (operand, operator, address)| {
+            self.relocate(form, *operand, operator.as_deref(), *address, own, word)
+        })
     }
 
     /// Fills an operand with an address as the assembler or linker does.
@@ -968,18 +1426,48 @@ impl Source for Run<'_> {
     }
 }
 
+/// What one instruction did.
+struct Ran {
+    /// The registers that it wrote.
+    changed: Vec<BitWord>,
+    /// Those that it writes according to its operands and the model.
+    may_change: Vec<ArchitecturalRegister>,
+    accesses: Vec<Seen>,
+    /// The address that it wrote to the PC.
+    target: Option<u128>,
+    /// The values that the stack pointer got, one after the other.
+    stack_pointer: Vec<u32>,
+}
+
+/// Why an instruction did not run.
+enum NotRun {
+    /// Its encoding is not an instruction.
+    NoInstruction(u64),
+    /// The manual does not define it if this is so.
+    Undefined(String),
+    Failed(EvalError),
+    /// It cannot be encoded, or the tester could not calculate something.
+    Stopped(Stop),
+}
+
+/// The last value that a place got.
+fn held(places: &[(Place, u32)], place: &Place) -> Option<u32> {
+    let known = places.iter().rev().find(|(known, _)| known == place);
+    known.map(|(_, value)| *value)
+}
+
 /// An access with its address, its bytes, and whether it is a store.
 type Seen = (u32, u16, bool);
 
 /// A state that remembers what one instruction does to it.
-struct Watched<'s> {
-    state: &'s mut MachineState,
+struct Watched<'s, S> {
+    state: &'s mut S,
     registers: Vec<BitWord>,
     accesses: RefCell<Vec<Seen>>,
 }
 
-impl<'s> Watched<'s> {
-    fn new(state: &'s mut MachineState) -> Self {
+impl<'s, S> Watched<'s, S> {
+    fn new(state: &'s mut S) -> Self {
         Self {
             state,
             registers: vec![],
@@ -988,7 +1476,7 @@ impl<'s> Watched<'s> {
     }
 }
 
-impl ReadState for Watched<'_> {
+impl<S: State> ReadState for Watched<'_, S> {
     fn read_register(&self, selector: BitWord) -> Result<BitWord, Fault> {
         self.state.read_register(selector)
     }
@@ -1016,7 +1504,7 @@ impl ReadState for Watched<'_> {
     }
 }
 
-impl State for Watched<'_> {
+impl<S: State> State for Watched<'_, S> {
     fn write_register(&mut self, selector: BitWord, value: BitWord) {
         self.registers.push(selector);
         self.state.write_register(selector, value);
@@ -1028,7 +1516,7 @@ impl State for Watched<'_> {
 }
 
 fn undefined_result() -> Stop {
-    Stop::Skip("the result of the pattern is not defined".into())
+    Stop::Skip(NO_RESULT.into())
 }
 
 /// Whether two lists have the same accesses, in any order.
@@ -1052,6 +1540,14 @@ pub(crate) fn register(registers: &Assignment, place: &Place) -> ArchitecturalRe
         Place::Virtual(name) => registers[name],
         Place::Fixed(register) => *register,
     }
+}
+
+/// What an instruction has besides its registers.
+struct Numbers {
+    /// One for each operand, 0 for a register.
+    values: Vec<i64>,
+    /// The operands with an address: the position, the operator and the address.
+    relocated: Vec<(usize, Option<String>, u32)>,
 }
 
 /// What a tree does for known numbers.
@@ -1115,12 +1611,12 @@ pub fn is_mistake_of_rule(error: &EvalError) -> bool {
     )
 }
 
-fn set(state: &mut MachineState, register: ArchitecturalRegister, value: u32) {
+fn set(state: &mut impl State, register: ArchitecturalRegister, value: u32) {
     let value = BitWord::new(value.into(), register.width.into());
     state.write_register(selector(register), value);
 }
 
-fn get(state: &MachineState, register: ArchitecturalRegister) -> u32 {
+fn get(state: &impl ReadState, register: ArchitecturalRegister) -> u32 {
     let value = state.read_register(selector(register));
     value.expect("every register has a value").value as u32
 }
@@ -1136,6 +1632,7 @@ mod tests {
             let inputs = Inputs {
                 passed,
                 skips: skips.into(),
+                notices: vec![],
             };
             let why = why_to_stop(&inputs, 1000, is_late)?;
             Some(match why(inputs) {
@@ -1165,6 +1662,7 @@ mod tests {
         let inputs = Inputs {
             passed: 4,
             skips: skips.into(),
+            notices: vec![],
         };
         let text = "4 passed, 32 skipped: often (30), rare (2)";
         assert_eq!(inputs.to_string(), text);

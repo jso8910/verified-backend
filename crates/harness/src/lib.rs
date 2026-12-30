@@ -16,6 +16,9 @@ pub mod log;
 mod proved;
 mod review;
 mod run;
+#[cfg(test)]
+#[path = "../tests/common/times.rs"]
+mod times;
 pub mod tools;
 
 pub use groups::{Group, groups};

@@ -21,6 +21,18 @@ use crate::{
     registers::{Registers, replaced},
 };
 
+/// Whether the compiler may put the result of a rule in the stack pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackPointer {
+    May,
+    /// That would be wrong, or its result cannot be there.
+    MustNot,
+    /// There is no answer, for example because the time ran out. The compiler treats it
+    /// like [`Self::MustNot`]. People and LLMs must see the difference, because more time
+    /// or an easier proof can change it.
+    Unknown,
+}
+
 /// Whether each value of the stack pointer is safe, from the one before the rule to
 /// the one after it. The first and the last one must be aligned already, or this
 /// says nothing about the others. If the ISA's calls push the return address, each
@@ -122,11 +134,17 @@ fn is_aligned_after_push(model: &TargetModel, value: &Expr) -> Expr {
 /// the answer already, this follows it.
 pub fn is_open(model: &TargetModel, rule: &Rule) -> Result<bool, String> {
     let sp = model.abi.registers.stack_pointer;
-    Ok(writes(model, rule) > 1
+    Ok(!is_in_one_step(model, rule)
         && match rule.into {
             Some(register) => register == sp,
             None => Registers::new(model, rule)?.result_can_be(sp),
         })
+}
+
+/// Whether the stack pointer never has another value than its first and its last one,
+/// if the result is there. Then the compiler may put it there, and nobody has to ask.
+pub fn is_in_one_step(model: &TargetModel, rule: &Rule) -> bool {
+    writes(model, rule) <= 1
 }
 
 /// How often the stack pointer gets a value if the result is there: from the

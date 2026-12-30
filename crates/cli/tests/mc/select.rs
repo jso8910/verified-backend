@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
 };
 
-use ::rules::Rule;
+use ::rules::{Rule, number::Constants};
 use emit::names;
 use isa_spec::machine::Endianness;
 use model::TargetModel;
@@ -611,7 +611,7 @@ fn check_functions(
         tests.push((name, text, inputs, results));
     }
     let name = format!("select-{steps}-{kind}{}.ll", arguments.concat());
-    let program = run::compile(model, tools, &name, &ir, arguments, library);
+    let program = run::compile(tools, &name, &ir, arguments, library);
     let mut caller = program.caller();
     for (name, text, inputs, results) in &tests {
         for (input, expected) in inputs.iter().zip(results) {
@@ -634,7 +634,8 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_products(isa, model, tools, &library);
     // Copies between the instructions of a rule must keep its flags.
     for (rule, option) in rules::prefer_flags(isa, model) {
-        check_use(model, tools, &library, &rule, &option);
+        let uses = count_preferred(model, tools, &library, (&rule, &BTreeMap::new()), &option);
+        assert!(uses[1] > uses[0], "{option}: {uses:?}");
         for level in ["-O2", "-O0"] {
             for body in [(Body::Mixed(30), 100), (Body::Products(20), 20)] {
                 let arguments = [level, "-verify-machineinstrs", &option];
@@ -642,31 +643,48 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             }
         }
     }
+    // LLVM asks for its copies after it has chosen the registers. This rule needs one more,
+    // so the compiler must take the next one for a copy. If it gave up on copies there, it
+    // would add 0 instead.
+    for (_, option) in rules::prefer(isa, model, "copy_through") {
+        let rules = rules::read(isa, model).rules;
+        let add = rules.iter().find(|rule| rule.name == "add_constant");
+        let zero = BTreeMap::from([("c".to_owned(), 0)]);
+        let add = (add.expect("it can add 0"), &zero);
+        let uses = count_preferred(model, tools, &library, add, &option);
+        assert_eq!(uses[1], uses[0], "{option} adds 0 for a copy");
+    }
 }
 
-/// LLVM uses a preferred rule where it may. Without this, a test that prefers it
-/// could pass without testing anything. The function needs a frame pointer,
-/// because only code before the expansion of pseudo-instructions may use a rule
-/// that is one itself.
-fn check_use(model: &TargetModel, tools: &Tools, library: &[PathBuf], rule: &Rule, option: &str) {
+/// How often the compiler uses a rule with these constants in a small program, without and
+/// with an option. A test that prefers a rule could otherwise pass without testing it.
+/// The function needs a frame pointer, because only code before the expansion of
+/// pseudo-instructions may use a rule that is one itself.
+fn count_preferred(
+    model: &TargetModel,
+    tools: &Tools,
+    library: &[PathBuf],
+    (rule, constants): (&Rule, &Constants),
+    option: &str,
+) -> [usize; 2] {
     let source = fs::read_to_string(fixture("preferred.ll")).unwrap();
     let compile = |level, options: &[&str]| {
         let name = format!("preferred{level}{}.ll", options.concat());
         let arguments = [&[level, "-verify-machineinstrs"], options].concat();
-        let program = run::compile(model, tools, &name, &source, &arguments, library);
+        let program = run::compile(tools, &name, &source, &arguments, library);
         let found = run::call(&program, &mut program.caller(), "sum", &[24]);
         assert_eq!(found[0], 24 + 1000, "{arguments:?}");
         let object = ElfFile::read(&tools.path(&format!("{name}.o")));
-        rules::count_uses(model, rule, &BTreeMap::new(), &object.text)
+        rules::count_uses(model, rule, constants, &object.text)
     };
     compile("-O2", &[option]);
     // At -O2, LLVM deletes a comparison that nothing reads.
     let uses = [&[][..], &[option]].map(|options| compile("-O0", options));
-    assert!(uses[1] > uses[0], "{option}: {uses:?}");
     println!(
-        "{option}: used {} times, and {} without it",
-        uses[1], uses[0]
+        "{option}: used `{}` {} times, and {} without it",
+        rule.name, uses[1], uses[0]
     );
+    uses
 }
 
 /// LLVM keeps an operation behind a check of its operand. The simulator stops at
@@ -675,7 +693,7 @@ fn check_use(model: &TargetModel, tools: &Tools, library: &[PathBuf], rule: &Rul
 /// The rules of Lanai limit the distance of a shift, so that it is defined even
 /// if LLVM moves it. So the functions are compiled a second time without this
 /// limit. Then only LLVM's flag keeps the shift behind its check.
-pub fn check_checks(isa: &str, model: &TargetModel, tools: &Tools) {
+pub fn check_checks(isa: &str, tools: &Tools) {
     let library = run::library(tools, "checks-", &[]);
     let source = fs::read_to_string(fixture("checks.ll")).unwrap();
     type Calculate = fn(u32, u32) -> u32;
@@ -685,7 +703,7 @@ pub fn check_checks(isa: &str, model: &TargetModel, tools: &Tools) {
         ("shift_right", |a, b| a >> b, [0..32, 0..21]),
     ];
     let run_all = |name: &str, source: &str, arguments: &[&str]| {
-        let program = run::compile(model, tools, name, source, arguments, &library);
+        let program = run::compile(tools, name, source, arguments, &library);
         let mut caller = program.caller();
         for (name, calculate, [first, second]) in &functions {
             for b in [0, 1, 4, 5, 20, 21, 31, 32, 40, 1 << 31] {
@@ -730,7 +748,7 @@ fn defined(source: &str) -> impl Iterator<Item = &str> {
 /// Runs functions that use undefined values and still have a defined result. A
 /// proof gives such a value one register, and LLVM only does so if the value is
 /// not undefined for it.
-pub fn check_undefined(model: &TargetModel, tools: &Tools) {
+pub fn check_undefined(tools: &Tools) {
     let input = fixture("undefined.ll");
     let source = fs::read_to_string(&input).unwrap();
     let limits = fs::read_to_string(fixture("limits.ll")).unwrap();
@@ -749,7 +767,7 @@ pub fn check_undefined(model: &TargetModel, tools: &Tools) {
 
     for level in ["-O0", "-O2"] {
         let print = tools.print_stages();
-        let options = [level, "-o", "-", &print[0], &print[1]];
+        let options = [level, "-o", "-", &print[0], &print[1], &print[2]];
         let printed = tools.llc(&options, &input);
         for line in undefined_values(&printed.errors) {
             failures.push(format!("{level}: {}", line.trim()));
@@ -757,7 +775,7 @@ pub fn check_undefined(model: &TargetModel, tools: &Tools) {
 
         let arguments = [level, "-verify-machineinstrs"];
         let name = format!("limits{level}.ll");
-        let program = run::compile(model, tools, &name, &limits, &arguments, &library);
+        let program = run::compile(tools, &name, &limits, &arguments, &library);
         let mut caller = program.caller();
         for name in defined(&limits) {
             for arguments in [[7, 9, 40], [0x8765_4321, 0, 0], [u32::MAX, 0, 0]] {
@@ -769,13 +787,14 @@ pub fn check_undefined(model: &TargetModel, tools: &Tools) {
         }
 
         let name = format!("undefined{level}.ll");
-        let program = run::compile(model, tools, &name, &source, &arguments, &library);
+        let program = run::compile(tools, &name, &source, &arguments, &library);
         let mut caller = program.caller();
         for name in defined(&source) {
             for [a, b] in [[7, 9], [0x8765_4321, 0x1234_5678], [u32::MAX, 0x8000_0001]] {
                 let expected = |t: u32| match name {
                     "select_constant_by_parts" if t < 1 << 31 => 7,
                     "select_i1" => a & 1,
+                    "select_inside_sum" => a.wrapping_add(b),
                     "select_i8" => a & 0xff,
                     "select_i16" => a & 0xffff,
                     "select_i64" | "select_half" => a.wrapping_sub(b),

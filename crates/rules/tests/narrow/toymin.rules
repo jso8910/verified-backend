@@ -1,0 +1,259 @@
+; proved
+select add_below_32
+  (add $a #c)
+  if c >= 0 && c < 32
+  ADDI rd=$dst ra=$a imm=c & 31
+
+; wrong
+select add_up_to_32
+  (add $a #c)
+  if c >= 0 && c <= 32
+  ADDI rd=$dst ra=$a imm=c & 31
+
+; proved
+select negative_number_that_never_fits
+  (ltu $a #c)
+  if c >= -0x8000 && c <= 0x8000
+  SLTIU rd=$dst ra=$a imm=sext(c, 16)
+
+; wrong
+select compare_up_to_one_bit_more
+  (ltu $a #c)
+  if c >= 0 && c <= 0x8000
+  SLTIU rd=$dst ra=$a imm=zext(c, 15)
+
+; wrong
+select sum_of_two_up_to_the_sign
+  (add (add $a #c) #d)
+  if c >= 0 && d >= 0 && c + d <= 0x8000
+  ADDI rd=$dst ra=$a imm=sext(c + d, 16)
+
+; wrong
+select limit_after_an_addition
+  (add $a #c)
+  if c + 1000 >= 0 && c + 1000 <= 128
+  ADDI rd=$dst ra=$a imm=(c + 1000 & 127) - 1000
+
+; proved
+select shl_by_32_is_undefined
+  (shl $a #c)
+  if c >= 0 && c <= 32
+  SLLI rd=$dst ra=$a shamt=c & 31
+
+; proved
+select shl_and_add_of_one_number
+  (add (shl $a #c) #d)
+  if c >= 0 && d - 1000 == 232
+  SLLI rd=$high ra=$a shamt=c & 31
+  ADDI rd=$dst ra=$high imm=d
+
+; wrong
+select shl_twice_by_32_together
+  (shl (shl $a #c) #d)
+  if c >= 0 && d >= 0 && c + d <= 32
+  SLLI rd=$dst ra=$a shamt=c + d & 31
+
+; proved
+rewrite rotl_by_shifts
+  (rotl $a #c)
+  if c > 0 && c < 32
+  (or (shl $a #c) (shru $a #(32 - c)))
+
+; wrong
+rewrite rotl_by_shifts_of_0_and_32
+  (rotl $a #c)
+  if c >= 0 && c < 32
+  (or (shl $a #c) (shru $a #(32 - c)))
+
+; wrong
+rewrite fshl_by_shifts_of_0_and_32
+  (fshl $a $b #c)
+  if c >= 0 && c < 32
+  (or (shl $a #c) (shru $b #(32 - c)))
+
+; wrong
+rewrite shl_guarded_for_32
+  (select (eq $b 32) 0 (shl $a $b))
+  (shl $a $b)
+
+; wrong
+rewrite shl_guarded_for_32_far_from_a_number
+  (select (eq (add $b 1000) 1032) 0 (shl $a $b))
+  (shl $a $b)
+
+; proved
+rewrite byte_as_field
+  (and (shru $a #c) 255)
+  if c >= 0 && c <= 24
+  (bfxu $a #c 8)
+
+; wrong
+rewrite byte_as_field_ends_at_33
+  (and (shru $a #c) 255)
+  if c >= 0 && c <= 25
+  (bfxu $a #c 8)
+
+; proved
+select field_that_ends_at_33_is_undefined
+  (bfxu $a #l #w)
+  if l >= 0 && w > 0 && l + w <= 33
+  SLLI rd=$high ra=$a shamt=32 - l - w & 31
+  SRLI rd=$dst ra=$high shamt=32 - w & 31
+
+; wrong
+rewrite shifts_as_field_that_ends_at_33
+  (shrs (shl $a #c) #d)
+  if c >= 0 && d < 32 && d >= c - 1
+  (bfxs $a #(d - c) #(32 - d + (d < c)))
+
+; proved
+rewrite field_without_bits_is_undefined
+  (shru $a #c)
+  if c >= 0 && c <= 32
+  (bfxu $a #c #(32 - c))
+
+; proved
+rewrite negative_after_negation
+  (abs $a)
+  (maxs $a (sub 0 $a))
+
+; wrong
+rewrite positive_by_negation
+  (gts $a 0)
+  (lts (sub 0 $a) 0)
+
+; wrong (only the solver)
+rewrite positive_by_negation_after_an_addition
+  (gts (add $a 1000) 0)
+  (lts (sub -1000 $a) 0)
+
+; wrong
+rewrite abs_that_saturates
+  (abs $a)
+  (maxs $a (subsats 0 $a))
+
+; wrong
+rewrite lts_as_les
+  (lts $a #c)
+  (les $a #(c - 1))
+
+; proved
+rewrite divs_by_minus_1
+  (divs $a -1)
+  (sub 0 $a)
+
+; proved
+rewrite divu_by_large
+  (divu $a #c)
+  if c <= 0
+  (geu $a #c)
+
+; wrong
+rewrite divu_by_large_or_1
+  (divu $a #c)
+  if c <= 1
+  (geu $a #c)
+
+; proved
+rewrite divu_by_0_1_or_2
+  (divu $a #c)
+  if c >= 0 && c <= 2
+  (shru $a #(c - 1))
+
+; wrong
+rewrite divu_by_0_to_3
+  (divu $a #c)
+  if c >= 0 && c <= 3
+  (shru $a #(c - 1))
+
+; wrong
+rewrite rems_by_1_overflows
+  (rems $a 1)
+  (rems $a -1)
+
+; wrong
+rewrite division_by_0_that_nobody_needs
+  (and $a $b)
+  (select (geu (divu 1 $b) 0) (and $a $b) 0)
+
+; wrong (only the solver)
+rewrite division_by_0_far_from_a_number
+  (and $a $b)
+  (select (geu (divu 1 (add $b 1000)) 0) (and $a $b) 0)
+
+; wrong (only the solver)
+rewrite division_that_overflows_far_from_a_number
+  (and $a $b)
+  (select (geu (divs (add $a 1000) (or $b 1)) 0) (and $a $b) 0)
+
+; proved
+rewrite other_arm_is_undefined
+  (select (ltu $b 32) $a (shl $a $b))
+  (or $a 0)
+
+; wrong
+rewrite other_arm_is_defined_for_31
+  (select (ltu $b 31) $a (shl $a $b))
+  (or $a 0)
+
+; proved
+rewrite shl_by_32_in_the_other_arm
+  (select (eq $b 32) $a (shl $a $b))
+  (shl $a (and $b 31))
+
+; wrong
+rewrite shl_by_32_is_not_0
+  (select (eq $b 32) 0 (shl $a $b))
+  (shl $a (and $b 31))
+
+; proved
+rewrite chosen_arm_is_defined_for_one_number
+  (select (eq (add $b 1000) 0x12345678) $a (shl $a 32))
+  (or $a 0)
+
+; wrong (only the solver)
+rewrite chosen_arm_is_wrong_for_one_number
+  (select (eq (add $b 1000) 0x12345678) $a (shl $a 32))
+  (or $a 1)
+
+; wrong: #c = 0x5
+select condition_that_is_2
+  (add $a #c)
+  if 1 + (c == 5)
+  ADDI rd=$dst ra=$a imm=c + (c == 5)
+
+; proved
+select condition_that_is_2_or_0
+  (add $a #c)
+  if (c == 5) * 2
+  ADDI rd=$dst ra=$a imm=5
+
+; wrong: #c = 0x5
+select condition_that_is_2_or_0_with_a_mistake
+  (add $a #c)
+  if (c == 5) * 2
+  ADDI rd=$dst ra=$a imm=4
+
+; proved
+select one_constant_far_from_a_number
+  (add $a #c)
+  if c - 1000 == 234
+  ADDI rd=$dst ra=$a imm=c
+
+; proved
+select condition_without_a_value
+  (add $a #c)
+  if ~(1 << c)
+  ADDI rd=$dst ra=$a imm=c & 63
+
+; wrong (only the solver)
+select one_number_of_its_low_half
+  (add $a #c)
+  if c & 0xffff == 0x1234
+  ADDI rd=$dst ra=$a imm=0x1234
+
+; wrong (only the solver)
+select one_number_of_its_low_20_bits
+  (add $a #c)
+  if zext(c, 20) == 77
+  ADDI rd=$dst ra=$a imm=77

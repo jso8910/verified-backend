@@ -11,7 +11,7 @@ use std::{
 
 use harness::{
     Group, NotProved, Run, Settings, groups,
-    log::{Event, Limit, Line, Reason, RunnerEvent},
+    log::{Event, Limit, Line, MovesSp, Reason, RunnerEvent},
     tools::{Answer, Attempt, Call, Changed, EntryDetails, Overview, RuleId},
 };
 use model::TargetModel;
@@ -21,11 +21,19 @@ use rules::{
 };
 use serde_json::{Value, json};
 
+mod attacks;
 mod common;
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
+#[path = "common/times.rs"]
+mod times;
 use common::{LIMIT, folder, model, model_within};
+use times::time_in;
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
 const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+/// For toymixed. `CADD` changes a register, so the compiler needs this for a rule with it.
+const COPY_FOR_CADD: &str = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
 const XOR: &str = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 const EQ: &str = "select eq\n  (eq $a $b)\n  XOR rd=$t ra=$a rb=$b\n  SLTIU rd=$dst ra=$t imm=1";
@@ -52,7 +60,17 @@ fn resume(model: Target, folder: &Path) -> Run<'static> {
 fn lines(folder: &Path) -> Vec<Line> {
     let text = fs::read_to_string(log(folder)).unwrap();
     let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
-    lines.collect()
+    let lines: Vec<Line> = lines.collect();
+    for line in &lines {
+        // Everything that agents got, in every test.
+        let answer = match &line.event {
+            Event::Answered { answer, .. } => json!(answer).to_string(),
+            Event::Malformed { error, .. } | Event::Refused { error, .. } => error.clone(),
+            _ => continue,
+        };
+        assert_eq!(time_in(&answer), None, "{answer}");
+    }
+    lines
 }
 
 /// Every call has an answer, and exactly the changes that did not happen have a reason.
@@ -197,10 +215,7 @@ fn log(folder: &Path) -> PathBuf {
 
 /// The rules that the scripted agents know. The real ones have to find their own.
 fn known(model: &TargetModel) -> Vec<(String, rules::Rule)> {
-    let file = format!("tests/unproved-rules/{}.rules", model.machine.name);
-    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(file);
+    let file = hand_written::rule_file(&model.machine.name);
     RuleSet::split(model, &fs::read_to_string(file).unwrap()).unwrap()
 }
 
@@ -519,8 +534,9 @@ fn a_rule_that_may_not_move_the_stack_pointer() {
     assert_eq!(state(&run, LOWER), State::Covered);
 }
 
-/// Q181 and Q184: without an answer, a rule is accepted and counts as one that may not
-/// move the stack pointer, and everybody hears why. A run does not continue without one.
+/// Q181, Q184 and Q198: without an answer, a rule is accepted and counts as one that may
+/// not move the stack pointer, and everybody hears why. A run does not continue without one
+/// if an entry depends on it.
 #[test]
 fn no_answer_about_the_stack_pointer() {
     // Both write their result twice, and the second time without a change.
@@ -548,7 +564,7 @@ fn no_answer_about_the_stack_pointer() {
         assert_eq!(reason.contains("everywhere else"), can_be_elsewhere);
     };
     let run = start_late();
-    check(&add(&run, "a", &[ANY]), true);
+    check(&add(&run, "a", &[ANY, COPY_FOR_CADD]), true);
     drop(run);
     let resume_late = || {
         let before = fs::read(log(&folder)).unwrap();
@@ -561,10 +577,30 @@ fn no_answer_about_the_stack_pointer() {
         }
         error
     };
-    let error = resume_late();
-    assert!(error.contains("`any`. No entry depends on this"), "{error}");
+    // The answers about the stack pointer in the log, for a call or after a new start.
+    let logged = || {
+        let questions = lines(&folder)
+            .into_iter()
+            .filter_map(|line| match line.event {
+                Event::Answered { questions, .. } | Event::Continued { questions, .. } => {
+                    Some(questions)
+                }
+                _ => None,
+            });
+        let questions = questions.flat_map(|questions| questions.stack_pointer);
+        Vec::from_iter(questions.map(|question| (question.rule, question.answer)))
+    };
+    let any = |answers: &[MovesSp]| Vec::from_iter(answers.iter().map(|a| ("any".into(), *a)));
+    assert_eq!(logged(), any(&[MovesSp::TimedOut]));
+    // No entry depends on this rule. The log must not say that the answer is a proved "no".
+    let run = Run::resume(model, &folder, RUN, late.clone()).unwrap();
+    assert_eq!(names(&run), ["any", "copy"]);
+    drop(run);
+    assert_eq!(logged(), any(&[MovesSp::TimedOut; 2]));
 
     let run = resume(model, &folder);
+    let expected = [MovesSp::TimedOut, MovesSp::TimedOut, MovesSp::Yes];
+    assert_eq!(logged(), any(&expected));
     assert_eq!(
         entry(&run, LOWER).entry.problem.as_deref(),
         Some("for example by -16")
@@ -683,10 +719,14 @@ fn random_inputs_come_before_the_solver() {
     assert_eq!(rules, ["constant", "or"]);
     assert_eq!(reasons(&folder), [Reason::Wrong]);
     // The log has the example of each.
-    let Event::Answered { proofs, .. } = lines(&folder).pop().unwrap().event else {
+    let Event::Answered { questions, .. } = lines(&folder).pop().unwrap().event else {
         panic!("the last line is the answer");
     };
-    let tested: Vec<_> = proofs.iter().map(|proof| &*proof.tested).collect();
+    let tested: Vec<_> = questions
+        .proofs
+        .iter()
+        .map(|proof| &*proof.tested)
+        .collect();
     let examples = changed.rules.iter().map(|rule| match &rule.problem {
         Some(NotProved::Wrong(example)) => &**example,
         other => panic!("{other:?}"),
@@ -714,6 +754,28 @@ fn random_inputs_come_before_the_solver() {
     assert_eq!(reasons(&folder), [Reason::Wrong, Reason::ProofError]);
     assert_eq!(changed.rules.len(), 2);
     assert_eq!(names(&run), ["rare"]);
+
+    // An agent hears if they tested a rule only near its own numbers, and that this is no
+    // error. The log has it too.
+    let near = rare("ADDI").replace("c - 1000 == 234", "c == 0x1235");
+    let changed = add(&run, "a", &[&near.replace("rare", "near"), ADD]);
+    let shown = changed
+        .rules
+        .iter()
+        .map(|rule| rule.random_inputs.as_deref());
+    let [Some(near), None] = shown.collect::<Vec<_>>()[..] else {
+        panic!("{:?}", changed.rules);
+    };
+    assert!(near.starts_with("it passed only near its own numbers: 1000 inputs passed there"));
+    assert!(near.ends_with(". This is no error. The proof decides."));
+    let Event::Answered { questions, .. } = lines(&folder).pop().unwrap().event else {
+        panic!("the last line is the answer");
+    };
+    let logged = questions
+        .proofs
+        .iter()
+        .map(|proof| proof.only_near.is_some());
+    assert_eq!(logged.collect::<Vec<_>>(), [true, false]);
 }
 
 /// An optional entry that was covered may not become undecided, but one that was not may.
@@ -905,6 +967,18 @@ fn ends_a_run_that_was_killed_while_it_ended() {
     let before = fs::read(log(&folder)).unwrap();
     run.finish(&rules).unwrap();
     drop(run);
+    // The log has the method and the times of these proofs, too.
+    let mut last = lines(&folder).into_iter().rev().map(|line| line.event);
+    assert!(matches!(last.next(), Some(Event::Finished)));
+    assert!(matches!(last.next(), Some(Event::Ending)));
+    let Some(Event::ProvedAgain(questions)) = last.next() else {
+        panic!("the proofs come before the end");
+    };
+    let [proof] = &questions.proofs[..] else {
+        panic!("{questions:?}");
+    };
+    assert!(proof.rule == "add" && proof.solver.method.is_some());
+    assert!(proof.solver.bits_milliseconds.is_some(), "{proof:?}");
     fs::write(log(&folder), before).unwrap();
     let run = resume(model, &folder);
     run.finish(&rules).unwrap();
@@ -915,6 +989,63 @@ fn ends_a_run_that_was_killed_while_it_ended() {
     let error = resume(model, &folder).finish(&rules).unwrap_err();
     assert!(error.contains("has other files already"), "{error}");
     assert_eq!(fs::read_to_string(file).unwrap(), WRONG);
+}
+
+/// Wherever the program is killed while it replaces the files, they are the old ones or
+/// the new ones together, or are written again.
+#[test]
+fn files_of_an_unfinished_run_are_replaced_as_a_whole() {
+    let model = model("toymin");
+    let folder = folder("unfinished");
+    let rules = folder.join("rules");
+    let written = rules.join("toymin").join(RUN);
+    let beside = |what: &str| written.with_file_name(format!(".{RUN}.{what}"));
+    let text = || fs::read_to_string(written.join("toymin.rules")).unwrap();
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[ADD]);
+    let missing = run.write_unfinished(&rules).unwrap();
+    assert!(!missing.is_empty() && written.join("INCOMPLETE.txt").exists());
+    assert!(text().contains("select add") && !text().contains("select sub"));
+    // Nothing is new, so the log does not get the files again.
+    let before = fs::read(log(&folder)).unwrap();
+    assert_eq!(run.write_unfinished(&rules).unwrap(), missing);
+    assert_eq!(fs::read(log(&folder)).unwrap(), before);
+
+    // The run goes on.
+    add(&run, "a", &[SUB]);
+    drop(run);
+    let is_replaced = || {
+        let run = resume(model, &folder);
+        run.write_unfinished(&rules).unwrap();
+        assert!(text().contains("select add") && text().contains("select sub"));
+        assert_eq!(fs::read_dir(&written).unwrap().count(), 2);
+        assert!(!beside("new").exists() && !beside("old").exists());
+    };
+    // It was killed while it wrote the new files, which has not changed the old ones.
+    fs::create_dir(beside("new")).unwrap();
+    fs::write(beside("new").join("toymin.rules"), "half").unwrap();
+    fs::write(beside("new").join("another"), "").unwrap();
+    assert!(!text().contains("select sub"));
+    is_replaced();
+    // Between the two steps of the exchange.
+    fs::rename(&written, beside("old")).unwrap();
+    is_replaced();
+    // Before it had deleted the old ones.
+    fs::create_dir(beside("old")).unwrap();
+    is_replaced();
+
+    // Files that this run did not write stay, also at its end.
+    let ours = text();
+    fs::write(written.join("toymin.rules"), WRONG).unwrap();
+    let run = resume(model, &folder);
+    for result in [run.write_unfinished(&rules), run.finish(&rules)] {
+        assert!(result.unwrap_err().contains("has other files already"));
+        assert_eq!(text(), WRONG);
+    }
+    fs::write(written.join("toymin.rules"), ours).unwrap();
+    add(&run, "a", &[XOR]);
+    run.finish(&rules).unwrap();
+    assert!(text().contains("select xor"));
 }
 
 /// Otherwise, a change could follow after the restart, and the run could never end,
@@ -1292,13 +1423,128 @@ fn replaces_and_removes_exactly_the_named_rules() {
 }
 
 /// Exactly at a limit, everything still works.
+/// Running instructions proves nothing. So it adds no rule, and the log has no proof.
+#[test]
+fn runs_instructions_on_given_values() {
+    let folder = folder("run_given");
+    let run = start(model("toymin"), &folder);
+    let call = |arguments: Value| {
+        let answer = run.call_json("a", "check", &arguments)?;
+        Ok::<_, String>(serde_json::to_value(answer).unwrap())
+    };
+    let text = "ADD rd=$t ra=$a rb=$b\nLW rd=$dst ra=$t imm=c";
+    let given = json!({
+        "instructions": text,
+        "values": { "$a": "0x100", "$b": -4, "#c": 4 },
+        "memory": { "0x100": "78 56 34 12" },
+    });
+    assert_eq!(
+        call(json!({ "run": given })).unwrap(),
+        json!({ "steps": [
+            "1 ADD: reads $a=0x100, $b=0xfffffffc, $t: unknown -> 0xfc",
+            "2 LW: reads $t=0xfc, $dst: unknown -> 0x12345678, loads 78 56 34 12 at 0x100",
+        ] })
+    );
+    let last = fs::read_to_string(log(&folder)).unwrap();
+    let last = last.lines().last().unwrap().to_owned();
+    assert!(
+        last.contains(r#""proofs":[]"#) && last.contains(r#""stack_pointer":[]"#),
+        "{last}"
+    );
+    assert!(names(&run).is_empty());
+
+    let with = |key: &str, value: Value| {
+        let mut given = given.clone();
+        given[key] = value;
+        json!({ "run": given })
+    };
+    for (arguments, expected) in [
+        (json!({}), "give either `rules` or `run`"),
+        (
+            json!({ "rules": ADD, "run": given }),
+            "give either `rules` or `run`",
+        ),
+        (json!({ "run": text }), "invalid type"),
+        (
+            json!({ "run": { "values": {} } }),
+            "missing field `instructions`",
+        ),
+        (
+            with("registers", json!({ "$a": "r1" })),
+            "unknown field `registers`",
+        ),
+        (
+            with("values", json!({ "$a": 1.5 })),
+            "must be a whole number, or a text such as",
+        ),
+        (
+            with("values", json!({ "$a": "five" })),
+            "`$a`: `five` is no number",
+        ),
+        (
+            with("values", json!({ "$a": "--1" })),
+            "`$a`: `--1` is no number",
+        ),
+        (
+            with("values", json!({ "$a": "-+1" })),
+            "`$a`: `-+1` is no number",
+        ),
+        (
+            with("values", json!({ "$a": 1 })),
+            "these values are missing: #c, $b",
+        ),
+        (
+            with("memory", json!({ "-4": "00" })),
+            "an address cannot be negative",
+        ),
+        (
+            with("instructions", json!("NOTHING rd=$a")),
+            "no instruction form `NOTHING`",
+        ),
+        // A rule is no list of instructions.
+        (
+            with("instructions", json!(ADD)),
+            "no instruction form `select`",
+        ),
+    ] {
+        let error = call(arguments.clone()).unwrap_err();
+        assert!(error.contains(expected), "{arguments}: {error}");
+    }
+    let lines = |count| vec!["ADD rd=$a ra=$a rb=$b"; count].join("\n");
+    let most = call(with("instructions", json!(lines(50)))).unwrap();
+    assert_eq!(most["steps"].as_array().unwrap().len(), 50);
+    let error = call(with("instructions", json!(lines(51)))).unwrap_err();
+    assert!(error.contains("51 instructions, and at most 50"), "{error}");
+    assert_eq!(limit(&folder), Some(Limit::RunInstructions));
+    let error = call(with("memory", json!({ "0": "00 ".repeat(30_000) }))).unwrap_err();
+    assert!(error.contains("bytes, and at most 65536"), "{error}");
+    assert_eq!(limit(&folder), Some(Limit::SubmissionBytes));
+    let huge = json!({ "0": "00 ".repeat(50_000) });
+    let error = call(with("memory", huge)).unwrap_err();
+    assert!(error.contains("at most 131072"), "{error}");
+    assert_eq!(limit(&folder), Some(Limit::CallBytes));
+    // With the usual limits, a call is too long before its answer is.
+    let short = Settings {
+        shown_characters: 100,
+        ..settings()
+    };
+    let short = Run::start(model("toymin"), &folder.join("short"), RUN, short).unwrap();
+    let error = short.call_json("a", "check", &json!({ "run": given }));
+    let error = error.unwrap_err();
+    assert!(error.contains("characters, and at most 100 are"), "{error}");
+    assert!(names(&run).is_empty());
+}
+
 #[test]
 fn refuses_what_is_over_a_limit() {
     let known = settings();
     assert_eq!(known.submission_bytes, 65_536);
     assert_eq!(known.submission_rules, 50);
+    assert_eq!(known.run_instructions, 50);
     assert_eq!(known.report_characters, 10_000);
     assert_eq!(known.calls_at_once, 4);
+    assert_eq!(known.call_bytes, 131_072);
+    assert_eq!(known.shown_characters, 100_000);
 
     let folder = folder("limits");
     let both = [ADD, SUB].join("\n");
@@ -1576,6 +1822,9 @@ fn shows_what_is_missing_and_what_was_tried() {
             .is_err()
     );
 
+    const FRAME: &str = "`add` at any distance from `r13`";
+    assert_eq!(entry(&run, FRAME).entry.section, Section::Frame);
+    run.assign("a", &["`or`", FRAME].map(String::from)).unwrap();
     let report = |arguments| run.call_json("a", "report_problem", &arguments);
     for (arguments, is_right) in [
         (json!({ "kind": "harness", "text": "unclear" }), true),
@@ -1597,10 +1846,34 @@ fn shows_what_is_missing_and_what_was_tried() {
             json!({ "kind": "giving_up", "entry": "`or`", "text": "too hard" }),
             true,
         ),
+        (
+            json!({ "kind": "too_many_values", "text": "needs 4" }),
+            false,
+        ),
+        (
+            json!({ "kind": "too_many_values", "entry": "`add`", "text": "needs 4" }),
+            false,
+        ),
+        (
+            json!({ "kind": "too_many_values", "entry": FRAME, "text": "needs 4" }),
+            true,
+        ),
     ] {
         assert_eq!(report(arguments.clone()).is_ok(), is_right, "{arguments}");
     }
-    let given_up = vec![("`or`".to_owned(), "too hard".to_owned())];
+    // Other entries have no limit for new values. The refused report gives up nothing.
+    let refused = json!({ "kind": "too_many_values", "entry": "`or`", "text": "needs 4" });
+    let error = report(refused).unwrap_err();
+    assert!(
+        error.contains("`frame`") && error.contains("`giving_up`"),
+        "{error}"
+    );
+    let given_up = [
+        ("`or`", "too hard"),
+        // The report of the run says that it is because of this limit.
+        (FRAME, "too many new values at once: needs 4"),
+    ];
+    let given_up = given_up.map(|(entry, why)| (entry.to_owned(), why.to_owned()));
     assert_eq!(run.given_up().unwrap(), given_up);
     drop(run);
     assert_eq!(resume(model, &folder).given_up().unwrap(), given_up);
@@ -1638,6 +1911,130 @@ fn nobody_sees_the_steps_of_the_proof_helper() {
         let answer = run.call_json("a", tool, &arguments);
         let answer = serde_json::to_string(&answer).unwrap();
         assert!(!answer.contains("SECRET"), "{tool}: {answer}");
+    }
+}
+
+/// Q215: every kind of answer, also errors. [`lines`] checks the answers of all other tests,
+/// too.
+#[test]
+fn no_agent_sees_a_time_or_a_method() {
+    const TWICE: &str = "select twice\n  (add $a #c)\n  ADDI rd=$t rs1=$a imm=c\n  \
+                         CADD rd=$t -> $dst rs1=r0";
+    let folder = folder("times");
+    let mut seen = BTreeSet::new();
+    let mut ask = |run: &Run, tool: &str, arguments: Value| {
+        let answer = run.call_json("a", tool, &arguments);
+        // A new kind of answer must be asked for here.
+        seen.insert(match &answer {
+            Ok(Answer::WorkList(_)) => "work list",
+            Ok(Answer::Entry(_)) => "entry",
+            Ok(Answer::Instructions(_)) => "instructions",
+            Ok(Answer::Check(_)) => "check",
+            Ok(Answer::Ran(_)) => "ran",
+            Ok(Answer::Change(changed)) if changed.is_done => "change",
+            Ok(Answer::Change(_)) => "refusal",
+            Ok(Answer::Report(_)) => "report",
+            Err(_) => "error",
+        });
+        let answer = json!(answer).to_string();
+        assert_eq!(time_in(&answer), None, "{tool} {arguments}: {answer}");
+        answer
+    };
+
+    // No proof has time, then no question about the stack pointer, then none about the list.
+    let mut late = settings();
+    late.proof_limit = Duration::ZERO;
+    let run = Run::start(model("toymin"), &folder.join("proof"), RUN, late).unwrap();
+    assign_all(&run, "a");
+    for tool in ["check", "submit_rule"] {
+        let answer = ask(&run, tool, json!({ "rules": ADD }));
+        assert!(answer.contains("the time was not enough"), "{answer}");
+    }
+    let answer = ask(&run, "work_list", json!({ "entry": "`add`" }));
+    assert!(answer.contains("the time was not enough"), "{answer}");
+    // The log still has the limit.
+    let Event::Answered { questions, .. } = &lines(&folder.join("proof"))[3].event else {
+        panic!("the answer to `check`");
+    };
+    let open = questions.proofs[0].solver.open.as_ref().unwrap();
+    assert!(open.contains("0ns"), "{open}");
+
+    let mut late = settings();
+    late.stack_pointer_limit = Duration::ZERO;
+    let run = Run::start(model("toymixed"), &folder.join("sp"), RUN, late).unwrap();
+    assign_all(&run, "a");
+    for tool in ["check", "submit_rule"] {
+        let answer = ask(
+            &run,
+            tool,
+            json!({ "rules": format!("{TWICE}\n{COPY_FOR_CADD}") }),
+        );
+        assert!(answer.contains("no answer in time"), "{answer}");
+    }
+
+    let given = json!({ "instructions": "ADDI rd=$b rs1=$a imm=1", "values": { "$a": 1 } });
+    ask(&run, "check", json!({ "run": given }));
+
+    let slow = model_within("toymin", Duration::ZERO);
+    let run = start_alone(slow, &folder.join("list"));
+    let answer = ask(&run, "submit_rule", json!({ "rules": CONSTANT }));
+    assert!(
+        answer.contains("the time for one question ran out. The question"),
+        "{answer}"
+    );
+
+    let model = model("toymin");
+    let run = start_alone(model, &folder.join("rest"));
+    let report = |kind: &str| json!({ "kind": kind, "entry": "`or`", "text": "?" });
+    for (tool, arguments) in [
+        ("find_instructions", json!({})),
+        ("find_instructions", json!({ "name": "nothing" })),
+        ("check", json!({ "rules": format!("{ADD}\n{WRONG}") })),
+        ("check", json!({ "rules": "?" })),
+        ("submit_rule", json!({ "rules": WRONG })),
+        ("submit_rule", json!({ "rules": ADD })),
+        ("submit_rule", json!({ "rules": ADD })),
+        (
+            "remove_rule",
+            json!({ "rule": { "name": "add", "number": 0 } }),
+        ),
+        ("submit_rule", json!({})),
+        ("log", json!({})),
+        ("report_problem", report("general")),
+        ("report_problem", report("giving_up")),
+        ("report_problem", report("too_many_values")),
+        ("report_problem", report("?")),
+        ("work_list", json!({})),
+        ("work_list", json!({ "entry": "?" })),
+    ] {
+        ask(&run, tool, arguments);
+    }
+    for entry in &run.work_list().unwrap().entries {
+        ask(&run, "work_list", json!({ "entry": entry.name }));
+    }
+    run.finish(&folder.join("rules")).unwrap();
+    ask(&run, "submit_rule", json!({ "rules": SUB }));
+    let all = [
+        "change",
+        "check",
+        "entry",
+        "error",
+        "instructions",
+        "ran",
+        "refusal",
+        "report",
+        "work list",
+    ];
+    assert_eq!(seen, BTreeSet::from(all));
+
+    // What an agent reads before its first call.
+    let descriptions = json!(harness::tools::descriptions()).to_string();
+    assert_eq!(time_in(&descriptions), None);
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts/selection");
+    for file in fs::read_dir(prompts).unwrap() {
+        let file = file.unwrap().path();
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(time_in(&text), None, "{}", file.display());
     }
 }
 
@@ -1746,7 +2143,10 @@ fn the_log_has_everything() {
     let run = start_alone(model, &folder);
     let answer = add(&run, "a", &[ADD]);
     let _ = run.call_json("b", "submit", &json!({ "text": 5 }));
-    let arguments = harness::tools::CheckArguments { rules: "?".into() };
+    let arguments = harness::tools::CheckArguments {
+        rules: Some("?".into()),
+        run: None,
+    };
     let error = run.call("b", Call::Check(arguments)).unwrap_err();
     let lines = fs::read_to_string(log(&folder)).unwrap();
     let lines: Vec<Value> = lines
@@ -1771,6 +2171,10 @@ fn the_log_has_everything() {
     );
     let proof = &answered["proofs"][0];
     assert!(proof["milliseconds"].is_u64() && proof["tested"].as_str().unwrap().contains("passed"));
+    let solver = &proof["solver"];
+    assert_eq!(solver["method"], "bits");
+    assert!(solver["bits_milliseconds"].is_u64() && solver["whole_numbers_milliseconds"].is_null());
+    assert_eq!(answered["stack_pointer"], json!([]));
     let malformed = &events[5]["malformed"];
     assert_eq!(malformed["arguments"], r#"{"text":5}"#);
     assert!(malformed["error"].as_str().unwrap().contains("`submit`"));
@@ -1788,6 +2192,7 @@ fn the_runner_finds_its_own_events_again_and_no_agent_sees_them() {
             model: "secret".into(),
             cache: "secret".into(),
             variables: vec!["secret".into()],
+            settings: None,
         },
         RunnerEvent::Failed {
             agent: "a".into(),

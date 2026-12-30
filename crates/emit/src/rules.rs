@@ -2,7 +2,7 @@
 //! pseudo-instruction for each rule whose instructions must stay together.
 //!
 //! Without rules the tables are empty, and selecting an instruction fails.
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, Slots,
@@ -48,49 +48,87 @@ impl From<Refusal> for String {
     }
 }
 
-/// Writes `Rules.td`, and adds the register classes it needs to `classes`.
-pub(crate) fn emit_td(
+/// The pseudo-instruction of a rule whose instructions must stay together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RulePseudo {
+    /// Such as `P_RULE3`. Several rules can share it, so each instruction also has the
+    /// rule's place in [`RuleSet::by_priority`], before the constants of the pattern.
+    pub opcode: String,
+    /// What LLVM counts for the rule. For a branch, with the copies that it may need.
+    pub bytes: usize,
+}
+
+/// The pseudo-instruction of each rule that has one, by the rule's name.
+pub type RulePseudos = BTreeMap<String, RulePseudo>;
+
+/// Returns the text of `Rules.td` and the pseudo-instructions, and adds the register
+/// classes that they need to `classes`.
+///
+/// Rules share a pseudo-instruction if everything that LLVM is told about it is the same,
+/// so that LLVM knows as much about each rule as if it had its own. Only the size differs,
+/// so LLVM asks `RuleSelector::bytes` for it.
+pub(crate) fn describe(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
     classes: &mut Classes,
-    files: &mut Files,
-) -> Result<(), Refusal> {
-    let mut text =
-        String::from("// Rules whose instructions pass a value in a fixed register or in flags.\n");
+) -> Result<(String, RulePseudos), Refusal> {
+    let mut text = String::from(
+        "// For rules whose instructions pass a value in a fixed register or in flags.\n",
+    );
     let mut seen = HashSet::new();
+    let mut opcodes: HashMap<Description, String> = HashMap::new();
+    let mut pseudos = RulePseudos::new();
     let rules = rule_set.map_or(&[][..], |set| &set.rules);
     let copying = Copying::all(model, rules)?;
     for rule in rule_set.iter().flat_map(|set| &set.rules) {
         let in_rule = |error| format!("rule `{}`: {error}", rule.name);
         let layout = RuleLayout::analyze(model, rule).map_err(in_rule)?;
+        let copied = check_copies(model, &copying, rule, &layout)
+            .map_err(|error| Refusal::MissingCopy(in_rule(error)))?;
         let Some(pseudo) = &layout.pseudo else {
             continue;
         };
-        check_copies(model, &copying, rule, &layout.slots, pseudo)
-            .map_err(|error| Refusal::MissingCopy(in_rule(error)))?;
-        let opcode = names::pseudo(&rule.name);
-        if !seen.insert(opcode.clone()) {
-            return Err(in_rule(format!("another rule is also named {opcode}")).into());
+        let name = names::pseudo(&rule.name);
+        if !seen.insert(name.clone()) {
+            return Err(in_rule(format!("another rule is also named {name}")).into());
         }
-        text.push('\n');
-        text +=
-            &emit_rule_pseudo(model, rule, &layout, pseudo, &opcode, classes).map_err(in_rule)?;
+        // Only branches are still there when LLVM measures distances.
+        let is_branch = matches!(rule.pattern, Node::Operation(Operation::Branch, _));
+        let bytes = rule.bytes(model) + if is_branch { copied } else { 0 };
+        let description = describe_rule(model, rule, &layout, pseudo, classes).map_err(in_rule)?;
+        let next = format!("P_RULE{}", opcodes.len());
+        let opcode = opcodes
+            .entry(description)
+            .or_insert_with_key(|description| {
+                let Description {
+                    properties,
+                    operands,
+                } = description;
+                text += &format!("\n{properties}def {next} : VBPseudo<0, {operands}>;\n");
+                next
+            });
+        let opcode = opcode.clone();
+        pseudos.insert(rule.name.clone(), RulePseudo { opcode, bytes });
     }
-    files.insert("Rules.td".into(), text);
-    Ok(())
+    Ok((text, pseudos))
 }
 
 /// Writes `Rules.h`, `Rules.cpp` and `Rules.inc`.
 pub fn emit(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
+    pseudos: &RulePseudos,
+    note: &str,
     files: &mut Files,
 ) -> Result<(), String> {
     let id = ("ID", &*model.names.id);
     let operations = OPERATIONS.map(|(_, operation, _)| operation_name(operation));
     template!("Rules.h").fill(files, &[id, ("OPERATIONS", &operations.join(", "))]);
     template!("Rules.cpp").fill(files, &[id, ("NAME", &model.names.triple)]);
-    files.insert("Rules.inc".into(), emit_inc(model, rule_set)?);
+    files.insert(
+        "Rules.inc".into(),
+        emit_inc(model, rule_set, pseudos, note)?,
+    );
     Ok(())
 }
 
@@ -100,6 +138,8 @@ struct RuleLayout {
     symbols: Vec<String>,
     labels: Vec<String>,
     slots: Slots,
+    /// The registers that each value can be in.
+    registers: Registers,
     /// If its instructions must stay together.
     pseudo: Option<Pseudo>,
     /// What must not share a register: what the instructions need, and what LLVM
@@ -126,16 +166,17 @@ impl RuleLayout {
             return Err("rule uses too many virtual register slots".into());
         }
         let moves_sp = rule.may_move_sp()?;
-        let regs = Registers::new(model, rule)?;
-        let pseudo = Pseudo::new(model, rule, &slots, &regs);
+        let registers = Registers::new(model, rule)?;
+        let pseudo = Pseudo::new(model, rule, &slots, &registers)?;
         let told = pseudo.iter().flat_map(|pseudo| &pseudo.overlaps);
-        let overlaps = regs.overlaps().iter().chain(told).cloned().collect();
+        let overlaps = registers.overlaps().iter().chain(told).cloned().collect();
 
         Ok(Self {
             constants,
             symbols,
             labels,
             slots,
+            registers,
             pseudo,
             overlaps,
             moves_sp,
@@ -174,6 +215,7 @@ struct Copying {
     to: Vec<ArchitecturalRegister>,
     /// Whether it changes nothing else.
     keeps_others: bool,
+    bytes: usize,
 }
 
 impl Copying {
@@ -235,34 +277,52 @@ impl Copying {
                 from,
                 to,
                 keeps_others: rule.changes(model).is_empty(),
+                bytes: rule.bytes(model),
             }),
             _ => None,
         })
     }
 }
 
-/// `RuleSelector::expand` copies the old value of an operand to its new register
-/// if these are not the same one. Between the instructions of a rule, this must
-/// not destroy a value in flags, so there must be a copy that changes nothing
-/// else. The compiler never takes another one.
+/// The compiler copies the old value of an operand to its new register if these are not
+/// the same one. Between the instructions of a pseudo-instruction, this must not destroy
+/// a value in flags, so there must be a copy that changes nothing else. The compiler never
+/// takes another one. Flags are never in use between the instructions of any other rule,
+/// or it would have a pseudo-instruction. No proved copy changes anything else: the prover
+/// refuses each instruction that writes a register of LLVM's without an operand for it.
+///
+/// Returns how many bytes all copies of the rule can have. LLVM measures the distances of
+/// branches before the copies are there. A copy that needs a rewrite is not counted. If it
+/// is longer than the others, the assembler can report a branch that is out of range.
 fn check_copies(
     model: &TargetModel,
     copying: &[Copying],
     rule: &Rule,
-    slots: &Slots,
-    pseudo: &Pseudo,
-) -> Result<(), String> {
+    layout: &RuleLayout,
+) -> Result<usize, String> {
+    let RuleLayout {
+        slots,
+        registers,
+        pseudo,
+        ..
+    } = layout;
+    let pseudo = pseudo.as_ref();
+    let outs = pseudo.map_or(0, |pseudo| pseudo.outs.len());
     let operand = |place: &Place| match place {
-        Place::Virtual(name) => Some(pseudo.operands[slots.index(name)]),
+        Place::Virtual(name) => Some(pseudo?.operands[slots.index(name)]),
         Place::Fixed(_) => None,
     };
-    let outs = pseudo.outs.len();
-    let class = |place: &Place| match (operand(place), place) {
-        (Some(index), _) if index < outs => pseudo.outs[index].candidates.clone(),
-        (Some(index), _) => pseudo.classes[index - outs].clone(),
-        (None, Place::Fixed(register)) => vec![*register],
-        (None, Place::Virtual(_)) => unreachable!("every value is an operand"),
+    let class = |place: &Place| match (place, pseudo, operand(place)) {
+        (Place::Fixed(register), ..) => vec![*register],
+        (_, Some(pseudo), Some(index)) if index < outs => pseudo.outs[index].candidates.clone(),
+        (_, Some(pseudo), Some(index)) => pseudo.classes[index - outs].clone(),
+        (Place::Virtual(name), ..) => {
+            let mut classes = registers.classes();
+            let class = classes.find(|(value, _)| value == name);
+            class.expect("every value has a class").1.to_vec()
+        }
     };
+    let mut bytes = 0;
     for (index, step) in rule.steps().iter().enumerate() {
         for changed in &step.operands {
             let Operand::Register {
@@ -273,27 +333,30 @@ fn check_copies(
                 continue;
             };
             // LLVM puts operands in one register if they are the same or tied.
-            let is_tied = operand(new).is_some_and(|new| {
+            let is_tied = pseudo.zip(operand(new)).is_some_and(|(pseudo, new)| {
                 let tied = pseudo.outs[new].tied_to;
                 operand(old) == Some(new) || tied.is_some_and(|k| operand(old) == Some(outs + k))
             });
             if is_tied {
                 continue;
             }
+            let can_change_flags = index == 0 || pseudo.is_none();
+            let mut longest = 0;
             for from in class(old) {
-                let missing = class(new).into_iter().find(|to| {
-                    from != *to
-                        && !copying.iter().any(|copy| {
-                            (index == 0 || copy.keeps_others)
-                                && copy.from.contains(&from)
-                                && copy.to.contains(to)
-                        })
-                });
-                if let Some(to) = missing {
+                for to in class(new).into_iter().filter(|to| *to != from) {
+                    let possible = copying.iter().filter(|copy| {
+                        (can_change_flags || copy.keeps_others)
+                            && copy.from.contains(&from)
+                            && copy.to.contains(&to)
+                    });
+                    if let Some(copy) = possible.map(|copy| copy.bytes).max() {
+                        longest = longest.max(copy);
+                        continue;
+                    }
                     let name = |register| register_name(model, register);
-                    let without = match index {
-                        0 => "without another register",
-                        _ => "without changing anything else, such as flags",
+                    let without = match can_change_flags {
+                        true => "without another register",
+                        false => "without changing anything else, such as flags",
                     };
                     return Err(format!(
                         "`{}` changes a register that may have to be copied first, but no rule \
@@ -304,29 +367,39 @@ fn check_copies(
                     ));
                 }
             }
+            bytes += longest;
         }
     }
-    Ok(())
+    Ok(bytes)
 }
 
 /// Refuses rules that need others which are not there, for `vb check-rules`.
 pub fn check(model: &TargetModel, set: &RuleSet) -> Result<(), Refusal> {
-    emit_td(
-        model,
-        Some(set),
-        &mut Classes::new(model),
-        &mut Files::new(),
-    )
+    pseudos(model, set).map(|_| ())
 }
 
-fn emit_rule_pseudo(
+/// The pseudo-instructions that the target has for these rules.
+pub fn pseudos(model: &TargetModel, set: &RuleSet) -> Result<RulePseudos, Refusal> {
+    let (_, pseudos) = describe(model, Some(set), &mut Classes::new(model))?;
+    Ok(pseudos)
+}
+
+/// What LLVM is told about a pseudo-instruction, as TableGen text.
+#[derive(PartialEq, Eq, Hash)]
+struct Description {
+    /// `let ... in`, with the fixed registers, delay slots and flags.
+    properties: String,
+    /// The operands with their classes, and which must be equal or different.
+    operands: String,
+}
+
+fn describe_rule(
     model: &TargetModel,
     rule: &Rule,
     layout: &RuleLayout,
     pseudo: &Pseudo,
-    opcode: &str,
     classes: &mut Classes,
-) -> Result<String, String> {
+) -> Result<Description, String> {
     let mut outs = vec![];
     let mut constraints = vec![];
 
@@ -347,6 +420,8 @@ fn emit_rule_pseudo(
         let class = classes.name(cands.clone());
         ins.push(format!("{class}:$r{i}"));
     }
+    // `ruleOf` finds it as the first number.
+    ins.push("i32imm:$rule".into());
     for i in 0..layout.constants.len() {
         ins.push(format!("i32imm:$c{i}"));
     }
@@ -365,10 +440,10 @@ fn emit_rule_pseudo(
         .steps()
         .iter()
         .any(|s| model.instructions[s.form].memory.iter().any(|m| m.write));
-    let last_transfer = rule
-        .steps()
-        .last()
-        .and_then(|s| model.instructions[s.form].transfer.as_ref());
+    let last = rule.steps().last().map(|s| &model.instructions[s.form]);
+    let last_transfer = last.and_then(|facts| facts.transfer.as_ref());
+    // LLVM measures the distances of branches with the pseudo-instruction.
+    let delay_slots = last.map_or(0, |facts| facts.delay_slots);
     let is_terminator = last_transfer.is_some();
     let is_branch = is_terminator;
     let is_barrier = last_transfer.is_some_and(|t| !t.conditional);
@@ -387,33 +462,48 @@ fn emit_rule_pseudo(
         ("isBarrier", is_barrier),
     ];
     let flags = flags.into_iter().filter(|(_, value)| *value);
-    let properties = let_in(model, &rule.sequence(model), 0, flags.map(|(name, _)| name))?;
+    let properties = let_in(
+        model,
+        &rule.sequence(model),
+        delay_slots,
+        flags.map(|(name, _)| name),
+    )?;
 
     let list = |marker: &str, items: &[String]| {
         format!("({marker} {})", items.join(", ")).replace(" )", ")")
     };
     let constraints = constraint_list(&constraints);
-    Ok(format!(
-        "{properties}def {opcode} : VBPseudo<{}, {}, {}{constraints}>;\n",
-        rule.bytes(model),
-        list("outs", &outs),
-        list("ins", &ins),
-    ))
+    let [outs, ins] = [list("outs", &outs), list("ins", &ins)];
+    Ok(Description {
+        properties,
+        operands: format!("{outs}, {ins}{constraints}"),
+    })
 }
 
-fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, String> {
+fn emit_inc(
+    model: &TargetModel,
+    rule_set: Option<&RuleSet>,
+    pseudos: &RulePseudos,
+    note: &str,
+) -> Result<String, String> {
     let mut arrays = Arrays::default();
     let rules = rule_set.map_or(Ok(vec![]), |set| set.by_priority(model))?;
     let mut rows = vec![];
     for rule in &rules {
-        let row = emit_rule(model, rule, &mut arrays);
+        let row = emit_rule(model, rule, pseudos.get(&rule.name), &mut arrays);
         rows.push(row.map_err(|error| format!("rule `{}`: {error}", rule.name))?);
     }
     let rows = arrays.add("Rule", rows);
-    let warning = match rule_set {
-        Some(_) => "// UNPROVED: nothing has proved these rules. Use them only in tests.\n\n",
-        None => "",
-    };
+    let lines = note.lines().map(|line| {
+        format!(
+            "// {line}
+"
+        )
+    });
+    let mut warning: String = lines.collect();
+    if !note.is_empty() {
+        warning.push('\n');
+    }
 
     let (mut info, mut by_operation) = (vec![], vec![]);
     for (_, operation, _) in OPERATIONS {
@@ -450,7 +540,12 @@ fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, S
     ))
 }
 
-fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<String, String> {
+fn emit_rule(
+    model: &TargetModel,
+    rule: &Rule,
+    pseudo: Option<&RulePseudo>,
+    arrays: &mut Arrays,
+) -> Result<String, String> {
     let layout = RuleLayout::analyze(model, rule)?;
     let pattern = emit_tree(model, &rule.pattern, &layout, arrays)?;
     let condition = match &rule.condition {
@@ -480,10 +575,7 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
         Action::Rewrite(node) => emit_tree(model, node, &layout, arrays)?,
         Action::Select(_) => "{}".into(),
     };
-    let opcode = match layout.pseudo {
-        Some(_) => names::pseudo(&rule.name),
-        None => "0".into(),
-    };
+    let (opcode, bytes) = pseudo.map_or(("0", 0), |pseudo| (&pseudo.opcode, pseudo.bytes));
     let into = match rule.into {
         Some(register) => names::register_of(model, register)?,
         None => "0".into(),
@@ -505,7 +597,7 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
     }
     let overlaps = arrays.add("RuleOverlap", overlaps);
     Ok(format!(
-        "{{{}, {opcode}, {}, {moves_sp}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
+        "{{{}, {opcode}, {bytes}, {}, {moves_sp}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
          {pseudo_operands}, {overlaps}, {pattern}, {condition}, {steps}, {replacement}}}",
         names::string(&rule.name),
         matches!(rule.action, Action::Rewrite(_)),
@@ -720,6 +812,8 @@ fn operation_name(operation: Operation) -> String {
 mod tests {
     use isa_spec::isa_specification::Predicate;
 
+    use ::rules::stack_pointer::StackPointer;
+
     use super::*;
 
     const COPY_ON_TOYSHORT: &str = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a\n";
@@ -728,12 +822,31 @@ mod tests {
     fn marked(model: &TargetModel, text: &str) -> RuleSet {
         let mut set = RuleSet::parse(model, text).unwrap();
         for rule in &mut set.rules {
-            rule.moves_sp = Some(true);
+            rule.moves_sp = Some(StackPointer::May);
         }
         set
     }
 
-    /// The definitions in `Rules.td` for a toy ISA and rules.
+    /// What `Rules.td` says about each rule, as if none shared a pseudo-instruction and
+    /// LLVM knew the size.
+    fn definitions(model: &TargetModel, rules: &RuleSet) -> Result<String, Refusal> {
+        let (text, pseudos) = describe(model, Some(rules), &mut Classes::new(model))?;
+        let shared: Vec<_> = text.split("\n\n").collect();
+        let mut all = String::new();
+        for rule in &rules.rules {
+            let Some(RulePseudo { opcode, bytes }) = pseudos.get(&rule.name) else {
+                continue;
+            };
+            let old = format!("def {opcode} : VBPseudo<0, ");
+            let new = format!("def {} : VBPseudo<{bytes}, ", names::pseudo(&rule.name));
+            let definition = shared.iter().find(|text| text.contains(&old));
+            all += &definition.expect("each has one").replace(&old, &new);
+            all.push('\n');
+        }
+        Ok(all)
+    }
+
+    /// [`definitions`] for a toy ISA.
     fn pseudos(isa: &str, rules: &str) -> String {
         try_pseudos(isa, rules).unwrap()
     }
@@ -743,8 +856,8 @@ mod tests {
         let (machine, abi) = toys.find(|(machine, _)| machine.name == isa).unwrap();
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let rules = marked(&model, rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules))?;
-        Ok(files.remove("Rules.td").unwrap())
+        crate::emit(&model, abi.elf.machine, Some(&rules), "")?;
+        Ok(definitions(&model, &rules)?)
     }
 
     /// Every rule needs an answer of the prover about the stack pointer.
@@ -758,7 +871,7 @@ mod tests {
         let mut rules = marked(&model, &format!("{copy}{eq}"));
         let mut result = |mark| {
             rules.rules[1].moves_sp = mark;
-            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules))?;
+            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "")?;
             let pseudos = files.remove("Rules.td").unwrap();
             let class = pseudos.split("(outs ").nth(1).unwrap().split(':').next();
             let class = format!("def {} ", class.unwrap());
@@ -767,11 +880,13 @@ mod tests {
             // `Rules.cpp` reads the mark, and LLVM's other passes the class.
             let table = files.remove("Rules.inc").unwrap();
             let row = table.split("{\"is_equal\", ").nth(1).unwrap();
-            let mark = row.split(", ").nth(2).unwrap() == "true";
+            let mark = row.split(", ").nth(3).unwrap() == "true";
             Ok::<_, String>((mark, class.unwrap().contains("R_SP")))
         };
-        assert_eq!(result(Some(true)), Ok((true, true)));
-        assert_eq!(result(Some(false)), Ok((false, false)));
+        assert_eq!(result(Some(StackPointer::May)), Ok((true, true)));
+        for no in [StackPointer::MustNot, StackPointer::Unknown] {
+            assert_eq!(result(Some(no)), Ok((false, false)));
+        }
         let missing = result(None).unwrap_err();
         assert!(missing.contains("is_equal"), "{missing}");
         assert!(missing.contains("the prover has not said"), "{missing}");
@@ -781,8 +896,8 @@ mod tests {
     fn keeps_a_comparison_and_its_branch_together() {
         let rules = include_str!("../../../tests/unproved-rules/toyflags.rules");
         let expected = "let Defs = [R_FLAG_Z, R_FLAG_N, R_FLAG_C, R_FLAG_V], \
-             isTerminator = true, isBranch = true in\n  \
-             def P_BRANCH_EQ : VBPseudo<8, (outs), (ins C:$r0, C:$r1, Label:$l0)>;";
+             DelaySlots = 1, isTerminator = true, isBranch = true in\n  \
+             def P_BRANCH_EQ : VBPseudo<8, (outs), (ins C:$r0, C:$r1, i32imm:$rule, Label:$l0)>;";
         // C is the class of the registers that a rule can be given.
         let text = pseudos("toyflags", rules).replace("Registers1", "C");
         assert!(text.contains(expected), "{text}");
@@ -794,6 +909,117 @@ mod tests {
         // Branches are always whole, even with a single instruction.
         assert!(text.contains("def P_BRANCH_EQ "), "{text}");
         assert!(others.all(|line| line.contains("def P_BRANCH_")), "{text}");
+    }
+
+    /// Rules share a pseudo-instruction only if LLVM would be told the same about both.
+    #[test]
+    fn rules_with_the_same_description_share_it() {
+        let (machine, abi) = (isa_or1k::machine(), isa_or1k::abi::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let branch = |name: &str, value: &str, first: &str, end: &str| {
+            format!(
+                "select {name}\n (branch (eq {value} $b) @l)\n {first}\n \
+                 SFEQ ra=$t rb=$b\n {end}\n\n"
+            )
+        };
+        let xor = "XORI rd=$t ra=$a imm=4";
+        let opposite = "select opposite\n (branch (ne (xor $a 4) $b) @l)\n \
+                        XORI rd=$t ra=$a imm=4\n SFNE ra=$t rb=$b\n BF target=@l\n\n";
+        let rules = [
+            branch("base", "(xor $a 4)", xor, "BF target=@l"),
+            // Another condition, another constant, and one more instruction.
+            opposite.to_owned(),
+            branch(
+                "other_number",
+                "(xor $a 5)",
+                "XORI rd=$t ra=$a imm=5",
+                "BF target=@l",
+            ),
+            branch(
+                "longer",
+                "(xor $a 4)",
+                xor,
+                "SFEQ ra=$t rb=$b\n BF target=@l",
+            ),
+            // These differ from the first one in a single fact: a load, other flags, a
+            // constant, and a fixed register that is read.
+            branch(
+                "load",
+                "(load32 $a)",
+                "LWZ rd=$t offset=0 ra=$a",
+                "BF target=@l",
+            ),
+            branch(
+                "flags",
+                "(add $a 4)",
+                "ADDI rd=$t ra=$a imm=4",
+                "BF target=@l",
+            ),
+            branch(
+                "constant",
+                "(xor $a #c)",
+                "XORI rd=$t ra=$a imm=c",
+                "BF target=@l",
+            ),
+            branch(
+                "stack_pointer",
+                "(xor $a sp)",
+                "XOR rd=$t ra=$a rb=sp",
+                "BF target=@l",
+            ),
+        ];
+        let rules = marked(&model, &rules.concat());
+        let pseudos = super::pseudos(&model, &rules).unwrap();
+        let of = |name: &str| &pseudos[name];
+        for same in ["opposite", "other_number", "longer"] {
+            assert_eq!(of("base").opcode, of(same).opcode, "{same}");
+        }
+        assert_eq!(of("base").bytes, 12);
+        assert_eq!(of("longer").bytes, 16);
+        let others = ["base", "load", "flags", "constant", "stack_pointer"];
+        let different: HashSet<_> = others.map(|name| &of(name).opcode).into_iter().collect();
+        assert_eq!(different.len(), others.len(), "{pseudos:?}");
+        // The table has the shared opcode, and the size of each rule.
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
+        let table = files.remove("Rules.inc").unwrap();
+        for (name, RulePseudo { opcode, bytes }) in &pseudos {
+            let row = format!("{{\"{name}\", {opcode}, {bytes}, ");
+            assert!(table.contains(&row), "no {row} in {table}");
+        }
+        // LLVM must not take a size from its own table.
+        let text = files.remove("Rules.td").unwrap();
+        assert_eq!(text.matches("VBPseudo<0, ").count(), others.len(), "{text}");
+        assert_eq!(text.matches("VBPseudo<").count(), others.len(), "{text}");
+    }
+
+    /// LLVM measures distances with the pseudo-instruction, so it must have the delay slots
+    /// of its last instruction. Only a no-operation is in them after it is expanded.
+    #[test]
+    fn branches_have_their_delay_slots() {
+        let or1k = include_str!("../../../tests/unproved-rules/or1k.rules");
+        let lanai = include_str!("../../../tests/unproved-rules/lanai.rules");
+        let toymin = include_str!("../../../tests/unproved-rules/toymin.rules");
+        for ((machine, abi), rules, slots) in [
+            ((isa_or1k::machine(), isa_or1k::abi::abi()), or1k, true),
+            ((isa_lanai::machine(), isa_lanai::abi::abi()), lanai, true),
+            (
+                (toy_isas::toymin::machine(), toy_isas::toymin::abi()),
+                toymin,
+                false,
+            ),
+        ] {
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let rules = marked(&model, rules);
+            let text = definitions(&model, &rules).unwrap();
+            let mut count = 0;
+            for definition in text.split("let ").skip(1) {
+                let is_branch = definition.contains("isBranch = true");
+                let has_slot = definition.contains("DelaySlots = 1");
+                assert_eq!(has_slot, slots && is_branch, "{definition}");
+                count += usize::from(is_branch);
+            }
+            assert!(count > 5, "{text}");
+        }
     }
 
     /// Such an instruction must not run before a check of its operands, neither
@@ -817,8 +1043,7 @@ mod tests {
               BF target=@l
             ";
         let rules = marked(&model, rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
-        let text = files.remove("Rules.td").unwrap();
+        let text = definitions(&model, &rules).unwrap();
         let (quotient, sum) = text.split_once("P_BRANCH_QUOTIENT").unwrap();
         assert!(quotient.contains("hasSideEffects = true"), "{text}");
         assert!(sum.contains("P_BRANCH_SUM"), "{text}");
@@ -839,17 +1064,20 @@ mod tests {
         let cases = [
             (
                 "$c",
-                "(ins C:$r0, C:$r1, C:$r2, Label:$l0), \"@earlyclobber $t0,$r0 = $t0\">;",
+                6,
+                "(ins C:$r0, C:$r1, C:$r2, i32imm:$rule, Label:$l0), \"@earlyclobber $t0,$r0 = $t0\">;",
             ),
             (
                 "$a",
-                "(ins C:$r0, C:$r1, Label:$l0), \"@earlyclobber $t0\">;",
+                // With the copy of `$a`.
+                8,
+                "(ins C:$r0, C:$r1, i32imm:$rule, Label:$l0), \"@earlyclobber $t0\">;",
             ),
         ];
-        for (c, expected) in cases {
+        for (c, bytes, expected) in cases {
             // C is the class of registers that these instructions can name.
             let text = pseudos("toyshort", &rules(c)).replace("Registers2", "C");
-            let expected = format!("def P_BRANCH_SUM : VBPseudo<6, (outs C:$t0), {expected}");
+            let expected = format!("def P_BRANCH_SUM : VBPseudo<{bytes}, (outs C:$t0), {expected}");
             assert!(text.contains(&expected), "{text}");
         }
     }
@@ -876,6 +1104,36 @@ mod tests {
         assert!(error(once, "").contains("without another register"));
     }
 
+    /// LLVM copies `$a` for this one, or the compiler does after register allocation.
+    #[test]
+    fn rules_without_a_pseudo_instruction_need_copies_too() {
+        let sum = "select add\n  (add $a $b)\n  ADD rd=$a -> $dst rs=$b\n";
+        let twice = "select add_twice\n  (add (add $a $b) $c)\n  ADD rd=$a -> $t rs=$b\n  \
+             ADD rd=$t -> $dst rs=$c\n";
+        let result = |rules: &[&str]| try_pseudos("toyshort", &rules.concat());
+        for rule in [sum, twice] {
+            assert!(!result(&[rule, COPY_ON_TOYSHORT]).unwrap().contains("def "));
+            let error = result(&[rule]).expect_err("the copy is missing");
+            assert!(error.contains("no rule copies"), "{error}");
+            assert!(error.contains("without another register"), "{error}");
+            // No value is in flags between its instructions.
+            let with_flags = [COPY_ON_TOYSHORT, "  CMP rs=$dst rb=$dst\n"].concat();
+            assert!(result(&[rule, &with_flags]).is_ok());
+        }
+        // Nothing is copied.
+        let fixed = "select add_to_r5\n  (add r5 $b) -> r5\n  ADD rd=r5 -> r5 rs=$b\n";
+        assert!(result(&[fixed]).is_ok());
+        // Here, `$a` is, because the result has a fixed register.
+        let into = "select add_to_r5\n  (add $a $b) -> r5\n  ADD rd=$a -> r5 rs=$b\n";
+        assert!(result(&[into, COPY_ON_TOYSHORT]).is_ok());
+        let error = result(&[into]).expect_err("the copy is missing");
+        assert!(error.contains("copies `r0` to `r5`"), "{error}");
+        // `$a` can be in any register, and each needs a copy to any other one.
+        let first = "select copy_first\n  (copy r0)\n  MOV rd=$dst rs=r0\n";
+        let error = result(&[sum, first]).expect_err("a copy is missing");
+        assert!(error.contains("copies `r1` to `r0`"), "{error}");
+    }
+
     #[test]
     fn keeps_a_value_that_is_needed_again() {
         // $u cannot replace $t, which the comparison reads.
@@ -886,6 +1144,63 @@ mod tests {
         );
         let constraints = "\"@earlyclobber $t0,$r0 = $t0,@earlyclobber $t1\"";
         assert!(text.contains(constraints), "{text}");
+    }
+
+    /// `ADD` and `SUB` both replace `$a`, but only one of them can do so in its register.
+    #[test]
+    fn a_branch_has_the_bytes_of_its_copies() {
+        let copied = "select branch_copied\n  (branch (eq (add $a $b) (sub $a $b)) @l)\n  \
+                      ADD rd=$a -> $t rs=$b\n  SUB rd=$a -> $u rs=$b\n  \
+                      CMP rs=$t rb=$u\n  BEQ target=@l\n";
+        let bytes = |copies: &str| {
+            let text = pseudos("toyshort", &[copied, copies].concat());
+            let size = text.split("VBPseudo<").nth(1).unwrap();
+            size.split(',').next().unwrap().parse::<usize>().unwrap()
+        };
+        assert_eq!(bytes(COPY_ON_TOYSHORT), 8 + 2);
+        // The copy comes before the first instruction, so it can also be one that changes
+        // flags. The longest one counts.
+        let longer = "select copy_with_flags\n  (copy $a)\n  MOV rd=$dst rs=$a\n  \
+                      CMP rs=$dst rb=$dst\n";
+        assert_eq!(bytes(&[COPY_ON_TOYSHORT, longer].concat()), 8 + 4);
+    }
+
+    /// The old value is copied to the fixed register before the addition reads `$a` and
+    /// `$b`. LLVM only knows that the pseudo-instruction changes this register at its end,
+    /// so without a class of their own, it could choose it for them.
+    #[test]
+    fn keeps_operands_out_of_a_fixed_result() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let mut model = TargetModel::derive(&machine, &abi).unwrap();
+        let rules = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n\
+                     select add_fixed\n (add $a $b) -> r5\n MOV_I rd=$t imm=0\n \
+                     CMP_R rn=$t rm=$t\n ADD_R_COND rd=$t -> r5 rn=$a rm=$b cond=eq\n";
+        let rules = marked(&model, rules);
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
+        let pseudos = files.remove("Rules.td").unwrap();
+        let operands = pseudos.split("(ins ").nth(1).unwrap();
+        let (class, rest) = operands.split_once(":$r0, ").unwrap();
+        assert!(
+            rest.starts_with(&format!("{class}:$r1, i32imm:$rule)")),
+            "{pseudos}"
+        );
+        let target = files.remove("Target.td").unwrap();
+        let class = target.split(&format!("def {class} ")).nth(1).unwrap();
+        let class = class.split(';').next().unwrap();
+        assert!(!class.contains("R_R5,"), "{class}");
+        assert!(class.contains("R_R4, R_R6,"), "{class}");
+
+        // If an operand can be nowhere else, the rule can never work.
+        let forms = &model.syntax.forms;
+        let add = forms.iter().position(|form| form.form.name == "ADD_R_COND");
+        let operands = &forms[add.unwrap()].operands;
+        let rm = operands.iter().position(|o| o.operand.name == "rm");
+        let registers = &mut model.instructions[add.unwrap()].operands[rm.unwrap()].registers;
+        registers.retain(|(number, _)| *number == 5);
+        let error = crate::emit(&model, abi.elf.machine, Some(&rules), "")
+            .err()
+            .unwrap();
+        assert!(error.contains("no register can hold `$b`"), "{error}");
     }
 
     /// LLVM must keep results out of the registers of the operands that they must
@@ -943,10 +1258,10 @@ mod tests {
               MOV_I_COND rd=$zero -> $dst imm=1 cond=eq
             ";
         let rules = marked(&model, rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         // C is the class of the registers that a rule can be given. Other
         // values are only in allocatable ones, unless the result replaces them.
-        let pseudos = files.remove("Rules.td").unwrap();
+        let pseudos = definitions(&model, &rules).unwrap();
         let pseudos = pseudos.replace("Registers2", "C");
         let target = files.remove("Target.td").unwrap();
         let class = target.split("def Registers2 ").nth(1).unwrap();
@@ -955,46 +1270,46 @@ mod tests {
             // Without the condition, the result could replace `$a`.
             (
                 &pseudos,
-                "def P_PRODUCT : VBPseudo<12, (outs C:$dst), (ins C:$r0, C:$r1), \
+                "def P_PRODUCT : VBPseudo<12, (outs C:$dst), (ins C:$r0, C:$r1, i32imm:$rule), \
                  \"@earlyclobber $dst\">;",
             ),
             // The result starts as a copy of `$t`, which must not overwrite `$b`.
             (
                 &pseudos,
                 "def P_SUM : VBPseudo<16, (outs C:$dst, C:$t0), \
-                 (ins C:$r0, C:$r1), \"@earlyclobber $dst,@earlyclobber $t0\">;",
+                 (ins C:$r0, C:$r1, i32imm:$rule), \"@earlyclobber $dst,@earlyclobber $t0\">;",
             ),
             // The copy of `$c` must not overwrite `$d`, and the first factor needs
             // a register of its own.
             (
                 &pseudos,
                 "def P_CONDITIONAL_PRODUCT : VBPseudo<8, (outs C:$dst), \
-                 (ins C:$r0, C:$r1, C:$r2, C:$r3), \"@earlyclobber $dst\">;",
+                 (ins C:$r0, C:$r1, C:$r2, C:$r3, i32imm:$rule), \"@earlyclobber $dst\">;",
             ),
             // Two results that replace one value have a register each.
             (
                 &pseudos,
                 "def P_TWO_OF_ONE : VBPseudo<12, (outs C:$dst, GPR:$t0), \
-                 (ins C:$r0, C:$r1, C:$r2, C:$r3), \
+                 (ins C:$r0, C:$r1, C:$r2, C:$r3, i32imm:$rule), \
                  \"@earlyclobber $dst,@earlyclobber $t0\">;",
             ),
             // `$dst` replaces `$t`, but must differ from it as a factor.
             (
                 &pseudos,
                 "def P_SQUARE : VBPseudo<12, (outs C:$dst, C:$t0), \
-                 (ins C:$r0, C:$r1), \"@earlyclobber $dst,@earlyclobber $t0\">;",
+                 (ins C:$r0, C:$r1, i32imm:$rule), \"@earlyclobber $dst,@earlyclobber $t0\">;",
             ),
             // The copy of the stack pointer must not overwrite `$a` or `$b`.
             (
                 &pseudos,
                 "def P_SUM_OR_SP : VBPseudo<8, (outs C:$dst), \
-                 (ins C:$r0, C:$r1), \"@earlyclobber $dst\">;",
+                 (ins C:$r0, C:$r1, i32imm:$rule), \"@earlyclobber $dst\">;",
             ),
             // TableGen refuses a space after the comma.
             (
                 &pseudos,
                 "def P_IS_ZERO_HIGH : VBPseudo<16, (outs C:$dst, GPR:$t0, GPR:$t1), \
-                 (ins C:$r0, C:$r1), \"@earlyclobber $t0,@earlyclobber $t1\">;",
+                 (ins C:$r0, C:$r1, i32imm:$rule), \"@earlyclobber $t0,@earlyclobber $t1\">;",
             ),
             // No operand of a multiplication can be the PC.
             (
@@ -1046,7 +1361,7 @@ mod tests {
                 .distinct()
                 .is_empty()
         );
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.td").unwrap();
         assert!(text.contains(":$dst, GPR:$t0), (ins"), "{text}");
     }
@@ -1066,7 +1381,7 @@ mod tests {
                     ADD rd=$dst ra=$t rb=$b\n";
         let rules = format!("{rules}\n\n{twice}\n\n{once}");
         let rules = marked(&model, &rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.inc").unwrap();
         let table = text
             .lines()
@@ -1093,7 +1408,7 @@ mod tests {
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let rule = "select equal\n  (branch (eq $a $b) @l)\n  CMP ra=$a rb=$b\n  BEQ target=@l\n";
         let rules = marked(&model, rule);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.inc").unwrap();
         let flags = "{R_FLAG_N, R_FLAG_C, R_FLAG_V}";
         let array = text
@@ -1126,7 +1441,7 @@ mod tests {
                 .pseudo
                 .is_some()
         );
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.inc").unwrap();
         // $dst (slot 2) with $a and $b, and $t (slot 3) with $dst.
         for (written, other) in [(2, 0), (2, 1), (3, 2)] {
@@ -1155,7 +1470,7 @@ mod tests {
                 &model,
                 &format!("select replaced\n (copy $a)\n {steps}\n{copy}"),
             );
-            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
             let text = files.remove("Rules.inc").unwrap();
             let sp = names::register_of(&model, model.abi.registers.stack_pointer).unwrap();
             let row = format!("{{{{false, 1}}, {{true, {sp}}}, {{false, 0}}}}");

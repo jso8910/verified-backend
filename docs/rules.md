@@ -6,6 +6,8 @@
 
 A rule says how a target carries out an operation. The LLM will submit rules in this form, and each one must be proved before it is used. The files in [tests/unproved-rules](../tests/unproved-rules) are hand-written stand-ins for tests and are **not proved**.
 
+A rule file must not have control characters, except tabs and the line breaks LF and CRLF, or invisible Unicode characters, also not in comments.
+
 `crates/rules` reads rule files, refuses rules that cannot become code, tests rules on random inputs, and lists [what is missing](work-list.md).
 
 ## How it works
@@ -14,9 +16,9 @@ A rule goes through these steps:
 
 1. **Parsing** (`parse.rs`). An error names the line.
 2. **Checks** (`check.rs`) that hold whatever the rule calculates. For example, every name must be defined, and an instruction may not change a register that the rule does not mention, unless the ABI allows it.
-3. **The random tester** (`test.rs`), in `vb check-rules` and [first in `vb prove`](prover.md#random-inputs-come-first). For each rule it chooses registers as LLVM's allocator or the generated compiler may, constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern (`tree.rs`), runs the instructions through the ISA specification, and compares the results and everything else that changed. [Some inputs are skipped](#random-inputs).
+3. **The random tester** (`test.rs`), in `vb check-rules` and [first in `vb prove`](prover.md#random-inputs-come-first). For each rule it chooses registers [as the compiler may](register-choices.md#the-random-tester), constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern (`tree.rs`), runs the instructions through the ISA specification, and compares the results and everything else that changed. [Some inputs are skipped](#random-inputs).
 4. **The proof**, only in `vb prove`. [The prover](prover.md) tries to show that the rule is correct for all inputs. It can also find a counterexample or give up. The generator does not ask for a proof yet.
-5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules). Using the rules with `vb generate` currently requires `--allow-unproved`.
+5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules). `vb generate` needs [a stored proof](prover.md#stored-proofs) for each rule. For the hand-written ones, tests use `--allow-hand-written` and `--allow-unproved`.
 
 What an operation means is in `operation.rs`, as expressions of `isa-spec`. So both sides of a rule are in the same language. The file also says when a result is undefined, and where LLVM's documentation describes each special operation.
 
@@ -51,7 +53,7 @@ rewrite sext8
 | `sp` | A register by its name in the ABI |
 | `@s` | The address of a symbol. The label, in `branch` |
 
-A pattern has at most 32 parts, because the compiler has a bit for each one. Every operation, value, constant, symbol and label is a part: `(add $a #c)` has three. A larger pattern is refused.
+A pattern has at most 32 parts, because the compiler has a bit for each one. Every operation, value, constant, number, fixed register, symbol and label is a part: `(add $a #c)` has three, and so has `(add sp 24)`. A larger pattern is refused.
 
 A rewrite can calculate constants, as in `#(c + 1)`.
 
@@ -155,7 +157,7 @@ The compiler also makes some of these operations itself. For example, stack fram
 | `$a`, `$dst`, `$t` | A value of the pattern, the result, or a value passed between instructions. Each is written once |
 | `$a -> $dst` | The register is read and then written |
 | `r0` | A register by its name in the ABI |
-| `c & 0xffff` | A number calculated from the pattern's constants. An operand with names gets the name that is written as this number |
+| `c & 0xffff` | A number calculated from the pattern's constants. An operand with names gets the name that is written as this number. A number inside a longer name, such as `lsl #5`, [cannot be calculated yet](decisions.md#a-number-inside-a-name) |
 | `eq`, `"#1"` | One of the operand's names |
 | `@s`, `reloc("%hi", @s)` | An address, or the part of it that a relocation with this operator stores |
 | `pool(c)`, `pool(@s)` | A PC-relative operand that points to a word near the code with this value |
@@ -182,7 +184,7 @@ Numbers are signed and 64 bits wide while they are calculated. Constants start s
   `rd=r5 -> r5 ra=r5` is allowed, because all of them are the same value.
 - **Which fixed registers keep their value.** The instructions of a rule and the replacement of a `rewrite` can read the stack pointer, registers that the pattern names, and registers that the hardware never changes. Other code can change any other register in between, so a rule that reads one is refused. The PC is always refused, also if the pattern names it, because it has another value at each instruction ([decision](decisions.md#mistakes-found-by-a-review-of-main)).
 - **Words near the code.** A rule for `branch` cannot use `pool(...)`, because branches become instructions after these words have got their places. Use a register in the pattern, and load the constant or address in a rule of its own, for `(value #c)` or `(value @s)`.
-- **Copies inside a rule.** If an instruction changes a register whose old value must stay, or must come from another register, the compiler copies it first. After the rule's first instruction, flags can be in use. So some rule must copy these registers and change nothing else, not even flags: a rule for `copy`, or one for `add` that fits 0. Otherwise `vb generate` and `vb check-rules` refuse the rule set, and name the rule, the instruction and the registers ([decision](decisions.md#details-of-proofs)). They never take another copy. If no rule needs such a copy, it does not matter that all of them change flags.
+- **Copies inside a rule.** If an instruction changes a register whose old value must stay, or must come from another register, the compiler copies it first. After the rule's first instruction, flags can be in use. So some rule must copy these registers and change nothing else, not even flags: a rule for `copy`, or one for `add` that fits 0. Otherwise `vb generate` and `vb check-rules` refuse the rule set, and name the rule, the instruction and the registers ([decision](decisions.md#details-of-proofs)). They never take another copy. If the instructions of a rule need not stay together, no flags are in use between them. Then a copy that changes flags is enough, but there must be one. If no rule needs a copy that keeps flags, it does not matter that all of them change flags.
 - **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, also inside a rewrite. For multiplication, division and the special operations, LLVM needs a rule for any registers to keep the operation. Otherwise it expands it, calls a library function or cannot legalize it. This happens before rules are applied. A rewrite that introduces one of these operations needs a rule that fits the operands it supplies.
 
 Refused with an error: instructions with an effect that the ISA specification does not describe, or with numbers in the rule that the ISA does not allow, [loads into a register that never changes](target-model.md#accesses-that-a-specification-leaves-out), jumps other than the last instruction of a `branch` rule, writes to registers that a rule may not change, and flags as values, because they have fewer than 32 bits. A symbol and a label cannot have the same name.
@@ -193,11 +195,20 @@ The error for an undescribed effect gives the reason from the specification: "`S
 
 ### Random inputs
 
-`vb check-rules` and `vb prove` aim for 1000 passed inputs per rule. `vb prove` gives random testing about one second per rule. An input is skipped, and counted with the reason, if
+A rule gets random inputs until it has passed for 1000. `vb prove` gives this about one second per rule, and `vb check-rules` as long as it needs. An input *counts* if the rule applied, and the result of the pattern was defined.
+
+The inputs are random words. Many of those are special, such as 0, the smallest negative number, or a number with few bits.
+
+A rule that contains numbers is tested twice, each time until it has passed for 1000. The first time, a quarter of the registers and constants get a number of the rule itself, or one next to it: 49, 50 or 51 for `if c == 50`. These numbers come from the pattern, the condition, and the instructions or the replacement, cut to 32 bits. The result of a calculation without constants, such as `1 << 12`, is one of them too. The second time, it gets the same inputs as if it had no numbers.
+
+**Both tests share the time** ([decision](decisions.md#random-inputs-for-narrow-conditions)). In `vb prove`, each gets half of the second, and if one ends early, the other may use the rest. So a rule with numbers can get fewer of the inputs that it would have without them. `vb prove` says if one of the tests was not finished.
+
+An input is skipped, and its reason is counted, if
 
 - a constant does not meet the rule's condition or does not fit an operand,
 - the behavior of the pattern is not defined, or its result is not. Without a defined result, everything else is still tested,
-- the linker would refuse the distance to a label or symbol, or
+- the linker would refuse the distance to a label or symbol,
+- [too few registers are free](register-choices.md#the-random-tester) after some choices, or
 - a word near the code is not aligned, or lies where the pattern or another such word has other bytes. The compiler places the words in separate slots from the code and can share a slot for identical operands.
 
 A rule that was hardly tested must not look like one that passed. So there are two more answers, which say neither that the rule is right nor that it is wrong:
@@ -205,7 +216,9 @@ A rule that was hardly tested must not look like one that passed. So there are t
 - **It applied to none of the inputs:** 5000 were skipped, and none passed.
 - **Nearly all inputs were skipped:** more than 1000 per requested pass, or more than 1000 per actual pass if the time runs out ([decision](decisions.md#random-inputs-and-the-prover)). The limit is one constant, `NEARLY_ALL` in `test.rs`.
 
-For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 622 hand-written rules, 257 skip nothing. All others except two on ARM skip at most 88 inputs for each one that passes. `add_inverted` skips 252, because its constant must fit after inverting all bits, and `add_too_high_first` skips 268, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM skips over 3000 (measured on 29 December 2026).
+**A rule can also pass only near its own numbers.** Then the first test passed, and the second one ended with one of the two answers above. A mistake elsewhere would stay hidden: `if c & 0xffff == 0x1234` holds for 65,536 constants, but the only one near a number of the rule is `0x1234` itself. So `vb check-rules` and `vb prove` print a notice, which is no error. A rule such as `if c == 0x1235` gets it too, although no other constant exists. The proof decides.
+
+For `vb check-rules` the two answers above are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 639 hand-written rules, 261 skip nothing. All others except two on ARM skip at most 84 inputs for each one that passes. `add_inverted` skips 120, because its constant must fit after inverting all bits, and `add_too_high_first` skips 257, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM passes with the notice, because 50 is one of its numbers. With `if c - 20 == 30`, which contains no number near 50, nearly all inputs are skipped. None of the 639 gets the notice (measured on 30 December 2026).
 
 ## What is trusted
 
@@ -214,6 +227,7 @@ The meanings of the operations, the ISA specification, and the code that turns r
 ## How to test
 
 - `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. Rules that apply to few inputs, or that load words near the code, have tests of their own. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code, and which operations commute.
+- `cargo test -p rules --test given`: instructions that run on [given values](harnesses.md), with flags, memory, jumps and cases that the manual does not define.
 - `cargo test -p cli --test text`: every hand-written rule that is written as text and read again is the same.
 - `cargo test -p cli --test fits`: which numbers an operand can hold is decided in two ways. `select.rs` does it for known constants, and `fits.rs` for unknown ones, as an expression for the solver. The test compares both for every operand of every ISA.
 - `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists what [no rule covers](work-list.md). It also names the rules whose result the compiler never puts in the [stack pointer](prover.md#the-stack-pointer-between-two-instructions).

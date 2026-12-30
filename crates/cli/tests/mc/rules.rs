@@ -1,28 +1,36 @@
 //! Compares how `Rules.cpp` treats constants with `crates/rules`
 //! for every rule of the target on border and random constants.
-use std::{collections::BTreeSet, fs, path::Path, time::Duration};
+use std::{collections::BTreeSet, sync::OnceLock};
 
+use cli::{rule_files::RuleSource, unseen::PUBLIC};
 use isa_spec::syntax::AsmInstruction;
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants};
 
 use crate::{
+    hand_written,
     rule_queries::{Queries, expected_line},
+    test_rules,
     tools::{Tools, decode},
 };
 
 const RANDOM_PER_RULE: usize = 200;
 
-/// The rules that the target was generated with.
+/// The rules that the target was generated with. Asks the prover for missing answers only
+/// once, because all tests of this program are about one ISA.
 pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../../tests/unproved-rules/{isa}.rules"));
-    let text =
-        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-    let mut set = RuleSet::parse(model, &text).expect("valid rule file");
-    prover::mark(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
-    match only_required() {
+    static RULES: OnceLock<RuleSet> = OnceLock::new();
+    RULES.get_or_init(|| read_once(isa, model)).clone()
+}
+
+fn read_once(isa: &str, model: &TargetModel) -> RuleSet {
+    let file = hand_written::rule_file(isa);
+    let source = RuleSource::for_tests(file.parent().unwrap(), only_required());
+    let (set, _) = source
+        .read(&PUBLIC, model)
+        .unwrap_or_else(|error| panic!("{isa}: {error:#}"));
+    match source.only_required {
         true => set.only_required(model).expect("complete rules"),
         false => set,
     }
@@ -37,8 +45,13 @@ pub fn only_required() -> bool {
 /// The rules that change flags and have a better one for the same pattern, each
 /// with the option that makes LLVM prefer it. A wrong use of it is then noticed.
 pub fn prefer_flags(isa: &str, model: &TargetModel) -> Vec<(Rule, String)> {
+    prefer(isa, model, "_with_flags")
+}
+
+/// The rules whose names end like this, each with the option that makes LLVM prefer it.
+pub fn prefer(isa: &str, model: &TargetModel, end: &str) -> Vec<(Rule, String)> {
     let rules = read(isa, model).rules.into_iter();
-    let rules = rules.filter(|rule| rule.name.ends_with("_with_flags"));
+    let rules = rules.filter(|rule| rule.name.ends_with(end));
     let triple = &model.names.triple;
     rules
         .map(|rule| {
@@ -84,7 +97,89 @@ pub fn count_uses(
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
-    let set = read(isa, model);
+    compare(&read(isa, model), model, tools, "eval-rules.txt");
+}
+
+/// Whether the compiler has the rules of [`test_rules`] too.
+pub fn has_test_rules(isa: &str) -> bool {
+    isa == test_rules::ISA && !only_required()
+}
+
+/// The rules by their numbers in the compiler, each with the pseudo-instruction that it
+/// has. Several rules can have the same one, so only the number says which rule it is.
+pub struct RuleNumbers(Vec<(String, Option<String>)>);
+
+impl RuleNumbers {
+    /// For the compiler that the tests use.
+    pub fn get(isa: &str, model: &TargetModel) -> &'static Self {
+        static NUMBERS: OnceLock<RuleNumbers> = OnceLock::new();
+        NUMBERS.get_or_init(|| {
+            let set = match has_test_rules(isa) {
+                true => test_rules::all_rules(model).0,
+                false => read(isa, model),
+            };
+            let pseudos = emit::pseudos(model, &set).unwrap();
+            let ordered = set.by_priority(model).unwrap();
+            let ordered = ordered.into_iter().map(|rule| {
+                let pseudo = pseudos.get(&rule.name);
+                (
+                    rule.name.clone(),
+                    pseudo.map(|pseudo| pseudo.opcode.clone()),
+                )
+            });
+            Self(ordered.collect())
+        })
+    }
+
+    /// The pseudo-instruction and the number of a rule.
+    pub fn of(&self, rule: &str) -> (&str, usize) {
+        let number = self.0.iter().position(|(name, _)| name == rule);
+        let number = number.unwrap_or_else(|| panic!("no rule {rule}"));
+        let opcode = self.0[number].1.as_ref();
+        (opcode.expect("the rule has a pseudo-instruction"), number)
+    }
+
+    /// The rule of the pseudo-instruction in a line of LLVM's machine code text, and the
+    /// opcode. None if the line has something else.
+    pub fn rule_in<'a>(&self, line: &'a str) -> Option<(&str, &'a str)> {
+        let mut words = line.split([' ', ',']);
+        let opcode = words.find(|word| word.starts_with("P_RULE"))?;
+        let number = words.find_map(|word| word.parse::<usize>().ok());
+        let (name, expected) = &self.0[number.expect("the number of the rule")];
+        assert_eq!(expected.as_deref(), Some(opcode), "{line}");
+        Some((name, opcode))
+    }
+
+    /// The rules of all pseudo-instructions in LLVM's machine code text.
+    pub fn all_in(&self, text: &str) -> Vec<&str> {
+        let rules = text.lines().filter_map(|line| self.rule_in(line));
+        rules.map(|(name, _)| name).collect()
+    }
+}
+
+/// Compares calculations with every operator, for constants whose result is known
+/// without the rule, and for others.
+pub fn check_calculations(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !has_test_rules(isa) {
+        println!("only {} has rules for this", test_rules::ISA);
+        return;
+    }
+    let (mut set, known) = test_rules::all_rules(model);
+    set.rules
+        .retain(|rule| known.iter().any(|query| query.rule == rule.name));
+    let mut queries = Queries::default();
+    for (rule, query) in set.rules.iter().zip(&known) {
+        assert_eq!(rule.name, query.rule);
+        let constants = pattern_constants(rule).into_iter().zip(query.values);
+        let expected = expected_line(model, rule, &constants.collect());
+        assert_eq!(expected, query.expected, "{rule:?} {:?}", query.values);
+        queries.add(&rule.name, &query.values, expected);
+    }
+    queries.check(model, tools, "eval-calculations.txt");
+    compare(&set, model, tools, "eval-more-calculations.txt");
+}
+
+fn compare(set: &RuleSet, model: &TargetModel, tools: &Tools, name: &str) {
     let borders = border_constants();
     let mut rng = StdRng::seed_from_u64(15);
     let mut queries = Queries::default();
@@ -101,7 +196,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             queries.add(&rule.name, &values, expected_line(model, rule, &constants));
         }
     }
-    queries.check(model, tools, "eval-rules.txt");
+    queries.check(model, tools, name);
 }
 
 /// Pattern constant names in `Node::visit` pre-order.

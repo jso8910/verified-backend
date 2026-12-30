@@ -10,8 +10,10 @@
 #include "MachineFunctionInfo.h"
 #include "Subtarget.h"
 #include "MCTargetDesc/Forms.h"
+#include "MCTargetDesc/InternalError.h"
 #include "Rules.h"
 #include "TargetMachine.h"
+#include "Unsupported.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
@@ -94,15 +96,14 @@ unsigned @ID@InstrInfo::insertBranch(MachineBasicBlock &MBB,
 
 bool @ID@InstrInfo::reverseBranchCondition(
     SmallVectorImpl<MachineOperand> &Cond) const {
-  unsigned Opposite =
-      RuleSelector::oppositeBranch(*this, Cond[0].getImm(), drop_begin(Cond));
-  if (Opposite)
-    Cond[0].setImm(Opposite);
-  return !Opposite;
+  return !RuleSelector::oppositeBranch(*this, Cond);
 }
 
 bool @ID@InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
                                           int64_t BrOffset) const {
+  if (unsigned Reach = testConditions().Reach;
+      Reach && std::abs(BrOffset) > Reach)
+    return false;
   ArrayRef<IdiomStep> Idiom = idiomOf(BranchOpc);
   if (Idiom.empty())
     return RuleSelector::reaches(BranchOpc, BrOffset);
@@ -130,15 +131,23 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
   std::optional<LiveRegUnits> InUse;
   if (MF.getRegInfo().tracksLiveness())
     InUse = liveRegisters(MBB, MBB.end());
-  // Uses the first of these registers for the address, and perhaps the others.
-  auto JumpThrough = [&](ArrayRef<Register> Registers,
+  const TargetRegisterClass &AddressClass =
+      *getRegClass(get(JUMP_REGISTER), /*OpNum=*/0);
+  auto CanHaveAddress = [&](Register Reg) {
+    return AddressClass.contains(Reg);
+  };
+  // Uses the first of these registers that the jump can name for the address, and
+  // perhaps the others.
+  auto JumpThrough = [&](SmallVector<Register, 32> Registers,
                          MachineBasicBlock &Target) {
-    if (Registers.empty())
+    auto *First = find_if(Registers, CanHaveAddress);
+    if (First == Registers.end())
       return false;
+    std::swap(*First, Registers.front());
     MachineInstr *Last = MBB.empty() ? nullptr : &MBB.back();
     MachineOperand Address = MachineOperand::CreateMBB(&Target);
     RuleSelector Selector(MBB, MBB.end(), DL);
-    Selector.useOnly(Registers.drop_front());
+    Selector.useOnly(ArrayRef(Registers).drop_front());
     Selector.useAfterExpansion(InUse);
     if (!Selector.select(Selector.target(Address, /*IsAddress=*/true),
                          Registers[0])) {
@@ -150,28 +159,56 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
     appendWords(MBB);
     return true;
   };
-  if (JumpThrough(freeRegisters(MBB, MBB.end()), NewDestBB))
+  SmallVector<Register, 32> Free = freeRegisters(MBB, MBB.end());
+  if (JumpThrough(Free, NewDestBB))
     return;
 
+  constexpr StringLiteral NoAddress =
+      "no rule can load the address of a long jump with two registers and "
+      "without changing others";
   // Borrow some, and restore them right before the destination. The frame
   // pointer can be the base of the slots.
-  ArrayRef<int> Slots = MF.getInfo<@ID@MachineFunctionInfo>()->JumpSlots;
+  auto &Info = *MF.getInfo<@ID@MachineFunctionInfo>();
+  ArrayRef<int> Slots = Info.JumpSlots;
   const auto &Frame = *MF.getSubtarget<@ID@Subtarget>().getFrameLowering();
-  SmallVector<Register, 2> Borrowed;
-  auto CanBorrow = [&](MCPhysReg Reg) {
-    return !MF.getRegInfo().isReserved(Reg);
-  };
-  for (auto [Reg, Slot] :
-       zip(make_filter_range(GPRRegClass, CanBorrow), Slots)) {
-    Frame.accessSlot(MBB, DL, RuleOp::Store32, Reg, Slot, InUse);
-    Frame.accessSlot(RestoreBB, DL, RuleOp::Load32, Reg, Slot, InUse);
-    Borrowed.push_back(Reg);
+  SmallVector<Register, 32> Borrowed;
+  for (MCPhysReg Reg : GPRRegClass)
+    if (!MF.getRegInfo().isReserved(Reg))
+      Borrowed.push_back(Reg);
+  // The address needs one that the jump can name. Any other is good enough besides.
+  if (auto *First = find_if(Borrowed, CanHaveAddress); First != Borrowed.end())
+    std::rotate(Borrowed.begin(), First, std::next(First));
+  Borrowed.truncate(std::min(Borrowed.size(), Slots.size()));
+
+  // LLVM puts each RestoreBB right before the destination. If they are together
+  // longer than a jump reaches, the jump at the end of one gets here too. Its own
+  // RestoreBB would push others out of reach, and so on without an end. LLVM gave
+  // this jump a new block, whose only predecessor is the old one.
+  if (!Info.GaveUpLongJumps && MBB.pred_size() == 1 &&
+      Info.RestoreBlocks.contains(*MBB.pred_begin())) {
+    Info.GaveUpLongJumps = true;
+    reportUnsupported(MF.getFunction(),
+                      "too many long jumps have the same target");
   }
-  if (!JumpThrough(Borrowed, RestoreBB))
-    reportFatalUsageError("no rule can load the address of a long jump with "
-                          "two registers and without changing others, in "
-                          "function " +
-                          MF.getName());
+  // After the error, nobody sees the code. Without a RestoreBB, LLVM ends.
+  if (Info.GaveUpLongJumps) {
+    if (!JumpThrough(Borrowed, NewDestBB))
+      internalError(NoAddress, MF.getName());
+    return;
+  }
+  Info.RestoreBlocks.insert(&RestoreBB);
+  for (auto [Reg, Slot] : zip(Borrowed, Slots)) {
+    // A free one can be of no use for the address alone. It may have no value, and
+    // LLVM does not allow an instruction to store that.
+    if (Info.GaveUpLongJumps || is_contained(Free, Reg))
+      continue;
+    Info.GaveUpLongJumps =
+        !Frame.accessSlot(MBB, DL, RuleOp::Store32, Reg, Slot, InUse) ||
+        !Frame.accessSlot(RestoreBB, DL, RuleOp::Load32, Reg, Slot, InUse);
+  }
+  // LLVM deletes RestoreBB if it is empty.
+  if (!JumpThrough(Borrowed, RestoreBB.empty() ? NewDestBB : RestoreBB))
+    internalError(NoAddress, MF.getName());
 }
 
 namespace {

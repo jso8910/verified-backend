@@ -22,8 +22,8 @@ use isa_spec::{
     semantic_matching::BitWord,
 };
 use z3::{
-    Config, Params, SatResult, Solver,
-    ast::{Bool, Int},
+    AstKind, Config, Params, SatResult, Solver,
+    ast::{Ast, Bool, Int},
     with_z3_config,
 };
 
@@ -33,22 +33,35 @@ pub enum Refusal {
     /// The translation does not know this operation. With bits, there can be an
     /// answer.
     Operation(String),
-    /// The claim makes no sense, or Z3 and the evaluator disagree about it.
+    /// Z3 has this example against the claim, and the evaluator says that the claim holds
+    /// for it. So one of them has a mistake, or the translation.
+    NothingWrong(String),
+    /// The claim makes no sense, or Z3's example has no value.
     Error(ClaimError),
 }
 
 /// Answers the same question as [`Claim::check`], with whole numbers.
 pub fn check(claim: &Claim, limit: Duration) -> Result<Answer, Refusal> {
+    check_translated(claim, claim, limit)
+}
+
+/// The solver gets `translated`, and the evaluator checks its example with `claim`. They are
+/// only different in a test, which makes a mistake in the translation on purpose.
+pub fn check_translated(
+    claim: &Claim,
+    translated: &Claim,
+    limit: Duration,
+) -> Result<Answer, Refusal> {
     let deadline = Instant::now().checked_add(limit);
     with_z3_config(&Config::new(), || {
         let mut numbers = Numbers::default();
-        for definition in claim.definitions {
+        for definition in translated.definitions {
             numbers.define(definition)?;
         }
-        let assumptions = claim.assumptions.iter();
+        let assumptions = translated.assumptions.iter();
         let assumptions = assumptions.map(|assumption| numbers.condition(assumption));
         let assumptions: Vec<_> = assumptions.collect::<Result<_, _>>()?;
-        let is_wrong = numbers.condition(claim.conclusion)?.not();
+        let is_wrong = numbers.condition(translated.conclusion)?.not();
         let query = Query {
             claim,
             numbers: &numbers,
@@ -148,42 +161,100 @@ impl Numbers {
                 let value = is_zero(&b).ite(&a, &a.modulo(&b));
                 Ok(Number { value, width })
             }
-            // The lowest bits. Others would need a division too.
-            Expr::Extract {
-                value,
-                high,
-                low: 0,
-            } => {
+            // The division drops the bits below, and `mod` those above.
+            Expr::Extract { value, high, low } => {
                 let number = self.translate(value)?;
-                if *high >= number.width {
+                if high < low || *high >= number.width {
                     let bits = number.width;
                     return Err(ambiguous(format!("a value has {bits} bits: {expr:?}")));
                 }
-                let width = high + 1;
-                let value = number.value.modulo(power(width));
+                let width = high - low + 1;
+                let value = number.value.div(power(*low)).modulo(power(width));
                 Ok(Number { value, width })
             }
-            Expr::Extract { low, .. } => Err(Refusal::Operation(format!("Extract from bit {low}"))),
             // More zeros in front do not change a number.
             Expr::ZeroExtend { value, to_width } => {
-                check_width(*to_width)?;
-                let Number { value, width } = self.translate(value)?;
-                if *to_width < width {
-                    return Err(ambiguous(format!("a value has {width} bits: {expr:?}")));
-                }
-                let width = *to_width;
+                self.extended(expr, value, *to_width)
+                    .map(|Number { value, .. }| Number {
+                        value,
+                        width: *to_width,
+                    })
+            }
+            Expr::SignExtend { value, to_width } => {
+                let number = self.extended(expr, value, *to_width)?;
+                Ok(wrapped(signed(&number), *to_width))
+            }
+            // A product or a quotient with a power of two. A shift by the width or more
+            // leaves no bit of the value, except for its sign.
+            Expr::ShiftLeft(value, amount) => {
+                let (number, amount) = self.shift(expr, value, amount)?;
+                let value = match amount < number.width {
+                    true => number.value * power(amount),
+                    false => int(0),
+                };
+                Ok(wrapped(value, number.width))
+            }
+            Expr::LogicalShiftRight(value, amount) => {
+                let (Number { value, width }, amount) = self.shift(expr, value, amount)?;
+                let value = match amount < width {
+                    true => value.div(power(amount)),
+                    false => int(0),
+                };
                 Ok(Number { value, width })
             }
+            // `div` of SMT-LIB rounds down for a positive divisor, also a negative
+            // number. The bits that a shift drops do the same.
+            Expr::ArithmeticShiftRight(value, amount) => {
+                let (number, amount) = self.shift(expr, value, amount)?;
+                let amount = amount.min(number.width - 1);
+                Ok(wrapped(signed(&number).div(power(amount)), number.width))
+            }
+            // With more than one bit, only the lowest ones can be kept.
+            Expr::And(a, b) => match self.pair(expr, a, b)? {
+                (a, b, 1) => Ok(truth(&Bool::and(&[is_one(&a), is_one(&b)]))),
+                (a, b, width) => {
+                    let masks = [fixed_value(&b), fixed_value(&a)];
+                    let bits = masks.map(|mask| mask.and_then(lowest_bits));
+                    let value = match bits {
+                        [Some(bits), _] => a.modulo(power(bits)),
+                        [_, Some(bits)] => b.modulo(power(bits)),
+                        _ if masks == [None, None] => return Err(unknown(expr)),
+                        _ => {
+                            return Err(Refusal::Operation(
+                                "And with a constant that is no mask of the lowest bits".into(),
+                            ));
+                        }
+                    };
+                    Ok(Number { value, width })
+                }
+            },
             // Only for conditions. With more bits, whole numbers have no such
             // operation.
-            Expr::And(a, b) => self.logic(expr, a, b, Bool::and),
             Expr::Or(a, b) => self.logic(expr, a, b, Bool::or),
-            Expr::Not(a) => match self.translate(a)? {
-                Number { value, width: 1 } => Ok(truth(&is_one(&value).not())),
-                _ => Err(unknown(expr)),
-            },
+            Expr::Xor(a, b) => self.logic(expr, a, b, |both| both[0].xor(&both[1])),
+            // The value and the result have no 1 in common, and together only ones.
+            Expr::Not(a) => {
+                let Number { value, width } = self.translate(a)?;
+                let value = power(width) - int(1) - value;
+                Ok(Number { value, width })
+            }
             Expr::Equal(a, b) => self.comparison(expr, a, b, |a, b| a.eq(b)),
             Expr::UnsignedLessThan(a, b) => self.comparison(expr, a, b, |a, b| a.lt(b)),
+            Expr::SignedLessThan(a, b) => {
+                let (a, b, width) = self.pair(expr, a, b)?;
+                let [a, b] = [a, b].map(|value| signed(&Number { value, width }));
+                Ok(truth(&a.lt(&b)))
+            }
+            Expr::Select {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                let condition = self.condition(condition)?;
+                let (yes, no, width) = self.pair(expr, when_true, when_false)?;
+                let value = condition.ite(&yes, &no);
+                Ok(Number { value, width })
+            }
             _ => Err(unknown(expr)),
         }
     }
@@ -220,6 +291,31 @@ impl Numbers {
         Ok((a.value, b.value, a.width))
     }
 
+    /// A value that gets more bits, or as many. It still has its own width.
+    fn extended(&mut self, expr: &Expr, value: &Expr, to_width: u16) -> Result<Number, Refusal> {
+        check_width(to_width)?;
+        let number = self.translate(value)?;
+        if to_width < number.width {
+            let bits = number.width;
+            return Err(ambiguous(format!("a value has {bits} bits: {expr:?}")));
+        }
+        Ok(number)
+    }
+
+    /// What is shifted, and by how many bits. That can be the width or more, but
+    /// `u16::MAX` stands for everything above it too.
+    fn shift(
+        &mut self,
+        expr: &Expr,
+        value: &Expr,
+        amount: &Expr,
+    ) -> Result<(Number, u16), Refusal> {
+        let (value, amount, width) = self.pair(expr, value, amount)?;
+        let amount = fixed_value(&amount).ok_or_else(|| unknown(expr))?;
+        let amount = u16::try_from(amount).unwrap_or(u16::MAX);
+        Ok((Number { value, width }, amount))
+    }
+
     fn wrapping(
         &mut self,
         expr: &Expr,
@@ -228,9 +324,7 @@ impl Numbers {
         calculate: impl Fn(Int, Int) -> Int,
     ) -> Result<Number, Refusal> {
         let (a, b, width) = self.pair(expr, a, b)?;
-        // `mod` of SMT-LIB is never negative, also for a negative difference.
-        let value = calculate(a, b).modulo(power(width));
-        Ok(Number { value, width })
+        Ok(wrapped(calculate(a, b), width))
     }
 
     fn comparison(
@@ -257,6 +351,34 @@ impl Numbers {
             _ => Err(unknown(expr)),
         }
     }
+}
+
+/// The lowest bits of any whole number.
+fn wrapped(value: Int, width: u16) -> Number {
+    // `mod` of SMT-LIB is never negative, also for a negative number.
+    let value = value.modulo(power(width));
+    Number { value, width }
+}
+
+/// The number that these bits stand for if the highest one is a sign.
+fn signed(Number { value, width }: &Number) -> Int {
+    value
+        .lt(power(width - 1))
+        .ite(value, &(value - power(*width)))
+}
+
+/// The value, if it is the same in every state and Z3 sees that at once.
+fn fixed_value(value: &Int) -> Option<u128> {
+    let value = value.simplify();
+    // Only numbers are printed. The text of other terms can grow exponentially with
+    // their depth, because it repeats what they share.
+    (value.kind() == AstKind::Numeral).then(|| value.to_string().parse().ok())?
+}
+
+/// How many bits a mask keeps, if they are the lowest ones.
+fn lowest_bits(mask: u128) -> Option<u16> {
+    let bits = mask.trailing_ones();
+    (mask.count_ones() == bits).then_some(bits as u16)
 }
 
 /// A condition as a value of one bit.
@@ -286,9 +408,12 @@ fn int(value: u128) -> Int {
     Int::from_str(&value.to_string()).expect("Z3 reads every decimal number")
 }
 
-/// `2^width`, which can be too large for a `u128`.
-fn power(width: u16) -> Int {
-    int(1 << (width - 1)) * Int::from_u64(2)
+/// `2^exponent`, which can be too large for a `u128`.
+fn power(exponent: u16) -> Int {
+    match exponent {
+        0 => int(1),
+        _ => int(1 << (exponent - 1)) * Int::from_u64(2),
+    }
 }
 
 fn check_width(width: u16) -> Result<(), Refusal> {
@@ -356,7 +481,7 @@ impl Query<'_> {
                 for register in &self.numbers.inputs {
                     let Number { value, width } = &self.numbers.known[register];
                     let value = model.eval(value, true);
-                    let value = value.and_then(|value| value.to_string().parse().ok());
+                    let value = value.and_then(|value| fixed_value(&value));
                     let value = value.ok_or_else(|| {
                         disagreement(format!("Z3 has no value for register {register:?}"))
                     })?;
@@ -378,9 +503,12 @@ impl Query<'_> {
         let assumptions = self.claim.assumptions.iter().map(|expr| (expr, true));
         for (expr, expected) in assumptions.chain(conclusion) {
             let value = evaluate_with_endianness(expr, &defined, order);
-            if value != Ok(BitWord::bool(expected)) {
-                return Err(disagreement(format!(
-                    "{expr:?} is {value:?} in {example:?}"
+            let value = value.map_err(|error| disagreement(format!("{error} in {example:?}")))?;
+            // The claim also holds where an assumption is false.
+            if value != BitWord::bool(expected) {
+                let value = value.value;
+                return Err(Refusal::NothingWrong(format!(
+                    "{expr:?} is {value} in {example:?}"
                 )));
             }
         }
@@ -396,7 +524,6 @@ fn disagreement(error: String) -> Refusal {
 mod tests {
     use isa_spec::{instruction_semantics::*, machine::Endianness};
     use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
-    use z3::ast::Ast;
 
     use super::*;
 
@@ -405,7 +532,7 @@ mod tests {
 
     type Operation = fn(Expr, Expr) -> Expr;
 
-    const OPERATIONS: [Operation; 7] = [
+    const OPERATIONS: [Operation; 8] = [
         add,
         sub,
         mul,
@@ -413,11 +540,19 @@ mod tests {
         unsigned_remainder,
         equal,
         unsigned_less_than,
+        signed_less_than,
     ];
+    /// Only by a constant.
+    const SHIFTS: [Operation; 3] = [shift_left, logical_shift_right, arithmetic_shift_right];
     /// Only for one bit.
-    const LOGIC: [Operation; 3] = [and_expr, or_expr, |a, _| not_expr(a)];
-    /// The lowest bit, and zeros in front.
-    const WIDTHS: [Operation; 2] = [|a, _| extract(a, 0, 0), |a, _| zero_extend(a, 40)];
+    const LOGIC: [Operation; 4] = [and_expr, or_expr, xor_expr, |a, _| not_expr(a)];
+    /// The lowest bit, more bits in front, and the opposite ones.
+    const UNARY: [Operation; 4] = [
+        |a, _| extract(a, 0, 0),
+        |a, _| zero_extend(a, 40),
+        |a, _| sign_extend(a, 40),
+        |a, _| not_expr(a),
+    ];
 
     fn claim<'c>(
         definitions: &'c [Definition],
@@ -458,6 +593,13 @@ mod tests {
         same_value(&operation(constant(a, width), constant(b, width)));
     }
 
+    /// `isa-spec` describes them with choices, `Xor` and `Not`.
+    fn compare_signed_divisions(a: u128, b: u128, width: u16) {
+        for divide in [riscv_signed_divide, riscv_signed_remainder] {
+            same_value(&divide(constant(a, width), constant(b, width), width));
+        }
+    }
+
     fn same_value(expr: &Expr) {
         let expected = evaluated(expr);
         let number = Numbers::default().translate(expr).unwrap();
@@ -466,14 +608,60 @@ mod tests {
         assert_eq!(number.width, expected.width, "{expr:?}");
     }
 
+    /// The evaluator refuses an example of Z3 if the translation was wrong. Here, Z3 gets
+    /// other conditions than the evaluator.
+    #[test]
+    fn examples_run_again() {
+        let below = |limit| unsigned_less_than(register(1, 32), constant(limit, 32));
+        let (assumptions, conclusion) = ([below(5)], below(3));
+        let claim = claim(&[], &assumptions, &conclusion);
+        let mut numbers = Numbers::default();
+        let [five, seven] = [5, 7].map(|limit| numbers.condition(&below(limit)).unwrap());
+        let query = |assumptions| Query {
+            claim: &claim,
+            numbers: &numbers,
+            assumptions,
+            limit: LIMIT,
+            deadline: None,
+        };
+        let is_refused = |result: Result<Satisfied, Refusal>| match result {
+            Err(Refusal::NothingWrong(_)) => true,
+            Err(error) => panic!("{error:?}"),
+            Ok(Satisfied::Yes(_)) => false,
+            Ok(_) => panic!("there is an example"),
+        };
+        let below_five = [five];
+        assert!(!is_refused(query(&below_five).satisfy(None)));
+        // An assumption is false in each of these, and then only the conclusion is wrong.
+        assert!(is_refused(query(&[]).satisfy(Some(&seven.not()))));
+        assert!(is_refused(query(&[seven.not()]).satisfy(None)));
+        let three = numbers.condition(&conclusion).unwrap();
+        let query = Query {
+            claim: &claim,
+            numbers: &numbers,
+            assumptions: &below_five,
+            limit: LIMIT,
+            deadline: None,
+        };
+        assert!(is_refused(query.satisfy(Some(&three))));
+        assert!(!is_refused(query.satisfy(Some(&three.not()))));
+    }
+
     #[test]
     fn all_small_values() {
-        for operation in OPERATIONS {
-            for width in 1..=5 {
+        for operation in OPERATIONS.into_iter().chain(SHIFTS) {
+            for width in 1..=6 {
                 for a in 0..1 << width {
                     for b in 0..1 << width {
                         compare(operation, a, b, width);
                     }
+                }
+            }
+        }
+        for width in 1..=6 {
+            for a in 0..1 << width {
+                for b in 0..1 << width {
+                    compare_signed_divisions(a, b, width);
                 }
             }
         }
@@ -482,14 +670,69 @@ mod tests {
                 compare(operation, a, b, 1);
             }
         }
-        for width in 1..=5 {
+        for width in 1..=6 {
             for value in 0..1 << width {
                 let value = constant(value, width);
+                same_value(&not_expr(value.clone()));
                 for high in 0..width {
-                    same_value(&extract(value.clone(), high, 0));
+                    for low in 0..=high {
+                        same_value(&extract(value.clone(), high, low));
+                    }
                 }
-                for to_width in width..=6 {
+                for to_width in width..=8 {
                     same_value(&zero_extend(value.clone(), to_width));
+                    same_value(&sign_extend(value.clone(), to_width));
+                }
+                for condition in [0, 1] {
+                    let other = not_equal(&value);
+                    same_value(&select(constant(condition, 1), value.clone(), other));
+                }
+            }
+        }
+    }
+
+    /// Another value with the same width.
+    fn not_equal(value: &Expr) -> Expr {
+        let BitWord { value, width } = evaluated(value);
+        constant(value ^ 1, width)
+    }
+
+    /// Terms that share a lot are never printed to see whether they are constants. The
+    /// text gets about 3 times as long with each shift, so this would never end.
+    #[test]
+    fn nested_shifts_stay_small() {
+        let one = || constant(1, 32);
+        let shifted = |value, _| arithmetic_shift_right(value, one());
+        let value = (0..60).fold(register(0, 32), shifted);
+        let low = and_expr(value.clone(), constant(255, 32));
+        let rest = unsigned_remainder(value, constant(256, 32));
+        assert_eq!(ask(&[], &equal(low, rest)), Ok(Answer::AlwaysTrue));
+    }
+
+    /// Exactly the masks of the lowest bits are known, on either side.
+    #[test]
+    fn all_small_masks() {
+        for width in 2..=6 {
+            let masks: Vec<_> = (0..=width).map(|bits| (1 << bits) - 1).collect();
+            for mask in 0..1 << width {
+                let a = register(0, width);
+                for value in [
+                    and_expr(a.clone(), constant(mask, width)),
+                    and_expr(constant(mask, width), a.clone()),
+                ] {
+                    let answer = Numbers::default().translate(&value).map(|_| ());
+                    let refused = "And with a constant that is no mask of the lowest bits";
+                    let expected = match masks.contains(&mask) {
+                        true => Ok(()),
+                        false => Err(Refusal::Operation(refused.into())),
+                    };
+                    assert_eq!(answer, expected, "{value:?}");
+                }
+                if masks.contains(&mask) {
+                    for value in 0..1 << width {
+                        compare(and_expr, value, mask, width);
+                        compare(and_expr, mask, value, width);
+                    }
                 }
             }
         }
@@ -507,7 +750,7 @@ mod tests {
     #[test]
     fn large_values() {
         let mut random = StdRng::seed_from_u64(1);
-        for operation in OPERATIONS {
+        for operation in OPERATIONS.into_iter().chain(SHIFTS) {
             for width in [32, 64, 127, 128] {
                 let mut values = extreme(width);
                 values.extend((0..10).map(|_| {
@@ -522,13 +765,36 @@ mod tests {
             }
         }
         for width in [32, 64, 127, 128] {
+            for a in extreme(width) {
+                for b in extreme(width) {
+                    compare_signed_divisions(a, b, width);
+                }
+            }
+        }
+        for width in [32, 64, 127, 128] {
             for value in extreme(width) {
                 let value = constant(value, width);
+                same_value(&not_expr(value.clone()));
                 for high in [0, 7, 30, 31, width - 2, width - 1] {
-                    same_value(&extract(value.clone(), high, 0));
+                    for low in [0, 1, 7, 30, 31, width - 2, width - 1] {
+                        if low <= high {
+                            same_value(&extract(value.clone(), high, low));
+                        }
+                    }
                 }
                 for to_width in [width, 128] {
                     same_value(&zero_extend(value.clone(), to_width));
+                    same_value(&sign_extend(value.clone(), to_width));
+                }
+                // Also the number of bits itself, where a shift leaves nothing.
+                for amount in (0..=width + 1).map(u128::from) {
+                    for shift in SHIFTS {
+                        same_value(&shift(value.clone(), constant(amount, width)));
+                    }
+                }
+                for bits in 0..=u32::from(width) {
+                    let mask = u128::MAX.checked_shr(128 - bits).unwrap_or(0);
+                    same_value(&and_expr(value.clone(), constant(mask, width)));
                 }
             }
         }
@@ -538,7 +804,7 @@ mod tests {
     #[test]
     fn values_of_registers() {
         let mut random = StdRng::seed_from_u64(2);
-        for operation in OPERATIONS.into_iter().chain(WIDTHS) {
+        for operation in OPERATIONS.into_iter().chain(UNARY) {
             for width in [1, 3, 32] {
                 let values = extreme(width);
                 for _ in 0..15 {
@@ -561,6 +827,50 @@ mod tests {
                     let value = |number| example.registers[&BitWord::new(number, 8)].value;
                     assert_eq!([value(0), value(1)], [a, b]);
                 }
+            }
+        }
+    }
+
+    /// The same with registers for operations that need a constant. The solver and the
+    /// evaluator agree about the one state.
+    #[test]
+    fn values_with_constants() {
+        let mut random = StdRng::seed_from_u64(4);
+        for width in [1, 3, 32] {
+            let values = extreme(width);
+            let last = width - 1;
+            let mut check = |calculate: &dyn Fn(Expr) -> Expr| {
+                let value = *values.choose(&mut random).unwrap();
+                let result = evaluated(&calculate(constant(value, width)));
+                let known = [equal(register(0, width), constant(value, width))];
+                let is = |value| {
+                    let value = constant(value, result.width);
+                    ask(&known, &equal(calculate(register(0, width)), value)).unwrap()
+                };
+                assert_eq!(is(result.value), Answer::AlwaysTrue);
+                assert!(matches!(is(result.value ^ 1), Answer::Counterexample(_)));
+            };
+            for _ in 0..4 {
+                for amount in [0, 1, last, width, u16::MAX] {
+                    let amount = BitWord::new(amount.into(), width).value;
+                    for shift in SHIFTS {
+                        check(&|a| shift(a, constant(amount, width)));
+                    }
+                }
+                for bits in [0, 1, last, width] {
+                    let mask = constant((1 << bits) - 1, width);
+                    check(&|a| and_expr(a, mask.clone()));
+                    check(&|a| and_expr(mask.clone(), a));
+                }
+                check(&|a| extract(a, last, last));
+                check(&|a| extract(a, last, width / 2));
+                check(&|a| {
+                    select(
+                        extract(a.clone(), last, last),
+                        a.clone(),
+                        constant(1, width),
+                    )
+                });
             }
         }
     }
@@ -627,6 +937,54 @@ mod tests {
         }
     }
 
+    /// The upper half of a product from four products of 16 bits. This is true, but Z3
+    /// often has no answer in 20 seconds, so nobody can rely on it. A wrong version, in
+    /// which a carry gets lost, is found.
+    #[test]
+    fn a_product_in_halves_is_not_solved_yet() {
+        let [a, b, hh, hl, lh, ll, middle, last] =
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|number| register(number, 32));
+        let half = || constant(16, 32);
+        let high = |value: &Expr| logical_shift_right(value.clone(), half());
+        let low = |value: &Expr| and_expr(value.clone(), constant(0xffff, 32));
+        let is = |name: &Expr, value| equal(name.clone(), value);
+        let product = mul(zero_extend(a.clone(), 64), zero_extend(b.clone(), 64));
+        let sum = add(add(hh.clone(), high(&middle)), high(&last));
+        let conclusion = equal(extract(product, 63, 32), sum);
+        let known = |rest| {
+            [
+                is(&hh, mul(high(&a), high(&b))),
+                is(&hl, mul(high(&a), low(&b))),
+                is(&lh, mul(low(&a), high(&b))),
+                is(&ll, mul(low(&a), low(&b))),
+                is(&middle, add(hl.clone(), high(&ll))),
+                is(&last, add(lh.clone(), rest)),
+            ]
+        };
+        let limit = Duration::from_secs(2);
+        let answer = check(&claim(&[], &known(low(&middle)), &conclusion), limit);
+        assert!(
+            matches!(answer, Ok(Answer::AlwaysTrue | Answer::Unknown(_))),
+            "{answer:?}"
+        );
+        let answer = ask(&known(middle.clone()), &conclusion);
+        assert!(
+            matches!(answer, Ok(Answer::Counterexample(_))),
+            "{answer:?}"
+        );
+    }
+
+    /// Toward 0, unlike a shift.
+    fn half_toward_zero(a: &Expr) -> Expr {
+        let two = || constant(2, 32);
+        let minus = |value| sub(constant(0, 32), value);
+        select(
+            signed_less_than(a.clone(), constant(0, 32)),
+            minus(unsigned_divide(minus(a.clone()), two())),
+            unsigned_divide(a.clone(), two()),
+        )
+    }
+
     /// The last input for which each claim holds is known exactly. One more makes it
     /// wrong, and nothing else does.
     #[test]
@@ -635,7 +993,9 @@ mod tests {
         let number = |value| constant(value, 32);
         let below = |value| unsigned_less_than(a.clone(), number(value));
         let less = |a: &Expr, b: &Expr| unsigned_less_than(a.clone(), b.clone());
+        let signed_less = |a: &Expr, b: &Expr| signed_less_than(a.clone(), b.clone());
         let is = |a: &Expr, value| equal(a.clone(), number(value));
+        let byte = extract(a.clone(), 15, 8);
         let always = || constant(1, 1);
         let sum = add(a.clone(), b.clone());
         let long = [&a, &b, &sum].map(|value| zero_extend(value.clone(), 64));
@@ -698,6 +1058,83 @@ mod tests {
                 not(less(&sum, &a)),
                 equal(long_sum, add(long_a, long_b)),
             ),
+            // The numbers from 2^31 on are negative here.
+            (
+                below((1 << 31) + 1),
+                below(1 << 31),
+                not(signed_less(&a, &number(0))),
+            ),
+            // a < a + 1, but not for the largest signed number.
+            (
+                always(),
+                not(is(&a, (1 << 31) - 1)),
+                signed_less(&a, &add(a.clone(), number(1))),
+            ),
+            // 0 - a is positive if a is negative, but not for the smallest number.
+            (
+                signed_less(&a, &number(0)),
+                and_expr(signed_less(&a, &number(0)), not(is(&a, 1 << 31))),
+                signed_less(&number(0), &sub(number(0), a.clone())),
+            ),
+            // A shift to the left loses the highest bits.
+            (
+                below((1 << 28) + 1),
+                below(1 << 28),
+                equal(
+                    logical_shift_right(shift_left(a.clone(), number(4)), number(4)),
+                    a.clone(),
+                ),
+            ),
+            // Only negative numbers get other bits from the left.
+            (
+                below((1 << 31) + 1),
+                below(1 << 31),
+                equal(
+                    arithmetic_shift_right(a.clone(), number(31)),
+                    logical_shift_right(a.clone(), number(31)),
+                ),
+            ),
+            // Rounded down, a shift is no division toward 0.
+            (
+                below((1 << 31) + 2),
+                below(1 << 31),
+                equal(
+                    arithmetic_shift_right(a.clone(), number(1)),
+                    half_toward_zero(&a),
+                ),
+            ),
+            // The sign of 8 bits
+            (
+                below(129),
+                below(128),
+                equal(sign_extend(extract(a.clone(), 7, 0), 32), a.clone()),
+            ),
+            // The second byte
+            (below(257), below(256), equal(byte.clone(), constant(0, 8))),
+            // Only the low 12 bits
+            (
+                below(4097),
+                below(4096),
+                equal(and_expr(a.clone(), number(4095)), a.clone()),
+            ),
+            // The opposite bits of a are 2^32 - 1 - a, so -a - 1.
+            (
+                below((1 << 31) + 1),
+                below(1 << 31),
+                not(signed_less(&number(0), &not_expr(a.clone()))),
+            ),
+            // Exactly one of both
+            (
+                always(),
+                not(equal(a.clone(), b.clone())),
+                xor_expr(less(&a, &b), less(&b, &a)),
+            ),
+            // The smaller one of two numbers
+            (
+                not(less(&b, &a)),
+                less(&a, &b),
+                equal(select(less(&a, &b), number(1), number(0)), number(1)),
+            ),
             // Conditions
             (
                 always(),
@@ -718,34 +1155,97 @@ mod tests {
         }
     }
 
-    /// An expression with one or two bits, over two registers and a definition with
-    /// two bits.
-    fn random_expr(random: &mut StdRng, width: u16, depth: u32) -> Expr {
-        if width == 2 && depth == 0 {
-            return match random.random_range(0..5) {
-                4 => constant(random.random_range(0..4), 2),
-                2..4 => Definition::read(name(0), 2),
-                number => register(number, 2),
-            };
+    /// An expression with all known operations. No value in it has more bits than
+    /// `largest`. Its leaves come from `leaf`, which gets their width.
+    fn random_expr(
+        random: &mut StdRng,
+        width: u16,
+        depth: u32,
+        largest: u16,
+        leaf: fn(&mut StdRng, u16) -> Expr,
+    ) -> Expr {
+        if depth == 0 {
+            return leaf(random, width);
         }
-        if width == 1 && (depth == 0 || random.random_range(0..6) == 0) {
-            return extract(random_expr(random, 2, depth.saturating_sub(1)), 0, 0);
+        let inner =
+            |random: &mut StdRng, width| random_expr(random, width, depth - 1, largest, leaf);
+        let kinds = if width == 1 { 13 } else { 8 };
+        match random.random_range(0..kinds) {
+            0 | 1 => {
+                let operation = OPERATIONS[..5].choose(random).unwrap();
+                operation(inner(random, width), inner(random, width))
+            }
+            2 => {
+                let condition = inner(random, 1);
+                select(condition, inner(random, width), inner(random, width))
+            }
+            3 => {
+                let from = random.random_range(width..=largest);
+                let low = random.random_range(0..=from - width);
+                extract(inner(random, from), low + width - 1, low)
+            }
+            4 => {
+                let from = random.random_range(1..=width);
+                let extend = *[zero_extend, sign_extend].choose(random).unwrap();
+                extend(inner(random, from), width)
+            }
+            5 => {
+                let amount = BitWord::new(random.random_range(0..=width + 1).into(), width);
+                let shift = SHIFTS.choose(random).unwrap();
+                shift(inner(random, width), constant(amount.value, width))
+            }
+            6 => {
+                let bits = random.random_range(0..=u32::from(width));
+                let mask = u128::MAX.checked_shr(128 - bits).unwrap_or(0);
+                let mask = constant(mask, width);
+                let value = inner(random, width);
+                match random.random() {
+                    true => and_expr(value, mask),
+                    false => and_expr(mask, value),
+                }
+            }
+            7 => not_expr(inner(random, width)),
+            8..11 => {
+                let from = random.random_range(1..=largest);
+                let compare = OPERATIONS[5..].choose(random).unwrap();
+                compare(inner(random, from), inner(random, from))
+            }
+            _ => {
+                let operation = LOGIC.choose(random).unwrap();
+                operation(inner(random, 1), inner(random, 1))
+            }
         }
-        if width == 2 && random.random_range(0..6) == 0 {
-            return zero_extend(random_expr(random, 1, depth - 1), 2);
-        }
-        let (operations, inner) = match width {
-            2 => (&OPERATIONS[..5], 2),
-            // Conditions can be joined, or compared again.
-            _ if depth > 1 && random.random() => match random.random() {
-                true => (&LOGIC[..], 1),
-                false => (&OPERATIONS[5..], 1),
-            },
-            _ => (&OPERATIONS[5..], 2),
+    }
+
+    /// Two registers and a definition with two bits, and constants.
+    fn two_bits(random: &mut StdRng, width: u16) -> Expr {
+        let value = match random.random_range(0..5) {
+            4 => constant(random.random_range(0..4), 2),
+            2..4 => Definition::read(name(0), 2),
+            number => register(number, 2),
         };
-        let operation = operations.choose(random).unwrap();
-        let [a, b] = [0, 1].map(|_| random_expr(random, inner, depth - 1));
-        operation(a, b)
+        match width {
+            1 => {
+                let bit = random.random_range(0..2);
+                extract(value, bit, bit)
+            }
+            _ if random.random() => zero_extend(value, width),
+            _ => sign_extend(value, width),
+        }
+    }
+
+    /// Operations inside others, with up to 128 bits. All leaves are constants.
+    #[test]
+    fn random_values() {
+        let mut random = StdRng::seed_from_u64(5);
+        let leaf =
+            |random: &mut StdRng, width| constant(*extreme(width).choose(random).unwrap(), width);
+        for largest in [2, 5, 32, 128] {
+            for _ in 0..1000 {
+                let width = random.random_range(1..=largest);
+                same_value(&random_expr(&mut random, width, 4, largest, leaf));
+            }
+        }
     }
 
     /// Compares random claims with what the evaluator says about every state.
@@ -754,7 +1254,7 @@ mod tests {
         let mut random = StdRng::seed_from_u64(3);
         let mut counts = [0; 3];
         for _ in 0..1000 {
-            let value = random_expr(&mut random, 2, 1);
+            let value = random_expr(&mut random, 2, 1, 4, two_bits);
             if format!("{value:?}").contains("width: 16") {
                 continue; // It would use its own name.
             }
@@ -764,14 +1264,14 @@ mod tests {
             }];
             // Some fix a register, or else nearly every conclusion is wrong.
             let assumptions = (0..random.random_range(0..4)).map(|_| match random.random() {
-                true => random_expr(&mut random, 1, 2),
+                true => random_expr(&mut random, 1, 2, 4, two_bits),
                 false => equal(
                     register(random.random_range(0..2), 2),
                     constant(random.random_range(0..4), 2),
                 ),
             });
             let assumptions: Vec<_> = assumptions.collect();
-            let conclusion = random_expr(&mut random, 1, 3);
+            let conclusion = random_expr(&mut random, 1, 3, 4, two_bits);
 
             let states = (0..16).map(|bits| {
                 let registers = [(0, bits & 3), (1, bits >> 2)];
@@ -811,7 +1311,8 @@ mod tests {
     fn unknown_operations_are_refused() {
         let [a, b] = [0, 1].map(|number| register(number, 8));
         let bit = || equal(register(2, 8), constant(0, 8));
-        let binary: [(&str, Operation); 8] = [
+        let is_odd = |value| extract(value, 0, 0);
+        let binary: [(&str, Operation); 7] = [
             ("And", and_expr),
             ("Or", or_expr),
             ("Xor", xor_expr),
@@ -819,7 +1320,6 @@ mod tests {
             ("LogicalShiftRight", logical_shift_right),
             ("ArithmeticShiftRight", arithmetic_shift_right),
             ("RotateRight", rotate_right),
-            ("SignedLessThan", signed_less_than),
         ];
         let binary = binary.map(|(name, operation)| (name, operation(a.clone(), b.clone())));
         let flags: [(&str, fn(Expr, Expr, Expr, u16) -> Expr); 4] = [
@@ -830,36 +1330,28 @@ mod tests {
         ];
         let flags = flags.map(|(name, flag)| (name, flag(a.clone(), b.clone(), bit(), 8)));
         let others = [
-            ("Not", not_expr(a.clone())),
-            ("Xor", xor_expr(bit(), bit())),
-            ("Extract from bit 1", extract(a.clone(), 7, 1)),
-            ("Extract from bit 4", extract(a.clone(), 4, 4)),
+            (
+                "And with a constant",
+                and_expr(a.clone(), constant(0xf0, 8)),
+            ),
+            ("And with a constant", and_expr(constant(5, 8), a.clone())),
+            ("Or", or_expr(a.clone(), constant(1, 8))),
+            ("Xor", xor_expr(a.clone(), constant(1, 8))),
+            ("RotateRight", rotate_right(a.clone(), constant(1, 8))),
             ("Concat", concat([a.clone(), b.clone()])),
-            ("SignExtend", sign_extend(a.clone(), 16)),
             ("CountOnes", Expr::CountOnes(a.clone().into())),
-            ("Select", select(bit(), a.clone(), b.clone())),
+            // Inside a known operation
+            (
+                "Xor",
+                select(is_odd(xor_expr(a.clone(), b.clone())), a.clone(), b.clone()),
+            ),
+            (
+                "Xor",
+                select(bit(), a.clone(), xor_expr(a.clone(), b.clone())),
+            ),
             ("ReadMemory", read_memory(a.clone(), 8)),
             ("ReadRegister", read_register(a.clone(), 8)),
             ("Operand", read_fixed_register(Register(1), 8, 8)),
-            // The smallest number by -1, and shifts by the width and more. Constants do
-            // not make them known.
-            (
-                "Select",
-                riscv_signed_divide(constant(0x80, 8), constant(0xff, 8), 8),
-            ),
-            (
-                "Select",
-                riscv_signed_remainder(constant(0x80, 8), constant(0xff, 8), 8),
-            ),
-            ("ShiftLeft", shift_left(a.clone(), constant(8, 8))),
-            (
-                "LogicalShiftRight",
-                logical_shift_right(a.clone(), constant(9, 8)),
-            ),
-            (
-                "ArithmeticShiftRight",
-                arithmetic_shift_right(a.clone(), constant(0xff, 8)),
-            ),
         ];
         for (operation, expr) in binary.into_iter().chain(flags).chain(others) {
             // Its value does not matter for any of these claims.
@@ -896,6 +1388,11 @@ mod tests {
         let is_zero = |value| equal(value, constant(0, 8));
         let wide = register(0, 16);
         let a_byte = register(0, 8);
+        let cut = |high, low| Expr::Extract {
+            value: register(0, 8).into(),
+            high,
+            low,
+        };
         let cases = [
             // Operands or a condition with a wrong width
             (vec![], add(register(0, 8), register(1, 9))),
@@ -906,7 +1403,29 @@ mod tests {
             (vec![define(0, register(0, 129))], holds.clone()),
             (vec![], is_zero(extract(register(0, 7), 7, 0))),
             (vec![], is_zero(zero_extend(register(0, 9), 8))),
-            (vec![define(0, zero_extend(a_byte, 129))], holds.clone()),
+            (
+                vec![define(0, zero_extend(a_byte.clone(), 129))],
+                holds.clone(),
+            ),
+            (vec![], is_zero(sign_extend(register(0, 9), 8))),
+            (
+                vec![define(0, sign_extend(a_byte.clone(), 129))],
+                holds.clone(),
+            ),
+            (vec![], is_zero(zero_extend(cut(8, 1), 8))),
+            // Nothing is left between these bits.
+            (vec![], is_zero(zero_extend(cut(3, 4), 8))),
+            (vec![], signed_less_than(register(0, 8), register(1, 9))),
+            (vec![], is_zero(shift_left(a_byte.clone(), constant(1, 9)))),
+            (vec![], is_zero(and_expr(a_byte.clone(), constant(1, 9)))),
+            (
+                vec![],
+                is_zero(select(a_byte.clone(), a_byte.clone(), a_byte)),
+            ),
+            (
+                vec![],
+                is_zero(select(holds.clone(), register(0, 8), register(1, 9))),
+            ),
             // One register with two widths
             (vec![define(0, wide.clone())], is_zero(register(0, 8))),
             (vec![define(0, constant(0, 9))], is_zero(read(0))),

@@ -1,6 +1,6 @@
 //! The search must find by itself what each ISA can do with one instruction. Nothing
 //! that it finds may be wrong, and what it does not know must stay visible.
-use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+use std::{collections::BTreeMap, fs, time::Duration};
 
 use cli::{targets, with_model};
 use model::TargetModel;
@@ -14,9 +14,11 @@ use search::{
     pattern::{CONSTANTS, REGISTERS, patterns},
 };
 
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
+
 fn hand_written(model: &TargetModel) -> RuleSet {
-    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
-    let file = Path::new(folder).join(format!("{}.rules", model.machine.name));
+    let file = hand_written::rule_file(&model.machine.name);
     RuleSet::parse(model, &fs::read_to_string(file).unwrap()).unwrap()
 }
 

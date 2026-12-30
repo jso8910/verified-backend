@@ -1,9 +1,10 @@
 //! The same check of a whole rule set as in `vb generate`, and what a change of the
 //! rules does to the work list.
 use emit::Refusal;
-use model::TargetModel;
+use model::{TargetModel, hide_limit};
 use rules::{
     Action, Rule, RuleSet,
+    stack_pointer::StackPointer,
     work_list::{Cycle, Entry, NoList, State, WorkList, cycles},
 };
 
@@ -28,8 +29,9 @@ pub fn review(
     rules: &[Marked],
 ) -> Result<(WorkList, Option<Reason>), (Reason, String)> {
     let set = set_of(rules);
-    let mut list = WorkList::decided(model, &set).map_err(no_list)?;
+    let mut list = WorkList::decided(model, &set).map_err(|why| no_list(model, why))?;
     let reason = ask_generator(model, &set, &mut list);
+    hide_limit_of_refusal(model, &mut list);
     // This only explains why an entry is open. So a submission is not refused if this has
     // no answer: the answer about the rule itself says the same.
     for (index, names) in waiting(model, rules, &list).unwrap_or_default() {
@@ -48,6 +50,13 @@ pub fn review(
     Ok((list, reason))
 }
 
+/// Agents read why the generator refuses the rules. Today, its check asks the solver nothing,
+/// so the text has no limit.
+fn hide_limit_of_refusal(model: &TargetModel, list: &mut WorkList) {
+    let refused = list.refused.take();
+    list.refused = refused.map(|error| hide_limit(&error, model.question_limit));
+}
+
 /// The entries of the list of these rules that would be covered if every rule without an
 /// answer about the stack pointer could move it, with the names of these rules.
 pub fn waiting(
@@ -63,10 +72,10 @@ pub fn waiting(
     let mut set = set_of(rules);
     for (rule, marked) in set.rules.iter_mut().zip(rules) {
         if marked.is_late() {
-            rule.moves_sp = Some(true);
+            rule.moves_sp = Some(StackPointer::May);
         }
     }
-    let best = WorkList::decided(model, &set).map_err(no_list)?;
+    let best = WorkList::decided(model, &set).map_err(|why| no_list(model, why))?;
     let entries = pairs(list, &best)
         .enumerate()
         .filter(|(_, (now, best))| now.state != State::Covered && best.state == State::Covered);
@@ -82,9 +91,10 @@ pub fn waiting(
     Ok(entries.collect())
 }
 
-pub fn no_list(why: NoList) -> (Reason, String) {
+/// Why there is no work list, in words for an agent. So it has no time.
+pub fn no_list(model: &TargetModel, why: NoList) -> (Reason, String) {
     match why {
-        NoList::NoAnswer(error) => (Reason::NoAnswer, error),
+        NoList::NoAnswer(error) => (Reason::NoAnswer, hide_limit(&error, model.question_limit)),
         NoList::Failed(error) => {
             let error = format!("the tool failed, which is not your mistake: {error}");
             (Reason::ToolFailed, error)
@@ -110,7 +120,7 @@ pub fn endless(
         return Ok(vec![]);
     }
     let is_new = |name: &String| new.iter().any(|rule| rule.name == *name);
-    let cycles = cycles(model, rules).map_err(no_list)?;
+    let cycles = cycles(model, rules).map_err(|why| no_list(model, why))?;
     let cycles = cycles
         .into_iter()
         .filter(|cycle| cycle.rules.iter().any(is_new));
@@ -226,16 +236,39 @@ fn pairs<'a>(
 
 #[cfg(test)]
 mod tests {
+    use isa_spec::{claim, instruction_semantics::bool_const};
+    use model::no_answer;
+
     use super::*;
+    use crate::common::model;
+
+    #[test]
+    fn a_refusal_shows_no_limit() {
+        let model = model("toymin");
+        let mut list = WorkList::new(model, &RuleSet { rules: vec![] }).unwrap();
+        hide_limit_of_refusal(model, &mut list);
+        assert_eq!(list.refused, None);
+        let reason = claim::Reason::TimeLimit(model.question_limit);
+        let error = no_answer("toymin", &reason, "it", &bool_const(true));
+        assert!(error.contains(" after 60 seconds"), "{error}");
+        list.refused = Some(error);
+        hide_limit_of_refusal(model, &mut list);
+        let shown = list.refused.unwrap();
+        assert!(
+            shown.contains("the time for one question ran out. "),
+            "{shown}"
+        );
+    }
 
     #[test]
     fn a_failure_of_the_tool_is_not_called_late() {
+        let model = model("toymin");
         for (why, expected) in [
             (NoList::NoAnswer("text".into()), Reason::NoAnswer),
             (NoList::Failed("text".into()), Reason::ToolFailed),
             (NoList::Refused("text".into()), Reason::RuleSet),
         ] {
-            let (reason, error) = no_list(why);
+            let (reason, error) = no_list(model, why);
             assert_eq!(reason, expected);
             assert!(error.ends_with("text"), "{error}");
         }

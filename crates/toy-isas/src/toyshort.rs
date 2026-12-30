@@ -6,7 +6,8 @@
 //! rs`), immediates of at most 8 bits, conditional branches reaching about 256
 //! bytes (`imm8 << 1`), jumps and calls reaching about 2 KiB (`imm11 << 1`), and
 //! `ldpc`, which loads a word about 256 bytes away (`imm8 << 1`). Reading `pc`
-//! gives the instruction's own address plus 4, and distances start there.
+//! gives the instruction's own address plus 4, and distances start there. `jr` can only
+//! name `r4` to `r7`, and the ABI reserves the flags.
 //!
 //! Encoding table (16 bits, MSB first; top 5 bits `[15:11]` select the group):
 //! - `00000` `imm:11`                        `j`
@@ -24,19 +25,19 @@
 //! - `10100` `cond:3` `imm:8`                `beq`, `bne`, `blt`, `bge`, `bcs`, `bcc`
 //! - `10101` `op:5` `rd:3` `rs:3`
 //!   `mov`, `add`, `sub`, `and`, `or`, `xor`, `sll`, `srl`, `sra`, `cmp`
-//! - `10110` `op:8` `r:3`                    `jr`, `callr`, `movsp`, `setsp`, `movlr`, `setlr`
+//! - `10110` `op:8` `r:3`                    `jr` (`r` is `1xx`), `callr`, `movsp`, `setsp`, `movlr`, `setlr`
 //! - `10111` `op:11`                         `nop`, `ret`
 use isa_abi::{
     Abi,
     elf::{Bits, Formula, Patch, Range},
-    registers::Preservation,
+    registers::{Preservation, RegisterRole},
 };
 use isa_spec::{
     instruction_semantics::{
         Effect, Expr, Register, add, bool_const, fixed_register, immediate_field,
         read_fixed_register, read_register_field, register_field, sub,
     },
-    isa_specification::{Instruction, InstructionField, c},
+    isa_specification::{Instruction, InstructionField, c, field_in},
     machine::Machine,
     syntax::{AsmForm, Operand},
 };
@@ -236,6 +237,8 @@ fn instructions() -> Vec<Instruction> {
             effects,
         ));
     }
+    let jr = all.iter_mut().find(|instruction| instruction.name == "jr");
+    jr.expect("it was just added").forms[0].when = field_in("rs", ["100", "101", "110", "111"]);
     let ret = PC.jump_to(always(), read_special(LR));
     all.extend([
         instruction("nop", [c("10111"), zeros(11)], []),
@@ -298,7 +301,11 @@ pub fn abi() -> Abi {
         role("sp", sp, Preservation::Reserved),
         role("lr", lr, Preservation::Caller),
     ];
-    others.extend(FLAGS.roles());
+    let flags = FLAGS.roles().into_iter();
+    others.extend(flags.map(|flag| RegisterRole {
+        preservation: Preservation::Reserved,
+        ..flag
+    }));
     let purposes = Purposes {
         sp,
         fp: gpr(FP, OPERAND_WIDTH),

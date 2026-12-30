@@ -19,6 +19,13 @@ for before in "$1"/*/*.quality; do
     name=${before#"$1"/}
     [[ -f $2/$name ]] || continue
     kind=${name##*/}
+    for file in "$before" "$2/$name"; do
+        # Older commits did not write the cycles.
+        awk -F '\t' '!($4 > 0) { exit 1 }' "$file" || {
+            echo "$file has no cycles in its fourth column. Run the tests of a commit that writes them." >&2
+            exit 1
+        }
+    done
     awk -F '\t' -v target="${name%%/*}" -v kind="${kind%.quality}" '
         NR == FNR { steps[$1] = $2; size[$1] = $3; cycles[$1] = $4; next }
         $1 in steps {
