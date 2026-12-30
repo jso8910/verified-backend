@@ -28,6 +28,18 @@ impl Call {
         let call = json!({ "tool": tool, "arguments": arguments });
         serde_json::from_value(call).map_err(|error| error.to_string())
     }
+
+    /// The name of the tool, as in [`descriptions`].
+    pub fn tool(&self) -> &'static str {
+        match self {
+            Self::WorkList(_) => "work_list",
+            Self::FindInstructions(_) => "find_instructions",
+            Self::Check(_) => "check",
+            Self::SubmitRule(_) => "submit_rule",
+            Self::RemoveRule(_) => "remove_rule",
+            Self::ReportProblem(_) => "report_problem",
+        }
+    }
 }
 
 /// What an LLM gets to know about a tool. The comments of its arguments are for the LLM,
@@ -96,7 +108,7 @@ pub fn descriptions() -> Vec<Description> {
         tool::<ReportProblemArguments>(
             "report_problem",
             "Tells the people who develop this tool about anything that gets in your way, also \
-             small things, or gives up an entry. A report changes nothing by itself, and nobody \
+             small things, and about ideas. Or gives up an entry. A report changes nothing by itself, and nobody \
              answers it. So go on with your work, except for an entry that you gave up.",
         ),
     ]
@@ -124,7 +136,8 @@ pub struct FindInstructionsArguments {
     /// `load8`, `store32` or `jump`. Calculations of addresses do not count.
     #[serde(default)]
     pub operation: Option<String>,
-    /// The kinds of all its operands, in any order.
+    /// The kinds of all its operands, in any order. For two registers, give `register`
+    /// twice.
     #[serde(default)]
     pub operands: Option<Vec<OperandType>>,
     /// Registers or flags that it changes and that are not operands, by name.
@@ -150,15 +163,14 @@ pub enum OperandType {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CheckArguments {
-    /// One or more rules, as in a rule file.
+    /// One or more rules.
     pub rules: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitRuleArguments {
-    /// One or more rules that belong together, as in a rule file. All of them are
-    /// added, or none.
+    /// One or more rules that belong together. All of them are added, or none.
     pub rules: String,
     /// Every rule that they replace.
     #[serde(default)]
@@ -203,7 +215,9 @@ pub enum ProblemKind {
     RuleFormat,
     /// A tool fails, or its answer is confusing.
     Harness,
-    /// Missing information, unclear instructions, or an idea.
+    /// Missing information, unclear instructions, or an idea: anything that would make the
+    /// work easier or faster, such as a missing filter, a missing tool or a clearer
+    /// answer, even if nothing is broken.
     General,
     /// The agent cannot solve an entry.
     GivingUp,

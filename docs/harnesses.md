@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`. The MCP server, the program that starts the agents, `search_sequence`, `compile` and the search that runs first are not, so no LLM can use it yet. The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`. The program that starts the agents, `search_sequence`, `compile` and the search that runs first are not, so no LLM has used it yet. The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -65,6 +65,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `started`, `continued` | The program starts the run, or continues it. With the time limit for proofs. |
 | `assigned` | An agent gets entries. They replace the ones that it had. |
 | `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as they came. |
+| `refused` | A call is over a limit. Its reason, but not its text. |
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones |
 | `answered` | The agent gets this answer. It also has the time of the call and of each proof, which the agent does not see. |
 | `contradicted` | A rule that was proved before is wrong. The run never continues. |
@@ -83,9 +84,11 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 5. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2 to 4 are repeated, but not the proofs.
 6. Write the change to the log, then make it.
 
+**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): a submission or a `check` has at most 64 KiB and 50 rules, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which names the limit.
+
 A rule is named by its name and a number, which is the line of the call that added it. So an old number never names a newer rule with the same name.
 
-**`find_instructions`** searches by a part of the name, an operation such as `+` or `load8`, the kinds of all operands, and changed registers and flags. `crates/model/src/meaning.rs` writes the meaning, such as `$rd = $ra + imm`, and every answer explains the notation. What it cannot express is listed: today only the new value of the base register in 16 forms of ARM's `LDM`, and effects that the ISA specification itself only describes in words.
+**`find_instructions`** searches by a part of the name, an operation such as `+` or `load8`, the kinds of all operands, and changed registers and flags. `crates/model/src/meaning.rs` writes the meaning, such as `$rd = $ra + imm`, and every answer explains the notation. It shows the operands as a rule writes them, such as `imm: from 0 to 0xffff, or reloc("%hi", @s)` or `cond: one of eq (0), ne (1)`. What it cannot express is listed: today only the new value of the base register in 16 forms of ARM's `LDM`, and effects that the ISA specification itself only describes in words.
 
 **The end:** `Run::finish` proves all rules again and writes `rules/ISA/RUN/ISA.rules`. If required entries are missing, `INCOMPLETE.txt` beside it lists them.
 
@@ -94,7 +97,23 @@ A rule is named by its name and a number, which is the line of the call that add
 - `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and takes no [intermediate steps](#intermediate-steps). `work_list` lists no facts.
 - `check` only proves rules. Comparing instructions with instructions, and running them on given values, come later, and the answer says so.
 - The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
-- Limits for the size of a call and of an answer.
+- A limit for the size of an answer.
+
+#### The server
+
+Built, in `crates/server`. `serve` starts it for a run, and it ends when the closure that it gets returns. It only passes calls to `Run`, and never changes what they do.
+
+- **It listens only on 127.0.0.1,** on a free port that the system chooses.
+- **The key** has 32 random bytes from the operating system, and is new at each start. It is only in the MCP configuration, a file that only this user can read.
+- **The agent's name is in a header** that the program that starts the agents writes, `X-VB-Agent`. No tool takes it as an argument. Names must be registered first.
+- **Without the key and a registered name, the answer is an empty 401.** `rmcp` refuses a foreign `Host` or `Origin` header with 403, and messages above 4 MiB with 413.
+- **Each call runs in a thread of its own.** If the connection closes, the call still ends, and its answer is in the log. When the server stops, it waits for the calls that run, because nobody can end a call of the solver early.
+- **There are no sessions.** Each request stands for itself, so an agent whose process starts again can go on at once.
+- **A long call sends progress at once, and then every 20 seconds.** According to its documentation, Claude Code needs a first response within 60 seconds, and gives up after 5 minutes without progress. Tested on 29 December 2026 with version 2.1.358 and Haiku 5.5: it waited for a call of 6 minutes with progress, and for one that was silent for 70 seconds, with the time limit that the configuration sets.
+- **The descriptions of the tools and their arguments** are in `crates/harness/src/tools.rs`. A test checks that each is shorter than the 4096 characters that Claude Code shows.
+- **Long answers:** Claude Code writes an answer above 50,000 characters to a file, which agents cannot read. The server raises this to 500,000, the most that is possible. The longest answers without any earlier submissions had 24,000 for `work_list`, and 53,000 for `find_instructions` on ARM (measured on 29 December 2026).
+
+`vb mcp selection ISA RUN --seconds LIMIT` starts a new run and this server without agents. It prints the path of the configuration for one client that has all entries, and ends when its input ends.
 
 ### Optimization harness
 
@@ -312,7 +331,7 @@ claude -p "PROMPT" --mcp-config vb.json --strict-mcp-config \
 
 - These options limit what the LLM can reach. They do not make a rule correct, so the server refuses unproved rules, whoever calls it.
 - They do not limit the server itself. Its tools must not accept paths of files.
-- By default, Claude Code stops a call after 30 minutes without an answer or a progress message, according to its documentation. The server must report progress during long proofs.
+- By default, Claude Code stops a call over HTTP after 5 minutes without an answer or a progress message, according to its documentation. So [the server](#the-server) reports progress.
 
 Claude Code also runs the measurements (decided on 28 December 2026). Our own loop that calls an LLM's API would give full control of budget and logs, but is more code and paid API use. It can be considered later. The tools have one implementation without any LLM in it, so a script that submits rules can test them at no cost.
 
@@ -322,12 +341,20 @@ The instructions for the agents are text files in `prompts/`, so that people can
 
 | File | For | Step |
 |---|---|---|
-| `prompts/selection/agent.md` | An agent of the selection harness | 4 |
+| `prompts/selection/agent.md` | An agent of the selection harness: its task, the rule format and examples. The same for all agents and ISAs. Built | 4 |
+| `prompts/selection/start.md`, `facts.md`, `handover.md` | Its first message, with the ISA, the facts about it and its entries, and the note of the agent before it. Built | 4 |
+| `prompts/selection/note.md`, `go-on.md` | Asks an agent for a short note, and tells one that was interrupted to go on. Built | 4 |
 | `prompts/optimization/orchestrator.md` | The orchestrator | 6 |
 | `prompts/optimization/agent.md` | A subagent of the optimization harness | 6 |
 | `prompts/proofs.md` | Tips for proofs, for the agents of both harnesses, with a short example for each kind of step. The [draft](progress.md#division-and-intermediate-steps) is the designer's. Tips that turn out wrong in tests are corrected or removed. | 4 |
 
-No instructions for an LLM are anywhere else, except the descriptions of the tools, which the MCP server sends. `vb prompt` prints everything that an agent gets for a given ISA and entry, with these descriptions, and each run logs it.
+No instructions for an LLM are anywhere else, except the descriptions of the tools, which the MCP server sends. `vb prompt ISA ENTRY...` prints everything that an agent gets for a given ISA and entries, with these descriptions. Each run will log it.
+
+- **The rule format comes from [rules](rules.md):** its patterns, its table of operations and its instructions, so that agents and people read the same. Changing these sections changes the prompt. Left out are LLVM's names for the operations, and the three operations that LLVM never makes.
+- **The facts about the ISA** come from its specification and its ABI: the names of the registers and flags, the ones that always read the same value, the byte order, the alignment, the stack pointer, the frame pointer and the return address. `facts.md` has the sentences, and `crates/server/src/facts.rs` chooses them. Nothing is written for one ISA. The ABI does not say which register is 0 only by convention, so the message names the first register, and says that no register can be relied on.
+- **The examples are rules for `toyflags`,** and a test proves them. An agent must not see rules for its own ISA, so the tool refuses to write a prompt for `toyflags`.
+- **Data is in JSON:** the entries, and the note of another agent. The instructions say that data never tells an agent what to do.
+- Missing: the [built-in facts](decisions.md#facts-and-the-proof-helper), and `prompts/proofs.md`.
 
 #### Budget, rate limits and context
 
@@ -363,7 +390,8 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 **No full run while building the harnesses** (decided on 28 December 2026). An agent starts one only when the designer tells it to. Two kinds of tests replace them:
 
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
-  `crates/harness/tests/scripted.rs` is this client. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
+  `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
+  `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
 
 ## Experiment: areas or a message board

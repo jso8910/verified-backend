@@ -2,7 +2,10 @@
 //! and the prover must agree about all of them.
 mod common;
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 use isa_abi::{Abi, registers::Preservation};
 use isa_spec::{
@@ -11,9 +14,9 @@ use isa_spec::{
     isa_specification::fields_differ,
     machine::Machine,
     semantic_matching::{BitWord, MachineState},
-    syntax::OperandKind,
+    syntax::{NEGATIVE_ZERO, OperandKind},
 };
-use model::TargetModel;
+use model::{Destination, TargetModel, Write};
 use prover::Answer;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
@@ -1260,6 +1263,225 @@ fn splits_a_file_into_its_rules() {
         assert!(RuleSet::split(model, "select x\n  (add $a $b)").is_err());
         assert_eq!(RuleSet::split(model, "; nothing\n").unwrap().len(), 0);
     });
+}
+
+/// A rule can write what the meaning of an instruction shows for its operands, and the
+/// addresses and names that it does not show are refused.
+#[test]
+fn shown_operands_can_be_written() {
+    let mut targets = toy_isas::all();
+    targets.extend([
+        (isa_lanai::machine(), isa_lanai::abi::abi()),
+        (isa_or1k::machine(), isa_or1k::abi::abi()),
+        (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+    ]);
+    let mut shown = 0;
+    for (machine, abi) in &targets {
+        shown += check_operands(&TargetModel::derive(machine, abi).unwrap());
+    }
+    // Only ARM has words near the code.
+    let on_arm = check_operands(arm());
+    assert!(shown > 100 && on_arm > 10, "{shown} {on_arm}");
+}
+
+/// Returns how many addresses are shown.
+fn check_operands(model: &TargetModel) -> usize {
+    let operators = model.abi.elf.relocations.iter().map(|r| match &r.operator {
+        Some(operator) => format!("reloc(\"{operator}\", @s)"),
+        None => "@s".into(),
+    });
+    let mut all: BTreeSet<_> = operators.collect();
+    all.extend(["pool(c)", "pool(@s)", "reloc(\"other\", @s)"].map(String::from));
+    let empty = RuleSet::parse(model, "").unwrap();
+    let instructions = WorkList::new(model, &empty).unwrap().instructions;
+    let is_usable = |name: &String| {
+        let found = instructions.iter().find(|known| known.name == *name);
+        found.is_none_or(|found| found.is_usable)
+    };
+    let forms = 0..model.syntax.forms.len();
+    let texts = forms.map(|form| model::meaning::meaning(model, form).unwrap().operands);
+    let texts: Vec<_> = texts.collect();
+    let mut count = 0;
+    for (form, resolved) in model.syntax.forms.iter().enumerate() {
+        let name = &resolved.form.name;
+        // A rule can only jump to its label.
+        let transfer = &model.instructions[form].transfer;
+        let is_label =
+            |target: &_| matches!(target, Destination::Label(_) | Destination::Absolute(_));
+        let kinds = resolved
+            .operands
+            .iter()
+            .map(|operand| &operand.operand.kind);
+        let has_list = kinds.clone().any(|kind| *kind == OperandKind::RegisterList);
+        if !is_usable(name) || has_list || transfer.as_ref().is_some_and(|t| !is_label(&t.target)) {
+            continue;
+        }
+        let is_refused = |operand, value: &str| refused(model, &texts, form, operand, value);
+        for (index, (kind, text)) in kinds.zip(&texts[form]).enumerate() {
+            if *kind == OperandKind::Register {
+                continue;
+            }
+            if let OperandKind::Names(names) = kind {
+                assert!(!text.contains('@'), "{name}: {text}");
+                let shown = shown_names(text);
+                // All of them would take minutes.
+                for (written, value) in [shown[0], shown[shown.len() / 2], shown[shown.len() - 1]] {
+                    let known = names.iter().find(|(number, _)| number.to_string() == value);
+                    assert_eq!(
+                        known.unwrap().1,
+                        written.trim_matches('"'),
+                        "{name}: {text}"
+                    );
+                    assert!(!is_refused(index, written), "{name}: {text}: {written}");
+                }
+                let is_shown =
+                    |value: &u32| shown.iter().any(|(_, known)| *known == value.to_string());
+                if let Some((_, other)) = names.iter().find(|(value, _)| !is_shown(value)) {
+                    assert!(
+                        is_refused(index, &format!("\"{other}\"")),
+                        "{name}: {text}: {other}"
+                    );
+                }
+                continue;
+            }
+            let (text, addresses) = text.split_once(", or ").unwrap_or((text, ""));
+            if let Some((_, others)) = text.split_once(", except ") {
+                for other in others.split(" and ") {
+                    assert!(is_refused(index, other), "{name}: {text}: {other}");
+                }
+            }
+            // The only comma inside of an address is before the symbol.
+            let addresses = addresses.replace("\", @s", "\" @s");
+            let addresses = addresses.split(", ").filter(|address| !address.is_empty());
+            let addresses: BTreeSet<_> = addresses.map(|a| a.replace("\" @s", "\", @s")).collect();
+            assert!(addresses.is_subset(&all), "{name}: {text}");
+            count += addresses.len();
+            for address in &all {
+                let is_shown = addresses.contains(address);
+                assert_eq!(
+                    is_refused(index, address),
+                    !is_shown,
+                    "{name}: {text}: {address}"
+                );
+            }
+        }
+    }
+    count
+}
+
+/// The names in `cond: one of eq (0), ne (1)`, with their numbers.
+fn shown_names(text: &str) -> Vec<(&str, &str)> {
+    let (_, names) = text.split_once(": one of ").unwrap();
+    let names = names.strip_suffix(')').unwrap().split("), ");
+    names.map(|name| name.rsplit_once(" (").unwrap()).collect()
+}
+
+/// Whether a rule cannot use this value for an operand. All other errors come from the
+/// rest of the rule. `texts` has the shown operands of each form.
+fn refused(
+    model: &TargetModel,
+    texts: &[Vec<String>],
+    form: usize,
+    wanted: usize,
+    address: &str,
+) -> bool {
+    let facts = &model.instructions[form];
+    let is_jump = facts.transfer.is_some();
+    // Other instructions first write the flags that this one reads.
+    let changes = |form: usize, flag| {
+        let implicit = &model.instructions[form].implicit;
+        implicit
+            .iter()
+            .any(|(register, access)| *register == flag && access.write == Write::Always)
+    };
+    let reads_no_flag = |form: &usize| {
+        let facts = &model.instructions[*form];
+        facts.transfer.is_none() && !facts.implicit.iter().any(|(_, access)| access.read)
+    };
+    let implicit = facts.implicit.iter();
+    let flags = implicit.filter(|(register, access)| access.read && register.width == 1);
+    let before = flags.map(|(flag, _)| {
+        let mut forms = (0..model.instructions.len()).filter(reads_no_flag);
+        let writer = forms.find(|form| changes(*form, *flag)).unwrap();
+        written(model, texts, writer, None)
+    });
+    // One can write several.
+    let mut steps: Vec<_> = before.collect::<BTreeSet<_>>().into_iter().collect();
+    // `@s` is a label there, and a word near the code has the address of a symbol.
+    let address = if is_jump {
+        address.replace("pool(@s)", "pool(@t)")
+    } else {
+        address.into()
+    };
+    steps.push(written(model, texts, form, Some((wanted, &address))));
+    let inputs = (0..8).fold("#c".to_owned(), |sum, index| {
+        format!("(add {sum} $in{index})")
+    });
+    let pattern = match is_jump {
+        true => format!("(branch (eq {inputs} @t) @s)"),
+        false => format!("(add {inputs} @s)"),
+    };
+    let text = format!("select address\n  {pattern}\n  {}", steps.join("\n  "));
+    let error = RuleSet::parse(model, &text).err().unwrap_or_default();
+    let is_refused = [
+        "has no relocation",
+        "is not the distance from the PC",
+        "it must go to the label of the pattern",
+        "the ISA does not allow it with these numbers",
+    ];
+    let is_refused = is_refused.iter().any(|reason| error.contains(reason));
+    // These come after the check of the address.
+    let changes = format!("`{}`: it changes", model.syntax.forms[form].form.name);
+    let others = ["no instruction writes the result", &changes];
+    let is_other = error.is_empty() || others.iter().any(|other| error.contains(other));
+    assert!(is_refused || is_other, "{text}\n{error}");
+    is_refused
+}
+
+/// An instruction with a value of its own for each operand, except for one.
+fn written(
+    model: &TargetModel,
+    texts: &[Vec<String>],
+    form: usize,
+    special: Option<(usize, &str)>,
+) -> String {
+    let resolved = &model.syntax.forms[form];
+    let facts = &model.instructions[form].operands;
+    let transfer = model.instructions[form].transfer.as_ref();
+    let label = transfer.and_then(|transfer| match transfer.target {
+        Destination::Label(index) | Destination::Absolute(index) => Some(index),
+        _ => None,
+    });
+    let mut text = resolved.form.name.clone();
+    for (index, (operand, facts)) in resolved.operands.iter().zip(facts).enumerate() {
+        let is_register = operand.operand.kind == OperandKind::Register;
+        let kind = &operand.operand.kind;
+        let value = match (special, facts.access.write) {
+            (Some((wanted, value)), _) if index == wanted => value.into(),
+            (_, Write::Never) if is_register => format!("$in{index}"),
+            (_, _) if is_register && facts.access.needs_old_value() => {
+                format!("$in{index} -> $out{form}_{index}")
+            }
+            _ if is_register => format!("$out{form}_{index}"),
+            _ if label == Some(index) => "@s".into(),
+            _ if let OperandKind::Names(_) = kind => shown_names(&texts[form][index])[0].0.into(),
+            _ => {
+                let raw = 0..1u64 << operand.bits.len();
+                let mut values = raw.filter_map(|raw| operand.decode(raw).ok());
+                let shown = &texts[form][index];
+                let others = shown
+                    .split_once(", except ")
+                    .map_or("", |(_, others)| others);
+                let is_other =
+                    |value: &i64| others.split([' ', ',']).any(|v| v == value.to_string());
+                // -0 cannot be written.
+                let value = values.find(|value| !is_other(value) && *value != NEGATIVE_ZERO);
+                value.unwrap().to_string()
+            }
+        };
+        text += &format!(" {}={value}", operand.operand.name);
+    }
+    text
 }
 
 /// Whether an entry and a rule have the same outermost operation.

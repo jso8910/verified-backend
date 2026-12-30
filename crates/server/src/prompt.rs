@@ -2,13 +2,19 @@
 use std::fmt::{self, Write};
 
 use harness::{Run, tools::descriptions};
+use model::TargetModel;
 use rules::work_list::{Entry, WorkList};
+
+use crate::facts::facts;
 
 /// The examples in the instructions are rules for this ISA. A run uses only its own
 /// rules, so its agents must not see them.
 pub const EXAMPLES: &str = "toyflags";
 
 const RULES: &str = include_str!("../../../docs/rules.md");
+
+/// In `docs/rules.md`, for an operation that no agent needs.
+const NEVER: &str = "LLVM never makes this operation.";
 
 /// Everything that an agent gets before its first call. `Display` shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,11 +46,12 @@ impl fmt::Display for Prompt {
 /// worked on them before, if there is one.
 pub fn prompt(run: &Run, entries: &[String], note: Option<&str>) -> Result<Prompt, String> {
     let list = run.work_list()?;
-    prompt_for(&list, entries, note)
+    prompt_for(run.model(), &list, entries, note)
 }
 
 /// The same without a run.
 pub fn prompt_for(
+    model: &TargetModel,
     list: &WorkList,
     entries: &[String],
     note: Option<&str>,
@@ -75,6 +82,7 @@ pub fn prompt_for(
             start,
             &[
                 ("isa", &list.isa),
+                ("facts", &facts(model)?),
                 ("entries", &own),
                 ("note", &note.transpose()?.unwrap_or_default()),
             ],
@@ -83,28 +91,43 @@ pub fn prompt_for(
     })
 }
 
-/// The instructions, with the tables of `docs/rules.md`, so that agents and people read
+/// The instructions, with parts of `docs/rules.md`, so that agents and people read
 /// the same.
 fn system() -> Result<String, String> {
     fill(
         include_str!("../../../prompts/selection/agent.md"),
         &[
-            ("patterns", table("Patterns")?),
-            ("operations", table("Operations")?),
-            ("instructions", table("Instructions")?),
+            ("patterns", section(RULES, "Patterns")?),
+            ("operations", &operations()?),
+            ("instructions", section(RULES, "Instructions")?),
         ],
     )
 }
 
-/// The table below this heading of `docs/rules.md`.
-fn table(heading: &str) -> Result<&'static str, String> {
-    let find = || {
-        let (_, section) = RULES.split_once(&format!("\n### {heading}\n"))?;
-        let section = section.split("\n### ").next()?;
-        let table = &section[section.find("\n|")? + 1..];
-        Some(table.split("\n\n").next()?.trim_end())
-    };
-    find().ok_or_else(|| format!("docs/rules.md has no table below {heading}"))
+/// What a text says below this heading, up to the next one.
+pub fn section<'t>(text: &'t str, heading: &str) -> Result<&'t str, String> {
+    let section = text.split_once(&format!("\n### {heading}\n"));
+    let section = section.and_then(|(_, rest)| rest.split("\n### ").next());
+    let section = section.ok_or_else(|| format!("there is no heading {heading}"))?;
+    Ok(section.trim())
+}
+
+/// Only the table of the operations, without LLVM's names for them and without those that
+/// LLVM never makes. The text around it is about LLVM.
+fn operations() -> Result<String, String> {
+    let section = section(RULES, "Operations")?;
+    let table = section.split("\n\n").find(|part| part.starts_with('|'));
+    let table = table.ok_or("docs/rules.md has no table of operations")?;
+    let rows = table.lines().filter(|row| !row.contains(NEVER));
+    let rows = rows.map(|row| match row.split('|').collect::<Vec<_>>()[..] {
+        ["", operation, _, result, undefined, ""] => {
+            Ok(format!("|{operation}|{result}|{undefined}|"))
+        }
+        _ => Err(format!(
+            "docs/rules.md: this row has not four columns: {row}"
+        )),
+    });
+    Ok(rows.collect::<Result<Vec<_>, _>>()?.join("\n"))
 }
 
 fn tools() -> Result<String, String> {
@@ -122,7 +145,7 @@ fn tools() -> Result<String, String> {
 }
 
 /// Replaces each `{{name}}`. What is put in stays as it is, even if it looks the same.
-fn fill(template: &str, values: &[(&str, &str)]) -> Result<String, String> {
+pub fn fill(template: &str, values: &[(&str, &str)]) -> Result<String, String> {
     let mut parts = template.split("{{");
     let mut text = parts.next().unwrap_or_default().to_owned();
     for part in parts {
@@ -168,13 +191,25 @@ mod tests {
         let system = system().unwrap();
         for part in [
             "| `$a` |",
-            "| `(value #c)` |",
+            "| `(value #c)`, `(value @s)` | The number",
+            "`$c` must be a comparison, such as",
             "| `(branch $c @l)` |",
             "| `pool(c)`",
+            "#(c + 1)",
+            "zext(n, 16)",
         ] {
             assert!(system.contains(part), "{part}");
         }
         assert!(!system.contains("{{"));
+        // Only people need LLVM's names.
+        let names = ["G_", "In gMIR", NEVER, "(abds", "(abdu", "(clmul"];
+        for name in names {
+            assert!(RULES.contains(name), "{name}");
+            assert!(!system.contains(name), "{name}");
+        }
+        let rows = |text: &str| text.lines().filter(|line| line.starts_with("| `(")).count();
+        let all = rows(section(RULES, "Operations").unwrap());
+        assert_eq!(rows(&operations().unwrap()), all - 3);
         for tool in descriptions() {
             assert!(
                 system.contains(&format!("`{}`", tool.name)),
@@ -193,7 +228,7 @@ mod tests {
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let blocks = include_str!("../../../prompts/selection/agent.md");
         let blocks: Vec<_> = blocks.split("\n```\n").skip(1).step_by(2).collect();
-        assert_eq!(blocks.len(), 6);
+        assert_eq!(blocks.len(), 7);
         for block in blocks {
             for rule in RuleSet::parse(&model, block).unwrap().rules {
                 let answer = prover::prove(&model, &rule, Duration::from_secs(60));

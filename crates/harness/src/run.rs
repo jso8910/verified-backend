@@ -4,7 +4,7 @@ use std::{
     env, fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -22,9 +22,9 @@ use crate::{
     proved::{NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove},
     review::{differences, missing, objections, work_list},
     tools::{
-        Answer, Attempt, Call, Changed, Checked, CurrentRule, EntryDetails,
+        Answer, Attempt, Call, Changed, CheckArguments, Checked, CurrentRule, EntryDetails,
         FindInstructionsArguments, ForOthers, Overview, ProblemKind, ReportProblemArguments,
-        Reported, RuleId, RuleResult, WorkListArguments,
+        Reported, RuleId, RuleResult, SubmitRuleArguments, WorkListArguments,
     },
 };
 
@@ -44,6 +44,13 @@ pub struct Settings {
     pub proof_limit: Duration,
     /// How many instructions `find_instructions` shows with their full meaning.
     pub full_matches: usize,
+    /// How long the text of the rules in one submission can be.
+    pub submission_bytes: usize,
+    /// How many rules one submission can have. Each can use the whole time of the solver.
+    pub submission_rules: usize,
+    pub report_characters: usize,
+    /// For each agent.
+    pub calls_at_once: usize,
 }
 
 impl Settings {
@@ -51,6 +58,10 @@ impl Settings {
         Self {
             proof_limit,
             full_matches: 20,
+            submission_bytes: 64 << 10,
+            submission_rules: 50,
+            report_characters: 10_000,
+            calls_at_once: 4,
         }
     }
 }
@@ -61,6 +72,8 @@ pub struct Run<'m> {
     name: String,
     settings: Settings,
     catalog: Catalog<'m>,
+    /// How many calls of each agent have no answer yet.
+    calls: Mutex<BTreeMap<String, usize>>,
     /// Where a test lets the program crash.
     #[cfg(test)]
     crash: Mutex<Option<Step>>,
@@ -207,6 +220,7 @@ impl<'m> Run<'m> {
             name: name.into(),
             settings,
             catalog: Catalog::new(model),
+            calls: Mutex::default(),
             #[cfg(test)]
             crash: Mutex::default(),
             state: Mutex::new(State {
@@ -232,6 +246,10 @@ impl<'m> Run<'m> {
             },
         )?;
         Ok(())
+    }
+
+    pub fn model(&self) -> &'m TargetModel<'m> {
+        self.model
     }
 
     /// The text of all rules, as a rule file.
@@ -279,6 +297,19 @@ impl<'m> Run<'m> {
     /// agent gets it.
     pub fn call(&self, agent: &str, call: Call) -> Result<Answer, String> {
         let start = Instant::now();
+        let running = Running::begin(self, agent);
+        let allowed = running.and_then(|running| self.is_short(&call).map(|()| running));
+        let _running = match allowed {
+            Ok(running) => running,
+            Err(reason) => {
+                self.state()?.log.append(Event::Refused {
+                    agent: agent.into(),
+                    tool: call.tool().into(),
+                    reason: reason.clone(),
+                })?;
+                return Err(reason);
+            }
+        };
         let event = Event::Called {
             agent: agent.into(),
             call: call.clone(),
@@ -292,7 +323,7 @@ impl<'m> Run<'m> {
                 Call::FindInstructions(arguments) => self.find(&arguments),
                 Call::Check(arguments) => self.check(&arguments.rules, &mut proofs),
                 Call::SubmitRule(arguments) => {
-                    let rules = RuleSet::split(self.model, &arguments.rules)?;
+                    let rules = self.read(&arguments.rules)?;
                     if rules.is_empty() {
                         return Err("there is no rule in the submission".into());
                     }
@@ -325,6 +356,42 @@ impl<'m> Run<'m> {
             },
         )?;
         answer
+    }
+
+    /// Refuses a text that is too long. The log does not get it either.
+    fn is_short(&self, call: &Call) -> Result<(), String> {
+        let (what, unit, length, most) = match call {
+            Call::Check(CheckArguments { rules })
+            | Call::SubmitRule(SubmitRuleArguments { rules, .. }) => {
+                let most = self.settings.submission_bytes;
+                ("submission", "bytes", rules.len(), most)
+            }
+            Call::ReportProblem(arguments) => {
+                let most = self.settings.report_characters;
+                let length = arguments.text.chars().count();
+                ("report", "characters", length, most)
+            }
+            _ => return Ok(()),
+        };
+        match length > most {
+            true => Err(format!(
+                "the {what} has {length} {unit}, and at most {most} are allowed"
+            )),
+            false => Ok(()),
+        }
+    }
+
+    /// The rules of a submission, each with its text.
+    fn read(&self, text: &str) -> Result<Vec<(String, Rule)>, String> {
+        let rules = RuleSet::split(self.model, text)?;
+        let most = self.settings.submission_rules;
+        match rules.len() > most {
+            true => Err(format!(
+                "the submission has {} rules, and at most {most} are allowed. Submit them in parts",
+                rules.len()
+            )),
+            false => Ok(rules),
+        }
     }
 
     /// Crashes in tests that want it. Otherwise, this does nothing.
@@ -420,7 +487,7 @@ impl<'m> Run<'m> {
     }
 
     fn check(&self, text: &str, proofs: &mut Vec<Proof>) -> Result<Answer, String> {
-        let rules = RuleSet::split(self.model, text)?;
+        let rules = self.read(text)?;
         let results = self.prove_all(&rules, proofs);
         let problems = results.into_iter().map(Result::err);
         Ok(Answer::Check(Checked {
@@ -615,6 +682,40 @@ impl<'m> Run<'m> {
             }
         }
         Ok(Answer::Report(Reported { number }))
+    }
+}
+
+/// A call that has no answer yet.
+struct Running<'r> {
+    calls: &'r Mutex<BTreeMap<String, usize>>,
+    agent: &'r str,
+}
+
+impl<'r> Running<'r> {
+    fn begin(run: &'r Run, agent: &'r str) -> Result<Self, String> {
+        let most = run.settings.calls_at_once;
+        let mut calls = run.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = calls.entry(agent.into()).or_default();
+        if *count >= most {
+            return Err(format!(
+                "{count} of your calls have no answer yet, and at most {most} can run at once. \
+                 Wait for an answer"
+            ));
+        }
+        *count += 1;
+        Ok(Self {
+            calls: &run.calls,
+            agent,
+        })
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = calls.get_mut(self.agent) {
+            *count -= 1;
+        }
     }
 }
 
@@ -887,6 +988,39 @@ mod tests {
             let after = answers(&folder);
             assert!(matches!(&after[1], Some(Err(error)) if error.contains("Nothing was changed")));
             assert!(after.iter().all(Option::is_some));
+        }
+    }
+
+    /// The proof helper does not exist yet, so nothing else makes such a proof.
+    #[test]
+    fn says_only_that_there_are_hidden_steps() {
+        let proof = |hidden_steps: &[&str]| Proof {
+            rule: "add".into(),
+            milliseconds: 1,
+            tested: "tested".into(),
+            hidden_steps: hidden_steps.iter().map(|step| (*step).into()).collect(),
+        };
+        let results = results_of(&[proof(&["SECRET"]), proof(&[])], [None, None].into_iter());
+        let note = "proved, with additional steps that you cannot see";
+        assert_eq!((results[0].note, results[1].note), (Some(note), None));
+        assert!(!format!("{results:?}").contains("SECRET"));
+    }
+
+    #[test]
+    fn an_agent_has_few_calls_at_once() {
+        let folder = folder("calls-at-once");
+        let run = Run::start(model("toymin"), &folder, RUN, Settings::new(LIMIT)).unwrap();
+        let call = |agent| run.call_json(agent, "work_list", &json!({}));
+        let mut running: Vec<_> = (0..4).map(|_| Running::begin(&run, "a").unwrap()).collect();
+        let error = call("a").unwrap_err();
+        assert!(error.contains("at most 4 can run at once"), "{error}");
+        call("b").unwrap();
+        running.pop();
+        // Each call ends before its answer comes, also one that fails.
+        for _ in 0..5 {
+            call("a").unwrap();
+            let unknown = json!({ "entry": "unknown" });
+            run.call_json("a", "work_list", &unknown).unwrap_err();
         }
     }
 

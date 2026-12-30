@@ -116,7 +116,8 @@ impl ServerHandler for Tools {
         let ending = |_| ErrorData::internal_error("the server is ending", None);
         self.calls.send(call).map_err(ending)?;
 
-        // The first message goes out at once, because it also starts the response.
+        // The first message goes out at once. With the MCP version of 2026-07-28, which
+        // Claude Code 2.1.358 uses, it also starts the response.
         let mut ticks = time::interval(PROGRESS);
         let token = context.meta.get_progress_token();
         let mut done = 0.0;

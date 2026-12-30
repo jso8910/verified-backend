@@ -9,6 +9,7 @@
 //! `docs/harnesses.md` describes the design.
 mod agents;
 mod calls;
+mod facts;
 mod http;
 mod prompt;
 mod server;

@@ -53,6 +53,13 @@ pub enum Event {
         tool: String,
         arguments: Value,
     },
+    /// A call that is over one of the limits of the run. Its text is not here, because it
+    /// could be huge.
+    Refused {
+        agent: String,
+        tool: String,
+        reason: String,
+    },
     /// The rules changed. Only [`crate::proved`] writes this.
     Changed(Change),
     /// A proved rule turned out to be wrong. The run never continues after this.

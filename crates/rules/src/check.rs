@@ -3,7 +3,8 @@ use std::collections::{BTreeSet, HashSet};
 
 use isa_abi::registers::Preservation;
 use isa_spec::isa_specification::ArchitecturalRegister;
-use model::{Base, Destination, TargetModel, Write};
+pub use model::pool_address;
+use model::{Destination, TargetModel, Write};
 
 use crate::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, number::Number,
@@ -406,20 +407,6 @@ fn check_address(
         )),
         _ => Ok(()),
     }
-}
-
-/// For an operand that is the distance from the PC to a word that the
-/// instruction loads, what the instruction adds to that.
-pub fn pool_address(model: &TargetModel, form: usize, operand: usize) -> Option<i64> {
-    let [memory] = &model.instructions[form].memory[..] else {
-        return None;
-    };
-    let address = memory.address.as_ref()?;
-    let is_pool = !memory.write
-        && memory.bytes == 4
-        && address.base == Base::Fixed(model.machine.isa.pc)
-        && address.offset == Some(operand);
-    is_pool.then_some(address.constant)
 }
 
 /// Only the last instruction of a branch may change the PC.

@@ -970,9 +970,14 @@ name = "server"
 version = "0.1.0"
 dependencies = [
  "harness",
- "http-body-util",
  "hyper",
  "hyper-util",
+ "isa-abi",
+ "isa-arm",
+ "isa-lanai",
+ "isa-or1k",
+ "isa-riscv",
+ "isa-spec",
  "model",
  "prover",
  "rand",
