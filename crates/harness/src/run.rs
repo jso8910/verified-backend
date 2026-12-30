@@ -42,7 +42,7 @@ pub fn default_folder() -> Result<PathBuf, String> {
     Ok(home.join("Research/compiler/vb-runs"))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Settings {
     /// The time of the solver for each rule. It gets a default as soon as one is chosen
     /// from measured times.

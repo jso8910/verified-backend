@@ -268,7 +268,7 @@ fn starts_and_continues_a_run() {
         command.env("VB_RUNS", &folder).current_dir(&folder);
         command.output().unwrap()
     };
-    const ALL: &str = "--claude-version 1.2.3 --model claude-haiku-5-5 --budget 1000 \
+    const ALL: &str = "--claude-version 1.2.3 --model claude-haiku-5-5 --effort xhigh --budget 1000 \
         --entry-limit 100 --agents 1 --group-size 1 --attempts 2 --stuck-seconds 60 \
         --stop-seconds 60 --seconds 10";
     let error = |arguments: &str| {
@@ -287,6 +287,7 @@ fn starts_and_continues_a_run() {
         ("--agents 2", "--agents is there twice"),
         ("--agents", "--agents needs a value"),
         ("--entries", "at least one entry"),
+        ("--raise-budget-to 2000", "requires --continue"),
     ] {
         assert!(
             error(&format!("{ALL} {change}")).contains(message),
@@ -295,6 +296,8 @@ fn starts_and_continues_a_run() {
     }
     let without_budget = ALL.replace("--budget 1000", "--budget 0");
     assert!(error(&without_budget).contains("--budget must be"));
+    let invalid_effort = ALL.replace("--effort xhigh", "--effort extreme");
+    assert!(error(&invalid_effort).contains("--effort must be one of"));
     assert!(error(&ALL.replace("haiku", "other")).contains("nobody wrote down"));
     assert!(!folder.join("test").exists());
 
@@ -305,6 +308,7 @@ fn starts_and_continues_a_run() {
     step(r#"{"type": "result", "subtype": "success", "is_error": true, "api_error_status": 401}"#);
     let continued = format!("--continue {ALL} --entries `add`");
     let stopped = error(&continued);
+    assert!(stopped.contains("error 401"), "{stopped}");
     assert!(!stopped.contains("Agents worked") && !folder.join("rules").exists());
     step(
         r#"{"type": "result", "subtype": "success", "is_error": false, "result": "",
@@ -312,7 +316,11 @@ fn starts_and_continues_a_run() {
     );
     let output = options(&continued);
     let report = String::from_utf8(output.stdout).unwrap();
-    assert!(output.status.success() && report.contains("Agents worked on all entries."));
+    assert!(
+        output.status.success() && report.contains("Agents worked on all entries."),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(report.contains("no rule covers `add`") && report.contains("0 of 1 entries solved"));
     assert!(folder.join("rules/toymin/test/INCOMPLETE.txt").exists());
 }

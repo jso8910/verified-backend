@@ -115,7 +115,7 @@ pub struct Contradiction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunnerEvent {
-    /// It started or continued. All of this stays the same during a run.
+    /// It started or continued.
     Began {
         /// Of Claude Code.
         version: String,
@@ -124,6 +124,9 @@ pub enum RunnerEvent {
         cache: String,
         /// The names of the environment variables that agents get, without their values.
         variables: Vec<String>,
+        /// Absent in old logs. Contains only settings that are safe to write.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings: Option<RunnerSettings>,
     },
     /// Each group of entries goes to one agent. The second round has what the first one
     /// did not solve.
@@ -188,6 +191,10 @@ pub enum RunnerEvent {
     },
     /// The wait is over.
     Unpaused,
+    /// The longest silence of this agent through the end of this process.
+    Silence { agent: String, milliseconds: u64 },
+    /// The budget stopped the run. The rules stay in the log so work can continue.
+    BudgetStopped,
     /// All agents were stopped before their work was done.
     Stopped { reason: String },
     /// No agent starts any more. What remains is to end the run.
@@ -195,6 +202,15 @@ pub enum RunnerEvent {
         /// Otherwise, agents worked on all groups.
         is_budget_used: bool,
     },
+}
+
+/// The budget and other settings at the start of a runner invocation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunnerSettings {
+    pub budget: f64,
+    /// Present only when the designer raised the budget at this start.
+    pub previous_budget: Option<f64>,
+    pub options: Value,
 }
 
 /// What is known about the tokens of an agent.

@@ -1,5 +1,6 @@
 //! One process of Claude Code: how it starts, what it prints and how it stops.
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     fs,
@@ -16,6 +17,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+use serde::{Deserialize, Serialize};
 
 use nix::sys::signal::{SigSet, SigmaskHow, Signal as Blockable};
 use rustix::process::{
@@ -39,6 +42,7 @@ pub const LAST_OUTPUT: Duration = Duration::from_secs(5);
 pub struct Options<'a> {
     pub program: &'a Path,
     pub model: &'a str,
+    pub effort: Effort,
     pub system: &'a str,
     pub message: &'a str,
     /// The session to continue.
@@ -48,8 +52,38 @@ pub struct Options<'a> {
     /// Where it runs. Nothing is there.
     pub folder: &'a Path,
     pub cache: CacheTime,
-    /// See [`crate::Settings::process_dollars`].
-    pub dollars: Option<f64>,
+    /// See [`crate::Settings::dollars_for_a_million`].
+    pub dollars: f64,
+}
+
+/// The effort levels accepted by Claude Code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl Effort {
+    pub const NAMES: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES[self as usize]
+    }
+}
+
+impl std::str::FromStr for Effort {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, String> {
+        [Self::Low, Self::Medium, Self::High, Self::Xhigh, Self::Max]
+            .into_iter()
+            .find(|effort| effort.name() == value)
+            .ok_or_else(|| format!("--effort must be one of {}", Self::NAMES.join(", ")))
+    }
 }
 
 /// How long the cache keeps what the LLM has read. A longer time costs more.
@@ -93,12 +127,29 @@ fn passed() -> impl Iterator<Item = (OsString, OsString)> {
     })
 }
 
-/// Their names. A value could be secret, such as the password of a proxy.
-pub fn passed_names() -> Vec<String> {
-    let names = passed().map(|(name, _)| name.to_string_lossy().into_owned());
-    let mut names: Vec<_> = names.collect();
-    names.sort();
-    names
+/// The shared environment of agents and the subscription check.
+pub(crate) fn environment(cache: CacheTime) -> BTreeMap<OsString, OsString> {
+    // The key of the server must not go through a proxy.
+    let old = ["NO_PROXY", "no_proxy"].map(|name| env::var(name).unwrap_or_default());
+    let direct = [&old[0], &old[1], "127.0.0.1"]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    passed()
+        .chain(
+            [
+                ("NO_PROXY", &*direct),
+                ("no_proxy", &*direct),
+                ("CLAUDE_CODE_RETRY_WATCHDOG", "1"),
+                ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
+                ("CLAUDE_CODE_PROMPT_CACHE_TTL", cache.name()),
+                ("DISABLE_AUTOUPDATER", "1"),
+                ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+            ]
+            .map(|(name, value)| (name.into(), value.into())),
+        )
+        .collect()
 }
 
 impl Options<'_> {
@@ -119,35 +170,84 @@ impl Options<'_> {
         command.args(["--verbose", "--include-partial-messages"]);
         // The thinking is otherwise left out. The LLM thinks the same with and without it.
         command.args(["--settings", r#"{"showThinkingSummaries": true}"#]);
-        command.args(["--model", self.model]);
-        if let Some(dollars) = self.dollars {
-            command.args(["--max-budget-usd", &format!("{dollars:.2}")]);
-        }
+        command.args(["--model", self.model, "--effort", self.effort.name()]);
+        // Rounded up to a cent, because 0.00 would stop everything. The small number keeps
+        // 0.07 at 0.07, although 0.07 * 100 is a little more than 7.
+        let cents = (self.dollars * 100.0 - 1e-6).ceil();
+        command.args(["--max-budget-usd", &format!("{:.2}", cents / 100.0)]);
         if let Some(session) = self.session {
             command.args(["--resume", session]);
         }
         command.current_dir(self.folder);
-        // The key of the server must not go through a proxy.
-        let old = ["NO_PROXY", "no_proxy"].map(|name| env::var(name).unwrap_or_default());
-        let direct = [&old[0], &old[1], "127.0.0.1"];
-        let direct: Vec<_> = direct.into_iter().filter(|part| !part.is_empty()).collect();
-        let direct = direct.join(",");
-        command.env_clear().envs(passed()).envs([
-            ("NO_PROXY", &*direct),
-            ("no_proxy", &*direct),
-            // Claude Code waits for a rate limit by itself.
-            ("CLAUDE_CODE_RETRY_WATCHDOG", "1"),
-            // A long call of a tool never moves to the background, where its answer gets
-            // lost. This needs CLAUDE_AUTO_BACKGROUND_TASKS too, which is not passed on.
-            ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
-            ("CLAUDE_CODE_PROMPT_CACHE_TTL", self.cache.name()),
-            // A run keeps its version.
-            ("DISABLE_AUTOUPDATER", "1"),
-            // No CLAUDE.md and no automatic memory.
-            ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
-        ]);
+        command.env_clear().envs(environment(self.cache));
         command
     }
+}
+
+/// Checks the subscription before any agent starts.
+pub(crate) fn check_usage(program: &Path, cache: CacheTime) -> Result<(), String> {
+    let output = Command::new(SETPRIV)
+        .args([DEATH_SIGNAL, "KILL", "--"])
+        .arg(program)
+        .args(["-p", "/usage"])
+        .env_clear()
+        .envs(environment(cache))
+        .output();
+    let problem = match output {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if output.status.success()
+                && stderr.trim().is_empty()
+                && std::str::from_utf8(&output.stdout).is_ok_and(subscription_only)
+            {
+                return Ok(());
+            }
+            format!(
+                "{}; stdout {stdout:?}; stderr {stderr:?}",
+                describe(output.status)
+            )
+        }
+        Err(error) => error.to_string(),
+    };
+    Err(format!(
+        "Claude Code /usage could not confirm that paid credits are off. It returned {problem}. \
+         Switch off extra usage in Claude Code and check that /usage shows your subscription \
+         and current session before trying again"
+    ))
+}
+
+fn subscription_only(text: &str) -> bool {
+    const SUBSCRIPTION: &str =
+        "You are currently using your subscription to power your Claude Code usage";
+    let lower = text.to_ascii_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words
+        .iter()
+        .any(|word| matches!(*word, "credit" | "credits" | "overage"))
+        || words.windows(2).any(|pair| pair == ["extra", "usage"])
+    {
+        return false;
+    }
+    let mut lines = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty());
+    if lines.next() != Some(SUBSCRIPTION) {
+        return false;
+    }
+    let mut session = false;
+    for line in lines {
+        if line.starts_with("Current session:") && !session {
+            session = true;
+        } else if !line.starts_with("Current week (all models):") {
+            return false;
+        }
+    }
+    session
 }
 
 /// Makes sure that no agent can go on without its runner.
@@ -350,8 +450,12 @@ fn describe(status: ExitStatus) -> String {
 }
 
 /// The version that `--version` prints.
-pub fn version(program: &Path) -> Result<String, String> {
-    let output = Command::new(program).arg("--version").output();
+pub fn version(program: &Path, cache: CacheTime) -> Result<String, String> {
+    let output = Command::new(program)
+        .arg("--version")
+        .env_clear()
+        .envs(environment(cache))
+        .output();
     let output = output.map_err(|error| format!("cannot start {}: {error}", program.display()))?;
     let text = String::from_utf8_lossy(&output.stdout);
     let version = text.split_whitespace().next();
@@ -415,13 +519,14 @@ mod tests {
         Options {
             program,
             model: "a-model",
+            effort: Effort::Xhigh,
             system: "the system prompt",
             message: "the message",
             session,
             configuration: Path::new("/configuration.json"),
             folder: Path::new("/"),
             cache: CacheTime::FiveMinutes,
-            dollars: None,
+            dollars: 0.5,
         }
     }
 
@@ -504,6 +609,12 @@ mod tests {
     }
 
     #[test]
+    fn usage_accepts_the_observed_subscription_answer() {
+        let program = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/claude.sh"));
+        assert_eq!(check_usage(program, CacheTime::FiveMinutes), Ok(()));
+    }
+
+    #[test]
     fn a_continued_session_gets_all_options_again() {
         let first = arguments(None);
         for (option, value) in [
@@ -518,6 +629,7 @@ mod tests {
             ("--mcp-config", "/configuration.json"),
             ("--system-prompt", "the system prompt"),
             ("--model", "a-model"),
+            ("--effort", "xhigh"),
         ] {
             let place = first.iter().position(|part| part == option).unwrap();
             assert_eq!(first[place + 1], value, "{option}");
@@ -536,16 +648,22 @@ mod tests {
     }
 
     #[test]
-    fn a_process_has_a_limit_in_dollars_only_if_it_is_set() {
-        assert!(!arguments(None).contains(&"--max-budget-usd".into()));
-        let mut options = options(Path::new("claude"), None);
-        options.dollars = Some(0.1);
-        let command = options.command();
-        let arguments: Vec<_> = command.get_args().collect();
-        let place = arguments
-            .iter()
-            .position(|part| *part == "--max-budget-usd");
-        assert_eq!(arguments[place.unwrap() + 1], "0.10");
+    fn a_process_has_a_limit_in_dollars() {
+        for (dollars, expected) in [
+            (0.5, "0.50"),
+            (0.07, "0.07"),
+            (0.0302, "0.04"),
+            (1e-5, "0.01"),
+        ] {
+            let mut options = options(Path::new("claude"), None);
+            options.dollars = dollars;
+            let command = options.command();
+            let arguments: Vec<_> = command.get_args().collect();
+            let place = arguments
+                .iter()
+                .position(|part| *part == "--max-budget-usd");
+            assert_eq!(arguments[place.unwrap() + 1], expected);
+        }
     }
 
     /// Something that the program started stays in its group, or leaves it, and keeps its
@@ -657,8 +775,7 @@ mod tests {
             );
         }
         assert!(!text.contains("CLAUDE_AUTO_BACKGROUND_TASKS"));
-        let passed = passed_names();
-        assert!(passed.contains(&"HTTPS_PROXY".into()) && !passed.contains(&"secret".into()));
-        assert!(passed.iter().all(|name| !KEYS.contains(&&**name)));
+        assert!(set.contains(&"HTTPS_PROXY") && !set.contains(&"secret"));
+        assert!(set.iter().all(|name| !KEYS.contains(name)));
     }
 }

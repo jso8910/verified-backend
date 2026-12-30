@@ -1788,6 +1788,7 @@ fn the_runner_finds_its_own_events_again_and_no_agent_sees_them() {
             model: "secret".into(),
             cache: "secret".into(),
             variables: vec!["secret".into()],
+            settings: None,
         },
         RunnerEvent::Failed {
             agent: "a".into(),

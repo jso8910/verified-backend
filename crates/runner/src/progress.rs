@@ -10,6 +10,9 @@ pub type Place = (usize, usize);
 #[derive(Default)]
 pub struct Progress {
     pub began: Option<Began>,
+    pub budget: Option<f64>,
+    pub budget_raises: Vec<(f64, f64)>,
+    pub budget_stopped: bool,
     /// The entries of each group of each round.
     pub rounds: Vec<Vec<Vec<String>>>,
     groups: BTreeMap<Place, Group>,
@@ -67,6 +70,7 @@ pub struct Agent {
     pub first_message: String,
     pub session: Option<String>,
     pub count: Count,
+    pub silence: u64,
 }
 
 impl Progress {
@@ -82,8 +86,16 @@ impl Progress {
                 version,
                 model,
                 cache,
+                settings,
                 ..
             } => {
+                if let Some(settings) = settings {
+                    self.budget = Some(settings.budget);
+                    if let Some(previous) = settings.previous_budget {
+                        self.budget_raises.push((previous, settings.budget));
+                        self.budget_stopped = false;
+                    }
+                }
                 self.began = Some(Began {
                     version,
                     model,
@@ -110,6 +122,7 @@ impl Progress {
                     first_message,
                     session: None,
                     count: Count::default(),
+                    silence: 0,
                 };
                 self.agents.insert(agent, new);
             }
@@ -141,6 +154,7 @@ impl Progress {
             RunnerEvent::Failed { agent, .. } => {
                 if let Some(group) = self.group_of(&agent) {
                     group.failures += 1;
+                    group.agent = None;
                 }
             }
             RunnerEvent::GroupEnded { round, group, .. } => {
@@ -155,8 +169,42 @@ impl Progress {
             RunnerEvent::Compared { is_possible, .. } => {
                 self.wrong_ends += usize::from(!is_possible);
             }
+            RunnerEvent::Silence {
+                agent,
+                milliseconds,
+            } => {
+                if let Some(agent) = self.agents.get_mut(&agent) {
+                    agent.silence = agent.silence.max(milliseconds);
+                }
+            }
+            RunnerEvent::BudgetStopped => self.budget_stopped = true,
             RunnerEvent::Message { .. } | RunnerEvent::Stopped { .. } => {}
         }
+    }
+
+    /// The CLI still requires the recorded budget. Only a separate, explicit raise can
+    /// change it, and only after a budget stop.
+    pub fn budget_for_resume(
+        &self,
+        budget: f64,
+        raise_to: Option<f64>,
+    ) -> Result<(f64, Option<f64>), String> {
+        let old = self.budget.unwrap_or(budget);
+        if budget != old {
+            return Err(format!(
+                "--budget must match the recorded budget of {old}. Use --raise-budget-to to raise it"
+            ));
+        }
+        let Some(new) = raise_to else {
+            return Ok((old, None));
+        };
+        if !self.budget_stopped {
+            return Err("only a run stopped by its budget can use --raise-budget-to".into());
+        }
+        if !new.is_finite() || new <= old {
+            return Err(format!("--raise-budget-to must be greater than {old}"));
+        }
+        Ok((new, Some(old)))
     }
 
     fn group_of(&mut self, agent: &str) -> Option<&mut Group> {
@@ -168,8 +216,8 @@ impl Progress {
         self.groups.get(&place).cloned().unwrap_or_default()
     }
 
-    pub fn agent(&self, name: &str) -> Agent {
-        self.agents[name].clone()
+    pub fn agent(&self, name: &str) -> &Agent {
+        &self.agents[name]
     }
 
     /// The groups of the last round that still need an agent.
@@ -207,16 +255,87 @@ impl Progress {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_cache_of_one_hour_costs_more_to_write_but_is_written_less_often() {
-        let agent = |name: &str, round| RunnerEvent::Agent {
+    fn agent(name: &str, round: usize) -> RunnerEvent {
+        RunnerEvent::Agent {
             agent: name.into(),
             round,
             group: 0,
             system: String::new(),
             first_message: String::new(),
             tools: String::new(),
+        }
+    }
+
+    #[test]
+    fn failed_agents_leave_the_group_without_a_session() {
+        let progress = Progress::new(&[
+            agent("first", 0),
+            RunnerEvent::Session {
+                agent: "first".into(),
+                session: "old".into(),
+            },
+            RunnerEvent::Failed {
+                agent: "first".into(),
+                reason: "crash".into(),
+            },
+        ]);
+        let group = progress.group((0, 0));
+        assert_eq!(group.failures, 1);
+        assert!(group.agent.is_none());
+        assert!(!group.is_ended);
+    }
+
+    #[test]
+    fn the_token_total_includes_every_agents_unfinished_answer() {
+        let mut events = vec![agent("a", 0), agent("b", 0)];
+        for (agent, characters) in [("a", 30), ("b", 60)] {
+            let mut counter = crate::tokens::Counter::default();
+            counter.begin("answer", Tokens::default(), 0);
+            counter.part(characters);
+            events.push(RunnerEvent::Tokens {
+                agent: agent.into(),
+                count: counter.count(),
+            });
+        }
+        let progress = Progress::new(&events);
+        assert_eq!(progress.tokens(|_| true).output, 30);
+    }
+
+    #[test]
+    fn only_an_explicit_raise_can_change_a_used_budget() {
+        let mut progress = Progress {
+            budget: Some(100.0),
+            ..Progress::default()
         };
+        assert!(progress.budget_for_resume(100.0, Some(200.0)).is_err());
+        progress.add(&RunnerEvent::BudgetStopped);
+        assert_eq!(progress.budget_for_resume(100.0, None), Ok((100.0, None)));
+        assert!(progress.budget_for_resume(200.0, None).is_err());
+        for too_little in [50.0, 100.0] {
+            assert!(progress.budget_for_resume(100.0, Some(too_little)).is_err());
+        }
+        assert_eq!(
+            progress.budget_for_resume(100.0, Some(200.0)),
+            Ok((200.0, Some(100.0)))
+        );
+        progress.add(&RunnerEvent::Began {
+            version: "1".into(),
+            model: "model".into(),
+            cache: "5m".into(),
+            variables: vec![],
+            settings: Some(harness::log::RunnerSettings {
+                budget: 200.0,
+                previous_budget: Some(100.0),
+                options: serde_json::Value::Null,
+            }),
+        });
+        assert!(!progress.budget_stopped);
+        assert_eq!(progress.budget_raises, [(100.0, 200.0)]);
+        assert_eq!(progress.budget_for_resume(200.0, None), Ok((200.0, None)));
+    }
+
+    #[test]
+    fn a_cache_of_one_hour_costs_more_to_write_but_is_written_less_often() {
         let tokens = |name: &str, cache_write_5_minutes| RunnerEvent::Tokens {
             agent: name.into(),
             count: Count {

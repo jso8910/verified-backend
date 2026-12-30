@@ -5,6 +5,19 @@ if [ "$1" = --version ]; then
     echo "1.2.3 (Claude Code)"
     exit
 fi
+if [ "$1" = -p ] && [ "$2" = /usage ]; then
+    [ "$#" -eq 2 ] || exit 99
+    usage=$(dirname "$0")/usage.sh
+    if [ -e "$usage" ]; then
+        . "$usage"
+    else
+        echo 'You are currently using your subscription to power your Claude Code usage'
+        echo
+        echo 'Current session: 3% used · 23m of 5h · resets Dec 30, 2pm (America/Chicago)'
+        echo 'Current week (all models): 56% used · day 7 of 7 · resets Dec 31, 9am (America/Chicago)'
+    fi
+    exit
+fi
 for argument; do
     case $previous in
     --mcp-config) configuration=$argument ;;
