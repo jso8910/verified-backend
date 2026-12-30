@@ -1141,6 +1141,11 @@ Committed directly to main:
 - 29 December 2026, about 21:20: **a second way to prove a wrong rule,** found by the agent that corrects the first one. One instruction overwrites a fixed register with another value and also reads it. The prover, the random tester and LLVM treat this differently. The coordinator confirmed it by reading the code, and asked Q170. [Such rules will be refused](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it). The prover on main says "proved" for three rules of this form. None of the 621 hand-written rules on main has it, checked with the model.
 - 29 December 2026, about 21:35: **a third way to prove a wrong rule,** found by the reviewer of the first correction, also on main ([known gaps](trust.md#5-known-gaps-today)). The prover takes a fixed register as still in use after the compiler has copied it. The coordinator confirmed it by reading the code. No hand-written rule has this form. All three mistakes come from the same part of the prover, which says where values are before an instruction. So that part is now described completely first, and then compared with the code.
 - 29 December 2026: the numbers of random calls for undefined values belong to three different runs of the review of #36, all on RV32IM and without a wrong result: 2,160 calls with vector indexes, 7,680 calls of functions with many other operations, and 21,600 calls of functions without vectors, with a set of 57 rules. [What is trusted](trust.md#3-what-a-proof-assumes-about-the-compiler) has the last one.
+- 29 December 2026: **what made the evening slow, and what helped.** From about 22:00, the 16 processors were the limit, with a load of 50 to 60 and up to 14 agents.
+  - One new test program took 4.7 GB with 16 solvers at once. Everything beside the queue has a common limit now (6 processors, 8 GB), and the two normal places of the queue get four times as much weight.
+  - Every new worktree compiled the same libraries again. A finished copy brings the first build of `cli` from 156 to 35 seconds.
+  - Deliberate mistakes that need only the tests of one crate no longer use the queue.
+  - Units start on top of a finished branch instead of after its merge. This holds for the stored proofs, the search for rules, the new order of rules, whole numbers, and the join of the server.
 
 ## 7. Summaries
 
