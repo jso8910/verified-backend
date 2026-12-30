@@ -835,6 +835,22 @@ The first small test with a real LLM. The designer's own message in this chat, 3
 
 > You may start the first small test with a real LLM without asking me again, if it is ready before 9:00 on 30 December. Conditions: only Haiku 5.5, only toymin, at most 1 dollar at API prices for everything together, and only after the review of B2, the corrections of the prover and those for wrong programs are merged. This includes the two small tests of B5. For settings that I haven't decided, use your recommendations for this test only, and list them for me afterwards. If it isn't ready by 9:00, ask me first. Full runs and other models are not included.
 
+### Cheaper agents
+
+Passed on by vb-advisor (30 December 2026, about 2:02), after the designer had seen the five points and their numbers:
+
+> send vb build the 5 points
+
+They hold for new agents. Nobody is interrupted for them.
+
+1. **Read only what is needed.** Each task names the exact sections, functions and files. The goal is at most about 50,000 tokens before an agent starts to work.
+2. **Large tasks are split into pieces,** for one agent after the other on the same branch, each with a short handover. Only large tasks, and never in the middle of a difficult error.
+3. **Complete tests and the review come once, at the end of the whole task.** While working, a piece runs only the tests of what it changes. What must pass before a merge stays the same.
+4. **Reports have at most about 150 words.** Details go into a file, and the report names it.
+5. **After phase A,** conversations are summarized at 200,000 tokens instead of about 366,000 (the setting `autoCompactWindow`). Not before, and not in the middle of a merge.
+
+**Used since 02:05 on 30 December 2026.** vb-advisor compares agents that start after this with earlier ones. Not in git, in `target/agent-tasks`: `rules/all.md` for everybody, `rules/writing.md`, `rules/tests.md` and `rules/review.md` for those who need them, and `section.py`, which prints single sections of a long document.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
