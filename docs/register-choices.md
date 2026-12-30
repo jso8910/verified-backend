@@ -112,11 +112,11 @@ That this page is right about LLVM. It comes from reading, and no test compares 
 
 ### Every choice of registers
 
-`cargo test -p rules --test choices` compares the prover with this page, for about 2,400 rules that the rule check accepts. It must find each kind of mistake that the prover has had, and `former_mistakes_are_wrong` checks that the list has a rule for each one which is wrong for no other reason. It also fails if the prover gives no answer about a rule, and if the numbers of right, wrong and refused rules change. The complete list has 349,361 rules, and takes about 7 hours of processor time:
+`cargo test -p rules --test choices` compares the prover with this page, for about 2,400 rules that the rule check accepts. It must find each kind of mistake that the prover has had, and `former_mistakes_are_wrong` checks that the list has a rule for each one which is wrong for no other reason. It also fails if the prover gives no answer about a rule, and if the numbers of right, wrong and refused rules change. The complete list has 363,185 rules, and takes about 8 hours of processor time:
 
 `DOMAINS=0 RIGHT=10 VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test choices all_short_rules -- --ignored --nocapture`
 
-With `DOMAINS=1`, it also asks about each pattern only for equal and only for different inputs. That is 2,365,139 rules, and has not run completely. `THREADS=8` uses more threads, and `PART=0/2` and `PART=1/2` are the two halves of a list. The test prints every wrong proof at once, and how far it is. `STEP=199` takes all rules of one instruction, but only every 199th program of two. `RIGHT=10` asks the prover about every wrong rule, but only about every tenth right one, because only a wrong one can show a wrong proof. The test prints how many it asked. `EXAMPLES=100` prints more examples of each kind.
+With `DOMAINS=1`, it also asks about each pattern only for equal and only for different inputs. That is 2,435,379 rules, and has not run completely. `THREADS=8` uses more threads, and `PART=0/2` and `PART=1/2` are the two halves of a list. The test prints every wrong proof at once, and how far it is. `STEP=199` takes all rules of one instruction, but only every 199th program of two. `RIGHT=10` asks the prover about every wrong rule, but only about every tenth right one, because only a wrong one can show a wrong proof. The test prints how many it asked. `EXAMPLES=100` prints more examples of each kind.
 
 The test uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operands and values of two bits. Its instructions do something else if one certain register is named, or if two operands are one register.
 
@@ -126,18 +126,18 @@ The test uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operan
 
 **These numbers are older than the correction of point 7** (a copy of a fixed register can move up). The short list has the same numbers with it.
 
-**The complete list on the prover of 5aa32ea,** on 30 December 2026 with `DOMAINS=0 RIGHT=10`, in two halves of 8 threads and 29 minutes each. **No rule that it proved is wrong,** no proof ended without a decision, and the generator allowed no choice that this page excludes:
+**The complete list on the prover of 409b657,** on 30 December 2026 with `DOMAINS=0 RIGHT=10`, in two halves of 8 threads and 31 minutes each. **No rule that it proved is wrong,** no proof ended without a decision, and the generator allowed no choice that this page excludes:
 
 | Rules | Number |
 |---|---|
-| All | 349,361 |
-| The rule check refuses them | 155,906 |
-| Wrong, also for the prover | 105,686 |
-| Right only because they become a pseudo-instruction. The prover refuses them. | 2,578 |
-| Unsupported, or the prover says that they can never apply | 900 |
-| Right. **The prover was asked about 8,422 of them.** | 84,310 |
+| All | 363,185 |
+| The rule check refuses them | 159,598 |
+| Wrong, also for the prover | 112,356 |
+| Right only because they become a pseudo-instruction. The prover refuses them. | 2,876 |
+| Unsupported, or the prover says that they can never apply | 1,726 |
+| Right. **The prover was asked about 8,657 of them.** | 86,653 |
 
-Of those 8,422, it proved 7,750. It called 653 wrong: 228 because one value can be in two registers, and 425 because it lets a value be where this page says that LLVM never puts it. It gave no answer for the other 19, which are also among the 900.
+Of those 8,657, it proved 8,023. It called 610 wrong: 203 because one value can be in two registers, and 407 because it lets a value be where this page says that LLVM never puts it. It gave no answer for the other 24, which are also among the 1,726.
 
 **What the short list finds in older versions of the prover,** on 30 December 2026, before `ign_sp` and `cmp_sp` were added. The numbers are rules that it proved although they are wrong:
 
