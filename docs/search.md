@@ -116,7 +116,8 @@ No solver and no random tester can look at each. So pairs are sorted out by resu
 
 1. **Each first instruction runs once for each input.** First instructions with the same results for all inputs form one group. They stay in a list, because equal results for a few inputs are no proof.
 2. **Each second instruction runs once for each result that a first one can have**, one input after the other. After each input, only groups remain that still agree with some pattern. So most of the groups are never looked at one by one.
-3. **For each group that agrees with a pattern for every input,** every pair in it becomes a candidate.
+3. **For each group that agrees with a pattern for every input,** every pair in it is a match.
+4. **Matches for patterns with a constant are compared again** (`compare_again` in `pairs.rs`). A pair that applies to only a few constants has met only a few inputs, and can agree by chance. It runs with the same constants and other values in the registers, until it has met about 128 inputs or all of these values. This leaves out only pairs that are wrong for an input, and the rest become candidates.
 
 `code.rs` runs one instruction for 32 inputs at once. The evaluator of `isa-spec` would be too slow. A test compares both for every form of every ISA.
 
