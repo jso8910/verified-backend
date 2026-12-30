@@ -22,7 +22,7 @@ use prover::{Answer, Decision};
 use rules::{Rule, RuleSet};
 use serde::{Deserialize, Serialize};
 
-use crate::log::{Event, Line, Log};
+use crate::log::{Contradiction, Event, Line, Log};
 
 /// A rule that the prover has proved, for this target.
 #[derive(Clone)]
@@ -44,6 +44,8 @@ pub enum NotProved {
     Unsupported(String),
     /// There is no answer, for example because the prover failed.
     Error(String),
+    /// Random inputs and the solver cannot both be right. The run stops then.
+    Contradicted(String),
 }
 
 impl fmt::Display for NotProved {
@@ -53,6 +55,7 @@ impl fmt::Display for NotProved {
             Self::Unknown(text) => ("unknown", text),
             Self::Unsupported(text) => ("unsupported", text),
             Self::Error(text) => ("error", text),
+            Self::Contradicted(text) => ("contradiction", text),
         };
         write!(f, "{kind}: {text}")
     }
@@ -63,9 +66,21 @@ impl fmt::Display for NotProved {
 pub enum NotAgain {
     /// Trying again later can help.
     Unproved(String),
-    /// A proved rule is wrong, so the prover or the log has a serious mistake. Nobody
-    /// may try again.
-    Wrong(String),
+    /// The prover or the log has a serious mistake. Nobody may try again.
+    Wrong(Contradiction),
+}
+
+/// What the designer hears if random inputs and the solver contradict each other about
+/// the rule with this text.
+pub fn contradiction(name: &str, rule: &str, both: &str) -> Contradiction {
+    Contradiction {
+        reason: format!(
+            "SERIOUS MISTAKE: two answers about the rule `{name}` contradict each other. The run \
+             stops, and must not continue. Do not try again, and tell the designer. The answers: \
+             {both}"
+        ),
+        rule: rule.into(),
+    }
 }
 
 /// Proves a rule again that was proved before. Only if the time runs out, it tries again
@@ -73,6 +88,7 @@ pub enum NotAgain {
 fn prove_again<'m>(
     limit: Duration,
     name: &str,
+    text: &str,
     prove: impl Fn(Duration) -> Result<ProvedRule<'m>, NotProved>,
 ) -> Result<ProvedRule<'m>, NotAgain> {
     let mut factor = 1;
@@ -81,11 +97,16 @@ fn prove_again<'m>(
             Ok(rule) => return Ok(rule),
             Err(NotProved::Unknown(_)) if factor < 4 => factor *= 2,
             Err(NotProved::Wrong(example)) => {
-                return Err(NotAgain::Wrong(format!(
+                let reason = format!(
                     "SERIOUS MISTAKE: the rule `{name}` was proved before, and now there is an \
                      example for which it is wrong. The prover is wrong, or somebody changed the \
                      log. Do not try again, and tell the designer. The example: {example}"
-                )));
+                );
+                let rule = text.into();
+                return Err(NotAgain::Wrong(Contradiction { reason, rule }));
+            }
+            Err(NotProved::Contradicted(both)) => {
+                return Err(NotAgain::Wrong(contradiction(name, text, &both)));
             }
             Err(why) => {
                 return Err(NotAgain::Unproved(format!(
@@ -142,6 +163,7 @@ fn prove_with<'m>(
         Ok(Answer::Wrong(example)) => Err(NotProved::Wrong(example)),
         Ok(Answer::Unknown(reason)) => Err(NotProved::Unknown(reason)),
         Ok(Answer::Unsupported(reason)) => Err(NotProved::Unsupported(reason)),
+        Err(error) if prover::is_contradiction(&error) => Err(NotProved::Contradicted(error)),
         Err(error) => Err(NotProved::Error(error)),
     };
     (result, tested)
@@ -229,7 +251,7 @@ impl<'m> Rules<'m> {
         }
         let mut rules = Self::new(model);
         for (name, text, number) in texts {
-            let rule = prove_again(limit, &name, |limit| prove(model, &text, limit).0)?;
+            let rule = prove_again(limit, &name, &text, |limit| prove(model, &text, limit).0)?;
             let added = rules.replace(number, &[], vec![rule]);
             added.map_err(NotAgain::Unproved)?;
         }
@@ -242,7 +264,7 @@ impl<'m> Rules<'m> {
         let mut texts = vec![];
         for Accepted { rule, .. } in &self.rules {
             let prove = |limit| prove(self.model, &rule.text, limit).0;
-            texts.push(prove_again(limit, &rule.rule.name, prove)?.text);
+            texts.push(prove_again(limit, &rule.rule.name, &rule.text, prove)?.text);
         }
         Ok(texts.join("\n\n") + "\n")
     }
@@ -386,11 +408,15 @@ mod tests {
         let unsupported = Some(NotProved::Unsupported(text()));
         assert_eq!(answer(Ok(Answer::Unsupported(text()))), unsupported);
         assert_eq!(answer(Err(text())), Some(NotProved::Error(text())));
+        let both = "one is wrong, so the random tester or the prover has a mistake".to_owned();
+        let contradicted = Some(NotProved::Contradicted(both.clone()));
+        assert_eq!(answer(Err(both)), contradicted);
         for (why, reason) in [
             (NotProved::Wrong(text()), Reason::Wrong),
             (NotProved::Unknown(text()), Reason::Unknown),
             (NotProved::Unsupported(text()), Reason::Unsupported),
             (NotProved::Error(text()), Reason::ProofError),
+            (NotProved::Contradicted(text()), Reason::ProofError),
         ] {
             assert_eq!(Reason::from(&why), reason);
         }
@@ -506,9 +532,10 @@ mod tests {
         let Some(NotAgain::Wrong(error)) = restore(&[ADD, WRONG], LIMIT) else {
             panic!("a wrong rule is a serious mistake");
         };
+        assert_eq!(error.rule, WRONG);
         assert!(
-            error.starts_with("SERIOUS MISTAKE: the rule `or`"),
-            "{error}"
+            error.reason.starts_with("SERIOUS MISTAKE: the rule `or`"),
+            "{error:?}"
         );
 
         let mut rules = Rules::new(model);
@@ -526,7 +553,7 @@ mod tests {
         let second = Duration::from_secs(1);
         let try_until = |enough: u64, why: fn(String) -> NotProved| {
             let limits = RefCell::new(vec![]);
-            let rule = prove_again(second, "add", |limit| {
+            let rule = prove_again(second, "add", ADD, |limit| {
                 limits.borrow_mut().push(limit.as_secs());
                 match limit.as_secs() >= enough {
                     true => Ok(proved(model, ADD)),
@@ -539,8 +566,11 @@ mod tests {
         assert_eq!(try_until(3, NotProved::Unknown), (None, vec![1, 2, 4]));
         let (error, limits) = try_until(5, NotProved::Unknown);
         assert!(matches!(error, Some(NotAgain::Unproved(_))) && limits == [1, 2, 4]);
-        let (error, limits) = try_until(2, NotProved::Wrong);
-        assert!(matches!(error, Some(NotAgain::Wrong(_))) && limits == [1]);
+        for why in [NotProved::Wrong, NotProved::Contradicted] {
+            let (error, limits) = try_until(2, why);
+            assert!(matches!(error, Some(NotAgain::Wrong(why)) if why.rule == ADD));
+            assert_eq!(limits, [1]);
+        }
         for why in [NotProved::Error, NotProved::Unsupported] {
             let (error, limits) = try_until(2, why);
             assert!(matches!(error, Some(NotAgain::Unproved(_))) && limits == [1]);

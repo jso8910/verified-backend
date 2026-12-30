@@ -441,6 +441,33 @@ mod tests {
         });
     }
 
+    /// Not even if its agents used tokens in the meantime.
+    #[test]
+    fn a_run_with_a_contradiction_does_not_continue() {
+        with_job("contradiction", |job| {
+            let times = Cell::new(0);
+            let outcome = job.finish_with(new_run(job), |run| {
+                times.set(times.get() + 1);
+                use_tokens(run, times.get());
+                let path = job.logs.join(job.name).join("log.jsonl");
+                let mut log = fs::read_to_string(&path).unwrap();
+                let why = json!({ "reason": "both answers", "rule": "select x" });
+                let line = json!({
+                    "number": log.lines().count(),
+                    "milliseconds": 0,
+                    "event": { "contradicted": why },
+                });
+                log += &format!("{line}\n");
+                fs::write(path, log).unwrap();
+                Ok(Err(Stop::Run("both answers".into())))
+            });
+            assert_eq!(outcome.unwrap_err(), "both answers");
+            assert_eq!(times.get(), 1);
+            assert!(!job.rules.exists());
+            assert_eq!(job.resume_run().err().unwrap(), "both answers");
+        });
+    }
+
     #[test]
     fn a_panic_in_the_thread_of_one_agent_stops_the_others() {
         with_job("panic", |job| {

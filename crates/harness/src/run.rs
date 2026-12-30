@@ -19,8 +19,10 @@ use serde_json::Value;
 
 use crate::{
     instructions::Catalog,
-    log::{Event, Line, Log, Notes, Proof, Reason, RunnerEvent},
-    proved::{NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove},
+    log::{Contradiction, Event, Line, Log, Notes, Proof, Reason, RunnerEvent},
+    proved::{
+        NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview, prove,
+    },
     review::{differences, missing, objections, review},
     tools::{
         Answer, Attempt, Call, Changed, CheckArguments, Checked, CurrentRule, EntryDetails,
@@ -78,6 +80,9 @@ pub struct Run<'m> {
     /// What a test does when a call reaches this place, once.
     #[cfg(test)]
     hook: Mutex<Option<(Step, tests::Hook<'m>)>>,
+    /// The name of a rule about which a test lets two answers contradict each other.
+    #[cfg(test)]
+    contradicts: Mutex<Option<String>>,
     state: Mutex<State<'m>>,
 }
 
@@ -107,7 +112,7 @@ struct State<'m> {
 enum End {
     /// Its rules are fixed. Everybody can still look at them.
     Finished,
-    /// See [`Event::Contradicted`].
+    /// See [`Event::Contradicted`]. With its reason.
     Contradicted(String),
 }
 
@@ -175,8 +180,8 @@ impl<'m> Run<'m> {
             _ => return Err(format!("the run {name} has not started")),
         }
         for line in &lines {
-            if let Event::Contradicted { reason } = &line.event {
-                return Err(reason.clone());
+            if let Event::Contradicted(why) = &line.event {
+                return Err(why.reason.clone());
             }
         }
         let rules = Rules::restore(model, &lines, settings.proof_limit);
@@ -229,6 +234,8 @@ impl<'m> Run<'m> {
             calls: Mutex::default(),
             #[cfg(test)]
             hook: Mutex::default(),
+            #[cfg(test)]
+            contradicts: Mutex::default(),
             state: Mutex::new(State {
                 log,
                 rules,
@@ -374,7 +381,8 @@ impl<'m> Run<'m> {
             Ok(answer) => Ok(serde_json::to_value(answer).map_err(|error| error.to_string())?),
             Err(error) => Err(error.clone()),
         };
-        self.state()?.record(
+        // Also if the run has stopped in the meantime.
+        self.locked()?.record(
             self.model,
             Event::Answered {
                 call: number,
@@ -452,11 +460,16 @@ impl<'m> Run<'m> {
         let _ = step;
     }
 
-    fn state(&self) -> Result<MutexGuard<'_, State<'m>>, String> {
+    /// The state, whether the run goes on or not.
+    fn locked(&self) -> Result<MutexGuard<'_, State<'m>>, String> {
         // After a crash in the middle of a change, only the log is right.
         let state = self.state.lock();
-        let state =
-            state.map_err(|_| "the tool crashed, so the run must be continued again".to_owned())?;
+        state.map_err(|_| "the tool crashed, so the run must be continued again".into())
+    }
+
+    /// The state of a run that nobody has to look at first.
+    fn state(&self) -> Result<MutexGuard<'_, State<'m>>, String> {
+        let state = self.locked()?;
         match &state.history.end {
             Some(End::Contradicted(reason)) => Err(reason.clone()),
             _ => Ok(state),
@@ -476,8 +489,8 @@ impl<'m> Run<'m> {
         let text = match text {
             Ok(text) => text,
             Err(why) => {
-                if let NotAgain::Wrong(reason) = &why {
-                    state.history.end = Some(End::Contradicted(reason.clone()));
+                if let NotAgain::Wrong(why) = &why {
+                    state.history.end = Some(End::Contradicted(why.reason.clone()));
                 }
                 return Err(not_again(&mut state.log, why));
             }
@@ -537,7 +550,7 @@ impl<'m> Run<'m> {
 
     fn check(&self, text: &str, proofs: &mut Vec<Proof>) -> Result<Answer, String> {
         let rules = self.read(text).map_err(|(_, error)| error)?;
-        let results = self.prove_all(&rules, proofs);
+        let results = self.prove_all(&rules, proofs)?;
         let problems = results.into_iter().map(Result::err);
         Ok(Answer::Check(Checked {
             rules: results_of(proofs, problems),
@@ -547,24 +560,50 @@ impl<'m> Run<'m> {
     }
 
     /// Proves each rule, also after one that is not proved, so that the agent hears
-    /// about all of them.
+    /// about all of them. If two answers contradict each other, the whole run stops, and
+    /// nobody uses any of these rules.
     fn prove_all(
         &self,
         rules: &[(String, Rule)],
         proofs: &mut Vec<Proof>,
-    ) -> Vec<Result<ProvedRule<'m>, NotProved>> {
+    ) -> Result<Vec<Result<ProvedRule<'m>, NotProved>>, String> {
         let results = rules.iter().map(|(text, rule)| {
             let start = Instant::now();
             let (result, tested) = prove(self.model, text, self.settings.proof_limit);
+            #[cfg(test)]
+            let result = match self.contradicts.lock().unwrap().as_deref() {
+                Some(name) if name == rule.name => {
+                    Err(NotProved::Contradicted("both answers".into()))
+                }
+                _ => result,
+            };
             proofs.push(Proof {
                 rule: rule.name.clone(),
                 milliseconds: start.elapsed().as_millis() as u64,
                 tested,
                 hidden_steps: vec![],
             });
-            result
+            match result {
+                Err(NotProved::Contradicted(both)) => {
+                    Err(self.stop(contradiction(&rule.name, text, &both)))
+                }
+                result => Ok(result),
+            }
         });
         results.collect()
+    }
+
+    /// Ends the run without its result, because the prover may have a mistake. Returns
+    /// what everybody gets as an answer from now on.
+    fn stop(&self, why: Contradiction) -> String {
+        match self.locked() {
+            Ok(mut state) => {
+                state.history.end = Some(End::Contradicted(why.reason.clone()));
+                not_again(&mut state.log, NotAgain::Wrong(why))
+            }
+            // The run has to be continued. The rule is not in it, whatever happens then.
+            Err(error) => format!("{}. Also, {error}", why.reason),
+        }
     }
 
     /// The rules that are wrong for random inputs, with a line for the log for each.
@@ -611,9 +650,9 @@ impl<'m> Run<'m> {
         let mut is_tested = false;
         loop {
             let (rules, before, own) = {
-                let state = self.state()?;
-                if state.has_ended() {
-                    return refuse(notes, vec![(Reason::Ended, HAS_ENDED.into())]);
+                let state = self.locked()?;
+                if let Some(why) = state.why_ended() {
+                    return refuse(notes, vec![(Reason::Ended, why)]);
                 }
                 let own = state.history.agents.get(agent).cloned();
                 (state.rules.clone(), Arc::clone(&state.list), own)
@@ -711,6 +750,9 @@ impl<'m> Run<'m> {
                 Some(rules) => rules.clone(),
                 None => {
                     let results = self.prove_all(&added, &mut notes.proofs);
+                    let results = results.inspect_err(|_| {
+                        notes.refused.insert(Reason::ProofError);
+                    })?;
                     if results.iter().any(Result::is_err) {
                         let problems = results.iter().filter_map(|result| result.as_ref().err());
                         notes.refused.extend(problems.map(Reason::from));
@@ -743,10 +785,10 @@ impl<'m> Run<'m> {
             });
             let after = Arc::new(after);
             self.reach(Step::Proved);
-            let mut state = self.state()?;
+            let mut state = self.locked()?;
             // It can end during the proofs, and then its rules are written already.
-            if state.has_ended() {
-                return refuse(notes, vec![(Reason::Ended, HAS_ENDED.into())]);
+            if let Some(why) = state.why_ended() {
+                return refuse(notes, vec![(Reason::Ended, why)]);
             }
             self.reach(Step::Locked);
             let State {
@@ -856,10 +898,9 @@ fn current(view: View) -> CurrentRule {
 fn not_again(log: &mut Log, why: NotAgain) -> String {
     match why {
         NotAgain::Unproved(reason) => reason,
-        NotAgain::Wrong(reason) => {
-            let written = log.append(Event::Contradicted {
-                reason: reason.clone(),
-            });
+        NotAgain::Wrong(why) => {
+            let reason = why.reason.clone();
+            let written = log.append(Event::Contradicted(why));
             match written {
                 Ok(_) => reason,
                 Err(error) => format!("{reason}. Also, {error}"),
@@ -907,9 +948,12 @@ impl State<'_> {
         Ok(number)
     }
 
-    /// Whether the rules are fixed.
-    fn has_ended(&self) -> bool {
-        matches!(self.history.end, Some(End::Finished))
+    /// Why the rules cannot change any more, if they cannot.
+    fn why_ended(&self) -> Option<String> {
+        self.history.end.as_ref().map(|end| match end {
+            End::Finished => HAS_ENDED.into(),
+            End::Contradicted(reason) => reason.clone(),
+        })
     }
 
     fn entry(&self, name: &str) -> Result<&rules::work_list::Entry, String> {
@@ -1151,6 +1195,77 @@ mod tests {
             run.finish(&rules).unwrap();
             let file = rules.join("toymin").join(RUN).join("toymin.rules");
             assert_eq!(fs::read_to_string(file).unwrap(), text);
+        }
+    }
+
+    /// Then nobody can trust the prover, so nothing is added any more, not even what was
+    /// proved at the same time.
+    #[test]
+    fn a_contradiction_stops_the_run() {
+        let model = model("toymin");
+        for tool in ["submit_rule", "check"] {
+            let folder = folder(&format!("contradiction-{tool}"));
+            let rules = folder.join("rules");
+            let settings = Settings::new(LIMIT);
+            let run = Run::start(model, &folder, RUN, settings.clone()).unwrap();
+            run.assign("a", &["`add`", "`sub`", "`or`"].map(String::from))
+                .unwrap();
+            submit(&run, "add", "ADD").unwrap();
+            *run.contradicts.lock().unwrap() = Some("or".into());
+            let own = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
+            let sub = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+            let both = json!({ "rules": format!("{sub}\n{own}") });
+            // It happens while another call is ready to change the rules.
+            let (sender, stopped) = std::sync::mpsc::channel();
+            at(&run, Step::Proved, move |run| {
+                sender.send(run.call_json("a", tool, &both)).unwrap();
+            });
+            let Ok(Answer::Change(late)) = submit(&run, "sub", "SUB") else {
+                panic!("a refusal is no error");
+            };
+            let error = stopped.recv().unwrap().unwrap_err();
+            for part in [
+                "SERIOUS MISTAKE",
+                "`or`",
+                "both answers",
+                "tell the designer",
+            ] {
+                assert!(error.contains(part), "{error}");
+            }
+            assert_eq!((late.is_done, late.refused), (false, vec![error.clone()]));
+            // Nobody gets anything else from this run.
+            assert_eq!(submit(&run, "sub", "SUB").unwrap_err(), error);
+            assert_eq!(run.finish(&rules).unwrap_err(), error);
+            assert_eq!(run.rules().unwrap_err(), error);
+            assert_eq!(run.record_runner(RunnerEvent::Unpaused).unwrap_err(), error);
+            assert!(!rules.exists());
+            drop(run);
+
+            let refused: &[_] = match tool {
+                "check" => &[],
+                _ => &[Reason::ProofError],
+            };
+            assert_eq!(
+                reasons(&folder),
+                [vec![], refused.to_vec(), vec![Reason::Ended]]
+            );
+            let lines = Log::open(&folder.join(RUN)).unwrap().1;
+            let changes = lines
+                .iter()
+                .filter(|l| matches!(l.event, Event::Changed(_)));
+            assert_eq!(changes.count(), 1);
+            let why: Vec<_> = lines
+                .iter()
+                .filter_map(|line| match &line.event {
+                    Event::Contradicted(why) => Some((&*why.reason, &*why.rule)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(why, [(&*error, own)]);
+            for _ in 0..2 {
+                let again = Run::resume(model, &folder, RUN, settings.clone());
+                assert_eq!(again.err(), Some(error.clone()));
+            }
         }
     }
 

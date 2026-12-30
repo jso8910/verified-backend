@@ -43,6 +43,16 @@ pub enum Answer {
 /// The error of [`prove`] if no inputs fit a rule.
 pub const NEVER: &str = "it can never apply";
 
+/// In every error of [`decide`] that says that random inputs and the solver contradict
+/// each other, and in no other one.
+const CONTRADICTION: &str = "so the random tester or the prover has a mistake";
+
+/// Whether an error of [`decide`] is a [`contradiction`]. Then nobody can trust the
+/// prover any more, and all work must stop.
+pub fn is_contradiction(error: &str) -> bool {
+    error.contains(CONTRADICTION)
+}
+
 /// The answer for a rule, and what the random inputs showed before it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
@@ -92,8 +102,7 @@ fn combine(
             Err(error) => error,
         };
         return Err(format!(
-            "{what}, so the random tester or the prover has a mistake. Random inputs: {shown}. \
-             Solver: {answer}"
+            "{what}, {CONTRADICTION}. Random inputs: {shown}. Solver: {answer}"
         ));
     }
     // The solver may have an answer of its own, however little the inputs show.
@@ -186,8 +195,10 @@ mod tests {
             assert_eq!(combine(tested, wrong), wrong());
             assert_eq!(combine(tested, unsupported), unsupported());
         }
-        for tested in [&Ok(passed(5)), &late(5), &few, &none] {
-            assert_eq!(combine(tested, failed), failed());
+        for tested in [&Ok(passed(5)), &late(5), &few, &none, &stuck] {
+            let error = combine(tested, failed).unwrap_err();
+            assert_eq!(error == "Z3 failed", tested != &stuck);
+            assert!(!is_contradiction(&error), "{error}");
         }
         for tested in [&late(0), &none] {
             assert_eq!(combine(tested, never), never());
@@ -211,6 +222,8 @@ mod tests {
         ] {
             let error = combine(tested, solve).unwrap_err();
             assert!(parts.iter().all(|part| error.contains(part)), "{error}");
+            let is_expected = contradiction(tested, &solve()).is_some();
+            assert_eq!(is_contradiction(&error), is_expected, "{error}");
         }
     }
 }

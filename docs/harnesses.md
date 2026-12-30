@@ -68,7 +68,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `refused` | A call is over a limit. The error that the agent gets and the [reason](#reasons-for-refusals), but not its text. |
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones |
 | `answered` | The agent gets this answer. It also has the time of the call and of each proof, and the [reasons](#reasons-for-refusals) if the call was refused, which the agent does not see. |
-| `contradicted` | A rule that was proved before is wrong. The run never continues. |
+| `contradicted` | Random inputs and the solver contradict each other about a rule, or a rule that was proved before is wrong. With the text of the rule and both answers. The run never continues. |
 | `finished` | The rules are in `rules/`, and never change again |
 
 - A line is on the disk before anybody sees what follows from it. If the program is killed while it writes a line, the next start removes this incomplete line. A call without an answer then gets an error as its answer.
@@ -84,7 +84,9 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 4. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission.
 5. Check that each new rule is for an entry of this agent, or that the submission would be refused without it.
 6. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2, 4 and 5 are repeated, but not the random inputs and the proofs.
-7. Write the change to the log, then make it.
+7. Write the change to the log, then make it. If the run has ended in the meantime, the submission is refused.
+
+**If random inputs and the solver contradict each other about a rule,** in a submission or a `check`, [the prover may have a mistake](decisions.md#random-inputs-and-the-prover). So the whole run stops: no rule is added any more, every call and the end of the run fail with the same message, and the runner stops its agents. The message has both answers, and says that the designer must hear about it. `prover::is_contradiction` recognizes the error.
 
 Steps 4 and 5 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 

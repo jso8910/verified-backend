@@ -75,10 +75,9 @@ pub enum Event {
     },
     /// The rules changed. Only [`crate::proved`] writes this.
     Changed(Change),
-    /// A proved rule turned out to be wrong. The run never continues after this.
-    Contradicted {
-        reason: String,
-    },
+    /// The prover or the random tester has a mistake: they contradict each other, or a
+    /// proved rule turned out to be wrong. The run never continues after this.
+    Contradicted(Contradiction),
     /// The rules are in the folder of finished runs, and do not change any more.
     Finished,
     Answered {
@@ -94,6 +93,15 @@ pub enum Event {
     },
     /// Only the program that starts the agents writes and reads this. No tool shows it.
     Runner(RunnerEvent),
+}
+
+/// Two answers about a rule that cannot both be right.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contradiction {
+    /// For the designer, with both answers.
+    pub reason: String,
+    /// The text of the rule.
+    pub rule: String,
 }
 
 /// What the program that starts the agents has done. It continues from these lines.
@@ -253,7 +261,7 @@ pub enum Reason {
     Unknown,
     /// [`NotProved::Unsupported`].
     Unsupported,
-    /// [`NotProved::Error`].
+    /// [`NotProved::Error`], or [`NotProved::Contradicted`], which also stops the run.
     ProofError,
     /// A rule needs a copy of a register, and no rule makes one that fits.
     MissingCopy,
@@ -288,7 +296,7 @@ impl From<&NotProved> for Reason {
             NotProved::Wrong(_) => Self::Wrong,
             NotProved::Unknown(_) => Self::Unknown,
             NotProved::Unsupported(_) => Self::Unsupported,
-            NotProved::Error(_) => Self::ProofError,
+            NotProved::Error(_) | NotProved::Contradicted(_) => Self::ProofError,
         }
     }
 }
