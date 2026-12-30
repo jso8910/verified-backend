@@ -10,10 +10,8 @@ use std::{
 use isa_abi::Abi;
 use isa_spec::machine::{Endianness, Machine};
 use model::TargetModel;
-use proofs::{
-    Allowed, Answer, Method, Origin, ProofFile, StackPointer, Task, Versions, prove, rule_hash,
-};
-use rules::RuleSet;
+use proofs::{Allowed, Answer, Method, Origin, ProofFile, Task, Versions, prove, rule_hash};
+use rules::{RuleSet, stack_pointer::StackPointer};
 
 const LIMIT: Duration = Duration::from_secs(60);
 const HAND_WRITTEN: Allowed = Allowed {
@@ -21,7 +19,7 @@ const HAND_WRITTEN: Allowed = Allowed {
     unproved: false,
 };
 const UNPROVED: Allowed = Allowed {
-    hand_written: false,
+    hand_written: true,
     unproved: true,
 };
 const PROVED: Answer = Answer::Proved {
@@ -371,7 +369,14 @@ fn only_a_proof_is_stored_as_one() {
             assert!(error.ends_with(&reason), "{error}");
             // Tests may use it, and the generated code says so.
             let note = allow(&read, model, &versions, text, UNPROVED).unwrap();
-            assert!(note.starts_with("UNPROVED: "), "{note}");
+            assert!(note.starts_with("UNPROVED: ") && note.contains("\nHAND-WRITTEN: "));
+            // Each option allows one thing.
+            let only_unproved = Allowed {
+                hand_written: false,
+                ..UNPROVED
+            };
+            let error = allow(&read, model, &versions, text, only_unproved).unwrap_err();
+            assert!(error.contains("needs --allow-hand-written"), "{error}");
         }
     });
 }
@@ -417,7 +422,7 @@ select one_step
             let marks = set.rules.iter().map(|rule| rule.moves_sp.unwrap());
             marks.collect::<Vec<_>>()
         };
-        assert_eq!(marks(&file, HAND_WRITTEN), [true, false, true]);
+        assert_eq!(marks(&file, HAND_WRITTEN), [May, MustNot, May]);
         // The generated code would be the same if the prover answered now.
         let mut marked = parse(model, &rules);
         prover::mark(model, &mut marked, LIMIT).unwrap();
@@ -435,7 +440,7 @@ select one_step
                 stack_pointer: answer,
             };
             assert_eq!(ProofFile::read(&other.to_string()), Ok(other.clone()));
-            assert_eq!(marks(&other, HAND_WRITTEN), [false, false, true]);
+            assert_eq!(marks(&other, HAND_WRITTEN), [Unknown, MustNot, May]);
             // It is asked again, unlike the others.
             let mut asked = vec![];
             let set = parse(model, &rules);
@@ -455,15 +460,11 @@ select one_step
         // Rules without a proof.
         let mut none = file.clone();
         none.entries.clear();
-        let both = Allowed {
-            hand_written: true,
-            unproved: true,
-        };
-        assert_eq!(marks(&none, both), [false, false, true]);
+        assert_eq!(marks(&none, UNPROVED), [Unknown, Unknown, May]);
 
         // An answer that is known before anybody asks would change the question.
         let mut rule = parse(model, &rules).rules.remove(0);
-        for known in [true, false] {
+        for known in [May, MustNot, Unknown] {
             rule.moves_sp = Some(known);
             assert!(rule_hash(model, &rule).is_err());
         }

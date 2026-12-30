@@ -1,9 +1,11 @@
 //! Compares how `Rules.cpp` treats constants with `crates/rules`
 //! for every rule of the target on border and random constants.
-use std::{collections::BTreeSet, fmt::Write, fs, path::Path, time::Duration};
+use std::{collections::BTreeSet, fmt::Write, path::Path};
 
+use cli::rule_files::RuleSource;
 use isa_spec::syntax::AsmInstruction;
 use model::TargetModel;
+use proofs::Allowed;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants, select::operand_value};
 
@@ -13,13 +15,19 @@ const RANDOM_PER_RULE: usize = 200;
 
 /// The rules that the target was generated with.
 pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../../tests/unproved-rules/{isa}.rules"));
-    let text =
-        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-    let mut set = RuleSet::parse(model, &text).expect("valid rule file");
-    prover::mark(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
-    match only_required() {
+    let source = RuleSource {
+        directory: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/unproved-rules"),
+        // As in scripts/e2e.sh.
+        allowed: Allowed {
+            hand_written: true,
+            unproved: true,
+        },
+        only_required: only_required(),
+    };
+    let (set, _) = source
+        .read(model)
+        .unwrap_or_else(|error| panic!("{isa}: {error:#}"));
+    match source.only_required {
         true => set.only_required(model).expect("complete rules"),
         false => set,
     }

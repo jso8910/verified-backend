@@ -18,20 +18,22 @@
 //! `--question-seconds <limit>` works with every command. It bounds each question to
 //! the solver about a target or a work list, and has nothing to do with proofs.
 use std::{
-    fs,
-    io::{ErrorKind, Write},
-    path::{Path, PathBuf},
+    io::Write,
+    path::Path,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail};
-use cli::{targets, versions, with_model_within};
+use cli::{
+    rule_files::{RuleSource, proofs_of, read, read_proofs},
+    targets, versions, with_model_within,
+};
 use model::{QUESTION_LIMIT, TargetModel};
-use proofs::{Allowed, Origin, ProofFile, Proved, Task};
+use proofs::{Allowed, Origin, Proved, Task};
 use prover::{Answer, Decision};
 use rules::{
     RuleSet,
-    stack_pointer::is_open,
+    stack_pointer::{StackPointer, is_open},
     test::{Failure, test},
     work_list::{Entry, State, WorkList},
 };
@@ -46,7 +48,8 @@ const USAGE: &str = "usage: vb list\n       \
     [--only-required]] <isa>...\n\
     all of them also with --question-seconds <limit>";
 
-/// For each rule, to find out whether its result may be in the stack pointer.
+/// For each rule, to find out whether its result may be in the stack pointer. Only for
+/// commands that do not use stored proofs.
 const STACK_POINTER_LIMIT: Duration = Duration::from_secs(60);
 
 fn main() -> Result<()> {
@@ -70,7 +73,7 @@ fn main() -> Result<()> {
             Ok(())
         }),
         ["check-rules", isa, file] => with_model_within(isa, question_limit, |model, _| {
-            check_rules(model, &read(file)?).map_err(|error| anyhow!("{file}: {error}"))
+            check_rules(model, &read(Path::new(file))?).map_err(|error| anyhow!("{file}: {error}"))
         }),
         ["find-operations", isa, ref options @ ..] => {
             let limit = match options {
@@ -124,8 +127,7 @@ fn main() -> Result<()> {
             let source = RuleSource {
                 directory: Path::new(rules),
                 allowed: Allowed {
-                    // Until the rule files say in their place which of the two they need.
-                    hand_written: hand_written || unproved,
+                    hand_written,
                     unproved,
                 },
                 only_required,
@@ -149,10 +151,6 @@ fn are_names(arguments: &[&str]) -> bool {
     !arguments.is_empty() && arguments.iter().all(|a| !a.starts_with('-'))
 }
 
-fn read(file: &str) -> Result<String> {
-    fs::read_to_string(file).with_context(|| format!("cannot read {file}"))
-}
-
 /// Searches for single instructions first if there is a limit for each proof.
 fn print_work_list(
     isa: &str,
@@ -162,7 +160,7 @@ fn print_work_list(
     is_json: bool,
 ) -> Result<()> {
     with_model_within(isa, question_limit, |model, _| {
-        let text = read(file)?;
+        let text = read(Path::new(file))?;
         let list = RuleSet::parse(model, &text).and_then(|mut rules| {
             prover::mark(model, &mut rules, STACK_POINTER_LIMIT)?;
             let mut list = WorkList::new(model, &rules)?;
@@ -182,14 +180,6 @@ fn print_work_list(
         std::io::stdout().write_all(text.as_bytes())?;
         Ok(())
     })
-}
-
-/// Where `vb generate` gets its rules, and which.
-struct RuleSource<'r> {
-    directory: &'r Path,
-    allowed: Allowed,
-    /// Only those for required entries of the work list.
-    only_required: bool,
 }
 
 /// Writes the targets of ISAs.
@@ -217,31 +207,15 @@ fn generate(
     Ok(())
 }
 
-/// Reads an ISA's rules, which must cover every required entry of its work list. Each
-/// needs a proof, unless the options allow others. Also gives what the generated code
-/// must say about them.
+/// Reads an ISA's rules, which must cover every required entry of its work list. Also
+/// gives what the generated code must say about them.
 fn read_rules(model: &TargetModel, source: &RuleSource, isa: &str) -> Result<(RuleSet, String)> {
-    let path = source.directory.join(format!("{isa}.rules"));
-    let file = path.display().to_string();
-    let explain = |error| anyhow!("{file}: {error}");
-    let mut rules = RuleSet::parse(model, &read(&file)?).map_err(explain)?;
-    let versions = versions(model)?;
-    let proofs = match read_proofs(&path)? {
-        Some(proofs) => proofs,
-        None if source.allowed.unproved => ProofFile {
-            versions: versions.clone(),
-            entries: vec![],
-        },
-        None => {
-            bail!("{file}: nothing has proved these rules, so using them needs --allow-unproved")
-        }
-    };
-    let note = proofs.allow(model, &versions, &mut rules, source.allowed);
-    let note = note.map_err(|error| anyhow!("{file}: these rules cannot be used:\n{error}"))?;
+    let (mut rules, note) = source.read(model)?;
+    let explain = |error| anyhow!("{isa}: {error}");
     let mut list = WorkList::new(model, &rules).map_err(explain)?;
     let missing = missing(&list);
     if !missing.is_empty() {
-        bail!("{file}: {}", missing.join("\n"));
+        bail!("{isa}: {}", missing.join("\n"));
     }
     if source.only_required {
         rules = rules.only_required(model).map_err(explain)?;
@@ -260,25 +234,6 @@ fn read_rules(model: &TargetModel, source: &RuleSource, isa: &str) -> Result<(Ru
         eprintln!("{isa}: {warning}");
     }
     Ok((rules, note))
-}
-
-/// Where the proofs of a rule file are.
-fn proofs_of(rules: &Path) -> PathBuf {
-    rules.with_extension("proofs")
-}
-
-/// The proofs beside a rule file, if there are any.
-fn read_proofs(rules: &Path) -> Result<Option<ProofFile>> {
-    let path = proofs_of(rules);
-    let explain = || format!("cannot read {}", path.display());
-    match fs::read_to_string(&path) {
-        Ok(text) => {
-            let file = ProofFile::read(&text).map_err(|error| anyhow!("{error}"));
-            file.map(Some).with_context(explain)
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(explain),
-    }
 }
 
 /// What the compiler would fail for.
@@ -326,14 +281,24 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
     if let Some((inputs, name)) = passed.iter().max_by_key(|(inputs, _)| inputs.skipped()) {
         println!("Most inputs skipped: {name}, {inputs}");
     }
-    let marked = set.rules.iter().zip(open);
-    let never = marked.filter(|(rule, is_open)| *is_open && rule.moves_sp == Some(false));
-    let never: Vec<_> = never.map(|(rule, _)| &*rule.name).collect();
-    if !never.is_empty() {
-        println!(
-            "The compiler never puts these results in the stack pointer: {}",
-            never.join(", ")
-        );
+    let open = set.rules.iter().zip(open).filter(|(_, is_open)| *is_open);
+    let open: Vec<_> = open.map(|(rule, _)| rule).collect();
+    for (answer, what) in [
+        (
+            StackPointer::MustNot,
+            "The compiler never puts these results in the stack pointer",
+        ),
+        (
+            StackPointer::Unknown,
+            "The solver had no answer in time whether these results may be in the stack \
+             pointer, so the compiler never puts them there",
+        ),
+    ] {
+        let rules = open.iter().filter(|rule| rule.moves_sp == Some(answer));
+        let names: Vec<_> = rules.map(|rule| &*rule.name).collect();
+        if !names.is_empty() {
+            println!("{what}: {}", names.join(", "));
+        }
     }
     Ok(())
 }
@@ -341,7 +306,7 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
 /// Prints an answer for every rule, and stores all of them. It is an error if one is not
 /// proved. Without `again`, a stored proof counts if nothing has changed.
 fn prove(model: &TargetModel, rules: &Path, limit: Duration, again: bool) -> Result<()> {
-    let set = RuleSet::parse(model, &read(&rules.display().to_string())?);
+    let set = RuleSet::parse(model, &read(rules)?);
     let set = set.map_err(Error::msg)?;
     let old = read_proofs(rules).context(
         "if the file with the proofs is damaged, remove it. All rules then count as hand-written",
@@ -462,17 +427,17 @@ impl Counts {
                 self.contradictions.join(", ")
             );
         }
-        if self.undecided > 0 {
-            bail!(
-                "{summary}. For {} of them, it is not known whether the result may be in the \
-                 stack pointer, so the compiler never puts it there",
-                self.undecided
-            );
-        }
         if proved < self.answers.iter().sum() {
             bail!("{summary}");
         }
         println!("{summary}");
+        if self.undecided > 0 {
+            println!(
+                "For {} of them, it is not known whether the result may be in the stack pointer, \
+                 so the compiler never puts it there. More time can change that.",
+                self.undecided
+            );
+        }
         Ok(())
     }
 }

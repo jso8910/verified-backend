@@ -845,6 +845,7 @@ impl<'a> Review<'a> {
             return (State::Open, self.only_some(*operation));
         }
         let mut uses_branch = false;
+        let mut unanswered = BTreeSet::new();
         // A required entry that is not decided counts as open. For an optional one,
         // something else can still be an error.
         let mut why_undecided = None;
@@ -868,6 +869,7 @@ impl<'a> Review<'a> {
         let mut check = |answer: Result<Answer, String>, text: &str, constants: &[String]| {
             let answer = answer?;
             uses_branch |= answer.uses_branch;
+            unanswered.extend(answer.unanswered.iter().copied());
             is_decided(&answer, text, constants)
         };
         let result = if let Need::Frame(tasks) = need {
@@ -887,7 +889,15 @@ impl<'a> Review<'a> {
             let mut programs = need.programs().into_iter();
             programs.try_for_each(|tree| check(self.select(tree, constants), "", &["c".into()]))
         };
-        if let Err(problem) = result {
+        if let Err(mut problem) = result {
+            for (_, rule) in self.rules().filter(|(index, _)| unanswered.contains(index)) {
+                problem += &format!(
+                    ". The rule `{}` matches, but the prover has no answer whether it may move the \
+                     stack pointer, for example because its time ran out. So the compiler does not \
+                     use it here",
+                    rule.name
+                );
+            }
             return (bad, Some(problem));
         }
         // The compiler tries no other rule after a rewrite.
@@ -1315,7 +1325,7 @@ mod tests {
         let mut rules = RuleSet::parse(&model, text).unwrap();
         for rule in &mut rules.rules {
             // All of them write it once, if at all.
-            rule.moves_sp = Some(true);
+            rule.moves_sp = Some(crate::stack_pointer::StackPointer::May);
         }
         let start = "toymin: the solver has no answer, because the time for one question ran out";
 

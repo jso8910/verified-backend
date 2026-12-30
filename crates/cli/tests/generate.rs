@@ -7,6 +7,9 @@ use std::{
 
 const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
 
+/// Hand-written rules without a proof need both.
+const ALLOW: [&str; 2] = ["--allow-hand-written", "--allow-unproved"];
+
 fn vb(arguments: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
     command.args(arguments).output().unwrap()
@@ -98,7 +101,10 @@ fn needs_a_valid_proof_for_each_rule() {
         error.contains(": the rule has changed since its proof"),
         "{error}"
     );
-    let code = use_with(&["--allow-unproved"]).unwrap();
+    // Each option allows one thing.
+    let error = use_with(&["--allow-unproved"]).unwrap_err();
+    assert!(error.contains("needs --allow-hand-written"), "{error}");
+    let code = use_with(&ALLOW).unwrap();
     let first_line = code.lines().next().unwrap();
     assert!(first_line.starts_with("// UNPROVED: "), "{first_line}");
     assert!(!first_line.contains(','), "only one rule: {first_line}");
@@ -112,7 +118,7 @@ fn needs_a_valid_proof_for_each_rule() {
     // A damaged file is an error for both commands, with every option.
     fs::write(&proofs, &known[..known.len() - 1]).unwrap();
     for error in [
-        use_with(&["--allow-hand-written", "--allow-unproved"]).unwrap_err(),
+        use_with(&ALLOW).unwrap_err(),
         String::from_utf8(prove(&[]).stderr).unwrap(),
     ] {
         assert!(error.contains("the file is cut off"), "{error}");
@@ -148,7 +154,8 @@ fn refuses_incomplete_rules() {
     let rest: Vec<_> = rules.split("\n\n").filter(|r| !is_removed(r)).collect();
     let directory = write_rules("incomplete-rules", &rest.join("\n\n"));
 
-    let options = ["--rules", directory.to_str().unwrap(), "--allow-unproved"];
+    let directory = directory.to_str().unwrap();
+    let options = [&["--rules", directory], &ALLOW[..]].concat();
     let error = generate("incomplete", &options).unwrap_err();
     for name in ["`sub`", "loading a register near `r14`"] {
         let line = format!("no rule covers {name}");
@@ -159,7 +166,7 @@ fn refuses_incomplete_rules() {
 
 #[test]
 fn shows_what_is_only_optional() {
-    let options = ["--rules", RULES, "--allow-unproved"];
+    let options = [&["--rules", RULES], &ALLOW[..]].concat();
     let (directory, messages) = generate_all("optional", &options);
     assert!(directory.is_some(), "{messages}");
     let mut lines = messages.lines();
@@ -182,7 +189,7 @@ fn shows_what_is_only_optional() {
 
 #[test]
 fn generates_with_and_without_rules() {
-    let with = generate("with-rules", &["--rules", RULES, "--allow-unproved"]).unwrap();
+    let with = generate("with-rules", &[&["--rules", RULES], &ALLOW[..]].concat()).unwrap();
     let without = generate("without-rules", &[]).unwrap();
     let table = |target: PathBuf| fs::read_to_string(target.join("Rules.inc")).unwrap();
     let with = table(with);
@@ -218,8 +225,8 @@ fn refuses_rules_that_need_a_clean_copy() {
     let generate = |name: &str, rules: &str| {
         let directory = write(name, rules);
         let target = [&directory, "/target"].concat();
-        let options = ["--rules", &directory, "--allow-unproved", "arm7tdmi"];
-        run(&[&["generate", &target], &options[..]].concat())
+        let rules = ["generate", &target, "--rules", &directory];
+        run(&[&rules, &ALLOW[..], &["arm7tdmi"]].concat())
     };
     let without_copy = rules.replace(copy, "");
     assert_eq!(generate("clean-copy", &rules), Ok(()));

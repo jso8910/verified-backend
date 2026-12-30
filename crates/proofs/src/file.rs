@@ -8,6 +8,7 @@ use std::{
 };
 
 use prover::Decision;
+use rules::stack_pointer::StackPointer;
 
 use crate::Versions;
 
@@ -49,15 +50,6 @@ pub enum Method {
     Bits,
 }
 
-/// Whether the compiler may put the result of a rule in the stack pointer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StackPointer {
-    May,
-    MustNot,
-    /// There is no answer, so it must not.
-    Unknown,
-}
-
 /// Where a rule comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -78,13 +70,10 @@ impl Answer {
         match &decision.answer {
             prover::Answer::Proved => Self::Proved {
                 method: Method::Bits,
-                stack_pointer: decision.stack_pointer.as_ref().map(|answer| match answer {
-                    prover::Answer::Proved => StackPointer::May,
-                    prover::Answer::Wrong(_) | prover::Answer::Unsupported(_) => {
-                        StackPointer::MustNot
-                    }
-                    prover::Answer::Unknown(_) => StackPointer::Unknown,
-                }),
+                stack_pointer: decision
+                    .stack_pointer
+                    .as_ref()
+                    .map(prover::Answer::for_stack_pointer),
             },
             prover::Answer::Wrong(_) => Self::Wrong,
             prover::Answer::Unknown(_) => Self::Unknown,
@@ -142,13 +131,11 @@ impl Method {
     const ALL: [(Self, &str); 1] = [(Self::Bits, "bits")];
 }
 
-impl StackPointer {
-    const ALL: [(Self, &str); 3] = [
-        (Self::May, "sp"),
-        (Self::MustNot, "not-sp"),
-        (Self::Unknown, "sp-unknown"),
-    ];
-}
+const STACK_POINTER: [(StackPointer, &str); 3] = [
+    (StackPointer::May, "sp"),
+    (StackPointer::MustNot, "not-sp"),
+    (StackPointer::Unknown, "sp-unknown"),
+];
 
 /// The word of a value, in a list with one for each.
 fn word<T: Copy + PartialEq>(all: &[(T, &'static str)], value: T) -> &'static str {
@@ -181,7 +168,7 @@ impl Display for ProofFile {
             {
                 write!(f, " {}", word(&Method::ALL, method))?;
                 if let Some(answer) = stack_pointer {
-                    write!(f, " {}", word(&StackPointer::ALL, answer))?;
+                    write!(f, " {}", word(&STACK_POINTER, answer))?;
                 }
             }
             match &entry.origin {
@@ -269,7 +256,7 @@ fn read_entry(line: &str) -> Result<Entry, String> {
             let stack_pointer = match details {
                 [] => None,
                 [word] => Some(
-                    named(&StackPointer::ALL, word)
+                    named(&STACK_POINTER, word)
                         .ok_or_else(|| format!("`{word}` is no answer about the stack pointer"))?,
                 ),
                 _ => return Err(format!("`{line}` has too many words")),

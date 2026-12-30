@@ -51,7 +51,7 @@ The OpenRISC compiler needs [a chip with some optional instructions](docs/unsupp
 
 `cargo run -p cli -- list` prints the known ISAs. After an intended change of a model, read the difference and run the second command again with `--update`.
 
-`generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only rules so far are [hand-written and unproved](tests/unproved-rules), so `generate` needs `--rules DIR --allow-unproved` for a target that compiles C, and that target is only for tests.
+`generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only rules so far are [hand-written and unproved](tests/unproved-rules), so `generate` needs `--rules DIR --allow-hand-written --allow-unproved` for a target that compiles C, and that target is only for tests.
 
 ## What is tested
 

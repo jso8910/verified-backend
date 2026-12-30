@@ -24,7 +24,7 @@ use isa_spec::isa_specification::ArchitecturalRegister;
 use model::{TargetModel, Write};
 use rand::{RngExt, rngs::StdRng, seq::IndexedRandom};
 
-use crate::{Node, Operand, Place, RESULT, Rule};
+use crate::{Node, Operand, Place, RESULT, Rule, stack_pointer::StackPointer};
 
 /// The register of each value that a rule names.
 pub type Assignment = BTreeMap<String, ArchitecturalRegister>;
@@ -95,7 +95,7 @@ impl Registers {
         let results = replaced(rule, rule.result());
         // Without an answer, the prover and the random tester must try it too.
         let sp = model.abi.registers.stack_pointer;
-        let may_be_sp = rule.moves_sp != Some(false);
+        let may_be_sp = matches!(rule.moves_sp, None | Some(StackPointer::May));
         let given_to_result = given.iter().copied().filter(|r| may_be_sp || *r != sp);
         let given_to_result: Vec<_> = given_to_result.collect();
 

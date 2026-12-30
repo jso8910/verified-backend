@@ -20,7 +20,7 @@ use rules::{
     RESULT, Rule, RuleSet,
     operation::{OPERATIONS, Operation},
     registers::Registers,
-    stack_pointer,
+    stack_pointer::{self, StackPointer},
     test::{About, Failure, Inputs, test, test_within},
 };
 
@@ -634,7 +634,8 @@ fn the_question_puts_the_result_in_the_stack_pointer() {
     assert_eq!(sizes(About::StackPointer, "a"), sizes(About::Rule, "a"));
 }
 
-/// Whether a result may be in the stack pointer is never a guess.
+/// Whether a result may be in the stack pointer is never a guess. A missing answer is
+/// different from a proved "no".
 #[test]
 fn a_mark_needs_an_answer() {
     let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
@@ -652,11 +653,14 @@ fn a_mark_needs_an_answer() {
                 .collect::<Vec<_>>(),
         )
     };
-    assert_eq!(mark(copy, Duration::ZERO), Ok(vec![Some(true)]));
+    assert_eq!(
+        mark(copy, Duration::ZERO),
+        Ok(vec![Some(StackPointer::May)])
+    );
     let both = [copy, eq].concat();
-    assert_eq!(mark(&both, LIMIT), Ok(vec![Some(true); 2]));
-    let error = mark(&both, Duration::ZERO).unwrap_err();
-    assert!(error.contains("is_equal: it is not known"), "{error}");
+    assert_eq!(mark(&both, LIMIT), Ok(vec![Some(StackPointer::May); 2]));
+    let late = [StackPointer::May, StackPointer::Unknown].map(Some);
+    assert_eq!(mark(&both, Duration::ZERO), Ok(late.to_vec()));
 
     // If the prover cannot describe the rule, its result is never there.
     let (mut machine, abi) = toymin();
@@ -675,7 +679,7 @@ fn a_mark_needs_an_answer() {
         "{there:?}"
     );
     prover::mark(&model, &mut set, LIMIT).unwrap();
-    assert_eq!(set.rules[0].moves_sp, Some(false));
+    assert_eq!(set.rules[0].moves_sp, Some(StackPointer::MustNot));
 }
 
 /// The compiler never puts a result in the stack pointer that gets there in unsafe
@@ -697,7 +701,8 @@ fn results_that_are_never_the_stack_pointer() {
         prover::mark(&model, &mut set, LIMIT).unwrap();
         let mut never = vec![];
         for (rule, before) in set.rules.iter().zip(before) {
-            let may_be_sp = rule.moves_sp.expect("every rule has a mark");
+            let may_be_sp = rule.may_move_sp().expect("every rule has a mark");
+            assert_ne!(rule.moves_sp, Some(StackPointer::Unknown), "{}", rule.name);
             assert_eq!(can_be_sp(rule), before && may_be_sp, "{}", rule.name);
             if before && !may_be_sp {
                 never.push(rule.name.clone());

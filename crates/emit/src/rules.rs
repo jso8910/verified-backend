@@ -702,6 +702,8 @@ fn operation_name(operation: Operation) -> String {
 mod tests {
     use isa_spec::isa_specification::Predicate;
 
+    use ::rules::stack_pointer::StackPointer;
+
     use super::*;
 
     const COPY_ON_TOYSHORT: &str = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a\n";
@@ -710,7 +712,7 @@ mod tests {
     fn marked(model: &TargetModel, text: &str) -> RuleSet {
         let mut set = RuleSet::parse(model, text).unwrap();
         for rule in &mut set.rules {
-            rule.moves_sp = Some(true);
+            rule.moves_sp = Some(StackPointer::May);
         }
         set
     }
@@ -752,8 +754,10 @@ mod tests {
             let mark = row.split(", ").nth(2).unwrap() == "true";
             Ok::<_, String>((mark, class.unwrap().contains("R_SP")))
         };
-        assert_eq!(result(Some(true)), Ok((true, true)));
-        assert_eq!(result(Some(false)), Ok((false, false)));
+        assert_eq!(result(Some(StackPointer::May)), Ok((true, true)));
+        for no in [StackPointer::MustNot, StackPointer::Unknown] {
+            assert_eq!(result(Some(no)), Ok((false, false)));
+        }
         let missing = result(None).unwrap_err();
         assert!(missing.contains("is_equal"), "{missing}");
         assert!(missing.contains("the prover has not said"), "{missing}");

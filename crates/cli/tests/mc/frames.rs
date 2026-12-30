@@ -1040,7 +1040,7 @@ fn check_steps(isa: &str, model: &TargetModel, tools: &Tools) {
         stack_pointer::is_open(model, &rule).unwrap()
     };
     let mut checked = vec![];
-    for rule in set.rules.iter().filter(|r| r.moves_sp == Some(false)) {
+    for rule in set.rules.iter().filter(|r| !r.may_move_sp().unwrap()) {
         let Some(name) = far_constant(rule).filter(|_| is_open(rule)) else {
             continue;
         };

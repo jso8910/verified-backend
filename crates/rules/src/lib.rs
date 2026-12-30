@@ -25,7 +25,7 @@ pub use check::{check, name as register_name, pool_address, unequal_inputs, unus
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
 
-use crate::{number::Number, operation::Operation};
+use crate::{number::Number, operation::Operation, stack_pointer::StackPointer};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuleSet {
@@ -43,9 +43,9 @@ pub struct Rule {
     pub condition: Option<Number>,
     pub action: Action,
     /// Whether the compiler may put the result `$dst` in the stack pointer. Only
-    /// the prover answers this, with `prover::mark`. Without an answer, the
+    /// the prover answers this, now or in a stored proof. While nobody has asked, the
     /// generator refuses the rule.
-    pub moves_sp: Option<bool>,
+    pub moves_sp: Option<StackPointer>,
 }
 
 /// A third kind, `combine`, is planned for improvements. "Combining" in
@@ -166,10 +166,11 @@ impl Rule {
 
     /// [`Self::moves_sp`], for those that need the answer.
     pub fn may_move_sp(&self) -> Result<bool, String> {
-        self.moves_sp.ok_or_else(|| {
-            let name = &self.name;
+        let name = &self.name;
+        let known = self.moves_sp.ok_or_else(|| {
             format!("the prover has not said whether `{name}` may move the stack pointer")
-        })
+        })?;
+        Ok(known == StackPointer::May)
     }
 }
 

@@ -13,16 +13,17 @@ use model::TargetModel;
 use prover::Decision;
 use rules::{
     Rule, RuleSet,
-    stack_pointer::{is_in_one_step, is_open},
+    stack_pointer::{StackPointer, is_in_one_step, is_open},
 };
 use source_hash::Hash;
 
-pub use file::{Answer, Entry, Method, Origin, ProofFile, StackPointer};
+pub use file::{Answer, Entry, Method, Origin, ProofFile};
 pub use versions::Versions;
 
 /// What `vb generate` accepts besides proved rules of a run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Allowed {
+    /// Also rules of which nobody knows where they come from.
     pub hand_written: bool,
     pub unproved: bool,
 }
@@ -88,6 +89,15 @@ impl ProofFile {
         }
     }
 
+    /// Whether the file says that exactly this rule comes from a run. That does not depend
+    /// on the prover.
+    fn is_from_run(&self, model: &TargetModel, rule: &Rule) -> Result<bool, String> {
+        let hash = rule_hash(model, rule)?;
+        let mut entries = self.entries.iter();
+        let entry = entries.find(|entry| entry.name == rule.name && entry.hash == hash);
+        Ok(entry.is_some_and(|entry| entry.origin != Origin::HandWritten))
+    }
+
     /// Checks that every rule may be used, and writes [`Rule::moves_sp`] into it, which
     /// the generator needs. An error names every refused rule with the reason.
     ///
@@ -123,12 +133,10 @@ impl ProofFile {
                     continue;
                 }
             };
-            if let Ok(entry) = proof
-                && entry.origin == Origin::HandWritten
-            {
+            if !self.is_from_run(model, rule)? {
                 hand_written.push(&*rule.name);
             }
-            answers.push(may_move_sp(model, rule, answer));
+            answers.push(moves_sp(model, rule, answer)?);
         }
         if !allowed.hand_written && !hand_written.is_empty() {
             let reason = "not from a run, so using it needs --allow-hand-written";
@@ -157,12 +165,19 @@ impl ProofFile {
     }
 }
 
-/// Whether the compiler may put the result in the stack pointer. Without an answer it
-/// may not, unless nobody has to ask.
-fn may_move_sp(model: &TargetModel, rule: &Rule, answer: Answer) -> bool {
-    let yes = Some(StackPointer::May);
-    is_in_one_step(model, rule)
-        || matches!(answer, Answer::Proved { stack_pointer, .. } if stack_pointer == yes)
+/// Whether the compiler may put the result in the stack pointer, after this stored answer.
+fn moves_sp(model: &TargetModel, rule: &Rule, answer: Answer) -> Result<StackPointer, String> {
+    Ok(match answer {
+        // Nobody has to ask.
+        _ if is_in_one_step(model, rule) => StackPointer::May,
+        Answer::Proved {
+            stack_pointer: Some(answer),
+            ..
+        } => answer,
+        _ if is_open(model, rule)? => StackPointer::Unknown,
+        // The result can never be there.
+        _ => StackPointer::MustNot,
+    })
 }
 
 /// What to prove, and how.

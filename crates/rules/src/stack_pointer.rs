@@ -21,6 +21,18 @@ use crate::{
     registers::{Registers, replaced},
 };
 
+/// Whether the compiler may put the result of a rule in the stack pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackPointer {
+    May,
+    /// That would be wrong, or its result cannot be there.
+    MustNot,
+    /// There is no answer, for example because the time ran out. The compiler treats it
+    /// like [`Self::MustNot`]. People and LLMs must see the difference, because more time
+    /// or an easier proof can change it.
+    Unknown,
+}
+
 /// Whether each value of the stack pointer is safe, from the one before the rule to
 /// the one after it. The first and the last one must be aligned already, or this
 /// says nothing about the others. If the ISA's calls push the return address, each

@@ -1,4 +1,6 @@
-//! The targets that the `vb` command knows.
+//! The targets that the `vb` command knows, and their rule files.
+pub mod rule_files;
+
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};

@@ -5,6 +5,7 @@ use cli::{targets, with_model};
 use model::TargetModel;
 use rules::{
     RuleSet,
+    stack_pointer::StackPointer,
     work_list::{Section, State, WorkList},
 };
 
@@ -133,8 +134,34 @@ fn a_rule_must_be_safe_for_the_stack_pointer() {
             without(&text("arm7tdmi"), left_out),
             lower(copied)
         );
-        let list = list(model, &rules).to_string();
-        assert!(list.contains("adding -8 to `sp`"), "{list}");
+        let mut set = marked(model, &rules);
+        assert_eq!(
+            set.rules.last().unwrap().moves_sp,
+            Some(StackPointer::MustNot)
+        );
+        let mut entry = |answer| {
+            set.rules.last_mut().unwrap().moves_sp = Some(answer);
+            let list = WorkList::new(model, &set).unwrap();
+            let mut entries = list.entries.into_iter();
+            let entry = entries.find(|entry| entry.name == "adding -8 to `sp`");
+            let entry = entry.unwrap();
+            (entry.state, entry.problem.unwrap_or_default())
+        };
+        // Without an answer in time, the entry is just as open, but says why.
+        let reason = "The rule `lower` matches, but the prover has no answer whether it may \
+                      move the stack pointer";
+        let (state, problem) = entry(StackPointer::Unknown);
+        assert!(
+            state == State::Open && problem.contains(reason),
+            "{problem}"
+        );
+        let (state, problem) = entry(StackPointer::MustNot);
+        assert!(
+            state == State::Open && !problem.contains("lower"),
+            "{problem}"
+        );
+        let (state, _) = entry(StackPointer::May);
+        assert_eq!(state, State::Covered);
         Ok(())
     })
     .unwrap();

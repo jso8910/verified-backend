@@ -22,7 +22,7 @@ use std::time::Duration;
 use model::TargetModel;
 use rules::{
     Action, Rule, RuleSet, check,
-    stack_pointer::{is_in_one_step, is_open},
+    stack_pointer::{StackPointer, is_in_one_step, is_open},
     test::{self, About, test_within},
 };
 
@@ -39,6 +39,17 @@ pub enum Answer {
     Unknown(String),
     /// It uses something that the prover cannot describe.
     Unsupported(String),
+}
+
+impl Answer {
+    /// What an answer of [`stack_pointer()`] means for the compiler.
+    pub fn for_stack_pointer(&self) -> StackPointer {
+        match self {
+            Self::Proved => StackPointer::May,
+            Self::Wrong(_) | Self::Unsupported(_) => StackPointer::MustNot,
+            Self::Unknown(_) => StackPointer::Unknown,
+        }
+    }
 }
 
 /// The error of [`prove`] if no inputs fit a rule.
@@ -188,23 +199,17 @@ pub fn stack_pointer(
     }
 }
 
-/// Writes [`Rule::moves_sp`] for each rule, which the generator needs. Asks the solver
-/// only about rules with more than one step to the stack pointer, with about `limit`
-/// for each. It is an error if that is too short.
+/// Writes [`Rule::moves_sp`] for each rule, which the generator and the work list need.
+/// Asks the solver only about rules with more than one step to the stack pointer, with
+/// about `limit` for each. An answer that takes longer is [`StackPointer::Unknown`].
 pub fn mark(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(), String> {
     for rule in &mut set.rules {
         let answer = stack_pointer(model, rule, limit);
         let answer = answer.map_err(|error| format!("{}: {error}", rule.name))?;
         rule.moves_sp = Some(match answer {
-            Some(Answer::Proved) => true,
-            Some(Answer::Wrong(_) | Answer::Unsupported(_)) => false,
-            None => is_in_one_step(model, rule),
-            Some(Answer::Unknown(reason)) => {
-                return Err(format!(
-                    "{}: it is not known whether its result can be in the stack pointer: {reason}",
-                    rule.name
-                ));
-            }
+            Some(answer) => answer.for_stack_pointer(),
+            None if is_in_one_step(model, rule) => StackPointer::May,
+            None => StackPointer::MustNot,
         });
     }
     Ok(())
