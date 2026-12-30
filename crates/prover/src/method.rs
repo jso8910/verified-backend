@@ -135,20 +135,23 @@ mod tests {
     const LIMIT: Duration = Duration::from_millis(500);
 
     /// Asks as `Semantics::prove_with` does: bits first, and what they leave open is
-    /// for whole numbers.
-    fn ask(budget: &Budget, assumptions: &[Expr], conclusion: &Expr) -> Answer {
+    /// for whole numbers. Also returns the time that was left for bits.
+    fn ask(budget: &Budget, assumptions: &[Expr], conclusion: &Expr) -> (Duration, Answer) {
         let claim = Claim {
             definitions: &[],
             assumptions,
             conclusion,
             data_endianness: Endianness::Little,
         };
-        budget.bits(|left| match claim.check(left).unwrap() {
-            Answer::Unknown(reason) => {
-                let answer = budget.whole_numbers(&claim).unwrap();
-                answer.unwrap_or(Answer::Unknown(reason))
-            }
-            answer => answer,
+        budget.bits(|left| {
+            let answer = match claim.check(left).unwrap() {
+                Answer::Unknown(reason) => {
+                    let answer = budget.whole_numbers(&claim).unwrap();
+                    answer.unwrap_or(Answer::Unknown(reason))
+                }
+                answer => answer,
+            };
+            (left, answer)
         })
     }
 
@@ -160,20 +163,27 @@ mod tests {
         let prime = constant((1 << 61) - 1, 64);
         let no_factors = not_expr(equal(mul(a.clone(), b.clone()), prime));
         let budget = Budget::new(None, LIMIT);
-        for _ in 0..2 {
-            // The second question gets nothing, because the first used up all.
-            let answer = ask(&budget, &small, &no_factors);
-            assert!(
-                matches!(
-                    answer,
-                    Answer::Unknown(Unknown::Conclusion(Reason::TimeLimit(_)))
-                ),
-                "{answer:?}"
-            );
-            let times = budget.times();
-            for time in [times.bits, times.whole_numbers].map(Option::unwrap) {
-                assert!(time > LIMIT / 2 && time < LIMIT * 3 / 2, "{times:?}");
+        let start = Instant::now();
+        // The time that each method gets. The second question gets nearly nothing,
+        // because the first used up all.
+        for is_first in [true, false] {
+            let (for_bits, answer) = ask(&budget, &small, &no_factors);
+            let Answer::Unknown(Unknown::Conclusion(Reason::TimeLimit(for_whole))) = answer else {
+                panic!("{answer:?}");
+            };
+            for left in [for_bits, for_whole] {
+                match is_first {
+                    true => assert_eq!(left, LIMIT),
+                    // Z3 can stop a moment too early.
+                    false => assert!(left < LIMIT / 10, "{left:?}"),
+                }
             }
+            // Nothing counts twice. How long Z3 needs to stop depends on what else
+            // the computer does, so there is no other upper limit.
+            let times = budget.times();
+            let [bits, whole] = [times.bits, times.whole_numbers].map(Option::unwrap);
+            assert!(bits > LIMIT / 2 && whole > LIMIT / 2, "{times:?}");
+            assert!(bits + whole <= start.elapsed(), "{times:?}");
         }
         assert_eq!(budget.explain("late".into()), "late");
         let anded = equal(and_expr(a, b.clone()), b);
