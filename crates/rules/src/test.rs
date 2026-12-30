@@ -50,6 +50,10 @@ const ATTEMPTS: usize = 5000;
 /// passes. The hand-written rules skip up to 257, see `docs/rules.md`.
 const NEARLY_ALL: usize = 1000;
 
+/// If a rule passed near its numbers, the other inputs stop after [`ATTEMPTS`] skipped ones
+/// if fewer than this many passed: the ratio of [`NEARLY_ALL`].
+const FEW: usize = ATTEMPTS / NEARLY_ALL;
+
 /// In an example, how the compiler inserts the rule: with one register for each value,
 /// or with new ones for each instruction.
 pub const INSERTED_AS_ONE: &str = "inserted as one pseudo-instruction";
@@ -290,15 +294,19 @@ pub fn test_within(
     if numbers.is_empty() {
         tester.run(&mut others, limit)?;
         let is_late = !tester.is_finished(&others);
-        return tester.verdict(others.inputs, is_late);
+        return tester.verdict(others, is_late);
     }
     let mut near = Trial::new(&numbers);
     tester.run(&mut near, limit / 2)?;
+    // Then the rule is tested, and hardly any other input may exist. If the inputs near its
+    // numbers were not enough, the others have to go on.
+    others.stops_early = near.inputs.passed >= runs;
     tester.run(&mut others, limit)?;
     // It goes on where it stopped, or does nothing if it is finished.
     tester.run(&mut near, limit)?;
 
-    let mut both = Inputs::default();
+    let mut all = Trial::new(&[]);
+    let both = &mut all.inputs;
     for (part, trial) in [(Part::NearItsNumbers, &near), (Part::Others, &others)] {
         both.passed += trial.inputs.passed;
         for (reason, count) in &trial.inputs.skips {
@@ -313,10 +321,10 @@ pub fn test_within(
         }
     }
     let is_late = !both.notices.is_empty();
-    let mut both = tester.verdict(both, is_late)?;
+    let mut both = tester.verdict(all, is_late)?;
     let is_late = !tester.is_finished(&others);
     if let Err(Failure::NeverApplied(few) | Failure::NearlyAllSkipped(few)) =
-        tester.verdict(others.inputs, is_late)
+        tester.verdict(others, is_late)
     {
         both.notices.push(Notice::OnlyNearItsNumbers {
             near: near.inputs.passed,
@@ -335,6 +343,8 @@ struct Trial<'n> {
     inputs: Inputs,
     /// The last inputs again, but an operand is equal to another value of the rule.
     equal: Option<Case>,
+    /// Whether [`FEW`] counts.
+    stops_early: bool,
 }
 
 impl<'n> Trial<'n> {
@@ -344,7 +354,25 @@ impl<'n> Trial<'n> {
             rng: StdRng::seed_from_u64(SEED),
             inputs: Inputs::default(),
             equal: None,
+            stops_early: false,
         }
+    }
+
+    /// Why no more inputs are tried, although the rule has not passed for `runs` yet.
+    fn why_to_stop(&self, runs: usize, is_late: bool) -> Option<fn(Inputs) -> Failure> {
+        let Inputs { passed, .. } = self.inputs;
+        let skipped = self.inputs.skipped();
+        if skipped >= ATTEMPTS {
+            if passed == 0 {
+                return Some(Failure::NeverApplied);
+            }
+            // Until the time is up, all runs that are still missing could pass.
+            let wanted = if is_late { passed } else { runs };
+            if skipped > NEARLY_ALL * wanted || (self.stops_early && passed < FEW) {
+                return Some(Failure::NearlyAllSkipped);
+            }
+        }
+        is_late.then_some(Failure::Timeout)
     }
 }
 
@@ -371,15 +399,18 @@ impl Tester<'_> {
         let can_be_new = self.about == About::Rule && !self.rule.steps().is_empty();
         let sp = self.model.abi.registers.stack_pointer;
         let result = (self.about == About::StackPointer).then_some(sp);
-        let Trial {
-            numbers,
-            rng,
-            inputs,
-            equal,
-        } = trial;
-        while inputs.passed < self.runs
-            && why_to_stop(inputs, self.runs, self.start.elapsed() >= until).is_none()
-        {
+        let is_enough = |trial: &Trial| {
+            let is_late = self.start.elapsed() >= until;
+            trial.inputs.passed >= self.runs || trial.why_to_stop(self.runs, is_late).is_some()
+        };
+        while !is_enough(trial) {
+            let Trial {
+                numbers,
+                rng,
+                inputs,
+                equal,
+                ..
+            } = &mut *trial;
             let (case, is_new, is_last) = match equal.take() {
                 Some(case) => (case, true, true),
                 None => {
@@ -411,17 +442,16 @@ impl Tester<'_> {
 
     /// Whether it stopped for another reason than the time.
     fn is_finished(&self, trial: &Trial) -> bool {
-        let Inputs { passed, .. } = trial.inputs;
-        passed >= self.runs || why_to_stop(&trial.inputs, self.runs, false).is_some()
+        trial.inputs.passed >= self.runs || trial.why_to_stop(self.runs, false).is_some()
     }
 
     /// What these inputs show about the rule. `is_late` if there was no time for more.
-    fn verdict(&self, inputs: Inputs, is_late: bool) -> Result<Inputs, Failure> {
-        if inputs.passed >= self.runs {
-            return Ok(inputs);
+    fn verdict(&self, trial: Trial, is_late: bool) -> Result<Inputs, Failure> {
+        if trial.inputs.passed >= self.runs {
+            return Ok(trial.inputs);
         }
-        let why = why_to_stop(&inputs, self.runs, is_late);
-        Err(why.expect("each test stopped for a reason")(inputs))
+        let why = trial.why_to_stop(self.runs, is_late);
+        Err(why.expect("each test stopped for a reason")(trial.inputs))
     }
 }
 
@@ -447,22 +477,6 @@ pub fn assign(
     let mut attempts = (0..100).map(|_| compiler.whole(|_, _| true, result, rng));
     let found = attempts.find_map(|assignment| assignment);
     found.ok_or_else(|| "there are too few registers for its values".into())
-}
-
-/// Why no more inputs are tried, although the rule has not passed for `runs` yet.
-fn why_to_stop(inputs: &Inputs, runs: usize, is_late: bool) -> Option<fn(Inputs) -> Failure> {
-    let skipped = inputs.skipped();
-    if skipped >= ATTEMPTS {
-        if inputs.passed == 0 {
-            return Some(Failure::NeverApplied);
-        }
-        // Until the time is up, all runs that are still missing could pass.
-        let wanted = if is_late { inputs.passed } else { runs };
-        if skipped > NEARLY_ALL * wanted {
-            return Some(Failure::NearlyAllSkipped);
-        }
-    }
-    is_late.then_some(Failure::Timeout)
 }
 
 /// A 32-bit number, often one that is easy to get wrong.
@@ -1556,21 +1570,24 @@ mod tests {
 
     #[test]
     fn stopping() {
-        let kind = |passed: usize, skipped: usize, is_late| {
+        let kind_of = |stops_early, passed: usize, skipped: usize, is_late| {
             let skips = [("one".to_owned(), 1), ("two".to_owned(), skipped - 1)];
-            let inputs = Inputs {
+            let mut trial = Trial::new(&[]);
+            trial.stops_early = stops_early;
+            trial.inputs = Inputs {
                 passed,
                 skips: skips.into(),
                 notices: vec![],
             };
-            let why = why_to_stop(&inputs, 1000, is_late)?;
-            Some(match why(inputs) {
+            let why = trial.why_to_stop(1000, is_late)?;
+            Some(match why(trial.inputs) {
                 Failure::NeverApplied(_) => "never applied",
                 Failure::NearlyAllSkipped(_) => "nearly all skipped",
                 Failure::Timeout(_) => "timeout",
                 failure => panic!("{failure}"),
             })
         };
+        let kind = |passed, skipped, is_late| kind_of(false, passed, skipped, is_late);
         assert_eq!(kind(0, ATTEMPTS - 1, false), None);
         assert_eq!(kind(0, ATTEMPTS, false), Some("never applied"));
         // Not after an input that passed, however many are skipped after it.
@@ -1583,6 +1600,14 @@ mod tests {
         assert_eq!(kind(1, ATTEMPTS - 1, true), Some("timeout"));
         assert_eq!(kind(4, ATTEMPTS, true), Some("nearly all skipped"));
         assert_eq!(kind(5, ATTEMPTS, true), Some("timeout"));
+
+        // After inputs near the numbers of the rule passed.
+        let early = |passed, skipped| kind_of(true, passed, skipped, false);
+        assert_eq!(early(4, ATTEMPTS - 1), None);
+        assert_eq!(early(4, ATTEMPTS), Some("nearly all skipped"));
+        assert_eq!(early(5, ATTEMPTS), None);
+        assert_eq!(early(5, 1_000_000), None);
+        assert_eq!(early(0, ATTEMPTS), Some("never applied"));
     }
 
     #[test]
