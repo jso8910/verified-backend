@@ -36,7 +36,8 @@ type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
 fn check(isa: &str, cases: &[Case]) {
     with_model(isa, |model, _| {
         let all = text(isa);
-        assert!(errors(&list(model, &all)).is_empty(), "{isa}");
+        let complete = list(model, &all);
+        assert!(errors(&complete).is_empty(), "{complete}");
         for (names, added, expected) in cases {
             let left = format!("{}\n\n{added}\n", without(&all, names));
             assert_eq!(errors(&list(model, &left)), *expected, "{isa} {names:?}");
@@ -525,4 +526,24 @@ fn json() {
                  smallest number by -1";
     let divide = instruction(&print("or1k"), "DIV").unwrap();
     assert_eq!(divide, (true, cases.into()));
+}
+
+/// The limit for one question to the solver is an option of every command. The
+/// error names the instruction.
+#[test]
+fn the_time_for_a_question_can_run_out() {
+    let ask = |seconds: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+        let output = command.args(["model", "toymin", "--question-seconds"]);
+        let output = output.args(seconds).output().unwrap();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let error = ask(&["0"]);
+    assert!(error.contains("ran out after 0 seconds"), "{error}");
+    assert!(error.contains("whether this always holds for `"), "{error}");
+    assert_eq!(ask(&["60"]), "");
+    for wrong in [&[][..], &["soon"]] {
+        let error = ask(wrong);
+        assert!(error.contains("must be whole seconds"), "{error}");
+    }
 }

@@ -104,7 +104,7 @@ This does not affect C without the extension.
 
 `-g` and its variants give the warning "debug information is not supported, and left out". The object file is the same as without them: it has no information about lines, variables or types. So a debugger shows only the machine code and the names of functions. [This is a decision](decisions.md#version-1) for version 1.
 
-The compiler removes all of it [before instruction selection](decisions.md#line-numbers-and-debug-information), also the lines of the source. Otherwise, LLVM can make other code with `-g`: `generateCopiesIfRequired` in `llvm/lib/CodeGen/GlobalISel/CSEMIRBuilder.cpp` puts an equal instruction that has a line into its table again. Support for debug information needs another solution, probably a correction there.
+The compiler removes it [before instruction selection](decisions.md#line-numbers-and-debug-information), also the lines of the instructions. Only the description of each function stays, for `-fstack-usage`. Otherwise, LLVM can make other code with `-g`: `generateCopiesIfRequired` in `llvm/lib/CodeGen/GlobalISel/CSEMIRBuilder.cpp` puts an equal instruction that has a line into its table again. Support for debug information needs another solution, probably a correction there.
 
 ## In sequences of instructions
 

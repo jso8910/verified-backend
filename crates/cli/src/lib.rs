@@ -1,8 +1,10 @@
 //! The targets that the `vb` command knows.
+use std::time::Duration;
+
 use anyhow::{Result, anyhow, bail, ensure};
 use isa_abi::Abi;
 use isa_spec::machine::Machine;
-use model::TargetModel;
+use model::{QUESTION_LIMIT, TargetModel};
 
 /// ELF machine number of the first target. `llvm/README.md` reserves 16.
 const FIRST_MACHINE_NUMBER: u16 = 0x7660;
@@ -23,6 +25,15 @@ pub fn targets() -> Vec<(Machine, Abi)> {
 
 /// Calls `action` with the target's model and its ELF machine number.
 pub fn with_model<T>(isa: &str, action: impl FnOnce(&TargetModel, u16) -> Result<T>) -> Result<T> {
+    with_model_within(isa, QUESTION_LIMIT, action)
+}
+
+/// With another limit for each question to the solver.
+pub fn with_model_within<T>(
+    isa: &str,
+    question_limit: Duration,
+    action: impl FnOnce(&TargetModel, u16) -> Result<T>,
+) -> Result<T> {
     let mut targets = targets();
     let mut names = targets.iter().map(|(machine, _)| machine.name.as_str());
     let Some(index) = names.position(|known| known == isa) else {
@@ -35,6 +46,6 @@ pub fn with_model<T>(isa: &str, action: impl FnOnce(&TargetModel, u16) -> Result
     );
     let (machine, abi) = targets.swap_remove(index);
     let number = FIRST_MACHINE_NUMBER + u16::try_from(index)?;
-    let model = TargetModel::derive(&machine, &abi);
+    let model = TargetModel::derive_within(&machine, &abi, question_limit);
     action(&model.map_err(|error| anyhow!("{isa}: {error}"))?, number)
 }

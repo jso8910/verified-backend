@@ -2,7 +2,7 @@
 //! and the prover must agree about all of them.
 mod common;
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 use isa_abi::{Abi, registers::Preservation};
 use isa_spec::{
@@ -623,6 +623,20 @@ fn rewrites_of_optional_operations_need_rules() {
         broken.iter().any(|entry| entry.state == Coverage::Broken),
         "{broken:?}"
     );
+}
+
+/// The error says what the question was.
+#[test]
+fn a_question_without_an_answer_is_an_error() {
+    let (machine, abi) = toymin();
+    let mut model = TargetModel::derive(&machine, &abi).unwrap();
+    model.question_limit = Duration::ZERO;
+    let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+    let list = WorkList::new(&model, &RuleSet::parse(&model, text).unwrap());
+    let error = list.err().unwrap();
+    let start = "toymin: the solver has no answer, because the time for one question ran out \
+         after 0 seconds. The question was for which constants the rule `constant` applies: ";
+    assert!(error.starts_with(start), "{error}");
 }
 
 /// The same for constants, symbols, comparisons and branches.
