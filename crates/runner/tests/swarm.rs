@@ -77,6 +77,9 @@ impl Test {
         fs::create_dir_all(test.steps()).unwrap();
         let tests = env::current_exe().unwrap();
         fs::write(test.steps().join("tests"), tests.to_str().unwrap()).unwrap();
+        // An agent does not get this variable, but our client can need it to find Z3.
+        let libraries = env::var("LD_LIBRARY_PATH").unwrap_or_default();
+        fs::write(test.steps().join("libraries"), libraries).unwrap();
         test.default_step(&finished("done"));
         test
     }
