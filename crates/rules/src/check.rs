@@ -203,10 +203,17 @@ impl Names {
 }
 
 /// Whether a step of a proof can use this expression: it is about the inputs of the rule
-/// and the values that its instructions write, each of which has only one value.
-pub fn check_step_value(model: &TargetModel, rule: &Rule, value: &Node) -> Result<(), String> {
+/// and the values that its instructions write, each of which has only one value. `unknown`
+/// has the names that the proof itself has given so far.
+pub fn check_step_value(
+    model: &TargetModel,
+    rule: &Rule,
+    unknown: &[String],
+    value: &Node,
+) -> Result<(), String> {
     let mut names = Names::of(&rule.pattern)?;
     names.registers.extend(rule.written().map(String::from));
+    names.registers.extend(unknown.iter().cloned());
     let mut missing = None;
     value.visit(&mut |node| match node {
         Node::Register(name) if !names.registers.contains(name) => missing = Some(name.clone()),

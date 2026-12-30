@@ -16,7 +16,7 @@ use isa_spec::{
 use model::{
     TargetModel,
     conditions::either,
-    sequence::{Help, RequirementKind, Semantics, Sequence, Verdict},
+    sequence::{Help, Optional, RequirementKind, Semantics, Sequence, Verdict},
 };
 use rand::{
     RngExt, SeedableRng,
@@ -555,7 +555,7 @@ fn a_fact_relates_products() {
     let fact = [about(unsigned_divide(a.clone(), b.clone()))];
     let ask = |assumptions: &[Expr], facts: &[Expr], conclusion: &Expr| {
         let limit = Duration::from_secs(5);
-        let nothing_more = |_: &Claim| Ok(None);
+        let nothing_more = |_: &Claim, _: &[Optional]| Ok(None);
         semantics.prove_with(
             &[&sequence],
             assumptions,
@@ -592,7 +592,7 @@ fn a_fact_relates_products() {
             uses: used,
         };
         let limit = Duration::from_secs(5);
-        semantics.prove_with(sequences, &[], help, conclusion, limit, &|_| Ok(None))
+        semantics.prove_with(sequences, &[], help, conclusion, limit, &|_, _| Ok(None))
     };
     let real = unsigned_divide(a.clone(), b.clone());
     let same = equal(quotient.clone(), quotient.clone());
@@ -679,7 +679,7 @@ fn another_solver_gets_the_same_questions() {
         assert_eq!(is_broken, assumptions.is_empty(), "{expected:?}");
         let count = Cell::new(0);
         let ask = |answer: &dyn Fn(&Claim) -> Option<Answer>| {
-            let answer = |claim: &Claim| {
+            let answer = |claim: &Claim, _: &[Optional]| {
                 count.set(count.get() + 1);
                 Ok(answer(claim))
             };

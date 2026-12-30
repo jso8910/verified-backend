@@ -147,7 +147,7 @@ impl<'a> Semantics<'a> {
         conclusion: &Expr,
         limit: Duration,
     ) -> Result<Verdict, String> {
-        let nothing_more = |_: &Claim| Ok(None);
+        let nothing_more = |_: &Claim, _: &[Optional]| Ok(None);
         self.prove_with(
             sequences,
             assumptions,
@@ -161,9 +161,9 @@ impl<'a> Semantics<'a> {
 
     /// Like [`Self::prove`], with help for the solver.
     ///
-    /// `otherwise` gets each question that is still open when the time is over. It
-    /// must answer exactly this question, or say `None`. So its time comes on top of
-    /// `limit`.
+    /// `otherwise` gets each question that is still open when the time is over, and the
+    /// uses that it may add to the assumptions. It must answer exactly this question, or
+    /// say `None`. So its time comes on top of `limit`.
     pub fn prove_with(
         &self,
         sequences: &[&Sequence],
@@ -171,7 +171,7 @@ impl<'a> Semantics<'a> {
         Help { facts, uses }: Help,
         conclusion: &Expr,
         limit: Duration,
-        otherwise: &dyn Fn(&Claim) -> Result<Option<Answer>, NoVerdict>,
+        otherwise: &dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>,
     ) -> Result<Verdict, NoVerdict> {
         let deadline = Instant::now().checked_add(limit);
         let mut sources = sequences.iter();
@@ -356,12 +356,19 @@ impl<'a> Semantics<'a> {
                     | Unknown::Assumptions(Reason::TimeLimit(_)),
                 ) => {
                     let claim = Claim {
-                        definitions: &needed(&Vec::from_iter([part].into_iter().chain(uses)))?,
-                        assumptions: &[assumptions, uses].concat(),
+                        definitions: &needed(&[part])?,
+                        assumptions,
                         conclusion: part,
                         data_endianness: self.model.machine.data_endianness,
                     };
-                    otherwise(&claim)?.unwrap_or(answer)
+                    let optional = uses.iter().map(|used| {
+                        Ok(Optional {
+                            definitions: needed(&[used])?,
+                            assumption: used.clone(),
+                        })
+                    });
+                    let optional: Vec<_> = optional.collect::<Result<_, NoVerdict>>()?;
+                    otherwise(&claim, &optional)?.unwrap_or(answer)
                 }
                 answer => answer,
             };
@@ -456,14 +463,26 @@ pub struct Help<'h> {
     pub uses: &'h [Expr],
 }
 
+/// An assumption that is true in every state, so a claim means the same without it. Whoever
+/// cannot understand it may leave it out. Then only less can be proved.
+#[derive(Clone, Debug)]
+pub struct Optional {
+    /// Everything that it needs, also what the claim defines already.
+    pub definitions: Vec<Definition>,
+    pub assumption: Expr,
+}
+
 /// The answer of [`Semantics::prove`]. Only one of them is a proof.
 ///
 /// An example has every register and byte that this part of the claim depends on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// Whenever the assumptions are true, all requirements hold and the
-    /// conclusion is true. There is a state in which the assumptions are true, if
-    /// they do not read a hard-wired register [without a sequence](Semantics::prove).
+    /// conclusion is true.
+    ///
+    /// Without [help](Help::uses) of an agent, there is also a state in which the
+    /// assumptions are true, if they do not read a hard-wired register
+    /// [without a sequence](Semantics::prove). With such help, nothing says so.
     Proved,
     /// No state makes all assumptions true. This says nothing about the
     /// sequences.

@@ -11,7 +11,7 @@ use std::{
 
 use isa_spec::claim::{Answer, Claim};
 
-use model::sequence::NoVerdict;
+use model::sequence::{NoVerdict, Optional};
 use rules::steps::Method;
 
 use crate::{
@@ -69,6 +69,8 @@ pub struct Budget {
     times: RefCell<Times>,
     /// An operation that whole numbers do not know.
     refused: RefCell<Option<String>>,
+    /// An operation that kept whole numbers from getting a use.
+    left_out: RefCell<Option<String>>,
     second: Second,
 }
 
@@ -79,6 +81,7 @@ impl Budget {
             method,
             times: RefCell::default(),
             refused: RefCell::default(),
+            left_out: RefCell::default(),
             second: whole::check,
         }
     }
@@ -101,11 +104,23 @@ impl Budget {
         self.refused.borrow().is_some()
     }
 
+    /// What whole numbers did not get of the facts that an agent uses.
+    pub fn left_out(&self) -> Option<String> {
+        let operation = self.left_out.borrow();
+        let operation = operation.as_ref()?;
+        Some(format!(
+            "Whole numbers left out the use of a fact, because they do not know `{operation}`"
+        ))
+    }
+
     /// The reason why there is no answer, with an operation that kept whole numbers
     /// from helping.
     pub fn explain(&self, open: Open) -> Open {
         let reason = match &*self.refused.borrow() {
-            None => open.reason,
+            None => match self.left_out() {
+                Some(left_out) => format!("{}. {left_out}", open.reason),
+                None => open.reason,
+            },
             Some(operation) if self.method == Some(Method::WholeNumbers) => {
                 format!("whole numbers do not know `{operation}`")
             }
@@ -134,11 +149,34 @@ impl Budget {
     }
 
     /// The answer to a question that bits left open. `None` if this method is not
-    /// allowed, or does not know an operation of the question.
-    pub fn whole_numbers(&self, claim: &Claim) -> Result<Option<Answer>, NoVerdict> {
+    /// allowed, or does not know an operation of the question. An optional assumption with
+    /// such an operation is left out.
+    pub fn whole_numbers(
+        &self,
+        claim: &Claim,
+        optional: &[Optional],
+    ) -> Result<Option<Answer>, NoVerdict> {
         if self.method == Some(Method::Bits) {
             return Ok(None);
         }
+        let mut definitions = claim.definitions.to_vec();
+        let mut assumptions = claim.assumptions.to_vec();
+        for optional in optional {
+            match whole::unknown_operation(optional) {
+                Some(operation) => {
+                    self.left_out.borrow_mut().get_or_insert(operation);
+                }
+                None => {
+                    definitions.extend(optional.definitions.iter().cloned());
+                    assumptions.push(optional.assumption.clone());
+                }
+            }
+        }
+        let claim = &Claim {
+            definitions: &definitions,
+            assumptions: &assumptions,
+            ..*claim
+        };
         let used = self.times.borrow().whole_numbers.unwrap_or_default();
         let start = Instant::now();
         let answer = match (self.second)(claim, self.limit.saturating_sub(used)) {
@@ -181,7 +219,7 @@ mod tests {
         budget.bits(|left| {
             let answer = match claim.check(left).unwrap() {
                 Answer::Unknown(reason) => {
-                    let answer = budget.whole_numbers(&claim).unwrap();
+                    let answer = budget.whole_numbers(&claim, &[]).unwrap();
                     answer.unwrap_or(Answer::Unknown(reason))
                 }
                 answer => answer,

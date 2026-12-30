@@ -160,6 +160,60 @@ fn a_product_in_halves() {
     is_unknown(&result.unwrap().answer, "it is not decided");
 }
 
+/// Whole numbers leave out a use with an operation that they do not know, and answer
+/// without it. The answer says so, to an agent only if it has chosen them.
+#[test]
+fn whole_numbers_leave_out_a_use() {
+    let xor = "  fact swap $x $y\n    (eq (xor $x $y) (xor $y $x))\n    with bits\n";
+    let left_out = "Whole numbers left out the use of a fact, because they do not know `Xor`";
+    let ask = |rule: &str, steps: &str, limit| {
+        let name = rule.split_whitespace().nth(1).unwrap();
+        let proof = format!("proof {name}\n{xor}{steps}");
+        prove_changed(toymin(), rule, &proof, limit, |_| {}).unwrap()
+    };
+    // Bits have no answer, with and without it.
+    let limit = Duration::from_secs(2);
+    let result = ask(REMU, "  use swap $a $b\n", limit);
+    assert_eq!(result.answer, Answer::Proved);
+    assert_eq!(result.times.method(), Some(Method::WholeNumbers));
+
+    // Without another use, the claim is open.
+    let about = |used: &str, conclusion: &str| {
+        let fact = format!(
+            "  fact other $x $y\n{used}    {conclusion}\n    with whole-numbers\n  \
+             use other $a $b\n"
+        );
+        ask(REMU, &fact, limit).answer
+    };
+    let used = "    use swap $x $y\n";
+    let true_one = "(eq (mul $x $y) (mul $y $x))";
+    assert_eq!(about(used, true_one), Answer::Proved);
+    // The factors of a prime.
+    let open = "(ne (mul $x $y) 2147483647)";
+    let small = "    if (ltu $x 65536)\n    if (ltu $y 65536)\n";
+    let used_too = &format!("{small}{used}");
+    let Answer::Unknown(reasons) = about(used_too, open) else {
+        panic!("nobody finds that out so fast");
+    };
+    for text in [&reasons.reason, &reasons.for_agents] {
+        assert!(text.contains(left_out), "{text}");
+    }
+    assert!(!reasons.for_agents.contains("2s"), "{}", reasons.for_agents);
+    // What it says is still true, so an example against the claim is one.
+    let example = "the fact `other`: it is wrong for $x = ";
+    is_unknown(&about(used, "(ltu $x $y)"), example);
+
+    // Nobody has chosen a method for the rule. It is about the factors of a larger prime.
+    let open = "rewrite r\n (select (eq (mulhu $a $b) 0x1fffffff) (eq (mul $a $b) -1) 0)\n \
+                (ltu $a $a)";
+    let result = ask(open, "  use swap $a $b\n", Duration::from_secs(1));
+    let Answer::Unknown(reasons) = result.answer else {
+        panic!("{result:?}");
+    };
+    assert!(reasons.reason.contains(left_out), "{}", reasons.reason);
+    assert!(!reasons.for_agents.contains("hole numbers"));
+}
+
 /// A fact about products of numbers below 2^16. `(mul $a $b)` can be more.
 const SMALL: &str = "  fact small $x $y
     if (ltu $x 65536)

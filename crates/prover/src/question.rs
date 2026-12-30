@@ -331,7 +331,7 @@ impl<'q> Question<'q> {
                 sequence::Help { facts, uses },
                 conclusion,
                 left,
-                &|claim| budget.whole_numbers(claim),
+                &|claim, optional| budget.whole_numbers(claim, optional),
             )
         });
         verdict.map_err(Failure::from)

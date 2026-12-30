@@ -104,7 +104,7 @@ impl Proved<'_> {
                 help,
                 &statement,
                 left,
-                &|claim| budget.whole_numbers(claim),
+                &|claim, optional| budget.whole_numbers(claim, optional),
             )
         });
         let reason = match verdict? {
@@ -114,8 +114,12 @@ impl Proved<'_> {
             Verdict::Unknown { reason, .. } => {
                 let mut open = budget.explain(open(reason, budget.limit, ""));
                 // The agent has chosen the method, so it may know what that cannot do.
-                if fact.method == Some(Method::WholeNumbers) && budget.has_refused() {
-                    open.for_agents.clone_from(&open.reason);
+                if fact.method == Some(Method::WholeNumbers) {
+                    if budget.has_refused() {
+                        open.for_agents.clone_from(&open.reason);
+                    } else if let Some(left_out) = budget.left_out() {
+                        open.for_agents = format!("{}. {left_out}", open.for_agents);
+                    }
                 }
                 return Err(Failure::Unknown(open));
             }
