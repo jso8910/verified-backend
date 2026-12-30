@@ -55,9 +55,9 @@ const NEARLY_ALL: usize = 1000;
 pub const INSERTED_AS_ONE: &str = "inserted as one pseudo-instruction";
 pub const INSERTED_SEPARATELY: &str = "inserted as separate instructions";
 
-/// How often the compiler chooses new registers for each instruction. For all
-/// hand-written rules together, with 1,000 inputs each, the tester then took 95 s of
-/// processor time, and 102 s when each value always had one register.
+/// How often the compiler chooses new registers for each instruction. This costs next to
+/// nothing: all hand-written rules together, with 1,000 inputs each, took 127 and 135 s
+/// of processor time, and 131 and 121 s when each value always had one register.
 const NEW_REGISTERS: f64 = 0.5;
 
 /// Every run gets the same inputs.
