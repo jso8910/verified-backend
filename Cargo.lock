@@ -125,6 +125,7 @@ dependencies = [
  "rand",
  "rules",
  "serde_json",
+ "server",
  "sim",
  "toy-isas",
 ]
@@ -930,8 +931,10 @@ dependencies = [
  "hyper",
  "hyper-util",
  "model",
+ "prover",
  "rand",
  "rmcp",
+ "rules",
  "serde_json",
  "tokio",
  "toy-isas",

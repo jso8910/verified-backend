@@ -1,6 +1,10 @@
 //! Starts and ends the server, and says how to reach it.
 use std::{
+    fs::OpenOptions,
+    io::Write,
     net::{Ipv4Addr, SocketAddr},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
     sync::{Arc, mpsc},
     thread,
 };
@@ -135,6 +139,16 @@ impl Server {
             "alwaysLoad": true,
         }}});
         configuration.to_string()
+    }
+
+    /// Writes the configuration to a new file that only this user can read. Whoever calls
+    /// this deletes the file as soon as the agent has ended.
+    pub fn write_configuration(&self, agent: &str, path: &Path) -> Result<(), String> {
+        let mut options = OpenOptions::new();
+        let file = options.write(true).create_new(true).mode(0o600).open(path);
+        let written =
+            file.and_then(|mut file| file.write_all(self.configuration(agent).as_bytes()));
+        written.map_err(|error| format!("cannot write {}: {error}", path.display()))
     }
 
     pub fn activity(&self, agent: &str) -> Activity {

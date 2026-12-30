@@ -14,5 +14,5 @@ mod prompt;
 mod server;
 
 pub use agents::Activity;
-pub use prompt::{Prompt, ask_for_note, go_on, prompt};
+pub use prompt::{Prompt, ask_for_note, go_on, prompt, prompt_for};
 pub use server::{Server, serve, serve_tools};
