@@ -169,4 +169,25 @@ Decided: models for this harness get a plan of their own before step 6, one mode
 
 **What waits:** nothing before the first run. The message board can be built after stage 2.
 
-The next one is Q294.
+## Before the evaluation of runs is merged
+
+### Q294. Is this form of the breakdown of a run right?
+
+`vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is decided, but not these points. All are built this way, except the second half of 5:
+
+1. **It is a command of its own** that prints Markdown. Somebody reads it before it goes into git.
+2. **Difficulty** is the number of instructions in the shortest known rule for an entry, also if this rule is only for some constants. The report says so.
+3. **Quality against a hand-written rule** compares only the number of instructions, because the log has no costs. Costs can follow later.
+4. **Cost of a kind of entry** is the tokens of all agents that had such entries. The log knows tokens only for each agent, and an agent has up to 10 entries. So the rows overlap, and the report says that too.
+5. **Versions:** the log of each new run names the specification, Z3 and the hash of the tool that the search uses. The git commit, and whether files were changed, would be added, because that hash does not cover the harness and the prompts.
+6. **Accepted rules for each million tokens** ([decided](decisions.md#refused-submissions-in-the-reports)) counts single rules and weighted tokens.
+7. **Hidden programs:** a text of an agent that names any program or suite of the benchmark is left out, with its line in the log instead, because nobody may know which programs are hidden. Some names are normal words, such as `cover`, so harmless texts are left out too. How many that is in a large run is not known.
+
+- **a) (recommended)** All as described. How the last run shows the hidden half and the unseen ISA is decided when that run is prepared.
+- b) Something else for single points: name the number.
+
+An example is the breakdown of the practice run, which is not in git. Claude can show it.
+
+**What waits:** the merge of this command. The first full run does not wait for it.
+
+The next one is Q295.
