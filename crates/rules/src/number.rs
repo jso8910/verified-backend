@@ -131,11 +131,38 @@ impl Number {
         }
     }
 
+    /// Calls `found` with each number that is written here, and with the value of
+    /// each part that depends on no constant, such as `1 << 12`.
+    pub(crate) fn visit_known(&self, found: &mut impl FnMut(i64)) {
+        if !self.has_constants()
+            && let Ok(value) = self.evaluate(&Constants::new())
+        {
+            found(value);
+        }
+        match self {
+            Self::Literal(_) | Self::Constant(_) => {}
+            Self::Negate(number) | Self::Not(number) | Self::Extend { number, .. } => {
+                number.visit_known(found);
+            }
+            Self::Binary(_, a, b) => {
+                a.visit_known(found);
+                b.visit_known(found);
+            }
+        }
+    }
+
     /// [`Self::evaluate`] for unknown constants.
     pub fn calculated(&self, constants: &Unknowns) -> Result<Calculated, String> {
         let mut is_valid = bool_const(true);
         let value = self.calculate(constants, &mut is_valid)?;
         Ok(Calculated { is_valid, value })
+    }
+
+    /// Whether a condition holds, for unknown constants: it has a value, and that is
+    /// not 0. `applies` in Rules.cpp uses a rule only then.
+    pub fn holds(&self, constants: &Unknowns) -> Result<Expr, String> {
+        let Calculated { is_valid, value } = self.calculated(constants)?;
+        Ok(both(is_valid, negate(equal(value, literal(0)))))
     }
 
     /// Adds what the shifts need to `is_valid`.

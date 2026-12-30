@@ -1075,7 +1075,12 @@ fn few_inputs_are_no_pass() {
             both(model, &set.rules[0], RUNS, LIMIT).unwrap()
         })
     };
-    let rare = rule("c == 50", "ADDI");
+    // Random inputs try the numbers of a rule and those next to them.
+    for condition in ["c == 50", "c == 1234", "c + 1 == 50"] {
+        let tested = rule(condition, "ADDI").tested;
+        assert!(tested.is_ok(), "{tested:?}");
+    }
+    let rare = rule("c - 20 == 30", "ADDI");
     let Err(Failure::NearlyAllSkipped(inputs)) = rare.tested else {
         panic!("{:?}", rare.tested);
     };
@@ -1084,7 +1089,7 @@ fn few_inputs_are_no_pass() {
         "{inputs}"
     );
     assert_eq!(rare.proved, Ok(Answer::Proved));
-    let rarer = rule("c == 1234", "ADDI");
+    let rarer = rule("c - 1000 == 234", "ADDI");
     let Err(Failure::NeverApplied(inputs)) = rarer.tested else {
         panic!("{:?}", rarer.tested);
     };
@@ -1098,6 +1103,6 @@ fn few_inputs_are_no_pass() {
     let inputs = test(arm(), inverted.unwrap(), RUNS).unwrap();
     assert!(inputs.skipped() > 200 * inputs.passed, "{inputs}");
     // An example is an example, however rare the inputs are.
-    let wrong = rule("c == 50", "XORI");
+    let wrong = rule("c - 20 == 30", "XORI");
     assert!(matches!(wrong.tested, Err(Failure::Example(_))));
 }

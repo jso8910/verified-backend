@@ -5,7 +5,7 @@
 use std::{
     cell::RefCell,
     cmp::Reverse,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},
     time::{Duration, Instant},
 };
@@ -48,9 +48,14 @@ const NEARLY_ALL: usize = 1000;
 /// Every run gets the same inputs.
 pub const SEED: u64 = 1;
 
-/// How often a rule passed, and how often it did not apply, with the reasons.
+/// The reasons to skip an input to which the rule applies.
+const NO_BEHAVIOR: &str = "the behavior of the pattern is not defined";
+const NO_RESULT: &str = "the result of the pattern is not defined";
+
+/// How many inputs counted, and how many were skipped for each reason.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inputs {
+    /// The rule applied, the pattern had a defined result, and both sides agreed.
     pub passed: usize,
     pub skips: BTreeMap<String, usize>,
 }
@@ -58,6 +63,13 @@ pub struct Inputs {
 impl Inputs {
     pub fn skipped(&self) -> usize {
         self.skips.values().sum()
+    }
+
+    /// The skipped inputs for which the pattern was not defined, although the rule
+    /// applied.
+    pub fn undefined(&self) -> usize {
+        let reasons = [NO_BEHAVIOR, NO_RESULT].iter();
+        reasons.filter_map(|reason| self.skips.get(*reason)).sum()
     }
 }
 
@@ -170,6 +182,7 @@ pub fn test_within(
     let start = Instant::now();
     let registers = about.registers(model, rule).map_err(Failure::Error)?;
     let decoder = model.machine.isa.decode_index();
+    let numbers = numbers_of(rule);
     let mut rng = StdRng::seed_from_u64(SEED);
     let mut inputs = Inputs::default();
     while inputs.passed < runs {
@@ -177,7 +190,7 @@ pub fn test_within(
             return Err(why(inputs));
         }
         let assignment = registers.assign(&mut rng).map_err(Failure::Error)?;
-        let mut case = Case::random(model, rule, assignment, &mut rng);
+        let mut case = Case::random(model, rule, assignment, &numbers, &mut rng);
         case.about = about;
         match case.run(model, &decoder, rule, &mut rng) {
             Ok(()) => inputs.passed += 1,
@@ -217,6 +230,47 @@ pub(crate) fn random_word(rng: &mut StdRng) -> u32 {
     }
 }
 
+/// The numbers in a rule's pattern, condition and action, and the two next to each,
+/// cut to 32 bits. A narrow condition is true only near these, and many mistakes are
+/// at the last number that a condition or an operand allows.
+fn numbers_of(rule: &Rule) -> Vec<u32> {
+    let mut numbers = BTreeSet::new();
+    let mut add = |number: &Number| {
+        number.visit_known(&mut |value| {
+            numbers.extend([-1, 0, 1].map(|distance| value.wrapping_add(distance) as u32));
+        });
+    };
+    rule.condition.iter().for_each(&mut add);
+    let mut add_node = |node: &Node| {
+        if let Node::Number(number) = node {
+            add(number);
+        }
+    };
+    rule.pattern.visit(&mut add_node);
+    match &rule.action {
+        Action::Rewrite(replacement) => replacement.visit(&mut add_node),
+        Action::Select(steps) => {
+            for operand in steps.iter().flat_map(|step| &step.operands) {
+                if let Operand::Number(number)
+                | Operand::Named(number)
+                | Operand::Pool(PoolValue::Number(number)) = operand
+                {
+                    add(number);
+                }
+            }
+        }
+    }
+    numbers.into_iter().collect()
+}
+
+/// One of `numbers` in a quarter of the cases, and otherwise a random word.
+fn random_input(numbers: &[u32], rng: &mut StdRng) -> u32 {
+    if !numbers.is_empty() && rng.random_range(0..4) == 0 {
+        return numbers[rng.random_range(0..numbers.len())];
+    }
+    random_word(rng)
+}
+
 /// Where one instruction is, and what its operands are.
 #[derive(Clone, Debug, Default)]
 pub struct Placement {
@@ -249,13 +303,20 @@ pub struct Case {
 }
 
 impl Case {
-    fn random(model: &TargetModel, rule: &Rule, assignment: Assignment, rng: &mut StdRng) -> Self {
+    /// `numbers` are those of [`numbers_of`].
+    fn random(
+        model: &TargetModel,
+        rule: &Rule,
+        assignment: Assignment,
+        numbers: &[u32],
+        rng: &mut StdRng,
+    ) -> Self {
         let machine = model.machine;
         let mut before = MachineState::default();
         for register in &machine.isa.registers {
             let constant = model.abi.registers.constant(*register);
             let value = constant.unwrap_or_else(|| match register.width {
-                32 => random_word(rng),
+                32 => random_input(numbers, rng),
                 _ => rng.random::<bool>().into(),
             });
             set(&mut before, *register, value);
@@ -280,7 +341,7 @@ impl Case {
                 values.insert(name.clone(), get(&before, assignment[name]));
             }
             Node::Constant(name) => {
-                constants.insert(name.clone(), (random_word(rng) as i32).into());
+                constants.insert(name.clone(), (random_input(numbers, rng) as i32).into());
             }
             Node::Symbol(name) => {
                 addresses.insert(name.clone(), random_word(rng));
@@ -332,16 +393,41 @@ impl Case {
         run.run()
     }
 
-    /// What a rule does wrong here, in words. `None` if both sides agree, or if
-    /// the rule does not apply. The error is one of the tester.
-    pub fn mistake(self, model: &TargetModel, rule: &Rule) -> Result<Option<String>, String> {
+    /// The value of a register before the rule.
+    pub fn before_of(&self, register: ArchitecturalRegister) -> u32 {
+        get(&self.before, register)
+    }
+
+    /// Runs both sides of the rule for these inputs. The error is one of the tester.
+    pub fn judge(self, model: &TargetModel, rule: &Rule) -> Result<Judgment, String> {
         let decoder = model.machine.isa.decode_index();
         match self.run(model, &decoder, rule, &mut StdRng::seed_from_u64(SEED)) {
-            Err(Stop::Mistake(mistake)) => Ok(Some(mistake)),
-            Err(Stop::Skip(_)) | Ok(()) => Ok(None),
+            Ok(()) => Ok(Judgment::Counted),
+            Err(Stop::Skip(reason)) => Ok(Judgment::Skipped(reason)),
+            Err(Stop::Mistake(mistake)) => Ok(Judgment::Mistake(mistake)),
             Err(Stop::Error(error)) => Err(error),
         }
     }
+
+    /// What a rule does wrong here, in words. `None` if both sides agree, or if
+    /// the rule does not apply.
+    pub fn mistake(self, model: &TargetModel, rule: &Rule) -> Result<Option<String>, String> {
+        Ok(match self.judge(model, rule)? {
+            Judgment::Mistake(mistake) => Some(mistake),
+            Judgment::Counted | Judgment::Skipped(_) => None,
+        })
+    }
+}
+
+/// What the evaluator says about a rule and one input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Judgment {
+    /// The rule applies, the pattern has a defined result, and both sides agree.
+    Counted,
+    /// The input says nothing about the result, for this reason.
+    Skipped(String),
+    /// The rule does this wrong.
+    Mistake(String),
 }
 
 struct Run<'r> {
@@ -369,9 +455,7 @@ impl Run<'_> {
         // uses other memory fails.
         let pattern = self.evaluate(&rule.pattern, Side::Pattern)?;
         if !pattern.has_behavior {
-            return Err(Stop::Skip(
-                "the behavior of the pattern is not defined".into(),
-            ));
+            return Err(Stop::Skip(NO_BEHAVIOR.into()));
         }
         for (address, bytes) in &pattern.loads {
             let value = memory(self.model, &self.case.before, *address, *bytes);
@@ -993,7 +1077,7 @@ impl State for Watched<'_> {
 }
 
 fn undefined_result() -> Stop {
-    Stop::Skip("the result of the pattern is not defined".into())
+    Stop::Skip(NO_RESULT.into())
 }
 
 /// Whether two lists have the same accesses, in any order.

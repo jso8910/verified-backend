@@ -1198,11 +1198,19 @@ fn random_inputs_come_first() {
     assert!(matches!(decided, Answer::Unknown(_)), "{decided:?}");
     assert_eq!(answer(right, LIMIT), (passed.clone(), Answer::Proved));
 
-    // Random inputs miss this one, and the solver does not.
-    let rare = "rewrite rare\n (add $a $b)\n (select (eq $a 0x12345678) 0 (add $a $b))";
-    let (tested, decided) = answer(rare, LIMIT);
+    // Random inputs find a mistake at a number of the rule, and next to one. They
+    // miss it further away, and the solver does not.
+    let rare = |value: &str| {
+        format!("rewrite rare\n (add $a $b)\n (select (eq {value} 0x12345678) 0 (add $a $b))")
+    };
+    for (value, wrong) in [("$a", "$a = 0x12345678"), ("(add $a 1)", "$a = 0x12345677")] {
+        let (tested, decided) = answer(&rare(value), Duration::ZERO);
+        assert!(matches!(tested, Err(Failure::Example(_))), "{tested:?}");
+        is_wrong(Ok(decided), &[wrong]);
+    }
+    let (tested, decided) = answer(&rare("(add $a 0x1000)"), LIMIT);
     assert_eq!(tested, passed);
-    is_wrong(Ok(decided), &["$a = 0x12345678"]);
+    is_wrong(Ok(decided), &["$a = 0x12344678"]);
 }
 
 /// What must stop all work, because the tester or the prover has a mistake.
