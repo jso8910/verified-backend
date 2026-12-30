@@ -41,14 +41,15 @@ const PROVED: &str = "proved";
 /// These rules calculate in an odd way on purpose, so that a mistake of the
 /// compiler shows. Many of their changes are right too, for example because
 /// they only change what comes out for a far shift, which is undefined.
-const ODD_RULES: [&str; 6] = [
+const ODD_RULES: [&str; 4] = [
     "select_by_parts",
     "sub_shl_sub",
     "select_shl_by_parts",
     "index_of_4",
-    "select_once",
-    "masked_shl",
 ];
+/// More of them, which only the files of these ISAs have.
+const MORE_ODD_RULES: [&str; 2] = ["select_once", "masked_shl"];
+const ISAS_WITH_MORE: [&str; 2] = ["toyshort", "rv32im"];
 
 /// Every rule that differs from this one in a single place, with what differs.
 fn changed(model: &TargetModel, rule: &Rule) -> Vec<(String, Rule)> {
@@ -417,8 +418,12 @@ fn still_proved_of_all(target: impl Target, text: &str) -> Vec<String> {
 fn all_changes(model: &TargetModel, text: &str) -> Vec<(String, Rule)> {
     let mut rules = RuleSet::parse(model, text).unwrap().rules;
     let count = rules.len();
-    rules.retain(|rule| !ODD_RULES.contains(&&*rule.name));
-    assert_eq!(rules.len(), count - ODD_RULES.len());
+    let mut odd = ODD_RULES.to_vec();
+    if ISAS_WITH_MORE.contains(&&*model.machine.name) {
+        odd.extend(MORE_ODD_RULES);
+    }
+    rules.retain(|rule| !odd.contains(&&*rule.name));
+    assert_eq!(rules.len(), count - odd.len());
     let changes = rules.iter().flat_map(|rule| {
         let changes = changed(model, rule).into_iter();
         changes.map(|(what, changed)| (format!("{}: {what}", rule.name), changed))
