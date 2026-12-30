@@ -62,6 +62,8 @@ pub struct Constants {
     pub undecided: Vec<Vec<(Rule, String)>>,
     /// What was not compared to the end, with the reason.
     pub left_out: BTreeSet<String>,
+    /// The patterns that this is about.
+    pub not_compared: BTreeSet<usize>,
 }
 
 /// An instruction with its operands, for a pattern without its constant.
@@ -180,6 +182,7 @@ pub fn single_constants(
                         names.map(|f| &*model.syntax.forms[f].form.name).collect();
                     let names = names.into_iter().collect::<Vec<_>>().join(", ");
                     let pattern = patterns[*index].node.text(model);
+                    result.not_compared.insert(*index);
                     result.left_out.insert(format!(
                         "{names} for more than {OTHERS} constants of {pattern}"
                     ));

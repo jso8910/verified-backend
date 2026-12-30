@@ -6,6 +6,8 @@
 
 `vb find-operations ISA [--seconds LIMIT]` compares every instruction of an ISA, and every sequence of two, with every operation of [the catalogue](work-list.md#the-catalogue). It also reads what each instruction does as a [larger pattern](#larger-patterns). It proves the matches, and prints them as a [rule file](rules.md). `LIMIT` is the time that the solver has for one proof. The default is 60 seconds (decided on 29 December 2026): with it, everything about single instructions was decided on all eight ISAs. For sequences this is not so: on a busy computer, one for OpenRISC's `mul` by a constant stayed undecided.
 
+With `--log`, `vb find-operations` also says [what it does while it runs](#the-log), in the error output.
+
 `vb work-list ISA FILE --seconds LIMIT` does the same search first. Then each entry of the [work list](work-list.md#what-one-instruction-can-do) says which instruction can do it.
 
 It needs no LLM, and has no list or special case for any ISA. The ISA specification says what an instruction does, and the catalogue what an operation means.
@@ -128,8 +130,18 @@ This leaves out a pair only if it is wrong for some input, or for one of these r
 
 - **It cannot be better.** Proved rules with one instruction cover all constants that are tried, and none costs as many cycles as the sequence. `least_cycles` in `crates/rules` first leaves out pairs whose forms always cost more, whatever their operands are. Then the real cost of each remaining pair decides.
 - **The second instruction uses nothing from the first one.** Then one instruction does the same alone. The only exception would be two stores that each write a part.
-- **It applies to none of the constants that are tried.**
+- **It applies to none of the constants that are tried.** Then no entry with this pattern says that nothing fits.
 - **An instruction cannot run in the trial.** Then no entry says that nothing fits.
+
+### The log
+
+`progress.rs` writes these lines, each with the seconds since the start. A shape is written as `Value 2 1`: a value from two registers and one constant.
+
+- when the search for the pairs of a shape begins
+- when it ends: the time, the number of candidates, the second instructions that took longest, and the two instructions that most candidates come from
+- when the last decision for a shape has ended: the number of candidates, the time for pairs and for decisions, how many questions the solver got, how many are undecided, and whether the time limit stopped the search for pairs
+
+Patterns of different shapes are decided at the same time. So the time for decisions is added up over all processors.
 
 ### Saved results
 
@@ -139,7 +151,7 @@ This leaves out a pair only if it is wrong for some input, or for one of these r
 - a hash of all files here that can change the result. `crates/search/src/files.rs` lists them: `Cargo.lock`, the root `Cargo.toml`, all of `model`, `prover`, `rules`, `search`, `source-hash` and `toy-isas` without their tests, and the list of targets in `cli`. `crates/source-hash` makes the hash when the tool is built.
 - the version of Z3, which `prover::solver_version` asks the loaded library for while the tool runs. An update of the system can change it without a new build. [Stored proofs](prover.md#stored-proofs) use the same function.
 
-`Found::read` returns nothing if one of them has changed. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
+`Found::read` returns nothing if one of them has changed. It reads the versions first, because another version can have other fields. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
 
 A run of the harness will use this, so that it does not search again when it continues. **The time limit is not compared.** A result made with `--seconds 1` is also read where 60 seconds are wanted, with everything that was undecided then. The file has its limit in `limit_seconds`, so whoever reads it can compare.
 
@@ -206,7 +218,7 @@ For many others, the search finds different instructions with the same cost. In 
 
 Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong rule count as proved. That is up to [the prover](prover.md#what-is-trusted).
 
-"Nothing fits" in the work list is therefore not proved. It says that the search compared every instruction and every sequence of two in the ways listed above.
+"Nothing fits" in the work list is therefore not proved. It says that none of the sequences of one and two instructions that were tried does the same, in the ways listed above. It never says that nothing exists.
 
 ## How to test
 

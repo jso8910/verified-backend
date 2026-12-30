@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use isa_spec::isa_specification::DecodeIndex;
 use model::TargetModel;
 use prover::{Answer, NEVER, decide};
 use rules::{
@@ -30,7 +31,8 @@ pub struct Judged {
     /// The solver did not decide these in time, or cannot describe them, with the
     /// reason. They are neither right nor wrong.
     pub undecided: Vec<(Rule, String)>,
-    pub wrong: usize,
+    /// The places of the wrong ones among the candidates of the group.
+    pub wrong: Vec<usize>,
     /// Not decided, because a better one is proved for the same constants.
     pub unneeded: usize,
     /// How many candidates the solver was asked about.
@@ -108,15 +110,18 @@ pub fn judge_and_say(
 fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Judged, String> {
     let start = Instant::now();
     let mut judged = Judged::default();
-    let known = group.proved.iter().map(|rule| (rule, true));
-    let candidates = group.candidates.iter().map(|rule| (rule, false));
+    let decoder = model.machine.isa.decode_index();
+    // A candidate has its place, and a proved rule has none.
+    let known = group.proved.iter().map(|rule| (rule, None));
+    let candidates = group.candidates.iter().enumerate();
+    let candidates = candidates.map(|(place, rule)| (rule, Some(place)));
     let rules = known.chain(candidates);
-    let rules = rules.map(|(rule, is_proved)| Ok((quality(model, rule)?, rule, is_proved)));
+    let rules = rules.map(|(rule, place)| Ok((quality(model, &decoder, rule)?, rule, place)));
     let mut rules = rules.collect::<Result<Vec<_>, String>>()?;
     rules.sort_by(|(a, ..), (b, ..)| a.cmp(b));
     let rules: Vec<_> = rules
         .into_iter()
-        .map(|(_, rule, known)| (rule, known))
+        .map(|(_, rule, place)| (rule, place))
         .collect();
     let mut missing = rules
         .first()
@@ -132,7 +137,7 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
     // The same without rules for one single constant. A few of these can cover every
     // constant that is tried, but not all that a more general rule is for.
     let mut missing_in_general = missing.clone();
-    for (rule, is_proved) in rules {
+    for (rule, place) in rules {
         let is_general = only(rule).is_none();
         let applies = |constants: &Constants| rule.applies(model, constants);
         // Without any constants, one proved rule is enough.
@@ -149,12 +154,10 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
             judged.unneeded += 1;
             continue;
         }
-        let answer = if is_proved {
-            Answer::Proved
-        } else {
+        let answer = if let Some(place) = place {
             let decision = match decide(model, rule, None, limit) {
                 Err(error) if error == NEVER => {
-                    judged.wrong += 1;
+                    judged.wrong.push(place);
                     continue;
                 }
                 decision => decision,
@@ -163,7 +166,12 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
                 decision.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
             // An example from random inputs needs no solver.
             judged.questions += usize::from(!matches!(decision.tested, Err(Failure::Example(_))));
+            if let Answer::Wrong(_) = decision.answer {
+                judged.wrong.push(place);
+            }
             decision.answer
+        } else {
+            Answer::Proved
         };
         match answer {
             Answer::Proved => {
@@ -182,7 +190,7 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
                 }
                 judged.proved.push(rule.clone());
             }
-            Answer::Wrong(_) => judged.wrong += 1,
+            Answer::Wrong(_) => {}
             Answer::Unknown(open) => judged.undecided.push((rule.clone(), open.reason)),
             Answer::Unsupported(reason) => judged.undecided.push((rule.clone(), reason)),
         }
@@ -194,10 +202,14 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
 
 /// The least one is tried first. This is the order of the compiler, and then the one
 /// with the fewest numbers and other operands.
-fn quality(model: &TargetModel, rule: &Rule) -> Result<impl Ord + use<>, String> {
+fn quality(
+    model: &TargetModel,
+    decoder: &DecodeIndex,
+    rule: &Rule,
+) -> Result<impl Ord + use<>, String> {
     let operands = || rule.steps().iter().flat_map(|step| &step.operands);
     let is_fixed = |operand: &&Operand| matches!(operand, Operand::Number(Number::Literal(_)));
-    let priority = rule.priority(model);
+    let priority = rule.priority(model, decoder);
     let priority = priority.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
     Ok((
         priority,
@@ -302,8 +314,12 @@ mod tests {
         let right = "ADDI rd=$dst ra=$a imm=16";
         let groups = [wrong.map(rule).concat(), rule(right)].map(Group::new);
         let judged = judge(&model, &groups, Duration::ZERO, 1).unwrap();
-        let counts = |judged: &Judged| (judged.wrong, judged.undecided.len());
+        let counts = |judged: &Judged| (judged.wrong.len(), judged.undecided.len());
         let counts: Vec<_> = judged.iter().map(counts).collect();
         assert_eq!(counts, [(wrong.len(), 0), (0, 1)]);
+        // Each wrong one is named by its place among the candidates.
+        let mut places = judged[0].wrong.clone();
+        places.sort_unstable();
+        assert_eq!(places, [0, 1, 2]);
     }
 }

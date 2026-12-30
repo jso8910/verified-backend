@@ -445,7 +445,7 @@ fn only_proved_candidates_count() {
         .unwrap();
         let counts = judged
             .iter()
-            .map(|j| (j.proved.len(), j.undecided.len(), j.wrong));
+            .map(|j| (j.proved.len(), j.undecided.len(), j.wrong.len()));
         assert_eq!(
             counts.collect::<Vec<_>>(),
             [(0, 0, 1), (1, 0, 1), (0, 0, 1)]
@@ -459,7 +459,7 @@ fn only_proved_candidates_count() {
             "select sum\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n",
         );
         let judged = judge(model, &[Group::new(sum)], Duration::ZERO, 1).unwrap();
-        assert!(judged[0].proved.is_empty() && judged[0].wrong == 0);
+        assert!(judged[0].proved.is_empty() && judged[0].wrong.is_empty());
         assert_eq!(judged[0].undecided.len(), 1);
         Ok(())
     })
@@ -514,6 +514,7 @@ fn result(model: &TargetModel, proved: &[&str], undecided: &[&str]) -> Found {
     Found {
         cannot_run: vec![],
         not_searched: vec![],
+        not_compared: vec![],
         larger: vec![],
         unread: vec![],
         left_out: vec![],
@@ -590,6 +591,23 @@ fn the_work_list_tells_four_cases_apart() {
         assert!(states.contains(&SearchState::Found));
         assert!(states.contains(&SearchState::Undecided));
         assert!(!states.contains(&SearchState::NothingFits));
+
+        // The same if this is only about the candidates for one pattern.
+        let partly = Found {
+            not_compared: vec!["(mul $a $b)".into(), "(add $a $b)".into()],
+            ..found.clone()
+        };
+        let mut list = WorkList::new(model, &RuleSet { rules: vec![] }).unwrap();
+        partly.add_to(model, &mut list).unwrap();
+        let state = |name: &str| {
+            let entry = list.entries.iter().find(|e| e.name == name).unwrap();
+            entry.search.as_ref().unwrap().state
+        };
+        assert_eq!(state("`mul`"), SearchState::Undecided);
+        assert_eq!(state("`add`"), SearchState::Found);
+        assert_eq!(state("`shl`"), SearchState::NothingFits);
+        let line = "could not be compared with these: `mul`.";
+        assert!(list.to_string().contains(line), "{list}");
 
         // "Nothing fits" needs a search that ended. Rules that were found stay found.
         let hasty = Found {
@@ -730,6 +748,22 @@ fn saved_results() {
         assert_eq!(changed(|v| v.specification = Some("0".into())), Ok(None));
         assert_eq!(changed(|v| v.specification = None), Ok(None));
         assert!(Found::read(&found.save()[1..], "toymin").is_err());
+        // An older version did not have all fields. That is an error only if the file
+        // claims to be of this version.
+        let without = |tool: Option<&str>| {
+            let mut saved: serde_json::Value = serde_json::from_str(&found.save()).unwrap();
+            saved
+                .as_object_mut()
+                .unwrap()
+                .remove("not_compared")
+                .unwrap();
+            if let Some(tool) = tool {
+                saved["versions"]["tool"] = tool.into();
+            }
+            Found::read(&saved.to_string(), "toymin")
+        };
+        assert_eq!(without(Some("older")), Ok(None));
+        assert!(without(None).unwrap_err().contains("not_compared"));
 
         // A folder instead of a revision can have changed, so it is never the same.
         let versions = Versions {

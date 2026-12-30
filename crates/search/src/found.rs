@@ -53,6 +53,9 @@ pub struct Found {
     /// Patterns that were only compared with single instructions, because the time for
     /// sequences was over.
     pub not_searched: Vec<String>,
+    /// Patterns with candidates that were left out without being compared. So nobody
+    /// knows that nothing fits them.
+    pub not_compared: Vec<String>,
     /// Patterns with several operations that one instruction does.
     pub larger: Vec<Compared>,
     /// Instructions that no pattern was found for by reading what they do, with the
@@ -175,14 +178,19 @@ pub fn find_larger(
         let judged = judge(model, &groups, limit, threads())?;
         for (group, judged) in groups.into_iter().zip(judged) {
             // Another instruction can already be proved for the same pattern. Then this
-            // one was not tried, but its complete pattern is not needed either.
-            if !judged.proved.is_empty() {
-                used.extend(group.candidates.iter().map(|rule| rule.action.clone()));
+            // one was not tried, but its complete pattern is not needed either. If it
+            // was tried and is wrong, it is.
+            let is_proved = !judged.proved.is_empty();
+            let pattern = group.candidates[0].pattern.clone();
+            for (place, rule) in group.candidates.into_iter().enumerate() {
+                if judged.wrong.contains(&place) {
+                    wrong.push(rule);
+                } else if is_proved {
+                    used.push(rule.action);
+                }
             }
-            let compared = texts.compared(&group.candidates[0].pattern, judged);
-            if compared.proved.is_empty() && compared.undecided.is_empty() {
-                wrong.extend(group.candidates);
-            } else {
+            let compared = texts.compared(&pattern, judged);
+            if !compared.proved.is_empty() || !compared.undecided.is_empty() {
                 larger.push(compared);
             }
         }
@@ -276,6 +284,7 @@ pub fn find_and_measure(
     }
     works.constants = constants.questions;
     let left_out = constants.left_out;
+    let not_compared = constants.not_compared;
     works.looking[0] = start.elapsed();
     let groups = candidates.into_iter().map(Group::new);
     let groups: Vec<_> = groups.collect();
@@ -335,6 +344,7 @@ pub fn find_and_measure(
     let compared = compared.map(|(pattern, judged)| texts.compared(&pattern.node, judged));
     let not_searched = works.pairs.not_searched.iter();
     let not_searched = not_searched.map(|index| patterns[*index].node.text(model));
+    let not_compared = works.pairs.not_compared.union(&not_compared);
     let found = Found {
         isa: model.machine.name.clone(),
         versions: Versions::current(),
@@ -344,6 +354,9 @@ pub fn find_and_measure(
         left_out: left_out.into_iter().collect(),
         never_applied,
         not_searched: not_searched.collect(),
+        not_compared: not_compared
+            .map(|index| patterns[*index].node.text(model))
+            .collect(),
         larger: vec![],
         unread: vec![],
     };
@@ -361,9 +374,18 @@ impl Found {
     /// specification, the tool or Z3, or of a specification without a version. Then the
     /// search must run again.
     pub fn read(text: &str, isa: &str) -> Result<Option<Self>, String> {
-        let found: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
-        let is_current = found.isa == isa && found.versions.allow(&Versions::current());
-        Ok(is_current.then_some(found))
+        // Another version can have other fields, so they must not be read before this.
+        #[derive(Deserialize)]
+        struct Head {
+            isa: String,
+            versions: Versions,
+        }
+        let head: Head = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if head.isa != isa || !head.versions.allow(&Versions::current()) {
+            return Ok(None);
+        }
+        let found = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        Ok(Some(found))
     }
 
     /// Every proved rule.
@@ -477,9 +499,12 @@ impl Found {
 
             let mut names = general.iter().map(|c| &c.pattern);
             let is_searched = !names.any(|pattern| self.not_searched.contains(pattern));
+            let mut names = general.iter().map(|c| &c.pattern);
+            let is_compared = self.cannot_run.is_empty()
+                && !names.any(|pattern| self.not_compared.contains(pattern));
             let state = match (&proved[..], &undecided[..]) {
                 ([], []) if !is_searched => SearchState::NotSearched,
-                ([], []) if self.cannot_run.is_empty() => SearchState::NothingFits,
+                ([], []) if is_compared => SearchState::NothingFits,
                 ([], _) => SearchState::Undecided,
                 _ => SearchState::Found,
             };
@@ -523,6 +548,10 @@ impl fmt::Display for Found {
                  were tried.",
                 self.never_applied
             )?;
+        }
+        if !self.not_compared.is_empty() {
+            let all = self.not_compared.join(", ");
+            writeln!(f, "; So it is not known that nothing fits these: {all}")?;
         }
         for pattern in &self.not_searched {
             writeln!(

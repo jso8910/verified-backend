@@ -734,6 +734,8 @@ struct Walk<'w, 'r> {
     tree: &'w Tree,
     runs: usize,
     never_applied: usize,
+    /// The patterns that this is about.
+    not_compared: Patterns,
     /// Groups that do the same as these patterns for every sample.
     found: Vec<(usize, Patterns)>,
 }
@@ -814,7 +816,10 @@ impl Walk<'_, '_> {
             count = LANES;
         }
         match left & compared {
-            0 if left != 0 => self.never_applied += tree.groups[group].1.len(),
+            0 if left != 0 => {
+                self.never_applied += tree.groups[group].1.len();
+                self.not_compared |= left;
+            }
             0 => {}
             same => self.found.push((group, same)),
         }
@@ -858,6 +863,8 @@ pub struct Pairs {
     pub left_out: BTreeSet<String>,
     /// Patterns for which the time was over. They have no candidates.
     pub not_searched: BTreeSet<usize>,
+    /// Patterns with sequences that apply to none of the constants that are tried.
+    pub not_compared: BTreeSet<usize>,
     /// The time for each shape that was searched. It depends on the computer.
     pub looked: HashMap<Shape, Looked>,
 }
@@ -880,13 +887,15 @@ pub fn pairs(
     };
     for (shape, mut patterns) in by_shape(patterns) {
         patterns.retain(|(index, _)| limits[*index] > 0);
+        // All parts of a shape share the time.
+        let deadline = Instant::now().checked_add(time);
         for patterns in patterns.chunks(Patterns::BITS as usize) {
             let start = Instant::now();
             progress.say(format_args!(
                 "{shape}, 2 instruction(s): begins. {} patterns",
                 patterns.len()
             ));
-            let slowest = one_shape(model, shape, patterns, limits, time, &mut result)?;
+            let slowest = one_shape(model, shape, patterns, limits, deadline, &mut result)?;
             let is_over = patterns
                 .iter()
                 .any(|(index, _)| result.not_searched.contains(index));
@@ -912,10 +921,9 @@ fn one_shape(
     shape: Shape,
     patterns: &[(usize, &Pattern)],
     limits: &[u32],
-    time: Duration,
+    deadline: Option<Instant>,
     result: &mut Pairs,
 ) -> Result<String, String> {
-    let deadline = Instant::now().checked_add(time);
     let is_over = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
     let samples = samples(shape);
     let wanted = samples
@@ -969,6 +977,7 @@ fn one_shape(
     }
 
     let mut found: Vec<(usize, (u32, u64), (u32, u64))> = vec![];
+    let mut not_compared: Patterns = 0;
     let mut of_trees = Duration::ZERO;
     let mut of_forms: BTreeMap<usize, Duration> = BTreeMap::new();
     for reads in &all_reads {
@@ -1022,11 +1031,13 @@ fn one_shape(
                         tree,
                         runs: 0,
                         never_applied: 0,
+                        not_compared: 0,
                         found: vec![],
                     };
                     walk.nodes(tree.roots.clone(), 0, left, 0);
                     state.runs += walk.runs;
                     state.never_applied += walk.never_applied;
+                    state.not_compared |= walk.not_compared;
                     for (group, same) in walk.found {
                         for member in &tree.groups[group].1 {
                             let member = (member.form, member.choice);
@@ -1046,6 +1057,7 @@ fn one_shape(
         for (_, state) in in_parallel(seconds.len(), new, search) {
             effort.runs += state.runs;
             effort.never_applied += state.never_applied;
+            not_compared |= state.not_compared;
             found.extend(state.found);
             result.left_out.extend(state.left_out);
             for (form, time) in state.times {
@@ -1053,7 +1065,6 @@ fn one_shape(
             }
         }
     }
-    result.effort.push((shape, effort));
     let mut of_forms: Vec<_> = of_forms.into_iter().collect();
     of_forms.sort_by_key(|(_, time)| Reverse(*time));
     let slowest = of_forms.iter().take(5).map(|(form, time)| {
@@ -1061,7 +1072,7 @@ fn one_shape(
         format!("{name} {:.1} s", time.as_secs_f64())
     });
     let slowest = format!(
-        "{} x {} ways, {} runs, {:.1} s for first instructions. Slowest second ones, added up          over all processors: {}",
+        "{} x {} ways, {} runs, {:.1} s for first instructions. Slowest second ones, added up over all processors: {}",
         effort.first,
         effort.second,
         effort.runs,
@@ -1069,9 +1080,18 @@ fn one_shape(
         slowest.collect::<Vec<_>>().join(", ")
     );
     if is_over() {
+        // How far it came depends on the computer.
+        effort.never_applied = 0;
+        result.effort.push((shape, effort));
         let patterns = patterns.iter().map(|(index, _)| *index);
         result.not_searched.extend(patterns);
         return Ok(slowest);
+    }
+    result.effort.push((shape, effort));
+    for (bit, (index, _)) in patterns.iter().enumerate() {
+        if not_compared >> bit & 1 == 1 {
+            result.not_compared.insert(*index);
+        }
     }
     // Threads finish in any order.
     found.sort_unstable();
@@ -1093,6 +1113,25 @@ fn one_shape(
         });
         rules.push((index, pattern, rule));
     };
+    let mut of_pairs: BTreeMap<[usize; 2], usize> = BTreeMap::new();
+    for (_, second, first) in &found {
+        let forms = [
+            firsts[first.0 as usize].form,
+            seconds[second.0 as usize].form,
+        ];
+        *of_pairs.entry(forms).or_default() += 1;
+    }
+    let mut of_pairs: Vec<_> = of_pairs.into_iter().collect();
+    of_pairs.sort_by_key(|(_, count)| Reverse(*count));
+    let most = of_pairs.iter().take(5).map(|(forms, count)| {
+        let [first, second] = forms.map(|form| &model.syntax.forms[form].form.name);
+        format!("{first} + {second} {count}")
+    });
+    let slowest = format!(
+        "{slowest}. {} agree with a pattern, most of them from {}",
+        found.len(),
+        most.collect::<Vec<_>>().join(", ")
+    );
     let written = in_parallel(found.len(), Vec::new, write);
     let mut written: Vec<_> = written.into_iter().flatten().collect();
     written.sort_unstable_by_key(|(index, ..)| *index);
@@ -1107,6 +1146,7 @@ fn one_shape(
 struct Walked {
     runs: usize,
     never_applied: usize,
+    not_compared: Patterns,
     /// The pattern, the second instruction and the first one.
     found: Vec<(usize, (u32, u64), (u32, u64))>,
     left_out: BTreeSet<String>,
@@ -1369,11 +1409,23 @@ mod tests {
         // The first one needs no sequence.
         let limits: Vec<_> = (0..20).map(|index| 3 * u32::from(index > 0)).collect();
         let search = |time| pairs(&model, patterns, &limits, time, &Progress::quiet()).unwrap();
-        let hasty = search(Duration::ZERO);
+        let lines = Mutex::new(vec![]);
+        let write = |line: &str| lines.lock().unwrap().push(line.to_owned());
+        let progress = Progress::new(&write);
+        let hasty = pairs(&model, patterns, &limits, Duration::ZERO, &progress).unwrap();
+        // Each shape says when it begins and when its pairs end.
+        let count = |part: &str| {
+            let lines = lines.lock().unwrap();
+            lines.iter().filter(|line| line.contains(part)).count()
+        };
+        assert_eq!(count(": begins."), hasty.effort.len());
+        assert_eq!(count(": pairs end"), hasty.effort.len());
+        assert!(hasty.looked.values().all(|looked| looked.is_over));
         assert!(hasty.not_searched.iter().copied().eq(1..20));
         assert!(hasty.candidates.iter().all(Vec::is_empty));
         let slow = search(Duration::MAX);
         assert!(slow.not_searched.is_empty());
+        assert!(slow.looked.values().all(|looked| !looked.is_over));
         assert!(slow.candidates[0].is_empty());
         let mut costs = slow
             .candidates

@@ -1,10 +1,10 @@
 //! Finds rules without an LLM, by trying instructions.
 //!
-//! 1. A source makes candidates: rules that may be right. The only one so far is
-//!    [`candidates`], which tries single instructions. It sorts out most wrong ones
-//!    itself, because that is much faster for many at once.
-//!    [`reading`] goes the other way for larger patterns: from what an instruction does
-//!    to the pattern.
+//! 1. A source makes candidates: rules that may be right. [`candidates`] tries single
+//!    instructions, `constant` the same for single constants, and [`pairs`] sequences
+//!    of two. They sort out most wrong ones themselves, because that is much faster for
+//!    many at once. [`reading`] goes the other way for larger patterns: from what an
+//!    instruction does to the pattern.
 //! 2. [`judge`] decides about candidates from any source. It knows nothing about
 //!    how they were made.
 //!

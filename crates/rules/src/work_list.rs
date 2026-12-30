@@ -85,10 +85,11 @@ pub enum SearchState {
     #[default]
     NotSearched,
     Found,
-    /// Every instruction and every sequence of two was compared, and none does the
+    /// None of the sequences of one and two instructions that were tried does the
     /// same.
     NothingFits,
-    /// The prover did not decide about some instructions, and no other one fits. This
+    /// The prover did not decide about some instructions, or some were not compared, and
+    /// no other one fits. This
     /// is only about the search: an entry that rules cover stays covered.
     Undecided,
 }
@@ -1360,8 +1361,8 @@ impl WorkList {
             ),
             (
                 SearchState::NothingFits,
-                "Neither one instruction nor two do the same as these for any registers, but longer \
-                 sequences were not tried",
+                "None of the sequences of one and two instructions that were tried does the same as \
+                 these for any registers, and longer sequences were not tried",
             ),
             (
                 SearchState::NotSearched,
@@ -1389,6 +1390,17 @@ impl WorkList {
             let title =
                 "Undecided: the prover did not decide whether these instructions can do these";
             writeln!(f, "\n{title}: {}.", undecided.join(", "))?;
+        }
+        let unknown = open.iter().filter(|(_, search)| {
+            search.state == SearchState::Undecided && search.undecided.is_empty()
+        });
+        let unknown =
+            unknown.map(|(entry, search)| with_instructions(entry, &[], &search.only_with_numbers));
+        let unknown: Vec<_> = unknown.collect();
+        if !unknown.is_empty() {
+            let title = "Not known, because some instructions or sequences could not be compared \
+                         with these";
+            writeln!(f, "\n{title}: {}.", unknown.join(", "))?;
         }
         Ok(())
     }
