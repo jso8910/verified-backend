@@ -356,6 +356,8 @@ fn the_limit_of_the_entries_stops_one_group() {
     let ends = test.ends();
     assert_eq!(ends[0], "the agent has nothing more to do");
     assert_eq!(ends[1], "the token limit of the entries is used up");
+    // The runner stopped the agent at the limit, and did not wait until it was stuck.
+    assert_eq!(test.failures(), [""; 0]);
     // The second round has a limit of its own.
     assert_eq!(test.agents().len(), 4);
 }
