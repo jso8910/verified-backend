@@ -9,7 +9,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
-- **Until Thursday, 31 December, 9:00, at most four agents write code,** and two review. Then [at most two write and one reviews](#the-usage-limit). The longest chain is 5, 7, so that work goes first. 3 is built at the same time by another agent, and merged before 5.
+- **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). So B2, B4 and B5 are paused, and phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). The longest chain is 5, 7, so that work goes first.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -591,6 +591,14 @@ Given on 29 December 2026 at about 17:56, word for word:
 > - Agree on the boundary between the two before they write code: which one starts the server, who creates the key of a run, and how the runner learns that an agent is finished or stuck. Write this down in one place that both read.
 > - No small tests with a real model yet. Both use the scripted client until B2 is reviewed. Then propose the first small test with its budget, and wait for my answer.
 > - Agents that only wait for tests do not count towards the four writers.
+
+### Three writing agents
+
+Given on 29 December 2026 at 18:50, in two messages:
+
+> can we switch to 3 agents for now?
+>
+> ie 3 writing agents
 
 ## 4. Decisions
 
