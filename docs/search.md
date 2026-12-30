@@ -62,13 +62,13 @@ Nothing in a saved file counts as proved: whoever uses its rules must prove them
 
 ## What it finds
 
-On 29 December 2026, with 60 seconds for each proof, everything was decided. The optional operations that one instruction can do for any registers, besides comparisons:
+On 30 December 2026, with 60 seconds for each proof, everything was decided. The optional operations that one instruction can do for any registers, besides comparisons:
 
 | ISA | Proved rules | Optional operations |
 |---|---|---|
-| toymin, toyflags, toyshort | 51, 30, 27 | None |
-| toymixed | 86 | None. `select` only if one side of the comparison is 0. |
-| RV32IM | 85 | `mul`, `mulhu`, `mulhs`, `divu`, `divs`, `remu`, `rems` |
+| toymin, toyflags, toyshort | 52, 30, 27 | None |
+| toymixed | 87 | None. `select` only if one side of the comparison is 0. |
+| RV32IM | 86 | `mul`, `mulhu`, `mulhs`, `divu`, `divs`, `remu`, `rems` |
 | OpenRISC | 40 | `mul`, `divu`, `divs`, `rotr`. `rotl` only by a constant. |
 | Lanai | 50 | `ctpop`, `ctlz`, `cttz` and the versions of the last two that are not defined for 0 |
 | ARM | 44 | `mul`, `mulhu`, `mulhs`, `rotr`. `rotl` only by a constant. |
