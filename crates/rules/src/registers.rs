@@ -615,7 +615,7 @@ mod tests {
             let mut conditions = vec![];
             for a in 0..5 {
                 for b in 0..a {
-                    if rng.random_range(0..3) == 0 {
+                    if rng.random_range(0..5) < 2 {
                         conditions.push(Apart {
                             written: Place::Virtual(format!("t{a}")),
                             other: Place::Virtual(format!("t{b}")),
