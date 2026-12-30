@@ -53,6 +53,13 @@ pub struct Decision {
     pub stack_pointer: Option<Answer>,
 }
 
+/// Everything that Z3 reports about its version, for results that depend on it. It is
+/// the library that this program has loaded, which an update of the system can change
+/// without a new build.
+pub fn solver_version() -> &'static str {
+    z3::full_version()
+}
+
 /// How many random inputs a rule gets before the solver.
 const RUNS: usize = 1000;
 /// For all of them together.

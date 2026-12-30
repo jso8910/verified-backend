@@ -44,13 +44,21 @@ For each pattern, the best candidate is proved first: the one with the smallest 
 
 If a rule is proved, others for the same pattern are only tried if they apply to constants that it does not apply to. So the output does not list every way to add two registers. Which constants a rule applies to is tried for about 200 numbers, so a rule that only helps for others can be missing.
 
-A candidate that the solver does not decide in time is neither right nor wrong. Only the prover's limit counts here. The setting `--question-seconds` is for other questions: about the target, where an unanswered one is an error, and about the rules of a work list. So the output counts these and names each with its operation, as comments. The work list and the saved result name them too, also if another instruction does the operation. An instruction is not named if it was not tried, because a better one had already been proved.
+A candidate that the solver does not decide in time is neither right nor wrong. Only the prover's limit counts here. The setting `--question-seconds` is for other questions: about the target, where an unanswered one is an error that ends the search, and about the rules of a work list. So the output counts these and names each with its operation, as comments. The work list and the saved result name them too, also if another instruction does the operation. An instruction is not named if it was not tried, because a better one had already been proved.
 
 ### Saved results
 
-`Found::save` writes a result as JSON, and `Found::read` reads it again. It has two versions: the revision of `isa-spec`, and a hash of the source code of `model`, `prover`, `rules`, `search` and `toy-isas` with `Cargo.lock`. `crates/source-hash` makes it when the tool is built. `Found::read` returns nothing if one of them has changed. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
+`Found::save` writes a result as JSON, and `Found::read` reads it again. It has three versions:
 
-A run of the harness will use this, so that it does not search again when it continues. Nothing in a saved file counts as proved: whoever uses its rules must prove them again.
+- the revision of `isa-spec`
+- a hash of all files here that can change the result. `crates/search/src/files.rs` lists them: `Cargo.lock`, the root `Cargo.toml`, all of `model`, `prover`, `rules`, `search`, `source-hash` and `toy-isas` without their tests, and the list of targets in `cli`. `crates/source-hash` makes the hash when the tool is built.
+- the version of Z3, which `prover::solver_version` asks the loaded library for while the tool runs. An update of the system can change it without a new build. [Stored proofs](decisions.md#stored-proofs) will use the same function.
+
+`Found::read` returns nothing if one of them has changed. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
+
+A run of the harness will use this, so that it does not search again when it continues. **The time limit is not compared.** A result made with `--seconds 1` is also read where 60 seconds are wanted, with everything that was undecided then. The file has its limit in `limit_seconds`, so whoever reads it can compare.
+
+Nothing in a saved file counts as proved: whoever uses its rules must prove them again.
 
 ## What it finds
 
@@ -86,10 +94,11 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
 ## How to test
 
 - `cargo test -p source-hash` changes files in several ways and expects another hash.
-- `cargo test -p search` compares the trials with the random tester: for three toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
+- `cargo test -p search` compares the trials with the random tester: for three toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0. Other tests check that the trials keep an instruction that the evaluator cannot run, that a question about the target without an answer is an error, and that the hash covers every crate that the search is built from.
 - `cargo test -p cli --test search`
   - finds the rotation of OpenRISC, and that Lanai counts ones and zeros, and compares everything else that these two can do for any registers with a list from their manuals
   - checks for all ISAs that the instruction of every hand-written rule with one instruction is among the candidates, if the rule is about one operation and not about certain registers
+  - finds that `sltiu` with `c + 1` compares with "less or equal", but not for `c = -1`
   - gives wrong rules, rules without instructions, and no time to the decision
   - checks the four cases in the work list, and saved results
   - searches without any time, and expects that everything that the solver would prove is named as undecided

@@ -7,6 +7,8 @@
 //!    how they were made.
 //!
 //! `docs/search.md` describes both. Only the prover has to be right.
+#[cfg(test)]
+mod files;
 mod found;
 mod instructions;
 pub mod judge;

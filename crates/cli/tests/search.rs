@@ -464,7 +464,7 @@ fn saved_results() {
             Found::read(&found.save(), "toymin"),
             Ok(Some(found.clone()))
         );
-        // Only for the same ISA, specification and tool.
+        // Only for the same ISA, specification, tool and Z3.
         assert_eq!(Found::read(&found.save(), "toyflags"), Ok(None));
         let changed = |change: fn(&mut Versions)| {
             let mut found = found.clone();
@@ -472,6 +472,7 @@ fn saved_results() {
             Found::read(&found.save(), "toymin")
         };
         assert_eq!(changed(|v| v.tool.push('0')), Ok(None));
+        assert_eq!(changed(|v| v.z3.push('0')), Ok(None));
         assert_eq!(changed(|v| v.specification = Some("0".into())), Ok(None));
         assert_eq!(changed(|v| v.specification = None), Ok(None));
         assert!(Found::read(&found.save()[1..], "toymin").is_err());
@@ -487,6 +488,9 @@ fn saved_results() {
         let lock = include_str!("../../../Cargo.lock");
         assert!(lock.contains(&format!("#{}\"", versions.specification.unwrap())));
         assert_eq!(versions.tool.len(), 64);
+        // Such as "Z3 5.3.3.0", from the loaded library.
+        assert!(versions.z3.contains(char::is_numeric), "{}", versions.z3);
+        assert_eq!(versions.z3, prover::solver_version());
         Ok(())
     })
     .unwrap();

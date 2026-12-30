@@ -14,6 +14,7 @@ isa-abi.workspace = true
 isa-spec.workspace = true
 model.workspace = true
 rules.workspace = true
+z3.workspace = true
 
 [dev-dependencies]
 isa-arm.workspace = true
