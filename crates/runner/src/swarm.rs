@@ -874,7 +874,7 @@ impl Watcher<'_, '_> {
                 Ok(End::RateLimit)
             }
             // The login, the account or the model.
-            Some(401..=404) => Err(Stop::Everyone(error.clone())),
+            Some(status @ 401..=404) => Err(Stop::Everyone(format!("error {status}: {error}"))),
             Some(_) => Ok(End::Failed(error.clone())),
             None => self.crash(error),
         }

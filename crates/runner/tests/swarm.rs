@@ -431,7 +431,8 @@ fn an_answer_counts_toward_the_budget_while_it_is_being_written() {
         RunnerEvent::Tokens { count, .. } => Some(count.total.output),
         _ => None,
     });
-    assert_eq!(counts, [0, 20, 7]);
+    // The first message of the answer already counts one token.
+    assert_eq!(counts, [1, 20, 7]);
 }
 
 #[test]
