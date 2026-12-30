@@ -268,6 +268,64 @@ const ONLY_ADDITIONS: &str = "\
     select add_negative\n (add $a #c)\n if c != 0\n SUB_I rd=$dst rn=$a imm=-c\n\n";
 
 /// Once LLVM expands pseudo-instructions, fewer rules apply.
+/// Constants of toyshort in rules that need more values at once than necessary.
+const CONSTANTS: &[&str] = &["select constant_small", "select constant"];
+const TWO_VALUES: &str = "select two\n (value #c)\n LDPC rd=$a target=pool(c - 1)\n \
+     MOVI rd=$b imm=1\n ADD rd=$a -> $dst rs=$b";
+const THREE_VALUES: &str = "select three\n (value #c)\n LDPC rd=$a target=pool(c - 3)\n \
+     MOVI rd=$b imm=1\n MOVI rd=$d imm=2\n ADD rd=$a -> $e rs=$b\n ADD rd=$e -> $dst rs=$d";
+
+/// The values of all rules for an access count together: the copy of the stack pointer
+/// and the values of the constant. With real compilers, the first set of rules always
+/// worked, and the second one failed in functions that need all registers.
+#[test]
+fn values_at_the_same_time() {
+    let near_sp = [
+        "`add` at any distance from `sp`",
+        "`load8u` at any distance from `sp`",
+        "`load8s` at any distance from `sp`",
+        "`load16u` at any distance from `sp`",
+        "`load16s` at any distance from `sp`",
+        "`load32` at any distance from `sp`",
+        "`store8` at any distance from `sp`",
+        "`store16` at any distance from `sp`",
+        "`store32` at any distance from `sp`",
+    ];
+    // Each rule needs one value, and only the whole chain needs four.
+    let chain = "select even\n (value #c)\n if (c & 1) == 0\n LDPC rd=$dst target=pool(c)\n\n\
+         rewrite odd\n (value #c)\n if (c & 1) == 1 && (c < 0 || c > 100)\n \
+         (sub #(c + 3) (sub 4 1))";
+    check(
+        "toyshort",
+        &[
+            (CONSTANTS, TWO_VALUES, &[]),
+            (CONSTANTS, THREE_VALUES, &near_sp),
+            (&["select constant"], chain, &near_sp),
+        ],
+    );
+}
+
+/// The reason names all rules that need the values, and the number.
+#[test]
+fn reasons_for_too_many_values() {
+    with_model("toyshort", |model, _| {
+        let rules = format!(
+            "{}\n\n{THREE_VALUES}\n",
+            without(&text("toyshort"), CONSTANTS)
+        );
+        let list = list(model, &rules);
+        let mut entries = list.entries.iter();
+        let entry = entries.find(|entry| entry.name == "`store8` at any distance from `sp`");
+        let problem = entry.unwrap().problem.as_ref().unwrap();
+        let expected = "the rules `copy_from_sp`, `three` together need 4 new values at the same \
+                        time, and the compiler has places for only 3, for example with `r0`, for \
+                        #c = ";
+        assert!(problem.starts_with(expected), "{problem}");
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn entries_after_expansion() {
     let late = "select add_late";

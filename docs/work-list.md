@@ -181,11 +181,22 @@ An entry has:
 | `problem` | Why it is open, undecided or broken, with an example of a constant if there is one, or `null` |
 | `search` | [What one instruction can do](#what-one-instruction-can-do), or `null` for the section `frame`. An object with `state` (`not_searched`, `found`, `nothing_fits` or `undecided`) and four lists of names: `instructions` (found), `only_with_numbers` (found, but only with a number), `undecided` and `undecided_with_numbers`. |
 
+### New values for the stack frame
+
+Instructions for the stack frame get their registers last. If the program uses all of them, LLVM's register scavenger saves one on the stack for each new value, and the compiler has three places for this (`MAX_FRAME_VALUES` in `frame_values.rs`, also used by the generated compiler and the prompt). So an entry for an access at any distance is open if some offset needs [more than three](decisions.md#legalization) new values at the same time. The reason names the number, the rules and an example.
+
+- **All rules for the access count together**, also copies, constants and rewrites. A copy of the stack pointer and a constant with three values make four.
+- **What counts** is a value in a register that the instructions write, from there until its last use. The next value can take over its register. Constants inside an instruction and registers of the program do not count.
+- **A pseudo-instruction** needs all of its registers at once, because LLVM sees only one instruction.
+- **The result's own register** does not make the number smaller, although LLVM can use it before the result is written. RESULT_NOTE
+- **If the values cannot be counted**, for example because no rule copies the stack pointer, the entry for what is missing is open. If there is no such entry, the access itself is open.
+
 ### What it does not decide
 
 - **Calls with very many arguments.** The arguments on the stack lie below the compiler's own slots. With very many, no load or store reaches a slot, and compiling stops with an error. No rule can solve this, so no entry includes it. It will be [fixed later](decisions.md#calls-with-very-many-arguments).
 - **What is only slow.** An optional entry is shown as open, and whether one instruction could do it, but not whether a sequence would be better than what LLVM writes.
-- **Many registers at once.** The compiler keeps three slots in the stack frame for registers that an address needs. The list does not count how many a rule needs at the same time. In a test with an artificial rule for constants that needs four, LLVM crashed in a function with a large frame, although the list was complete. Later, the list will count them and [refuse more than three](decisions.md#legalization). No hand-written rule set is known to need more than three there.
+- **Values that fit only some registers.** The list counts new values, and assumes that any saved register is good for each of them. If the instructions of one access need different kinds of registers, the compiler could need one more place. This follows from reading LLVM's scavenger, and no test has shown it.
+- **Accesses that affect each other.** LLVM can keep a register saved from one access into the one before. We know one case in which this could take a fourth place: a rule reads the stored register in the middle and not at the end, and all other registers are in use. This also follows only from reading the scavenger.
 - **Which larger patterns are useful.** That is phase 3.
 
 ## What is trusted
@@ -196,6 +207,7 @@ The list decides only whether something is missing, not whether a rule is correc
 
 - `cargo test -p rules` has rule sets with gaps and with rewrites that never end, and compares the meanings of special operations with results from LLVM's documentation.
 - `cargo test -p cli --test work_list` leaves out rules for each kind of entry and expects exactly the right entries. It also checks the warnings, the JSON, and that the hand-written rules of all ISAs are complete.
+- `values_at_the_same_time` in the same file has rules that need exactly three and exactly four new values, in one rule and in a chain. COMPILER_NOTE
 - `cargo test -p cli --test fits` compares which rules apply for unknown constants with the same for random ones, for all hand-written rules.
 - `scripts/e2e.sh ISA required` runs all machine tests with a compiler that has only the rules for required entries. `RuleSet::only_required` leaves out all others, so the compiler must then not use the instructions of optional rules either. If the list forgets something that programs need, a test program does not compile.
 - `work_list` in both stages gives the compiler random operations and constants, right before it selects instructions. It must use the instructions of the same rules as `compiler.rs`, or fail if that fails. This compares only what happens before register allocation, and only with complete rules.

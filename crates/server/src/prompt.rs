@@ -201,6 +201,9 @@ mod tests {
             "| `pool(c)`",
             "#(c + 1)",
             "zext(n, 16)",
+            // The number comes from the tool, so it is the compiler's.
+            "at most 3 new values at once",
+            "only 3 places",
         ] {
             assert!(system.contains(part), "{part}");
         }
