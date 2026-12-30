@@ -398,4 +398,27 @@ mod tests {
             assert!(matches!(answer, crate::Answer::Wrong(_)), "{answer:?}");
         });
     }
+
+    /// The same for a fact that only one case uses.
+    #[test]
+    fn a_wrong_fact_in_a_case_is_a_contradiction() {
+        on_toymin(|model| {
+            let rule = "rewrite r\n (ltu (mul $a $b) 5)\n (ltu $a $a)";
+            let rule = &RuleSet::parse(model, rule).unwrap().rules[0];
+            let proof = read(
+                model,
+                "  fact f $x\n    (leu 5 $x)\n  case (eq $a $a)\n    use f (mul $a $b)\n  case else",
+            );
+            let help = Help {
+                proved: Proved(vec![&proof.facts[0]]),
+                steps: &proof.steps,
+                cases: &proof.cases,
+                ..Help::default()
+            };
+            let budget = Budget::new(Some(Method::Bits), LIMIT);
+            let error = crate::solve_within(model, rule, About::Rule, &help, &budget).unwrap_err();
+            assert!(crate::is_contradiction(&error), "{error}");
+            assert!(error.contains("a fact that is false"), "{error}");
+        });
+    }
 }

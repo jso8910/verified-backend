@@ -708,6 +708,16 @@ fn cases_are_for_one_claim() {
     let cases = cases.unwrap().unwrap();
     assert_eq!(ask(&[&loads], &is_8, &cases), Ok(Verdict::Proved));
 
+    // These cases cover everything only beside the other sequence.
+    let mut other = semantics.sequence();
+    let address = value(&mut other, &x(10));
+    let two = [(x(8), a.clone()), (x(8), constant(8, 32))];
+    other.place(&address, &two).unwrap();
+    let cases = cover(&[&loads, &other], &aligned, Help::default(), &[is(&a, 8)]);
+    let cases = cases.unwrap().unwrap();
+    let error = ask(&[&loads], &aligned, &cases).unwrap_err().to_string();
+    assert!(error.contains("to cover another claim"), "{error}");
+
     // Only one value can be in a register, so `a` is 8. This only counts once all
     // requirements are shown, and must not help to show that the load is aligned.
     let mut placed = semantics.sequence();
