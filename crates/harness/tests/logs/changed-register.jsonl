@@ -1,0 +1,5 @@
+{"number":0,"milliseconds":1798619622397,"event":{"started":{"isa":"toymin","proof_seconds":60.0,"question_seconds":60.0}}}
+{"number":1,"milliseconds":1798619622401,"event":{"assigned":{"agent":"a","entries":["`or`"]}}}
+{"number":2,"milliseconds":1798619622402,"event":{"called":{"agent":"a","call":{"tool":"submit_rule","arguments":{"rules":"rewrite or\n  (or $a $b)\n  (xor (xor (and $a $b) r5) (xor (xor $a $b) r5))","replaces":[]}}}}}
+{"number":3,"milliseconds":1798619622563,"event":{"changed":{"call":2,"removed":[],"added":["rewrite or\n  (or $a $b)\n  (xor (xor (and $a $b) r5) (xor (xor $a $b) r5))"]}}}
+{"number":4,"milliseconds":1798619622564,"event":{"answered":{"call":2,"answer":{"Ok":{"entries":[],"for_others":[],"is_done":true,"number":2,"refused":[],"rules":[{"is_proved":true,"name":"or","note":null,"problem":null}],"warnings":[]}},"milliseconds":161,"proofs":[{"rule":"or","milliseconds":90,"tested":"1000 passed, 0 skipped","hidden_steps":[]}],"refused":[],"limit":null}}}

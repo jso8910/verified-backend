@@ -10,9 +10,10 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
 - **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). Phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). **What [the first small test with a real LLM](decisions.md#order-of-the-work-and-long-tests) needs goes first:** 5 with the prover's corrections, the mistakes of main that can give a wrong program, B2, B4 and B5.
-- **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
+- **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 are merged.
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
-- **Waiting for a merge:** B2, B4 and B5 together (`harness-join`, instead of #41 and #43): their join with the corrected prover is being reviewed. #39 (operations that one instruction can do) and #38 with the clear errors are corrected, and get their last tests. #35 has to be joined with the new prover.
+- **The first small test with a real LLM is done** (30 December 2026, 4:28): [both tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm), for 2.3 cents together. The harness (B2, B4, B5) is merged, [#46](https://github.com/jso8910/verified-backend/pull/46). Another run needs the designer's own message. The questions Q200 to Q206 follow from the tests.
+- **Waiting for a merge:** #39 (operations that one instruction can do): its corrections are finished and tested, and must be joined with main. #38 with the clear errors: reviewed again, and waits for Q197 and Q199. #35 is joined with the new prover, and gets its tests. The protection of the unseen ISA in the tool (#47) is corrected, and gets its tests.
 - After a merge, other branches merge a local branch such as `joined-45`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
 ### How the work goes on
@@ -1062,6 +1063,10 @@ Committed directly to main:
 - 30 December 2026: [#45](https://github.com/jso8910/verified-backend/pull/45), `70509af`. Corrections for rules that were accepted, or proved, although the compiler could make wrong programs of them. They come from [the review of main](#a-review-of-main). The review of these corrections found a crash of the compiler with proved rules, which was on main too. It is corrected in the same pull request.
   - **Tests:** `cargo test` (294), `mc` on ARM, OpenRISC and toyshort, and more than 660,000 calls of random functions in the review, without a wrong result.
   - **Left:** four checks have no test that notices a mistake in them. A pseudo-instruction with a fixed register as its result does not tell LLVM that the register is overwritten early. [Trust](trust.md#5-known-gaps-today) names this gap.
+- 30 December 2026: [#46](https://github.com/jso8910/verified-backend/pull/46), `18bff9a`, instead of #41 and #43. The selection harness: the state of a run in one log, the server for the agents' tools, the runner, and the instructions for the agents, joined with the corrected prover.
+  - **Tests:** `cargo test` (454), and the runner's tests on the server too. All 520 generated files are the same as before, so `mc` did not run. Three reviews, the last one of the join. It found no way to accept a rule without the complete check.
+  - **Then the two small tests with Haiku 5.5** on toymin, with the designer's permission of 30 December. Both passed.
+  - **Left:** the budget is checked only when an answer is complete (Q201).
 
 ## 6. Problems
 
@@ -1209,6 +1214,9 @@ Committed directly to main:
   - Every new worktree compiled the same libraries again. A finished copy brings the first build of `cli` from 156 to 35 seconds.
   - Deliberate mistakes that need only the tests of one crate no longer use the queue.
   - Units start on top of a finished branch instead of after its merge. This holds for the stored proofs, the search for rules, the new order of rules, whole numbers, and the join of the server.
+- 30 December 2026: after #44, `installed_clang` failed on Lanai, on main. The other 23 tests passed. #44 runs all C programs with [simulated interrupts](simulator.md#interrupts), also those that Google's compiler made. At the end of a function, Google's code reads below the stack pointer, where an interrupt can overwrite the value. These programs run without interrupts again. #44 had not run on Lanai before its merge, because Lanai is one of the five ISAs that run after a merge.
+- 30 December 2026: the checkouts on the server contained `docs/unseen-isa/exceptions.md`, although nothing about the unseen ISA belongs there. No test used it. New checkouts leave out this folder, and it is removed from the old ones. The server's copy of the public repository still has the file in its history, and the designer was asked about that.
+- 30 December 2026: seven tests of the runner failed on the server only. A program that a script starts in the background ignores SIGINT, and passes this on to every program that it starts. So the agents never got the request to stop. The runner is being corrected.
 
 ## 7. Summaries
 

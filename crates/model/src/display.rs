@@ -8,7 +8,7 @@ use crate::{
 };
 
 impl TargetModel<'_> {
-    fn register(&self, register: ArchitecturalRegister) -> String {
+    pub(crate) fn register(&self, register: ArchitecturalRegister) -> String {
         match self.abi.registers.get(register) {
             Some(role) => role.name.clone(),
             None if register == self.machine.isa.pc => "pc".into(),
@@ -17,7 +17,7 @@ impl TargetModel<'_> {
     }
 
     /// Consecutive registers with consecutive values as a range.
-    fn named(&self, registers: &[(i64, ArchitecturalRegister)]) -> String {
+    pub(crate) fn named(&self, registers: &[(i64, ArchitecturalRegister)]) -> String {
         let follows = |a: &(i64, ArchitecturalRegister), b: &(i64, ArchitecturalRegister)| {
             b.0 == a.0 + 1 && u16::from(b.1.identifier) == u16::from(a.1.identifier) + 1
         };

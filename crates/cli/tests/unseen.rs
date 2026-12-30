@@ -2,14 +2,18 @@
 //! its main so the quiet worker can re-enter it with its original arguments.
 #[path = "unseen-isa/fixture.rs"]
 mod fixture;
-#[allow(dead_code)]
+// Without the test harness, the tests inside the CLI are left out.
+#[allow(dead_code, unused_imports)]
 #[path = "../src/main.rs"]
 mod vb;
 
 use std::{
     ffi::OsString,
     fs,
-    os::unix::{ffi::OsStringExt, fs::symlink},
+    os::unix::{
+        ffi::OsStringExt,
+        fs::{PermissionsExt, symlink},
+    },
     path::{Path, PathBuf},
     process::{Command, ExitCode, Output, Stdio},
     time::{Duration, Instant},
@@ -61,6 +65,7 @@ fn main() -> ExitCode {
             crashes();
             core_dumps_and_signals();
             generated_files();
+            runs_with_agents();
             e2e();
             tracked_files();
             match check_tracked(&repository(), unseen::WARNING_NAMES) {
@@ -717,7 +722,8 @@ fn crashes() {
 }
 
 fn generated_files() {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unseen-generation");
+    let scratch = scratch("generation");
+    let directory = scratch.join("targets");
     let path = directory.to_str().unwrap();
     for args in [
         vec!["generate", path, NAME],
@@ -737,6 +743,49 @@ fn generated_files() {
         status(run(&args), false, "generation");
     }
     assert!(!directory.exists(), "generation wrote files");
+    fs::remove_dir(&scratch).unwrap();
+}
+
+/// The commands for agents refuse a marked target, also with details: they print no
+/// facts, start no program and write no files.
+fn runs_with_agents() {
+    let scratch = scratch("agents");
+    let logs = scratch.join("logs");
+    let (program, started) = (scratch.join("claude"), scratch.join("started"));
+    let text = format!("#!/bin/sh\ntouch '{}'\n", started.display());
+    fs::write(&program, text).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let options = "--claude-version 1 --model none --budget 1 --entry-limit 1 --agents 1 \
+                   --group-size 1 --attempts 1 --stuck-seconds 1 --stop-seconds 1 --seconds 1";
+    let mut run = vec!["run", "selection", NAME, "unseen-test"];
+    run.extend(["--claude", program.to_str().unwrap()]);
+    run.extend(options.split_whitespace());
+    let mcp = ["mcp", "selection", NAME, "unseen-test", "--seconds", "1"];
+    let refusal = "this command has no protected output workflow";
+    let warning = unseen::warning(TARGETS[0].warning_name);
+    for arguments in [&["prompt", NAME, "add"][..], &mcp, &run] {
+        let command = |options: &[&str]| {
+            let mut command = test_command(&[options, arguments].concat());
+            command.current_dir(&scratch).env("VB_RUNS", &logs);
+            command.stdin(Stdio::null()).output().unwrap()
+        };
+        status(command(&[]), false, arguments[0]);
+        let output = command(&[DETAILS]);
+        assert!(
+            output.status.code() == Some(1)
+                && output.stdout.starts_with(warning.as_bytes())
+                && output.stdout.split(|byte| *byte == b'\n').count() == 3
+                && contains(&output.stderr, refusal),
+            "{}: only the warning and the refusal",
+            arguments[0]
+        );
+        contains_no_details(&output.stdout, arguments[0]);
+        contains_no_details(&output.stderr, arguments[0]);
+        assert!(!started.exists(), "{}: a program started", arguments[0]);
+        let files = fs::read_dir(&scratch).unwrap().count();
+        assert!(files == 1, "{}: it wrote files", arguments[0]);
+    }
+    fs::remove_dir_all(&scratch).unwrap();
 }
 
 fn e2e() {
