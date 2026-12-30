@@ -22,7 +22,7 @@ The secret file has the names of the groups and the SHA-256 of `tests/benchmark.
 `vb run search` proves each found rule a second time. A late answer gets two more tries (Q274). Any other error of the tool, such as a crash of the prover, leaves the rule out after one try. The report names it. A reviewer showed this with a simulated crash. Nobody has seen a real one there. Source: `prove_one` in `crates/harness/src/run/search.rs` on the branch `search-in-run`.
 
 - **a) (recommended)** Two more tries, as for a late answer. Then the rule is left out and named. So a rare crash does not change which rules a run gets, and a crash that always comes back does not block the run.
-- b) The program stops, and `--continue` tries again. No rule gets lost, but a crash that always comes back blocks the run for good.
+- b) The program stops, and `--continue` tries again. No rule gets lost, but a crash that always comes back blocks the run for good. A run that continues does the same if one of its own rules is not proved again (`unproved` in `crates/harness/src/proved.rs`). The reviewer recommends this one.
 - c) As built: left out after one try.
 
 **What waits:** nothing yet. It should be answered before the run with only the search.
