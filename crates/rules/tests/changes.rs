@@ -604,6 +604,8 @@ fn changed_rules_of_toyshort() {
         // The comparison is only there to change the flags. Without it, this is
         // the rule `symbol`.
         "symbol_with_flags: 1 CMP: left out",
+        // `$between` has the value of `$a`.
+        "copy_through: 1 MOV: rs Virtual(\"a\")",
         // These commute.
         "add: 0 ADD: rd and rs swapped",
         "and: 0 AND: rd and rs swapped",
@@ -651,6 +653,8 @@ fn changed_rules_of_toyshort() {
         // `$copy` has the value of `$a`.
         "branch_ne_is_not_0: 1 CMP: rs Virtual(\"a\")",
         "branch_ne_is_not_0: 1 CMP: rs and rb swapped",
+        "branch_sum_is_difference: 0 ADD: rd and rs swapped",
+        "branch_sum_is_difference: 2 CMP: rs and rb swapped",
     ];
     assert_eq!(proved, harmless);
 }

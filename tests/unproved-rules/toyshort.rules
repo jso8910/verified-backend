@@ -25,6 +25,13 @@ select copy
   (copy $a)
   MOV rd=$dst rs=$a
 
+; The one above is always better. A test prefers this one. After registers are chosen,
+; there is none for `$between`, so the compiler must go on to the one above.
+select copy_through
+  (copy $a)
+  MOV rd=$between rs=$a
+  MOV rd=$dst rs=$between
+
 select copy_from_sp
   (copy sp)
   MOVSP rd=$dst

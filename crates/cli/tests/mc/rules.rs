@@ -37,8 +37,13 @@ pub fn only_required() -> bool {
 /// The rules that change flags and have a better one for the same pattern, each
 /// with the option that makes LLVM prefer it. A wrong use of it is then noticed.
 pub fn prefer_flags(isa: &str, model: &TargetModel) -> Vec<(Rule, String)> {
+    prefer(isa, model, "_with_flags")
+}
+
+/// The rules whose names end like this, each with the option that makes LLVM prefer it.
+pub fn prefer(isa: &str, model: &TargetModel, end: &str) -> Vec<(Rule, String)> {
     let rules = read(isa, model).rules.into_iter();
-    let rules = rules.filter(|rule| rule.name.ends_with("_with_flags"));
+    let rules = rules.filter(|rule| rule.name.ends_with(end));
     let triple = &model.names.triple;
     rules
         .map(|rule| {
