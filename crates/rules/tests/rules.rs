@@ -2177,6 +2177,9 @@ fn costs_of_rules() {
     assert_eq!(cost(arm(), branch), Ok(1 + 3));
     let rewrite = "rewrite rule\n(sext8 $a)\n(shrs (shl $a 24) 24)";
     assert_eq!(cost(arm(), rewrite), Ok(0));
+    // The number depends on the program, and this form allows neither 0 nor all ones.
+    let rotated = "select rule\n(add $a #c)\nif c == 4\nADD_IR rd=$dst rn=$a imm=0xefd + c";
+    assert_eq!(cost(arm(), rotated), Ok(1));
     // The toy ISAs have no processor.
     let toy = "select rule\n(value @s)\nLUI rd=$high imm=reloc(\"%hi\", @s)\n\
                ORI rd=$dst ra=$high imm=reloc(\"%lo\", @s)";
