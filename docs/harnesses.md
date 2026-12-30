@@ -62,7 +62,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 | Event | When |
 |---|---|
-| `started`, `continued` | The program starts the run, or continues it. With the time limits for each proof, and for each question to the solver about the work list. The limit for [the stack pointer](#the-question-about-the-stack-pointer) is always 60 seconds. |
+| `started`, `continued` | The program starts the run, or continues it. With the time limits for each proof, and for each question to the solver about the work list. The limit for [the stack pointer](#the-question-about-the-stack-pointer) is always 60 seconds. For both questions about a rule, [whole numbers get the limit again](prover.md#bits-first-then-whole-numbers) when bits have used it up. |
 | `assigned` | An agent gets entries. They replace the ones that it had. |
 | `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as text, with the error that the agent gets and the [reason](#reasons-for-refusals). |
 | `refused` | A call is over a limit. The error that the agent gets, the [reason](#reasons-for-refusals) and the name of the limit, but not its text. |
