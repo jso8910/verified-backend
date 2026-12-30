@@ -351,3 +351,12 @@ select branch_moved_ne
   ADDI rd=$a -> $moved imm=85
   CMPI rs=$moved imm=0
   BNE target=@l
+
+; Both results replace `$a` in its register, so the compiler copies `$a` once when it
+; expands the branch. A test checks that LLVM counts the bytes of this copy.
+select branch_sum_is_difference
+  (branch (eq (add $a $b) (sub $a $b)) @l)
+  ADD rd=$a -> $sum rs=$b
+  SUB rd=$a -> $difference rs=$b
+  CMP rs=$sum rb=$difference
+  BEQ target=@l

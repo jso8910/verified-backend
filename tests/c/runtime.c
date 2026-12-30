@@ -15,7 +15,7 @@ static void vb_put_byte(uint8_t byte) {
     vb_syscall(VB_SYSCALL_WRITE, 1, (uint32_t)&byte, 1);
 }
 
-static void vb_finish(uint32_t status) {
+void vb_finish(uint32_t status) {
     vb_syscall(VB_SYSCALL_EXIT, status, 0, 0);
 }
 #else
@@ -26,17 +26,19 @@ static void vb_put_byte(uint8_t byte) {
     vb_output = byte;
 }
 
-static void vb_finish(uint32_t status) {
+void vb_finish(uint32_t status) {
     vb_exit = status;
 }
 #endif
 
-int main(void);
+/* Some programs read the arguments. The others ignore them. */
+int main(int argc, char **argv);
 
 /* Entry point: crates/sim or QEMU sets the stack pointer before. */
 __attribute__((section(".text._start"), noreturn))
 void _start(void) {
-    vb_finish((uint32_t)main());
+    static char *arguments[] = {"program", NULL};
+    vb_finish((uint32_t)main(1, arguments));
     for (;;) {
     }
 }

@@ -2,59 +2,13 @@
 //! listed in `reviewed/` with the right answer.
 mod common;
 
-use model::TargetModel;
-use prover::{Answer, NEVER};
-use rules::RuleSet;
-
-use common::{LIMIT, RUNS, Target, Toy, both};
-
-/// Compares every answer. The comment before each rule is the right one, with a
-/// part of the reason if the rule is refused or unsupported.
-fn check(target: Toy, text: &str) {
-    target.with(|model| check_all(model, text));
-}
-
-fn check_all(model: &TargetModel, text: &str) {
-    let mut mistakes = vec![];
-    for text in text.trim().split("\n\n") {
-        let (expected, rule) = text.split_once('\n').expect("a comment and a rule");
-        let expected = expected.strip_prefix("; ").expect("a comment");
-        let (expected, reason) = expected.split_once(": ").unwrap_or((expected, ""));
-        let (answer, details) = answer(model, rule);
-        if answer != expected || !details.contains(reason) {
-            mistakes.push(format!("{answer} instead of {expected}: {details}\n{rule}"));
-        }
-    }
-    assert!(mistakes.is_empty(), "{}", mistakes.join("\n\n"));
-}
-
-fn answer(model: &TargetModel, text: &str) -> (&'static str, String) {
-    let set = match RuleSet::parse(model, text) {
-        Ok(set) => set,
-        Err(reason) => return ("refused", reason),
-    };
-    let [rule] = &set.rules[..] else {
-        panic!("one rule at a time: {text}");
-    };
-    let answer = match both(model, rule, RUNS, LIMIT) {
-        Ok(both) => both.proved,
-        Err(contradiction) => return ("contradiction", contradiction),
-    };
-    match answer {
-        Ok(Answer::Proved) => ("proved", String::new()),
-        Ok(Answer::Wrong(example)) => ("wrong", example),
-        Ok(Answer::Unknown(open)) => ("unknown", open.reason),
-        Ok(Answer::Unsupported(reason)) => ("unsupported", reason),
-        Err(error) if error == NEVER => ("never applies", error),
-        Err(error) => ("error", error),
-    }
-}
+use common::listed::check;
 
 macro_rules! isas {
     ($($name:ident: $target:expr;)*) => {$(
         #[test]
         fn $name() {
-            check($target, include_str!(concat!("reviewed/", stringify!($name), ".rules")));
+            check($target, include_str!(concat!("reviewed/", stringify!($name), ".rules")), false);
         }
     )*};
 }

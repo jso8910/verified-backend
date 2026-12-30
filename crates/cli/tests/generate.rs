@@ -1,11 +1,24 @@
 //! Tests how `vb generate` treats rule files.
 use std::{
     fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    time::Duration,
 };
 
-const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+use cli::{
+    rule_files::{RuleSource, proofs_of, read_proofs},
+    unseen::PUBLIC,
+    with_model,
+};
+use rules::stack_pointer::StackPointer;
+
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
+
+/// Hand-written rules without a proof need both.
+const ALLOW: [&str; 2] = ["--allow-hand-written", "--allow-unproved"];
 
 fn vb(arguments: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
@@ -41,25 +54,351 @@ fn generate_all(name: &str, options: &[&str]) -> (Option<PathBuf>, String) {
     (is_done.then(|| directory.join("VBToymin")), messages)
 }
 
+/// A new directory with these rules for toymin.
+fn write_rules(name: &str, text: &str) -> PathBuf {
+    write_rules_of("toymin", name, text)
+}
+
+fn write_rules_of(isa: &str, name: &str, text: &str) -> PathBuf {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join(format!("{isa}.rules")), text).unwrap();
+    directory
+}
+
+/// A generated compiler is tested with every permission for the stack pointer, also if
+/// the proofs are out of date. If the prover has no answer, the tests fail.
 #[test]
-fn refuses_unproved_rules() {
-    let error = generate("unproved", &["--rules", RULES]).unwrap_err();
-    assert!(error.contains("--allow-unproved"), "{error}");
+fn tests_never_miss_an_answer() {
+    use StackPointer::{May, Unknown};
+    let isa = "arm7tdmi";
+    let rules = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n\n\
+                 select is_equal\n (eq $a $b)\n CMP_R rn=$a rm=$b\n \
+                 MOV_I rd=$zero imm=0\n MOV_I_COND rd=$zero -> $dst imm=1 cond=eq\n";
+    let directory = write_rules_of(isa, "missing-answers", rules);
+    let file = directory.join(isa).with_extension("rules");
+    let tests = RuleSource::for_tests(&directory, false);
+    with_model(isa, |model, _| {
+        let marks = |ask| {
+            let source = RuleSource { ask, ..tests };
+            let (set, _) = source.read(&PUBLIC, model)?;
+            let marks = set.rules.iter().map(|rule| rule.moves_sp.unwrap());
+            Ok::<_, anyhow::Error>(marks.collect::<Vec<_>>())
+        };
+        let check_missing = || {
+            // Like `vb generate`, which asks nobody.
+            assert_eq!(marks(None).unwrap(), [May, Unknown]);
+            assert_eq!(marks(tests.ask).unwrap(), [May, May]);
+            let error = marks(Some(Duration::ZERO)).unwrap_err().to_string();
+            assert!(error.ends_with(": is_equal"), "{error}");
+        };
+        assert!(tests.ask.is_some());
+        check_missing();
+
+        let file_name = file.to_str().unwrap();
+        run(&["prove", isa, file_name, "--seconds", "60"]).unwrap();
+        // Now nobody has to ask.
+        assert_eq!(marks(None).unwrap(), [May, May]);
+        assert_eq!(marks(Some(Duration::ZERO)).unwrap(), [May, May]);
+
+        let mut proofs = read_proofs(&PUBLIC, &file).unwrap().unwrap();
+        proofs.versions.prover = "0".repeat(64);
+        proofs.save(&proofs_of(&file)).unwrap();
+        check_missing();
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// One overlooked error must not be enough to use a rule about which two answers
+/// contradict each other. No answer is no contradiction.
+#[test]
+fn a_contradiction_stays_until_something_changes() {
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    let directory = write_rules("contradiction", &text);
+    let [rules, proofs] = ["rules", "proofs"].map(|e| directory.join("toymin").with_extension(e));
+    let from = ["--rules", directory.to_str().unwrap()];
+    let prove = |seconds: &str, options: &[&str]| {
+        let file = rules.to_str().unwrap();
+        let output = vb(&[&["prove", "toymin", file, "--seconds", seconds], options].concat());
+        let [text, error] = [output.stdout, output.stderr].map(|o| String::from_utf8(o).unwrap());
+        (output.status.success(), text, error)
+    };
+    let use_them = || generate("contradiction-target", &[&from, &ALLOW[..1]].concat());
+    let read = || fs::read_to_string(&proofs).unwrap();
+    // The file with another answer for `add`.
+    let with = |file: &str, answer: &str| {
+        let is_add = |line: &&str| line.starts_with("add ");
+        let line = file.lines().find(is_add).unwrap();
+        let changed = line.replace("proved bits", answer);
+        assert_ne!(changed, line);
+        file.replace(line, &changed)
+    };
+
+    // A timeout first, for all rules. Then nothing is in the way of the proofs.
+    assert!(!prove("0", &[]).0);
+    assert!(read().contains(" unknown hand-written\n"));
+    let (is_success, _, error) = prove("60", &[]);
+    assert!(is_success, "{error}");
+    let proved = read();
+    for missing in ["unknown", "unsupported", "error"] {
+        fs::write(&proofs, with(&proved, missing)).unwrap();
+        assert!(use_them().is_err());
+        let (is_success, _, error) = prove("60", &[]);
+        assert!(is_success, "{missing}: {error}");
+        assert_eq!(read(), proved);
+        assert!(use_them().is_ok());
+    }
+
+    // It was wrong, and now it is proved. Another rule has no entry yet, and gets one.
+    let wrong = with(&proved, "wrong");
+    let last = wrong.trim_end().rfind('\n').unwrap() + 1;
+    fs::write(&proofs, &wrong[..last]).unwrap();
+    let contradicted = with(&proved, "wrong contradicted");
+    for (seconds, options) in [
+        ("60", &[][..]),
+        ("60", &[]),
+        ("60", &["--again"]),
+        ("60", &["--again"]),
+        // No answer in between does not hide it.
+        ("0", &[]),
+        ("60", &[]),
+    ] {
+        let (is_success, text, error) = prove(seconds, options);
+        assert!(!is_success, "{text}");
+        if seconds == "60" {
+            let add = text.split("\nadd (").nth(1).unwrap();
+            let add: Vec<_> = add.lines().take(2).collect();
+            assert!(add[0].contains(": proved with bits"), "{text}");
+            assert_eq!(add[1], "  this contradicts the stored answer: Wrong");
+        }
+        assert!(error.contains("contradict each other: add."), "{error}");
+        assert_eq!(read(), contradicted);
+        let error = use_them().unwrap_err();
+        assert!(
+            error.contains("add: the stored answer is `wrong`"),
+            "{error}"
+        );
+    }
+
+    // A changed prover is asked as if nobody had answered before.
+    let hash = contradicted.split(' ').nth(1).unwrap();
+    fs::write(&proofs, contradicted.replacen(hash, &"0".repeat(64), 1)).unwrap();
+    let (is_success, _, error) = prove("60", &[]);
+    assert!(is_success, "{error}");
+    assert_eq!(read(), proved);
+    // So is a changed rule.
+    fs::write(&proofs, &contradicted).unwrap();
+    let add = "(add $a $b)";
+    fs::write(&rules, text.replacen(add, "(add $b $a)", 1)).unwrap();
+    let (is_success, _, error) = prove("60", &[]);
+    assert!(is_success, "{error}");
+    assert!(use_them().is_ok());
+}
+
+/// A rule with `not-sp` is proved, so a plain `vb prove` does not ask again.
+#[test]
+fn a_contradiction_about_the_stack_pointer_stays() {
+    let rules = "select may\n (add sp #c) -> sp\n if c == 32\n \
+                 ADDI rd=sp rs1=sp imm=16\n ADDI rd=sp rs1=sp imm=16\n";
+    let file = write_rules_of("toymixed", "not-sp", rules).join("toymixed.rules");
+    let prove = |seconds: &str, options: &[&str]| {
+        let file = file.to_str().unwrap();
+        run(&[&["prove", "toymixed", file, "--seconds", seconds], options].concat())
+    };
+    let read = || fs::read_to_string(proofs_of(&file)).unwrap();
+    prove("60", &[]).unwrap();
+    let yes = read();
+    let no = yes.replace(" sp hand-written", " not-sp hand-written");
+    assert_ne!(yes, no);
+    fs::write(proofs_of(&file), &no).unwrap();
+    // It was not asked, so nothing contradicts it.
+    prove("60", &[]).unwrap();
+
+    let proved = " proved bits not-sp contradicted hand-written\n";
+    let late = " unknown not-sp contradicted hand-written\n";
+    for (seconds, options, stored) in [
+        // No answer in time comes first, and does not hide the contradiction.
+        ("0", &["--again"][..], " unknown not-sp hand-written\n"),
+        ("60", &[], proved),
+        ("60", &[], proved),
+        ("60", &["--again"], proved),
+        ("0", &["--again"], late),
+        ("0", &[], late),
+        ("60", &[], proved),
+    ] {
+        let error = prove(seconds, options).unwrap_err();
+        let is_named = error.contains("contradict each other: may.");
+        assert_eq!(is_named, stored.contains("contradicted"), "{error}");
+        assert!(read().ends_with(stored), "{}", read());
+    }
+}
+
+/// Nothing may hide a contradiction, also if nobody waits for the end of the run. While it
+/// runs, no other one can replace the file.
+#[test]
+fn a_killed_run_has_stored_the_contradiction() {
+    let text = fs::read_to_string(hand_written::rule_file("or1k")).unwrap();
+    let rule = |header: &str| {
+        let mut rules = text.split("\n\n");
+        let is_it = |rule: &&str| rule.lines().any(|line| line == header);
+        rules.find(is_it).unwrap()
+    };
+    // Nobody can prove the second one, so the run is still there after the first one.
+    let rules = [
+        &rule("select add").replace("(add ", "(sub "),
+        rule("rewrite clmul"),
+    ]
+    .join("\n\n");
+    let file = write_rules_of("or1k", "killed-run", &rules).join("or1k.rules");
+    let name = file.to_str().unwrap();
+    let proofs = proofs_of(&file);
+    // Random inputs need no time of the solver.
+    let error = run(&["prove", "or1k", name, "--seconds", "0"]).unwrap_err();
+    assert!(error.contains("1 wrong, 1 unknown"), "{error}");
+    let wrong = fs::read_to_string(&proofs).unwrap();
+    let forged = wrong.replace(" wrong ", " proved bits ");
+    assert_ne!(forged, wrong);
+    fs::write(&proofs, forged).unwrap();
+
+    let arguments = ["prove", "or1k", name, "--seconds", "60", "--again"];
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+    let command = command.args(arguments).stdout(Stdio::piped());
+    let mut running = command.spawn().unwrap();
+    let mut lines = BufReader::new(running.stdout.take().unwrap()).lines();
+    let alarm = lines.find(|line| line.as_ref().unwrap().contains("contradicts the stored"));
+    let stored = fs::read_to_string(&proofs).unwrap();
+    let second = run(&arguments);
+    // First, so that no failure below leaves it behind.
+    running.kill().unwrap();
+    let is_killed = !running.wait().unwrap().success();
+    assert!(alarm.is_some() && is_killed);
+    assert_eq!(stored, wrong.replace(" wrong ", " wrong contradicted "));
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), stored);
+    let error = second.unwrap_err();
+    assert!(
+        error.contains("another `vb prove` may be at work"),
+        "{error}"
+    );
+}
+
+/// From `vb prove` to the generated code. The tests of `crates/proofs` change
+/// everything else that a proof depends on.
+#[test]
+fn needs_a_valid_proof_for_each_rule() {
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    let directory = write_rules("proofs", &text);
+    let [rules, proofs] = ["rules", "proofs"].map(|e| directory.join("toymin").with_extension(e));
+    let from = ["--rules", directory.to_str().unwrap()];
+    let use_with = |options: &[&str]| {
+        let target = generate("proved", &[&from, options].concat())?;
+        Ok::<_, String>(fs::read_to_string(target.join("Rules.inc")).unwrap())
+    };
+    let prove = |options: &[&str]| {
+        let file = rules.to_str().unwrap();
+        vb(&[&["prove", "toymin", file, "--seconds", "60"], options].concat())
+    };
+    let error = use_with(&[]).unwrap_err();
+    assert!(error.contains("nothing has proved these rules"), "{error}");
+
+    let first = prove(&[]);
+    assert!(first.status.success(), "{first:?}");
+    let error = use_with(&[]).unwrap_err();
+    assert!(error.contains("needs --allow-hand-written"), "{error}");
+    let code = use_with(&["--allow-hand-written"]).unwrap();
+    assert!(code.starts_with("// HAND-WRITTEN: "), "{}", &code[..80]);
+    assert!(!code.contains("UNPROVED"));
+
+    // The rules of a run need no option.
+    let known = fs::read_to_string(&proofs).unwrap();
+    fs::write(&proofs, known.replace("hand-written", "search:run-1")).unwrap();
+    let code = use_with(&[]).unwrap();
+    assert!(
+        code.starts_with("static ") || code.starts_with("const"),
+        "{}",
+        &code[..80]
+    );
+    // But not those of two runs, with any option. `vb prove` changes nothing then.
+    let two = known.replacen("hand-written", "search:run-1", 1);
+    let two = two.replacen("hand-written", "llm:run-2", 1);
+    fs::write(&proofs, &two).unwrap();
+    for error in [
+        use_with(&["--allow-hand-written"]).unwrap_err(),
+        use_with(&ALLOW).unwrap_err(),
+        String::from_utf8(prove(&["--again"]).stderr).unwrap(),
+    ] {
+        assert!(error.contains("one run: `run-1`, `run-2`."), "{error}");
+    }
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), two);
+    fs::write(&proofs, &known).unwrap();
+
+    // One other number in one rule.
+    let add = "ADDI rd=$dst ra=$a imm=c";
+    let changed = text.replacen(add, &add.replace("imm=c", "imm=c + 0"), 1);
+    assert_ne!(changed, text);
+    fs::write(&rules, &changed).unwrap();
+    let error = use_with(&["--allow-hand-written"]).unwrap_err();
+    assert!(
+        error.contains(": the rule has changed since its proof"),
+        "{error}"
+    );
+    // Each option allows one thing.
+    let error = use_with(&["--allow-unproved"]).unwrap_err();
+    assert!(error.contains("needs --allow-hand-written"), "{error}");
+    let code = use_with(&ALLOW).unwrap();
+    let first_line = code.lines().next().unwrap();
+    assert!(first_line.starts_with("// UNPROVED: "), "{first_line}");
+    assert!(!first_line.contains(','), "only one rule: {first_line}");
+    let again = String::from_utf8(prove(&[]).stdout).unwrap();
+    assert!(
+        again.contains(" 50 of the proofs were stored before"),
+        "{again}"
+    );
+    assert!(use_with(&["--allow-hand-written"]).is_ok());
+
+    // A damaged file is an error for both commands, with every option.
+    fs::write(&proofs, &known[..known.len() - 1]).unwrap();
+    for error in [
+        use_with(&ALLOW).unwrap_err(),
+        String::from_utf8(prove(&[]).stderr).unwrap(),
+    ] {
+        assert!(error.contains("the file is cut off"), "{error}");
+    }
+
+    // Somebody writes "proved" beside a wrong rule. Only `--again` finds it.
+    fs::write(
+        &rules,
+        "select wrong\n (sub $a $b)\n ADD rd=$dst ra=$a rb=$b\n",
+    )
+    .unwrap();
+    fs::remove_file(&proofs).unwrap();
+    assert!(!prove(&[]).status.success());
+    let honest = fs::read_to_string(&proofs).unwrap();
+    fs::write(&proofs, honest.replace(" wrong hand", " proved bits hand")).unwrap();
+    assert!(prove(&[]).status.success());
+    let repeated = prove(&["--again"]);
+    let error = String::from_utf8(repeated.stderr).unwrap();
+    assert!(
+        error.contains("two answers contradict each other: wrong."),
+        "{error}"
+    );
+    let contradicted = honest.replace(" wrong hand", " wrong contradicted hand");
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), contradicted);
 }
 
 #[test]
 fn refuses_incomplete_rules() {
-    let rules = fs::read_to_string(Path::new(RULES).join("toymin.rules")).unwrap();
+    let rules = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
     // One for programs, and one for stack frames.
     let removed = ["select sub", "select load32_offset"];
     let is_removed = |rule: &&str| removed.contains(&rule.lines().next().unwrap_or_default());
     assert_eq!(rules.split("\n\n").filter(is_removed).count(), 2);
     let rest: Vec<_> = rules.split("\n\n").filter(|r| !is_removed(r)).collect();
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("incomplete-rules");
-    fs::create_dir_all(&directory).unwrap();
-    fs::write(directory.join("toymin.rules"), rest.join("\n\n")).unwrap();
+    let directory = write_rules("incomplete-rules", &rest.join("\n\n"));
 
-    let options = ["--rules", directory.to_str().unwrap(), "--allow-unproved"];
+    let directory = directory.to_str().unwrap();
+    let options = [&["--rules", directory], &ALLOW[..]].concat();
     let error = generate("incomplete", &options).unwrap_err();
     for name in ["`sub`", "loading a register near `r14`"] {
         let line = format!("no rule covers {name}");
@@ -70,7 +409,9 @@ fn refuses_incomplete_rules() {
 
 #[test]
 fn shows_what_is_only_optional() {
-    let options = ["--rules", RULES, "--allow-unproved"];
+    let file = hand_written::rule_file("toymin");
+    let rules = ["--rules", file.parent().unwrap().to_str().unwrap()];
+    let options = [&rules, &ALLOW[..]].concat();
     let (directory, messages) = generate_all("optional", &options);
     assert!(directory.is_some(), "{messages}");
     let mut lines = messages.lines();
@@ -93,7 +434,9 @@ fn shows_what_is_only_optional() {
 
 #[test]
 fn generates_with_and_without_rules() {
-    let with = generate("with-rules", &["--rules", RULES, "--allow-unproved"]).unwrap();
+    let file = hand_written::rule_file("toymin");
+    let rules = ["--rules", file.parent().unwrap().to_str().unwrap()];
+    let with = generate("with-rules", &[&rules, &ALLOW[..]].concat()).unwrap();
     let without = generate("without-rules", &[]).unwrap();
     let table = |target: PathBuf| fs::read_to_string(target.join("Rules.inc")).unwrap();
     let with = table(with);
@@ -107,7 +450,7 @@ fn generates_with_and_without_rules() {
 /// flags. The compiler once wrote `cmp`, `adds`, `muleq`.
 #[test]
 fn refuses_rules_that_need_a_clean_copy() {
-    let rules = fs::read_to_string(Path::new(RULES).join("arm7tdmi.rules")).unwrap();
+    let rules = fs::read_to_string(hand_written::rule_file("arm7tdmi")).unwrap();
     let copy = "select copy\n  (copy $a)\n  MOV_R rd=$dst rm=$a\n";
     let with_flags = "select copy_with_flags\n  (copy $a)\n  ADDS_I rd=$dst rn=$a imm=0\n";
     // The compiler can also copy by adding or subtracting 0.
@@ -129,8 +472,8 @@ fn refuses_rules_that_need_a_clean_copy() {
     let generate = |name: &str, rules: &str| {
         let directory = write(name, rules);
         let target = [&directory, "/target"].concat();
-        let options = ["--rules", &directory, "--allow-unproved", "arm7tdmi"];
-        run(&[&["generate", &target], &options[..]].concat())
+        let rules = ["generate", &target, "--rules", &directory];
+        run(&[&rules, &ALLOW[..], &["arm7tdmi"]].concat())
     };
     let without_copy = rules.replace(copy, "");
     assert_eq!(generate("clean-copy", &rules), Ok(()));
@@ -170,7 +513,7 @@ fn refuses_rules_that_need_a_clean_copy() {
 /// compiler, and the third one relies on a register that other code can change.
 #[test]
 fn every_command_refuses_rules_that_give_wrong_programs() {
-    let complete = fs::read_to_string(Path::new(RULES).join("toyshort.rules")).unwrap();
+    let complete = fs::read_to_string(hand_written::rule_file("toyshort")).unwrap();
     let sum = format!("{}$a{}", "(add ".repeat(16), " $b)".repeat(16));
     let wrong = [
         (

@@ -83,7 +83,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 1. Read the rules.
 2. Check that the replaced rules are still the same, and that each one is for an entry of this agent. An entry and a rule belong together if they have the same outermost operation.
-3. Try each new rule with [random inputs](prover.md#how-it-works). If they show that rules are wrong, the answer has an example for each of them, and nothing is proved. They never accept a rule, and step 7 repeats them.
+3. Try each new rule with [random inputs](prover.md#how-it-works). If they show that rules are wrong, the answer has an example for each of them, and nothing is proved. They never accept a rule, and step 7 repeats them. If a rule passed them [only near its own numbers](rules.md#random-inputs), the answer to step 7 says so in `random_inputs`, and that this is no error and the proof decides.
 4. Ask whether the compiler may put the result of each new rule [in the stack pointer](#the-question-about-the-stack-pointer). No answer in time does not refuse the submission.
 5. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission. A new rule is also refused if [rewrites surely lead back to each other](work-list.md#how-it-is-decided) with it, even if nothing covers their entries yet ([decided](decisions.md#harnesses-for-the-llm)). The answer names them, and those that are in the run already with their numbers.
 6. Check that each new rule is for an entry of this agent, or that the submission would be refused without it.
@@ -130,7 +130,7 @@ It is [the second one that the prover answers](prover.md#the-stack-pointer-betwe
 - **"No answer in time"** counts as "no" ([decided](decisions.md#stored-proofs)). The answer says that the time ran out, what this means, and that the agent can help the proof or leave the rule. If an entry is open only because of this, the work list says so there. If several rules for the entry have no answer, it names all of them, although one may be enough.
 - **When a run continues,** a question without an answer in time is asked again with two and four times the limit ([decided](decisions.md#details-of-the-selection-harness)). If there is still no answer, and an entry of the work list depends on it, the run does not continue, and nothing changes. The error names the rules and these entries. If no entry depends on it, the run continues, and the rule still counts as "no".
 - **The log** keeps the answers apart: `yes`, `no` or `timed_out`. So a lack of time never looks like a proved "no".
-- **The end of a run** repeats only the proofs. `vb generate` asks this question itself, and stops without an answer.
+- **The end of a run** repeats only the proofs. The rules of a run are not yet written into [a file with stored proofs](prover.md#stored-proofs), which `vb generate` needs.
 
 #### The server
 

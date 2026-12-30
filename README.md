@@ -6,7 +6,7 @@ Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code 
 
 **Work in progress.** What exists:
 
-- **The deterministic parts:** `vb generate` writes complete LLVM targets for RV32IM, ARM7TDMI, OpenRISC, Lanai and four toy ISAs. Their compilers pass [many tests](#what-is-tested), but their rules are hand-written, and the generator does not ask for proofs yet.
+- **The deterministic parts:** `vb generate` writes complete LLVM targets for RV32IM, ARM7TDMI, OpenRISC, Lanai and four toy ISAs. Their compilers pass [many tests](#what-is-tested). Their rules are hand-written, and most tests use them without asking for proofs.
 - **The prover** decides with Z3 whether a rule is right for all inputs.
 - **Most of the harness in which an LLM writes rules.** In [a practice run](docs/harnesses.md#the-practice-run), Haiku 5.5 wrote proved rules for everything that a small toy ISA needs, and the compiler with these rules passed our tests. It has not been tried on a real ISA.
 
@@ -41,7 +41,7 @@ A tool that only works for the ISAs that it was built with has not reached the g
 - ISA and ABI definitions: [isa-spec](https://github.com/jso8910/isa-spec)
 - What is deterministic, and what an LLM does: [overview](docs/deterministic-or-llm.md)
 - How rules are written: [rule files](docs/rules.md)
-- What the generator refuses, and why: [unsupported ISAs](docs/unsupported.md)
+- What the generator refuses, and why: [unsupported ISAs and features of C](docs/unsupported.md)
 - What is different from other LLVM backends: [differences](docs/llvm-differences.md)
 - Working rules: [AGENTS.md](AGENTS.md)
 - Sources: [attribution](docs/attribution.md)
@@ -64,7 +64,7 @@ The OpenRISC compiler needs [a chip with some optional instructions](docs/unsupp
 
 `cargo run -p cli -- list` prints the public ISAs. After an intended change of a model, read the difference and run the second command again with `--update`.
 
-`generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only rules so far are [hand-written and unproved](tests/unproved-rules), so `generate` needs `--rules DIR --allow-unproved` for a target that compiles C, and that target is only for tests.
+`generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only rules so far are [hand-written and unproved](tests/unproved-rules), so `generate` needs `--rules DIR --allow-hand-written --allow-unproved` for a target that compiles C, and that target is only for tests.
 
 A command that names an unseen ISA prints only `passed` or `not passed` and
 returns the matching exit status. This also applies to `work-list --json`.
@@ -81,7 +81,7 @@ Nothing in a generated target is proved yet. `scripts/e2e.sh ISA mc` builds LLVM
 - **Assembler, disassembler and linker:** random instructions and values, compared with the ISA's syntax table and the ABI's relocations, and with an independent assembler if there is one. Hand-written cases are in [tests/asm](tests/asm).
 - **Calls:** random C calls, compared with the ABI.
 - **Instruction selection and stack frames:** random functions in LLVM's languages, run in a simulator.
-- **C programs:** [small programs](tests/c), one for each topic, at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
+- **C programs:** [small programs](tests/c), one for each topic, [GCC's torture tests](tests/gcc-torture) and [TACLeBench](tests/tacle-bench) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
 
 The simulator uses the same ISA specification as the generator. It finds mistakes in the generator, but not in the specification. QEMU can find both.
 

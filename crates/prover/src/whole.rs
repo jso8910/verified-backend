@@ -482,6 +482,45 @@ mod tests {
         assert_eq!(number.width, expected.width, "{expr:?}");
     }
 
+    /// The evaluator refuses an example of Z3 if the translation was wrong. Here, Z3 gets
+    /// other conditions than the evaluator.
+    #[test]
+    fn examples_run_again() {
+        let below = |limit| unsigned_less_than(register(1, 32), constant(limit, 32));
+        let (assumptions, conclusion) = ([below(5)], below(3));
+        let claim = claim(&[], &assumptions, &conclusion);
+        let mut numbers = Numbers::default();
+        let [five, seven] = [5, 7].map(|limit| numbers.condition(&below(limit)).unwrap());
+        let query = |assumptions| Query {
+            claim: &claim,
+            numbers: &numbers,
+            assumptions,
+            limit: LIMIT,
+            deadline: None,
+        };
+        let is_refused = |result: Result<Satisfied, Refusal>| match result {
+            Err(Refusal::NothingWrong(_)) => true,
+            Err(error) => panic!("{error:?}"),
+            Ok(Satisfied::Yes(_)) => false,
+            Ok(_) => panic!("there is an example"),
+        };
+        let below_five = [five];
+        assert!(!is_refused(query(&below_five).satisfy(None)));
+        // An assumption is false in each of these, and then only the conclusion is wrong.
+        assert!(is_refused(query(&[]).satisfy(Some(&seven.not()))));
+        assert!(is_refused(query(&[seven.not()]).satisfy(None)));
+        let three = numbers.condition(&conclusion).unwrap();
+        let query = Query {
+            claim: &claim,
+            numbers: &numbers,
+            assumptions: &below_five,
+            limit: LIMIT,
+            deadline: None,
+        };
+        assert!(is_refused(query.satisfy(Some(&three))));
+        assert!(!is_refused(query.satisfy(Some(&three.not()))));
+    }
+
     #[test]
     fn all_small_values() {
         for operation in OPERATIONS {

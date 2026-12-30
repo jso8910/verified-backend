@@ -84,7 +84,7 @@ All values have 32 bits. The last column says when an operation is undefined:
 - **Ranges.** A rule applies only if every number fits its operand. So you need no condition for the range of a constant. Several rules for the same operation are normal. Of those that apply, the compiler takes the one with the largest pattern, then the most specific one, then `select` before `rewrite`. After that, it takes the one with the fewest cycles, then the fewest additional registers, then the fewest bytes, then the fewest changed flags, then the oldest.
 - **Order of operands.** The compiler also tries `(add $b $a)` for `(add $a $b)`, and `a > b` for `b < a`. One rule is enough for both.
 - **Changed flags.** If an instruction also changes flags or other registers, the tool knows it, and you do not have to write it.
-- **Copies.** If an instruction overwrites a value that is still needed, the compiler copies the value first. For this, some rule must copy the register without changing anything else, not even flags. If it is missing, the submission is refused and says so. You can add that rule in the same submission.
+- **Copies.** If an instruction overwrites a value that is still needed, the compiler copies the value first. For this, some rule must copy the register and change no other register. The copy may change flags, except between the instructions of a rule that uses flags or branches. If it is missing, the submission is refused and says so. You can add that rule in the same submission.
 - **Delay slots.** If your CPU still runs the instruction after a jump before it jumps, the compiler fills that place. Your rule ends with the jump.
 - **Warnings.** An answer can warn that a rule is never used, because another one always comes first. That is no error, but the rule is useless. Remove it.
 - **Comparisons.** A comparison or a `select` without a rule becomes a branch. That is correct, but slower.
@@ -95,7 +95,7 @@ All values have 32 bits. The last column says when an operation is undefined:
 - A register always has the same value only if the first message says so. The prover assumes any value for all others.
 - A rule can read a flag only after one of its own instructions wrote it.
 - Only a rule for `branch` can jump, and only with its last instruction.
-- **Rules for stack frames can need at most three new values at once.** These are the entries of the section `frame`. The compiler often has no free register there, and only three places to save one. A new value is a name such as `$t` that your instructions pass from one to the next, and also a constant that a rule needs in a register. If you give up an entry because of this limit, use the kind `too_many_values` of `report_problem`, and show the best rule that you found and which values it needs at once.
+- **Rules for stack frames can need at most {{frame values}} new values at once.** These are the entries of the section `frame`. The compiler often has no free register there, and only {{frame values}} places to save one. A new value is a name such as `$t` that your instructions pass from one to the next, and also a constant that a rule needs in a register. The values of all rules for one access count together, also a copy of the stack pointer. In a store, read the stored register as late as possible: while new values are in use after its last read, it counts as one more. If you give up an entry because of this limit, use the kind `too_many_values` of `report_problem`, and show the best rule that you found and which values it needs at once.
 
 # Examples
 

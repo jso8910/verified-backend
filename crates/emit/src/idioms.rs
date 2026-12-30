@@ -3,14 +3,14 @@
 use std::slice::from_ref;
 
 use isa_abi::registers::ReturnAddress;
-use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
+use isa_spec::isa_specification::ArchitecturalRegister;
 use model::{Idiom, IdiomOperand, TargetModel};
-use rules::sequence::Sequence;
+use rules::idiom;
 
 use crate::{
     Files,
     arrays::Arrays,
-    description::{Classes, let_in, members},
+    description::{Classes, let_in},
     names,
     operands::layout,
     template::template,
@@ -92,34 +92,16 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
     Ok(())
 }
 
-/// The register that an operand of an idiom names, if it names one.
-fn register(
-    model: &TargetModel,
-    idiom: &Idiom,
-    operand: usize,
-) -> Result<Option<ArchitecturalRegister>, String> {
-    let form = &model.syntax.forms[idiom.form];
-    let IdiomOperand::Value(value) = idiom.operands[operand] else {
-        return Ok(None);
-    };
-    if form.operands[operand].operand.kind != OperandKind::Register {
-        return Ok(None);
-    }
-    let mut registers = model.instructions[idiom.form].operands[operand]
-        .registers
-        .iter();
-    let register = registers.find(|(number, _)| *number == value);
-    let register = register.ok_or_else(|| format!("{}: no register {value}", form.form.name))?;
-    Ok(Some(register.1))
-}
-
 /// An `IdiomStep`, with the operands that LLVM's instruction has.
 fn step(model: &TargetModel, idiom: &Idiom, arrays: &mut Arrays) -> Result<String, String> {
     let mut operands = vec![];
     for operand in layout(model, idiom.form).operands {
         let operand = operand.operand;
         operands.push(
-            match (register(model, idiom, operand)?, idiom.operands[operand]) {
+            match (
+                idiom::register(model, idiom, operand)?,
+                idiom.operands[operand],
+            ) {
                 (Some(register), _) => {
                     let register = names::register_of(model, register)?;
                     format!("{{IdiomOperand::Register, {register}}}")
@@ -151,16 +133,7 @@ fn definition(
     pseudo: &Pseudo,
     classes: &mut Classes,
 ) -> Result<String, String> {
-    let mut sequence = Sequence::default();
-    for idiom in pseudo.steps {
-        let (mut reads, mut writes) = (vec![], vec![]);
-        for (index, facts) in model.instructions[idiom.form].operands.iter().enumerate() {
-            let register = register(model, idiom, index)?;
-            reads.extend(register.filter(|_| facts.access.needs_old_value()));
-            writes.extend(register.filter(|_| facts.access.write != model::Write::Never));
-        }
-        sequence.add(model, idiom.form, reads, writes);
-    }
+    let mut sequence = idiom::sequence(model, pseudo.steps)?;
     // LLVM knows that jumps change the PC. The code that restores the return
     // address tells it that a return reads that.
     let registers = &model.abi.registers;
@@ -170,37 +143,12 @@ fn definition(
     sequence.uses.retain(is_visible);
     sequence.defs.retain(is_visible);
 
-    let mut operand = pseudo.operand.to_string();
-    let steps = pseudo.steps.iter();
-    for (idiom, facts) in steps.map(|idiom| (idiom, &model.instructions[idiom.form])) {
-        let argument = idiom
-            .operands
-            .iter()
-            .position(|o| *o == IdiomOperand::Argument);
-        if let Some(index) = argument
-            && pseudo.operand == "GPR"
-        {
-            // Those that an instruction of the idiom changes may be needed later.
-            let named = facts.operands[index].registers.iter().map(|(_, r)| *r);
-            let mut named: Vec<_> = named.filter(|r| model.is_allocatable(*r)).collect();
-            named.retain(|register| !sequence.defs.contains(register));
-            for pair in &model.syntax.forms[idiom.form].distinct {
-                let other = match *pair {
-                    [a, b] if a == index => b,
-                    [a, b] if b == index => a,
-                    _ => continue,
-                };
-                let other = register(model, idiom, other)?;
-                named.retain(|register| Some(*register) != other);
-            }
-            if named.is_empty() {
-                return Err("no allocatable register can have the address".into());
-            }
-            operand = classes.name(members(model, |register| named.contains(&register)));
-        }
-    }
-    let operand = match &*operand {
+    let operand = match pseudo.operand {
         "" => String::new(),
+        "GPR" if !pseudo.steps.is_empty() => {
+            let class = classes.name(idiom::address_registers(model, pseudo.steps)?);
+            format!(" {class}:$target")
+        }
         class => format!(" {class}:$target"),
     };
     let size = pseudo

@@ -511,6 +511,17 @@ define i32 @select_shifted_once(i32 %a, i32 %b, i32 %t) {
   ret i32 %x
 }
 
+; The same for `add_select_once`, where the select is inside of another operation.
+define i32 @select_inside_sum(i32 %a, i32 %b, i32 %t) {
+  %far = or i32 %t, 33
+  %shifted = shl i32 %b, %far
+  %moved = xor i32 %t, 344
+  %negative = icmp slt i32 %moved, 0
+  %x = select i1 %negative, i32 %a, i32 %shifted
+  %sum = add i32 %x, %b
+  ret i32 %sum
+}
+
 ; An undefined value is not a constant for the rule: all uses must see the same.
 ; LLVM's combining removes this select, so only -O0 reaches the rule.
 define i32 @select_undefined_by_parts(i32 %a, i32 %b, i32 %t) {

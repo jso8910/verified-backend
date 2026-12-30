@@ -1,3 +1,5 @@
 /target
 /build
+# `vb prove` leaves such a file only if it is killed while it writes.
+*.proofs.*.new
 /.claude/worktrees

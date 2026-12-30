@@ -1,9 +1,9 @@
 #include "TargetLowering.h"
+#include "MCTargetDesc/InternalError.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
-#include "llvm/Support/ErrorHandling.h"
 
 using namespace llvm;
 using namespace llvm::@ID@;
@@ -34,7 +34,7 @@ MachineBasicBlock *@ID@TargetLowering::EmitInstrWithCustomInserter(
   if (!Selector.branch(
           Selector.operation(Comparison, {Compared(4), Compared(5)}), *End,
           *Else))
-    reportFatalUsageError("no rule for a branch that selects a value");
+    internalError("no rule for a branch that selects a value", MF.getName());
   BuildMI(*End, End->begin(), MI.getDebugLoc(),
           MF.getSubtarget().getInstrInfo()->get(TargetOpcode::PHI),
           MI.getOperand(0).getReg())

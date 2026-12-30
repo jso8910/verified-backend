@@ -378,6 +378,10 @@ pub struct Proof {
     pub solver: Solver,
     /// What the random inputs showed.
     pub tested: String,
+    /// If the rule passed only near its own numbers, a sentence about that. The agent
+    /// gets it too.
+    #[serde(default)]
+    pub only_near: Option<String>,
     /// The steps and facts of the proof helper (B11). No agent may ever see them, so
     /// they must not go anywhere else. An answer only says that there are some.
     #[serde(default)]

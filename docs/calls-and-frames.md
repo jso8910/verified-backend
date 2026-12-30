@@ -23,15 +23,17 @@ It handles everything about a function that is not a calculation: arguments and 
 The order of these passes matters:
 
 1. **Frames.** Offsets in the stack frame become known. An access to the frame is a pseudo-instruction until then, because the offset decides which rule applies. If a large offset needs a register, LLVM's register scavenger finds one. If none is free, it saves one in a slot close to the stack pointer. That access uses only rules that need no other register, and otherwise the compiler stops with an error. LLVM would look for a register again without knowing which slots are in use, and could overwrite a saved value.
-2. **Words near the code** are placed. The pass assumes that every branch grows as much as it can, so later passes cannot move a word out of reach.
-3. **Branch relaxation**, LLVM's own pass, makes branches longer that do not reach their target. A long jump needs registers for the address. If none is free, it saves two and restores them before the target.
+2. **Words near the code** are placed. The pass assumes that every branch grows as much as it can, so later passes cannot move a word out of reach. The same holds for the code before the target of each branch, which restores the registers of a long jump.
+3. **Branch relaxation**, LLVM's own pass, makes branches longer that do not reach their target. A long jump needs registers for the address. One must be a register that the jump can name. If the free ones are not enough, it borrows two: it saves those that are in use, and restores them before the target.
+
+   **Too many long jumps to one target are an error.** Each such jump has a block of its own that restores the registers, right before the target. If many long jumps have the same target, these blocks together can be longer than a jump reaches. Then their own jumps to the target become long and would get such blocks too, and LLVM's pass would never end. So the compiler reports [an error](unsupported.md#c-features) at the first jump from such a block that needs one itself.
 4. **Branches expand** into their instructions.
 5. **Delay slots** are filled, if the ISA has them. Only instructions from right before the jump go there. One that changes a register or flag that the jump reads, or that uses a register that the jump writes, stays where it is. OpenRISC's manual requires the first (section 6.3.1).
 6. **Printing** writes the instructions of calls, returns and jumps, and no-operations in free slots.
 
 Inserted code must not change registers or flags that are in use. [The prover's document](prover.md#what-the-compiler-relies-on-besides-the-proofs) lists each place that inserts code, and what guarantees this.
 
-An instruction's size includes its free delay slots from the start, so distances stay correct.
+An instruction's size includes its free delay slots from the start, so distances stay correct. The size of a branch also includes the [copies inside its rule](rules.md#what-the-tool-works-out-itself), which are only inserted later. It is the most that they can need, so a branch can become a longer one a little early.
 
 Decisions about [C calls](decisions.md#c-calls-), [frames and delay slots](decisions.md#code-generation-), and [branches and words near the code](decisions.md#branches-and-words-near-the-code-) have the details.
 
@@ -52,7 +54,7 @@ The ABI, the idioms that the model found, and all of this C++. It is tested, not
 | `clang_calls` | The IR that Clang writes for random C calls, compared with the ABI |
 | `lowered_calls` | LLVM's code for random calls and functions, run in a small interpreter. Every word must be where `Abi::assign` puts it. |
 | `stack_frames` | Random functions in LLVM's machine code text, run in the simulator. It also checks saved registers, the stack pointer and the caller's stack, as well as copies, long jumps and delay slots. LLVM prefers rules there that must [never move the stack pointer](prover.md#the-stack-pointer-between-two-instructions), and the test checks that it uses them only for other values. It decodes the code, too, and checks that no slot changes what its jump reads. If a rule adds a constant with an instruction whose registers must differ, it checks stack addresses with it. Functions with small frames of all sizes keep the stack pointer aligned, and one without a frame does not move it. Functions with [arrays of variable length](../tests/codegen/stack_pointer.c), and one with an array of 100,004 bytes, are compiled with each of LLVM's three register allocators. No value that is copied to or from the stack pointer may have a register class with it. |
-| `distances` | Branches and loads of nearby words, close to the limit of their reach |
+| `distances` | Branches and loads of nearby words, close to the limit of their reach. On toyshort, also a branch whose rule needs a copy |
 | `codegen_scaffolding`, `single_function` | That the simplest functions compile and run |
 
 ### Compilers that are wrong on purpose

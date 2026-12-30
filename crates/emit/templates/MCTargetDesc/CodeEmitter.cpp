@@ -1,4 +1,5 @@
 #include "Forms.h"
+#include "InternalError.h"
 #include "MCTargetDesc.h"
 #include "Relocations.h"
 #include "llvm/MC/MCCodeEmitter.h"
@@ -63,7 +64,8 @@ void @ID@CodeEmitter::encodeInstruction(const MCInst &MI,
                                         const MCSubtargetInfo &) const {
   const Form *F = formOf(MI.getOpcode());
   if (!F)
-    reportUnsupportedInst(MI);
+    internalError("encoding a pseudo-instruction: " +
+                  Twine(MI.getOpcode()));
   uint64_t Instruction = F->Bits;
   // The bits that a fixup fills in.
   uint64_t Unknown = 0;

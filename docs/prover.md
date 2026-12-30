@@ -1,8 +1,8 @@
 # Prover
 
-**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file. The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up, whole numbers get it again, so a rule can take twice the limit. It has no default yet.
+**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file, and [stores the answers](#stored-proofs). The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up, whole numbers get it again, so a rule can take twice the limit. It has no default yet.
 
-Not built: stored proofs, and with them `vb generate` without `--allow-unproved`, `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers.
+Not built: `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers.
 
 The design is [decided](decisions.md#prover), also in its [details](decisions.md#details-of-proofs).
 
@@ -32,16 +32,16 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 | `crates/prover/src/whole.rs` | Asks Z3 the same kind of question [with whole numbers](#whole-numbers) |
 | `crates/prover/src/method.rs` | [When it gets bits and when whole numbers](#bits-first-then-whole-numbers), and how long each may take |
 | `crates/rules/src/tree.rs` | Says what a pattern or replacement calculates, which memory it accesses, and when it is undefined. The random tester uses it too. |
-| `crates/rules/src/registers.rs` | Says which registers LLVM can choose. The random tester uses it too. |
+| `crates/rules/src/registers.rs` | Says which registers LLVM can choose. The random tester does not use it: it follows [`choices.rs`](register-choices.md). |
 | `crates/rules/src/stack_pointer.rs` | Says which steps of the stack pointer are [safe](#the-stack-pointer-between-two-instructions). The random tester uses it too. |
 | [`model::sequence`](target-model.md#sequences-of-instructions) | Turns instructions into expressions. It shows that they meet their requirements, for example that no division reaches a case that the manual leaves undefined, and never assumes it. |
 | [`isa_spec::claim`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md) | Asks Z3 whether an expression is always true, under assumptions and within a time limit |
 
 ### Random inputs come first
 
-`vb prove` first runs a rule on up to 1000 random inputs, for at most one second. It uses the [random tester](rules.md) with a fixed seed, so a rule always gets the same inputs. If they show that the rule is wrong, the answer is that example, and the solver does not run. This finds most mistakes in milliseconds.
+`vb prove` first runs a rule on up to 1000 random inputs, and on 1000 more if it has [numbers of its own](rules.md#random-inputs), for at most one second together. It uses the [random tester](rules.md) with a fixed seed, so a rule always gets the same inputs. If they show that the rule is wrong, the answer is that example, and the solver does not run. This finds most mistakes in milliseconds.
 
-Random inputs never make a rule count as proved. In all other cases the solver decides, also if the rule applied to none or [nearly none](rules.md#random-inputs) of the inputs, or the second was over. `vb prove` then prints the reason below the answer, with how many inputs passed and were skipped. This is only a notice: a proof counts without any random input. If both [contradict each other](#comparing-random-inputs-with-the-solver), the answer is an error that names both sides. If both fail, it has both messages.
+Random inputs never make a rule count as proved. In all other cases the solver decides, also if the rule applied to none or [nearly none](rules.md#random-inputs) of the inputs, or the second was over. `vb prove` then prints the reason below the answer, with how many inputs passed and were skipped. It also says if the rule [passed only near its own numbers](rules.md#random-inputs), or if there was no time to finish a test. These are only notices: a proof counts without any random input. If both [contradict each other](#comparing-random-inputs-with-the-solver), the answer is an error that names both sides. If both fail, it has both messages.
 
 On a busy computer, the second can be over before all 1000 inputs. Then the same wrong rule can be "wrong" in one run, and "unknown" in another in which the solver has too little time as well. This can never turn an answer into "proved". In the tests that [compare both](#comparing-random-inputs-with-the-solver), only the number of inputs counts, and not the time.
 
@@ -76,7 +76,7 @@ So a rule with several steps can only pass on Lanai if its condition limits the 
 There are two questions about a rule, and the random tester and the solver answer both:
 
 1. **Is it correct?** A rule that names `sp` as its result must also meet the two points above. Otherwise it is wrong.
-2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. `vb generate` asks this itself, and writes the answer into the table of rules (`MovesSP`), which `applyRules` checks wherever it chooses a rule for the stack pointer. A rule with a pseudo-instruction also gets it in its register classes. For the others, LLVM could still put a result there when it removes a copy to the stack pointer. It does that only for a value with one definition (`canJoinPhys`), and then the stack pointer changes in one step. A value in between is never joined with the stack pointer this way: `RuleSelector::newRegister` gives it the class `GPR`, which has no stack pointer, so LLVM's coalescer refuses. `selectCopy` limits a value that is copied there to the same class. `vb generate` stops with an error if there is no answer after 60 seconds with bits and up to 60 more with [whole numbers](#bits-first-then-whole-numbers). [A run of the harness](harnesses.md#the-state-of-a-run) goes on, and counts this as a no. If the prover cannot describe the rule, the answer is no.
+2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. The answer is [stored with the proof](#stored-proofs). `vb generate` writes it into the table of rules (`MovesSP`), which `applyRules` checks wherever it chooses a rule for the stack pointer. A rule with a pseudo-instruction also gets it in its register classes. For the others, LLVM could still put a result there when it removes a copy to the stack pointer. It does that only for a value with one definition (`canJoinPhys`), and then the stack pointer changes in one step. A value in between is never joined with the stack pointer this way: `RuleSelector::newRegister` gives it the class `GPR`, which has no stack pointer, so LLVM's coalescer refuses. `selectCopy` limits a value that is copied there to the same class. If the solver has no answer in time, also with [whole numbers](#bits-first-then-whole-numbers), or the prover cannot describe the rule, the compiler never puts the result there. The two are [kept apart](#stored-proofs), also in [a run of the harness](harnesses.md#the-state-of-a-run).
 
 The second question is only asked about rules that write the stack pointer more than once if their result is there. With one write, it never has another value than its first and its last one. `rules::stack_pointer` counts the writes, and has the only definition of the two points. Of the hand-written rules, 13 on ARM and 12 on toymixed must never move the stack pointer. One of the 13, `add_too_high_first`, exists only to test this. A test has the list.
 
@@ -111,6 +111,8 @@ Two results of one instruction are never in the same register, also if it writes
 
 A value can be in every register that LLVM allocates, and in the stack pointer, the frame pointer and the return address, because generated C++ applies rules to these.
 
+**An operand of the pattern can also be in a register that never changes,** such as RISC-V's `x0`, if all instructions that use it can name that register ([decision](decisions.md#details-of-proofs)). Its value is then the number of this register. [Register choices](register-choices.md#registers-that-never-change) says how the compiler gets there. A result or an operand that is overwritten is never there. If the counterexample of a wrong rule has an operand in such a register, the prover asks once more without them. If the rule is right then, the error says that it is wrong only because of this register, and names it.
+
 ### What a proof assumes
 
 `Question::assume` adds most of them, with the reason beside each. The one about registers that never change and the last one are in `crates/model/src/sequence.rs`. A proof is about one rule alone. [The next section](#what-the-compiler-relies-on-besides-the-proofs) says what must hold when the compiler puts rules together.
@@ -120,6 +122,7 @@ A value can be in every register that LLVM allocates, and in the stack pointer, 
 | The rule's condition is true, and its numbers fit the operands | `applies` in `Rules.cpp` uses the rule only then |
 | The behavior of the pattern is defined | The program never does what is undefined |
 | Registers are in the classes of their operands, and differ as above | LLVM's register allocator |
+| An operand is in a register that never changes only if it has the same value | The compiler puts the register there in place of this value |
 | A register that never changes, such as RISC-V's `x0`, has the value that the ABI states | The ABI and the ISA specification say so. Each read of it gives this value, before and after the rule. |
 | An instruction is at an aligned address | The assembler aligns it. Nothing is known about the distance between two instructions of a rule, because LLVM can insert others. |
 | The label of a branch is aligned like an instruction | An instruction follows it, or the end of the function |
@@ -141,21 +144,33 @@ These facts about LLVM's order of passes matter here:
 
 Every place where generated C++ inserts code after registers are allocated:
 
-| Place | When | What must not change there | What guarantees it |
-|---|---|---|---|
-| Spills and reloads, `P_FRAME_*` | Before the expansion | Registers in use | The prover refuses a rule that changes a register without an operand for it, if LLVM can have a value there. No flags are in use. The scavenger, or `useOnly`, gives free registers for values in between. |
-| Stack addresses, in `eliminateFrameIndex` | Before the expansion | The same | The same |
-| Moving SP, saving registers and the frame pointer, in the prologue, epilogue and around calls | Before the expansion | The same | The same. While SP changes, only free registers are used, because the scavenger's slots are not in place. |
-| LLVM's register copies, `copyPhysReg` | During the expansion, between two of LLVM's instructions, never inside a rule | Registers in use | The prover, as above. Only rules that are no pseudo-instruction are used, because nothing would expand them. |
-| Copies inside a rule, in `RuleSelector::insert`, if an instruction changes a register whose old value must stay | During the expansion, and when conditional branches expand | Everything besides the result, except before the first instruction, where no flag is in use | Only rules are used whose instructions write nothing but the result. `Rule::Changes` lists the rest. It comes from the writes that the target model derives, not from a list by hand. The generator [refuses](rules.md#what-the-tool-works-out-itself) a rule set without such a copy. |
-| Long jumps, in `insertIndirectBranch`, and the two registers that they save and restore | After the expansion | Everything in use | Only rules are used that change nothing in use, by LLVM's liveness at the end of the block. If LLVM does not track it, everything counts as in use. Reserved registers always do, and are never borrowed. If no rule is left, the compiler stops with an error. |
-| Jumps around words near the code | After the expansion | Everything | The model takes a jump only if it does nothing but set the PC |
-| Delay slots | At the end | What the moved instruction and the jump use | The pass compares their registers, flags and memory. A no-operation is only taken if it has no effect. |
-| Calls, returns, jumps and no-operations | While printing | Everything but what the instruction says | The model compares the exact effects |
+| Place | In the templates | When | What must not change there | What guarantees it |
+|---|---|---|---|---|
+| Spills and reloads, `P_FRAME_*` | `FrameLowering.cpp: storeRegToStackSlot`, `FrameLowering.cpp: loadRegFromStackSlot` | Before the expansion | Registers in use | The prover refuses a rule that changes a register without an operand for it, if LLVM can have a value there. No flags are in use. The scavenger, or `useOnly`, gives free registers for values in between. |
+| Stack addresses, in `eliminateFrameIndex` | `FrameLowering.cpp: eliminateFrameIndex` | Before the expansion | The same | The same |
+| Saving a register for LLVM's scavenger, in `eliminateFrameIndex` | `FrameLowering.cpp: accessWithoutRegister` | Before the expansion | The same, and no other register may be needed | `useOnly` gives it no register, so only a rule that needs none is used. If none fits, the compiler reports an error. |
+| Moving SP, saving registers and the frame pointer, in the prologue, epilogue and around calls | `FrameLowering.cpp: adjustStack`, `FrameLowering.cpp: accessSlot` | Before the expansion | The same | The same. While SP changes, only free registers are used, because the scavenger's slots are not in place. |
+| LLVM's register copies, `copyPhysReg` | `FrameLowering.cpp: copyRegister` | During the expansion, between two of LLVM's instructions, never inside a rule | Registers in use | The prover, as above. Only rules that are no pseudo-instruction are used, because nothing would expand them. |
+| Copies inside a rule, in `RuleSelector::insert`, if an instruction changes a register whose old value must stay | `Rules.cpp: insert`, `Rules.cpp: expand` | During the expansion, and when conditional branches expand | Everything besides the result, except before the first instruction, where no flag is in use | Only rules are used whose instructions write nothing but the result. `Rule::Changes` lists the rest. It comes from the writes that the target model derives, not from a list by hand. The generator [refuses](rules.md#what-the-tool-works-out-itself) a rule set without such a copy. |
+| Long jumps, in `insertIndirectBranch`, and the two registers that they save and restore | `Branches.cpp: insertIndirectBranch` | After the expansion | Everything in use | Only rules are used that change nothing in use, by LLVM's liveness at the end of the block. If LLVM does not track it, everything counts as in use. Reserved registers always do, and are never borrowed. For LLVM, a flag is never reserved, even if the ABI says so. If no rule is left, the compiler stops with an error. |
+| Jumps around words near the code | `WordPlacement.cpp: interrupt`, `WordPlacement.cpp: addWord`, `WordPlacement.cpp: measure` | After the expansion | Everything | The model takes a jump only if it does nothing but set the PC |
+| Branches and jumps to a block | `Branches.cpp: insertBranch` | Before and after the expansion | Everything | LLVM only calls it at the end of a block. A jump is checked like those around words, and a conditional branch is the pseudo-instruction of a rule. |
+| Delay slots | `DelaySlotFiller.cpp: fill` | At the end | What the moved instruction and the jump use | The pass compares their registers, flags and memory. A no-operation is only taken if it has no effect. |
+| Calls, returns, jumps and no-operations | `AsmPrinter.cpp: emitInstruction` | While printing | Everything but what the instruction says | The model compares the exact effects |
+
+These run before registers are allocated, or insert nothing. The values are then still virtual registers, and LLVM keeps them apart:
+
+| Place | In the templates |
+|---|---|
+| Arguments, results and calls | `CallLowering.cpp: assignValueToReg`, `CallLowering.cpp: getStackAddress`, `CallLowering.cpp: lowerCall`, `CallLowering.cpp: lowerReturn`, `CallLowering.cpp: saveVariadicRegisters` |
+| LLVM's operations, written with others | `LegalizerInfo.cpp: lowerSignedHighProduct`, `LegalizerInfo.cpp: separateCast` |
+| Choosing rules | `InstructionSelector.cpp: becomes`, `InstructionSelector.cpp: select`, `InstructionSelector.cpp: selectAccess`, `InstructionSelector.cpp: selectBranch`, `InstructionSelector.cpp: selectCopy`, `Rules.cpp: branch`, `Rules.cpp: selectByBranch`, `TargetLowering.cpp: EmitInstrWithCustomInserter` |
+| The return of a function that has [an error](instruction-selection.md#errors), which is never written to a file | `Unsupported.cpp: runOnMachineFunction` |
+| Only asking whether a rule fits | `FrameLowering.cpp: mayNeedScavenger`, `FrameLowering.cpp: outerSize` |
 
 Large constants are no place of their own. They are part of a rule, and words near the code are data.
 
-We made this list by looking for every use of `RuleSelector` and `BuildMI` in the templates, and by printing LLVM's passes with `-debug-pass=Structure`. Nothing proves that it is complete. Look again when LLVM or a template changes.
+We made these lists by looking at the templates, and by printing LLVM's passes with `-debug-pass=Structure`. A test, `crates/emit/tests/insertions.rs`, searches the templates for the functions that insert, copy or move instructions. It fails if a place is not listed, or if a listed one is gone. It knows these functions by name, so it can miss a new one. It does not check the reasons, and does not look at LLVM's own passes. Look again when LLVM or a template changes.
 
 ### Undefined results
 
@@ -255,7 +270,7 @@ The second one replaces `(divu $a $b)` by `(divu (sub $a (remu $a $b)) $b)`.
 An attempt has one of four answers, and only the first one lets a rule be used:
 
 - **Proved.**
-- **Wrong**, with a counterexample: registers, constants, memory, and what each side gave. It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
+- **Wrong**, with a counterexample: registers, constants, memory, what each side gave, and whether the rule fails [as separate instructions or as one pseudo-instruction](#which-registers-a-proof-is-about). It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
 - **Unknown**, because of a timeout. [Whole numbers](#bits-first-then-whole-numbers) were tried too. The other [steps for timeouts](decisions.md#proof-timeouts-) are not built.
 - **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
 
@@ -278,7 +293,72 @@ Some correct rules stay unknown, because the first question, in which [products]
 
 ### Stored proofs
 
-**Not built.** [Decided](decisions.md#stored-proofs): a text file beside the rules, with a hash of everything that a proof depends on. If something changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
+**Built in `crates/proofs`.** The files of the hand-written rules are beside their rule files. [Decided](decisions.md#stored-proofs): a text file beside the rules, such as `or1k.proofs` beside `or1k.rules`, with hashes of [everything that a proof depends on](#what-an-answer-depends-on). Only the tool writes it. [The decision](decisions.md#stored-proofs) has an example. A line has the name of the rule, its hash, the answer, for a proof whether bits or whole numbers worked and the answer about the stack pointer if somebody has to ask, and where the rule comes from.
+
+- **`vb prove` writes it.** A rule is proved again only if it, or something in the first line, has changed, or if it had no complete answer. `--again` repeats all proofs.
+- **If two answers contradict each other,** the prover has a mistake, or somebody has changed the file by hand. Then [`wrong` wins over `proved`](decisions.md#stored-proofs), whichever is newer, and `vb generate` refuses the rule. `not-sp` wins over `sp` in the same way. But then the rule is still proved, so `vb generate` accepts it, and the compiler never puts its result in the stack pointer. `unknown`, `unsupported` and any other `error` are only missing answers, and a later proof replaces them.
+  - **The line gets the word `contradicted`** before the origin, as in `proved bits not-sp contradicted hand-written`. It stays until the rule or something in the first line changes. As long as it is there, every `vb prove` fails and names the rule, also if it asks nothing again.
+  - **One run can [contradict itself](#comparing-random-inputs-with-the-solver),** which `prover::is_contradiction` recognizes. That is stored in the same way, as `wrong`. If only the question about the stack pointer has it, `not-sp` is stored, and the proof stays.
+  - **It is stored at once,** before `vb prove` prints it and goes on. All other lines stay as they were until the end. So it is still there if the run is killed, or stops because of another rule. If the first line is out of date, or there is no file, everything is stored at the end: no old answer counts then, and the next run asks about every rule again.
+  - **`not-sp` stays without a proof:** if a repetition has no answer, the line says `unknown not-sp`, `unsupported not-sp` or `error not-sp`, and the rule is refused. If it is proved again, it is `not-sp`, never `sp`.
+  - **A rule that is taken out and comes back** is a new one: a `vb prove` in between drops its line, and the contradiction with it. The same holds for a first line that changes and changes back, for example with a debug build after a release build.
+  - `vb prove` prints the new answer, with its example if it is wrong, and the word that was stored. The file has no examples. `scripts/prove-all.sh` keeps the output of all its runs in `target/prove`, so both answers are there.
+- **Everything is written at once,** into a new file that then replaces the old one. If the program is killed, the whole old file or the whole new one is there. Only one `vb prove` can work on a rule file at a time, and a second one stops with an error.
+- **The times are only printed,** with the method that worked, the median, the slowest ten and the total of all rules that ran.
+- **`vb generate` compares the hashes,** and never asks the prover. It refuses a file that is not exactly as the tool writes it, and every rule without a valid proof or [not from a run](decisions.md#a-run-uses-only-its-own-rules). The error names the rules and the reason. `--allow-unproved` and `--allow-hand-written` are for tests, and the generated code then names these rules. Each allows one thing, so a hand-written rule without a proof needs both.
+- **`bits` or `whole-numbers` comes from the prover.** It is `whole-numbers` if they answered at least one question about the rule. The line has one word for this. If the rule was proved in one way and "may be in the stack pointer" in the other, [`vb prove` stops with an error that names the rule, and stores nothing](decisions.md#stored-proofs) but contradictions. This has never happened: only `select` rules get the second question, and [whole numbers cannot prove those yet](#bits-first-then-whole-numbers).
+- **A file has rules of [one run at most](decisions.md#a-run-uses-only-its-own-rules).** Otherwise `vb prove`, `vb generate` and `ProofFile::save` refuse it with every option, and name the runs. Rules that the search and an LLM of the same run found may be together.
+- **"No" and "no answer" about the stack pointer are different.** `not-sp` is proved. `sp-unknown` means that the time ran out. The compiler puts the result there in neither case, but only the second one can change with more time or an easier proof. `rules::stack_pointer::StackPointer` has both, and [the work list](work-list.md) says at an open entry if a rule matches that only lacks this answer.
+- **`scripts/prove-all.sh` makes the files of all hand-written rules,** and then runs the test that compares them. It proves only what has no valid proof, or everything with `--again`. If a `vb prove` stops before it has stored all answers, the script fails, because the old file would still pass the test.
+- **A rule without a proof fails the test,** except those in the list `NOT_PROVED` of `crates/cli/tests/proofs.rs`, which is [`clmul` of OpenRISC](#results) alone. The test also fails if a rule of this list gets proved, or has another answer than `unknown`.
+- **`cargo test` compares the hashes of all rules,** and repeats four proofs of each ISA. If only the first line of a file is out of date, it says so and passes. `cargo test -p cli --test proofs -- --ignored` then fails. It is for the check before a merge.
+- **The tests of generated compilers ask the prover for what the file does not have.** During development, the files are usually out of date, and the compiler would then put fewer results in the stack pointer. So `scripts/e2e.sh ISA mc` writes its targets with `cargo run -p cli --example test-targets`, which asks for each missing answer about the stack pointer, and fails without one. The tests read the rules in the same way: `RuleSource::for_tests`. Without any proofs, this takes 14 seconds for all eight ISAs together, nearly all of it for ten comparisons of ARM.
+- **`vb prove` stores nothing for an ISA that is [kept back](decisions.md#the-isa-that-nobody-used).** It only prints its answers. Where such a file may be, and how it gets the warning, is not decided.
+- **Proved rules of a run** go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
+
+#### What an answer depends on
+
+If something is missing in this list, an old proof would count for a new question. So it comes from reading the code, starting at `prover::decide`. "First line" means the first line of the file, whose hashes all rules share.
+
+| What | Where it is in the code | Covered by |
+|---|---|---|
+| The rule: name, pattern, fixed result, condition, instructions or replacement | `rules::Rule`, as it was read | The hash of the rule. It is made from the rule in memory that was proved, written as text again, so comments and spaces do not count. |
+| Its intermediate steps and facts | Not built | The hash of the rule, once they exist |
+| `Rule::moves_sp`, which changes the registers that a result can have | `Registers::new` | Always `None` before a proof. Nothing is stored for a rule in which it is set. |
+| The instructions: encodings, effects, undefined cases, syntax, byte order, alignment, delay slots | `Machine`, from the crate of the ISA | `isa`, twice: the source code of the crate, and the `Machine` that the proof used |
+| Registers, constants such as `x0`, stack alignment, relocations | `Abi`, from the crate of the ISA | `abi`: the `Abi` that the proof used. Its source code is in `isa`. |
+| Which ABI belongs to an ISA | `targets` in `crates/cli/src/lib.rs`, in no crate of an ISA | `abi`, because it is made from the value and not from the source code |
+| What the tool derives from both, such as implicit writes | `crates/model` | `prover` |
+| What operations mean, which registers LLVM can choose, also for a value that an instruction changes, conditions, the steps of the stack pointer, the check of rules, random inputs with their seed and number | `crates/rules` | `prover` |
+| The claims, and how an answer is made: [with bits, then with whole numbers](#bits-first-then-whole-numbers), and [the fact about division](#the-fact-about-division) | `crates/prover` | `prover` |
+| Whether bits or whole numbers proved the rule | `Times::method` | Its line. `vb prove` chooses no method. |
+| [Whether the result may be in the stack pointer](#the-stack-pointer-between-two-instructions) | `prover::stack_pointer` | Its line. The question is about the same rule, so the same hashes cover it. |
+| How an answer becomes a line of the file | `crates/proofs` | `prover` |
+| What expressions mean, their translation for Z3, the evaluator, the options of Z3 | `isa-spec`, which all ISAs share | `prover` |
+| The form of an ABI | `isa-abi`, which all ISAs share | `prover` |
+| Libraries of these crates, such as `z3`, `rand` and `rhai` | `Cargo.lock` | `prover`: name, version, source and features of each. If a folder replaces one, its content. |
+| Whether the tool checks for overflow while it calculates | The profile of Cargo | `prover`: whether debug assertions are on |
+| Z3 | The library of the system, chosen when the tool starts, and not in `Cargo.lock` | `z3`: the version that this library reports |
+
+These can change without making a proof invalid, for these reasons:
+
+| What | Why |
+|---|---|
+| `--seconds`, `--question-seconds`, the second for random inputs, and the speed of the computer | They only decide whether there is an answer. More time never turns "proved" into something else. If a question about the target has no answer, the tool stops with an error, and never continues with less knowledge. |
+| Other rules, and their order | A proof is about one rule alone |
+| Another ISA | It has a crate of its own. All toy ISAs share one, so a change of one of them counts for all. |
+| Tests of the crates above in `tests/` | No proof runs them |
+| Which rules become pseudo-instructions, and which registers are marked as dead | No proof asks. The generator uses both. The code is in `crates/rules`, so a change of it makes proofs invalid anyway. |
+| `crates/emit` and the C++ templates | They are the reason why the [assumptions](#what-a-proof-assumes) hold, and are [trusted](trust.md). A change there needs a look at the assumptions, not a new proof. |
+
+These are covered by no hash, and trusted:
+
+- **The Rust compiler, its standard library and the C++ library of the system.**
+- **Two different builds of Z3 with the same version number,** and the header `z3.h` that `z3-sys` was built with, if it is not from the library that the tool loads.
+- **The edition in `Cargo.toml`** at the top of both repositories, and `overflow-checks`, if a profile there, a configuration file, `RUSTFLAGS` or `CARGO_PROFILE_DEV_OVERFLOW_CHECKS` sets it.
+- **Some ways to replace a crate through Cargo's configuration.** With `paths`, a folder replaces a crate, and `Cargo.lock` stays the same. The hash covers the folder, but the build script of `crates/proofs` must notice the change. It watches each configuration file that exists when it runs, so `.cargo/config.toml` is in the repository for this reason alone. Until something else makes it run, it does not notice a new configuration file in another folder, another `CARGO_HOME`, `cargo --config`, a file that a configuration file names with `include`, or a configuration file that is replaced by one with an older time.
+- **Source files with an older time.** Cargo compares only times. If somebody replaces a source file of the prover by an older one, for example with `mv` or `cp -p`, the hash can be that of the new text while the old program still runs. `git checkout` sets new times. Nobody notices a changed file in `~/.cargo/registry/src` either.
+- **The words in the file.** If somebody writes "proved" beside the right hash, [only a repetition of the proofs finds it](decisions.md#stored-proofs).
 
 ## What is trusted
 
@@ -288,6 +368,8 @@ A proof is about one rule, not about the backend. [What a proof depends on](trus
 
 A prover that accepts a wrong rule is worse than none, so most tests use wrong rules.
 
+Whoever reviews the prover looks at conditions and undefined results first ([decision](decisions.md#random-inputs-for-narrow-conditions)). A mistake is most likely there.
+
 | Test | What it checks |
 |---|---|
 | `cargo test -p rules --test proofs` | At least one wrong rule for each row of [the table above](#what-needs-care), for each way in which an undefined result spreads, and for each kind of thing that a rule may not change. The random tester and the prover must agree about each. Also the facts that `Rules.cpp` uses and no rule mentions. |
@@ -296,11 +378,16 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | `cargo test -p rules --test proofs remainders` | Rules like `remu` and `rems` are proved, and 46 wrong ones are not: another operand, another division, the other sign, a remainder with the sign of the divisor, a sum instead of a difference, and a divisor that can be 0. 8 of them are wrong for a single number, and there "unknown" is right too. |
 | `cargo test -p rules --test proofs whole_numbers` | A rule that bits cannot prove in time is proved with whole numbers. A chosen method is the only one. Whole numbers find an example for each of three wrong rules, two of which are only wrong if a product wraps around. Four rules, with numbers and with the result of a comparison, are proved, and a wrong version of each is not. |
 | `cargo test -p rules --test reviewed` | About 180 rules from a review, most of them wrong for few inputs, each with the right answer. The review was done by another agent (Claude), which also compared 50,997 random rules with a runner of its own. |
+| `cargo test -p rules --test narrow` | Rules that are wrong only for a narrow condition, or only next to something undefined: one number too many in a condition, a shift by 32, a field that ends at bit 33, the smallest negative number, a division by 0 or one that overflows, and the value of a `select` that is not chosen. One has a condition that is 2, and not 1. Each is listed with the right answer, and with whether random inputs find the mistake. Also the search for [inputs from the solver](#comparing-random-inputs-with-the-solver). |
+| `cargo test -p rules --test hand_written` | Compares the random tester with the solver for the hand-written rules of three toy ISAs, and prints how many inputs each rule skipped. With `-- --ignored`, those of the other five. |
 | `cargo test -p rules --test rules` | The random tester's own tests. The prover gets the same rules, and must agree. |
 | `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. [Both the random tester and the solver](#comparing-random-inputs-with-the-solver) decide about each. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |
 | `cargo test -p cli --test generate` | A rule set in which every copy changes flags is refused if a rule needs a copy between its instructions |
 | `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. For each of these rules, a small function shows that the compiler really uses it. For `carry_copy_with_flags` this is the only one: the random functions never use it, because it is a pseudo-instruction and only allowed before the expansion. For copies after that, the tests show that it is refused. Long jumps also keep the frame pointer. Only on OpenRISC could one borrow it, because there it is the first register that LLVM allocates. A jump borrows the first two, and on the other ISAs with long jumps these are never reserved. An instruction that reads flags too early is an error. |
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
+| `cargo test -p source-hash`, `cargo test -p proofs` | [Stored proofs](#stored-proofs): each part of a hash changes one at a time. A file is cut off after every character, and each character is replaced. A program is killed again and again while it writes. No other answer than a proof is stored as one. |
+| `cargo test -p cli --test proofs` | The stored proofs of the hand-written rules, as above |
+| `cargo test -p cli --test generate` | The way from `vb prove` to the generated code, also with a proof that somebody wrote by hand |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
 
 ### Comparing random inputs with the solver
@@ -313,6 +400,14 @@ In these tests, the random tester and the solver always both run, and `both` in 
 
 If a rule applied to none or nearly none of the inputs, that is an answer of its own, and agrees with everything else that the solver says.
 
+**Every proved rule is listed with how many random inputs counted.** An input [counts](rules.md#random-inputs) if the rule applied and the result was defined. The list says how often each of the two was missing. Fewer than 100 say next to nothing about the prover. The same is true if the rule passed only [near its own numbers](rules.md#random-inputs), however many inputs counted there. So for such a rule:
+
+1. The solver finds up to 10 inputs to which the rule applies and for which the result is defined. Each has another operand than all before.
+2. It finds up to 10 more at each edge of what the rule applies to: the rule applies to a constant `c`, but not to `c + 1`, or not to `c - 1`. Both the condition and what the operands can hold count.
+3. The evaluator runs each input. If it says that the rule does not apply, that the result is not defined, or that the rule is wrong, then that is a contradiction too.
+
+For a rule with instructions, it does this for both ways in which [LLVM chooses registers](#which-registers-a-proof-is-about), and for both questions if the result may be in the stack pointer. If the solver shows that there are no more inputs, or gives no answer in time, the list says so. This is only for tests: `vb prove` never does it. `find_inputs` in `crates/prover` asks the solver.
+
 The same holds outside of these tests if the solver calls a rule wrong and the evaluator finds nothing wrong for the solver's own example. The answer is then an error with the example, which `is_contradiction` recognizes, and [a run stops](harnesses.md#the-state-of-a-run).
 
 **Then stop all other work and tell the designer.** Either the prover or the tester has a mistake. Find out which one, but [change neither before the designer answers](decisions.md#random-inputs-and-the-prover).
@@ -323,7 +418,7 @@ A fixed selection runs with the normal tests. Four rules of `tests/unproved-rule
 
 `VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test changes ISA::all_changed_rules -- --ignored --nocapture`
 
-This run writes a line with both answers for each changed rule to `target/changed-rules/ISA.txt`, as soon as it has them. If it was stopped, the same command continues there. The file belongs to one commit, one seed and the same limits, and is refused for any other. So everything must be committed first. After a contradiction, no new rule starts, and the run also does not continue later. Nothing new starts after a crash of the test either, but then it can continue. While a run has the file open, no second one can start.
+This run writes a line with both answers for each changed rule, and with the inputs that counted if they were few, to `target/changed-rules/ISA.txt`, as soon as it has them. If it was stopped, the same command continues there. The file belongs to one commit, one seed and the same limits, and is refused for any other. So everything must be committed first. After a contradiction, no new rule starts, and the run also does not continue later. Nothing new starts after a crash of the test either, but then it can continue. While a run has the file open, no second one can start.
 
 **This cannot find mistakes in what both sides share.** Both would be wrong in the same way:
 
@@ -335,7 +430,6 @@ This run writes a line with both answers for each changed rule to `target/change
 | How a rule file is read, and which rules are refused | `parse.rs`, `check.rs` |
 | What operations mean | `operation.rs` |
 | When a pattern or replacement is undefined, and what it accesses | `tree.rs` |
-| Which registers LLVM can choose | `registers.rs` |
 | Where a word near the code can be | `pool_address` in `check.rs` |
 | What a rule may change besides its result | The implicit writes in the target model |
 
@@ -349,16 +443,17 @@ These parts exist twice, so the comparison tests them:
 | Bits of an instruction and its operands | Encodes and decodes it | `crates/model/src/form.rs` |
 | What the linker writes | `Relocation::apply` in `isa-abi` | `crates/model/src/relocation.rs` |
 | Several instructions after each other | Runs them | `crates/model/src/sequence.rs` |
+| Which registers LLVM can choose | [`choices.rs`](register-choices.md) | `registers.rs` |
 
-Some mistakes only the solver can see. The random tester keeps each value in one register, so it never tries [new registers for each instruction](#which-registers-a-proof-is-about). Its stack pointer is always aligned. It also rarely finds a mistake for a few inputs among billions.
+Some mistakes only the solver can see. The tester's stack pointer is always aligned. It also rarely finds a mistake for a few inputs among billions, unless they are next to a number of the rule. The rules marked `(only the solver)` in `crates/rules/tests/narrow` are examples.
 
-**What is in the registers before an instruction** is in both, too. The random tester runs the counterexamples of the solver, so `execute` in `test.rs` has the same [table](#which-registers-a-proof-is-about) as `Run::run` in `select.rs`. So it does not notice if the prover assumes too much there: that only hides counterexamples. A test that [tries every choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers) covers this, and is not built yet.
+**What is in the registers before an instruction** is in both, too. The random tester also runs the counterexamples of the solver, so `execute` in `test.rs` has the same [table](#which-registers-a-proof-is-about) as `Run::run` in `select.rs`. For its own inputs, it [chooses the registers by itself](register-choices.md#the-random-tester). So it can notice if the prover assumes too much there. It tries only some choices. [Another test](register-choices.md#every-choice-of-registers) tries all of them, for short rules of a tiny ISA.
 
 The evaluator also confirms each counterexample of the solver. So if the evaluator is wrong, a wrong counterexample can look right. This never makes a rule count as proved.
 
 ### Results
 
-On 30 December 2026, 635 of the 636 hand-written rules were proved, none was wrong or unsupported, and one stayed unknown after 60 seconds: `clmul` on OpenRISC, which is long. Without [the fact about division](#the-fact-about-division), `remu` and `rems` of OpenRISC stay unknown too. The median time of a proof was 0.6 seconds, and the slowest took 12, on a computer with much other work. That every rule is proved twice, and each operand has a register of its own, costs about 10% more processor time than before for the rules that are proved. In an earlier version with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
+On 30 December 2026, 638 of the 639 hand-written rules were proved, none was wrong or unsupported, and one stayed unknown after 60 seconds: `clmul` on OpenRISC, which is long. Without [the fact about division](#the-fact-about-division), `remu` and `rems` of OpenRISC stay unknown too. The median time of a proof was 0.6 seconds, and the slowest took 12, on a computer with much other work. That every rule is proved twice, and each operand has a register of its own, costs about 10% more processor time than before for the rules that are proved. In an earlier version with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 
 | ISA | Proved | Unknown |
 |---|---|---|
@@ -382,7 +477,9 @@ On 29 December 2026, 14402 changed rules of the eight ISAs were tried, with 5 se
 | Unknown | 179 |
 | Still proved | 483 |
 
-The random tester found no mistake in the 483 either. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap, or swapped operands of an addition. No person has checked this. It shows no hole, but it is no proof that there is none.
+The random tester found no mistake in the 483 either. Claude went through the list and found each one harmless, such as `or` instead of `add` for bits that never overlap, or swapped operands of an addition. No person has checked this. It shows no hole, but it is no proof that there is none. `cargo test` tries all changes for toymin, toyflags and toyshort, and has the list of those that may stay proved.
+
+On 30 December 2026, all hand-written rules of the eight ISAs, by then 636, were compared again on the corrected prover, with [the numbers of each rule as inputs](rules.md#random-inputs), without a contradiction: 633 were proved, and the same 3 stayed unknown. At least 1000 random inputs counted for each of them, and later that day, none passed only near its own numbers. So the solver had to find inputs only for rules that were written for this test. On 29 December, before the prover was corrected, every changed rule that random inputs had shown to be wrong was found again with these inputs.
 
 Not built:
 

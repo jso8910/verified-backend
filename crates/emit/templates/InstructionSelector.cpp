@@ -297,8 +297,15 @@ bool @ID@InstructionSelector::select(MachineInstr &MI) {
     return becomes(MI, TargetOpcode::COPY);
   case TargetOpcode::G_BR:
     return becomes(MI, JUMP);
-  case TargetOpcode::G_BRINDIRECT:
-    return becomes(MI, JUMP_REGISTER);
+  case TargetOpcode::G_BRINDIRECT: {
+    const TargetSubtargetInfo &STI = MF->getSubtarget();
+    MI.setDesc(STI.getInstrInfo()->get(JUMP_REGISTER));
+    // The jump may name only some registers. If the address must be in another one
+    // for its other uses, this copies it.
+    constrainSelectedInstRegOperands(MI, *STI.getInstrInfo(),
+                                     *STI.getRegisterInfo(), RBI);
+    return true;
+  }
   case TargetOpcode::G_BRCOND:
     Done = selectBranch(MI);
     break;
