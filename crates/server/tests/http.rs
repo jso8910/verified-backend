@@ -3,7 +3,10 @@ use std::{
     fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -267,6 +270,32 @@ fn many_calls_at_once() {
     });
 }
 
+/// A long proof must not hold up the other agents.
+#[test]
+fn calls_do_not_wait_for_each_other() {
+    let arrived = AtomicUsize::new(0);
+    let meet = |_: &str, _: &str, _: &Value| {
+        arrived.fetch_add(1, Ordering::SeqCst);
+        let start = Instant::now();
+        while arrived.load(Ordering::SeqCst) < 2 {
+            if start.elapsed() > Duration::from_secs(20) {
+                return Err("the other call did not come".into());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok("done".into())
+    };
+    serve_tools(wait_tool(), meet, |server| {
+        let clients = ["a", "b"].map(|name| client(server, name));
+        thread::scope(|scope| {
+            for client in &clients {
+                scope.spawn(|| assert_eq!(client.call("wait", json!({})).unwrap(), "done"));
+            }
+        });
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_long_call_shows_that_it_is_alive() {
     let seconds = 65.0;
@@ -409,6 +438,9 @@ fn an_agent_hears_about_its_entries() {
         for part in [&second.system, &second.first_message, &second.tools] {
             assert!(shown.contains(part));
         }
-        assert!(prompt(run, &["`other`".into()], None).is_err());
+        // A part of a name is no name.
+        for unknown in ["`other`", "add", "`add` at"] {
+            assert!(prompt(run, &[unknown.into()], None).is_err(), "{unknown}");
+        }
     });
 }
