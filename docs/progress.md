@@ -140,7 +140,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None is open.
+| Question | Blocks |
+|---|---|
+| [Q271](questions.md#q271-which-programs-are-in-the-benchmark-and-how-is-the-hidden-half-chosen) | The hidden half of the benchmark, before the first full run |
 
 ## 3. Instructions
 
