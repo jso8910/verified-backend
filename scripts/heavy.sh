@@ -10,7 +10,8 @@
 # - Each process alone gets at most 4 GB of data.
 #
 # With VB_FIRST=1, for a command that a merge waits for: it goes before all others
-# that wait. It does not stop one that already runs.
+# that wait for a normal place. It does not stop one that already runs. It takes a
+# normal place also with VB_SMALL=1, which has no effect then.
 #
 # With VB_BACKGROUND=1, for a run of many hours: it does not wait for the others
 # and takes none of their places. It gets at most 4 processors, only what others
@@ -37,11 +38,12 @@ if [[ -n ${VB_BACKGROUND-} ]]; then
     VB_SLOTS=1 queue=background-queue place=background priority=19
     share=(-p CPUQuota=400% -p CPUWeight=idle)
     : "${VB_MEMORY:=6G}"
-elif [[ -n ${VB_SMALL-} ]]; then
+elif [[ -n ${VB_SMALL-} && -z ${VB_FIRST-} ]]; then
     VB_SLOTS=1 queue=small-queue place=small priority=10 share=()
     : "${VB_MEMORY:=4G}" "${VB_FREE:=4096}"
     export VB_SMALL
 else
+    unset VB_SMALL
     queue=queue place=slot priority=10 share=()
     [[ -z ${VB_FIRST-} ]] || queue=first-queue
     : "${VB_SLOTS:=2}" "${VB_MEMORY:=8G}"

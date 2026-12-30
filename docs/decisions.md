@@ -906,6 +906,17 @@ Approved on 29 December 2026, and built:
   - **Vectors of `_Bool` are a clear error,** also if nothing uses the type. Only Clang has them, and Clang and LLVM do not agree about their size.
 - **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
+### An instruction that overwrites a fixed register and reads it
+
+Decided on 29 December 2026 (Q170, passed on by vb-advisor). Not built.
+
+A rule is refused when it is checked if one of its instructions overwrites a fixed register with another value and also reads this register, such as `ADD rd=$a -> r5 ra=r5 rb=$b`. `r5` would need two values at the same time. This holds for registers that an operand names, and for those that the instruction reads by itself.
+
+- **The error names the way out that works.** If an operand names the register, the old value is copied in an instruction before. If the instruction reads it by itself, this does not help, because it always reads that register. Then the result goes into a new value, which an instruction after copies to the register.
+- `rd=r5 -> r5 ra=r5` stays allowed, because all of them are the same value.
+- **The prover also refuses the form itself** if it ever sees one. So a mistake in the check cannot lead to a wrong proof.
+- Tests: one refused rule for each of the two cases, and both ways out as rules that are accepted and proved.
+
 ### Mistakes found by a review of main
 
 Decided on 29 December 2026, after two reviews of main (b9fe9d6) by another model, whose points the designer had checked by reading the code. Not built. First, a test must fail for each mistake.
