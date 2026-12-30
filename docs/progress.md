@@ -599,7 +599,7 @@ Given on 29 December 2026 at 18:50, in two messages:
 
 ### The final tests of #29
 
-Given on 29 December 2026 at about 19:07, word for word:
+Given on 29 December 2026 at about 19:04, word for word:
 
 > Final tests of #29, so that nothing runs twice:
 > - Before the merge, once on the final commit: mc on toyshort, OpenRISC and ARM, cargo test, and 8 of the 24 random sets, spread over the ISAs that they use.
