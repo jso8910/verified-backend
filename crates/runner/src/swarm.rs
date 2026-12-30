@@ -1,0 +1,760 @@
+//! The agents of a run, several at once: which group each one works on, when it stops,
+//! and what happens then.
+use std::{
+    collections::{BTreeSet, VecDeque},
+    sync::{Condvar, Mutex, MutexGuard, PoisonError},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use harness::{Run, log::RunnerEvent};
+use rules::work_list::State as EntryState;
+use server::{Server, ask_for_note, go_on, prompt};
+
+use crate::{
+    Settings,
+    messages::{self, Answer, Ended, Message, RateLimit, Started},
+    process::{Files, Next, Options, Process, passed_names},
+    progress::{Agent, Pause, Place, Progress},
+    tokens::{Comparison, Counter, Wait},
+};
+
+/// How often a waiting thread looks whether something else changed.
+const TICK: Duration = Duration::from_millis(50);
+
+/// The first one, and a second one for the entries that it did not solve.
+const ROUNDS: usize = 2;
+
+/// Why all agents stop before the work is done.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stop {
+    /// The run can end.
+    BudgetUsed,
+    /// It would hit every agent, so no agent can go on. The run can be continued.
+    Everyone(String),
+    /// The run itself answers with an error, so it must be continued from its log.
+    Run(String),
+}
+
+/// How a process of an agent ended.
+#[derive(Debug)]
+enum End {
+    /// The LLM had nothing more to do. With its last text.
+    Finished(String),
+    /// The conversation got too long. It still has room for a note, or not.
+    TooLong {
+        has_room: bool,
+    },
+    LimitUsed,
+    /// It has to go on after the pause.
+    RateLimit,
+    Failed(String),
+    /// The session that it should continue does not exist.
+    Lost(String),
+}
+
+/// What a process is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    Work,
+    Note,
+}
+
+pub struct Swarm<'a, 'm> {
+    run: &'a Run<'m>,
+    server: &'a Server,
+    settings: &'a Settings,
+    files: &'a Files,
+    state: Mutex<State>,
+    /// The swarm stops, or a pause is over.
+    changed: Condvar,
+}
+
+struct State {
+    progress: Progress,
+    stop: Option<Stop>,
+    /// Since when nobody knows when the rate limit ends.
+    guessing_since: Option<Instant>,
+    /// The group whose agent tries first whether it has ended.
+    first: Option<Place>,
+}
+
+/// Stops the other agents if the thread of one panics.
+struct StopOnPanic<'a, 'm>(&'a Swarm<'a, 'm>);
+
+impl Drop for StopOnPanic<'_, '_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.stop(Stop::Everyone("the runner crashed".into()));
+        }
+    }
+}
+
+impl<'a, 'm> Swarm<'a, 'm> {
+    pub fn new(
+        run: &'a Run<'m>,
+        server: &'a Server,
+        settings: &'a Settings,
+        files: &'a Files,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            run,
+            server,
+            settings,
+            files,
+            state: Mutex::new(State {
+                progress: Progress::new(&run.runner_events()?),
+                stop: None,
+                guessing_since: None,
+                first: None,
+            }),
+            changed: Condvar::new(),
+        })
+    }
+
+    /// Works on all groups that are not ended, in both rounds. `entries` are for the first
+    /// round, if it has not started yet. Returns why it stopped before the end, if it did.
+    pub fn work(&self, entries: &[String]) -> Result<(), Stop> {
+        let result = self.rounds(entries);
+        if let Err(stop) = &result {
+            let reason = match stop {
+                Stop::BudgetUsed => "the budget is used up",
+                Stop::Everyone(reason) | Stop::Run(reason) => reason,
+            };
+            // If the log cannot be written, `stop` says so already.
+            let _ = self.record(RunnerEvent::Stopped {
+                reason: reason.into(),
+            });
+        }
+        result
+    }
+
+    fn rounds(&self, entries: &[String]) -> Result<(), Stop> {
+        self.record(RunnerEvent::Began {
+            version: self.settings.version.clone(),
+            model: self.settings.model.clone(),
+            cache: self.settings.cache.name().into(),
+            variables: passed_names(),
+        })?;
+        loop {
+            let rounds = self.state().progress.rounds.clone();
+            let next = match rounds.first() {
+                None => entries.to_vec(),
+                Some(first) => {
+                    self.work_on_groups()?;
+                    self.open(&first.concat())?
+                }
+            };
+            if rounds.len() == ROUNDS || next.is_empty() {
+                return Ok(());
+            }
+            self.check()?;
+            self.start_round(&next)?;
+        }
+    }
+
+    /// Divides these entries among agents. No group has both required and optional ones.
+    fn start_round(&self, names: &[String]) -> Result<(), Stop> {
+        let list = self.run.work_list().map_err(Stop::Run)?;
+        let entries = list.entries.iter();
+        let entries = entries.filter(|entry| names.contains(&entry.name));
+        let (required, optional): (Vec<_>, Vec<_>) = entries.partition(|entry| entry.is_required);
+        let mut groups = harness::groups(required, self.settings.group_size);
+        groups.extend(harness::groups(optional, self.settings.group_size));
+        let round = self.state().progress.rounds.len();
+        self.record(RunnerEvent::Round { round, groups })
+    }
+
+    /// Works on the open groups of the last round. Those with optional entries only start
+    /// when nobody works on required ones any more, so they get what is left of the budget.
+    fn work_on_groups(&self) -> Result<(), Stop> {
+        let list = self.run.work_list().map_err(Stop::Run)?;
+        let is_required = |(round, group): &Place| {
+            let group = self.state().progress.rounds[*round][*group].clone();
+            let mut entries = list.entries.iter();
+            entries.any(|entry| entry.is_required && group.contains(&entry.name))
+        };
+        let open = self.state().progress.open_groups();
+        let (required, optional): (Vec<_>, Vec<_>) = open.into_iter().partition(is_required);
+        self.work_on(required)?;
+        self.work_on(optional)
+    }
+
+    fn work_on(&self, groups: Vec<Place>) -> Result<(), Stop> {
+        let count = self.settings.agents.min(groups.len());
+        let groups = Mutex::new(VecDeque::from(groups));
+        let next = || {
+            let mut groups = groups.lock().unwrap_or_else(PoisonError::into_inner);
+            groups.pop_front()
+        };
+        thread::scope(|scope| {
+            for _ in 0..count {
+                scope.spawn(|| {
+                    let _guard = StopOnPanic(self);
+                    while let Some(place) = next() {
+                        if let Err(stop) = self.finish_group(place) {
+                            self.stop(stop);
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        self.state().stop.clone().map_or(Ok(()), Err)
+    }
+
+    /// Lets agents work on a group until it is ended.
+    fn finish_group(&self, place: Place) -> Result<(), Stop> {
+        let (round, number) = place;
+        let entries = self.state().progress.rounds[round][number].clone();
+        let limit = self.settings.entry_limit * entries.len() as f64;
+        let mut purpose = Purpose::Work;
+        let reason = loop {
+            self.wait_for_pause(place)?;
+            let open = self.open(&entries)?;
+            if open.is_empty() {
+                break "all entries are covered".to_owned();
+            }
+            if self.spent(Some(place)) >= limit {
+                break "the token limit of the entries is used up".into();
+            }
+            let group = self.state().progress.group(place);
+            if group.failures >= self.settings.attempts {
+                break "its agents failed too often".into();
+            }
+            let agent = match group.agent {
+                Some(agent) => agent,
+                None => {
+                    purpose = Purpose::Work;
+                    self.start_agent(place, group.agents, &open, group.note.as_deref())?
+                }
+            };
+            let replaced = |note: Option<String>| {
+                self.record(RunnerEvent::Replaced {
+                    agent: agent.clone(),
+                    note: note.filter(|note| !note.trim().is_empty()),
+                })
+            };
+            match (self.process(&agent, place, limit, purpose)?, purpose) {
+                (End::Finished(_), Purpose::Work) => {
+                    break "the agent has nothing more to do".into();
+                }
+                (End::Finished(note), Purpose::Note) => replaced(Some(note))?,
+                (End::TooLong { has_room: true }, Purpose::Work) => purpose = Purpose::Note,
+                (End::TooLong { .. }, _) => replaced(None)?,
+                // The next step of the loop sees why.
+                (End::LimitUsed | End::RateLimit, _) => {}
+                (End::Lost(reason), _) => self.record(RunnerEvent::Lost { agent, reason })?,
+                (End::Failed(reason), _) => self.record(RunnerEvent::Failed { agent, reason })?,
+            }
+        };
+        self.record(RunnerEvent::GroupEnded {
+            round,
+            group: number,
+            reason,
+        })
+    }
+
+    /// The entries that no rule covers.
+    fn open(&self, entries: &[String]) -> Result<Vec<String>, Stop> {
+        let list = self.run.work_list().map_err(Stop::Run)?;
+        let is_covered = |name: &String| {
+            let mut all = list.entries.iter();
+            all.any(|entry| entry.name == *name && entry.state == EntryState::Covered)
+        };
+        let open = entries.iter().filter(|name| !is_covered(name));
+        Ok(open.cloned().collect())
+    }
+
+    fn start_agent(
+        &self,
+        (round, group): Place,
+        earlier: usize,
+        entries: &[String],
+        note: Option<&str>,
+    ) -> Result<String, Stop> {
+        let agent = format!("round{}-group{}-agent{}", round + 1, group + 1, earlier + 1);
+        self.run.assign(&agent, entries).map_err(Stop::Run)?;
+        let prompt = prompt(self.run, entries, note).map_err(Stop::Everyone)?;
+        self.record(RunnerEvent::Agent {
+            agent: agent.clone(),
+            round,
+            group,
+            system: prompt.system,
+            first_message: prompt.first_message,
+            tools: prompt.tools,
+        })?;
+        Ok(agent)
+    }
+
+    /// Runs one process of an agent, until it ends or has to stop.
+    fn process(&self, name: &str, place: Place, limit: f64, purpose: Purpose) -> Result<End, Stop> {
+        let agent = self.state().progress.agent(name);
+        self.server.register(name).map_err(Stop::Everyone)?;
+        let end = self.watch(name, &agent, place, limit, purpose);
+        self.server.remove(name);
+        self.stopped_trying(place);
+        end
+    }
+
+    fn watch(
+        &self,
+        name: &str,
+        agent: &Agent,
+        place: Place,
+        limit: f64,
+        purpose: Purpose,
+    ) -> Result<End, Stop> {
+        let configuration = self.server.configuration(name);
+        let configuration = self.files.write(name, &configuration);
+        let process = Process::start(&Options {
+            program: &self.settings.program,
+            model: &self.settings.model,
+            system: &agent.system,
+            message: match (&agent.session, purpose) {
+                (None, _) => &agent.first_message,
+                (_, Purpose::Work) => go_on(),
+                (_, Purpose::Note) => ask_for_note(),
+            },
+            session: agent.session.as_deref(),
+            configuration: &configuration.map_err(Stop::Everyone)?,
+            folder: &self.files.empty_folder(),
+            cache: self.settings.cache,
+        });
+        let process = process.map_err(Stop::Everyone)?;
+        let mut watcher = Watcher {
+            swarm: self,
+            name,
+            place,
+            purpose,
+            is_continued: agent.session.is_some(),
+            counter: Counter::new(agent.count),
+            waiting: BTreeSet::new(),
+            has_started: false,
+            has_answered: false,
+            limited_until: None,
+            last_message: Instant::now(),
+            ended: None,
+        };
+        // Why it was asked to stop, and until when it can do so by itself.
+        let mut stopping: Option<(Result<End, Stop>, Instant)> = None;
+        let stop = |why, stopping: &mut Option<_>| {
+            process.interrupt();
+            *stopping = Some((why, Instant::now() + self.settings.stop_time));
+        };
+        loop {
+            let why = match process.next(TICK) {
+                Next::Line(line) => watcher.read(&line).transpose(),
+                Next::Nothing => None,
+                Next::End => break,
+            };
+            // After the first reason, only the tokens still matter.
+            match &stopping {
+                Some((_, until)) if Instant::now() > *until => break,
+                Some(_) => {}
+                None => {
+                    let why = why.or_else(|| self.must_stop(place, limit).transpose());
+                    if let Some(why) = why.or_else(|| watcher.is_stuck().map(Ok)) {
+                        stop(why, &mut stopping);
+                    }
+                }
+            }
+        }
+        let has_ended = watcher.ended.is_some();
+        let how = process.end(match stopping {
+            Some((_, until)) => until.saturating_duration_since(Instant::now()),
+            None => self.settings.stop_time,
+        });
+        // An answer that broke off counts too.
+        let recorded = watcher.record_tokens();
+        match stopping {
+            Some((why, _)) => recorded.and(why),
+            None if has_ended => recorded.and(watcher.result()),
+            None => recorded.and(watcher.crash(&how)),
+        }
+    }
+
+    fn must_stop(&self, place: Place, limit: f64) -> Result<Option<End>, Stop> {
+        self.check()?;
+        Ok((self.spent(Some(place)) >= limit).then_some(End::LimitUsed))
+    }
+
+    /// Fails if everybody has to stop.
+    fn check(&self) -> Result<(), Stop> {
+        if let Some(stop) = &self.state().stop {
+            return Err(stop.clone());
+        }
+        match self.spent(None) >= self.settings.budget {
+            true => Err(Stop::BudgetUsed),
+            false => Ok(()),
+        }
+    }
+
+    fn spent(&self, place: Option<Place>) -> f64 {
+        let state = self.state();
+        let is_counted = |other| place.is_none_or(|place| place == other);
+        self.settings.weights.of(state.progress.tokens(is_counted))
+    }
+
+    /// The first reason counts, except that the end of the budget is no reason to finish
+    /// a run in which something else is wrong.
+    fn stop(&self, stop: Stop) {
+        let mut state = self.state();
+        if matches!(state.stop, None | Some(Stop::BudgetUsed)) {
+            state.stop = Some(stop);
+        }
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// Everybody waits for a rate limit, because it is the same for all. If nobody knows
+    /// when it ends, only one agent tries again, and the others wait for its success.
+    fn wait_for_pause(&self, place: Place) -> Result<(), Stop> {
+        loop {
+            self.check()?;
+            let mut state = self.state();
+            let Some(Pause { until, is_guess }) = state.progress.pause else {
+                return Ok(());
+            };
+            let rest = until.saturating_sub(now());
+            if rest == 0 && !is_guess {
+                return self.end_pause(&mut state);
+            }
+            if rest == 0 && state.first.is_none() {
+                state.first = Some(place);
+                return Ok(());
+            }
+            if state.stop.is_none() {
+                // Not longer than a minute, because the clock of the system can change.
+                let rest = match rest {
+                    0 => 60_000,
+                    rest => rest.min(60_000),
+                };
+                let _ = self
+                    .changed
+                    .wait_timeout(state, Duration::from_millis(rest));
+            }
+        }
+    }
+
+    fn end_pause(&self, state: &mut State) -> Result<(), Stop> {
+        state.guessing_since = None;
+        state.first = None;
+        self.record_in(state, RunnerEvent::Unpaused)?;
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    /// The LLM answered an agent of this group.
+    fn answered(&self, place: Place) -> Result<(), Stop> {
+        let mut state = self.state();
+        match state.first == Some(place) {
+            true => self.end_pause(&mut state),
+            false => Ok(()),
+        }
+    }
+
+    /// The process of this group has ended. If it was the first to try again, and got no
+    /// answer, somebody else can try.
+    fn stopped_trying(&self, place: Place) {
+        let mut state = self.state();
+        if state.first == Some(place) {
+            state.first = None;
+            self.changed.notify_all();
+        }
+    }
+
+    /// Pauses the run. Returns the end in milliseconds since 1970, if it is known.
+    fn pause(&self, limit: RateLimit) -> Result<Option<u64>, Stop> {
+        if limit.needs_credits {
+            let reason = "the account has no usage left, and the runner never buys credits";
+            return Err(Stop::Everyone(reason.into()));
+        }
+        let mut state = self.state();
+        let Progress {
+            pause, last_pause, ..
+        } = state.progress;
+        let pause = pause.filter(|pause| pause.until > now());
+        let known = limit.resets_at.map(|seconds| seconds.saturating_mul(1000));
+        // A time in the past that did not help before is no time.
+        let known = known.filter(|at| *at > now() || last_pause.is_none_or(|last| *at > last));
+        if let Some(until) = known {
+            if pause.is_none_or(|old| old.is_guess || until > old.until) {
+                state.guessing_since = None;
+                let is_guess = false;
+                self.record_in(&mut state, RunnerEvent::Paused { until, is_guess })?;
+            }
+            return Ok(Some(until));
+        }
+        if let Some(pause) = pause {
+            return Ok((!pause.is_guess).then_some(pause.until));
+        }
+        let since = *state.guessing_since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= self.settings.give_up_after {
+            return Err(Stop::Everyone(format!(
+                "there was a rate limit for {:.1} hours, and Claude Code did not say when it \
+                 ends",
+                since.elapsed().as_secs_f64() / 3600.0
+            )));
+        }
+        state.first = None;
+        let until = now() + self.settings.retry_after.as_millis() as u64;
+        let is_guess = true;
+        self.record_in(&mut state, RunnerEvent::Paused { until, is_guess })?;
+        Ok(None)
+    }
+
+    fn record(&self, event: RunnerEvent) -> Result<(), Stop> {
+        self.record_in(&mut self.state(), event)
+    }
+
+    fn record_in(&self, state: &mut State, event: RunnerEvent) -> Result<(), Stop> {
+        let written = self.run.record_runner(event.clone());
+        written.map_err(Stop::Run)?;
+        state.progress.add(&event);
+        Ok(())
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        // An event is in the log before the state changes, and then nothing can panic.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What the messages of a process say.
+struct Watcher<'a, 'm> {
+    swarm: &'a Swarm<'a, 'm>,
+    name: &'a str,
+    place: Place,
+    purpose: Purpose,
+    is_continued: bool,
+    counter: Counter,
+    /// The calls that the LLM has no result for.
+    waiting: BTreeSet<String>,
+    has_started: bool,
+    /// The LLM has answered, so the session exists.
+    has_answered: bool,
+    /// Milliseconds since 1970, if the last request was refused.
+    limited_until: Option<u64>,
+    last_message: Instant,
+    ended: Option<Ended>,
+}
+
+impl Watcher<'_, '_> {
+    /// Returns why the process must stop, if it must.
+    fn read(&mut self, line: &str) -> Result<Option<End>, Stop> {
+        self.last_message = Instant::now();
+        let message = match messages::parse(line) {
+            Ok(message) => message,
+            Err(error) => return Ok(Some(End::Failed(error))),
+        };
+        let read = messages::read(&message);
+        if messages::is_logged(&message) {
+            let agent = self.name.into();
+            self.swarm.record(RunnerEvent::Message { agent, message })?;
+        }
+        let message = match read {
+            Ok(message) => message,
+            Err(error) => return Ok(Some(End::Failed(error))),
+        };
+        match message {
+            Message::Begun { id, tokens } => {
+                let wait = self.counter.begin(&id, tokens, now());
+                if let Some(Wait {
+                    milliseconds,
+                    again,
+                }) = wait
+                {
+                    self.swarm.record(RunnerEvent::Wait {
+                        agent: self.name.into(),
+                        milliseconds,
+                        again,
+                    })?;
+                }
+                self.record_tokens()?;
+                self.swarm.answered(self.place)?;
+            }
+            Message::Part(characters) => self.counter.part(characters),
+            Message::Output(tokens) => {
+                self.counter.output(tokens);
+                self.record_tokens()?;
+            }
+            Message::Started(started) => self.start(started)?,
+            Message::Answer(answer) => return self.answer(answer),
+            Message::Results(calls) => {
+                calls.iter().for_each(|call| {
+                    self.waiting.remove(call);
+                });
+                // Now the LLM gets the conversation again, with the results. Between a
+                // call and its result, stopping would lose the result.
+                if self.waiting.is_empty() {
+                    return Ok(self.is_too_long());
+                }
+            }
+            Message::RateLimit(limit) => {
+                self.limited_until = self.swarm.pause(limit)?;
+                if self.limited_until.is_none() {
+                    // Otherwise, it would try again by itself.
+                    return Ok(Some(End::RateLimit));
+                }
+            }
+            Message::Ended(ended) => {
+                let Comparison {
+                    counted,
+                    reported,
+                    is_possible,
+                } = self.counter.correct(ended.tokens);
+                self.swarm.record(RunnerEvent::Compared {
+                    agent: self.name.into(),
+                    counted,
+                    reported,
+                    is_possible,
+                })?;
+                self.record_tokens()?;
+                self.ended = Some(ended);
+            }
+            Message::Other => {}
+        }
+        Ok(None)
+    }
+
+    /// Checks what every agent has in common, so an error is one of all agents.
+    fn start(&mut self, started: Started) -> Result<(), Stop> {
+        let settings = self.swarm.settings;
+        let wrong = |what: String| Err(Stop::Everyone(what));
+        if started.claude_code_version != settings.version {
+            return wrong(format!(
+                "this is version {} of Claude Code, and not {}",
+                started.claude_code_version, settings.version
+            ));
+        }
+        if started.model != settings.model {
+            return wrong(format!(
+                "this is the model {}, and not {}",
+                started.model, settings.model
+            ));
+        }
+        let mut tools = started.tools.iter();
+        if let Some(tool) = tools.find(|tool| !tool.starts_with("mcp__vb__")) {
+            return wrong(format!("the agent has a tool that is not ours: {tool}"));
+        }
+        let servers = started.mcp_servers.iter();
+        let servers = servers.map(|server| (&*server.name, &*server.status));
+        let servers: Vec<_> = servers.collect();
+        // It is `pending` if Claude Code knows the tools from an earlier connection.
+        let is_connected = matches!(servers[..], [("vb", "connected" | "pending")]);
+        if !is_connected || started.tools.is_empty() {
+            return wrong(format!("the agent cannot use our tools: {servers:?}"));
+        }
+        self.has_started = true;
+        self.swarm.record(RunnerEvent::Session {
+            agent: self.name.into(),
+            session: started.session_id,
+        })
+    }
+
+    fn answer(&mut self, answer: Answer) -> Result<Option<End>, Stop> {
+        match answer.error.as_deref() {
+            None => {
+                self.has_answered = true;
+                self.limited_until = None;
+            }
+            Some(
+                error @ ("authentication_failed"
+                | "oauth_org_not_allowed"
+                | "account_on_hold"
+                | "billing_error"
+                | "model_not_found"
+                | "cloud_credential_error"),
+            ) => return Err(Stop::Everyone(format!("{error}: {}", answer.text))),
+            Some(_) => {}
+        }
+        self.waiting.extend(answer.calls);
+        self.counter.add(&answer.id, answer.tokens);
+        self.record_tokens()?;
+        Ok(None)
+    }
+
+    /// Only if something changed.
+    fn record_tokens(&self) -> Result<(), Stop> {
+        let count = self.counter.count();
+        if self.swarm.state().progress.agent(self.name).count == count {
+            return Ok(());
+        }
+        let agent = self.name.into();
+        self.swarm.record(RunnerEvent::Tokens { agent, count })
+    }
+
+    fn is_too_long(&self) -> Option<End> {
+        let limit = self.swarm.settings.conversation?;
+        let length = self.counter.conversation();
+        let has_room = length < limit.end_at;
+        let is_too_long = match self.purpose {
+            Purpose::Work => length >= limit.note_at,
+            Purpose::Note => !has_room,
+        };
+        is_too_long.then_some(End::TooLong { has_room })
+    }
+
+    /// A call of a tool is work, however long it takes. Waiting for a rate limit is not
+    /// stuck either.
+    fn is_stuck(&self) -> Option<End> {
+        let activity = self.swarm.server.activity(self.name);
+        let last = activity.last_answer.max(Some(self.last_message))?;
+        let is_waiting = self.limited_until.is_some_and(|until| now() < until);
+        let after = self.swarm.settings.stuck_after;
+        if is_waiting || !activity.running.is_empty() || last.elapsed() < after {
+            return None;
+        }
+        Some(match self.limited_until {
+            // It did not go on by itself after the limit, which is not its fault.
+            Some(until) if now().saturating_sub(until) >= after.as_millis() as u64 => {
+                End::RateLimit
+            }
+            Some(_) => return None,
+            None => End::Failed(format!("no message for {} seconds", after.as_secs_f64())),
+        })
+    }
+
+    /// What the last message of the process means.
+    fn result(self) -> Result<End, Stop> {
+        let ended = self.ended.as_ref().expect("there is a last message");
+        let Some(error) = &ended.error else {
+            return Ok(End::Finished(ended.text.clone()));
+        };
+        match ended.status {
+            _ if self.limited_until.is_some() => Ok(End::RateLimit),
+            Some(429) => {
+                let limit = RateLimit {
+                    resets_at: None,
+                    needs_credits: false,
+                };
+                self.swarm.pause(limit)?;
+                Ok(End::RateLimit)
+            }
+            // The login, the account or the model.
+            Some(401..=404) => Err(Stop::Everyone(error.clone())),
+            Some(_) => Ok(End::Failed(error.clone())),
+            None => self.crash(error),
+        }
+    }
+
+    /// The process ended without a last message, or with an error of its own.
+    fn crash(&self, how: &str) -> Result<End, Stop> {
+        Ok(match (self.is_continued, self.has_started) {
+            _ if self.limited_until.is_some() => End::RateLimit,
+            (true, _) if !self.has_answered => End::Lost(how.into()),
+            (false, false) => {
+                let reason = format!("Claude Code does not start: {how}");
+                return Err(Stop::Everyone(reason));
+            }
+            _ => End::Failed(how.into()),
+        })
+    }
+}
+
+/// Milliseconds since 1970.
+pub fn now() -> u64 {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    time.map_or(0, |time| time.as_millis() as u64)
+}

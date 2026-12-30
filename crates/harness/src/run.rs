@@ -254,7 +254,8 @@ impl<'m> Run<'m> {
         self.state()?.record(self.model, Event::Runner(event))
     }
 
-    /// All of these events since the run started, also before it was continued.
+    /// All of these events since the run started, also before it was continued. Without
+    /// the messages, which are only in the log.
     pub fn runner_events(&self) -> Result<Vec<RunnerEvent>, String> {
         Ok(self.state()?.history.runner.clone())
     }
@@ -744,6 +745,8 @@ impl History {
                 _ => {}
             },
             Event::Finished => self.end = Some(End::Finished),
+            // Nobody reads these again during a run, and they are long.
+            Event::Runner(RunnerEvent::Message { .. }) => {}
             Event::Runner(event) => self.runner.push(event.clone()),
             // What only the log says about proofs is not remembered, so that no tool can
             // show it by accident.

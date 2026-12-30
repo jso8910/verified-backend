@@ -12,6 +12,13 @@ use serde_json::Value;
 pub enum Message {
     /// The first message of each process.
     Started(Started),
+    /// An answer begins. The output is only what the API had counted at that moment.
+    Begun { id: String, tokens: Tokens },
+    /// So many characters of the answer arrived.
+    Part(usize),
+    /// All output of the answer until now. The last one of an answer is exact.
+    Output(u64),
+    /// A part of the answer is complete.
     Answer(Answer),
     /// The results of these calls went back to the LLM.
     Results(Vec<String>),
@@ -76,11 +83,11 @@ pub struct Ended {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Usage {
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_input_tokens: u64,
-    cache_creation_input_tokens: u64,
-    cache_creation: Creation,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    cache_creation: Option<Creation>,
 }
 
 #[derive(Default, Deserialize)]
@@ -92,12 +99,14 @@ struct Creation {
 impl From<Usage> for Tokens {
     fn from(usage: Usage) -> Self {
         Self {
-            input: usage.input_tokens,
-            output: usage.output_tokens,
-            cache_read: usage.cache_read_input_tokens,
+            input: usage.input_tokens.unwrap_or(0),
+            output: usage.output_tokens.unwrap_or(0),
+            cache_read: usage.cache_read_input_tokens.unwrap_or(0),
             ..written(
-                usage.cache_creation_input_tokens,
-                usage.cache_creation.ephemeral_5m_input_tokens,
+                usage.cache_creation_input_tokens.unwrap_or(0),
+                usage
+                    .cache_creation
+                    .map_or(0, |c| c.ephemeral_5m_input_tokens),
             )
         }
     }
@@ -136,19 +145,31 @@ fn written(all: u64, five_minutes: u64) -> Tokens {
     }
 }
 
-/// The error is for a line that the runner needs and cannot understand. A kind of message
-/// that is not known is no error.
-pub fn read(line: &str) -> Result<Message, String> {
-    let explain = |error: serde_json::Error| {
-        let start: String = line.chars().take(200).collect();
-        format!("Claude Code printed something unexpected ({error}): {start}")
-    };
-    let message: Value = serde_json::from_str(line).map_err(explain)?;
+/// The error is for a line that is no JSON.
+pub fn parse(line: &str) -> Result<Value, String> {
+    serde_json::from_str(line).map_err(|error| unexpected(line, error))
+}
+
+fn unexpected(text: &str, error: serde_json::Error) -> String {
+    let start: String = text.chars().take(200).collect();
+    format!("Claude Code printed something unexpected ({error}): {start}")
+}
+
+/// Whether the log needs this message: not a part of one that comes again, and not the
+/// result of a tool.
+pub fn is_logged(message: &Value) -> bool {
+    message["type"] != "stream_event" && message["type"] != "user"
+}
+
+/// The error is for a message that the runner needs and cannot understand. A kind of
+/// message that is not known is no error.
+pub fn read(message: &Value) -> Result<Message, String> {
+    let explain = |error| unexpected(&message.to_string(), error);
     let text = |name: &str| message[name].as_str().unwrap_or_default();
     // An agent of ours has no subagents. If one appears, its tokens are in the last message.
     let is_main = message["parent_tool_use_id"].is_null();
     Ok(match (text("type"), text("subtype")) {
-        ("system", "init") => Message::Started(Started::deserialize(&message).map_err(explain)?),
+        ("system", "init") => Message::Started(Started::deserialize(message).map_err(explain)?),
         // Without `usage_limit`, it is a short pause that Claude Code makes by itself.
         ("system", "api_retry") if !message["usage_limit"].is_null() => {
             Message::RateLimit(RateLimit {
@@ -162,6 +183,31 @@ pub fn read(line: &str) -> Result<Message, String> {
                 resets_at: limit["resetsAt"].as_u64(),
                 needs_credits: limit["errorCode"] == "credits_required",
             })
+        }
+        ("stream_event", _) if is_main => {
+            let event = &message["event"];
+            match event["type"].as_str().unwrap_or_default() {
+                "message_start" => {
+                    let answer = &event["message"];
+                    let usage = Usage::deserialize(&answer["usage"]).map_err(explain)?;
+                    Message::Begun {
+                        id: String::deserialize(&answer["id"]).map_err(explain)?,
+                        tokens: usage.into(),
+                    }
+                }
+                "content_block_delta" => {
+                    let parts = ["text", "partial_json", "thinking"];
+                    let parts = parts
+                        .iter()
+                        .filter_map(|name| event["delta"][name].as_str());
+                    Message::Part(parts.map(|part| part.chars().count()).sum())
+                }
+                "message_delta" => {
+                    let output = &event["usage"]["output_tokens"];
+                    Message::Output(u64::deserialize(output).map_err(explain)?)
+                }
+                _ => Message::Other,
+            }
         }
         ("assistant", _) if is_main => {
             let answer = &message["message"];
@@ -217,7 +263,7 @@ mod tests {
     use super::*;
 
     fn message(value: Value) -> Message {
-        read(&value.to_string()).unwrap()
+        read(&value).unwrap()
     }
 
     fn ended(value: Value) -> Ended {
@@ -263,6 +309,37 @@ mod tests {
             error: None,
         };
         assert_eq!(answer, Message::Answer(expected));
+    }
+
+    #[test]
+    fn partial_messages_count_the_output() {
+        let event = |event| message(json!({"type": "stream_event", "event": event}));
+        let begun = event(json!({"type": "message_start", "message": {
+            "id": "m",
+            "usage": {"input_tokens": 3, "output_tokens": 2, "cache_creation": null},
+        }}));
+        let tokens = Tokens {
+            input: 3,
+            output: 2,
+            ..Tokens::default()
+        };
+        let id = "m".into();
+        assert_eq!(begun, Message::Begun { id, tokens });
+        for delta in [
+            json!({"type": "text_delta", "text": "h\u{e9}llo"}),
+            json!({"type": "input_json_delta", "partial_json": "{\"a\":"}),
+            json!({"type": "thinking_delta", "thinking": "I see"}),
+        ] {
+            let part = event(json!({"type": "content_block_delta", "delta": delta}));
+            assert_eq!(part, Message::Part(5));
+        }
+        let end = json!({"type": "message_delta", "usage": {
+            "output_tokens": 221, "input_tokens": null}});
+        assert_eq!(event(end), Message::Output(221));
+        assert_eq!(event(json!({"type": "message_stop"})), Message::Other);
+        assert!(!is_logged(&json!({"type": "stream_event"})));
+        assert!(!is_logged(&json!({"type": "user"})));
+        assert!(is_logged(&json!({"type": "assistant"})));
     }
 
     #[test]
@@ -352,16 +429,19 @@ mod tests {
     #[test]
     fn broken_lines_are_errors_and_new_kinds_are_not() {
         assert_eq!(message(json!({"type": "new"})), Message::Other);
+        for line in ["Warning: something", r#"{"type": "assist"#, ""] {
+            assert!(parse(line).is_err(), "{line}");
+        }
         for line in [
-            "Warning: something",
-            r#"{"type": "assist"#,
             r#"{"type": "system", "subtype": "init"}"#,
             r#"{"type": "assistant", "message": {"id": "m", "usage": {"input_tokens": -1}}}"#,
             r#"{"type": "assistant", "message": {"id": "m"}}"#,
             r#"{"type": "assistant", "message": {"usage": {}}}"#,
             r#"{"type": "result", "subtype": "success", "modelUsage": 3}"#,
+            r#"{"type": "stream_event", "event": {"type": "message_delta"}}"#,
+            r#"{"type": "stream_event", "event": {"type": "message_start"}}"#,
         ] {
-            assert!(read(line).is_err(), "{line}");
+            assert!(read(&parse(line).unwrap()).is_err(), "{line}");
         }
     }
 }

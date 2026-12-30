@@ -11,7 +11,7 @@ use std::{
 
 use harness::{
     Group, NotProved, Run, Settings, groups,
-    log::{RunnerEvent, Tokens},
+    log::RunnerEvent,
     tools::{Answer, Call, Changed, EntryDetails, Overview, RuleId},
 };
 use model::TargetModel;
@@ -936,20 +936,23 @@ fn the_runner_finds_its_own_events_again_and_no_agent_sees_them() {
         RunnerEvent::Began {
             version: "secret".into(),
             model: "secret".into(),
+            cache: "secret".into(),
+            variables: vec!["secret".into()],
         },
-        RunnerEvent::Tokens {
+        RunnerEvent::Failed {
             agent: "a".into(),
-            total: Tokens {
-                output: 7,
-                ..Tokens::default()
-            },
-            reported: Tokens::default(),
+            reason: "secret".into(),
         },
         RunnerEvent::Unpaused,
     ];
     run.record_runner(events[0].clone()).unwrap();
     add(&run, "a", &[ADD]);
     run.record_runner(events[1].clone()).unwrap();
+    let message = RunnerEvent::Message {
+        agent: "a".into(),
+        message: json!("secret"),
+    };
+    run.record_runner(message).unwrap();
     drop(run);
     let run = resume(model, &folder);
     run.record_runner(events[2].clone()).unwrap();

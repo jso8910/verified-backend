@@ -77,8 +77,16 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunnerEvent {
-    /// It started or continued, with this version of Claude Code and this model.
-    Began { version: String, model: String },
+    /// It started or continued. All of this stays the same during a run.
+    Began {
+        /// Of Claude Code.
+        version: String,
+        model: String,
+        /// How long the cache of an agent lasts: `5m` or `1h`.
+        cache: String,
+        /// The names of the environment variables that agents get, without their values.
+        variables: Vec<String>,
+    },
     /// Each group of entries goes to one agent. The second round has what the first one
     /// did not solve.
     Round {
@@ -97,15 +105,28 @@ pub enum RunnerEvent {
     /// A process of Claude Code started for this agent. A session that continues can get
     /// a new ID.
     Session { agent: String, session: String },
-    /// All tokens of this agent until now.
-    Tokens {
+    /// A message of Claude Code, word for word. Partial ones are left out, and so are the
+    /// results of tools, because the log has the answers already.
+    Message { agent: String, message: Value },
+    /// The tokens of an agent until now.
+    Tokens { agent: String, count: Count },
+    /// At the end of a process: its tokens according to its answers, and according to its
+    /// last message, which includes helper requests.
+    Compared {
         agent: String,
-        total: Tokens,
-        /// What Claude Code said about the session when a process last ended.
+        counted: Tokens,
         reported: Tokens,
+        /// Otherwise, the last message has less than its answers, and is ignored.
+        is_possible: bool,
     },
-    /// Claude Code reported numbers at the end that cannot be right, so they do not count.
-    WrongTokens { agent: String, reported: Tokens },
+    /// The agent sent nothing to the LLM for more than 5 minutes.
+    Wait {
+        agent: String,
+        milliseconds: u64,
+        /// The tokens that were written to the cache again after that, and that a cache
+        /// of 1 hour would still have had.
+        again: u64,
+    },
     /// The agent gets no more calls, because its conversation is too long. The next agent
     /// for the group gets the note.
     Replaced { agent: String, note: Option<String> },
@@ -120,13 +141,29 @@ pub enum RunnerEvent {
         reason: String,
     },
     /// All agents wait for a rate limit until then, in milliseconds since 1970.
-    Paused { until: u64 },
+    Paused {
+        until: u64,
+        /// Nobody said when the limit ends. One agent tries again first.
+        is_guess: bool,
+    },
     /// The wait is over.
     Unpaused,
     /// All agents were stopped before their work was done.
     Stopped { reason: String },
     /// No agent starts any more. What remains is to end the run.
     Finishing,
+}
+
+/// What is known about the tokens of an agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Count {
+    pub total: Tokens,
+    /// What Claude Code said about the whole session when a process last ended.
+    pub reported: Tokens,
+    /// When the last answer began, in milliseconds since 1970.
+    pub answered_at: u64,
+    /// What the cache had after that answer.
+    pub cached: u64,
 }
 
 /// Numbers of tokens, by what they cost.
