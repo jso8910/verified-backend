@@ -577,19 +577,38 @@ impl Run<'_> {
         last.expect("it starts with a value").clone()
     }
 
-    /// Whether the compiler must keep a register's value before this instruction,
-    /// because it or a later one reads it, or because it is the result.
+    /// Whether the compiler must keep the value that a register has before this
+    /// instruction: this or a later one reads it before one replaces it, or it is
+    /// the result.
+    ///
+    /// Without the last use as the end, [`Sequence::place`] would rule out inputs:
+    /// it takes two values in one register as equal, but LLVM can already use the
+    /// register for something else, such as the old value of the operand that
+    /// replaces it. In the other direction, a value that is missing here rules out
+    /// nothing, and matters only if this instruction reads it. So reads come first.
+    /// An instruction that may leave the register as it is counts as a read, or
+    /// names another old value, which is copied there even if it then writes
+    /// nothing.
     fn is_needed(&self, register: ArchitecturalRegister, index: usize) -> bool {
         let place = Place::Fixed(register);
+        for step in &self.steps[index..] {
+            let (mut reads, mut writes) = (false, false);
+            for operand in &step.operands {
+                if let Operand::Register { input, output } = operand {
+                    reads |= input.as_ref() == Some(&place);
+                    writes |= output.as_ref() == Some(&place);
+                }
+            }
+            let implicit = &self.question.model.instructions[step.form].implicit;
+            for (_, access) in implicit.iter().filter(|(known, _)| *known == register) {
+                reads |= access.needs_old_value();
+                writes |= access.write != Write::Never;
+            }
+            if reads || writes {
+                return reads;
+            }
+        }
         self.question.rule.into == Some(register)
-            || self.steps[index..].iter().any(|step| {
-                let implicit = &self.question.model.instructions[step.form].implicit;
-                step.operands.iter().any(|operand| {
-                    matches!(operand, Operand::Register { input: Some(input), .. } if *input == place)
-                }) || implicit
-                    .iter()
-                    .any(|(r, access)| *r == register && access.needs_old_value())
-            })
     }
 
     /// The raw bits that name a register.

@@ -109,6 +109,55 @@ fn shared_registers() {
     passes(toymin(), double);
 }
 
+/// `rd = rd - ra`, but `rd` stays as it is if `ra` and `rb` are the same register.
+fn toymin_that_may_keep_a_register() -> common::Toy {
+    let (mut machine, abi) = toymin();
+    let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
+    let same = equal(number_of("ra"), number_of("rb"));
+    let taken = select(same, sub(b, a.clone()), a);
+    instruction(&mut machine, "add").effects = vec![Effect::write_register(
+        register_field("rd"),
+        sub(old, taken),
+    )];
+    (machine, abi)
+}
+
+/// LLVM can put `$t` and its copy `$b` into one register, also if the result
+/// replaces a register that the pattern reads. The old value of that is no longer
+/// needed then, so nothing may follow from it.
+#[test]
+fn old_values_that_are_replaced() {
+    for (from, to) in [("$a", "$dst"), ("$a", "r5"), ("r5", "r6"), ("r5", "r5")] {
+        let into = match to {
+            "$dst" => String::new(),
+            register => format!(" -> {register}"),
+        };
+        let rule = format!(
+            "select wrong\n (sub (sub {from} $b) $b){into}\n SUB rd=$u ra={from} rb=$b\n \
+             ORI rd=$t ra=$b imm=0\n ADD rd=$u -> {to} ra=$t rb=$b"
+        );
+        let answer = answer(toymin_that_may_keep_a_register(), &rule);
+        is_wrong(answer, &["instruction 3 with $b in"]);
+    }
+}
+
+/// `$t` is in the register of the result before the last instruction, which is no
+/// contradiction to the old value there.
+#[test]
+fn old_values_that_the_result_replaces() {
+    for register in ["sp", "lr"] {
+        passes(
+            (isa_arm::machine(), isa_arm::abi::aapcs32()),
+            &format!(
+                "select down\n (add {register} #c) -> {register}\n if c <= -8 && c >= -200\n \
+                 CMP_R rn={register} rm={register}\n \
+                 SUB_I_COND rd={register} -> $t rn={register} imm=8 cond=eq\n \
+                 SUB_I_COND rd=$t -> {register} rn=$t imm=-8 - c cond=eq"
+            ),
+        );
+    }
+}
+
 /// Each of these is wrong for a single constant.
 #[test]
 fn constants() {
