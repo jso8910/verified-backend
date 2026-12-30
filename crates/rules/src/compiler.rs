@@ -330,12 +330,32 @@ impl<'a> Prepared<'a> {
         }
     }
 
-    /// Whether every instruction that uses the slot can name the register.
+    /// `shareOperand`: whether two slots always have the same register.
+    fn share_operand(&self, a: usize, b: usize) -> bool {
+        let operands = self.pseudo.as_ref().map(|pseudo| &pseudo.operands);
+        a == b || operands.is_some_and(|operands| operands[a] == operands[b])
+    }
+
+    /// `setSlot`
+    fn set_slot(&self, slot: usize, register: Register, slots: &mut [Option<Register>]) {
+        for (other, place) in slots.iter_mut().enumerate() {
+            if self.share_operand(slot, other) {
+                *place = Some(register);
+            }
+        }
+    }
+
+    /// Whether every instruction that uses the slot, or one that shares its operand,
+    /// can name the register.
     fn allows(&self, model: &TargetModel, slot: &str, register: Register) -> bool {
         let Register::Physical(register) = register else {
             return true;
         };
-        let is_slot = |place: &Option<Place>| matches!(place, Some(Place::Virtual(n)) if n == slot);
+        let slot = self.slots.index(slot);
+        let is_slot = |place: &Option<Place>| match place {
+            Some(Place::Virtual(name)) => self.share_operand(slot, self.slots.index(name)),
+            _ => false,
+        };
         self.rule.steps().iter().all(|step| {
             let facts = &model.instructions[step.form].operands;
             step.operands.iter().zip(facts).all(|(operand, facts)| {
@@ -1138,10 +1158,14 @@ impl Selector<'_> {
                 let fits = prepared.allows(self.compiler.model, name, register);
                 fits.then_some(register)
             } else {
-                result.filter(|_| name == RESULT)
+                None
             }
         });
-        known.collect()
+        let mut known: Vec<_> = known.collect();
+        if let (Some(slot), Some(result)) = (prepared.slots.result, result) {
+            prepared.set_slot(slot, result, &mut known);
+        }
+        known
     }
 
     /// Whether the compiler takes the rule, or tries another one, with these
@@ -1184,18 +1208,18 @@ impl Selector<'_> {
                     let fits = |register: &ArchitecturalRegister| {
                         let register = Register::Physical(*register);
                         let mut slots = slots.clone();
-                        slots[slot] = Some(register);
+                        prepared.set_slot(slot, register, &mut slots);
                         prepared.allows(model, name, register)
                             && prepared.keeps_apart(model, &slots)
                     };
                     let place = state.free.iter().position(fits);
                     place.map(|place| Register::Physical(state.free.remove(place)))
                 };
-                if register.is_none() {
+                let Some(chosen) = register else {
                     outcome.failed.push(state);
                     continue;
-                }
-                slots[slot] = register;
+                };
+                prepared.set_slot(slot, chosen, &mut slots);
                 if slot >= prepared.slots.inputs {
                     next.push((state, slots));
                     continue;
@@ -1232,9 +1256,6 @@ impl Selector<'_> {
         let mut slots = slots.to_vec();
         if let Some(pseudo) = &prepared.pseudo {
             let first = |operand| pseudo.operands.iter().position(|other| *other == operand);
-            for (slot, operand) in pseudo.operands.iter().enumerate() {
-                slots[slot] = slots[first(*operand).expect("it is there")];
-            }
             for (index, out) in pseudo.outs.iter().enumerate() {
                 let to = slots[first(index).expect("every output has a slot")];
                 let Some(input) = out.tied_to.filter(|input| slots[*input] != to) else {

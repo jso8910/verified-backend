@@ -155,17 +155,36 @@ bool applies(const Rule &R, ArrayRef<int64_t> Constants) {
   });
 }
 
-/// Whether every instruction that uses the slot can name Reg.
+/// Whether two slots are one operand of the rule's pseudo-instruction. Then they
+/// always have the same register.
+bool shareOperand(const Rule &R, unsigned A, unsigned B) {
+  return A == B ||
+         (R.PseudoOpcode && R.PseudoOperands[A] == R.PseudoOperands[B]);
+}
+
+/// Puts Reg in the slot, and in those that share its operand.
+void setSlot(const Rule &R, unsigned Slot, Register Reg,
+             MutableArrayRef<Register> Slots) {
+  for (auto [Other, Place] : enumerate(Slots))
+    if (shareOperand(R, Slot, Other))
+      Place = Reg;
+}
+
+/// Whether every instruction that uses the slot, or one that shares its operand,
+/// can name Reg.
 bool allows(const Rule &R, unsigned Slot, Register Reg) {
   if (Reg.isVirtual())
     return true;
+  auto IsSlot = [&](RulePlace Place) {
+    return !Place.IsFixed && Place.Index != NoSlot &&
+           shareOperand(R, Slot, Place.Index);
+  };
   return all_of(R.Steps, [&](const RuleStep &Step) {
     return all_of(
         zip_equal(forms()[Step.Form].Operands, Step.Operands), [&](auto Pair) {
           auto &[Operand, S] = Pair;
           bool Uses = S.Kind == StepOperand::Register &&
-                      ((!S.Input.IsFixed && S.Input.Index == Slot) ||
-                       (!S.Output.IsFixed && S.Output.Index == Slot));
+                      (IsSlot(S.Input) || IsSlot(S.Output));
           return !Uses || any_of(Operand.Registers, [&](FormRegister Allowed) {
                    return Allowed.Register == Reg.id();
                  });
@@ -581,12 +600,9 @@ bool RuleSelector::applyRules(Node N, Register Result) {
           is_contained(ArrayRef(Slots).take_front(M.Values.size()), Register()))
         continue;
       if (R.ResultSlot != NoSlot)
-        Slots[R.ResultSlot] = Result;
-      if (!keepsApart(R, Slots))
-        continue;
-      unsigned NumOwnSlots =
-          R.NumSlots - R.NumPatternRegisters - (R.ResultSlot != NoSlot);
-      if (HasNoRegister && NumOwnSlots > 0)
+        setSlot(R, R.ResultSlot, Result, Slots);
+      if (!keepsApart(R, Slots) ||
+          (HasNoRegister && is_contained(Slots, Register())))
         continue;
       return IsTrial || emit(R, M, Slots);
     } while (Swaps);
@@ -622,11 +638,11 @@ Register RuleSelector::newRegister() {
 bool RuleSelector::fillSlot(const Rule &R, unsigned Slot,
                             MutableArrayRef<Register> Slots) {
   if (MakesRegisters) {
-    Slots[Slot] = newRegister();
+    setSlot(R, Slot, newRegister(), Slots);
     return true;
   }
   auto *Found = find_if(Free, [&](Register Reg) {
-    Slots[Slot] = Reg;
+    setSlot(R, Slot, Reg, Slots);
     // A free register is not one of the operands, but it can be the result's,
     // or a second one that a condition of the rule excludes.
     return allows(R, Slot, Reg) && keepsApart(R, Slots);
@@ -660,9 +676,7 @@ bool RuleSelector::emit(const Rule &R, const Match &M,
       MBB.getParent()->getSubtarget().getInstrInfo()->get(R.PseudoOpcode);
   SmallVector<MachineOperand, 8> Operands(Desc.getNumOperands(),
                                           MachineOperand::CreateImm(0));
-  // Several slots can share an operand. The result comes before the values in
-  // between, so it is written last.
-  for (auto [Operand, Reg] : reverse(zip_equal(R.PseudoOperands, Slots)))
+  for (auto [Operand, Reg] : zip_equal(R.PseudoOperands, Slots))
     Operands[Operand] =
         MachineOperand::CreateReg(Reg, Operand < Desc.getNumDefs());
   auto *Next = Operands.begin() + Desc.getNumDefs() + R.NumPatternRegisters;
