@@ -28,7 +28,7 @@ An operand of an instruction can be:
 - a register of the pattern, also the same one twice, or in another order
 - a register that never changes, such as RISC-V's `x0`
 - a fixed number: every value of an operand with up to 5 bits, and otherwise numbers that are one group of ones or its inverse
-- a number from a constant `c` of the pattern: `c`, `-c`, `~c`, `c + 1`, `c - 1`, `32 - c`, the lowest five bits of `c` or `-c`, or the upper part of `c`. For the upper part, the rule gets the condition that all lower bits are 0, or that all are 1.
+- a number from a constant `c` of the pattern: `c`, `-c`, `~c`, `c + 1`, `c - 1`, `32 - c`, the lowest five bits of `c` or `-c`, or the upper part of `c`. `c + 1` is also tried with the condition `c != -1`, and `c - 1` with `c != 0`, because an unsigned comparison is wrong there. For the upper part, the rule gets the condition that all lower bits are 0, or that all are 1.
 - the address of a symbol, or a word near the code
 - a register for a second result that nobody uses, such as the lower half of a long product
 
@@ -86,7 +86,7 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
 ## How to test
 
 - `cargo test -p source-hash` changes files in several ways and expects another hash.
-- `cargo test -p search` compares the trials with the random tester: for two toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
+- `cargo test -p search` compares the trials with the random tester: for three toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
 - `cargo test -p cli --test search`
   - finds the rotation of OpenRISC, and that Lanai counts ones and zeros, and compares everything else that these two can do for any registers with a list from their manuals
   - checks for all ISAs that the instruction of every hand-written rule with one instruction is among the candidates, if the rule is about one operation and not about certain registers

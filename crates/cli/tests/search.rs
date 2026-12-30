@@ -118,6 +118,38 @@ fn lanai() {
     );
 }
 
+/// The instruction has only "less than", so its number is `c + 1`. If this wraps
+/// around, an unsigned comparison is wrong, and a signed one has no such number.
+#[test]
+fn comparisons_with_or_equal() {
+    for isa in ["rv32im", "toymin", "toymixed"] {
+        with_model(isa, |model, _| {
+            let patterns = patterns();
+            let (mut candidates, _) = candidates(model, &patterns);
+            for (pattern, form, condition) in [
+                ("(leu $a #c)", "SLTIU", Some("c != -1")),
+                ("(les $a #c)", "SLTI", None),
+            ] {
+                let mut all = patterns.iter();
+                let index = all.position(|p| p.node.text(model) == pattern);
+                let group = std::mem::take(&mut candidates[index.unwrap()]);
+                let judged = judge(model, vec![group], LIMIT, 1).unwrap().remove(0);
+                let texts: Vec<_> = judged.proved.iter().map(|rule| rule.text(model)).collect();
+                let is_this = |text: &&String| {
+                    let has_condition = text.contains("\n  if ");
+                    text.contains(&format!("{form} "))
+                        && text.contains("imm=c + 1")
+                        && has_condition == condition.is_some()
+                        && condition.is_none_or(|condition| text.contains(condition))
+                };
+                assert!(texts.iter().any(|text| is_this(&text)), "{isa}: {texts:?}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
 /// Every hand-written rule with one instruction and one operation, that is not about
 /// certain registers, is among the candidates.
 #[test]

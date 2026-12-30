@@ -9,8 +9,11 @@ use isa_abi::elf::Formula;
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 use model::{Destination, InstructionModel, TargetModel, Write};
 use rules::{
-    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, check, number::Number,
-    pool_address, select::holds_numbers, unusable,
+    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, check,
+    number::{Number, NumberOperator},
+    pool_address,
+    select::holds_numbers,
+    unusable,
 };
 
 use crate::{
@@ -217,8 +220,10 @@ pub fn rules(
             return;
         }
         count += 1;
-        let mut conditions = chosen.iter().filter_map(|c| c.template.as_ref());
-        let condition = conditions.find_map(|(_, template)| template.condition.clone());
+        let templates = chosen.iter().filter_map(|c| c.template.as_ref());
+        let conditions = templates.filter_map(|(_, template)| template.condition.clone());
+        let condition = conditions
+            .reduce(|a, b| Number::Binary(NumberOperator::Both, Box::new(a), Box::new(b)));
         // The assembler and linker fill in addresses, which only the tester does.
         let has_address = chosen
             .iter()
