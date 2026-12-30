@@ -1,0 +1,549 @@
+//! The work list must name exactly what is missing, for every kind of entry.
+use std::{fs, path::Path, process::Command, sync::Mutex};
+
+use cli::{targets, with_model};
+use model::TargetModel;
+use rules::{
+    RuleSet,
+    work_list::{Section, State, WorkList},
+};
+
+const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+
+fn text(isa: &str) -> String {
+    fs::read_to_string(Path::new(RULES).join(format!("{isa}.rules"))).unwrap()
+}
+
+fn list(model: &TargetModel, text: &str) -> WorkList {
+    WorkList::new(model, &RuleSet::parse(model, text).unwrap()).unwrap()
+}
+
+fn errors(list: &WorkList) -> Vec<&str> {
+    list.errors().map(|entry| &*entry.name).collect()
+}
+
+/// The rule file without the rules that these lines start.
+fn without(text: &str, names: &[&str]) -> String {
+    let is_named = |rule: &&str| rule.lines().any(|line| names.contains(&line));
+    let (named, others): (Vec<_>, Vec<_>) = text.split("\n\n").partition(is_named);
+    assert_eq!(named.len(), names.len(), "{names:?}");
+    others.join("\n\n")
+}
+
+/// Leaves out rules, adds others, and expects exactly these errors.
+type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
+
+fn check(isa: &str, cases: &[Case]) {
+    with_model(isa, |model, _| {
+        let all = text(isa);
+        let complete = list(model, &all);
+        assert!(errors(&complete).is_empty(), "{complete}");
+        for (names, added, expected) in cases {
+            let left = format!("{}\n\n{added}\n", without(&all, names));
+            assert_eq!(errors(&list(model, &left)), *expected, "{isa} {names:?}");
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn core_entries() {
+    let select = "`select` on `lts`";
+    check(
+        "toymin",
+        &[
+            // The rewrites `select_by_parts` and `select_shl_by_parts` need these too.
+            (&["select sub"], "", &["`sub`", select]),
+            (&["select and"], "", &["`and`", select]),
+            (&["select shl"], "", &["`shl`", select]),
+            (&["select or"], "", &["`or`"]),
+            (&["select shru"], "", &["`shru`"]),
+            (&["select shrs"], "", &["`shrs`"]),
+            (
+                &["select symbol"],
+                "",
+                &["the address of a symbol", "the address of a far jump"],
+            ),
+            (&["rewrite sext8"], "", &["`sext8`", "`load8s`"]),
+            (&["rewrite sext16"], "", &["`sext16`", "`load16s`"]),
+            // Rules that need the missing one do not work either.
+            (&["select xor"], "", &["`xor`", "`eq`", "`ne`"]),
+            // Only one of the rules for a kind of comparison is left out, or all.
+            (&["select branch_eq"], "", &[]),
+            (
+                &["select branch_eq", "select branch_ne"],
+                "",
+                &["a branch on `eq`"],
+            ),
+            (
+                &["select branch_ltu", "select branch_geu"],
+                "",
+                &["a branch on `ltu`"],
+            ),
+            (
+                &["select branch_lts", "select branch_ges"],
+                "",
+                &["a branch on `lts`"],
+            ),
+            // All loads and stores, also those with an offset.
+            (
+                &["select load32", "select load32_offset"],
+                "",
+                &[
+                    "`load32`",
+                    "loading a register near `r14`",
+                    "loading a register near `r13`",
+                    "loading the return address near `r14`",
+                    "`load32` at any distance from `r14`",
+                    "`load32` at any distance from `r13`",
+                ],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn frame_entries() {
+    // The rule for a sum needs a register for the number, but none is free.
+    check(
+        "toymin",
+        &[
+            (
+                &["select add_constant"],
+                "",
+                &["adding -8 to `r14`", "adding 8 to `r14`"],
+            ),
+            (
+                &["select load32_offset"],
+                "",
+                &[
+                    "loading a register near `r14`",
+                    "loading a register near `r13`",
+                ],
+            ),
+            (
+                &["select store32"],
+                "",
+                &[
+                    "`store32` at any distance from `r14`",
+                    "`store32` at any distance from `r13`",
+                ],
+            ),
+            // Without a free register, the compiler goes on to the next rule.
+            (
+                &[],
+                "select add_8\n (add $a 8)\n ADDI rd=$t ra=$a imm=4\n ADDI rd=$dst ra=$t imm=4",
+                &[],
+            ),
+            // One with offsets from 0 to 8 is enough for no frame.
+            (
+                &["select store32_offset"],
+                "select store32_offset\n (store32 (add $a #c) $v)\n if c >= 0 && c <= 8\n \
+                 SW rs=$v imm=c ra=$a",
+                &[
+                    "storing a register near `r14`",
+                    "storing a register near `r13`",
+                ],
+            ),
+            // Nor is one that does not reach all saved registers.
+            (
+                &["select load32_offset"],
+                "select load32_offset\n (load32 (add $a #c))\n if c >= 0 && c <= 20\n \
+                 LW rd=$dst imm=c ra=$a",
+                &["loading a register near `r14`"],
+            ),
+            // The address needs two registers, and a long jump has only one.
+            (
+                &["select symbol"],
+                "select symbol\n (value @s)\n LUI rd=$high imm=reloc(\"%hi\", @s)\n \
+                 MOV rd=$more ra=$high\n ORI rd=$dst ra=$more imm=reloc(\"%lo\", @s)",
+                &["the address of a far jump"],
+            ),
+        ],
+    );
+    // The slots for a long jump are above those of the scavenger, and above a gap
+    // that aligns the frame to 16 bytes.
+    let up_to = |limit| {
+        format!(
+            "select load32_offset\n (load32 (add $a #c))\n if c >= 0 && c <= {limit}\n \
+             LW rd=$dst offset=c rs1=$a"
+        )
+    };
+    let near = [
+        "loading a register near `sp`",
+        "loading a register near `s0`",
+    ];
+    check(
+        "rv32im",
+        &[
+            (&["select load32_offset"], &up_to(24), &near),
+            (&["select load32_offset"], &up_to(28), &near[..1]),
+        ],
+    );
+    check(
+        "toyshort",
+        &[
+            (&["select copy"], "", &["a copy of a register"]),
+            (&["select copy_from_sp"], "", &["a copy of `sp`"]),
+            (&["select copy_to_sp"], "", &["a copy to `sp`"]),
+            // These work only where LLVM can still choose a register.
+            (
+                &["select copy_to_sp"],
+                "select copy_to_sp\n (copy $a) -> sp\n MOV rd=$t rs=$a\n SETSP rs=$t",
+                &["a copy to `sp`"],
+            ),
+            (
+                &["select copy_from_sp"],
+                "select copy_from_sp\n (copy sp)\n MOVSP rd=$t\n MOV rd=$dst rs=$t",
+                &["a copy of `sp`"],
+            ),
+            (
+                &["select copy_from_lr"],
+                "",
+                &[
+                    "a copy of a register",
+                    "storing the return address near `sp`",
+                ],
+            ),
+            (
+                &["select load32_offset"],
+                "",
+                &["loading a register near `r7`"],
+            ),
+            (
+                &["select load32_sp_offset"],
+                "",
+                &[
+                    "loading a register near `sp`",
+                    "loading the return address near `sp`",
+                ],
+            ),
+        ],
+    );
+}
+
+/// ARM's copies that change nothing else, also by adding 0.
+const CLEAN_COPIES: [&str; 3] = ["select copy", "select add_constant", "select add_negative"];
+/// Two of these rules without the copies.
+const ONLY_ADDITIONS: &str = "\
+    select add_constant\n (add $a #c)\n if c != 0\n ADD_I rd=$dst rn=$a imm=c\n\n\
+    select add_negative\n (add $a #c)\n if c != 0\n SUB_I rd=$dst rn=$a imm=-c\n\n";
+
+/// Once LLVM expands pseudo-instructions, fewer rules apply.
+#[test]
+fn entries_after_expansion() {
+    let late = "select add_late";
+    let with_flags = "select copy_with_flags";
+    let clean = CLEAN_COPIES;
+    let and = |others: &[&'static str]| [&clean, others].concat();
+    let adds = ONLY_ADDITIONS;
+    let symbol = "select symbol\n (value @s)\n LDR_I_PCREL rd=$dst offset=pool(@s)\n \
+         CMP_I rn=$dst imm=0";
+    let load = "select load32_offset\n (load32 (add $a #c))\n CMP_I rn=$a imm=0\n \
+         LDR_I rd=$dst rn=$a offset=c";
+    // This one needs `$t` again after it has changed it. Flags are in use then, so
+    // it must be copied without changing them.
+    let reads_again = "select add_late\n (add $a #c)\n if c < -65536\n \
+         LDR_I_PCREL rd=$t offset=pool(c)\n CMP_R rn=$t rm=$t\n \
+         ADD_R_COND rd=$t -> $sum rn=$t rm=$a cond=eq\n ADD_R rd=$dst rn=$sum rm=$t";
+    let reads_again = format!("{reads_again}\n\n{adds}");
+    check(
+        "arm7tdmi",
+        &[
+            // No flag is in use yet when LLVM makes most copies.
+            (&and(&[late]), adds, &[]),
+            // But nothing would expand the instructions of this one.
+            (&and(&[late, with_flags]), adds, &["a copy of a register"]),
+            // `$t` and `$dst` of this one are one register, so nothing is copied.
+            (&clean, adds, &[]),
+            (
+                &and(&[late]),
+                &reads_again,
+                &[
+                    "`add` at any distance from `sp`",
+                    "`add` at any distance from `r11`",
+                ],
+            ),
+            (&["select symbol"], symbol, &["the address of a far jump"]),
+            (
+                &["select load32_offset"],
+                load,
+                &[
+                    "loading a register near `sp`",
+                    "loading a register near `r11`",
+                ],
+            ),
+        ],
+    );
+    // No rule there has a value in flags between its instructions, except for
+    // branches.
+    check("toyshort", &[(&["select symbol"], "", &[])]);
+}
+
+#[test]
+fn optional_entries() {
+    check(
+        "rv32im",
+        &[
+            // The compiler can do without this one.
+            (&["select mul"], "", &[]),
+            // Without this one it tries `geu`, whose rewrite needs `ltu` again.
+            (&["select ltu"], "", &["`ltu`", "`leu`", "`gtu`", "`geu`"]),
+            (&["select ne_zero"], "", &["`ne`"]),
+        ],
+    );
+    with_model("rv32im", |model, _| {
+        let all = text("rv32im");
+        let entry = |text: &str, name: &str| {
+            let list = list(model, text);
+            let entry = list.entries.iter().find(|entry| entry.name == name);
+            entry.unwrap().clone()
+        };
+        assert_eq!(entry(&all, "`mul`").state, State::Covered);
+        let mul = entry(&without(&all, &["select mul"]), "`mul`");
+        assert_eq!((mul.state, mul.is_required), (State::Open, false));
+        assert_eq!(mul.problem, None);
+        // A rule for some operands does nothing until one covers all.
+        let some = "rewrite rotl_8\n (rotl $a 8)\n (or (shl $a 8) (shru $a 24))\n";
+        let general = "rewrite rotl\n (rotl $a $b)\n \
+            (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))\n";
+        let with = |rules: &[&str]| format!("{all}\n{}", rules.join("\n"));
+        let rotl = entry(&with(&[some]), "`rotl`");
+        assert_eq!((rotl.state, rotl.is_required), (State::Open, false));
+        let problem = rotl.problem.unwrap();
+        assert!(problem.contains("without effect") && problem.contains("`rotl_8`"));
+        assert_eq!(
+            entry(&with(&[some, general]), "`rotl`").state,
+            State::Covered
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn warnings_about_unused_rules() {
+    with_model("toymin", |model, _| {
+        let all = text("toymin");
+        let warning = |rule: &str, name: &str| {
+            let list = list(model, &format!("{all}\n{rule}\n"));
+            let mut own = list.warnings.into_iter().filter(|w| w.rule == name);
+            own.next().map(|warning| warning.text)
+        };
+        let sub =
+            |condition: &str| format!("rewrite sub_c\n (sub $a #c){condition}\n (add $a #(-c))\n");
+        assert_eq!(warning(&sub(""), "sub_c"), None);
+        // Another rule covers all constants, or only some.
+        let two = format!(
+            "{}\n{}",
+            sub("\n if c > 5"),
+            sub("").replace("sub_c", "other")
+        );
+        let covered = warning(&two, "sub_c").unwrap_or_default();
+        assert_eq!(covered, "", "the first one in the file comes first");
+        assert_eq!(warning(&two, "other"), None);
+        let two = format!(
+            "{}\n{}",
+            sub("").replace("sub_c", "other"),
+            sub("\n if c > 5")
+        );
+        assert!(warning(&two, "sub_c").unwrap().contains("another rule"));
+        let never = warning(&sub("\n if c > 5 && c < 5"), "sub_c").unwrap();
+        assert!(never.contains("no constants"), "{never}");
+        // The compiler also tries operands in the other order.
+        let order = |name: &str, pattern: &str| {
+            format!("rewrite {name}\n {pattern}\n (sub (add $a $c) $b)\n")
+        };
+        let two = [
+            order("one", "(add (sub $a $b) $c)"),
+            order("other", "(add $c (sub $a $b))"),
+        ];
+        assert_eq!(warning(&two.join("\n"), "one"), None);
+        let covered = warning(&two.join("\n"), "other").unwrap_or_default();
+        assert!(covered.contains("another rule"), "{covered}");
+        // Neither LLVM nor a replacement makes these.
+        let clmul = "rewrite clmul\n (clmul $a $b)\n (xor $a $b)\n";
+        assert!(warning(clmul, "clmul").unwrap().contains("never makes"));
+        let user = "rewrite user\n (fshl $a $a 3)\n (clmul $a $a)\n";
+        assert_eq!(warning(&format!("{clmul}\n{user}"), "clmul"), None);
+        let inside = "rewrite inside\n (add (load32 $a) $b)\n (add $b $a)\n";
+        assert!(warning(inside, "inside").unwrap().contains("`load32`"));
+        let inside = "rewrite inside\n (add (rotl $a 3) $b)\n (add $b $a)\n";
+        assert!(warning(inside, "inside").unwrap().contains("`rotl`"));
+        Ok(())
+    })
+    .unwrap();
+    // LLVM turns a branch around with the rule for the opposite comparison. The
+    // rule for `ltu` comes before the one for `gtu` otherwise.
+    with_model("or1k", |model, _| {
+        let all = text("or1k");
+        let is_unused = |text: &str, rule: &str| {
+            let list = list(model, text);
+            list.warnings.iter().any(|warning| warning.rule == rule)
+        };
+        assert!(!is_unused(&all, "branch_gtu"));
+        assert!(!is_unused(&all, "branch_geu"));
+        assert!(is_unused(
+            &without(&all, &["select branch_leu"]),
+            "branch_gtu"
+        ));
+        // Not for constants that the opposite rule does not have.
+        let equal = |name: &str, comparison: &str, condition: &str, form: &str| {
+            format!(
+                "select {name}\n (branch ({comparison} $a #c) @l)\n if {condition}\n \
+                 {form} ra=$a imm=c\n BF target=@l\n\n"
+            )
+        };
+        let few = |condition: &str| {
+            let left = without(&all, &["select branch_ne_constant"]);
+            let eq = equal("few_eq", "eq", "c > 5 && c < 9", "SFEQI");
+            let ne = equal("few_ne", "ne", condition, "SFNEI");
+            is_unused(&format!("{left}\n\n{ne}{eq}"), "few_eq")
+        };
+        assert!(!few("c == 6"));
+        assert!(few("c == 9"));
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Rules that cover only the required entries are enough, and none of them can
+/// be left out. `scripts/e2e.sh ISA required` compiles programs with them.
+#[test]
+fn only_required_rules() {
+    let counts = Mutex::new(vec![]);
+    std::thread::scope(|scope| {
+        for (machine, _) in targets() {
+            let counts = &counts;
+            scope.spawn(move || {
+                with_model(&machine.name, |model, _| {
+                    let rules = RuleSet::parse(model, &text(&machine.name)).unwrap();
+                    let small = rules.only_required(model).unwrap();
+                    let list = WorkList::new(model, &small).unwrap();
+                    assert_eq!(errors(&list), [""; 0], "{}", machine.name);
+                    let is_optional = |s: State| {
+                        let entries = list.entries.iter();
+                        let entries = entries.filter(|e| e.section == Section::Optional);
+                        entries.filter(|entry| entry.state == s).count()
+                    };
+                    let few = is_optional(State::Covered) < is_optional(State::Open);
+                    assert!(few, "{}", machine.name);
+                    // Leaving out more is an error. The names are enough to try it.
+                    for rule in small.rules.iter().step_by(5) {
+                        let mut less = small.clone();
+                        less.rules.retain(|other| other.name != rule.name);
+                        let open = WorkList::new(model, &less).unwrap();
+                        assert!(open.errors().next().is_some(), "{}", rule.name);
+                    }
+                    let sizes = (small.rules.len(), rules.rules.len());
+                    counts.lock().unwrap().push(sizes);
+                    Ok(())
+                })
+                .unwrap();
+            });
+        }
+    });
+    let counts = counts.into_inner().unwrap();
+    assert_eq!(counts.len(), 8);
+    let is_smaller = |(small, all): &(usize, usize)| *small >= 20 && small < all;
+    assert!(counts.iter().all(is_smaller), "{counts:?}");
+}
+
+/// What `vb work-list` prints.
+fn print_list(isa: &str, file: &str, options: &[&str]) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+    let output = command.args(["work-list", isa, file]).args(options);
+    String::from_utf8(output.output().unwrap().stdout).unwrap()
+}
+
+/// Rules can cover every entry although the generator refuses them, because one of
+/// them needs a copy that no program needs.
+#[test]
+fn refused_rules() {
+    let left = without(
+        &text("arm7tdmi"),
+        &[&CLEAN_COPIES[..], &["select add_late"]].concat(),
+    );
+    let file = concat!(env!("CARGO_TARGET_TMPDIR"), "/refused.rules");
+    fs::write(file, format!("{left}\n\n{ONLY_ADDITIONS}")).unwrap();
+    let reason = "rule `select_product`: `MUL_COND` changes a register that may have to be \
+                  copied first, but no rule copies `r0` to `r1` without changing anything else, \
+                  such as flags";
+    let printed = print_list("arm7tdmi", file, &[]);
+    assert!(printed.starts_with("arm7tdmi: rules cover 54 of 54 required"));
+    let end = format!("\n`vb generate` refuses these rules: {reason}.\n");
+    assert!(printed.ends_with(&end), "{printed}");
+    let printed = print_list("arm7tdmi", file, &["--json"]);
+    let list: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(list["refused"], reason);
+}
+
+/// What programs read, as `docs/work-list.md` describes it.
+#[test]
+fn json() {
+    let print = |isa: &str| -> serde_json::Value {
+        let printed = print_list(isa, &format!("{RULES}/{isa}.rules"), &["--json"]);
+        serde_json::from_str(&printed).unwrap()
+    };
+    let instruction = |list: &serde_json::Value, name: &str| {
+        let mut all = list["instructions"].as_array().unwrap().iter();
+        let found = all.find(|i| i["name"] == name)?;
+        let reason = found["reason"].as_str().unwrap().to_string();
+        Some((found["is_usable"].as_bool().unwrap(), reason))
+    };
+    let list = print("arm7tdmi");
+    assert_eq!(list["isa"], "arm7tdmi");
+    assert!(list["refused"].is_null());
+    let entries = list["entries"].as_array().unwrap();
+    let find = |name: &str| entries.iter().find(|entry| entry["name"] == name);
+    let add = find("`add`").unwrap();
+    assert_eq!(add["section"], "core");
+    assert_eq!(add["state"], "covered");
+    assert_eq!(add["is_required"], true);
+    assert_eq!(add["pattern"], "(add $a $b)");
+    assert!(add["comment"].is_string() && add["problem"].is_null());
+    let division = find("`divu`").unwrap();
+    assert_eq!(division["section"], "optional");
+    assert_eq!(division["state"], "open");
+    assert_eq!(division["is_required"], false);
+    assert_eq!(find("a copy of `sp`").unwrap()["section"], "frame");
+    // LLVM never makes these.
+    for name in ["`clmul`", "`abds`", "`abdu`"] {
+        assert!(find(name).is_none(), "{name}");
+    }
+    let warning = &list["warnings"][0];
+    assert!(warning["rule"].is_string() && warning["text"].is_string());
+
+    // The same words as in the error if a rule uses it.
+    let effect = "it has an effect that the ISA specification does not describe: it locks the \
+                  memory bus between the load and the store";
+    let swp = instruction(&list, "SWP").unwrap();
+    assert_eq!(swp, (false, effect.into()));
+    assert_eq!(instruction(&list, "ADD_R"), None);
+    // Rules can use this one if they avoid both cases.
+    let cases = "the manual does not define it if the divisor in rB is 0, or if it divides the \
+                 smallest number by -1";
+    let divide = instruction(&print("or1k"), "DIV").unwrap();
+    assert_eq!(divide, (true, cases.into()));
+}
+
+/// The limit for one question to the solver is an option of every command. The
+/// error names the instruction.
+#[test]
+fn the_time_for_a_question_can_run_out() {
+    let ask = |seconds: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+        let output = command.args(["model", "toymin", "--question-seconds"]);
+        let output = output.args(seconds).output().unwrap();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let error = ask(&["0"]);
+    assert!(error.contains("ran out after 0 seconds"), "{error}");
+    assert!(error.contains("whether this always holds for `"), "{error}");
+    assert_eq!(ask(&["60"]), "");
+    for wrong in [&[][..], &["soon"]] {
+        let error = ask(wrong);
+        assert!(error.contains("must be whole seconds"), "{error}");
+    }
+}

@@ -10,7 +10,8 @@
 # - Each process alone gets at most 4 GB of data.
 #
 # With VB_FIRST=1, for a command that a merge waits for: it goes before all others
-# that wait. It does not stop one that already runs.
+# that wait for a normal place. It does not stop one that already runs. It takes a
+# normal place also with VB_SMALL=1, which has no effect then.
 #
 # With VB_BACKGROUND=1, for a run of many hours: it does not wait for the others
 # and takes none of their places. It gets at most 4 processors, only what others
@@ -18,8 +19,11 @@
 #
 # With VB_SMALL=1, for a command that builds no part of LLVM and needs little
 # memory, such as `cargo test`: it has a place of its own beside the others, and
-# also takes one of theirs if nobody waits for it. It starts only if VB_FREE stays available even when it uses all of its memory. If it
-# needs more, it fails and says so. Then run it again without VB_SMALL.
+# also takes one of theirs if nobody waits for it. It starts only if VB_FREE stays
+# available even when it uses all of its memory. If it needs more, it fails and
+# says so. Then run it again without VB_SMALL.
+#
+# Prints the time when it begins to wait and when the command starts.
 #
 # A command that is already inside such a command starts at once. The long
 # stages of e2e.sh and build-llvm.sh use this script themselves.
@@ -34,33 +38,40 @@ if [[ -n ${VB_BACKGROUND-} ]]; then
     VB_SLOTS=1 queue=background-queue place=background priority=19
     share=(-p CPUQuota=400% -p CPUWeight=idle)
     : "${VB_MEMORY:=6G}"
-elif [[ -n ${VB_SMALL-} ]]; then
+elif [[ -n ${VB_SMALL-} && -z ${VB_FIRST-} ]]; then
     VB_SLOTS=1 queue=small-queue place=small priority=10 share=()
     : "${VB_MEMORY:=4G}" "${VB_FREE:=4096}"
     export VB_SMALL
 else
+    unset VB_SMALL
     queue=queue place=slot priority=10 share=()
     [[ -z ${VB_FIRST-} ]] || queue=first-queue
     : "${VB_SLOTS:=2}" "${VB_MEMORY:=8G}"
 fi
 : "${VB_ROOT:=$HOME/Research/compiler/llvm-verified-backend}"
 
-[[ $# -gt 0 ]] || {
+case ${1-} in
+-h | --help)
+    # The comment at the top.
+    sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"
+    exit
+    ;;
+'' | -*)
     sed -n '4s/^# *//p' "$0" >&2
     exit 2
-}
+    ;;
+esac
 [[ -z ${VB_HEAVY-} ]] || exec "$@"
 export VB_HEAVY=1
+SECONDS=0
+echo "heavy.sh: $(date '+%F %T') waits for a place" >&2
 
 # A lock ends with the last process that has the file open, also if it is killed.
 # So nothing has to be cleaned up. Only the first in the queue looks for a free
 # slot, and Linux gives the queue to those who wait for it in their order.
 mkdir -p "$VB_ROOT/build"
 exec 7>"$VB_ROOT/build/$queue"
-flock --nonblock 7 || {
-    echo "waiting for other heavy commands" >&2
-    flock 7
-}
+flock 7
 while true; do
     # Whoever goes first keeps this lock while waiting, so the others take no slot.
     if [[ $queue == queue ]]; then
@@ -99,6 +110,7 @@ if [[ $place == small ]]; then
     until (($(available) >= limit + VB_FREE)); do sleep 5; done
 fi
 exec 6>&- 7>&- 9>&-
+echo "heavy.sh: $(date '+%F %T') starts after $SECONDS s" >&2
 
 ulimit -c 0
 # Only the soft limit, so that a script can lift it where that makes no sense.

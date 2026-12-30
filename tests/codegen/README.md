@@ -12,3 +12,4 @@
 - `limits.ll`: operations on undefined values whose result has a limit.
 - `checks.mir`: the same loop as machine code, for one pass of LLVM and every instruction.
 - `regbankselect.mir`: register banks of generic instructions.
+- `stack_pointer.c`: C functions that keep copies of the stack pointer in registers, also with every register in use. They run in the simulator, for each optimization level and register allocator.

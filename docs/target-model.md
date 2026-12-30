@@ -34,7 +34,7 @@ An ISA specification describes an instruction's effects as expressions over the 
 
 An instruction with an effect that the specification does not describe, or with a case that the manual leaves undefined, never becomes an idiom or half of a pair of opposite branches.
 
-Every query goes to [one function in `isa-spec`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md). A query that Z3 does not answer within five seconds is an error, never a guess. So is a counterexample that the evaluator does not confirm.
+Every query goes to [one function in `isa-spec`](https://github.com/jso8910/isa-spec/blob/main/docs/claims.md). A query that Z3 does not answer within 60 seconds is an error, never a guess. So is a counterexample that the evaluator does not confirm. If the time runs out, the error says so, and names the ISA, the instruction or rule, and the question. `--question-seconds LIMIT` changes this limit for every command of `vb`, also for the questions of the [work list](work-list.md#how-it-is-decided). It is not the limit for proofs.
 
 ### Sequences of instructions
 

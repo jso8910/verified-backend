@@ -57,7 +57,7 @@ impl<'a> Semantics<'a> {
     pub fn new(model: &'a TargetModel<'a>) -> Self {
         Self {
             model,
-            context: Context::new(model.machine, model.abi),
+            context: Context::new(model.machine, model.abi, model.question_limit),
         }
     }
 
@@ -1068,7 +1068,7 @@ mod tests {
         let isa = &mut machine.isa;
         isa.registers.retain(|r| *r != register(31, 5, 32));
         isa.registers.push(flag);
-        let context = Context::new(&machine, &abi);
+        let context = Context::new(&machine, &abi, crate::QUESTION_LIMIT);
         let named = [(1, register(1, 5, 32)), (2, register(2, 5, 32))];
         let with_flag = [(1, register(1, 5, 32)), (31, flag)];
         let [operand, other, anything] = [0, 1, 2].map(|index| context.operand(index, 5));
