@@ -465,7 +465,14 @@ fn protected_files() {
     }
     symlink(path(&named), scratch.join("renamed.rules")).unwrap();
 
+    // Without a warning or a name, only the resolved path can show what this is.
+    let folder = scratch.join("unseen-isa");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("plain.rules"), bad_line).unwrap();
+    symlink(folder.join("plain.rules"), scratch.join("away.rules")).unwrap();
+
     for (file, check) in [
+        ("away.rules", "link to a protected file without a warning"),
         ("folder/malformed.rules", "link to the folder"),
         ("folder/missing.rules", "missing file in a linked folder"),
         ("link.rules", "link to a protected file"),

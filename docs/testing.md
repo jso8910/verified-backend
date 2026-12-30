@@ -184,7 +184,9 @@ The tests of the tests are:
   detailed warning, failures and crashes, core dumps and signals, the folder rules,
   links and copies of protected files, and the public end-to-end script's early
   refusal with a stub instead of a build. With `git check-attr`, it checks that
-  every file below a folder `unseen-isa` has the attribute `binary`. These are
+  every file below a folder `unseen-isa` has the attribute `binary`. The test
+  that no core dump is possible says little where core dumps are off already, as in
+  `scripts/heavy.sh`. These are
   tests of the output guard. They prove no property of an ISA or backend.
 - `scripts/check-c-tests.sh`, which looks for undefined behavior in the C programs.
 - Rules and ISAs that are wrong on purpose, which must be refused, in `cargo test -p rules` and `cargo test -p model`.
