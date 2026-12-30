@@ -133,9 +133,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q169](questions.md#waiting-for-an-answer), marking flags that nobody reads as `dead` | The new order of rules (second part of 9), since 21:10 on 29 December |
+None at the moment.
 
 ## 3. Instructions
 
@@ -915,6 +913,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, without a question: [values of a pattern with a `select` are calculated first](decisions.md#one-value-one-calculation), and [fixed registers in a `rewrite`](decisions.md#mistakes-found-by-a-review-of-main) follow the same rule as in a `select` rule
 - 29 December 2026, without a question: [the chat "vb-advisor" may pass on decisions](decisions.md#the-chat-that-may-pass-on-decisions)
 - 29 December 2026, Q164 to Q168, passed on by vb-advisor: [the order of rules that fit](decisions.md#rules-that-change-less)
+- 29 December 2026, Q169, passed on by vb-advisor: [registers that nobody reads are marked as dead](decisions.md#registers-that-nobody-reads)
 
 ## 5. Merged pull requests
 
