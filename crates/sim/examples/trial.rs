@@ -17,10 +17,25 @@ fn main() {
         "rv32im" => (isa_riscv::machine(), isa_riscv::abi::ilp32()),
         "arm7tdmi" => (isa_arm::machine(), isa_arm::abi::aapcs32()),
         "or1k" => (isa_or1k::machine(), isa_or1k::abi::abi()),
+        "lanai" => (isa_lanai::machine(), isa_lanai::abi::abi()),
+        "toymin" => (toy_isas::toymin::machine(), toy_isas::toymin::abi()),
+        "toyflags" => (toy_isas::toyflags::machine(), toy_isas::toyflags::abi()),
+        "toymixed" => (toy_isas::toymixed::machine(), toy_isas::toymixed::abi()),
         "toyshort" => (toy_isas::toyshort::machine(), toy_isas::toyshort::abi()),
         name => panic!("unknown ISA {name}"),
     };
     if mode == "nothing" {
+        return;
+    }
+    if mode == "instructions" {
+        let variant = Variant {
+            by_address: file == "address",
+            reuse: true,
+            evaluator: Evaluator::Steps,
+        };
+        let count = rest.first().map_or(20, |n| n.parse().unwrap());
+        let (worked, refused) = sim::trial::compare_instructions(&machine, &abi, count, variant);
+        println!("same: {worked} worked, {refused} refused by both");
         return;
     }
     let mut bytes = std::fs::read(file).unwrap();

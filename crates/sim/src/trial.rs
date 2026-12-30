@@ -1198,3 +1198,112 @@ impl Program {
         Ok((max_steps, fast.counts))
     }
 }
+
+/// Runs `count` random instructions of each form with special and random values, and
+/// compares both versions. Returns how many worked, and how many both refused.
+pub fn compare_instructions(
+    machine: &Machine,
+    abi: &isa_abi::Abi,
+    count: usize,
+    variant: Variant,
+) -> (u64, u64) {
+    use isa_spec::bit::Bit;
+    use rand::{prelude::*, rngs::StdRng};
+    const CODE: u32 = 0x10000;
+    const DATA: u32 = 0x40000;
+    let mut rng = StdRng::seed_from_u64(2);
+    let decoder = machine.decoder().unwrap();
+    let mut code = vec![];
+    let mut addresses = vec![];
+    for form in machine.isa.instructions.iter().flat_map(|i| &i.forms) {
+        let mut found = 0;
+        for _ in 0..100 * count {
+            let mut bits: Vec<Bit> = vec![];
+            for bit in form.fields.iter().flat_map(|field| &field.pattern.bits) {
+                bits.push(match (bit.is_concrete(), rng.random()) {
+                    (true, _) => *bit,
+                    (false, true) => Bit::High,
+                    (false, false) => Bit::Low,
+                });
+            }
+            let bytes = machine.instruction_endianness.bytes_from_bits(&bits).unwrap();
+            if found < count && decoder.decode(&bytes).is_ok_and(|d| d.form.name == form.name) {
+                found += 1;
+                addresses.push(CODE + code.len() as u32);
+                code.extend(bytes);
+            }
+        }
+        if found == 0 {
+            println!("no instruction for {}", form.name);
+        }
+    }
+    let region = |start, writable, data| crate::load::Region { start, writable, data };
+    let program = Program {
+        machine: machine.clone(),
+        abi: abi.clone(),
+        entry: CODE,
+        regions: vec![region(CODE.into(), false, code), region(DATA.into(), true, vec![0; 256])],
+        symbols: HashMap::new(),
+        places: vec![],
+        devices: vec![],
+        stack_top: DATA + 256,
+        first: Default::default(),
+    };
+    let fresh = program.runner();
+    let mut runner = fresh.clone();
+    let mut states = [State::new(&program), State::new(&program)];
+    let mut fast = Fast::new(&program, variant, &states[1]);
+    let [slow_state, fast_state] = &mut states;
+    let (mut worked, mut refused) = (0, 0);
+    for round in 0..8 {
+        for &address in &addresses {
+            for register in &machine.isa.registers {
+                let special = [0, 1, 2, 31, 32, 33, 0x7fff_ffff, 0x8000_0000, u32::MAX];
+                let value = match rng.random_range(0..4) {
+                    0 => rng.random(),
+                    1 => *special.choose(&mut rng).unwrap(),
+                    _ if round % 2 == 0 => DATA + 4 * rng.random_range(0..64),
+                    _ => DATA + rng.random_range(0..256),
+                };
+                for state in [&mut *slow_state, &mut *fast_state] {
+                    state.set(*register, value);
+                }
+            }
+            let pc = machine.isa.pc;
+            slow_state.set(pc, address);
+            fast_state.set(pc, address);
+            fast.copy_registers_from(fast_state);
+            let step = runner.step(slow_state).map(|step| (step.cycles, step.undefined));
+            let done = fast.step(fast_state, address);
+            let name = || {
+                let bytes = slow_state.bytes_at(address);
+                decoder.decode(&bytes[..bytes.len().min(decoder.max_bytes())]).unwrap().name
+            };
+            match (step, done) {
+                (Ok((cycles, None)), Ok((next, fast_cycles, _))) => {
+                    assert_eq!(cycles, fast_cycles, "cycles of {}", name());
+                    assert_eq!(slow_state.get(pc), next, "next after {}", name());
+                    for register in machine.isa.registers.iter().filter(|r| **r != pc) {
+                        let found = fast.values[usize::from(register.identifier)] as u32;
+                        assert_eq!(slow_state.get(*register), found, "{register:?} of {}", name());
+                    }
+                    assert!(slow_state.same_memory(fast_state), "memory of {}", name());
+                    worked += 1;
+                }
+                (Ok((_, Some(_))) | Err(_), Err(Leave)) => {
+                    refused += 1;
+                    // The runner commits also if the case is not defined.
+                    fast_state.copy_memory_from(slow_state);
+                }
+                (step, done) => {
+                    panic!("{}: {step:?}, but the fast one works: {}", name(), done.is_ok())
+                }
+            }
+            if runner.in_delay_slot() {
+                runner = fresh.clone();
+            }
+            fast.transfer = (0, None);
+        }
+    }
+    (worked, refused)
+}

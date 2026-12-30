@@ -109,6 +109,10 @@ impl<'a> State<'a> {
             .is_some_and(|(r, offset)| r.writable && offset + bytes <= r.data.len())
     }
 
+    pub fn copy_memory_from(&mut self, other: &Self) {
+        self.regions.clone_from(&other.regions);
+    }
+
     pub fn same_memory(&self, other: &Self) -> bool {
         self.regions.iter().zip(&other.regions).all(|(a, b)| a.data == b.data)
     }
