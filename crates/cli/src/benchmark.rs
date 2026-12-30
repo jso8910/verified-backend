@@ -131,6 +131,41 @@ fn the_list_is_right() {
     assert_eq!(groups.len(), 42);
 }
 
+/// Which program belongs to which group, and not the numbers of instructions.
+#[cfg(test)]
+fn hash_of_groups(list: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut lines = vec![];
+    for group in read(list).unwrap() {
+        let of_program = |p: &Program| format!("{}\t{}\t{}\n", p.suite, p.name, group.name);
+        lines.extend(group.programs.iter().map(of_program));
+    }
+    lines.sort();
+    let hash = Sha256::digest(lines.concat());
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Agents see the numbers of visible programs in every run. If such a program moved to a
+/// hidden group, nobody could undo that. **If this fails, do not just copy the new hash.**
+/// Only the designer decides that the groups change (Q278, docs/decisions.md).
+#[test]
+fn the_groups_stay_as_they_are() {
+    let expected = "2d1dbcb3f9de3d8fd72742aa865110faeb7922ecbdac5525469e5c76d48c0503";
+    assert_eq!(hash_of_groups(LIST), expected);
+}
+
+#[test]
+fn the_hash_of_the_groups_covers_only_the_groups() {
+    let list = "integer: a\n  Embench x 1 9 3\n  Embench y 1 9 3\ninteger: b\n  Embench z 1 9 3\n";
+    let same = |changed: &str| hash_of_groups(changed) == hash_of_groups(list);
+    assert!(same(&list.replace("x 1 9 3", "x 2 8 4")));
+    let moved = "integer: a\n  Embench x 1 9 3\ninteger: b\n  Embench y 1 9 3\n  Embench z 1 9 3\n";
+    assert!(!same(moved));
+    assert!(!same(&list.replace(": b", ": c")));
+    assert!(!same(&list.replace("Embench z", "TACLeBench z")));
+    assert!(!same(&format!("{list}  Embench new 1 9 3\n")));
+}
+
 #[test]
 fn groups_are_read() {
     let list = "# a comment\n\ninteger: AES, twice\n  Embench a 1 9 3\n  TACLeBench a 1 9 3\n\
