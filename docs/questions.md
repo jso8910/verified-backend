@@ -8,6 +8,15 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-No question is open.
+### Q195. Shall Git treat the files of the unseen ISA as binary files?
 
-The next one is Q189.
+**Only the designer's own message to the coordinator can answer this,** because it is about the unseen ISA. The corrections of its protection (B10) wait for the answer only in this one point.
+
+Today, only a rule keeps agents from seeing these files by accident: each search with `git grep`, `git diff`, `git show` or `git log -p` must leave out the folder. If somebody forgets it, the content is on the screen.
+
+One line in `.gitattributes`, `**/unseen-isa/** binary`, changes that. The coordinator tried it in an empty repository: `git grep` prints only "Binary file … matches", and the others only that the file differs. Names of files stay visible, and also that a searched word is in one of them. `rg` leaves the folder out already.
+
+- **a) Add the line, in both repositories. Recommended.** The rule for searches stays as well. The author and the reviewer of the specification need the option `--text` to see changes. If both change the same file at the same time, Git does not merge it by itself.
+- **b) Do not add it.** Then only the rule protects the files in Git.
+
+The next one is Q196.
