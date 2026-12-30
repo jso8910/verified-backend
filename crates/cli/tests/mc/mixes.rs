@@ -23,6 +23,8 @@ use crate::{
 
 const SEEDS: Range<u64> = 0..5;
 const LEVELS: [&str; 4] = ["-O2", "-Os", "-O1", "-O0"];
+/// The option that leaves only some registers.
+const FEW_REGISTERS: &str = "-test-registers=";
 /// What LLVM says if a function needs more registers than it may use.
 const TOO_FEW_REGISTERS: &str = "ran out of registers during register allocation";
 
@@ -85,7 +87,11 @@ impl Case {
     /// is the option that makes the compiler write down the rules it uses.
     fn arguments<'a>(&'a self, used: Option<&'a str>) -> Vec<&'a str> {
         let (level, others) = self.options.split_first().expect("a level");
-        let others = others.iter().map(String::as_str).chain(used);
+        // Otherwise LLVM can give up its search, and does not say whether the registers are
+        // too few or whether it only stopped too early.
+        let has_few = others.iter().any(|option| option.contains(FEW_REGISTERS));
+        let search = has_few.then_some("-exhaustive-register-search");
+        let others = others.iter().map(String::as_str).chain(search).chain(used);
         [&**level]
             .into_iter()
             .chain(others.flat_map(|option| ["-mllvm", option]))
@@ -98,7 +104,7 @@ impl Case {
     fn why_too_hard(&self, error: &str) -> Option<&'static str> {
         // The error that each condition allows.
         let allowed = [
-            ("-test-registers=", TOO_FEW_REGISTERS),
+            (FEW_REGISTERS, TOO_FEW_REGISTERS),
             ("-test-reach=", TOO_MANY_LONG_JUMPS),
         ];
         let reason = |line: &str| {
@@ -318,6 +324,15 @@ fn only_errors_of_the_conditions_are_skipped() {
         hard.why_too_hard(&format!("{error}\nStack dump:\n0. clang")),
         None
     );
+}
+
+#[test]
+fn few_registers_need_the_whole_search() {
+    let arguments = |text: &str| Case::parse(text).arguments(None).join(" ");
+    let search = "-mllvm -exhaustive-register-search";
+    let few = "sort -O2 -x-test-seed=1 -x-test-registers=6 -x-test-reach=128";
+    assert!(arguments(few).ends_with(search));
+    assert!(!arguments("sort -O2 -x-test-seed=1 -x-test-reach=128").contains(search));
 }
 
 #[test]
