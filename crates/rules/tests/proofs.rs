@@ -891,18 +891,33 @@ fn the_question_puts_the_result_in_the_stack_pointer() {
     let (machine, abi) = toymin();
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let text = "select add\n (add $a #c)\n ADDI rd=$dst ra=$a imm=c";
-    let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
-    let sizes = |about: About, name: &str| {
-        let registers = about.registers(&model, rule).unwrap();
-        let mut classes = registers.classes();
-        let (_, class) = classes.find(|(known, _)| *known == name).unwrap();
-        (class.len(), class.contains(&abi.registers.stack_pointer))
-    };
+    let sizes = |about, name: &str| size_of_class(&model, text, about, name);
     assert_eq!(sizes(About::StackPointer, RESULT), (1, true));
     let (all, can_be_there) = sizes(About::Rule, RESULT);
     assert!(all > 1 && can_be_there);
     // The other values stay where they can be.
     assert_eq!(sizes(About::StackPointer, "a"), sizes(About::Rule, "a"));
+
+    // Also one that is copied to the result, if nothing else in the rule is there.
+    let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let text = "select add\n (add $a $b)\n CMP_R rn=$a rm=$a\n \
+                ADD_R_COND rd=$a -> $dst rn=$a rm=$b cond=eq";
+    let sizes = |about, name: &str| size_of_class(&model, text, about, name);
+    assert_eq!(sizes(About::StackPointer, RESULT), (1, true));
+    assert_eq!(sizes(About::StackPointer, "a"), sizes(About::Rule, "a"));
+}
+
+/// How many registers a value can be in, and whether the stack pointer is one of them.
+fn size_of_class(model: &TargetModel, rule: &str, about: About, name: &str) -> (usize, bool) {
+    let rule = &RuleSet::parse(model, rule).unwrap().rules[0];
+    let registers = about.registers(model, rule).unwrap();
+    let mut classes = registers.classes();
+    let (_, class) = classes.find(|(known, _)| *known == name).unwrap();
+    (
+        class.len(),
+        class.contains(&model.abi.registers.stack_pointer),
+    )
 }
 
 /// With `$dst` in the stack pointer, `$a` must be there too, because the instruction also

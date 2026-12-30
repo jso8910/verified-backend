@@ -1623,7 +1623,9 @@ fn registers_of_one_operand_can_be_named_by_all() {
 #[test]
 fn rules_that_need_no_register_come_later() {
     let two = "select sub_twice\n (sub $a $b)\n MOV_R rd=$t rm=$b\n SUB_R rd=$dst rn=$a rm=$t";
-    let one = "select sub\n (sub $a $b)\n SUB_R rd=$dst rn=$a rm=$b";
+    // The comparisons only make it longer than the other rule, which is then tried first.
+    let one = "select sub\n (sub $a $b)\n CMP_R rn=$a rm=$b\n CMP_R rn=$a rm=$b\n \
+               SUB_R rd=$dst rn=$a rm=$b";
     let compiles =
         |rules: &[&str], free: &[usize]| compiles_late(arm(), rules, subtraction, Some(2), free);
     assert!(compiles(&[two], &[3]));
