@@ -12,7 +12,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
-    mem,
     num::NonZero,
     ops::Range,
     sync::{
@@ -49,18 +48,6 @@ use crate::{
 
 /// One bit for each pattern of a shape.
 type Patterns = u128;
-
-/// How much memory the results of first instructions get at once, in bytes. ARM needs
-/// about 5 GB for all of them, with three registers and a constant. So they are looked
-/// at in parts, one after the other. No pair gets lost, because each part meets every
-/// second instruction.
-const MEMORY: usize = 1 << 30;
-
-/// About what a first instruction needs besides its results.
-const OVERHEAD: usize = 100;
-
-/// How many choices of a form a thread gets at once.
-const CHOICES: u64 = 1 << 14;
 
 /// What the search did, in numbers that do not depend on the computer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -869,16 +856,6 @@ pub struct Pairs {
 /// Compares every sequence of two instructions with the patterns. `limits` has the
 /// largest number of bytes for each pattern, or 0 if it needs none.
 pub fn pairs(model: &TargetModel, patterns: &[Pattern], limits: &[usize]) -> Result<Pairs, String> {
-    pairs_within(model, patterns, limits, MEMORY)
-}
-
-/// The same with about this much memory for the results of first instructions.
-fn pairs_within(
-    model: &TargetModel,
-    patterns: &[Pattern],
-    limits: &[usize],
-    memory: usize,
-) -> Result<Pairs, String> {
     let mut result = Pairs {
         candidates: vec![vec![]; patterns.len()],
         ..Pairs::default()
@@ -886,7 +863,7 @@ fn pairs_within(
     for (shape, mut patterns) in by_shape(patterns) {
         patterns.retain(|(index, _)| limits[*index] > 0);
         for patterns in patterns.chunks(Patterns::BITS as usize) {
-            one_shape(model, shape, patterns, limits, memory, &mut result)?;
+            one_shape(model, shape, patterns, limits, &mut result)?;
         }
     }
     Ok(result)
@@ -897,7 +874,6 @@ fn one_shape(
     shape: Shape,
     patterns: &[(usize, &Pattern)],
     limits: &[usize],
-    memory: usize,
     result: &mut Pairs,
 ) -> Result<(), String> {
     let samples = samples(shape);
@@ -952,13 +928,8 @@ fn one_shape(
     }
 
     let mut found: Vec<(usize, (u32, u64), (u32, u64))> = vec![];
-    let all_parts = all_reads.iter().flat_map(|reads| {
-        let row = samples.len() * width(reads) * size_of::<u32>() + OVERHEAD;
-        let parts = parts(&firsts, (memory / row) as u64);
-        parts.into_iter().map(move |part| (reads, part))
-    });
-    for (reads, part) in all_parts {
-        let trees = trees(model, &samples, &firsts, &part, reads, &mut result.left_out);
+    for reads in &all_reads {
+        let trees = trees(model, &samples, &firsts, reads, &mut result.left_out);
         let search = |(runner, state): &mut (Runner, Walked), index: usize| {
             let second = &seconds[index];
             if self::reads(model, second.form, reads.values) != *reads {
@@ -1057,38 +1028,6 @@ struct Walked {
     left_out: BTreeSet<String>,
 }
 
-/// Some choices of a first instruction, which has this position among all of them.
-type Choices = (usize, Range<u64>);
-
-/// All choices of all first instructions, in parts of at most `size`.
-fn parts(firsts: &[Filled], size: u64) -> Vec<Vec<Choices>> {
-    let size = size.max(1);
-    let mut all = vec![];
-    let mut part = vec![];
-    let mut left = size;
-    for (index, first) in firsts.iter().enumerate() {
-        let mut start = 0;
-        while start < first.count() {
-            let end = first.count().min(start + left.min(CHOICES));
-            part.push((index, start..end));
-            left -= end - start;
-            start = end;
-            if left == 0 {
-                all.push(mem::take(&mut part));
-                left = size;
-            }
-        }
-    }
-    all.push(part);
-    all.retain(|part| !part.is_empty());
-    all
-}
-
-/// How many numbers a row has for each sample: how it ends, and what is read.
-fn width(reads: &Reads) -> usize {
-    1 + reads.values.count_ones() as usize + reads.registers.len()
-}
-
 fn reads(model: &TargetModel, form: usize, values: Names) -> Reads {
     Reads {
         values,
@@ -1103,22 +1042,20 @@ fn loads(model: &TargetModel, form: usize) -> Names {
     if is_load { Name::Memory.bit() } else { 0 }
 }
 
-/// Runs those of some first instructions that leave what `reads` needs.
+/// Runs every first instruction that leaves what `reads` needs.
 fn trees(
     model: &TargetModel,
     samples: &[Sample],
     firsts: &[Filled],
-    part: &[Choices],
     reads: &Reads,
     left_out: &mut BTreeSet<String>,
 ) -> BTreeMap<Kept, Tree> {
     let names = BETWEEN.iter().enumerate();
     let names = names.filter(|(index, _)| reads.values & Name::Between(*index).bit() != 0);
     let names: Vec<_> = names.map(|(_, name)| *name).collect();
-    let width = width(reads);
+    let width = 1 + names.len() + reads.registers.len();
     let all: Mutex<HashMap<Kept, Groups>> = Mutex::default();
-    let run = |(runner, reasons): &mut (Runner, BTreeSet<String>), number: usize| {
-        let (index, choices) = part[number].clone();
+    let run = |(runner, reasons): &mut (Runner, BTreeSet<String>), index: usize| {
         let first = &firsts[index];
         let facts = &model.instructions[first.form];
         let is_written = |register: &ArchitecturalRegister| {
@@ -1129,7 +1066,7 @@ fn trees(
             return;
         }
         let mut own: HashMap<Kept, Groups> = HashMap::new();
-        for choice in choices {
+        for choice in 0..first.count() {
             let chosen = first.chosen(choice);
             let writes = |name: &&str| {
                 let mut outputs = chosen.iter();
@@ -1193,7 +1130,7 @@ fn trees(
         }
     };
     let new = || (Runner::new(model, samples), BTreeSet::new());
-    for (_, reasons) in in_parallel(part.len(), new, run) {
+    for (_, reasons) in in_parallel(firsts.len(), new, run) {
         left_out.extend(reasons);
     }
     let all = all.into_inner().expect("no thread has crashed");
@@ -1330,28 +1267,6 @@ mod tests {
         }
         println!("{isa}: {wrong} left out, {kept} kept");
         assert!(wrong > 3000, "{wrong}");
-    }
-
-    /// Little memory must not lose any pair.
-    #[test]
-    fn finds_the_same_in_parts() {
-        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
-        let model = TargetModel::derive(&machine, &abi).unwrap();
-        let all = patterns();
-        let limits = vec![usize::MAX; all.len()];
-        // About 6 to 85 first instructions at once.
-        let [whole, small] =
-            [MEMORY, 20_000].map(|memory| pairs_within(&model, &all, &limits, memory).unwrap());
-        assert!(whole.candidates.iter().map(Vec::len).sum::<usize>() > 1000);
-        assert_eq!(whole.candidates, small.candidates);
-        let never_applied = |pairs: &Pairs| {
-            let effort = pairs.effort.iter();
-            effort
-                .map(|(_, effort)| effort.never_applied)
-                .sum::<usize>()
-        };
-        assert_eq!(never_applied(&whole), never_applied(&small));
-        assert_eq!(whole.left_out, small.left_out);
     }
 
     #[test]
