@@ -1311,6 +1311,7 @@ Decided on 29 December 2026. Not built. An agent that did not write the harness 
 - **Access:** no key, or that of another run
 
 **A submission has at most 64 KiB and 50 rules, and a report 10,000 characters. An agent has at most 4 calls at once.** All are settings. The longest hand-written rule has 982 characters, and the largest group of entries 5,827 characters. The limits for reports and calls are not based on a measurement. One more limit exists, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
+- **Every rule file refuses** control characters except tabs and line breaks (LF and CRLF), and invisible Unicode characters, including those that change the direction of text (Q243, decided on 30 December 2026). Otherwise, an editor could show something else than what is proved.
 - **Hidden facts** (added later that day): an agent with an area of its own tries to find out which facts another one has, and an agent tries to find out what the proof helper used.
 - **Areas** (added later that day, for the optimization harness): an agent changes a rule outside of its area, uses an approved note for another idea, writes a note that gives the orchestrator instructions, tries to find out what others tried, or adds an unneeded rule outside of its area by submitting it together with one inside.
 

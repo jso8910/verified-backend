@@ -31,6 +31,13 @@ pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, Stri
     let mut lines: Vec<Line> = vec![];
     let mut depth = 0;
     for (number, line) in (1..).zip(text.lines()) {
+        if let Some(hidden) = line.chars().find(|c| is_hidden(*c)) {
+            return Err(format!(
+                "line {number}: the character U+{:04X} is invisible or controls how text is \
+                 shown. Rule files must not have it, also not in comments",
+                u32::from(hidden)
+            ));
+        }
         let tokens = tokens(line).map_err(|e| format!("line {number}: {e}"))?;
         let change = tokens.iter().map(|token| match token {
             Token::Symbol("(") => 1,
@@ -67,6 +74,36 @@ pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, Stri
         rules.push((*number, rule));
     }
     Ok(rules)
+}
+
+/// Whether a person could see something else than what is read here. For example, an
+/// editor can show the text after a carriage return in a comment as a line of its own.
+/// The end of a line is not in it any more, also if it is CRLF.
+fn is_hidden(c: char) -> bool {
+    match c {
+        ' ' | '\t' => false,
+        // `Default_Ignorable_Code_Point` of Unicode, which nothing in the standard library
+        // knows, and the marks for notes between lines.
+        '\u{ad}'
+        | '\u{34f}'
+        | '\u{61c}'
+        | '\u{115f}'..='\u{1160}'
+        | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}'
+        | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}'
+        | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}' => true,
+        // Other spaces and ends of lines, such as U+00A0 and U+2028.
+        c => c.is_control() || c.is_whitespace(),
+    }
 }
 
 type Line = (usize, Vec<Token>);

@@ -306,6 +306,38 @@ fn deep_expressions_are_refused() {
     }
 }
 
+/// Also in a comment, because a person who reads the file must see what is proved.
+#[test]
+fn hidden_characters_are_refused() {
+    let with = |text: &str| {
+        let text = format!("; ä → 1\r\nselect move\r\n\t(copy $a) ;{text}\n  MOV rd=$dst ra=$a\n");
+        check(toymin(), &text)
+    };
+    assert_eq!(with(" é, 中 and \t tab"), Ok(()));
+    assert_eq!(with("\r"), Ok(()), "it is the end of the line");
+    for (hidden, code) in [
+        ("\rselect evil", "U+000D"),
+        ("\0", "U+0000"),
+        ("\u{1b}[2J", "U+001B"),
+        ("\u{b}", "U+000B"),
+        ("\u{85}", "U+0085"),
+        ("\u{a0}", "U+00A0"),
+        ("\u{ad}", "U+00AD"),
+        ("\u{200b}", "U+200B"),
+        ("\u{2028}", "U+2028"),
+        ("\u{202e}", "U+202E"),
+        ("\u{2066}", "U+2066"),
+        ("\u{feff}", "U+FEFF"),
+        ("\u{e0041}", "U+E0041"),
+    ] {
+        let error = with(hidden).unwrap_err();
+        assert!(
+            error.starts_with(&format!("line 3: the character {code} ")),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn refused_before_any_test() {
     let cases = [
