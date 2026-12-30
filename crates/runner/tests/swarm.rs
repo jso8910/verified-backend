@@ -47,6 +47,7 @@ fn settings() -> Settings {
         cache: CacheTime::FiveMinutes,
         budget: 1e9,
         entry_limit: 1e6,
+        process_dollars: None,
         agents: 1,
         conversation: None,
         retry_after: Duration::from_millis(300),
@@ -365,6 +366,18 @@ fn the_budget_stops_everybody() {
     assert_eq!(compared, [true, true]);
 }
 
+/// The first round costs 150, and nothing in the second one is as expensive as the budget.
+#[test]
+fn the_budget_is_for_all_rounds_together() {
+    let mut test = Test::new("budget_of_rounds", 1);
+    test.settings.budget = 250.0;
+    test.step("round2-group1-agent1", 0, &working(100, 10));
+    let start = Instant::now();
+    let outcome = test.start().unwrap();
+    assert!(outcome.is_budget_used && start.elapsed() < LONG);
+    assert_eq!((outcome.spent, outcome.second.spent), (300.0, 150.0));
+}
+
 #[test]
 fn the_limit_of_the_entries_stops_one_group() {
     let mut test = Test::new("entry_limit", 3);
@@ -446,6 +459,72 @@ fn impossible_numbers_at_the_end_are_reported_and_ignored() {
     assert_eq!((outcome.wrong_ends, outcome.spent), (2, 2.0 * 150.0));
 }
 
+/// The input fits, so only the output shows that the last message is wrong.
+#[test]
+fn exact_output_stays_in_the_budget() {
+    let mut test = Test::new("exact_output", 1);
+    test.settings.budget = 20_000.0;
+    let mut messages = vec![begun("session")];
+    messages.extend(answer("a", 200, 5000));
+    messages.push(ended("done", 200, 1));
+    test.default_step(&print(&messages));
+    let outcome = test.start().unwrap();
+    assert!(outcome.is_budget_used);
+    assert_eq!((outcome.spent, outcome.wrong_ends), (25_200.0, 1));
+    assert_eq!(test.agents(), [FIRST]);
+}
+
+/// Without a number, the budget would not stop anything. So nobody goes on, also if the
+/// process was already asked to stop.
+#[test]
+fn tokens_that_nobody_can_count_stop_everybody() {
+    let unknown = json!({"new_tokens": 3000});
+    let mut begins = answer("a", 100, 10);
+    begins[0]["event"]["message"]["usage"] = unknown.clone();
+    let mut part = answer("a", 100, 10);
+    part[1]["message"]["usage"]["new_tokens"] = json!(3000);
+    let mut delta = answer("a", 100, 10);
+    delta[3]["event"]["usage"] = unknown;
+    let mut end = answer("a", 100, 10);
+    let mut last = ended("done", 100, 10);
+    last.as_object_mut().unwrap().remove("modelUsage");
+    end.push(last.clone());
+    for (name, messages, expected) in [
+        ("begins", begins, "`message_start` of the answer a"),
+        ("part", part, "`assistant` of the answer a"),
+        ("delta", delta, "`message_delta`"),
+        ("end", end, "`modelUsage` is missing"),
+    ] {
+        let mut test = Test::new(&format!("uncounted_{name}"), 2);
+        test.settings.open.group_size = 1;
+        let messages = [vec![begun("session")], messages].concat();
+        test.default_step(&(print(&messages) + "hang\n"));
+        let error = test.start().unwrap_err();
+        assert!(
+            error.contains("nobody can count the tokens"),
+            "{name}: {error}"
+        );
+        assert!(error.contains(expected), "{name}: {error}");
+        assert_eq!(test.agents(), [FIRST], "{name}");
+        assert!(!test.folder.join("rules").exists(), "{name}");
+        test.default_step(&finished("done"));
+        test.resume().unwrap();
+    }
+
+    // The budget stops this one, and then its last message has no tokens.
+    let mut test = Test::new("uncounted_late", 2);
+    test.settings.open.group_size = 1;
+    test.settings.budget = 1.0;
+    let text = working(100, 10).replace(
+        &ended("interrupted", 100, 10).to_string(),
+        &last.to_string(),
+    );
+    test.default_step(&text);
+    let error = test.start().unwrap_err();
+    assert!(error.contains("`modelUsage` is missing"), "{error}");
+    assert!(!test.folder.join("rules").exists());
+}
+
 #[test]
 fn a_session_that_cannot_be_continued_gets_a_new_agent() {
     let test = Test::new("lost", 1);
@@ -477,6 +556,66 @@ fn a_stuck_agent_is_stopped_even_if_it_does_not_listen() {
     let ids = [0, 1].map(|process| test.seen(FIRST, process, "id").unwrap());
     assert!(ids.iter().all(|id| !is_running(id)));
     assert_eq!(test.ends()[0], "its agents failed too often");
+}
+
+/// It must neither pay for more answers nor change the rules, however long it may take to
+/// stop.
+#[test]
+fn an_agent_that_goes_on_after_the_stop_is_killed() {
+    let mut test = Test::new("goes_on", 1);
+    test.settings.budget = 100.0;
+    let first = answer("a", 100, 10);
+    let script = [
+        "trap 'touch \"$steps/stopped\"' INT\n",
+        &print(&[begun("session")]),
+        &submit("add"),
+        &print(&first),
+        "wait_for stopped\n",
+        // This fails, so `call` would end the script.
+        &format!("({})\n", submit("sub").trim_end()),
+        "touch \"$steps/called\"\n",
+        &print(&answer("b", 100, 10)),
+        "sleep 1000\n",
+    ];
+    test.step(FIRST, 0, &script.concat());
+    let start = Instant::now();
+    let outcome = test.start().unwrap();
+    // Its time to stop is much longer.
+    assert!(start.elapsed() < LONG);
+    assert!(outcome.is_budget_used);
+    assert!(test.steps().join("called").exists());
+    // The second answer costs its input, and what it said until it was killed.
+    assert!(
+        (250.0..=300.0).contains(&outcome.spent),
+        "{}",
+        outcome.spent
+    );
+    assert!(!is_running(&test.seen(FIRST, 0, "id").unwrap()));
+    let rules = fs::read_to_string(test.folder.join("rules/toymin/run/toymin.rules")).unwrap();
+    assert!(rules.contains("ADD") && !rules.contains("SUB"), "{rules}");
+}
+
+/// A child can hold the output open after the process has ended.
+#[test]
+fn children_of_an_agent_end_with_it() {
+    for (name, start) in [("child", ""), ("child_leaves", "setsid ")] {
+        let test = Test::new(name, 1);
+        let child = format!("{start}sleep 1000 &\necho $! >\"$steps/child\"\n");
+        test.step(FIRST, 0, &(child + &*finished("done")));
+        let start = Instant::now();
+        let outcome = test.start().unwrap();
+        assert!(start.elapsed() < LONG, "{name}");
+        assert_eq!((outcome.spent, test.failures()), (300.0, vec![]), "{name}");
+        let child = fs::read_to_string(test.steps().join("child")).unwrap();
+        if name == "child" {
+            wait_until(|| !is_running(&child));
+        } else {
+            // Nobody can find it. It is one of this test, so it ends here.
+            assert!(is_running(&child));
+            let killed = Command::new("kill").arg(child.trim()).status();
+            assert!(killed.unwrap().success());
+        }
+    }
 }
 
 #[test]
@@ -538,6 +677,19 @@ fn a_rate_limit_pauses_everybody_until_it_ends() {
     assert_eq!(test.failures(), [""; 0]);
     assert!(test.arguments(FIRST, 1).contains(&"--resume".into()));
     assert_eq!(outcome.spent, 4.0 * 150.0);
+}
+
+/// It says nothing after the limit, so only that shows why it ended.
+#[test]
+fn a_process_that_ends_after_a_limit_without_a_last_message_has_not_failed() {
+    let mut test = Test::new("limit_then_end", 1);
+    test.settings.open.attempts = 1;
+    let limit = limited(Some(seconds() + 1));
+    test.step(FIRST, 0, &(print(&[begun("session"), limit]) + "exit 1\n"));
+    test.start().unwrap();
+    assert_eq!(test.failures(), [""; 0]);
+    assert_eq!(test.ends()[0], "the agent has nothing more to do");
+    assert!(test.arguments(FIRST, 1).contains(&"--resume".into()));
 }
 
 #[test]
@@ -623,6 +775,9 @@ fn errors_that_hit_everybody_stop_the_run() {
     no_tools["tools"] = json!([]);
     let credits = json!({"type": "rate_limit_event", "rate_limit_info": {
         "status": "rejected", "resetsAt": seconds() + 1, "errorCode": "credits_required"}});
+    // Only a warning, but the account would pay when the limit comes.
+    let paid = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "status": "allowed_warning", "overageEnabled": true}});
     let login = json!({"type": "assistant", "error": "authentication_failed",
                        "message": {"id": "m", "usage": {}, "content": []}});
     for (name, messages, expected) in [
@@ -632,6 +787,7 @@ fn errors_that_hit_everybody_stop_the_run() {
         ("server", vec![no_server], "cannot use our tools"),
         ("tools", vec![no_tools], "cannot use our tools"),
         ("credits", vec![begun("s"), credits], "never buys credits"),
+        ("paid", vec![begun("s"), paid], "never buys anything"),
         ("login", vec![begun("s"), login], "authentication_failed"),
         ("status", vec![begun("s"), refused(401)], "error 401"),
         ("no_start", vec![], "does not start"),
@@ -1014,6 +1170,26 @@ fn the_tests_with_a_real_llm_need_permission() {
         assert!(text.contains("2 passed; 2 failed"), "{value:?}: {text}");
         assert_eq!(text.matches("The designer must allow each run").count(), 2);
     }
+    // With permission, but with a program that an update could change. It is ours here.
+    let link = folder.join("link");
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(&claude, &link).unwrap();
+    for program in [None, Some("claude".into()), Some(link)] {
+        let mut tests = Command::new(env::current_exe().unwrap());
+        tests.arg("--ignored").env("VB_REAL_LLM", "yes");
+        tests
+            .env("PATH", &folder)
+            .env("VB_RUNS", folder.join("runs"))
+            .env_remove("VB_CLAUDE");
+        tests.envs(program.map(|program: PathBuf| ("VB_CLAUDE", program)));
+        let output = tests.output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            text.matches("VB_CLAUDE must be the full path").count(),
+            2,
+            "{text}"
+        );
+    }
     assert!(!folder.join("claude.called").exists() && !folder.join("runs").exists());
 }
 
@@ -1162,6 +1338,9 @@ fn a_whole_run() {
 /// together with other ignored tests.
 ///
 /// It is beside the logs of all other runs, and nothing deletes it, because it cost money.
+///
+/// `VB_CLAUDE` is the full path of the program with the version of this test, such as
+/// `~/.local/share/claude/versions/VERSION`. `claude` is a link, which an update changes.
 fn real(name: &str, entries: usize, budget: f64) -> Test {
     let allowed = env::var("VB_REAL_LLM").is_ok_and(|value| value == "yes");
     assert!(
@@ -1175,8 +1354,10 @@ fn real(name: &str, entries: usize, budget: f64) -> Test {
         attempts: 1,
         stop_time: LONG,
     };
+    let program = env::var_os("VB_CLAUDE").map(PathBuf::from);
+    let program = program.filter(|path| path.is_absolute() && !path.is_symlink());
     let settings = Settings::new(
-        "claude".into(),
+        program.expect("VB_CLAUDE must be the full path of Claude Code, and not of a link"),
         "2.1.358",
         "claude-haiku-5-5",
         budget,
@@ -1187,6 +1368,7 @@ fn real(name: &str, entries: usize, budget: f64) -> Test {
         folder: harness::default_folder().unwrap().join(name),
         settings: Settings {
             agents: 1,
+            process_dollars: Some(0.10),
             // It pauses for a limit with a time. Otherwise, nobody wants to wait here.
             retry_after: LONG,
             give_up_after: LONG,

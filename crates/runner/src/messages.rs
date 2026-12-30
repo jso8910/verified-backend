@@ -2,8 +2,6 @@
 //! line. Only the fields that the runner needs are read. Their names are from the
 //! documentation of version 2.1.358, except where `docs/harnesses.md` says that something
 //! was tested.
-use std::collections::BTreeMap;
-
 use harness::log::Tokens;
 use serde::Deserialize;
 use serde_json::Value;
@@ -24,6 +22,8 @@ pub enum Message {
     Results(Vec<String>),
     /// The API refused a request because of a rate limit.
     RateLimit(RateLimit),
+    /// The account may go on with paid credits when its usage limit is reached.
+    CreditsAreOn,
     /// The end of a process.
     Ended(Ended),
     /// A message that only shows that the process is alive.
@@ -79,6 +79,14 @@ pub struct Ended {
     pub tokens: Tokens,
 }
 
+/// Why the runner cannot use a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Unreadable(String),
+    /// It has tokens that nobody can count, so the budget would not stop anything.
+    Uncounted(String),
+}
+
 /// The tokens in one answer, with the names of the API.
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -94,34 +102,123 @@ struct Usage {
 #[serde(default)]
 struct Creation {
     ephemeral_5m_input_tokens: u64,
+    ephemeral_1h_input_tokens: u64,
+}
+
+/// All fields with tokens in the usage of an answer. The last one is a part of the output.
+const OF_ANSWERS: [&str; 7] = [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "cache_creation.ephemeral_5m_input_tokens",
+    "cache_creation.ephemeral_1h_input_tokens",
+    "output_tokens_details.thinking_tokens",
+];
+
+/// All fields with tokens in the usage of a model. The last two are a part of the output,
+/// and a property of the model.
+const OF_MODELS: [&str; 8] = [
+    "inputTokens",
+    "outputTokens",
+    "cacheReadInputTokens",
+    "cacheCreationInputTokens",
+    "cacheCreationEphemeral5mInputTokens",
+    "cacheCreationEphemeral1hInputTokens",
+    "thinkingTokens",
+    "maxOutputTokens",
+];
+
+/// The first field with tokens that is not known, and that has another value than 0.
+fn unknown_field(usage: &Value, known: &[&str]) -> Option<String> {
+    fn search(value: &Value, path: &str, known: &[&str]) -> Option<String> {
+        let is_nothing = value.is_null() || value.as_f64() == Some(0.0);
+        match value {
+            Value::Object(fields) => fields.iter().find_map(|(name, value)| {
+                let path = [path, name].into_iter().filter(|part| !part.is_empty());
+                search(value, &path.collect::<Vec<_>>().join("."), known)
+            }),
+            Value::Array(parts) => parts.iter().find_map(|part| search(part, path, known)),
+            _ => {
+                let has_tokens = path.to_lowercase().contains("token");
+                (has_tokens && !is_nothing && !known.contains(&path)).then(|| path.to_owned())
+            }
+        }
+    }
+    search(usage, "", known)
+}
+
+/// The usage of an answer, if the runner understands every number of tokens in it.
+fn usage_of(message: &Value, usage: &Value) -> Result<Usage, Problem> {
+    let mut rest = usage.clone();
+    // The API lists the parts of an answer here, and their sums are in the other fields.
+    let parts = rest.as_object_mut().and_then(|u| u.remove("iterations"));
+    let parts = parts.as_ref().and_then(Value::as_array);
+    let parts = || parts.into_iter().flatten();
+    let is_missing = |name: &&&str| {
+        let all: u64 = parts().filter_map(|part| part[**name].as_u64()).sum();
+        usage[**name].as_u64().is_some_and(|sum| all > sum)
+    };
+    let mut unknown = unknown_field(&rest, &OF_ANSWERS);
+    unknown = unknown.or_else(|| parts().find_map(|part| unknown_field(part, &OF_ANSWERS)));
+    unknown = unknown.or_else(|| {
+        let name = OF_ANSWERS[..4].iter().find(is_missing);
+        name.map(|name| format!("iterations.{name}"))
+    });
+    match unknown {
+        Some(field) => Err(uncounted(message, usage, &format!("`{field}` is unknown"))),
+        None => {
+            Usage::deserialize(usage).map_err(|error| uncounted(message, usage, &error.to_string()))
+        }
+    }
+}
+
+fn uncounted(message: &Value, usage: &Value, why: &str) -> Problem {
+    let kinds = [&message["type"], &message["event"]["type"]];
+    let kinds: Vec<_> = kinds.into_iter().filter_map(Value::as_str).collect();
+    let ids = [
+        &message["event"]["message"]["id"],
+        &message["message"]["id"],
+    ];
+    let id = ids.into_iter().find_map(Value::as_str);
+    let id = id.map_or(String::new(), |id| format!(" of the answer {id}"));
+    Problem::Uncounted(format!(
+        "nobody can count the tokens in the message `{}`{id}: {why}. Its numbers: {}",
+        kinds.join("`, `"),
+        start(&usage.to_string())
+    ))
 }
 
 impl From<Usage> for Tokens {
     fn from(usage: Usage) -> Self {
+        let creation = usage.cache_creation.unwrap_or_default();
         Self {
             input: usage.input_tokens.unwrap_or(0),
             output: usage.output_tokens.unwrap_or(0),
             cache_read: usage.cache_read_input_tokens.unwrap_or(0),
             ..written(
                 usage.cache_creation_input_tokens.unwrap_or(0),
-                usage
-                    .cache_creation
-                    .map_or(0, |c| c.ephemeral_5m_input_tokens),
+                creation.ephemeral_5m_input_tokens,
+                creation.ephemeral_1h_input_tokens,
             )
         }
     }
 }
 
 /// The tokens of one model in the last message.
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelUsage {
     input_tokens: u64,
     output_tokens: u64,
+    #[serde(default)]
     cache_read_input_tokens: u64,
+    #[serde(default)]
     cache_creation_input_tokens: u64,
-    #[serde(rename = "cacheCreationEphemeral5mInputTokens")]
+    #[serde(default, rename = "cacheCreationEphemeral5mInputTokens")]
     five_minutes: u64,
+    #[serde(default, rename = "cacheCreationEphemeral1hInputTokens")]
+    one_hour: u64,
 }
 
 impl From<ModelUsage> for Tokens {
@@ -130,17 +227,21 @@ impl From<ModelUsage> for Tokens {
             input: usage.input_tokens,
             output: usage.output_tokens,
             cache_read: usage.cache_read_input_tokens,
-            ..written(usage.cache_creation_input_tokens, usage.five_minutes)
+            ..written(
+                usage.cache_creation_input_tokens,
+                usage.five_minutes,
+                usage.one_hour,
+            )
         }
     }
 }
 
-/// What is not known to be kept for 5 minutes counts as an hour, which costs more.
-fn written(all: u64, five_minutes: u64) -> Tokens {
-    let cache_write_5_minutes = five_minutes.min(all);
+/// What is not known to be kept for 5 minutes counts as an hour, which costs more. The sum
+/// of both can be missing.
+fn written(all: u64, five_minutes: u64, one_hour: u64) -> Tokens {
     Tokens {
-        cache_write_5_minutes,
-        cache_write_1_hour: all - cache_write_5_minutes,
+        cache_write_5_minutes: five_minutes,
+        cache_write_1_hour: one_hour.max(all.saturating_sub(five_minutes)),
         ..Tokens::default()
     }
 }
@@ -151,8 +252,12 @@ pub fn parse(line: &str) -> Result<Value, String> {
 }
 
 fn unexpected(text: &str, error: serde_json::Error) -> String {
-    let start: String = text.chars().take(200).collect();
+    let start = start(text);
     format!("Claude Code printed something unexpected ({error}): {start}")
+}
+
+fn start(text: &str) -> String {
+    text.chars().take(200).collect()
 }
 
 /// Whether the log needs this message: not a part of one that comes again, and not the
@@ -163,8 +268,8 @@ pub fn is_logged(message: &Value) -> bool {
 
 /// The error is for a message that the runner needs and cannot understand. A kind of
 /// message that is not known is no error.
-pub fn read(message: &Value) -> Result<Message, String> {
-    let explain = |error| unexpected(&message.to_string(), error);
+pub fn read(message: &Value) -> Result<Message, Problem> {
+    let explain = |error| Problem::Unreadable(unexpected(&message.to_string(), error));
     let text = |name: &str| message[name].as_str().unwrap_or_default();
     // An agent of ours has no subagents. If one appears, its tokens are in the last message.
     let is_main = message["parent_tool_use_id"].is_null();
@@ -176,6 +281,9 @@ pub fn read(message: &Value) -> Result<Message, String> {
                 resets_at: message["usage_limit"]["resets_at"].as_u64(),
                 needs_credits: false,
             })
+        }
+        ("rate_limit_event", _) if message["rate_limit_info"]["overageEnabled"] == true => {
+            Message::CreditsAreOn
         }
         ("rate_limit_event", _) if message["rate_limit_info"]["status"] == "rejected" => {
             let limit = &message["rate_limit_info"];
@@ -189,7 +297,11 @@ pub fn read(message: &Value) -> Result<Message, String> {
             match event["type"].as_str().unwrap_or_default() {
                 "message_start" => {
                     let answer = &event["message"];
-                    let usage = Usage::deserialize(&answer["usage"]).map_err(explain)?;
+                    let usage = usage_of(message, &answer["usage"])?;
+                    if usage.input_tokens.is_none() {
+                        let why = "`input_tokens` is missing";
+                        return Err(uncounted(message, &answer["usage"], why));
+                    }
                     Message::Begun {
                         id: String::deserialize(&answer["id"]).map_err(explain)?,
                         tokens: usage.into(),
@@ -203,15 +315,22 @@ pub fn read(message: &Value) -> Result<Message, String> {
                     Message::Part(parts.map(|part| part.chars().count()).sum())
                 }
                 "message_delta" => {
-                    let output = &event["usage"]["output_tokens"];
-                    Message::Output(u64::deserialize(output).map_err(explain)?)
+                    let output = usage_of(message, &event["usage"])?.output_tokens;
+                    Message::Output(output.ok_or_else(|| {
+                        uncounted(message, &event["usage"], "`output_tokens` is missing")
+                    })?)
                 }
                 _ => Message::Other,
             }
         }
         ("assistant", _) if is_main => {
             let answer = &message["message"];
-            let usage = Usage::deserialize(&answer["usage"]).map_err(explain)?;
+            let usage = usage_of(message, &answer["usage"])?;
+            // Claude Code writes some errors itself, and they cost nothing.
+            if usage.input_tokens.is_none() && message["error"].is_null() {
+                let why = "`input_tokens` is missing";
+                return Err(uncounted(message, &answer["usage"], why));
+            }
             Message::Answer(Answer {
                 id: String::deserialize(&answer["id"]).map_err(explain)?,
                 tokens: usage.into(),
@@ -224,13 +343,25 @@ pub fn read(message: &Value) -> Result<Message, String> {
             Message::Results(parts(&message["message"], "tool_result", "tool_use_id"))
         }
         ("result", kind) => {
-            let models = &message["modelUsage"];
-            let models = match models.is_null() {
-                true => BTreeMap::new(),
-                false => BTreeMap::<String, ModelUsage>::deserialize(models).map_err(explain)?,
-            };
             // An error of the API has the kind `success` too.
             let is_error = message["is_error"] == true || kind != "success";
+            let usage = &message["modelUsage"];
+            let uncounted = |why: &str| uncounted(message, usage, why);
+            let models = Option::<serde_json::Map<String, Value>>::deserialize(usage);
+            let models = models.map_err(|error| uncounted(&error.to_string()))?;
+            let models = models.unwrap_or_default();
+            // After an error, only the answers count.
+            if models.is_empty() && !is_error {
+                return Err(uncounted("`modelUsage` is missing"));
+            }
+            let models = models.values().map(|usage| {
+                if let Some(field) = unknown_field(usage, &OF_MODELS) {
+                    return Err(uncounted(&format!("`{field}` is unknown")));
+                }
+                let read = ModelUsage::deserialize(usage).map(Tokens::from);
+                read.map_err(|error| uncounted(&error.to_string()))
+            });
+            let models: Vec<Tokens> = models.collect::<Result<_, _>>()?;
             let errors = message["errors"].as_array().into_iter().flatten();
             let errors: Vec<_> = errors.filter_map(Value::as_str).collect();
             let result = text("result");
@@ -241,7 +372,7 @@ pub fn read(message: &Value) -> Result<Message, String> {
                 error: is_error.then(|| error.collect::<Vec<_>>().join(": ")),
                 status: status.and_then(|status| status.try_into().ok()),
                 text: result.into(),
-                tokens: models.into_values().map(Tokens::from).sum(),
+                tokens: models.into_iter().sum(),
             })
         }
         _ => Message::Other,
@@ -369,6 +500,115 @@ mod tests {
         assert_eq!(ended, expected);
     }
 
+    /// Otherwise, they would look like 0, and the budget would never stop anything.
+    #[test]
+    fn tokens_that_nobody_can_count_are_an_error() {
+        let begun = |usage: Value| {
+            json!({"type": "stream_event", "event": {
+                "type": "message_start", "message": {"id": "msg_7", "usage": usage}}})
+        };
+        let part = |usage: Value| json!({"type": "assistant", "message": {"id": "msg_7", "usage": usage, "content": []}});
+        let end = |usage: Value| json!({"type": "stream_event", "event": {"type": "message_delta", "usage": usage}});
+        let result = |usage: Value| {
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": "done",
+                   "modelUsage": usage})
+        };
+        let uncounted = |message: Value, parts: &[&str]| match read(&message) {
+            Err(Problem::Uncounted(error)) => {
+                assert!(parts.iter().all(|part| error.contains(part)), "{error}");
+            }
+            other => panic!("{message}: {other:?}"),
+        };
+        for message in [&begun as &dyn Fn(Value) -> Value, &part] {
+            for usage in [json!(null), json!({}), json!({"output_tokens": 3000})] {
+                uncounted(message(usage), &["msg_7"]);
+            }
+            for (usage, field) in [
+                (json!({"input_tokens": -1}), "msg_7"),
+                (json!({"input_tokens": "5"}), "msg_7"),
+                (
+                    json!({"input_tokens": 5, "new_tokens": 3000}),
+                    "`new_tokens`",
+                ),
+                (
+                    json!({"input_tokens": 5, "new_tokens": "3000"}),
+                    "`new_tokens`",
+                ),
+                (
+                    json!({"input_tokens": 5, "new": {"input_tokens": 1}}),
+                    "`new.input_tokens`",
+                ),
+                (
+                    json!({"input_tokens": 5, "new": [{"audioTokens": 1}]}),
+                    "`new.audioTokens`",
+                ),
+                (
+                    json!({"input_tokens": 5, "iterations": [
+                        {"input_tokens": 5}, {"input_tokens": 1}]}),
+                    "`iterations.input_tokens`",
+                ),
+                (
+                    json!({"input_tokens": 5, "iterations": [{"new_tokens": 1}]}),
+                    "`new_tokens`",
+                ),
+            ] {
+                uncounted(message(usage), &["msg_7", field]);
+            }
+        }
+        uncounted(
+            end(json!({})),
+            &["message_delta", "`output_tokens` is missing"],
+        );
+        let new = json!({"output_tokens": 1, "new_tokens": 2});
+        uncounted(end(new), &["message_delta", "`new_tokens`"]);
+        for usage in [
+            json!(null),
+            json!({}),
+            json!(3),
+            json!({"a": {}}),
+            json!({"a": 3}),
+        ] {
+            uncounted(result(usage), &["`result`"]);
+        }
+        let model = |name: &str, value: Value| {
+            let mut usage = json!({"inputTokens": 1, "outputTokens": 2});
+            usage[name] = value;
+            result(json!({ "a": usage }))
+        };
+        uncounted(model("outputTokens", json!(null)), &["`result`"]);
+        uncounted(model("newTokens", json!(5)), &["`newTokens`"]);
+        // Also after an error, if there are numbers.
+        let mut failed = model("newTokens", json!(5));
+        failed["is_error"] = json!(true);
+        uncounted(failed, &["`newTokens`"]);
+
+        // What Claude Code 2.1.358 writes, and new fields that say 0 or are no tokens.
+        let usage = json!({
+            "input_tokens": 2, "output_tokens": 7, "cache_read_input_tokens": 3,
+            "cache_creation_input_tokens": 30,
+            "cache_creation": {"ephemeral_5m_input_tokens": 30, "ephemeral_1h_input_tokens": 0},
+            "output_tokens_details": {"thinking_tokens": 5}, "fallback_credit": null,
+            "server_tool_use": {"web_search_requests": 1}, "service_tier": "standard",
+            "new_tokens": 0, "other_tokens": null,
+            "iterations": [{"type": "message", "input_tokens": 2, "output_tokens": 7,
+                            "cache_read_input_tokens": 3, "cache_creation_input_tokens": 30}],
+        });
+        for message in [begun(usage.clone()), part(usage.clone()), end(usage)] {
+            assert!(read(&message).is_ok(), "{message}");
+        }
+        for (name, value) in [("maxOutputTokens", 64_000), ("thinkingTokens", 1)] {
+            assert!(read(&model(name, json!(value))).is_ok(), "{name}");
+        }
+        // The sum of what is written to the cache can be missing.
+        let written = json!({"input_tokens": 1, "cache_creation": {
+            "ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 20}});
+        let Message::Begun { tokens, .. } = message(begun(written)) else {
+            panic!("an answer begins")
+        };
+        let kept = (tokens.cache_write_5_minutes, tokens.cache_write_1_hour);
+        assert_eq!(kept, (10, 20));
+    }
+
     #[test]
     fn an_error_of_the_api_is_an_error_although_it_is_called_success() {
         let limit = ended(json!({
@@ -403,6 +643,12 @@ mod tests {
         for status in ["allowed", "allowed_warning"] {
             let event = event(json!({"status": status, "resetsAt": 9}));
             assert_eq!(message(event), Message::Other);
+        }
+        let off = event(json!({"status": "allowed_warning", "overageEnabled": false}));
+        assert_eq!(message(off), Message::Other);
+        for status in ["allowed_warning", "allowed", "rejected"] {
+            let on = event(json!({"status": status, "resetsAt": 9, "overageEnabled": true}));
+            assert_eq!(message(on), Message::CreditsAreOn);
         }
         let refused = event(json!({"status": "rejected", "resetsAt": 9}));
         assert_eq!(message(refused), limit(Some(9), false));

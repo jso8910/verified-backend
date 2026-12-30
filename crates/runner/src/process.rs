@@ -10,11 +10,13 @@ use std::{
     process::{Child, Command, ExitStatus, Stdio},
     rc::Rc,
     sync::mpsc::{Receiver, RecvTimeoutError, channel},
-    thread::{self, JoinHandle},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
-use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
+};
 
 /// Ends a process when the thread that started it ends. It is part of util-linux.
 const SETPRIV: &str = "setpriv";
@@ -22,6 +24,11 @@ const DEATH_SIGNAL: &str = "--pdeathsig";
 
 /// How much of the errors is kept, from the end.
 const ERRORS: usize = 2000;
+
+/// How long the runner waits for something that should come at once: the end of a process
+/// after SIGKILL, and the last output of one that has ended. A program that left the
+/// process group can hold the output open for as long as it wants.
+pub const LAST_OUTPUT: Duration = Duration::from_secs(5);
 
 /// What the options of Claude Code depend on. Claude Code saves none of them, so a
 /// session that continues gets all of them again.
@@ -37,6 +44,8 @@ pub struct Options<'a> {
     /// Where it runs. Nothing is there.
     pub folder: &'a Path,
     pub cache: CacheTime,
+    /// See [`crate::Settings::process_dollars`].
+    pub dollars: Option<f64>,
 }
 
 /// How long the cache keeps what the LLM has read. A longer time costs more.
@@ -107,6 +116,9 @@ impl Options<'_> {
         // The thinking is otherwise left out. The LLM thinks the same with and without it.
         command.args(["--settings", r#"{"showThinkingSummaries": true}"#]);
         command.args(["--model", self.model]);
+        if let Some(dollars) = self.dollars {
+            command.args(["--max-budget-usd", &format!("{dollars:.2}")]);
+        }
         if let Some(session) = self.session {
             command.args(["--resume", session]);
         }
@@ -125,6 +137,8 @@ impl Options<'_> {
             // lost. This needs CLAUDE_AUTO_BACKGROUND_TASKS too, which is not passed on.
             ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
             ("CLAUDE_CODE_PROMPT_CACHE_TTL", self.cache.name()),
+            // A run keeps its version.
+            ("DISABLE_AUTOUPDATER", "1"),
             // No CLAUDE.md and no automatic memory.
             ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
         ]);
@@ -158,7 +172,9 @@ pub struct Process {
     _stays_in_its_thread: PhantomData<Rc<()>>,
     child: Child,
     lines: Receiver<String>,
-    errors: Option<JoinHandle<String>>,
+    /// The last errors that it printed, once nobody can print more.
+    errors: Receiver<String>,
+    /// Then its ID can belong to somebody else.
     is_reaped: bool,
 }
 
@@ -193,20 +209,22 @@ impl Process {
                 }
             }
         });
-        let errors = thread::spawn(move || {
+        let (sender, errors_at_end) = channel();
+        thread::spawn(move || {
             let mut kept = vec![];
             let mut part = [0; 4096];
             while let Ok(count @ 1..) = errors.read(&mut part) {
                 kept.extend_from_slice(&part[..count]);
                 kept.drain(..kept.len().saturating_sub(ERRORS));
             }
-            String::from_utf8_lossy(&kept).trim().to_owned()
+            // Nobody waits any more if this took too long.
+            let _ = sender.send(String::from_utf8_lossy(&kept).trim().to_owned());
         });
         Ok(Self {
             _stays_in_its_thread: PhantomData,
             child,
             lines,
-            errors: Some(errors),
+            errors: errors_at_end,
             is_reaped: false,
         })
     }
@@ -225,41 +243,55 @@ impl Process {
         let _ = kill_process(self.id(), Signal::INT);
     }
 
+    /// Also what it has started, except for a program that left the process group.
     pub fn kill(&self) {
         let _ = kill_process_group(self.id(), Signal::KILL);
     }
 
-    /// The ID stays valid until this process is reaped, which only `end` and `drop` do.
+    /// The ID stays valid until this process is reaped, which only `reap` does.
     fn id(&self) -> Pid {
         Pid::from_child(&self.child)
+    }
+
+    /// Whether it has ended. Its children may still run.
+    pub fn has_ended(&self) -> bool {
+        // It is not reaped here, so that nobody else can get its ID before `kill`.
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        // An error means that there is no such process.
+        !matches!(waitid(WaitId::Pid(self.id()), options), Ok(None))
+    }
+
+    fn wait_for_end(&self, wait: Duration) -> bool {
+        let start = Instant::now();
+        while !self.has_ended() {
+            if start.elapsed() >= wait {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
+    /// Kills it and its children, if any of them still run.
+    fn reap(&mut self) -> Option<ExitStatus> {
+        self.kill();
+        // Only a problem of the system can hold it after SIGKILL.
+        let has_ended = self.wait_for_end(LAST_OUTPUT);
+        self.is_reaped = true;
+        has_ended.then(|| self.child.wait().ok()).flatten()
     }
 
     /// How it ended, with the last errors that it printed. Kills it if it still runs
     /// after this time.
     pub fn end(mut self, wait: Duration) -> String {
-        if wait.is_zero() {
-            // Also what it may have started.
-            self.kill();
-        }
-        let step = Duration::from_millis(10);
-        let mut waited = Duration::ZERO;
-        let status = loop {
-            match self.child.try_wait() {
-                Ok(None) if waited < wait => thread::sleep(step),
-                Ok(Some(status)) => break Ok(status),
-                _ => {
-                    self.kill();
-                    break self.child.wait();
-                }
-            }
-            waited += step;
+        self.wait_for_end(wait);
+        let how = match self.reap() {
+            Some(status) => describe(status),
+            None => "it did not end after SIGKILL".into(),
         };
-        self.is_reaped = true;
-        let errors = self.errors.take().and_then(|errors| errors.join().ok());
-        let how = status.map_or_else(|error| error.to_string(), describe);
-        match errors.filter(|errors| !errors.is_empty()) {
-            Some(errors) => format!("{how}: {errors}"),
-            None => how,
+        match self.errors.recv_timeout(LAST_OUTPUT) {
+            Ok(errors) if !errors.is_empty() => format!("{how}: {errors}"),
+            _ => how,
         }
     }
 }
@@ -267,8 +299,7 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         if !self.is_reaped {
-            self.kill();
-            let _ = self.child.wait();
+            self.reap();
         }
     }
 }
@@ -353,6 +384,7 @@ mod tests {
             configuration: Path::new("/configuration.json"),
             folder: Path::new("/"),
             cache: CacheTime::FiveMinutes,
+            dollars: None,
         }
     }
 
@@ -440,6 +472,61 @@ mod tests {
         assert_eq!(second, first);
     }
 
+    #[test]
+    fn a_process_has_a_limit_in_dollars_only_if_it_is_set() {
+        assert!(!arguments(None).contains(&"--max-budget-usd".into()));
+        let mut options = options(Path::new("claude"), None);
+        options.dollars = Some(0.1);
+        let command = options.command();
+        let arguments: Vec<_> = command.get_args().collect();
+        let place = arguments
+            .iter()
+            .position(|part| *part == "--max-budget-usd");
+        assert_eq!(arguments[place.unwrap() + 1], "0.10");
+    }
+
+    /// Something that the program started stays in its group, or leaves it, and keeps its
+    /// output open.
+    #[test]
+    fn nothing_stays_behind_and_nobody_waits_for_it() {
+        let _turn = take_turns();
+        let folder = crate::common::folder("process_children");
+        fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("starts-children.sh");
+        for (leaves, start) in [(false, ""), (true, "setsid ")] {
+            let script = format!("#!/bin/sh\n{start}sleep 1000 &\necho $!\necho error >&2\n");
+            fs::write(&program, script).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            fs::set_permissions(&program, mode).unwrap();
+            let process = Process::start(&options(&program, None)).unwrap();
+            let Next::Line(id) = process.next(LAST_OUTPUT) else {
+                panic!("it prints the ID of its child")
+            };
+            let id = Pid::from_raw(id.parse().unwrap()).unwrap();
+            assert!(is_running(id));
+            let start = Instant::now();
+            let how = process.end(Duration::from_secs(60));
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "leaves: {leaves}"
+            );
+            assert!(how.starts_with("exit code 0"), "{how}");
+            if leaves {
+                // Nobody can find it. It is one of this test, so it ends here.
+                kill_process(id, Signal::KILL).unwrap();
+                continue;
+            }
+            assert_eq!(how, "exit code 0: error");
+            while is_running(id) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "it was not killed"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
     /// Starts this test again with false keys, because a test cannot change its own
     /// environment.
     #[test]
@@ -499,6 +586,7 @@ mod tests {
             "CLAUDE_CODE_PROMPT_CACHE_TTL=5m",
             "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0",
             "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
+            "DISABLE_AUTOUPDATER=1",
         ] {
             assert!(
                 text.lines().any(|l| l == line),

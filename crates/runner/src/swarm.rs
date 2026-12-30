@@ -15,8 +15,8 @@ use server::{Server, ask_for_note, go_on, prompt};
 
 use crate::{
     Settings, covered,
-    messages::{self, Answer, Ended, Message, RateLimit, Started},
-    process::{Files, Next, Options, Process, passed_names},
+    messages::{self, Answer, Ended, Message, Problem, RateLimit, Started},
+    process::{Files, LAST_OUTPUT, Next, Options, Process, passed_names},
     progress::{Agent, Pause, Place, Progress},
     tokens::{Comparison, Counter, Wait},
 };
@@ -36,6 +36,14 @@ pub enum Stop {
     Everyone(String),
     /// The run itself answers with an error, so it must be continued from its log.
     Run(String),
+}
+
+impl Stop {
+    /// The end of the budget is no reason to finish a run in which something else is
+    /// wrong.
+    fn is_worse_than(&self, other: &Self) -> bool {
+        *other == Self::BudgetUsed && *self != Self::BudgetUsed
+    }
 }
 
 /// How a process of an agent ended.
@@ -321,6 +329,7 @@ impl<'a, 'm> Swarm<'a, 'm> {
             configuration: &configuration,
             folder: &self.files.empty_folder(),
             cache: self.settings.cache,
+            dollars: self.settings.process_dollars,
         });
         let process = process.map_err(Stop::Everyone)?;
         let mut watcher = Watcher {
@@ -333,6 +342,7 @@ impl<'a, 'm> Swarm<'a, 'm> {
             waiting: BTreeSet::new(),
             has_started: false,
             has_answered: false,
+            has_begun: false,
             limited_until: None,
             last_message: Instant::now(),
             ended: None,
@@ -340,12 +350,17 @@ impl<'a, 'm> Swarm<'a, 'm> {
         // Why it was asked to stop, and until when it can do so by itself.
         let mut stopping: Option<(Result<End, Stop>, Instant)> = None;
         let stop = |why, stopping: &mut Option<_>| {
+            // It must not change the rules any more, also if it ignores the signal.
+            self.server.remove(name);
             process.interrupt();
             *stopping = Some((why, Instant::now() + self.settings.open.stop_time));
         };
         // Claude Code saves the tokens of the session when it ends by itself.
         let mut time_to_end = self.settings.open.stop_time;
+        // Since when the process has ended, while something still holds its output open.
+        let mut ended_at: Option<Instant> = None;
         loop {
+            watcher.has_begun = false;
             let why = match process.next(TICK) {
                 Next::Line(line) => watcher.read(&line).transpose(),
                 // It has said everything, but does not end.
@@ -353,16 +368,32 @@ impl<'a, 'm> Swarm<'a, 'm> {
                     time_to_end = Duration::ZERO;
                     break;
                 }
+                Next::Nothing if process.has_ended() => {
+                    // Its children end too, so its last lines arrive now.
+                    process.kill();
+                    if ended_at.get_or_insert_with(Instant::now).elapsed() >= LAST_OUTPUT {
+                        break;
+                    }
+                    None
+                }
                 Next::Nothing => watcher.is_stuck().map(Ok),
                 Next::End => break,
             };
-            // After the first reason, only the tokens still matter.
-            match &stopping {
-                Some((_, until)) if Instant::now() > *until => {
-                    time_to_end = Duration::ZERO;
-                    break;
+            match &mut stopping {
+                Some((old, until)) => {
+                    // After the first reason, only the tokens still matter, and whether
+                    // something is wrong for everybody.
+                    if let Some(Err(why)) = why
+                        && old.as_ref().err().is_none_or(|old| why.is_worse_than(old))
+                    {
+                        *old = Err(why);
+                    }
+                    // It pays for another answer although it should stop, or it is slow.
+                    if watcher.has_begun || Instant::now() > *until {
+                        time_to_end = Duration::ZERO;
+                        break;
+                    }
                 }
-                Some(_) => {}
                 None => {
                     let why = why.or_else(|| self.must_stop(place, limit).transpose());
                     if let Some(why) = why {
@@ -404,11 +435,14 @@ impl<'a, 'm> Swarm<'a, 'm> {
         self.settings.weights.of(state.progress.tokens(is_counted))
     }
 
-    /// The first reason counts, except that the end of the budget is no reason to finish
-    /// a run in which something else is wrong.
+    /// The first reason counts, unless this one is worse.
     fn stop(&self, stop: Stop) {
         let mut state = self.state();
-        if matches!(state.stop, None | Some(Stop::BudgetUsed)) {
+        if state
+            .stop
+            .as_ref()
+            .is_none_or(|old| stop.is_worse_than(old))
+        {
             state.stop = Some(stop);
         }
         drop(state);
@@ -546,6 +580,8 @@ struct Watcher<'a, 'm> {
     has_started: bool,
     /// The LLM has answered, so the session exists.
     has_answered: bool,
+    /// An answer began since somebody last looked.
+    has_begun: bool,
     /// Milliseconds since 1970, if the last request was refused.
     limited_until: Option<u64>,
     last_message: Instant,
@@ -574,10 +610,12 @@ impl Watcher<'_, '_> {
         }
         let message = match read {
             Ok(message) => message,
-            Err(error) => return Ok(Some(End::Failed(error))),
+            Err(Problem::Unreadable(error)) => return Ok(Some(End::Failed(error))),
+            Err(Problem::Uncounted(error)) => return Err(Stop::Everyone(error)),
         };
         match message {
             Message::Begun { id, tokens } => {
+                self.has_begun = true;
                 let wait = self.counter.begin(&id, tokens, now());
                 if let Some(Wait {
                     milliseconds,
@@ -616,6 +654,11 @@ impl Watcher<'_, '_> {
                     // Otherwise, it would try again by itself.
                     return Ok(Some(End::RateLimit));
                 }
+            }
+            Message::CreditsAreOn => {
+                let reason = "the account has usage credits switched on, and the runner never \
+                              buys anything. Switch them off before you continue the run";
+                return Err(Stop::Everyone(reason.into()));
             }
             Message::Ended(ended) => {
                 let Comparison {

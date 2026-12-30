@@ -50,6 +50,10 @@ pub struct Settings {
     pub budget: f64,
     /// Weighted tokens for each entry. A group has the limits of its entries together.
     pub entry_limit: f64,
+    /// A second limit for each process, which Claude Code itself keeps
+    /// (`--max-budget-usd`). It still works if the runner counts wrongly. Which value is
+    /// right for a real run is not decided.
+    pub process_dollars: Option<f64>,
     /// How many agents work at once.
     pub agents: usize,
     /// If there is none, Claude Code shortens long conversations by itself.
@@ -94,6 +98,7 @@ impl Settings {
             cache: CacheTime::FiveMinutes,
             budget,
             entry_limit,
+            process_dollars: None,
             agents: 4,
             conversation: known.conversation,
             retry_after: Duration::from_secs(15 * 60),
@@ -366,6 +371,7 @@ mod tests {
                 cache: CacheTime::FiveMinutes,
                 budget: 100.0,
                 entry_limit: 10.0,
+                process_dollars: None,
                 agents: 1,
                 conversation: None,
                 retry_after: LONG,
@@ -491,7 +497,9 @@ mod tests {
         const AGENT: &str = "round1-group1-agent1";
         let agent = format!(
             r#"echo '{}'
+            until=$(($(date +%s) + 60))
             while [ ! -e "$steps/ending" ]; do
+                [ "$(date +%s)" -lt "$until" ] || exit 1
                 [ -e "$steps/started" ] || echo '{{"type": "alive"}}'
                 sleep 0.05
             done
@@ -502,7 +510,10 @@ mod tests {
                 "claude_code_version": "1", "tools": ["mcp__vb__wait"],
                 "mcp_servers": [{"name": "vb", "status": "connected"}],
             }),
-            json!({"type": "result", "subtype": "success", "is_error": false, "result": ""}),
+            json!({
+                "type": "result", "subtype": "success", "is_error": false, "result": "",
+                "modelUsage": {"a-model": {"inputTokens": 0, "outputTokens": 0}},
+            }),
         );
         with_job("long_call", |job| {
             let run = new_run(job);
@@ -540,11 +551,14 @@ mod tests {
                     }
                     let configuration = fs::read_to_string(files.configuration(AGENT)).unwrap();
                     let answer = Client::new(&configuration).call("wait", json!({}));
-                    assert_eq!(answer.unwrap(), "done");
-                    work.join().unwrap()
+                    // If the call did not work, the agent does not wait for it.
+                    fs::write(steps.join("ending"), "").unwrap();
+                    (answer, work.join().unwrap())
                 })
             });
-            assert_eq!(result.unwrap(), Ok(()));
+            let (answer, result) = result.unwrap();
+            assert_eq!(answer.unwrap(), "done");
+            assert_eq!(result, Ok(()));
             let events = run.runner_events().unwrap();
             let failed = |event: &&RunnerEvent| matches!(event, RunnerEvent::Failed { .. });
             assert_eq!(events.iter().find(failed), None);

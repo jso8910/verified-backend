@@ -28,7 +28,8 @@ impl Weights {
 const FIVE_MINUTES: u64 = 5 * 60 * 1000;
 const ONE_HOUR: u64 = 60 * 60 * 1000;
 
-/// A guess for text and JSON, rather too few so that the estimate is rather too high.
+/// A guess for text and JSON. For thinking, nobody has measured whether the estimate is too
+/// low: only summaries of it arrive, but all of it is paid.
 const CHARACTERS_PER_TOKEN: u64 = 3;
 
 /// Counts the tokens of one agent, over all processes that continue its session.
@@ -50,7 +51,10 @@ pub struct Counter {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Counted {
+    /// The output is only what the API had counted when the answer began.
     tokens: Tokens,
+    /// The highest exact number that arrived.
+    output: Option<u64>,
     /// How much of an answer arrived that is not complete.
     characters: u64,
 }
@@ -58,8 +62,17 @@ struct Counted {
 impl Counted {
     fn tokens(&self) -> Tokens {
         let estimate = self.characters.div_ceil(CHARACTERS_PER_TOKEN);
+        let exact = self.exact();
         Tokens {
-            output: self.tokens.output.max(estimate),
+            output: exact.output.max(estimate),
+            ..exact
+        }
+    }
+
+    /// What the messages said, so it was surely used. The output can be more.
+    fn exact(&self) -> Tokens {
+        Tokens {
+            output: self.output.unwrap_or(self.tokens.output),
             ..self.tokens
         }
     }
@@ -70,7 +83,7 @@ impl Counted {
 pub struct Comparison {
     pub counted: Tokens,
     pub reported: Tokens,
-    /// Otherwise, only the answers count.
+    /// Otherwise, the last message has less than the answers. It never reduces the count.
     pub is_possible: bool,
 }
 
@@ -98,6 +111,9 @@ impl Counter {
             cached,
             ..
         } = self.before;
+        // Also if all its numbers are 0. Otherwise, its output would go to the last one.
+        self.answers.entry(id.into()).or_default();
+        self.last = id.into();
         self.add(id, tokens);
         self.before.answered_at = now;
         self.before.cached = tokens.cache_read + tokens.cache_write();
@@ -121,7 +137,7 @@ impl Counter {
     /// All output of the last answer until now. This is better than an estimate.
     pub fn output(&mut self, output: u64) {
         if let Some(answer) = self.answers.get_mut(&self.last) {
-            answer.tokens.output = output;
+            answer.output = answer.output.max(Some(output));
             answer.characters = 0;
         }
     }
@@ -151,26 +167,38 @@ impl Counter {
         }
     }
 
+    /// With an estimate for the output of each answer that is not complete.
     fn counted(&self) -> Tokens {
         self.answers.values().map(Counted::tokens).sum()
     }
 
-    /// Corrects the count with the last message of a process. If its numbers cannot be
-    /// right, the count stays as it is.
+    /// Without estimates.
+    fn exact(&self) -> Tokens {
+        self.answers.values().map(Counted::exact).sum()
+    }
+
+    /// Corrects the count with the last message of a process, which can replace estimates.
+    /// Numbers that cannot be right never reduce the count.
     ///
     /// The message includes at least the input of all answers of this process. So what was
     /// saved from earlier processes is the largest possible number that leaves room for it.
     pub fn correct(&mut self, reported: Tokens) -> Comparison {
-        let counted = self.counted();
+        let (counted, exact) = (self.counted(), self.exact());
         let earlier = [self.before.total, self.before.reported, Tokens::default()];
         let new = earlier.into_iter().find_map(|earlier| {
             let known = earlier + counted;
             let new = with_times(reported, known).zip(earlier, u64::saturating_sub);
             includes(reported, known).then_some(new)
         });
-        let is_possible = new.is_some();
-        self.before.total = self.before.total + new.unwrap_or(counted);
-        if is_possible {
+        let is_possible = new.is_some_and(|new| new.output >= exact.output);
+        self.before.total = self.before.total
+            + match new {
+                Some(new) if is_possible => new,
+                // At least the input fits, and can have helper requests.
+                Some(new) => new.zip(counted, u64::max),
+                None => counted,
+            };
+        if new.is_some() {
             self.before.reported = reported;
         }
         self.answers.clear();
@@ -195,7 +223,8 @@ fn with_times(all: Tokens, known: Tokens) -> Tokens {
     }
 }
 
-/// Compares only the input, because the output of an answer that broke off is a guess.
+/// Compares only the input. The output of an answer that broke off is a guess, also in
+/// earlier processes.
 fn includes(all: Tokens, part: Tokens) -> bool {
     all.input >= part.input
         && all.cache_read >= part.cache_read
@@ -326,6 +355,48 @@ mod tests {
             assert_eq!(counter.count().total, tokens(15, 71, 250, 70));
             assert_eq!(counter.count().reported, tokens(10, 70, 100, 50));
         }
+    }
+
+    /// The input fits, so only the output shows that something is wrong.
+    #[test]
+    fn exact_output_never_disappears() {
+        let mut counter = Counter::default();
+        counter.begin("a", tokens(200, 1, 0, 0), 1);
+        counter.output(5000);
+        let comparison = counter.correct(tokens(200, 1, 0, 0));
+        assert!(!comparison.is_possible);
+        assert_eq!(comparison.reported, tokens(200, 1, 0, 0));
+        assert_eq!(counter.count().total, tokens(200, 5000, 0, 0));
+
+        // Only the estimate is above the last message, and it stays if that is wrong.
+        for (output, total, is_possible) in [(5010, 5010, true), (4999, 5100, false)] {
+            let mut counter = Counter::default();
+            counter.begin("a", tokens(1, 1, 0, 0), 1);
+            counter.output(5000);
+            counter.begin("b", tokens(1, 0, 0, 0), 2);
+            counter.part(300);
+            assert_eq!(counter.count().total.output, 5100);
+            // With 7 of a helper request.
+            let comparison = counter.correct(tokens(9, output, 0, 0));
+            assert_eq!(comparison.is_possible, is_possible);
+            assert_eq!(counter.count().total, tokens(9, total, 0, 0));
+        }
+
+        // Also in a session that continues, whose start was correct.
+        let mut counter = second_process();
+        counter.output(40);
+        assert!(!counter.correct(tokens(15, 109, 250, 70)).is_possible);
+        assert_eq!(counter.count().total, tokens(15, 110, 250, 70));
+
+        // A later message never lowers what an earlier one said.
+        let mut counter = Counter::default();
+        counter.begin("a", tokens(1, 1, 0, 0), 1);
+        counter.output(5000);
+        counter.output(0);
+        // And the output of an answer without input belongs to nobody else.
+        counter.begin("b", Tokens::default(), 2);
+        counter.output(30);
+        assert_eq!(counter.count().total.output, 5030);
     }
 
     #[test]

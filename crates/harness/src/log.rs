@@ -155,7 +155,8 @@ pub enum RunnerEvent {
         agent: String,
         counted: Tokens,
         reported: Tokens,
-        /// Otherwise, the last message has less than its answers, and is ignored.
+        /// Otherwise, the last message has less than its answers. It never reduces the
+        /// count.
         is_possible: bool,
     },
     /// The agent sent nothing to the LLM for more than 5 minutes.
