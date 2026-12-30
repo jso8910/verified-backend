@@ -6,7 +6,7 @@
 #   scripts/e2e.sh ISA mc               generate LLVM targets, build them and test their machine code
 #   scripts/e2e.sh ISA required         the same with only the rules that the work list requires
 #
-# mc and required build the targets of all known ISAs at once, so testing the next
+# mc and required build the targets of all public ISAs at once, so testing the next
 # ISA builds nothing. Each has an LLVM build of its own. llvm/README.md and
 # build-llvm.sh explain the build. They wait for their turn, and have a memory
 # limit: see heavy.sh.
@@ -20,6 +20,12 @@ usage() {
     exit 2
 }
 
+# Gate every stage before creating paths, logs or starting the heavy build.
+[[ $# -gt 0 ]] || usage
+if ! cargo run --quiet --package cli -- public-target "$@" >/dev/null 2>&1; then
+    echo "not passed"
+    exit 1
+fi
 [[ $# -eq 2 || ($# -eq 3 && $2 == model && $3 == --update) ]] || usage
 isa=$1 stage=$2 update=${3-}
 
@@ -28,7 +34,6 @@ model)
     expected=crates/cli/expected/$isa.model
     actual=$(mktemp)
     trap 'rm -f "$actual"' EXIT
-    # Also rejects an unknown ISA.
     cargo run --quiet --package cli -- model "$isa" >"$actual"
     if [[ $update ]]; then
         mkdir -p "$(dirname "$expected")"
@@ -49,10 +54,6 @@ mc | required)
     cargo build --quiet --package cli
     vb=${CARGO_TARGET_DIR:-target}/debug/vb
     known=$("$vb" list)
-    grep -qxF -- "$isa" <<<"$known" || {
-        echo "unknown ISA $isa, expected one of:" $known >&2
-        exit 1
-    }
     targets=target/llvm-targets
     build=${VB_BUILD:-$(basename "$PWD")}
     only=()

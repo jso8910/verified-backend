@@ -1,4 +1,6 @@
 //! The targets that the `vb` command knows.
+pub mod unseen;
+
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail, ensure};
@@ -34,17 +36,29 @@ pub fn with_model_within<T>(
     question_limit: Duration,
     action: impl FnOnce(&TargetModel, u16) -> Result<T>,
 ) -> Result<T> {
+    unseen::require_public(unseen::TARGETS, isa)?;
     let mut targets = targets();
     let mut names = targets.iter().map(|(machine, _)| machine.name.as_str());
     let Some(index) = names.position(|known| known == isa) else {
         let names: Vec<_> = targets.iter().map(|(m, _)| m.name.as_str()).collect();
         bail!("unknown ISA {isa}, expected one of: {}", names.join(", "));
     };
+    let (machine, abi) = targets.swap_remove(index);
+    use_model(isa, index, machine, abi, question_limit, action)
+}
+
+fn use_model<T>(
+    isa: &str,
+    index: usize,
+    machine: Machine,
+    abi: Abi,
+    question_limit: Duration,
+    action: impl FnOnce(&TargetModel, u16) -> Result<T>,
+) -> Result<T> {
     ensure!(
         index < MACHINE_NUMBERS,
         "no machine number is left for {isa}"
     );
-    let (machine, abi) = targets.swap_remove(index);
     let number = FIRST_MACHINE_NUMBER + u16::try_from(index)?;
     let model = TargetModel::derive_within(&machine, &abi, question_limit);
     action(&model.map_err(|error| anyhow!("{isa}: {error}"))?, number)

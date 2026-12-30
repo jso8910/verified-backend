@@ -37,7 +37,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Toy ISAs | `crates/toy-isas` | [Toy ISAs](toy-isas.md) | Built |
 | Tests of whole programs | `crates/cli/tests/mc`, `scripts`, `tests` | [Testing](testing.md) | Built |
 
-The command line, `crates/cli`, only connects them. [The README](../README.md#use) shows its commands. A new ISA goes in `targets()` in `crates/cli/src/lib.rs`.
+The command line, `crates/cli`, only connects them. [The README](../README.md#use) shows its commands. A public ISA goes in `targets()` in `crates/cli/src/lib.rs`. The CLI keeps its unseen registry in [the output guard](testing.md#unseen-isas).
 
 ISA specifications, ABIs, the evaluator and the interface to Z3 are in [isa-spec](https://github.com/jso8910/isa-spec), which has documents of its own.
 

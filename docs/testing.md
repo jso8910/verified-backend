@@ -18,6 +18,51 @@ It checks that a generated target makes correct programs. `vb prove` can prove s
 | `scripts/check-llvm-patch.sh NAME` | Tests [the LLVM patch](../llvm/README.md) alone | An LLVM build |
 | `scripts/check-c-tests.sh` | Checks the C test programs themselves, on the host with Clang's sanitizers | Clang |
 
+### Unseen ISAs
+
+The CLI keeps the mark in `crates/cli/src/unseen.rs`. The test registers an
+invented ISA in its own copy of the CLI. The public target list and normal
+model and machine-code checks leave out marked targets.
+
+The CLI checks the arguments before parsing options or opening files. By default,
+a marked command runs in a child with both output streams connected to the null
+device and core dumps disabled. It prints a fixed result from the
+child's exit status, including when the child crashes. For example, a passed
+work-list command means the list was computed. A successful proof establishes
+that a rule is correct in the model. An argument that names a file in an
+`unseen-isa/` directory requires a marked target. The provisional `--show-unseen-details` option prints
+the warning and explains it on both streams before the command runs.
+
+Only the read-only forms of `model`, `check-rules`, `work-list`, and `prove`
+can open a marked target. New commands start in the public dispatcher.
+`generate` refuses a request that includes a marked target before it writes
+any files. The public end-to-end script refuses marked targets before it
+compares models, builds LLVM, or runs tests. Direct machine-code tests also
+refuse them before constructing a model. Generating and running a marked
+target needs an approved location and format for artifacts.
+
+Keep private material in `unseen-isa/` directories. Start every file with the
+warning, using a comment prefix where the file format requires one. The header
+check reads the first line and reports only filenames for missing warnings. It
+checks the fixture directory and checks `docs/unseen-isa` when present.
+
+`.ignore` excludes these directories from ordinary `rg` searches. Git and GNU
+grep need explicit exclusions. From the repository root, use these forms.
+
+```sh
+git grep -e PATTERN -- . ':!docs/unseen-isa' ':(exclude,glob)**/unseen-isa/**'
+grep -r --exclude-dir=unseen-isa -- PATTERN .
+```
+
+Use the same path exclusions for Git history and patch searches. Raw
+`git grep`, raw `grep -r`, explicit file reads, and searches that override
+ignore rules can show private contents. These checks prevent accidental
+disclosure through the supported entry points. They rely on the operating
+system and trusted tools, including `prlimit` from util-linux for quiet
+commands. File permissions, links and copies outside the protected directory,
+and process inspection are outside these checks. A caller such as
+`scripts/quiet.sh` can also display the original command line.
+
 ### Limits for memory and time
 
 A compiler with a mistake can need all memory of the computer, and then Linux may end other programs too. So there are limits for everything heavy:
@@ -109,6 +154,10 @@ The simulator and the ISA specification, except where QEMU or another assembler 
 
 The tests of the tests are:
 
+- `cargo test -p cli --test unseen` checks the fixed output and exit status, the
+  detailed warning, failures and crashes, the folder rules, and the public
+  end-to-end script's early refusal with a stub instead of a build. These are
+  tests of the output guard. They prove no property of an ISA or backend.
 - `scripts/check-c-tests.sh`, which looks for undefined behavior in the C programs.
 - Rules and ISAs that are wrong on purpose, which must be refused, in `cargo test -p rules` and `cargo test -p model`.
 

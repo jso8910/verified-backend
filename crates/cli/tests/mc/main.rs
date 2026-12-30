@@ -30,7 +30,8 @@ struct Target<'a> {
 }
 
 fn with_target(check: impl FnOnce(&Target)) -> Result<()> {
-    let isa = std::env::var("VB_ISA").expect("VB_ISA names the ISA");
+    let isa =
+        std::env::var("VB_ISA").map_err(|_| anyhow::anyhow!("VB_ISA must name a public ISA"))?;
     with_model(&isa, |model, machine_number| {
         check(&Target {
             isa: &isa,

@@ -1,4 +1,4 @@
-//! `vb list` prints the names of the known ISAs.
+//! `vb list` prints the names of the public ISAs.
 //! `vb model <isa>` prints what the generators know about a target.
 //! `vb check-rules <isa> <file>` tests hand-written rules on random inputs.
 //! `vb work-list <isa> <file> [--json]` prints what the rules cover and what they do
@@ -19,7 +19,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use cli::{targets, with_model_within};
+use cli::{
+    targets,
+    unseen::{self, Scope},
+    with_model_within,
+};
 use model::{QUESTION_LIMIT, TargetModel};
 use prover::{Answer, Decision};
 use rules::{
@@ -36,40 +40,72 @@ const USAGE: &str = "usage: vb list\n       \
     vb generate <directory> [--rules <directory> --allow-unproved [--only-required]] <isa>...\n\
     all of them also with --question-seconds <limit>";
 
-fn main() -> Result<()> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let mut arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+pub fn main() -> std::process::ExitCode {
+    unseen::run(unseen::TARGETS, dispatch)
+}
+
+pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
+    let mut arguments = arguments.to_vec();
     let mut question_limit = QUESTION_LIMIT;
     if let Some(index) = arguments.iter().position(|a| *a == "--question-seconds") {
         let end = arguments.len().min(index + 2);
         let limit = arguments.drain(index..end).nth(1);
         question_limit = seconds(limit.unwrap_or_default())?;
     }
+    // Only these read-only forms can open an unseen target. Keep new commands
+    // in the public dispatcher until their file and output effects are checked.
     match arguments[..] {
+        ["model", isa] => scope.with_model(isa, question_limit, |model, _| {
+            write!(std::io::stdout(), "{model}")?;
+            Ok(())
+        }),
+        ["check-rules", isa, file] => scope.with_model(isa, question_limit, |model, _| {
+            check_rules(model, &read(file)?).map_err(|error| anyhow!("{file}: {error}"))
+        }),
+        ["work-list", isa, file] => {
+            print_work_list(
+                scope,
+                isa,
+                file,
+                question_limit,
+                |list| Ok(list.to_string()),
+            )
+        }
+        ["work-list", isa, file, "--json"] => {
+            print_work_list(scope, isa, file, question_limit, |list| {
+                Ok(serde_json::to_string_pretty(list)? + "\n")
+            })
+        }
+        ["prove", isa, file, "--seconds", limit] => {
+            let limit = seconds(limit)?;
+            scope.with_model(isa, question_limit, |model, _| {
+                prove(model, &read(file)?, limit).map_err(|error| anyhow!("{file}: {error}"))
+            })
+        }
+        _ => {
+            scope
+                .require_public_arguments()
+                .context("this command has no protected output workflow")?;
+            dispatch_public(&arguments, question_limit)
+        }
+    }
+}
+
+fn dispatch_public(arguments: &[&str], question_limit: Duration) -> Result<()> {
+    match arguments {
+        // The script checks all of its arguments before constructing paths.
+        ["public-target", isa, ..] => {
+            anyhow::ensure!(
+                targets().iter().any(|(machine, _)| machine.name == *isa),
+                "unknown public ISA"
+            );
+            Ok(())
+        }
         ["list"] => {
             for (machine, _) in targets() {
                 writeln!(std::io::stdout(), "{}", machine.name)?;
             }
             Ok(())
-        }
-        ["model", isa] => with_model_within(isa, question_limit, |model, _| {
-            write!(std::io::stdout(), "{model}")?;
-            Ok(())
-        }),
-        ["check-rules", isa, file] => with_model_within(isa, question_limit, |model, _| {
-            check_rules(model, &read(file)?).map_err(|error| anyhow!("{file}: {error}"))
-        }),
-        ["work-list", isa, file] => {
-            print_work_list(isa, file, question_limit, |list| Ok(list.to_string()))
-        }
-        ["work-list", isa, file, "--json"] => print_work_list(isa, file, question_limit, |list| {
-            Ok(serde_json::to_string_pretty(list)? + "\n")
-        }),
-        ["prove", isa, file, "--seconds", limit] => {
-            let limit = seconds(limit)?;
-            with_model_within(isa, question_limit, |model, _| {
-                prove(model, &read(file)?, limit).map_err(|error| anyhow!("{file}: {error}"))
-            })
         }
         [
             "generate",
@@ -78,7 +114,7 @@ fn main() -> Result<()> {
             rules,
             "--allow-unproved",
             "--only-required",
-            ref isas @ ..,
+            isas @ ..,
         ] if are_names(isas) => generate(directory, Some((rules, true)), isas, question_limit),
         [
             "generate",
@@ -86,12 +122,12 @@ fn main() -> Result<()> {
             "--rules",
             rules,
             "--allow-unproved",
-            ref isas @ ..,
+            isas @ ..,
         ] if are_names(isas) => generate(directory, Some((rules, false)), isas, question_limit),
-        ["generate", _, "--rules", _, ref isas @ ..] if are_names(isas) => {
+        ["generate", _, "--rules", _, isas @ ..] if are_names(isas) => {
             bail!("nothing has proved these rules, so using them needs --allow-unproved")
         }
-        ["generate", directory, ref isas @ ..] if are_names(isas) => {
+        ["generate", directory, isas @ ..] if are_names(isas) => {
             generate(directory, None, isas, question_limit)
         }
         _ => bail!("{USAGE}"),
@@ -113,12 +149,13 @@ fn read(file: &str) -> Result<String> {
 }
 
 fn print_work_list(
+    scope: &Scope<'_>,
     isa: &str,
     file: &str,
     question_limit: Duration,
     print: impl Fn(&WorkList) -> Result<String>,
 ) -> Result<()> {
-    with_model_within(isa, question_limit, |model, _| {
+    scope.with_model(isa, question_limit, |model, _| {
         let text = read(file)?;
         let list = RuleSet::parse(model, &text).and_then(|rules| {
             let mut list = WorkList::new(model, &rules)?;

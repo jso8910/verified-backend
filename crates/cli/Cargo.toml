@@ -33,3 +33,8 @@ isa-testing.workspace = true
 object.workspace = true
 rand.workspace = true
 sim.workspace = true
+
+[[test]]
+name = "unseen"
+path = "tests/unseen.rs"
+harness = false
