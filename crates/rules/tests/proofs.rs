@@ -387,6 +387,27 @@ fn steps_after_a_push() {
     }
 }
 
+/// The question about the stack pointer is only asked with the result there. If the
+/// random tester chose other registers too, it would hardly ever find a wrong step.
+#[test]
+fn the_question_puts_the_result_in_the_stack_pointer() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let text = "select add\n (add $a #c)\n ADDI rd=$dst ra=$a imm=c";
+    let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
+    let sizes = |about: About, name: &str| {
+        let registers = about.registers(&model, rule).unwrap();
+        let mut classes = registers.classes();
+        let (_, class) = classes.find(|(known, _)| *known == name).unwrap();
+        (class.len(), class.contains(&abi.registers.stack_pointer))
+    };
+    assert_eq!(sizes(About::StackPointer, RESULT), (1, true));
+    let (all, can_be_there) = sizes(About::Rule, RESULT);
+    assert!(all > 1 && can_be_there);
+    // The other values stay where they can be.
+    assert_eq!(sizes(About::StackPointer, "a"), sizes(About::Rule, "a"));
+}
+
 /// Whether a result may be in the stack pointer is never a guess.
 #[test]
 fn a_mark_needs_an_answer() {
