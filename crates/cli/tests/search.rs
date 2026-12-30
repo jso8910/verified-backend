@@ -188,14 +188,33 @@ fn instructions_for_one_constant() {
     proves(
         "or1k",
         1,
-        &[(
-            "(and $a #c)",
-            &[
-                "if c == 255; EXTBZ rd=$dst ra=$a",
-                "if c == 65535; EXTHZ rd=$dst ra=$a",
-            ],
-        )],
+        &[
+            (
+                "(and $a #c)",
+                &[
+                    "if c == 255; EXTBZ rd=$dst ra=$a",
+                    "if c == 65535; EXTHZ rd=$dst ra=$a",
+                ],
+            ),
+            // It has no result for large distances, which must not count against a rule.
+            ("(shl #c $a)", &["if c == 0; XOR rd=$dst ra=$a rb=$a"]),
+        ],
     );
+}
+
+/// The result says where the search for constants stopped early.
+#[test]
+fn more_constants_than_the_search_looks_for() {
+    with_model("or1k", |model, _| {
+        let mut wanted = patterns();
+        wanted.retain(|p| p.node.text(model) == "(eq $a #c)");
+        let (found, _) = find_and_measure(model, &wanted, 1, LIMIT).unwrap();
+        let expected = "SUB, XOR for more than 4 constants of (eq $a #c)";
+        assert_eq!(found.left_out, [expected]);
+        assert!(found.to_string().contains(expected));
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// Pairs on ISAs with different instructions: a value, flags, and parts of a constant.
