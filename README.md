@@ -8,11 +8,11 @@ Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code 
 
 - **The deterministic parts:** `vb generate` writes complete LLVM targets for RV32IM, ARM7TDMI, OpenRISC, Lanai and four toy ISAs. Their compilers pass [many tests](#what-is-tested). Their rules are hand-written, and most tests use them without asking for proofs.
 - **The prover** decides with Z3 whether a rule is right for all inputs.
-- **Most of the harness in which an LLM writes rules.** An LLM has used it only in [two small tests](docs/harnesses.md#the-first-runs-with-a-real-llm): Haiku 5.5 wrote proved rules for `add` and `sub` on a toy ISA.
+- **Most of the harness in which an LLM writes rules.** In [a practice run](docs/harnesses.md#the-practice-run), Haiku 5.5 wrote proved rules for everything that a small toy ISA needs, and the compiler with these rules passed our tests. It has not been tried on a real ISA.
 
 What is missing:
 
-- A backend whose rules an LLM wrote. No run has covered a whole ISA yet.
+- A backend for a real ISA whose rules an LLM wrote.
 - Some tools for agents, such as running instructions on given values, and proofs in several steps.
 - The harness that makes the generated code faster.
 

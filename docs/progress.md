@@ -13,7 +13,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 are merged.
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
 - **The first small test with a real LLM is done** (30 December 2026, 4:28): [both tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm), for 2.3 cents together. The harness (B2, B4, B5) is merged, [#46](https://github.com/jso8910/verified-backend/pull/46). Another run needs the designer's own message. Most questions from the tests [are decided](decisions.md#the-runner), and not built yet.
-- **[The practice run with Haiku](next-steps.md#stages) was started** on 30 December 2026 at 13:03, with ten entries for each agent (Q224, Q250). It is the only one allowed. Its log is `~/Research/compiler/vb-runs/practice-1` on the designer's computer.
+- **[The practice run with Haiku](harnesses.md#the-practice-run) is done** (30 December 2026, 13:03, Q224): all 54 required entries of `toymin` are covered, for 5.3 cents, and the compiler with these rules passes `mc`. Its log and rules are in `~/Research/compiler/vb-runs/practice-1` on the designer's computer. Another run needs the designer's own message. [Six small changes](decisions.md#details-of-the-selection-harness) follow from it (Q258).
 - **Waiting for a merge:**
   - **The joint version for the end of phase A** (branch `joint-a`): #51 and #52, #38 with the clear errors, [random mixes](https://github.com/jso8910/verified-backend/pull/57), the random tester, registers that never change, narrow conditions, [the count of values in frames](https://github.com/jso8910/verified-backend/pull/55) and the stored proofs. All are built, and are being reviewed or corrected. Then one test on all eight ISAs.
 - **Being built for phase B:** the search with ARM and larger patterns (`pair-search`), whole numbers for [the steps in proofs](harnesses.md#intermediate-steps) ([#59](https://github.com/jso8910/verified-backend/pull/59)), the first attacks on the harness ([#63](https://github.com/jso8910/verified-backend/pull/63)), `run` for agents (B12), and the list of benchmark programs (B6). B1 starts after the joint version.
@@ -1059,6 +1059,7 @@ In the order in which the designer made them, since this work began:
   - Q255: [four details of the limits for agents](decisions.md#attacks-on-the-harness)
   - Q256: [when the random tester stops](decisions.md#random-inputs-for-narrow-conditions) for a narrow condition
   - Q257: [a number inside a name](decisions.md#a-number-inside-a-name)
+- 30 December 2026: Q258: [what changes after the practice run](decisions.md#details-of-the-selection-harness). Passed on by vb-advisor: "ok 4 and 6 sound good"
 
 ## 5. Merged pull requests
 
