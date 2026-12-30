@@ -1,6 +1,7 @@
 //! Tests the choice of the hidden half, only with invented groups.
 use std::{
     fs::{self, Permissions},
+    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
@@ -10,7 +11,7 @@ use cli::benchmark::read;
 
 #[path = "../examples/hidden-half/choose.rs"]
 mod choose;
-use choose::{RANDOM_BYTES, once, pairs, split};
+use choose::{RANDOM_BYTES, create_locked, once, pairs, split};
 
 /// Four integer groups and one that is left over, three with floating point, two that
 /// have only long programs, and one that is too short.
@@ -76,12 +77,27 @@ fn files(name: &str) -> (PathBuf, PathBuf) {
     (folder.join("secret/half.txt"), folder.join("half.sha256"))
 }
 
+fn has_no_permissions(path: &Path) -> bool {
+    path.metadata().unwrap().permissions().mode() & 0o777 == 0
+}
+
 /// Reads the secret file, which needs a permission first.
 fn unlock(secret: &Path) -> String {
-    let mode = secret.metadata().unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0);
+    assert!(has_no_permissions(secret));
     fs::set_permissions(secret, Permissions::from_mode(0o400)).unwrap();
     fs::read_to_string(secret).unwrap()
+}
+
+/// If the script is stopped while it writes, nobody can read what is there.
+#[test]
+fn the_secret_file_is_locked_before_it_has_any_text() {
+    let (_, path) = files("locked");
+    let mut file = create_locked(&path).unwrap();
+    assert!(has_no_permissions(&path));
+    file.write_all(b"text").unwrap();
+    assert!(has_no_permissions(&path));
+    assert_eq!(unlock(&path), "text");
+    assert!(create_locked(&path).is_err());
 }
 
 #[test]

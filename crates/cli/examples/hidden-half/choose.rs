@@ -1,8 +1,8 @@
 //! The choice of the hidden half. No error may say anything about the result.
 use std::{
-    fs::{self, File, OpenOptions, Permissions},
-    io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -88,9 +88,7 @@ pub fn once(list: &str, secret: &Path, hash: &Path, random: &[u8; RANDOM_BYTES])
     let folder = secret.parent().context("no folder for the secret file")?;
     fs::create_dir_all(folder)?;
     let mut hash_file = File::create_new(hash)?;
-    let mut options = OpenOptions::new();
-    let options = options.write(true).create_new(true).mode(0o600);
-    let mut secret_file = options.open(secret)?;
+    let mut secret_file = create_locked(secret)?;
 
     let (seed, unguessable) = random.split_at(SEED_BYTES);
     let [hidden, visible] = split(&pairs, seed).map(|names| names.join("\n"));
@@ -102,13 +100,24 @@ pub fn once(list: &str, secret: &Path, hash: &Path, random: &[u8; RANDOM_BYTES])
         hexadecimal(unguessable),
     );
     secret_file.write_all(text.as_bytes())?;
-    // Nobody opens the file by accident: this needs `chmod` first.
-    secret_file.set_permissions(Permissions::from_mode(0))?;
     secret_file.sync_all()?;
     // The format of `sha256sum --check`.
     let name = secret.file_name().context("no name")?.display();
     writeln!(hash_file, "{}  {name}", hexadecimal(&Sha256::digest(&text)))?;
-    Ok(hash_file.sync_all()?)
+    hash_file.sync_all()?;
+    // The names of new files are in their folders.
+    for path in [secret, hash] {
+        File::open(path.parent().context("no folder")?)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// A new file that nobody can open without `chmod`, so also not by accident. It has no
+/// permissions from the first moment, because the script can be stopped while it writes.
+/// Only the file that this returns can be written.
+pub fn create_locked(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).mode(0).open(path)
 }
 
 fn hexadecimal(bytes: &[u8]) -> String {
