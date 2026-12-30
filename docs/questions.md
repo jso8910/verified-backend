@@ -65,7 +65,7 @@ If the solver gave two opposite answers about a rule, the file with its stored p
 
 **Recommendation:** a. A contradiction means that something is wrong with the prover or the solver, and `cargo test` is what everybody runs.
 
-### Q255: three details of the limits for agents
+### Q255: four details of the limits for agents
 
 **Waits for it:** the end of [the first attacks](https://github.com/jso8910/verified-backend/pull/63), from about 13:00 on 30 December.
 
@@ -74,7 +74,9 @@ If the solver gave two opposite answers about a rule, the file with its stored p
 
 3. **The name of the tool that an agent calls.** You decided that all arguments of a call together have at most 128 KiB (Q242), and did not mention the name. An unknown name of up to 4 MiB therefore goes into the log. (a) The name counts for the 128 KiB too. (b) It gets a limit of its own, such as 100 characters.
 
-**Recommendation:** 1 b, because it is simple, and nobody writes such an attempt except as an attack. 2 a, because nobody can tell them from a normal space. 3 a, because it needs no second limit.
+4. **Many outdated rules in one call.** If a replacement names a rule that changed in the meantime, the tool refuses it and shows the new version, as you decided. With 40 different long rules, a call of 1,107 bytes gets an answer of 804,721 bytes (the reviewer tried it). (a) The new versions are shown up to 100,000 characters together, like the attempts in `work_list`, and the other rules are only named. (b) At most a few, such as 5, are shown.
+
+**Recommendation:** 1 b, because it is simple, and nobody writes such an attempt except as an attack. 2 a, because nobody can tell them from a normal space. 3 a, because it needs no second limit. 4 a, because the limit exists already.
 
 ### Q256: when does the random tester stop for a narrow condition?
 
