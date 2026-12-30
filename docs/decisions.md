@@ -506,7 +506,7 @@ The generator is tested on toy ISAs, RV32IM, ARM32, OpenRISC 1000 and Lanai.
 - PC-relative jumps are preferred to jumps to an absolute address, whose reach depends on where the program is loaded.
 - Where several instructions fit a role such as jump or return, the generators use the one that reaches furthest, then the shortest, then the one with the fewest operands.
 - A branch may write the address after it when it is not taken. That counts as not jumping.
-- A solver query that takes longer than 5 seconds is an error. The model never depends on the speed of the computer.
+- **A question to the solver without an answer in time is an error,** so the generated compiler never depends on the speed of the computer. The limit was 5 seconds. The designer raised it on 29 December 2026: 60 seconds, as a setting, also for the questions which rules apply for which constants. The error says that the time ran out, and names the question. The reason: a test of the work list failed once on a busy computer and then passed three times. This limit is the probable cause, but that is not proved.
 
 ## Code generation †
 
