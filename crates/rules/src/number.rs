@@ -1,5 +1,5 @@
 //! Calculations with a rule's constants.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use isa_spec::instruction_semantics::{
     Expr, add, and_expr, arithmetic_shift_right, bool_const, constant, equal, extract, mul,
@@ -121,13 +121,18 @@ impl Number {
 
     /// Whether it depends on a constant of the program.
     pub(crate) fn has_constants(&self) -> bool {
+        !self.constants().is_empty()
+    }
+
+    /// The names of its constants.
+    pub(crate) fn constants(&self) -> BTreeSet<&str> {
         match self {
-            Self::Literal(_) => false,
-            Self::Constant(_) => true,
+            Self::Literal(_) => BTreeSet::new(),
+            Self::Constant(name) => BTreeSet::from([&**name]),
             Self::Negate(number) | Self::Not(number) | Self::Extend { number, .. } => {
-                number.has_constants()
+                number.constants()
             }
-            Self::Binary(_, a, b) => a.has_constants() || b.has_constants(),
+            Self::Binary(_, a, b) => a.constants().into_iter().chain(b.constants()).collect(),
         }
     }
 

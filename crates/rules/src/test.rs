@@ -2,6 +2,8 @@
 //!
 //! This finds mistakes in rules. It proves nothing, so a rule that passes is
 //! still unproved.
+pub mod given;
+
 use std::{
     cell::RefCell,
     cmp::Reverse,
@@ -979,10 +981,6 @@ impl Run<'_> {
         for role in &self.model.abi.registers.roles {
             places.push((Place::Fixed(role.register), get(&state, role.register)));
         }
-        let held = |places: &[(Place, u32)], place: &Place| {
-            let known = places.iter().rev().find(|(known, _)| known == place);
-            known.map(|(_, value)| *value)
-        };
         let mut loads = vec![];
         let mut stores = vec![];
         let mut target = None;
@@ -991,7 +989,6 @@ impl Run<'_> {
         let is_branch = matches!(pattern.outcome, Outcome::Branch(_));
         for (position, index) in self.order.clone().into_iter().enumerate() {
             let step = &steps[index];
-            let form = &self.model.syntax.forms[step.form];
             let facts = &self.model.instructions[step.form];
             let own = self.case.placements[index].address;
             if let (Some(compiler), Chosen::ForEachOperand(all)) =
@@ -1002,90 +999,15 @@ impl Run<'_> {
                 all[index] =
                     chosen.ok_or_else(|| Stop::Skip("too few registers are free".into()))?;
             }
-            // LLVM copies an input whose output is in another register. An output
-            // can be in the register of another one's input.
-            let mut copies = vec![];
-            let mut may_change = vec![];
-            let registers = self.registers(index);
-            let word = self.encode(index, &numbers[index], &registers)?;
-            for (operand, register) in step.operands.iter().zip(&registers) {
-                let (Operand::Register { input, output }, Some(register)) = (operand, register)
-                else {
-                    continue;
-                };
-                may_change.extend(output.as_ref().map(|_| *register));
-                if let Some(input) = input {
-                    let value = match (&self.case.registers, held(&places, input), input) {
-                        (Chosen::ForEachValue(assignment), ..) => {
-                            get(&state, self::register(assignment, input))
-                        }
-                        (_, value, _) => value.expect("rules are checked before"),
-                    };
-                    copies.push((*register, value));
-                    // If the instruction only reads the stack pointer, the value is
-                    // there already.
-                    if output.is_some() && *register == sp {
-                        self.stack_pointer.push(value);
-                    }
-                }
-            }
-            if let Chosen::ForEachOperand(_) = self.case.registers {
-                let implicit = facts.implicit.iter();
-                for (register, _) in implicit.filter(|(_, access)| access.needs_old_value()) {
-                    let value = held(&places, &Place::Fixed(*register));
-                    copies.extend(value.map(|value| (*register, value)));
-                }
-            }
-            // A copy to a register that is always 0 changes nothing.
-            let is_constant = |r| self.model.abi.registers.constant(r).is_some();
-            copies.retain(|(register, _)| !is_constant(*register));
-            for (register, value) in copies {
-                set(&mut state, register, value);
-            }
-            let written = facts.implicit.iter();
-            let written = written.filter(|(_, access)| access.write != Write::Never);
-            let written: Vec<_> = written.map(|(register, _)| *register).collect();
-            may_change.extend(&written);
-
-            // A linker can turn the instruction into one of another form.
-            let bits = word_to_bits(word.into(), form.pattern.len());
-            let decoded = self.decoder.decode(&bits).ok_or_else(|| {
-                let name = &form.form.name;
-                Stop::Mistake(format!(
-                    "`{name}`: {word:#x} is not an instruction, for {}",
-                    self.inputs()
-                ))
-            })?;
-            let prepared = PreparedInstruction::for_machine(&decoded, machine);
-            let prepared = prepared.map_err(|e| e.to_string())?;
-            set(&mut state, pc, own);
-            let convention = PcConvention {
-                read_offset: machine.pc_read_offset,
-                instruction_bytes: facts.size.into(),
-            };
-            let text = || format!("`{}` for {}", form.form.name, self.inputs());
-            // The behavior of the pattern is defined for these inputs.
-            let failed = |error: EvalError| {
-                let message = format!("{}: {error}", text());
-                match is_mistake_of_rule(&error) {
-                    true => Stop::Mistake(message),
-                    false => Stop::Error(message),
-                }
-            };
-            let undefined = convention.undefined(&prepared, &state);
-            if let Some(reason) = undefined.map_err(failed)? {
-                let mistake = format!("the manual does not define {} if {reason}", text());
-                return Err(Stop::Mistake(mistake));
-            }
-            let mut watched = Watched::new(&mut state);
-            target = convention.step(&prepared, &mut watched).map_err(failed)?;
-            let Watched {
-                registers: changed,
-                accesses,
-                ..
-            } = watched;
-            for selector in changed {
-                let known = may_change.iter().any(|r| self::selector(*r) == selector);
+            let ran = self.step(index, &numbers[index], &mut state, &mut places);
+            let ran = ran.map_err(|error| self.failed(step, error))?;
+            target = ran.target;
+            self.stack_pointer.extend(ran.stack_pointer);
+            for selector in ran.changed {
+                let known = ran
+                    .may_change
+                    .iter()
+                    .any(|r| self::selector(*r) == selector);
                 // Every step also writes the PC, which `target` is about.
                 if !known && selector != self::selector(pc) {
                     let mut all = machine.isa.registers.iter();
@@ -1094,29 +1016,12 @@ impl Run<'_> {
                     problems.push(format!("it changed {name}"));
                 }
             }
-            if may_change.contains(&sp) {
-                self.stack_pointer.push(get(&state, sp));
-            }
-            // An instruction loads once, however often its effects use the value.
-            let mut accesses = accesses.into_inner();
-            accesses.sort_unstable();
-            accesses.dedup_by(|a, b| a == b && !a.2);
-            for (address, bytes, is_store) in accesses {
+            for (address, bytes, is_store) in ran.accesses {
                 match is_store {
                     true => stores.push((address, bytes)),
                     false if pools.contains(&(index, address)) && bytes == 4 => {}
                     false => loads.push((address, bytes)),
                 }
-            }
-            for (operand, register) in step.operands.iter().zip(&registers) {
-                if let (Operand::Register { output, .. }, Some(register)) = (operand, register)
-                    && let Some(output) = output
-                {
-                    places.push((output.clone(), get(&state, *register)));
-                }
-            }
-            for register in written {
-                places.push((Place::Fixed(register), get(&state, register)));
             }
 
             let next = own.wrapping_add(facts.size.into());
@@ -1168,6 +1073,142 @@ impl Run<'_> {
                 }
             }
         })
+    }
+
+    /// Runs the instruction with this position in the rule. `places` is what each place
+    /// holds, if the compiler moves values between instructions.
+    fn step<S: State>(
+        &self,
+        index: usize,
+        numbers: &Numbers,
+        state: &mut S,
+        places: &mut Vec<(Place, u32)>,
+    ) -> Result<Ran, NotRun> {
+        let step = &self.rule.steps()[index];
+        let form = &self.model.syntax.forms[step.form];
+        let facts = &self.model.instructions[step.form];
+        let machine = self.model.machine;
+        let pc = machine.isa.pc;
+        let sp = self.model.abi.registers.stack_pointer;
+        let own = self.case.placements[index].address;
+        let mut stack_pointer = vec![];
+        // LLVM copies an input whose output is in another register. An output
+        // can be in the register of another one's input.
+        let mut copies = vec![];
+        let mut may_change = vec![];
+        let registers = self.registers(index);
+        let word = self
+            .encode(index, numbers, &registers)
+            .map_err(NotRun::Stopped)?;
+        for (operand, register) in step.operands.iter().zip(&registers) {
+            let (Operand::Register { input, output }, Some(register)) = (operand, register) else {
+                continue;
+            };
+            may_change.extend(output.as_ref().map(|_| *register));
+            if let Some(input) = input {
+                let value = match (&self.case.registers, held(places, input), input) {
+                    (Chosen::ForEachValue(assignment), ..) => {
+                        get(state, self::register(assignment, input))
+                    }
+                    (_, value, _) => value.expect("rules are checked before"),
+                };
+                copies.push((*register, value));
+                // If the instruction only reads the stack pointer, the value is
+                // there already.
+                if output.is_some() && *register == sp {
+                    stack_pointer.push(value);
+                }
+            }
+        }
+        if let Chosen::ForEachOperand(_) = self.case.registers {
+            let implicit = facts.implicit.iter();
+            for (register, _) in implicit.filter(|(_, access)| access.needs_old_value()) {
+                let value = held(places, &Place::Fixed(*register));
+                copies.extend(value.map(|value| (*register, value)));
+            }
+        }
+        // A copy to a register that is always 0 changes nothing.
+        let is_constant = |r| self.model.abi.registers.constant(r).is_some();
+        copies.retain(|(register, _)| !is_constant(*register));
+        for (register, value) in copies {
+            set(state, register, value);
+        }
+        let written = facts.implicit.iter();
+        let written = written.filter(|(_, access)| access.write != Write::Never);
+        let written: Vec<_> = written.map(|(register, _)| *register).collect();
+        may_change.extend(&written);
+
+        // A linker can turn the instruction into one of another form.
+        let bits = word_to_bits(word.into(), form.pattern.len());
+        let decoded = self
+            .decoder
+            .decode(&bits)
+            .ok_or(NotRun::NoInstruction(word))?;
+        let prepared = PreparedInstruction::for_machine(&decoded, machine);
+        let prepared = prepared.map_err(|e| NotRun::Stopped(e.to_string().into()))?;
+        set(state, pc, own);
+        let convention = PcConvention {
+            read_offset: machine.pc_read_offset,
+            instruction_bytes: facts.size.into(),
+        };
+        let undefined = convention.undefined(&prepared, state);
+        if let Some(reason) = undefined.map_err(NotRun::Failed)? {
+            return Err(NotRun::Undefined(reason));
+        }
+        let mut watched = Watched::new(state);
+        let target = convention.step(&prepared, &mut watched);
+        let target = target.map_err(NotRun::Failed)?;
+        let Watched {
+            registers: changed,
+            accesses,
+            ..
+        } = watched;
+        if may_change.contains(&sp) {
+            stack_pointer.push(get(state, sp));
+        }
+        // An instruction loads once, however often its effects use the value.
+        let mut accesses = accesses.into_inner();
+        accesses.sort_unstable();
+        accesses.dedup_by(|a, b| a == b && !a.2);
+        for (operand, register) in step.operands.iter().zip(&registers) {
+            if let (Operand::Register { output, .. }, Some(register)) = (operand, register)
+                && let Some(output) = output
+            {
+                places.push((output.clone(), get(state, *register)));
+            }
+        }
+        for register in written {
+            places.push((Place::Fixed(register), get(state, register)));
+        }
+
+        Ok(Ran {
+            changed,
+            may_change,
+            accesses,
+            target,
+            stack_pointer,
+        })
+    }
+
+    /// Why a rule is wrong if one of its instructions cannot run. The behavior of the
+    /// pattern is defined for these inputs.
+    fn failed(&self, step: &Step, error: NotRun) -> Stop {
+        let name = &self.model.syntax.forms[step.form].form.name;
+        let text = || format!("`{name}` for {}", self.inputs());
+        match error {
+            NotRun::NoInstruction(word) => Stop::Mistake(format!(
+                "`{name}`: {word:#x} is not an instruction, for {}",
+                self.inputs()
+            )),
+            NotRun::Undefined(reason) => {
+                Stop::Mistake(format!("the manual does not define {} if {reason}", text()))
+            }
+            NotRun::Failed(error) => match is_mistake_of_rule(&error) {
+                true => Stop::Mistake(format!("{}: {error}", text())),
+                false => Stop::Error(format!("{}: {error}", text())),
+            },
+            NotRun::Stopped(stop) => stop,
+        }
     }
 
     /// The register of each operand of an instruction, `None` for all others.
@@ -1385,18 +1426,48 @@ impl Source for Run<'_> {
     }
 }
 
+/// What one instruction did.
+struct Ran {
+    /// The registers that it wrote.
+    changed: Vec<BitWord>,
+    /// Those that it writes according to its operands and the model.
+    may_change: Vec<ArchitecturalRegister>,
+    accesses: Vec<Seen>,
+    /// The address that it wrote to the PC.
+    target: Option<u128>,
+    /// The values that the stack pointer got, one after the other.
+    stack_pointer: Vec<u32>,
+}
+
+/// Why an instruction did not run.
+enum NotRun {
+    /// Its encoding is not an instruction.
+    NoInstruction(u64),
+    /// The manual does not define it if this is so.
+    Undefined(String),
+    Failed(EvalError),
+    /// It cannot be encoded, or the tester could not calculate something.
+    Stopped(Stop),
+}
+
+/// The last value that a place got.
+fn held(places: &[(Place, u32)], place: &Place) -> Option<u32> {
+    let known = places.iter().rev().find(|(known, _)| known == place);
+    known.map(|(_, value)| *value)
+}
+
 /// An access with its address, its bytes, and whether it is a store.
 type Seen = (u32, u16, bool);
 
 /// A state that remembers what one instruction does to it.
-struct Watched<'s> {
-    state: &'s mut MachineState,
+struct Watched<'s, S> {
+    state: &'s mut S,
     registers: Vec<BitWord>,
     accesses: RefCell<Vec<Seen>>,
 }
 
-impl<'s> Watched<'s> {
-    fn new(state: &'s mut MachineState) -> Self {
+impl<'s, S> Watched<'s, S> {
+    fn new(state: &'s mut S) -> Self {
         Self {
             state,
             registers: vec![],
@@ -1405,7 +1476,7 @@ impl<'s> Watched<'s> {
     }
 }
 
-impl ReadState for Watched<'_> {
+impl<S: State> ReadState for Watched<'_, S> {
     fn read_register(&self, selector: BitWord) -> Result<BitWord, Fault> {
         self.state.read_register(selector)
     }
@@ -1433,7 +1504,7 @@ impl ReadState for Watched<'_> {
     }
 }
 
-impl State for Watched<'_> {
+impl<S: State> State for Watched<'_, S> {
     fn write_register(&mut self, selector: BitWord, value: BitWord) {
         self.registers.push(selector);
         self.state.write_register(selector, value);
@@ -1540,12 +1611,12 @@ pub fn is_mistake_of_rule(error: &EvalError) -> bool {
     )
 }
 
-fn set(state: &mut MachineState, register: ArchitecturalRegister, value: u32) {
+fn set(state: &mut impl State, register: ArchitecturalRegister, value: u32) {
     let value = BitWord::new(value.into(), register.width.into());
     state.write_register(selector(register), value);
 }
 
-fn get(state: &MachineState, register: ArchitecturalRegister) -> u32 {
+fn get(state: &impl ReadState, register: ArchitecturalRegister) -> u32 {
     let value = state.read_register(selector(register));
     value.expect("every register has a value").value as u32
 }

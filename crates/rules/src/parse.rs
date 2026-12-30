@@ -55,6 +55,15 @@ pub fn lines(text: &str) -> Result<Vec<Line>, String> {
     Ok(lines)
 }
 
+/// Instructions without a rule around them, written as in a rule.
+pub fn steps(model: &TargetModel, text: &str) -> Result<Vec<Step>, String> {
+    let lines = lines(text)?;
+    let steps = lines
+        .iter()
+        .map(|line| read(model, "instructions", line, |parser| parser.step()));
+    steps.collect()
+}
+
 /// Rules with the line where each starts.
 pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, String> {
     let lines = lines(text)?;
