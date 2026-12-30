@@ -85,7 +85,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 A rule is named by its name and a number, which is the line of the call that added it. So an old number never names a newer rule with the same name.
 
-**`find_instructions`** searches by a part of the name, an operation such as `+` or `load8`, the kinds of all operands, and changed registers and flags. `crates/model/src/meaning.rs` writes the meaning, such as `$rd = $ra + imm`, and every answer explains the notation. What it cannot express is listed: today only the new value of the base register in 16 forms of ARM's `LDM`, and effects that the ISA specification itself only describes in words.
+**`find_instructions`** searches by a part of the name, an operation such as `+` or `load8`, the kinds of all operands, and changed registers and flags. `crates/model/src/meaning.rs` writes the meaning, such as `$rd = $ra + imm`, and every answer explains the notation. It shows the operands as a rule writes them, such as `imm: from 0 to 0xffff, or reloc("%hi", @s)` or `cond: one of eq (0), ne (1)`. What it cannot express is listed: today only the new value of the base register in 16 forms of ARM's `LDM`, and effects that the ISA specification itself only describes in words.
 
 **The end:** `Run::finish` proves all rules again and writes `rules/ISA/RUN/ISA.rules`. If required entries are missing, `INCOMPLETE.txt` beside it lists them.
 

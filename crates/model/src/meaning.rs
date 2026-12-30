@@ -19,7 +19,8 @@ use isa_spec::{
 use crate::{
     TargetModel,
     context::{Context, constant_value, negate, number, visit},
-    form::{Resolved, resolve},
+    form::{Resolved, is_allowed, resolve},
+    pool_address,
 };
 
 /// For whoever reads a [`Meaning`].
@@ -33,7 +34,11 @@ A shift by 64 or more gives 0, or -1 for `>>` of a negative number. `select(c, a
 `c` is not 0, else `b`. `rotr`, `ctpop`, `divu` and `remu` are the operations of rules, but \
 `divu(a, 0)` is -1 and `remu(a, 0)` is `a`. `is($rd, r1)` is 1 if both are the same register, \
 whatever its value is. A write to a register that never changes does nothing. On the right, `pc` is the address of the \
-instruction. On the left, it is the one of the next instruction.";
+instruction. On the left, it is the one of the next instruction. \
+Some operands have names, such as `eq (0)`: a rule writes `eq`, and the effects use 0. \
+Instead of a number, some operands can be an address, which the linker fills in: `@s` is the \
+symbol or label `@s` of the pattern, `reloc(\"%hi\", @s)` the part of it that this relocation \
+stores, and `pool(c)` or `pool(@s)` a word near the code with this value.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Meaning {
@@ -331,11 +336,9 @@ impl Writer<'_> {
     /// One line for each operand, and for each pair of registers that must differ.
     fn operand_texts(&self, form: usize) -> Vec<String> {
         let facts = &self.model.instructions[form];
-        let texts = self
-            .operands
-            .iter()
-            .zip(&facts.operands)
-            .map(|(resolved, facts)| {
+        let syntax = &self.model.syntax.forms[form];
+        let texts = self.operands.iter().zip(&facts.operands).enumerate().map(
+            |(index, (resolved, facts))| {
                 let operand = &resolved.operand;
                 let mut text = match &operand.kind {
                     OperandKind::Register => {
@@ -344,30 +347,61 @@ impl Writer<'_> {
                     }
                     OperandKind::RegisterList => {
                         let names = self.model.named(&facts.registers);
-                        format!("{}: a set of registers with the bits {names}", operand.name)
+                        format!(
+                            "{}: a set of registers with the bits {names}, which no rule can write",
+                            operand.name
+                        )
                     }
                     OperandKind::Names(names) => {
+                        let is_allowed = is_allowed(syntax, index);
                         let names = names
                             .iter()
-                            .map(|(value, name)| format!("{value}=`{name}`"));
+                            .filter(|(value, _)| is_allowed((*value).into()));
+                        let names =
+                            names.map(|(value, name)| format!("{} ({value})", written(name)));
                         let names: Vec<_> = names.collect();
                         format!("{}: one of {}", operand.name, names.join(", "))
                     }
-                    _ => format!("{}: {}", operand.name, numbers(resolved)),
+                    _ => format!(
+                        "{}: {}",
+                        operand.name,
+                        numbers(resolved, is_allowed(syntax, index))
+                    ),
                 };
-                if !facts.relocations.is_empty() {
-                    let all = &self.model.abi.elf.relocations;
-                    let names = facts.relocations.iter().map(|&index| &*all[index].name);
-                    text += &format!("; relocations {}", names.collect::<Vec<_>>().join(", "));
+                let addresses = self.addresses(form, index);
+                if !addresses.is_empty() {
+                    text += &format!(", or {}", addresses.join(", "));
                 }
                 text
-            });
+            },
+        );
         let distinct = &self.model.syntax.forms[form].distinct;
         let distinct = distinct.iter().map(|pair| {
             let [a, b] = pair.map(|index| &self.operands[index].operand.name);
             format!("${a} and ${b} must be different registers")
         });
         texts.chain(distinct).collect()
+    }
+
+    /// What a rule can write for an operand instead of a number, so that the linker fills
+    /// it in.
+    fn addresses(&self, form: usize, operand: usize) -> Vec<String> {
+        let relocations = &self.model.instructions[form].operands[operand].relocations;
+        let mut texts = vec![];
+        for index in relocations {
+            let text = match &self.model.abi.elf.relocations[*index].operator {
+                Some(operator) => format!("reloc(\"{operator}\", @s)"),
+                None => "@s".into(),
+            };
+            // Several relocations can have the same operator.
+            if !texts.contains(&text) {
+                texts.push(text);
+            }
+        }
+        if pool_address(self.model, form, operand).is_some() {
+            texts.extend(["pool(c)".into(), "pool(@s)".into()]);
+        }
+        texts
     }
 
     fn effect(&self, effect: &Effect) -> Result<Shows, Missing> {
@@ -1062,11 +1096,23 @@ fn reads(expr: &Expr, selector: &Expr) -> bool {
     }
 }
 
+/// A name of an operand as in a rule.
+fn written(name: &str) -> String {
+    let is_word = |c: char| c.is_ascii_lowercase() || c == '_';
+    match !name.is_empty() && name.chars().all(is_word) {
+        true => name.into(),
+        false => format!("\"{name}\""),
+    }
+}
+
+/// So many numbers that an operand cannot be are listed.
+const FEW: usize = 4;
+
 /// The numbers that a rule can write for an operand.
-fn numbers(resolved: &ResolvedOperand) -> String {
+fn numbers(resolved: &ResolvedOperand, is_allowed: impl Fn(u64) -> bool) -> String {
     let operand = &resolved.operand;
     let bits = resolved.bits.len();
-    let every = match &operand.kind {
+    let steps = match &operand.kind {
         OperandKind::Rotated { step, .. } | OperandKind::ExplicitRotation { step } => {
             let rest = bits - resolved.first_width;
             let fields = format!("{rest} bits that are rotated by a multiple of {step}");
@@ -1079,7 +1125,7 @@ fn numbers(resolved: &ResolvedOperand) -> String {
             };
         }
         _ if operand.low_zeros == 0 => String::new(),
-        _ => format!("every {}th number ", 1u64 << operand.low_zeros),
+        _ => format!(" in steps of {}", 1u64 << operand.low_zeros),
     };
     let all = [
         0,
@@ -1093,7 +1139,22 @@ fn numbers(resolved: &ResolvedOperand) -> String {
     let all = Vec::from_iter(all.filter(|value| *value != NEGATIVE_ZERO));
     let (low, high) = (all.iter().min(), all.iter().max());
     let end = |value: Option<&i64>| Node::Literal(value.copied().unwrap_or_default());
-    format!("{every}from {} to {}", end(low), end(high))
+    let range = format!("from {} to {}{steps}", end(low), end(high));
+    // Another form has some numbers, such as an offset of 0 on Lanai.
+    let refused = (0..1u64 << bits.min(16)).filter(|raw| !is_allowed(*raw));
+    let refused: Vec<_> = refused.take(FEW + 1).collect();
+    match refused.len() {
+        0 => range,
+        1..=FEW => {
+            let refused = refused.iter().filter_map(|raw| resolved.decode(*raw).ok());
+            let refused = refused.map(|value| Node::Literal(value).to_string());
+            format!(
+                "{range}, except {}",
+                refused.collect::<Vec<_>>().join(" and ")
+            )
+        }
+        _ => format!("{range}, but not all of them"),
+    }
 }
 
 fn access(width: u16) -> Result<u16, Missing> {
