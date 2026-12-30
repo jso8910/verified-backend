@@ -1,6 +1,6 @@
 # Progress
 
-The log of building everything in [next steps](next-steps.md), coordinated by Claude. Someone with no other context can continue from here: read [the prompt](#the-prompt) first, then the current state.
+The log of building everything in [next steps](next-steps.md), coordinated by Claude. **[Section 1](#1-current-state) is enough to go on.** Everything after it is only for looking things up.
 
 Each fact has one home, and this page links to it. Sections 1 and 2 are rewritten to stay current. The others only grow: nothing in them is deleted or reworded, and a mistake gets a correction with its date. Only the coordinator edits this page.
 
@@ -12,6 +12,19 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). So B2, B4 and B5 are paused, and phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). The longest chain is 5, 7, so that work goes first.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
+
+### How the work goes on
+
+The most important rules in short. Each link has the designer's own words.
+
+- **[The task](#the-prompt):** build everything in [next steps](next-steps.md). After phase A, write a summary and stop. No full run of an LLM harness without the designer's order for that run, and [no small one before the review of B2](#start-of-b4-and-b5).
+- **The designer decides.** New questions go in [questions](questions.md), with checked facts, options and a recommendation. An answer goes in [decisions](decisions.md) at once, and to the agents word for word.
+- **Agents:** Opus 5.6 with medium effort, and high effort for the prover, its review, and what decides whether a rule is accepted. Each has a worktree of its own. A task names the sections of decisions.md that it needs, not the whole file. The rules at the top of `AGENTS.md` hold for everybody.
+- **[Large conversations](#four-changes-to-the-workflow) are expensive:** an agent with more than about 200,000 tokens gets no new piece of work. A fresh one gets a short handover.
+- **A merge** needs a review by another agent, and [the short tests](decisions.md#order-of-the-work-and-long-tests). Prover, wrong programs and merges are also checked by the coordinator.
+- **Nothing runs twice:** [one ISA first](#no-runs-that-show-nothing-new), and no test again that passed on the same code (`passed.sh`). [Long tests](#long-tests-run-day-and-night) are on one list that runs day and night. Before that, check whether a merge waits for them.
+- **[Usage](#the-usage-limit):** checked about once an hour. Once a day, the designer gets one short message.
+- **What waits for something else** is in `target/agent-tasks/waiting-messages.md`, and the rules for all agents are in `common.md` and `review-common.md` beside it.
 
 ### Before phase B
 
@@ -118,7 +131,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None at the moment.
+| Question | Blocks |
+|---|---|
+| [Q163](questions.md#q163-does-the-proof-refuse-a-rule-whose-first-and-last-value-are-both-unaligned), one more case of the stack pointer on Lanai | The merge of 5 |
 
 ## 3. Instructions
 
@@ -623,6 +638,17 @@ Given on 29 December 2026 at about 19:10, word for word. It corrects "Long tests
 > - Before a job goes on this list, check whether a merge or another part waits for it. If so, it goes into the normal or the small place, not on the list. Check this again when something is merged, because a job can become urgent then.
 > - The TACLeBench measurement that runs in the background place now may finish if it needs less than about 30 minutes more. Otherwise stop it, and put it at the end of the list.
 > - If a job finds a mistake in something that is merged, tell me at once. All other results come in the one daily summary, so that nobody is woken up for them.
+
+### Four changes to the workflow
+
+Given on 29 December 2026 at about 19:15, word for word:
+
+> Codex reviewed the workflow, and we checked its points. Please change these four things. None is urgent, so do them between other work, and do not interrupt an agent for them.
+>
+> 1. before-merge.sh and after-merge.sh always end with exit code 0, also if a test failed, because the last command is tee. They must end with an error if any part failed. Try it once with a command that fails.
+> 2. Before a long test starts, check in the saved results whether the same test already passed on the same commit, or on one that differs only in documentation. If so, do not repeat it.
+> 3. Large conversations are now the largest avoidable cost (about 230,000 tokens for each request of an agent). If an agent has more than about 200,000 tokens and starts a new piece of work, such as the corrections after a review, give it to a fresh agent with a short handover: branch, what is done, what is next, open points, and where the logs are. Do not do this for a few last steps, or in the middle of a difficult error.
+> 4. At the top of docs/progress.md, say that section 1 is enough to go on, and that the rest is only for looking things up. A task for an agent names the sections of decisions.md that it needs, not the whole file. The rules at the top of AGENTS.md still hold for everybody.
 
 ## 4. Decisions
 
