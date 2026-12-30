@@ -78,6 +78,8 @@ It has all the others. This comes from reading `rtl/verilog/or1200_ctrl.v`, `or1
 | Nothing may write a register that the ABI calls hard-wired | Such a write would be lost, and the specification must say so |
 | One instruction each must do nothing, jump to a label, jump to a register and return, without other effects | The generators use them, and no rule supplies them |
 | A call must be one instruction, or up to three: save the return address in a register, push it if the ABI wants it on the stack, and jump | The generators do not search for other sequences. A call through a register is optional. |
+| A return address on the stack must be pushed by the call, not stored below the stack pointer | The generator only knows how many bytes a call pushes, so local variables could overwrite it. [Decision](decisions.md#mistakes-found-by-a-review-of-main) |
+| In an operand that is a list of registers, bit N must stand for register N | The assembler and the disassembler take this for granted, so a list with other registers would be written wrongly. [Decision](decisions.md#mistakes-found-by-a-review-of-main) |
 
 ## Vectors in C
 

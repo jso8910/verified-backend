@@ -46,7 +46,7 @@ fn function(name: &str, constants: &[u32], stores: usize) -> String {
 
 /// LLVM turns a branch around if its target is too far away, or if this saves a
 /// jump. `-O0` leaves the first comparison of two alone.
-pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
+pub fn check_opposites(isa: &str, tools: &Tools) {
     let store = "  store volatile i32 %x, ptr @memory\n";
     let function = |name: &str, condition: &str| {
         let stores = store.repeat(200);
@@ -85,7 +85,7 @@ pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O2"] {
         let arguments = [level, "-verify-machineinstrs"];
         let name = format!("opposites{level}.ll");
-        let program = run::compile(model, tools, &name, &ir, &arguments, &[]);
+        let program = run::compile(tools, &name, &ir, &arguments, &[]);
         let mut caller = program.caller();
         for (name, _, expected) in &cases {
             for [x, y] in [[1, 2], [2, 1], [3, 3], [-1, 1], [-78, 0], [-85, 0]] {
@@ -142,7 +142,50 @@ pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
     }
 }
 
-pub fn check(model: &TargetModel, tools: &Tools) {
+/// A branch at its limit whose rule needs a copy, which is only inserted after LLVM has
+/// measured the distances. Each store is one short instruction, so every distance occurs.
+fn check_copies(tools: &Tools) {
+    let stores = 90..150;
+    let functions = stores.clone().map(|count| {
+        let stores = "  store volatile i32 %x, ptr %p\n".repeat(count);
+        let condition = "  %s = add i32 %x, %y\n  %d = sub i32 %x, %y\n  \
+                         %c = icmp eq i32 %s, %d\n";
+        format!(
+            "define i32 @forward{count}(i32 %x, i32 %y, ptr %p) {{\n{condition}\
+             \x20 br i1 %c, label %far, label %near\nnear:\n{stores}  ret i32 2\n\
+             far:\n  ret i32 1\n}}\n\
+             define i32 @backward{count}(i32 %x, i32 %y, ptr %p) {{\n  br label %loop\n\
+             loop:\n{stores}{condition}  br i1 %c, label %loop, label %end\n\
+             end:\n  ret i32 2\n}}\n"
+        )
+    });
+    let ir = format!("@memory = global i32 0\n{}", functions.collect::<String>());
+    for level in ["-O0", "-O2"] {
+        let arguments = [level, "-verify-machineinstrs"];
+        let name = format!("copies{level}.ll");
+        let program = run::compile(tools, &name, &ir, &arguments, &[]);
+        let memory = program.symbol("memory").unwrap();
+        let mut caller = program.caller();
+        for count in stores.clone() {
+            // The loop would never end if the numbers were equal.
+            for (kind, y, expected) in [("forward", 0, 1), ("forward", 1, 2), ("backward", 1, 2)] {
+                let name = format!("{kind}{count}");
+                let found = run::call(&program, &mut caller, &name, &[7, y, memory]);
+                assert_eq!(found[0], expected, "{level}: {name}, {y}");
+            }
+        }
+    }
+    let input = tools.path("copies-O2.ll");
+    let run = tools.llc(&["-O2", "-stop-after=branch-relaxation", "-o", "-"], &input);
+    run.succeeded();
+    let opcode = names::pseudo("branch_sum_is_difference") + " ";
+    assert!(run.output.contains(&opcode), "{}", run.output);
+}
+
+pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
+    if isa == "toyshort" {
+        check_copies(tools);
+    }
     let mut rng = StdRng::seed_from_u64(0);
     let constants: Vec<u32> = (0..80).map(|_| rng.random()).collect();
     let conditional = model.instructions.iter().enumerate().filter(|(_, facts)| {
@@ -164,7 +207,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
             let ir = format!("@memory = global i32 0\n{functions}");
             let arguments = [level, "-verify-machineinstrs"];
             let name = format!("branches-{kind}{level}.ll");
-            run::compile(model, tools, &name, &ir, &arguments, &[])
+            run::compile(tools, &name, &ir, &arguments, &[])
         };
         let mut shapes: Vec<_> = (1..=constants.len()).map(|links| (links, 0)).collect();
         for links in [3, 20] {

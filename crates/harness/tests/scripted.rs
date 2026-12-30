@@ -526,6 +526,8 @@ fn no_answer_about_the_stack_pointer() {
     // Both write their result twice, and the second time without a change.
     const ANY: &str = "select any\n  (add $a #c)\n  ADDI rd=$t rs1=$a imm=c\n  \
                        CADD rd=$t -> $dst rs1=r0";
+    // `CADD` changes a register, so the compiler needs it.
+    const COPY: &str = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
     const NAMED: &str = "select named\n  (add sp #c) -> sp\n  ADDI rd=sp rs1=sp imm=c\n  \
                          ADDI rd=sp rs1=sp imm=0";
     const LOWER: &str = "adding -16 to `r2`";
@@ -548,7 +550,7 @@ fn no_answer_about_the_stack_pointer() {
         assert_eq!(reason.contains("everywhere else"), can_be_elsewhere);
     };
     let run = start_late();
-    check(&add(&run, "a", &[ANY]), true);
+    check(&add(&run, "a", &[ANY, COPY]), true);
     drop(run);
     let resume_late = || {
         let before = fs::read(log(&folder)).unwrap();

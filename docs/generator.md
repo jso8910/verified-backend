@@ -32,7 +32,7 @@ A target has three kinds of files:
 The header next to each table describes its format: `Forms.h`, `Relocations.h`, `Idioms.h` and `Rules.h`.
 
 - **`Target.td` has no encodings, assembly text or patterns.** `Forms.inc` and `Rules.inc` have them instead. [Differences](llvm-differences.md) explains why.
-- **Results that must differ from an operand** are `@earlyclobber`, for instructions and for the pseudo-instructions of rules. So is the result of a rule if copying a value into its register first could overwrite another operand, or if an earlier instruction of the rule writes it. `Registers::overlaps` in `crates/rules/src/registers.rs` finds these cases, and `Rules.inc` lists them for the code that applies rules after register allocation. LLVM gives two results different registers anyway.
+- **Results that must differ from an operand** are `@earlyclobber`, for instructions and for the pseudo-instructions of rules. So is the result of a rule if copying a value into its register first could overwrite another operand, or if an earlier instruction of the rule writes it. `Registers::overlaps` in `crates/rules/src/registers.rs` finds these cases, and `Rules.inc` lists them for the code that applies rules after register allocation. LLVM gives two results different registers anyway. A result in a fixed register cannot be `@earlyclobber`. So `Pseudo` in `crates/rules/src/pseudo.rs` leaves this register out of the classes of the operands that such a copy would overwrite.
 - **Names** get prefixes (`names.rs`), because TableGen has one namespace for all records, with many of LLVM's own.
 - **A file is written only if it changed,** and files that are no longer generated are deleted. A change of a rule therefore compiles very little again.
 

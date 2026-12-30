@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
+    slice::from_ref,
 };
 
 use isa_abi::registers::{Preservation, ReturnAddress};
@@ -16,6 +17,7 @@ use crate::{
     Action, Node, Rule, RuleSet,
     check::{unequal_inputs, unusable},
     compiler::{Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided},
+    idiom::address_registers,
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
     paths::{Failure, name as constant_name},
@@ -386,21 +388,25 @@ struct Wants<'a> {
     /// Allocatable registers, one or two for each kind that the rules treat
     /// alike.
     any: Vec<ArchitecturalRegister>,
+    /// See [`Self::borrowed`].
+    borrowed: Vec<Vec<ArchitecturalRegister>>,
     wanted: Vec<Wanted>,
 }
 
 impl Wants<'_> {
-    fn all(compiler: &Compiler) -> Vec<Wanted> {
+    fn all(compiler: &Compiler) -> Result<Vec<Wanted>, String> {
+        let model = compiler.model;
         let mut wants = Wants {
-            model: compiler.model,
+            model,
             any: compiler.representatives(),
+            borrowed: Self::borrowed(model)?,
             wanted: vec![],
         };
         wants.core();
         wants.copies();
         wants.frames();
         wants.optional();
-        wants.wanted
+        Ok(wants.wanted)
     }
 
     fn add(&mut self, section: Section, need: Need, name: &str, pattern: &str, comment: &str) {
@@ -527,22 +533,31 @@ impl Wants<'_> {
         special.map(|register| register.filter(|register| !self.model.is_allocatable(*register)))
     }
 
-    /// The two registers that a far jump borrows: the first that are not reserved.
-    /// The frame pointer is, in functions that need one, so there can be two
-    /// choices.
-    fn borrowed(&self) -> Vec<Vec<ArchitecturalRegister>> {
-        let registers = &self.model.abi.registers;
+    /// The two registers that a far jump borrows: the first that its instruction can
+    /// name, and the first other one. None of them is reserved. The frame pointer is, in
+    /// functions that need one, so there can be two choices. No rule helps if there is
+    /// nothing for the address, so this is an error.
+    fn borrowed(model: &TargetModel) -> Result<Vec<Vec<ArchitecturalRegister>>, String> {
+        let possible = address_registers(model, from_ref(&model.idioms.jump_register))?;
+        let registers = &model.abi.registers;
         let choices = [false, true].map(|has_frame_pointer| {
             let roles = registers.roles.iter().map(|role| role.register);
             let free = roles.filter(|register| {
                 let is_reserved = has_frame_pointer && *register == registers.frame_pointer;
-                self.model.is_allocatable(*register) && !is_reserved
+                model.is_allocatable(*register) && !is_reserved
             });
-            free.take(2).collect()
+            let free: Vec<_> = free.collect();
+            let mut names = free.iter().filter(|register| possible.contains(register));
+            let address = *names.next().ok_or(
+                "the jump through a register can only name the frame pointer, so far jumps are \
+                 impossible in functions that need it",
+            )?;
+            let other = free.into_iter().find(|register| *register != address);
+            Ok([address].into_iter().chain(other).collect())
         });
-        let mut choices = choices.to_vec();
+        let mut choices = choices.into_iter().collect::<Result<Vec<_>, String>>()?;
         choices.dedup();
-        choices
+        Ok(choices)
     }
 
     fn frame(&mut self, name: &str, pattern: &str, comment: &str, tasks: Vec<Task>) {
@@ -635,8 +650,12 @@ impl Wants<'_> {
             |base, offset| Tree::operation(ADD, [Tree::Value(Register::Physical(base)), offset]);
 
         // `adjustStack` takes several steps if there is no other way.
+        // If a call pushes less than the alignment, one step makes up for it.
         let alignment = i64::from(abi.stack_alignment);
-        for step in [-alignment, alignment] {
+        let pushed = i64::from(abi.registers.return_address.pushed_bytes());
+        let rest = (-pushed).rem_euclid(alignment);
+        let steps = [alignment, rest].into_iter().filter(|step| *step != 0);
+        for step in steps.flat_map(|step| [-step, step]) {
             let task = Task {
                 text: format!("by {step}"),
                 tree: at(sp, Tree::Constant(Number::Literal(step))),
@@ -704,7 +723,7 @@ impl Wants<'_> {
             // use then.
             let mut borrowed = vec![];
             if register == "$a" {
-                borrowed = self.borrowed().concat();
+                borrowed = self.borrowed.concat();
                 let mut seen = HashSet::from([base]);
                 borrowed.retain(|register| seen.insert(*register));
             }
@@ -782,10 +801,8 @@ impl Wants<'_> {
         }
 
         // It jumps through the first of the registers that it borrows.
-        let choices = self.borrowed();
-        let choices = choices
-            .iter()
-            .filter_map(|registers| registers.split_first());
+        let choices = self.borrowed.iter();
+        let choices = choices.filter_map(|registers| registers.split_first());
         let tasks = choices.map(|(first, others)| Task {
             text: format!("in `{}`{FAR_JUMP}", self.name(*first)),
             tree: Tree::Symbol,
@@ -1178,7 +1195,7 @@ impl WorkList {
         };
         let mut undecided = BTreeMap::new();
         let mut entries = vec![];
-        for wanted in Wants::all(compiler) {
+        for wanted in Wants::all(compiler)? {
             let (state, problem) = review.state(&wanted, &mut undecided);
             entries.push(Entry {
                 state,
@@ -1414,7 +1431,7 @@ impl RuleSet {
 /// answer is an error. If it only counted as "this rule is needed", the result would
 /// depend on how busy the computer is.
 fn needed(compiler: &Compiler) -> Result<Vec<bool>, String> {
-    let wanted = Wants::all(compiler);
+    let wanted = Wants::all(compiler)?;
     let mut is_used = vec![true; compiler.rules().count()];
     let mut undecided = BTreeMap::new();
     let mut is_complete = |is_used: &[bool]| {
@@ -1534,7 +1551,7 @@ mod tests {
             compiler: &compiler,
             is_used: &vec![true; rules.rules.len()],
         };
-        for wanted in Wants::all(&compiler) {
+        for wanted in Wants::all(&compiler).unwrap() {
             review.state(&wanted, &mut BTreeMap::new());
         }
         assert_eq!(compiler.failure(), None);

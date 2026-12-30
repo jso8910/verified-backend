@@ -79,7 +79,7 @@ After LLVM has chosen registers, a rule often cannot get another one. So these e
 |---|---|
 | A copy of any register that LLVM allocates. If they are special registers of their own, also a copy of the frame pointer and of the return address. | None |
 | A copy of the stack pointer, and one to it | None between it and the frame pointer. For all others, the rule itself [limits the choice](instruction-selection.md#applying-rules). |
-| Moving the stack pointer by its alignment, down and up. Other distances can take several steps. | None |
+| Moving the stack pointer by its alignment, down and up. Other distances can take several steps. If a call pushes less than the alignment, as on Lanai, also by the rest of it: this is the first step of a function and the last. | None |
 | Storing and loading a register near the stack pointer or the frame pointer, for every offset that saved registers and the compiler's own slots can have, without [arguments of calls](#what-it-does-not-decide) | None |
 | The same for the return address, near the stack pointer | One |
 | An address, and every load and store, at any distance from both | As many as they need |
@@ -89,11 +89,11 @@ Before LLVM expands pseudo-instructions, a rule may change flags, because none a
 
 | Entry | When | Which rules do not count |
 |---|---|---|
-| A copy of a register, except those of the stack pointer | While LLVM expands pseudo-instructions | Those that become a pseudo-instruction, or that change a reserved register besides their result |
+| A copy of a register, except those of the stack pointer | While LLVM expands pseudo-instructions | Those that become a pseudo-instruction |
 | The address of a far jump, and storing and loading the registers that it borrows | After that | These, and those that change a flag which some rule passes between its instructions |
 | All others | Before | None |
 
-A far jump borrows the first two registers that are not reserved. So the frame pointer is only borrowed in functions that do not need one.
+A far jump borrows two registers that are not reserved: the first one that its instruction can name, for the address, and the first other one. So the frame pointer is only borrowed in functions that do not need one. If the instruction can name nothing but the frame pointer, no rule can help, and the list is an error.
 
 An entry has one of four states:
 

@@ -16,12 +16,13 @@ use isa_spec::{
     isa_specification::ArchitecturalRegister, machine::Endianness, syntax::OperandKind,
 };
 use model::{IdiomOperand, TargetModel, Write};
+use rules::idiom::address_registers;
 
 use crate::tools::{ElfFile, Run, Tools, decode};
 
 pub fn check(model: &TargetModel, machine_number: u16, tools: &Tools) {
     check_unreachable(model, machine_number, tools);
-    check_unused(tools);
+    check_verified(tools);
     check_regbankselect(tools);
     check_moves(model, machine_number, tools);
     check_registers(model, tools);
@@ -463,11 +464,13 @@ fn check_moves(model: &TargetModel, machine_number: u16, tools: &Tools) {
     );
 }
 
-/// Checks that the legalizer accepts large values that nothing uses.
-fn check_unused(tools: &Tools) {
-    for level in ["-O0", "-O2"] {
-        let arguments = [level, "-verify-machineinstrs", "-o", "-"];
-        tools.llc(&arguments, &fixture("unused.ll")).succeeded();
+/// Checks that LLVM's verifier accepts the code of these files after each pass.
+fn check_verified(tools: &Tools) {
+    for input in ["unused.ll", "jumps.ll"] {
+        for level in ["-O0", "-O2"] {
+            let arguments = [level, "-verify-machineinstrs", "-o", "-"];
+            tools.llc(&arguments, &fixture(input)).succeeded();
+        }
     }
 }
 
@@ -551,7 +554,10 @@ fn undefined_registers(
 
 fn check_registers(model: &TargetModel, tools: &Tools) {
     let registers = &model.abi.registers;
-    let is_reserved = |role: &RegisterRole| role.preservation == Preservation::Reserved;
+    // LLVM follows every flag, even if the ABI reserves it.
+    let is_reserved = |role: &RegisterRole| {
+        role.preservation == Preservation::Reserved && role.register.width != 1
+    };
     let all: Vec<_> = registers.roles.iter().map(mir_reg).collect();
     let usable = || registers.roles.iter().filter(|role| !is_reserved(role));
     let live_ins: Vec<_> = usable().map(mir_reg).collect();
@@ -775,7 +781,14 @@ fn check_idioms(model: &TargetModel, tools: &Tools) {
     /// The number of the block after all others.
     const LAST: usize = 100;
     let idioms = &model.idioms;
-    let argument = model.abi.call.arguments[0];
+    // Both a jump and a call can name it.
+    let named = |steps: &[model::Idiom]| address_registers(model, steps).unwrap();
+    let mut registers = named(slice::from_ref(&idioms.jump_register));
+    if let Some(steps) = &idioms.call_register {
+        let called = named(steps);
+        registers.retain(|register| called.contains(register));
+    }
+    let argument = registers[0];
     let register = mir_reg_of(model, argument);
     let is_plain = |form: usize| {
         let facts = &model.instructions[form];

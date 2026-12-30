@@ -12,7 +12,7 @@ use isa_abi::{Abi, registers::Preservation};
 use isa_spec::{
     bit::Bit,
     evaluator::State,
-    isa_specification::{ArchitecturalRegister, fields_differ},
+    isa_specification::{ArchitecturalRegister, and, field_in, fields_differ},
     machine::Machine,
     semantic_matching::{BitWord, MachineState},
     syntax::{NEGATIVE_ZERO, OperandKind},
@@ -1305,16 +1305,18 @@ fn rules_after_expansion() {
         (missing(&model, text), warnings(&model, text))
     };
 
-    // LLVM does not know when a reserved flag is in use.
+    // LLVM follows where every flag is in use, even if the ABI reserves them, as here.
     let with_flags = "select copy_with_flags\n (copy $a)\n MOV rd=$dst rs=$a\n CMP rs=$a rb=$a\n\n";
     let copy = instead_of(&["select copy"], with_flags);
-    let mut reserved = abi.clone();
-    let flags = reserved.registers.roles.iter_mut();
+    let mut free = abi.clone();
+    let flags = free.registers.roles.iter_mut();
     for role in flags.filter(|role| role.register.width == 1) {
-        role.preservation = Preservation::Reserved;
+        assert_eq!(role.preservation, Preservation::Reserved);
+        role.preservation = Preservation::Caller;
     }
-    assert_eq!(list(&abi, &copy).0, [""; 0]);
-    assert_eq!(list(&reserved, &copy).0, ["a copy of a register"]);
+    for abi in [&abi, &free] {
+        assert_eq!(list(abi, &copy).0, [""; 0]);
+    }
 
     // A rule that always comes later is needed all the same if the first one
     // cannot be used everywhere.
@@ -1326,8 +1328,8 @@ fn rules_after_expansion() {
     assert!(!is_unused([with_flags, clean], "copy_twice"));
     assert!(is_unused([clean, with_flags], "copy_with_flags"));
 
-    // A far jump borrows the first two registers. The first gets the address. In
-    // a function with a frame pointer, that one is not borrowed.
+    // A far jump borrows two registers. The first that its instruction can name gets the
+    // address, here `r4`. In a function with a frame pointer, that one is not borrowed.
     let one = |register: &str| {
         format!(
             "select symbol_{register}\n (value @s) -> {register}\n \
@@ -1343,11 +1345,12 @@ fn rules_after_expansion() {
     let mut fp_first = abi.clone();
     fp_first.registers.roles[..8].rotate_right(1);
     let far_jump = "the address of a far jump";
-    assert_eq!(list(&abi, &symbols(&one("r0"))).0, [""; 0]);
+    assert_eq!(list(&abi, &symbols(&one("r4"))).0, [""; 0]);
+    assert_eq!(list(&abi, &symbols(&one("r0"))).0, [far_jump]);
     assert_eq!(list(&abi, &symbols(&one("r7"))).0, [far_jump]);
-    assert_eq!(list(&fp_first, &symbols(&one("r0"))).0, [far_jump]);
+    assert_eq!(list(&fp_first, &symbols(&one("r4"))).0, [far_jump]);
     assert_eq!(list(&fp_first, &symbols(&one("r7"))).0, [far_jump]);
-    let both = [one("r0"), one("r7")].concat();
+    let both = [one("r4"), one("r7")].concat();
     assert_eq!(list(&fp_first, &symbols(&both)).0, [""; 0]);
 }
 
@@ -1514,6 +1517,26 @@ fn rewrites_of_a_select_calculate_all_values() {
         Some(2),
         free
     ));
+
+    // The `select` can be anywhere in the pattern.
+    let sum = "rewrite sum\n (add (select (eq $a $b) $c $b) $b)\n (xor $c $b)";
+    let around = |[a, b]: [Tree; 2]| {
+        Tree::operation(Operation::Binary(Binary::Add), [choice([a, b.clone()]), b])
+    };
+    assert!(!compiles_late(
+        arm(),
+        &[sum, both, xor],
+        around,
+        Some(2),
+        free
+    ));
+    assert!(compiles_late(
+        arm(),
+        &[sum, both, xor, and],
+        around,
+        Some(2),
+        free
+    ));
 }
 
 /// Before a pseudo-instruction, LLVM copies a register of the pattern that it
@@ -1577,6 +1600,40 @@ fn registers_of_one_operand_are_the_same() {
     let multiplied = "MOV_I rd=$one imm=1\n MUL rd=$t rm=sp rs=$one\n CMP_R rn=$one rm=$one";
     assert!(!compiles(multiplied, Some(sp), &[3, 4]));
     assert!(compiles(multiplied, other, &[3]));
+}
+
+/// Each instruction must be able to name the register, also one that uses it for another
+/// value of the rule.
+#[test]
+fn registers_of_one_operand_can_be_named_by_all() {
+    let rule = "select add\n (add $a $b)\n MOV_R rd=$t rm=$a\n CMP_R rn=$t rm=$t\n \
+                ADD_R_COND rd=$t -> $dst rn=$t rm=$b cond=eq";
+    let sum = |values| Tree::operation(Operation::Binary(Binary::Add), values);
+    // `$dst` is in the third register. `$t` is there too.
+    let compiles = |model: &TargetModel| compiles_late(model, &[rule], sum, Some(2), &[]);
+    assert!(compiles(arm()));
+    let (mut machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let third = allocatable(arm())[2].identifier;
+    let others = (0..16).filter(|number| *number != third);
+    let others = field_in("rd_addr", others.map(|number| format!("{number:04b}")));
+    for form in &mut instruction(&mut machine, "move_s0_reg_op2").forms {
+        form.when = and([form.when.clone(), others.clone()]);
+    }
+    assert!(!compiles(&TargetModel::derive(&machine, &abi).unwrap()));
+}
+
+/// Without a free register, a rule that needs one leaves the operation to the next rule.
+#[test]
+fn rules_that_need_no_register_come_later() {
+    let two = "select sub_twice\n (sub $a $b)\n MOV_R rd=$t rm=$b\n SUB_R rd=$dst rn=$a rm=$t";
+    // The comparisons only make it longer than the other rule, which is then tried first.
+    let one = "select sub\n (sub $a $b)\n CMP_R rn=$a rm=$b\n CMP_R rn=$a rm=$b\n \
+               SUB_R rd=$dst rn=$a rm=$b";
+    let compiles =
+        |rules: &[&str], free: &[usize]| compiles_late(arm(), rules, subtraction, Some(2), free);
+    assert!(compiles(&[two], &[3]));
+    assert!(!compiles(&[two], &[]));
+    assert!(compiles(&[two, one], &[]));
 }
 
 /// Before the first instruction of a rule, none of its values is in flags yet.
@@ -2347,7 +2404,7 @@ fn additional(model: &TargetModel, text: &str) -> usize {
         panic!("{text} is not one rule");
     };
     let registers = Registers::new(model, rule).unwrap();
-    registers.additional(model, rule)
+    registers.additional(model, rule).unwrap()
 }
 
 #[test]

@@ -323,6 +323,11 @@ rewrite select_once
   (select (lts (xor $t 343) 0) $a $b)
   (add (and $a (shrs $t 31)) (and $b (xor (shrs $t 31) -1)))
 
+; The same inside of another operation, where the `select` is not the root.
+rewrite add_select_once
+  (add (select (lts (xor $t 344) 0) $a $b) $e)
+  (add (add (and $a (shrs $t 31)) (and $b (xor (shrs $t 31) -1))) $e)
+
 ; Fits a part of the replacement above. For a shift by 32 or more, the result is
 ; undefined, and this one is not 0 where the other rules for `and` give 0.
 select masked_shl

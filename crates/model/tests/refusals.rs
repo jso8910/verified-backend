@@ -23,6 +23,23 @@ fn plain_with(changes: Vec<Toy>) -> Target {
     toys::target("plain", toys, vec![])
 }
 
+/// Sets `%rd`, unless that is this register.
+fn set_except(register: u8, value: Expr) -> Effect {
+    let is_it = equal(immediate_field("rd"), constant(register.into(), 4));
+    Effect::write_register_if(not_expr(is_it), register_field("rd"), value)
+}
+
+/// The plain ISA with another instruction, where this register is always 0.
+fn plain_with_constant(register: u8, change: Toy) -> Target {
+    let sum = vec![set_except(register, add(field("ra"), field("rb")))];
+    let sum = toy("add", "0000 %rd:4 %ra:4 %rb:4 0000000000000000", sum);
+    let mut target = plain_with(vec![change, sum]);
+    let registers = &mut target.abi.registers;
+    registers.constants = vec![(gpr(register), 0)];
+    registers.roles[usize::from(register)].preservation = Preservation::Reserved;
+    target
+}
+
 fn without(name: &str) -> Target {
     let mut toys = plain();
     toys.retain(|toy| toy.0.name != name);
@@ -49,6 +66,71 @@ fn accept(target: &Target) {
     let model = TargetModel::derive(&target.machine, &target.abi);
     let model = model.unwrap_or_else(|error| panic!("{error}"));
     Checker::new(&model).check_all(300);
+}
+
+/// Bit N of a list is register N, because the assembler and the disassembler write it like
+/// that. The effects can say something else.
+#[test]
+fn lists_of_other_registers() {
+    // `register_of` gives the register that is loaded for each bit.
+    let load = |bits: std::ops::Range<u8>, register_of: fn(u8) -> u8| {
+        let effects = bits.map(|bit| {
+            let listed = extract(immediate_field("list"), bit.into(), bit.into());
+            set_fixed_if(listed, register_of(bit), read_memory(field("ra"), 32))
+        });
+        let list = toy("load", "1000 list:15 %ra:4 000000000", effects.collect());
+        plain_with(vec![list.with(Operand::new(
+            "list",
+            OperandKind::RegisterList,
+            ["list"],
+        ))])
+    };
+    accept(&load(0..15, |bit| bit));
+    let swapped = |bit| match bit {
+        8 => LINK,
+        LINK => 8,
+        _ => bit,
+    };
+    for wrong in [
+        load(0..15, swapped),
+        // Two bits for no register, or most of them.
+        load(0..14, |bit| if bit == 8 { LINK } else { bit }),
+        load(0..8, |bit| bit),
+    ] {
+        refuse(
+            &wrong,
+            &["operand `list`", "bit 8", "register 8", "no use of"],
+        );
+    }
+
+    // An access that never happens does not count.
+    let mut never = load(0..15, |bit| bit);
+    let form = never.machine.isa.instructions.iter_mut();
+    let list = form.filter(|instruction| instruction.name == "load").last();
+    let effect = &mut list.unwrap().effects[8];
+    let listed = extract(immediate_field("list"), 8, 8);
+    let impossible = and_expr(listed.clone(), not_expr(listed));
+    *effect = set_fixed_if(impossible, 8, read_memory(field("ra"), 32));
+    refuse(&never, &["operand `list`", "bit 8", "register 8"]);
+
+    // The effects do not show a register that always reads the same value.
+    let store = |register_of: fn(u8) -> u8| {
+        let effects = (0..15).map(|bit| {
+            let listed = extract(immediate_field("list"), bit.into(), bit.into());
+            let address = add(field("ra"), c32(4 * i32::from(bit)));
+            Effect::write_memory_if(listed, address, fixed(register_of(bit)), 32)
+        });
+        let list = toy("store", "1000 list:15 %ra:4 000000000", effects.collect());
+        let list = list.with(Operand::new("list", OperandKind::RegisterList, ["list"]));
+        plain_with_constant(6, list)
+    };
+    let right = store(|bit| bit);
+    assert!(TargetModel::derive(&right.machine, &right.abi).is_ok());
+    let wrong = store(|bit| if bit == 6 { 8 } else { bit });
+    refuse(
+        &wrong,
+        &["operand `list`", "bit 6", "register 6", "use another"],
+    );
 }
 
 /// Calculates with registers that match the patterns only.
@@ -399,21 +481,11 @@ fn missing_idioms() {
 /// processor may still load.
 #[test]
 fn a_jump_that_loads() {
-    let set_rd = |value| {
-        let is_5 = equal(immediate_field("rd"), constant(5, 4));
-        Effect::write_register_if(not_expr(is_5), register_field("rd"), value)
-    };
+    let set_rd = |value| set_except(5, value);
     let jump = |value| {
         let go = set_fixed(PC, add(fixed(PC), signed("target", 2)));
         let jump = toy("jump", "0010 %rd:4 target:24", vec![set_rd(value), go]);
-        let sum = vec![set_rd(add(field("ra"), field("rb")))];
-        let mut target = plain_with(vec![
-            jump.with(label("target", 0, 2)),
-            toy("add", "0000 %rd:4 %ra:4 %rb:4 0000000000000000", sum),
-        ]);
-        target.abi.registers.constants = vec![(gpr(5), 0)];
-        target.abi.registers.roles[5].preservation = Preservation::Reserved;
-        target
+        plain_with_constant(5, jump.with(label("target", 0, 2)))
     };
     let harmless = jump(fixed(LINK));
     assert!(TargetModel::derive(&harmless.machine, &harmless.abi).is_ok());

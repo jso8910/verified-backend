@@ -8,6 +8,7 @@ pub mod choices;
 pub mod compiler;
 mod cost;
 pub mod fits;
+pub mod idiom;
 pub mod number;
 pub mod operation;
 mod parse;

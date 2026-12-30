@@ -266,7 +266,7 @@ public:
   static void markUnread(MachineInstr &Branch);
 
   /// Whether a branch can go this far from its start.
-  static bool reaches(unsigned Opcode, int64_t Distance);
+  static bool reaches(const MCInstrDesc &Branch, int64_t Distance);
 
   /// Replaces a rule's pseudo-instruction by its instructions. Returns false if
   /// MI is something else.

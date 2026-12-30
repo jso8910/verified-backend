@@ -148,7 +148,7 @@ impl Registers {
         }
         for value in &registers.values {
             if value.candidates.is_empty() {
-                return Err(format!("no register can hold `${}`", value.name));
+                return Err(no_register(&value.name));
             }
         }
         Ok(registers)
@@ -288,11 +288,11 @@ impl Registers {
     /// How many registers the rule needs at the same time besides its operands, its
     /// result and flags, with one for each fixed register that it overwrites. For a
     /// pseudo-instruction, this is what LLVM reserves.
-    pub fn additional(&self, model: &TargetModel, rule: &Rule) -> usize {
-        let pseudo = Pseudo::new(model, rule, &rule.slots(), self);
+    pub fn additional(&self, model: &TargetModel, rule: &Rule) -> Result<usize, String> {
+        let pseudo = Pseudo::new(model, rule, &rule.slots(), self)?;
         let values = pseudo.map_or_else(|| self.fewest(rule), |pseudo| pseudo.additional());
         let changed = rule.changes(model).into_iter();
-        values + changed.filter(|register| register.width != 1).count()
+        Ok(values + changed.filter(|register| register.width != 1).count())
     }
 
     /// The least number of registers for the values in between. A value can take the
@@ -366,6 +366,10 @@ impl Registers {
         }
         Err("there are too few registers for its values".into())
     }
+}
+
+pub(crate) fn no_register(name: &str) -> String {
+    format!("no register can hold `${name}`")
 }
 
 /// Values that are in the same register, one after the other.

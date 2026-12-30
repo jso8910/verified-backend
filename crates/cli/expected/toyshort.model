@@ -196,7 +196,7 @@ SRA: 2 bytes
   $rs: names 0..7=r0..r7; read
 
 JR: 2 bytes
-  $rs: names 0..7=r0..r7; read
+  $rs: names 4..7=r4..r7; read
   goes to $rs
 
 CALLR: 2 bytes

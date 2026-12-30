@@ -11,7 +11,6 @@
 //! them.
 use std::{collections::BTreeMap, rc::Rc};
 
-use isa_abi::registers::Preservation;
 use isa_spec::{
     instruction_semantics::{Expr, bool_const, constant, equal as same, extract},
     isa_specification::ArchitecturalRegister,
@@ -138,7 +137,7 @@ pub enum Stage {
     /// They will still be expanded, and no flag is in use between two
     /// instructions.
     BeforeExpansion,
-    /// `useAfterExpansion` with nothing in use. Reserved registers always are.
+    /// `useAfterExpansion` with nothing in use.
     DuringExpansion,
     /// `useAfterExpansion` at the end of a block, where LLVM knows what is in use.
     /// That can be what the instructions of a rule pass to each other, if it is no
@@ -372,17 +371,13 @@ impl<'a> Prepared<'a> {
         let commuting = open.into_iter().filter(commutes);
         let slots = rule.slots();
         let registers = Registers::new(model, rule)?;
-        let pseudo = Pseudo::new(model, rule, &slots, &registers);
+        let pseudo = Pseudo::new(model, rule, &slots, &registers)?;
         let told = pseudo.iter().flat_map(|pseudo| &pseudo.overlaps);
         let changes = rule.changes(model);
-        let is_reserved = |register: &ArchitecturalRegister| {
-            let role = model.abi.registers.get(*register);
-            role.is_none_or(|role| role.preservation == Preservation::Reserved)
-        };
         let is_passed = |register| passed.contains(register);
         Ok(Self {
             overlaps: registers.overlaps().iter().chain(told).cloned().collect(),
-            latest: if pseudo.is_some() || changes.iter().any(is_reserved) {
+            latest: if pseudo.is_some() {
                 Stage::BeforeExpansion
             } else if changes.iter().any(is_passed) {
                 Stage::DuringExpansion
