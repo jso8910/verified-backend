@@ -136,6 +136,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Question | Blocks |
 |---|---|
 | [Q184](questions.md): the question about the stack pointer has no answer when a run continues | The join of B2 with the stack pointer check, before the first small test with a real LLM |
+| [Q185](questions.md): another version of Z3 and a saved search result | The use of saved results in a run (B3b) |
 
 ## 3. Instructions
 
