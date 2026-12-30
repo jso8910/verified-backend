@@ -686,6 +686,36 @@ fn a_changed_log_proves_nothing() {
     }
 }
 
+/// Everything that the server can read may arrive here, however deeply it is nested.
+#[test]
+fn a_run_continues_after_nested_arguments() {
+    let model = model("toymin");
+    let folder = folder("nested");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[ADD]);
+    let nested = |depth| {
+        let arguments = format!("{{\"rules\":{}{}}}", "[".repeat(depth), "]".repeat(depth));
+        serde_json::from_str::<Value>(&arguments)
+    };
+    // The object around the lists counts as well.
+    assert!(nested(127).is_err());
+    for depth in 110..127 {
+        let answer = run.call_json("a", "submit_rule", &nested(depth).unwrap());
+        assert!(answer.unwrap_err().contains("expected a string"));
+        assert_eq!(reasons(&folder), [Reason::Arguments]);
+    }
+    let last = lines(&folder).pop().unwrap().event;
+    let Event::Malformed { arguments, .. } = last else {
+        panic!("{last:?}");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&arguments).unwrap(),
+        nested(126).unwrap()
+    );
+    drop(run);
+    assert_eq!(names(&resume(model, &folder)), ["add"]);
+}
+
 /// The file of the log is all that a run has on disk. So cutting it off anywhere is the
 /// same as killing the program there.
 #[test]
@@ -1277,7 +1307,7 @@ fn the_log_has_everything() {
     let proof = &answered["proofs"][0];
     assert!(proof["milliseconds"].is_u64() && proof["tested"].as_str().unwrap().contains("passed"));
     let malformed = &events[5]["malformed"];
-    assert_eq!(malformed["arguments"], json!({ "text": 5 }));
+    assert_eq!(malformed["arguments"], r#"{"text":5}"#);
     assert!(malformed["error"].as_str().unwrap().contains("`submit`"));
     assert_eq!(events[7]["answered"]["answer"]["Err"], error);
 }
@@ -1305,7 +1335,7 @@ fn the_runner_finds_its_own_events_again_and_no_agent_sees_them() {
     run.record_runner(events[1].clone()).unwrap();
     let message = RunnerEvent::Message {
         agent: "a".into(),
-        message: json!("secret"),
+        message: "secret".into(),
     };
     run.record_runner(message).unwrap();
     drop(run);

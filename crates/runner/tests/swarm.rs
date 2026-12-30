@@ -500,6 +500,27 @@ fn lines_that_nobody_can_read_are_a_failure() {
     assert!(test.failures()[0].contains("something unexpected"));
 }
 
+/// The call in the message can be as deep as a line of Claude Code may be.
+#[test]
+fn a_run_continues_after_a_deeply_nested_message() {
+    let test = Test::new("nested", 1);
+    let deep = (0..122).fold(json!("deep"), |inner, _| json!([inner]));
+    let mut messages = vec![begun("session")];
+    messages.extend(answer("a", 100, 10));
+    messages[3]["message"]["content"][0]["input"] = json!({ "rules": deep });
+    let written = messages[3].to_string();
+    messages.push(ended("done", 100, 10));
+    test.default_step(&print(&messages));
+    test.start().unwrap();
+    assert_eq!(test.failures(), [""; 0]);
+    let logged = test.pick(|event| match event {
+        RunnerEvent::Message { message, .. } => Some(message),
+        _ => None,
+    });
+    assert!(logged.contains(&written));
+    test.resume().unwrap();
+}
+
 #[test]
 fn a_rate_limit_pauses_everybody_until_it_ends() {
     let mut test = Test::new("rate_limit", 2);
@@ -1198,7 +1219,9 @@ fn check_real(test: &Test, outcome: &Outcome) {
     assert_eq!(outcome.tokens.cache_write_1_hour, 0);
     // Whether the thinking arrives, if there was any.
     let messages = test.pick(|event| match event {
-        RunnerEvent::Message { message, .. } => Some(message),
+        RunnerEvent::Message { message, .. } => {
+            Some(serde_json::from_str::<Value>(&message).unwrap())
+        }
         _ => None,
     });
     let parts = messages

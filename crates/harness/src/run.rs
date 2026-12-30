@@ -293,7 +293,7 @@ impl<'m> Run<'m> {
                 self.state()?.log.append(Event::Malformed {
                     agent: agent.into(),
                     tool: tool.into(),
-                    arguments: arguments.clone(),
+                    arguments: arguments.to_string(),
                     error: error.clone(),
                     refused: is_change.then_some(Reason::Arguments).into_iter().collect(),
                 })?;

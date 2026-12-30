@@ -569,6 +569,7 @@ impl Watcher<'_, '_> {
         let read = messages::read(&message);
         if messages::is_logged(&message) {
             let agent = self.name.into();
+            let message = line.into();
             self.swarm.record(RunnerEvent::Message { agent, message })?;
         }
         let message = match read {

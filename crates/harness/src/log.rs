@@ -54,11 +54,12 @@ pub enum Event {
         agent: String,
         call: Call,
     },
-    /// A call that is not one of a tool, word for word.
+    /// A call that is not one of a tool.
     Malformed {
         agent: String,
         tool: String,
-        arguments: Value,
+        /// JSON as text, because an agent can nest it deeper than a line may be nested.
+        arguments: String,
         /// What the agent got.
         error: String,
         refused: BTreeSet<Reason>,
@@ -127,9 +128,10 @@ pub enum RunnerEvent {
     /// A process of Claude Code started for this agent. A session that continues can get
     /// a new ID.
     Session { agent: String, session: String },
-    /// A message of Claude Code, word for word. Partial ones are left out, and so are the
-    /// results of tools, because the log has the answers already.
-    Message { agent: String, message: Value },
+    /// A message of Claude Code, word for word. It is JSON as text, because the calls in it
+    /// can be nested as deeply as an agent likes. Partial ones are left out, and so are
+    /// the results of tools, because the log has the answers already.
+    Message { agent: String, message: String },
     /// The tokens of an agent until now.
     Tokens { agent: String, count: Count },
     /// At the end of a process: its tokens according to its answers, and according to its
@@ -395,6 +397,9 @@ impl Log {
             event,
         };
         let text = serde_json::to_string(&line).map_err(|e| e.to_string())? + "\n";
+        // Otherwise, nobody could continue the run. `serde_json` writes more than it reads.
+        serde_json::from_str::<Line>(&text)
+            .map_err(|error| format!("a line of the log could not be read again: {error}"))?;
         let written = self.file.write_all(text.as_bytes());
         written
             .and_then(|()| self.file.sync_data())
@@ -404,5 +409,34 @@ impl Log {
             })?;
         self.next += 1;
         Ok(line.number)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::folder;
+
+    /// The other lines stay as they are, and more can follow.
+    #[test]
+    fn no_line_is_written_that_nobody_can_read() {
+        let folder = folder("unreadable");
+        let (mut log, _) = Log::open(&folder).unwrap();
+        let answered = |depth| {
+            let answer = (0..depth).fold(Value::Null, |inner, _| Value::Array(vec![inner]));
+            Event::Answered {
+                call: 0,
+                answer: Ok(answer),
+                milliseconds: 0,
+                proofs: vec![],
+                refused: BTreeSet::new(),
+            }
+        };
+        assert_eq!(log.append(answered(1)), Ok(0));
+        let error = log.append(answered(500)).unwrap_err();
+        assert!(error.contains("could not be read again"), "{error}");
+        assert_eq!(log.append(answered(1)), Ok(1));
+        drop(log);
+        assert_eq!(Log::open(&folder).unwrap().1.len(), 2);
     }
 }

@@ -64,7 +64,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 |---|---|
 | `started`, `continued` | The program starts the run, or continues it. With the time limits for each proof, and for each question to the solver about the work list. |
 | `assigned` | An agent gets entries. They replace the ones that it had. |
-| `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as they came, with the error that the agent gets and the [reason](#reasons-for-refusals). |
+| `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as text, with the error that the agent gets and the [reason](#reasons-for-refusals). |
 | `refused` | A call is over a limit. The error that the agent gets and the [reason](#reasons-for-refusals), but not its text. |
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones |
 | `answered` | The agent gets this answer. It also has the time of the call and of each proof, and the [reasons](#reasons-for-refusals) if the call was refused, which the agent does not see. |
@@ -72,6 +72,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `finished` | The rules are in `rules/`, and never change again |
 
 - A line is on the disk before anybody sees what follows from it. If the program is killed while it writes a line, the next start removes this incomplete line. A call without an answer then gets an error as its answer.
+- A line is only written if it can be read again. What agents can nest deeply, such as arguments and messages of Claude Code, is JSON as text, because `serde_json` reads at most 127 levels.
 - Only one program at a time can use a run. It locks the log.
 - Continuing a run proves all its rules again, because [proofs are not stored yet](decisions.md#stored-proofs).
 
