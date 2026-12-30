@@ -9,7 +9,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
-- **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). So B2, B4 and B5 are paused, and phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). The longest chain is 5, 7, so that work goes first.
+- **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). Writing: 6, B2 and B4. Phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). The longest chain is 5, 7, so that work goes first.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -37,7 +37,7 @@ The most important rules in short. Each link has the designer's own words.
 | 3 | [Undefined values](decisions.md#undefined-values), [#36](https://github.com/jso8910/verified-backend/pull/36) | **Merged,** with the fixes for [values that are used twice](decisions.md#one-value-one-calculation) and for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector). `mc` passes on OpenRISC, ARM and toyshort, and runs on main for the other five ISAs | – |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built and reviewed twice.** The second review found no wrong program and no wrong answer. Its points are corrected, and #36 is being joined. Then the last tests run once | – |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | Its tests. Its part for the work list waits for 4 |
-| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | A free place for a writer |
+| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | **Being built** on the branch of 5 (`narrow-conditions`) | 5 for its merge |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
 | 8 | Finding operations | Being built on the branch of 4 (`find-operations`). [B3a](#plan-for-phase-b) continues it | 4 for its merge |
 | 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | **The specifications are done,** [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20). **The simulator counts cycles,** [#37](https://github.com/jso8910/verified-backend/pull/37) is merged. Later the second part: the choice of rules uses the costs, ARM's typical sizes are measured, [the tools show costs](decisions.md#what-the-prompt-says), and the numbers are compared with published ones | 4, only for its second part |
@@ -53,7 +53,8 @@ The most important rules in short. Each link has the designer's own words.
 
 | Work | Must be finished | State |
 |---|---|---|
-| [Three missing tests](#checked-findings-of-other-models): calculations with all operators in generated C++, opposite branches with a condition, conditions that are neither 0 nor 1 | The first one before the first run with a real LLM, also a small one | Waits for the merges of 4 and 5 |
+| **[Mistakes found by a review of main](#a-review-of-main):** three cases in which proved rules give wrong programs, two for new ISAs, five that stop with an error, and corrections of documents | The wrong programs: before the first run with a real LLM, also a small one | Waits for the merges of 4 and 5. Task: `target/agent-tasks/review-of-main.md` |
+| [Two missing tests](#checked-findings-of-other-models): calculations with all operators in generated C++, and conditions that are neither 0 nor 1 | The first one before the first run with a real LLM, also a small one | The agent of 6 builds them |
 | [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is merged. Another model compared the other 154 forms with the manual, and found no new mistake. **Done.** |
@@ -668,6 +669,58 @@ Given on 29 December 2026 at about 19:55, word for word:
 >
 > Three more reviews by Gemini are running: whether the compiler calculates what was proved, whether code and documents agree, and what would break for a new ISA. Do not start such reviews yourself. You get only the findings that we have checked.
 
+### Free places for writers
+
+Given on 29 December 2026 at about 20:05, word for word:
+
+> As far as I can see, only one agent is writing at the moment, and three are allowed. If that is right, use the free places now: first "Inputs for narrow conditions" (point 6), because it only waits for a place. Then B2 with a fresh agent and the handover. The three missing tests can go to the agent of point 6, if they fit there. Agents that only wait for tests still do not count. Check each time an agent begins to wait whether a place is free.
+
+### A review of main
+
+Given on 29 December 2026 at about 20:12, word for word. It corrects "Nothing in the code is wrong" in [the message before](#checked-findings-of-other-models).
+
+> Another model reviewed main (b9fe9d6). I checked its points by reading the code. Nothing was run, so first write a test that fails for each point in A and B. If one can't fail, tell me why. This corrects my last message: there are mistakes in the code.
+>
+> Make this one unit with a fresh agent, after #29 and the stack pointer check, because they change the same files. A must be merged before the first run with a real LLM. Interrupt nobody.
+>
+> A. WRONG PROGRAMS FROM PROVED RULES, ON THE ISAS WE HAVE
+> 1. pool(...) in a branch rule. WordPlacement runs in addPreEmitPass, but conditional branches are expanded in addPreEmitPass2. So nobody replaces the value by its place, and the constant itself becomes the distance from the PC. Example for toyshort, for x == 16:
+>
+>        select branch_eq_pool
+>          (branch (eq $a #c) @l)
+>          LDPC rd=$t target=pool(c)
+>          CMP rs=$a rb=$t
+>          BEQ target=@l
+>
+>    ARM can have the same. Decision: refuse pool in branch rules, with a clear error that says what to do instead (a rule of its own loads the constant).
+> 2. RuleSelector::oppositeBranch flips every comparison in the pattern, not only the condition of the branch. These two rules are true in the same cases, but count as opposites:
+>
+>        (branch (eq (lts $a $b) 0) @l)
+>        (branch (ne (ges $a $b) 0) @l)
+>
+>    Flip only the condition itself. The same function reads Operands[0], also if the pattern has no register and no constant, as in (branch (eq sp 0) @l). Check that too. The missing test for oppositeBranch from my last message belongs here.
+> 3. Rules.cpp keeps the swapped operations in 32 bits (1u << I, M.Swaps >> Index), but nothing limits the size of a pattern. Decision: at most 32 nodes in a pattern, refused with a clear error when the rule is checked, and documented in rules.md. Also look at the time: it tries all subsets of the operations that commute, so 15 of them give 32,768 tries.
+>
+> B. WRONG RESULTS ONLY FOR NEW ISAS
+> 4. ReturnAddress::Stack with a negative offset: the generator only uses pushed_bytes(), which is 0 there. So local variables can overwrite the return address. Decision: the generator refuses it with a clear error for now, and unsupported.md lists it.
+> 5. Register lists: Form::named_by assumes that bit N is register N. In a list where bit 8 is lr, the assembler would write r8. Find the register from the effects, or refuse a list where they do not match.
+>
+> C. STOPS WITH AN ERROR, NO WRONG PROGRAM. After A and B.
+> 6. The pseudo-instructions of conditional branches have 0 delay slots (emit_rule_pseudo passes 0 to let_in). Distances come out too small, and a branch near its limit fails in the assembler.
+> 7. Jumps through a register: InstructionSelector and insertIndirectBranch use all of GPR, also if the instruction can name only some of these registers.
+> 8. Flags that the ABI marks as Reserved: keepsOthers then refuses every rule that changes flags.
+> 9. adjustStack without a free register: steps go down only to the stack alignment. If a call pushes 4 bytes and the alignment is 8, 4 bytes are left over. Check also in outerSize whether SP is aligned after the first step in that case. Lanai has these numbers.
+> 10. check_copies is skipped for rules without a pseudo-instruction, although rules.md promises the check for all of them.
+>
+> D. DOCUMENTS
+> 11. trust.md says 21,600 calls with 57 rules, progress.md says 2,160 and 7,680. Find out which numbers belong to which run, and correct what is wrong.
+> 12. prover.md: a division with an undefined operand "counts as defined whenever some value would make it so". The code follows decisions.md instead, and also counts x / 0 as defined if x is undefined. That only refuses correct rules. Correct prover.md, not the code.
+> 13. rules.md: a shift outside 0 to 63 makes a rule "not apply". For pool(...) and #(...), the rule is wrong instead.
+> 14. work-list.md: G_UBFX, G_SBFX and G_CLMUL are missing among the operations that LLVM does not extend.
+> 15. Outdated: "How an undefined result spreads ... not built" in decisions.md, "the designer has not confirmed yet" for bfxu and bfxs in rules.md, and "Every function sets up a frame pointer" in next-steps.md.
+>
+> If a correction needs another decision, ask me.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -802,6 +855,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q162: [no step from one unaligned stack pointer to another, also in the proof](decisions.md#the-stack-pointer-inside-a-rule)
 - 29 December 2026, without a question: [refused submissions by reason, and accepted rules for each million tokens](decisions.md#refused-submissions-in-the-reports). Whether entries for frames and addresses get an example is [decided after the first small test](decisions.md#what-the-prompt-says).
 - 29 December 2026, Q163: [the proof allows a rule whose first and last stack pointer are both unaligned](decisions.md#the-stack-pointer-inside-a-rule), and trust.md says so
+- 29 December 2026, without a question: [what is refused after a review of main](decisions.md#mistakes-found-by-a-review-of-main), `pool` in branch rules, patterns with more than 32 nodes, and a return address with a negative offset
 
 ## 5. Merged pull requests
 
@@ -977,6 +1031,7 @@ Committed directly to main:
 - 29 December 2026: Gemini compared 154 forms of Lanai with the manual, in a folder of its own. It found all five mistakes that the coordinator had hidden in its copy, and nothing new. The report is not in git: `target/agent-tasks/lanai-manual/report.md`.
 - 29 December 2026: **the test of long calls passes with a real model** (Claude Code 2.1.358, Haiku 5.5, one run, 0.05 cents by its own `total_cost_usd`). A tool that sends nothing for 70 seconds and one that works for 6 minutes with progress messages both give the agent their answer, with the settings of the runner. All writes to the cache were for 5 minutes. **The call of 6 minutes outlasted the cache,** so the next request read nothing from it and wrote all 1,660 tokens again. A long proof does the same in a real run. The model did not think, so the test says nothing about summaries of its thinking.
 - 29 December 2026: after #36 and #37, `mc` on Lanai failed in `installed_clang`. The new check for undefined values also read the output of Google's compiler, which has no such output, because it selects instructions in LLVM's older way. The check is only for our own compiler now. #36 was tested on Lanai only with its own test, and this ISA is one of the five that run after the merge.
+- 29 December 2026: **another model found [mistakes in merged code](#a-review-of-main),** by reading it. In three cases, proved rules give wrong programs on ISAs that we have. No test had found them, because none of the hand-written rules has such a form. Our reviews of the pull requests had missed them too.
 
 ## 7. Summaries
 
