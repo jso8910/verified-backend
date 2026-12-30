@@ -267,7 +267,6 @@ const ONLY_ADDITIONS: &str = "\
     select add_constant\n (add $a #c)\n if c != 0\n ADD_I rd=$dst rn=$a imm=c\n\n\
     select add_negative\n (add $a #c)\n if c != 0\n SUB_I rd=$dst rn=$a imm=-c\n\n";
 
-/// Once LLVM expands pseudo-instructions, fewer rules apply.
 /// Constants of toyshort in rules that need more values at once than necessary.
 const CONSTANTS: &[&str] = &["select constant_small", "select constant"];
 const TWO_VALUES: &str = "select two\n (value #c)\n LDPC rd=$a target=pool(c - 1)\n \
@@ -310,6 +309,65 @@ fn values_at_the_same_time() {
     );
 }
 
+/// A store that still needs values after it has read the stored register for the last time
+/// needs one more place. With real compilers, the first rule stopped in functions that need
+/// all registers.
+#[test]
+fn values_across_the_last_read_of_a_stored_register() {
+    let stores = &["select store32", "select store32_offset"];
+    let store = |instructions: &str| {
+        format!(
+            "select store\n (store32 $a $v)\n MOVI rd=$x imm=0\n {instructions}\n\n\
+             select store_lr\n (store32 $a lr)\n MOVLR rd=$t\n SW rs=$t imm=0 rb=$a\n\n\
+             select store_fp\n (store32 (add r7 #c) $v)\n \
+             if c >= 0 && c <= 20 && (c & 3) == 0\n SW rs=$v imm=c rb=r7"
+        )
+    };
+    let in_the_middle = store(
+        "MOVI rd=$z imm=0\n ADD rd=$x -> $y rs=$v\n ADD rd=$y -> $w rs=$z\n \
+         SW rs=$w imm=0 rb=$a",
+    );
+    let one_less = store(
+        "ADD rd=$x -> $y rs=$v\n MOVI rd=$z imm=0\n ADD rd=$y -> $w rs=$z\n \
+         SW rs=$w imm=0 rb=$a",
+    );
+    let at_the_end = store(
+        "MOVI rd=$z imm=0\n ADD rd=$x -> $y rs=$z\n ADD rd=$a -> $b rs=$y\n \
+         SW rs=$v imm=0 rb=$b",
+    );
+    let far = [
+        "`store32` at any distance from `sp`",
+        "`store32` at any distance from `r7`",
+    ];
+    check(
+        "toyshort",
+        &[
+            (stores, &in_the_middle, &far),
+            (stores, &one_less, &[]),
+            (stores, &at_the_end, &[]),
+        ],
+    );
+}
+
+/// After register allocation, the compiler cannot make a branch for a `select`.
+#[test]
+fn addresses_that_need_a_branch() {
+    let rules = text("toyshort")
+        + "\n\nrewrite far_choice\n (add sp #c)\n if c > 100000\n \
+           (add (select (eq sp 0) #c #(c)) sp)\n";
+    with_model("toyshort", |model, _| {
+        let list = list(model, &rules);
+        let mut entries = list.errors();
+        let entry = entries.find(|entry| entry.name == "`load8u` at any distance from `sp`");
+        let problem = entry.unwrap().problem.as_ref().unwrap();
+        let expected = "it needs a `select` without a rule, and the compiler cannot make a \
+                        branch here any more";
+        assert!(problem.starts_with(expected), "{problem}");
+        Ok(())
+    })
+    .unwrap();
+}
+
 /// Counting keeps the cases of the first constant apart, and follows the rewrites of the
 /// second one again for each. No other entry needs so many. If counting gives up, the list
 /// must not say that the rules are complete.
@@ -331,6 +389,10 @@ fn values_that_cannot_be_counted() {
         let problem = entry.problem.as_ref().unwrap();
         let start = "its new values cannot be counted: not decided";
         assert!(problem.starts_with(start), "{problem}");
+        assert!(
+            problem.ends_with("Fewer rewrites, or fewer rules for different constants, can help"),
+            "{problem}"
+        );
         assert!(marked(model, &rules).only_required(model).is_err());
         Ok(())
     })
@@ -358,6 +420,7 @@ fn reasons_for_too_many_values() {
     .unwrap();
 }
 
+/// Once LLVM expands pseudo-instructions, fewer rules apply.
 #[test]
 fn entries_after_expansion() {
     let late = "select add_late";

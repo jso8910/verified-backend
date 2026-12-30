@@ -1068,8 +1068,15 @@ impl Selector<'_> {
             self.answer.used.clone_from(&state.used);
         }
         if self.mode.counts_values {
+            let stored = match &*tree {
+                Tree::Operation(Operation::Store(_), operands) => match *operands[1] {
+                    Tree::Value(register) => Some(register),
+                    _ => None,
+                },
+                _ => None,
+            };
             for state in &outcome.done {
-                let values = frame_values::count(&state.inserted);
+                let values = frame_values::count(&state.inserted, stored);
                 let most = self.answer.most.as_ref();
                 if most.is_none_or(|(most, _)| values.count > most.count) {
                     self.answer.most = Some((values, state.path.example().clone()));

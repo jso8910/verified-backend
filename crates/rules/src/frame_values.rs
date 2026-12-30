@@ -33,6 +33,8 @@ pub(crate) struct Written {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AtOnce {
     pub count: usize,
+    /// Whether the count has one more for the register that a store reads.
+    pub has_stored: bool,
     /// The rules that these values belong to, and the one that needs them together, in
     /// the order of their instructions.
     pub rules: Vec<usize>,
@@ -50,7 +52,12 @@ struct Value {
 /// Counts the new values. The registers of the program do not count, and constants inside
 /// an instruction need none. A new value counts even while it could be in the register of
 /// the access's own result, which LLVM allows for loads.
-pub(crate) fn count(instructions: &[Inserted]) -> AtOnce {
+///
+/// `stored` is the register of the program that a store reads. The scavenger can give it
+/// to a new value of a later access. It then saves it as early as possible, which is right
+/// after its last read here. From there on, one place on the stack is taken, and values
+/// that are in use across this point cannot have the register either.
+pub(crate) fn count(instructions: &[Inserted], stored: Option<Register>) -> AtOnce {
     let mut values: BTreeMap<u32, Value> = BTreeMap::new();
     for (
         index,
@@ -82,6 +89,17 @@ pub(crate) fn count(instructions: &[Inserted]) -> AtOnce {
         }
     }
     let mut most = AtOnce::default();
+    let rules_of = |mut here: Vec<(usize, usize)>, time: usize| {
+        here.push((time, instructions[time / 2].rule));
+        here.sort_unstable();
+        let mut rules = vec![];
+        for (_, rule) in here {
+            if !rules.contains(&rule) {
+                rules.push(rule);
+            }
+        }
+        rules
+    };
     // The number grows only where a value starts.
     let mut starts: Vec<_> = values.values().map(|value| value.start).collect();
     starts.sort_unstable();
@@ -89,18 +107,27 @@ pub(crate) fn count(instructions: &[Inserted]) -> AtOnce {
         let here = values
             .values()
             .filter(|value| value.start <= time && time <= value.end);
-        let mut here: Vec<_> = here.map(|value| (value.start, value.rule)).collect();
+        let here: Vec<_> = here.map(|value| (value.start, value.rule)).collect();
         if here.len() <= most.count {
             continue;
         }
         most.count = here.len();
-        here.push((time, instructions[time / 2].rule));
-        here.sort_unstable();
-        most.rules.clear();
-        for (_, rule) in here {
-            if !most.rules.contains(&rule) {
-                most.rules.push(rule);
-            }
+        most.rules = rules_of(here, time);
+    }
+    let reads_it =
+        |instruction: &Inserted| stored.is_some_and(|stored| instruction.reads.contains(&stored));
+    if let Some(last) = instructions.iter().rposition(reads_it) {
+        let (read, written) = (2 * last, 2 * last + 1);
+        let across = values
+            .values()
+            .filter(|value| value.start < read && written < value.end);
+        let across: Vec<_> = across.map(|value| (value.start, value.rule)).collect();
+        if !across.is_empty() && across.len() + 1 > most.count {
+            most = AtOnce {
+                count: across.len() + 1,
+                has_stored: true,
+                rules: rules_of(across, read),
+            };
         }
     }
     most
@@ -127,7 +154,14 @@ mod tests {
     #[track_caller]
     fn check(instructions: &[Inserted], count: usize, rules: &[usize]) {
         let rules = rules.to_vec();
-        assert_eq!(super::count(instructions), AtOnce { count, rules });
+        assert_eq!(
+            super::count(instructions, None),
+            AtOnce {
+                count,
+                has_stored: false,
+                rules
+            }
+        );
     }
 
     #[test]
@@ -163,6 +197,38 @@ mod tests {
         let make = instruction(0, &[], &[(1, false)]);
         let change = instruction(0, &[1], &[(1, false)]);
         check(&[make, change.clone(), change], 1, &[0]);
+    }
+
+    #[test]
+    fn a_stored_register_counts_while_values_are_needed_across_its_last_read() {
+        let stored = Register::Physical(ArchitecturalRegister {
+            identifier: 3,
+            identifier_width: 4,
+            width: 32,
+        });
+        let reading = |mut instruction: Inserted| {
+            instruction.reads.push(stored);
+            instruction
+        };
+        let make = |id| instruction(0, &[], &[(id, false)]);
+        let check = |last: &[Inserted], count, has_stored| {
+            let instructions = [&[make(1), make(2)], last].concat();
+            let most = super::count(&instructions, Some(stored));
+            assert_eq!((most.count, most.has_stored), (count, has_stored));
+        };
+        let both = instruction(0, &[1, 2], &[]);
+        // In the last instruction, nothing is needed afterwards.
+        check(&[reading(both.clone())], 2, false);
+        check(&[reading(instruction(0, &[], &[])), both.clone()], 3, true);
+        // Only the last read counts.
+        let last = reading(both.clone());
+        check(&[reading(instruction(0, &[], &[])), last], 2, false);
+        // A value that the instruction changes is needed before and afterwards.
+        let change = reading(instruction(0, &[1], &[(1, false)]));
+        check(&[change, both], 3, true);
+        // One that ends there is not.
+        let end = reading(instruction(0, &[1], &[]));
+        check(&[end, instruction(0, &[2], &[])], 2, false);
     }
 
     #[test]

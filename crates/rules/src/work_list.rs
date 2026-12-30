@@ -1034,18 +1034,35 @@ impl<'a> Review<'a> {
                 [name] => format!("the rule {name} needs"),
                 _ => format!("the rules {} together need", names.join(", ")),
             };
+            let what = match most.has_stored {
+                false => format!("{} new values at the same time", most.count),
+                true => format!(
+                    "{} new values from before the last read of the stored register until after \
+                     it, and one more place for this register",
+                    most.count - 1
+                ),
+            };
             return Ok(Some(format!(
-                "{who} {} new values at the same time, and the compiler has places for only \
-                 {MAX_FRAME_VALUES}, for example {}",
-                most.count,
+                "{who} {what}, and the compiler has places for only {MAX_FRAME_VALUES}, for \
+                 example {}",
                 place(example)
             )));
         }
         if let Some(case) = answer.undecided.first() {
-            return Err(gave_up(&task.text, &constants, case));
+            return Err(format!(
+                "{}. Fewer rewrites, or fewer rules for different constants, can help",
+                gave_up(&task.text, &constants, case)
+            ));
         }
         match answer.failed.first() {
             Some(example) => Err(format!("no rule applies, for example {}", place(example))),
+            // The first walk stops at values with an entry of their own, so only this one
+            // sees all of it.
+            None if answer.uses_branch => Ok(Some(format!(
+                "it needs a `select` without a rule, and the compiler cannot make a branch here \
+                 any more, for example {}",
+                task.text
+            ))),
             None => Ok(None),
         }
     }
