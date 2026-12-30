@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`. The program that starts the agents, `search_sequence`, `compile` and the search that runs first are not, so no LLM has used it yet. The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. The command that starts the runner, `search_sequence`, `compile` and the search that runs first are not, so no LLM has used it yet. The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -114,6 +114,25 @@ Built, in `crates/server`. `serve` starts it for a run, and it ends when the clo
 - **Long answers:** Claude Code writes an answer above 50,000 characters to a file, which agents cannot read. The server raises this to 500,000, the most that is possible. The longest answers without any earlier submissions had 24,000 for `work_list`, and 53,000 for `find_instructions` on ARM (measured on 29 December 2026).
 
 `vb mcp selection ISA RUN --seconds LIMIT` starts a new run and this server without agents. It prints the path of the configuration for one client that has all entries, and ends when its input ends.
+
+#### The runner
+
+Built, in `crates/runner`, but no command starts it yet. It has only run with a program that pretends to be Claude Code, never with an LLM. [The decisions](decisions.md#the-runner) have the reasons.
+
+**It needs Linux and util-linux.** `setpriv` from util-linux starts each agent, so that Linux ends the agent if the runner is killed. Before a run, the runner checks that `setpriv` knows `--pdeathsig`, and otherwise stops with an error.
+
+`Job::start` starts a run, and `Job::resume` continues it. Both work until the agents are done or the budget is used up, then end the run and return an `Outcome`, whose text is the report. After any other stop, there is an error that says why, and the run can be continued.
+
+- **Two rounds.** The first gives each [group of entries](decisions.md#details-of-the-selection-harness) to one agent. The second gives the entries that are still open to new agents, in new groups. In both, groups with optional entries wait until the required ones are finished.
+- **One agent** is one session of Claude Code. It can need several processes, for example after a rate limit or a crash. Each one gets all options again.
+- **A group ends** when its entries are covered, the agent has nothing more to do, the limit of tokens is reached, or its processes failed too often.
+- **A process that says nothing** while no tool runs is stuck. The runner sends SIGINT, waits for the last message with the tokens, and kills it if that does not come.
+- **An error that every agent would have** stops the run at once: the login, no usage left, another version or model, a tool that is not ours, or a server that cannot be reached.
+- **The state is only in [the log](#the-state-of-a-run),** as events of the runner. So a killed runner continues with the same groups, sessions, notes and token counts. An answer that was cut off counts as an estimate.
+
+The log also has every message of Claude Code, except partial ones and the results of tools. **Nothing from it goes into git before somebody has looked at it.** It has the names of the environment variables that agents get, but not their values.
+
+`Settings::new` has the values that are decided, and `crates/runner/src/models.rs` the weights and the longest conversation of each model. The struct `Open` has the settings that are not decided, without values: the size of a group, after which time an agent is stuck, how often a group may fail, and how long a process may take to stop. Whether a run with a used-up budget may go on with a larger one is open too. Now it ends.
 
 ### Optimization harness
 
@@ -326,8 +345,14 @@ Each harness has an MCP server of its own, and the command that starts it names 
 claude -p "PROMPT" --mcp-config vb.json --strict-mcp-config \
   --tools "" --allowedTools "mcp__vb__*" --permission-mode dontAsk \
   --setting-sources "" --disable-slash-commands --system-prompt "..." \
-  --autocompact 150000 --output-format stream-json --verbose
+  --autocompact 150000 --output-format stream-json --verbose \
+  --include-partial-messages --settings '{"showThinkingSummaries": true}' \
+  --model MODEL
 ```
+
+- The runner starts it in an empty folder, through `setpriv --pdeathsig KILL`.
+- An agent gets only [a fixed list of environment variables](decisions.md#the-runner), without API keys. The runner sets some more: the time of the cache, waiting for rate limits, no `CLAUDE.md` and no automatic memory, no calls in the background, and no proxy for 127.0.0.1.
+- **Not checked yet:** whether summaries of the thinking arrive with `-p`, whether they cost more tokens, whether SIGINT leads to a last message with the tokens, and whether `--resume` works after it. The [small tests](#how-to-test) check all but the cost.
 
 - These options limit what the LLM can reach. They do not make a rule correct, so the server refuses unproved rules, whoever calls it.
 - They do not limit the server itself. Its tools must not accept paths of files.
@@ -362,7 +387,8 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 
 **The budget is a number of tokens** (decided on 28 December 2026). Claude Code has no such limit, only one in dollars, so the runner counts.
 
-- The final `result` message has the exact numbers in `modelUsage`, including subagents (tested). Messages during a run have usage too, but their output tokens are incomplete, and a message can appear twice (tested). So the count during a run is an estimate, and the runner corrects it at the end.
+- During a run, the last `message_delta` of each answer has its exact output (tested by the designer). Other messages have less, and can appear twice (tested). For an answer that breaks off, the runner counts one token for three characters, which is a guess.
+- The final `result` message has the numbers of all models in `modelUsage`, including helper requests and subagents (tested). The runner corrects its count with it. For a continued session, the message may include earlier processes, so the runner compares it with the answers. If the numbers are lower than those of the answers, it ignores them, and the report says how often.
 - The tokens are weighted (decided on 28 December 2026). With each call, the model reads the whole conversation again from a cache, at a tenth of the price of new input or less, depending on the model. Output costs several times as much as input. A plain sum would mostly count cache reads. The weights are settings, [with a value for each model](next-steps.md#costs-of-the-models), and the log has all four numbers.
 
 **A rate limit only pauses a run** (decided on 28 December 2026). The runner saves its state, waits until the limit resets, and continues every agent.
@@ -370,6 +396,7 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 - Claude Code can wait by itself with `CLAUDE_CODE_RETRY_WATCHDOG=1`, according to its documentation. Not tested yet.
 - As a second line, the runner continues a stopped agent with `--resume` and its session, and gives all options again, because Claude Code does not save them. `rate_limit_event` messages contain the time of the reset (tested).
 - Sessions must therefore be saved, so `--no-session-persistence` must not be used.
+- Without a time of reset, one agent tries again every 15 minutes, and the others wait for its success. After 6 hours, the run stops, and can be continued.
 - Waiting does not count as time or tokens. Proofs and benchmarks that are already running continue.
 
 **Compaction** (decided on 28 December 2026). When a conversation gets long, Claude Code replaces it by a summary. For models with a context of 1 million tokens, it does so at about 367,000 by default, according to its documentation. That is probably too late here, although nothing was measured yet:
@@ -379,7 +406,7 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 
 So the agents start with `--autocompact 150000`. The minimum is 100,000. For subagents, the definition in `--agents` has a setting of its own, `autoCompactWindow`, according to the documentation. A test then compares 100,000, 150,000, 250,000 and the default with the same token budget, and the best one stays. The instructions tell agents to write notes after each experiment, because they do not know when compaction comes.
 
-**Haiku** costs five times more above 100,000 tokens, which is also the minimum of `--autocompact`. So [the runner replaces the agent](decisions.md#harnesses-for-the-llm) before that, after it has asked for a short note.
+**Haiku** costs five times more above 100,000 tokens, which is also the minimum of `--autocompact`. So [the runner replaces the agent](decisions.md#harnesses-for-the-llm) before that, after it has asked for a short note: at 80,000 tokens it asks, and at 90,000 it ends the agent without a note. It only stops an agent between a result and the next request. So one answer, or one long result, can still go over these numbers.
 
 ## What is trusted
 
@@ -392,7 +419,9 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
+  `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and all limits, crashes, stuck agents, rate limits, notes, false keys in the environment, and killing the runner with SIGKILL.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
+  Two are written, in `crates/runner/tests/swarm.rs`, and nobody has started them: `a_small_run_with_haiku` and `haiku_continues_after_it_was_stopped`. The designer must allow each run. They refuse to start without `VB_REAL_LLM=yes`, so that `cargo test -- --ignored` cannot start them by accident.
 
 ## Experiment: areas or a message board
 
