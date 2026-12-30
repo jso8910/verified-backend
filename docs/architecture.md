@@ -31,7 +31,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built, except for finding out what an ISA can do |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
 | LLM harnesses | | [Harnesses](harnesses.md) | Not built |
-| Instruction costs | | [Instruction costs](instruction-costs.md) | Approved, not built |
+| Instruction costs | `isa-spec`, `crates/sim` | [Instruction costs](instruction-costs.md) | Tables and simulator built. Rules do not use them yet. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
 | Toy ISAs | `crates/toy-isas` | [Toy ISAs](toy-isas.md) | Built |
