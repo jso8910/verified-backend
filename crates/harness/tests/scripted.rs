@@ -642,6 +642,52 @@ fn replaces_and_removes_exactly_the_named_rules() {
     assert_eq!(rules[0].text, names_of(SUB));
 }
 
+/// Exactly at a limit, everything still works.
+#[test]
+fn refuses_what_is_over_a_limit() {
+    let folder = folder("limits");
+    let both = [ADD, SUB].join("\n");
+    let start = |name: &str, submission_bytes, submission_rules| {
+        let settings = Settings {
+            submission_bytes,
+            submission_rules,
+            report_characters: 3,
+            ..settings()
+        };
+        let run = Run::start(model("toymin"), &folder, name, settings).unwrap();
+        assign_all(&run, "a");
+        run
+    };
+    let error = |run: &Run, tool: &str, arguments: Value| {
+        let error = run.call_json("a", tool, &arguments).unwrap_err();
+        assert!(names(run).is_empty());
+        error
+    };
+    let bytes = start(RUN, both.len(), 2);
+    let rules = start("rules", 1000, 1);
+    for tool in ["check", "submit_rule"] {
+        let text = error(&bytes, tool, json!({ "rules": format!("{both};") }));
+        assert!(text.contains("bytes, and at most"), "{text}");
+        let text = error(&rules, tool, json!({ "rules": both }));
+        assert!(text.contains("2 rules, and at most 1"), "{text}");
+    }
+    // Characters count here, not bytes.
+    let report = |text: &str| json!({ "kind": "general", "text": text });
+    let text = error(&bytes, "report_problem", report("äöüß"));
+    assert!(text.contains("4 characters, and at most 3"), "{text}");
+    let log = fs::read_to_string(log(&folder)).unwrap();
+    assert!(
+        !log.contains("äöüß")
+            && log.contains(r#""tool":"report_problem","reason":"the report has 4"#)
+    );
+
+    bytes
+        .call_json("a", "report_problem", &report("äöü"))
+        .unwrap();
+    add(&bytes, "a", &[ADD, SUB]);
+    add(&rules, "a", &[ADD]);
+}
+
 #[test]
 fn an_agent_changes_only_rules_for_its_own_entries() {
     let model = model("toymin");

@@ -243,9 +243,11 @@ fn broken_messages_do_no_harm() {
 
 #[test]
 fn many_calls_at_once() {
+    let agents = || (1..=25).map(|number| format!("agent-{number}"));
     with_run("many_calls", |run, log| {
         serve(run, |server| {
-            let clients = ["a", "b", "c", "d"].map(|name| client(server, name));
+            // As many calls as one agent may have.
+            let clients: Vec<_> = agents().map(|name| client(server, &name)).collect();
             thread::scope(|scope| {
                 for client in clients.iter().cycle().take(100) {
                     scope.spawn(|| {
@@ -257,9 +259,9 @@ fn many_calls_at_once() {
         })
         .unwrap();
         let calls = events(log, "called");
-        for name in ["a", "b", "c", "d"] {
-            let own = calls.iter().filter(|call| call["agent"] == name);
-            assert_eq!(own.count(), 25);
+        for name in agents() {
+            let own = calls.iter().filter(|call| call["agent"] == *name);
+            assert_eq!(own.count(), 4);
         }
         assert_eq!(events(log, "answered").len(), 100);
     });

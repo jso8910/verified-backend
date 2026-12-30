@@ -28,6 +28,18 @@ impl Call {
         let call = json!({ "tool": tool, "arguments": arguments });
         serde_json::from_value(call).map_err(|error| error.to_string())
     }
+
+    /// The name of the tool, as in [`descriptions`].
+    pub fn tool(&self) -> &'static str {
+        match self {
+            Self::WorkList(_) => "work_list",
+            Self::FindInstructions(_) => "find_instructions",
+            Self::Check(_) => "check",
+            Self::SubmitRule(_) => "submit_rule",
+            Self::RemoveRule(_) => "remove_rule",
+            Self::ReportProblem(_) => "report_problem",
+        }
+    }
 }
 
 /// What an LLM gets to know about a tool. The comments of its arguments are for the LLM,

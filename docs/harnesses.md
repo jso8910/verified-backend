@@ -65,6 +65,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `started`, `continued` | The program starts the run, or continues it. With the time limit for proofs. |
 | `assigned` | An agent gets entries. They replace the ones that it had. |
 | `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as they came. |
+| `refused` | A call is over a limit. Its reason, but not its text. |
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones |
 | `answered` | The agent gets this answer. It also has the time of the call and of each proof, which the agent does not see. |
 | `contradicted` | A rule that was proved before is wrong. The run never continues. |
@@ -83,6 +84,8 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 5. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2 to 4 are repeated, but not the proofs.
 6. Write the change to the log, then make it.
 
+**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): a submission or a `check` has at most 64 KiB and 50 rules, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which names the limit.
+
 A rule is named by its name and a number, which is the line of the call that added it. So an old number never names a newer rule with the same name.
 
 **`find_instructions`** searches by a part of the name, an operation such as `+` or `load8`, the kinds of all operands, and changed registers and flags. `crates/model/src/meaning.rs` writes the meaning, such as `$rd = $ra + imm`, and every answer explains the notation. It shows the operands as a rule writes them, such as `imm: from 0 to 0xffff, or reloc("%hi", @s)` or `cond: one of eq (0), ne (1)`. What it cannot express is listed: today only the new value of the base register in 16 forms of ARM's `LDM`, and effects that the ISA specification itself only describes in words.
@@ -94,7 +97,7 @@ A rule is named by its name and a number, which is the line of the call that add
 - `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and takes no [intermediate steps](#intermediate-steps). `work_list` lists no facts.
 - `check` only proves rules. Comparing instructions with instructions, and running them on given values, come later, and the answer says so.
 - The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
-- Limits for the size of a submission and of an answer. Only a message has one.
+- A limit for the size of an answer.
 
 #### The server
 
@@ -386,7 +389,7 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 **No full run while building the harnesses** (decided on 28 December 2026). An agent starts one only when the designer tells it to. Two kinds of tests replace them:
 
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
-  `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls at once, a call of 65 seconds, and closing the connection.
+  `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
 
