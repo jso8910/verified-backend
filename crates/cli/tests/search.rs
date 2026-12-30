@@ -608,6 +608,29 @@ fn undecided_instructions_stay_visible() {
     .unwrap();
 }
 
+/// Which constant an instruction is for can be a question for the solver. Without an
+/// answer, the instruction is named too, and not only for the constants that are tried.
+#[test]
+fn unanswered_questions_for_constants_stay_visible() {
+    with_model("or1k", |model, _| {
+        let mut wanted = patterns();
+        wanted.retain(|p| p.node.text(model) == "(and $a #c)");
+        let (found, _) = find_and_measure(model, &wanted, 1, Duration::ZERO).unwrap();
+        for form in ["EXTBZ", "EXTHZ", "FF1"] {
+            let text = format!("(and $a #c)\n  {form} rd=$dst ra=$a");
+            let is_named = |undecided: &&Undecided| undecided.rule.contains(&text);
+            let named = found.compared[0].undecided.iter().find(is_named);
+            let reason = &named.expect(form).reason;
+            assert!(
+                reason.starts_with("for which constant, if any: "),
+                "{reason}"
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn saved_results() {
     with_model("toymin", |model, _| {
@@ -649,14 +672,31 @@ fn saved_results() {
 }
 
 /// Prints what each entry took. The designer chooses the limits from this. `VB_ISA`
-/// names the ISA.
+/// names the ISA. `VB_SHAPE` is for some patterns only, such as `Value 2 1` for a value
+/// from two registers and one constant.
 #[test]
 #[ignore = "a measurement"]
 fn measure() {
     let isa = std::env::var("VB_ISA").expect("VB_ISA names an ISA");
     let instructions = std::env::var("VB_INSTRUCTIONS").map_or(2, |count| count.parse().unwrap());
     with_model(&isa, |model, _| {
-        let (found, works) = find_and_measure(model, &patterns(), instructions, LIMIT).unwrap();
+        let mut patterns = patterns();
+        if let Ok(wanted) = std::env::var("VB_SHAPE") {
+            patterns.retain(|pattern| {
+                let shape = pattern.shape;
+                format!("{:?} {} {}", shape.kind, shape.registers, shape.constants) == wanted
+            });
+            assert!(!patterns.is_empty(), "no pattern has this shape");
+        }
+        let (found, works) = find_and_measure(model, &patterns, instructions, LIMIT).unwrap();
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        println!(
+            "{}",
+            status
+                .lines()
+                .find(|line| line.starts_with("VmHWM"))
+                .unwrap_or("")
+        );
         println!("looking: {:?}", works.looking);
         for (shape, effort) in &works.pairs.effort {
             println!("{shape:?} {effort:?}");
