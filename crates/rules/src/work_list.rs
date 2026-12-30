@@ -1118,7 +1118,8 @@ pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList
     }
 }
 
-/// Why there is no list that says for sure what the rules cover.
+/// Why there is no list that says for sure what the rules cover, or why nobody can use
+/// the text of some rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoList {
     /// The time for a question to the solver ran out. This says nothing about the rules.
@@ -1135,6 +1136,14 @@ impl From<Failure> for NoList {
         match failure.is_late {
             true => Self::NoAnswer(failure.error),
             false => Self::Failed(failure.error),
+        }
+    }
+}
+
+impl From<NoList> for String {
+    fn from(why: NoList) -> Self {
+        match why {
+            NoList::NoAnswer(error) | NoList::Failed(error) | NoList::Refused(error) => error,
         }
     }
 }
@@ -1187,7 +1196,10 @@ impl WorkList {
         let instructions = forms.filter_map(|(index, form)| {
             let reason = match unusable(model, index) {
                 Ok(reason) => reason,
-                Err(error) => return Some(Err(format!("{}: {error}", form.form.name))),
+                Err(error) => {
+                    let error = format!("{}: {error}", form.form.name);
+                    return Some(Err(compiler.fail(Failure::about_target(error))));
+                }
             };
             let pairs = form.distinct.iter();
             let mut care = pairs.filter_map(|pair| unequal_inputs(model, index, *pair));

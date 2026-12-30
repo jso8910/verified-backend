@@ -498,7 +498,7 @@ pub fn unusable(model: &TargetModel, form: usize) -> Result<Option<String>, Stri
 pub const NO_LISTS: &str = "rules cannot use register lists";
 
 /// The operand with the label of a jump. A rule can jump nowhere else.
-fn label_of(transfer: &Transfer) -> Result<usize, String> {
+pub fn label_of(transfer: &Transfer) -> Result<usize, String> {
     match transfer.target {
         Destination::Label(operand) | Destination::Absolute(operand) => Ok(operand),
         Destination::Register(_) | Destination::Memory(_) | Destination::Other => {

@@ -7,10 +7,10 @@ use std::collections::BTreeSet;
 
 use isa_abi::elf::Formula;
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
-use model::{Destination, InstructionModel, TargetModel, Write};
+use model::{InstructionModel, TargetModel, Write};
 use rules::{
-    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, number::Number, pool_address,
-    refusal, select::holds_numbers, unusable,
+    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, label_of, number::Number,
+    pool_address, refusal, select::holds_numbers, unusable,
 };
 
 use crate::{
@@ -47,12 +47,8 @@ fn kind(model: &TargetModel, form: usize) -> Result<Option<Kind>, String> {
     let is_unknown = implicit.any(|(register, access)| access.read && is_variable(*register));
     let mut kinds = model.syntax.forms[form].operands.iter();
     let is_skipped = kinds.any(|operand| {
-        // Rules cannot name lists. An explicit rotation is another encoding of a
-        // number, which the form without one has too.
-        matches!(
-            operand.operand.kind,
-            OperandKind::RegisterList | OperandKind::ExplicitRotation { .. }
-        )
+        // This is another encoding of a number, which the form without one has too.
+        matches!(operand.operand.kind, OperandKind::ExplicitRotation { .. })
     });
     if is_unknown || is_skipped || unusable(model, form)?.is_some() {
         return Ok(None);
@@ -70,12 +66,7 @@ fn kind(model: &TargetModel, form: usize) -> Result<Option<Kind>, String> {
 /// The operand with the target of a conditional jump.
 pub fn label(facts: &InstructionModel) -> Option<usize> {
     let transfer = facts.transfer.as_ref()?;
-    match transfer.target {
-        Destination::Label(target) | Destination::Absolute(target) if transfer.conditional => {
-            Some(target)
-        }
-        _ => None,
-    }
+    label_of(transfer).ok().filter(|_| transfer.conditional)
 }
 
 /// The operand that points to a word near the code.
@@ -289,8 +280,9 @@ mod tests {
         RuleSet,
         number::Constants,
         test::{Failure, test},
-        work_list::WorkList,
+        work_list::{NoList, WorkList},
     };
+    use toy_isas::rejected::with_unknown_guards;
 
     use super::*;
     use crate::pattern::{by_shape, patterns};
@@ -403,12 +395,7 @@ mod tests {
         let mut forms = good.syntax.forms.iter();
         let load = forms.position(|form| form.form.name == "LW").unwrap();
         // Nobody knows if this one loads.
-        let mut instruction = good.syntax.forms[load].instruction.clone();
-        for effect in &mut instruction.effects {
-            if let Effect::WriteRegister { guard, .. } = effect {
-                *guard = derived_value("missing");
-            }
-        }
+        let instruction = with_unknown_guards(good.syntax.forms[load].instruction);
         let mut model = TargetModel::derive(&machine, &abi).unwrap();
         model.syntax.forms[load].instruction = &instruction;
         let error = crate::candidates(&model, &patterns()).unwrap_err();
@@ -423,5 +410,15 @@ mod tests {
         let error = "no derived value missing".to_owned();
         assert_eq!(refusal(&model, rule), Err(error));
         assert!(WorkList::new(&model, &set).is_err());
+
+        // It is no mistake of the rules, and no question of time.
+        let error = "LW: no derived value missing".to_owned();
+        let list = WorkList::decided(&model, &set);
+        assert_eq!(list.unwrap_err(), NoList::Failed(error));
+        let read = RuleSet::split(&model, text).unwrap_err();
+        assert!(
+            matches!(&read, NoList::Failed(error) if error.ends_with(": no derived value missing")),
+            "{read:?}"
+        );
     }
 }
