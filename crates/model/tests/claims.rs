@@ -16,7 +16,7 @@ use isa_spec::{
 use model::{
     TargetModel,
     conditions::either,
-    sequence::{Help, Optional, RequirementKind, Semantics, Sequence, Verdict},
+    sequence::{Case, Cases, Help, Optional, RequirementKind, Semantics, Sequence, Verdict},
 };
 use rand::{
     RngExt, SeedableRng,
@@ -631,6 +631,93 @@ fn a_fact_relates_products() {
         let actual = prove(&semantics, &[&sequence], assumptions, &conclusion);
         assert_eq!(actual, verdict);
     }
+}
+
+/// Cases only show the claim for which they are shown to cover everything.
+#[test]
+fn cases_are_for_one_claim() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    // Loads from an address that is a product.
+    let mut loads = semantics.sequence();
+    let [a, b] = [6, 9].map(|number| value(&mut loads, &x(number)));
+    push(&model, &mut loads, "MUL", &[x(5), x(6), x(9)]);
+    push(&model, &mut loads, "LW", &[x(7), constant(0, 12), x(5)]);
+    let [product, loaded] = [5, 7].map(|number| value(&mut loads, &x(number)));
+    let conclusion = equal(product, mul(b.clone(), a.clone()));
+
+    let nothing_more = |_: &Claim, _: &[Optional]| Ok(None);
+    let cover = |sequences: &[&Sequence], assumptions: &[Expr], help: Help, conditions: &[Expr]| {
+        let cases = conditions.iter().map(|condition| Case {
+            condition: condition.clone(),
+            uses: vec![],
+            unknown: vec![],
+        });
+        let cases = cases.collect();
+        semantics.cover(sequences, assumptions, help, cases, LIMIT, &nothing_more)
+    };
+    let ask = |sequences: &[&Sequence], assumptions: &[Expr], cases: &Cases| {
+        let cases = Some(cases);
+        let help = Help {
+            cases,
+            ..Help::default()
+        };
+        semantics.prove_with(
+            sequences,
+            assumptions,
+            help,
+            &conclusion,
+            LIMIT,
+            &nothing_more,
+        )
+    };
+    let is = |value: &Expr, number| equal(value.clone(), constant(number, 32));
+
+    // With these assumptions, the load is aligned.
+    let is_8 = [is(&a, 8)];
+    let cases = cover(&[&loads], &is_8, Help::default(), &is_8)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ask(&[&loads], &is_8, &cases), Ok(Verdict::Proved));
+    // Without them, the only case leaves out everything else.
+    let error = ask(&[&loads], &[], &cases).unwrap_err().to_string();
+    assert!(error.contains("to cover another claim"), "{error}");
+    let help = Help {
+        cases: Some(&cases),
+        ..Help::default()
+    };
+    let error = cover(&[&loads], &is_8, help, &is_8)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("cannot cover each other"), "{error}");
+
+    // A gap, also if one case is impossible or there is none
+    let aligned = [is_aligned(a.clone())];
+    for conditions in [vec![is(&a, 8), is(&a, 9)], vec![differ(&a, &a)], vec![]] {
+        let verdict = cover(&[&loads], &aligned, Help::default(), &conditions);
+        assert!(is_refuted(&verdict.unwrap().unwrap_err()));
+    }
+    let impossible = [is(&a, 8), is(&a, 9)];
+    let verdict = cover(&[&loads], &impossible, Help::default(), &is_8).unwrap();
+    assert_eq!(verdict.unwrap_err(), Verdict::Contradiction);
+
+    // About a value that an instruction calculates.
+    let conditions = [is(&loaded, 5), differ(&loaded, &constant(5, 32))];
+    let cases = cover(&[&loads], &is_8, Help::default(), &conditions);
+    let cases = cases.unwrap().unwrap();
+    assert_eq!(ask(&[&loads], &is_8, &cases), Ok(Verdict::Proved));
+
+    // Only one value can be in a register, so `a` is 8. This only counts once all
+    // requirements are shown, and must not help to show that the load is aligned.
+    let mut placed = semantics.sequence();
+    let [theirs, address] = [6, 10].map(|number| value(&mut placed, &x(number)));
+    let two = [(x(8), theirs.clone()), (x(8), constant(8, 32))];
+    placed.place(&address, &two).unwrap();
+    let cases = cover(&[&placed], &[], Help::default(), &[is(&theirs, 8)]);
+    let cases = cases.unwrap().unwrap();
+    let verdict = ask(&[&loads, &placed], &[], &cases).unwrap();
+    assert!(matches!(verdict, Verdict::Broken { .. }), "{verdict:?}");
 }
 
 /// Without any time, every question is for the other solver. If that one is Z3 with

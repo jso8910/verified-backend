@@ -398,10 +398,7 @@ impl<'a> Semantics<'a> {
                     }
                     last
                 };
-                let are_equal = |conditions: &[Expr], a: &Expr, b: &Expr| {
-                    if last_name(a) == last_name(b) {
-                        return true;
-                    }
+                let is_shown = |conditions: &[Expr], a: &Expr, b: &Expr| {
                     let applies = all(conditions.iter().cloned());
                     let are_equal = either(negate(applies), equal(a.clone(), b.clone()));
                     let is_different = |example: &Example| {
@@ -433,6 +430,26 @@ impl<'a> Semantics<'a> {
                         }
                         answer
                     })
+                };
+                let product = |expr: &Expr| match last_name(expr) {
+                    Expr::ReadRegister { register, .. } => {
+                        let name = constant_value(&register)?;
+                        let mut all = prepared.definitions.iter();
+                        all.find(|d| d.name == name).map(|d| &d.value)
+                    }
+                    _ => None,
+                };
+                let are_equal = |conditions: &[Expr], a: &Expr, b: &Expr| {
+                    if last_name(a) == last_name(b) {
+                        return true;
+                    }
+                    // Nothing is known about a product here, but its operands are. In an arm,
+                    // they can be equal without having the same name.
+                    let operands = |a: &Expr, b: &Expr| is_shown(conditions, a, b);
+                    match (product(a), product(b)) {
+                        (Some(a), Some(b)) if products::have_equal_operands(a, b, operands) => true,
+                        _ => is_shown(conditions, a, b),
+                    }
                 };
                 let names = unknown.iter().map(|value| {
                     let width = value.expr_width();
