@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     candidates,
     constant::single_constants,
-    judge::{Group, judge},
+    judge::{Group, Judged, judge},
     pairs::{Pairs, pairs},
     pattern::{Pattern, patterns},
 };
@@ -149,15 +149,19 @@ pub fn find_and_measure(
     let groups: Vec<_> = groups.collect();
     let single = judge(model, &groups, limit, threads)?;
 
-    // A longer sequence cannot be better than rules that cover everything.
-    let limits = single.iter().map(|judged| {
-        let bytes = judged.proved.iter().map(|rule| rule.bytes(model)).max();
-        let bytes = bytes.filter(|_| judged.is_complete).unwrap_or(usize::MAX);
-        if instructions == 1 { 0 } else { bytes }
+    // Two instructions need at least two cycles.
+    let is_needed = |judged: &Judged| -> Result<bool, String> {
+        let costs = judged.proved.iter().map(|rule| rule.cost(model));
+        let costs = costs.collect::<Result<Vec<_>, _>>()?;
+        Ok(!judged.is_complete || costs.into_iter().any(|cost| cost >= 2))
+    };
+    let wanted = single.iter().map(|judged| match instructions {
+        1 => Ok(false),
+        _ => is_needed(judged),
     });
-    let limits: Vec<_> = limits.collect();
+    let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
     let start = Instant::now();
-    works.pairs = pairs(model, patterns, &limits)?;
+    works.pairs = pairs(model, patterns, &wanted)?;
     works.looking[1] = start.elapsed();
     let never_applied = works
         .pairs

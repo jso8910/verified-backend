@@ -273,20 +273,20 @@ fn finds_the_instructions_of_hand_written_rules() {
             let numbered = patterns.iter().enumerate();
             let indexes: BTreeMap<_, _> = numbered.map(|(i, p)| (p.node.text(model), i)).collect();
             // Only those that a hand-written rule with two instructions is for.
-            let mut limits = vec![0; patterns.len()];
+            let mut wanted = vec![false; patterns.len()];
             for rule in hand_written(model).rules {
                 if let ([_, _], Some(index)) = (
                     rule.steps(),
                     indexes.get(&renamed(&rule.pattern).text(model)),
                 ) {
-                    limits[*index] = usize::MAX;
+                    wanted[*index] = true;
                 }
             }
             // ARM has too many pairs for a quick test.
             let pairs = match &*machine.name {
                 "arm7tdmi" => vec![vec![]; patterns.len()],
                 _ => {
-                    let found = pairs(model, &patterns, &limits).unwrap();
+                    let found = pairs(model, &patterns, &wanted).unwrap();
                     println!("{}: left out {:?}", machine.name, found.left_out);
                     found.candidates
                 }

@@ -95,8 +95,14 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
     let mut judged = Judged::default();
     let known = group.proved.iter().map(|rule| (rule, true));
     let candidates = group.candidates.iter().map(|rule| (rule, false));
-    let mut rules: Vec<_> = known.chain(candidates).collect();
-    rules.sort_by_cached_key(|(rule, _)| quality(model, rule));
+    let rules = known.chain(candidates);
+    let rules = rules.map(|(rule, is_proved)| Ok((quality(model, rule)?, rule, is_proved)));
+    let mut rules = rules.collect::<Result<Vec<_>, String>>()?;
+    rules.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|(_, rule, known)| (rule, known))
+        .collect();
     let mut missing = rules
         .first()
         .map_or(vec![], |(rule, _)| constants(&rule.pattern));
@@ -172,22 +178,18 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
     Ok(judged)
 }
 
-/// The least one is tried first. Instructions have no costs yet, so what counts is
-/// the size of the code, then how many fixed registers and flags the rule changes
-/// besides its result, then how many other registers it writes, and then how many
-/// numbers and other operands its instructions have.
-///
-/// This is the one place to use costs instead.
-fn quality(model: &TargetModel, rule: &Rule) -> impl Ord + use<> {
+/// The least one is tried first. This is the order of the compiler, and then the one
+/// with the fewest numbers and other operands.
+fn quality(model: &TargetModel, rule: &Rule) -> Result<impl Ord + use<>, String> {
     let operands = || rule.steps().iter().flat_map(|step| &step.operands);
     let is_fixed = |operand: &&Operand| matches!(operand, Operand::Number(Number::Literal(_)));
-    (
-        rule.bytes(model),
-        rule.changes(model).len(),
-        rule.slots().names.len(),
+    let priority = rule.priority(model);
+    let priority = priority.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
+    Ok((
+        priority,
         operands().filter(is_fixed).count(),
         operands().count(),
-    )
+    ))
 }
 
 /// The constant and the value that it must have, if this is the rule's condition.

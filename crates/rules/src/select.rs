@@ -121,7 +121,7 @@ pub fn holds_numbers(
 impl Rule {
     /// The compiler tries the rule with the least value first, and of equal ones
     /// the first in the file. docs/instruction-selection.md explains the order.
-    fn priority(&self, model: &TargetModel) -> Result<impl Ord + use<>, String> {
+    pub fn priority(&self, model: &TargetModel) -> Result<impl Ord + use<>, String> {
         // How many operations of the program it replaces, with constants and symbols
         // that are operands.
         let mut replaced = self.pattern.size();
