@@ -116,13 +116,17 @@ impl<'a> TestState<'a> {
         self.registers[&register.identifier]
     }
 
+    pub fn is_big_endian(&self) -> bool {
+        self.machine.data_endianness == isa_spec::machine::Endianness::Big
+    }
+
     pub fn word(&self, address: u32) -> u32 {
         let bytes = (0..4).map(|i| self.byte(address.wrapping_add(i)));
         let bytes: Vec<u8> = bytes.collect();
         let bytes = bytes.try_into().unwrap();
-        match self.machine.data_endianness {
-            isa_spec::machine::Endianness::Little => u32::from_le_bytes(bytes),
-            isa_spec::machine::Endianness::Big => u32::from_be_bytes(bytes),
+        match self.is_big_endian() {
+            true => u32::from_be_bytes(bytes),
+            false => u32::from_le_bytes(bytes),
         }
     }
 
@@ -265,7 +269,7 @@ impl<'m> Checker<'m> {
         panic!("{}: no encodable operands", forms[form].form.name);
     }
 
-    fn decoded(&self, form: usize, operands: &[i64]) -> DecodedInstruction {
+    pub fn decoded(&self, form: usize, operands: &[i64]) -> DecodedInstruction {
         let form = &self.model.syntax.forms[form];
         let raw = form.operands.iter().zip(operands);
         let raw = raw.map(|(operand, value)| operand.encode(*value).unwrap());

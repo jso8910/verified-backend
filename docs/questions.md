@@ -20,6 +20,16 @@ Because of it, two of GCC's test programs that calculate with vectors are refuse
 - **b) Delete the hints from the loops instead, before LLVM's optimizer starts. Recommended.** This needs a small pass of our own in the generated compiler. LLVM's other optimizations stay as they were, so both programs should work as before. This is not tried yet, and the tests run again.
 - **c) Undo it, and only correct the documentation.** Q193 allows this if the change becomes a lot of work. A hint can then still change how a sum of `float` values is rounded.
 
+### Q199. Does `-Werror` make our warning for `-g` an error?
+
+The merge of [#38](https://github.com/jso8910/verified-backend/pull/38) with the clear errors can wait for this, because it is a small change. It should be decided together with Q197, so that the final tests run only once.
+
+[Decided](decisions.md#version-1) is that `-g` gives a warning, because the program is still correct without debug information. [Also decided](decisions.md#c-features-that-have-no-effect) is a warning for `-funwind-tables` and similar options, because some build systems always pass them. As it is built now, `-Werror` makes the first one an error, but not the second one. This is in the documentation of the branch, and an agent tested it. So a project that compiles with `-g -Werror` cannot be built.
+
+- **a) Leave it, and document it.** Whoever uses `-g -Werror` has to remove one of the two.
+- **b) The warning for `-g` never becomes an error. Recommended.** Many build systems pass `-g`, and the program is the same with and without it.
+- **c) Both follow `-Werror`.** Then projects that always pass `-funwind-tables` with `-Werror` cannot be built either.
+
 ### Q196. How many operations with swappable operands may a pattern have?
 
 Nothing waits for this. It belongs to the later corrections after the review of main, and it should be decided before the first full run with an LLM.
@@ -51,4 +61,4 @@ Nothing waits for this. The first small test uses what is decided now. It should
 
 A related point: at the end of a run, all proofs are repeated, but this question is not asked again. `vb generate` asks it itself, and stops without an answer. I recommend to leave it like that until [proofs are stored](decisions.md#stored-proofs).
 
-The next one is Q199.
+The next one is Q200.

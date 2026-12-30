@@ -25,7 +25,7 @@ use crate::{
     Action, Node, Operand, Place, RESULT, Rule, RuleSet, Slots, Step,
     number::{Calculated, Constants, Number, NumberOperator, Unknowns},
     operation::{Binary, Operation},
-    paths::{Path, Solver, everything, name, unknowns},
+    paths::{Failure, Path, Solver, everything, name, unknowns},
     pseudo::Pseudo,
     registers::{Overlap, Registers},
 };
@@ -219,6 +219,15 @@ pub struct Undecided {
     pub example: Constants,
 }
 
+/// Rewrites that surely never end, at least for some constants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endless {
+    /// Each one leads to the next, and the last one to the first.
+    pub cycle: Vec<String>,
+    /// Constants for which this happens.
+    pub example: Constants,
+}
+
 /// What happens to a tree.
 #[derive(Debug, Default)]
 pub struct Answer {
@@ -261,11 +270,77 @@ struct Selector<'c> {
     /// How many copies are inside each other.
     copies: usize,
     next_register: u32,
-    /// The rewrites that led to the current operation, with their constants.
-    rewrites: Vec<(usize, BTreeMap<String, Number>)>,
+    /// The rewrites that led to the current operation.
+    rewrites: Vec<Followed>,
     /// How many there were in total.
     followed: usize,
+    /// The first rewrites that surely lead back to each other.
+    endless: Option<Endless>,
     answer: Answer,
+}
+
+/// A rewrite, and everything that decides what the compiler does with it.
+#[derive(Clone)]
+struct Followed {
+    index: usize,
+    constants: BTreeMap<String, Number>,
+    root: Rc<Tree>,
+    result: Option<Register>,
+    free: Vec<ArchitecturalRegister>,
+    is_copying: bool,
+}
+
+impl Followed {
+    /// Whether the compiler does exactly the same again for these constants. New registers
+    /// can have other numbers, but nothing depends on those.
+    fn is_same(&self, other: &Self, constants: &Constants) -> bool {
+        let mut renamed = vec![];
+        self.index == other.index
+            && self.free == other.free
+            && self.is_copying == other.is_copying
+            && is_same_tree(&self.root, &other.root, constants, &mut renamed)
+            && match (self.result, other.result) {
+                (Some(a), Some(b)) => is_same_register(a, b, &mut renamed),
+                (a, b) => a == b,
+            }
+    }
+}
+
+/// Whether two trees are the same for these constants. `renamed` has the pairs of
+/// registers that stand for each other so far.
+fn is_same_tree(a: &Tree, b: &Tree, constants: &Constants, renamed: &mut Vec<(u32, u32)>) -> bool {
+    match (a, b) {
+        (Tree::Operation(a, first), Tree::Operation(b, second)) => {
+            let mut pairs = first.iter().zip(second);
+            a == b
+                && first.len() == second.len()
+                && pairs.all(|(a, b)| is_same_tree(a, b, constants, renamed))
+        }
+        (Tree::Value(a), Tree::Value(b)) => is_same_register(*a, *b, renamed),
+        (Tree::Constant(a), Tree::Constant(b)) => {
+            let [a, b] = [a, b].map(|number| number.evaluate(constants));
+            // Only 32 bits count.
+            matches!((a, b), (Ok(a), Ok(b)) if a as i32 == b as i32)
+        }
+        (Tree::Symbol, Tree::Symbol) | (Tree::Label, Tree::Label) => true,
+        _ => false,
+    }
+}
+
+fn is_same_register(a: Register, b: Register, renamed: &mut Vec<(u32, u32)>) -> bool {
+    match (a, b) {
+        (Register::Virtual(a), Register::Virtual(b)) => {
+            let known = renamed.iter().find(|(old, new)| *old == a || *new == b);
+            match known {
+                Some(pair) => *pair == (a, b),
+                None => {
+                    renamed.push((a, b));
+                    true
+                }
+            }
+        }
+        _ => a == b,
+    }
 }
 
 fn value_in(slot: Option<Register>) -> Rc<Tree> {
@@ -530,8 +605,13 @@ fn is_true(condition: &Number, error: &mut Option<String>) -> bool {
 
 impl<'a> Compiler<'a> {
     /// The first question to the solver that had no answer, see [`Solver::failure`].
-    pub fn failure(&self) -> Option<String> {
+    pub fn failure(&self) -> Option<Failure> {
         self.solver.failure()
+    }
+
+    #[cfg(test)]
+    pub fn fail(&self, failure: Failure) {
+        self.solver.fail(failure);
     }
 
     #[cfg(test)]
@@ -615,11 +695,40 @@ impl<'a> Compiler<'a> {
         result: Option<ArchitecturalRegister>,
         free: &Free,
     ) -> Result<Answer, String> {
-        let (makes_registers, is_allocated, free, stage) = match free {
-            Free::New { is_allocated } => (true, *is_allocated, vec![], Stage::BeforeExpansion),
-            Free::Only(registers, stage) => (false, true, registers.clone(), *stage),
+        let mut selector = self.selector(is_used, &tree, free);
+        let free = match free {
+            Free::New { .. } => vec![],
+            Free::Only(registers, _) => registers.clone(),
         };
-        let mut selector = Selector {
+        selector.run(tree, constants, limits, result, free)?;
+        Ok(selector.answer)
+    }
+
+    /// Rewrites that surely lead back to each other, if a tree leads to some. A tree for
+    /// which this is not certain has none.
+    pub fn endless(
+        &self,
+        tree: Tree,
+        constants: usize,
+        result: Option<ArchitecturalRegister>,
+    ) -> Option<Endless> {
+        let free = Free::New {
+            is_allocated: false,
+        };
+        let is_used = vec![true; self.rules.len()];
+        let mut selector = self.selector(&is_used, &tree, &free);
+        // An error is no answer to this question, and says nothing against what came
+        // before it.
+        let _ = selector.run(tree, constants, None, result, vec![]);
+        selector.endless
+    }
+
+    fn selector<'c>(&'c self, is_used: &'c [bool], tree: &Tree, free: &Free) -> Selector<'c> {
+        let (makes_registers, is_allocated, stage) = match free {
+            Free::New { is_allocated } => (true, *is_allocated, Stage::BeforeExpansion),
+            Free::Only(_, stage) => (false, true, *stage),
+        };
+        Selector {
             compiler: self,
             is_used,
             mode: Mode {
@@ -633,32 +742,9 @@ impl<'a> Compiler<'a> {
             next_register: 1 << 16,
             rewrites: vec![],
             followed: 0,
+            endless: None,
             answer: Answer::default(),
-        };
-        let mut path = Some(everything(constants));
-        if let Some(limits) = limits {
-            [path, _] = selector.split(path.take().expect("just made"), limits)?;
         }
-        let path = path.ok_or("no constants meet the condition")?;
-        let state = State {
-            path,
-            free,
-            used: vec![],
-        };
-        let tree = Rc::new(tree);
-        let outcome = match &*tree {
-            Tree::Operation(Operation::Branch, _) => selector.branch(&tree, state)?,
-            Tree::Operation(Operation::Store(_), _) => selector.select(&tree, None, state)?,
-            _ => {
-                let result = result.map_or_else(|| selector.new_virtual(), Register::Physical);
-                selector.select(&tree, Some(result), state)?
-            }
-        };
-        if let ([state], false) = (&*outcome.done, tree.has_unknown()) {
-            selector.answer.used.clone_from(&state.used);
-        }
-        selector.fail(outcome.failed);
-        Ok(selector.answer)
     }
 
     /// The program that a rule's pattern describes, with a register of its own for
@@ -857,6 +943,61 @@ fn tree_of(pattern: &Node, constants: &[String], slots: &[String]) -> Result<Tre
 }
 
 impl Selector<'_> {
+    /// Selects instructions for a whole tree, see [`Compiler::select`]. `free` has the only
+    /// registers that it can take, if it makes no new ones.
+    fn run(
+        &mut self,
+        tree: Tree,
+        constants: usize,
+        limits: Option<&Number>,
+        result: Option<ArchitecturalRegister>,
+        free: Vec<ArchitecturalRegister>,
+    ) -> Result<(), String> {
+        let mut path = Some(everything(constants));
+        if let Some(limits) = limits {
+            [path, _] = self.split(path.take().expect("just made"), limits)?;
+        }
+        let path = path.ok_or("no constants meet the condition")?;
+        let state = State {
+            path,
+            free,
+            used: vec![],
+        };
+        let tree = Rc::new(tree);
+        let outcome = match &*tree {
+            Tree::Operation(Operation::Branch, _) => self.branch(&tree, state)?,
+            Tree::Operation(Operation::Store(_), _) => self.select(&tree, None, state)?,
+            _ => {
+                let result = result.map_or_else(|| self.new_virtual(), Register::Physical);
+                self.select(&tree, Some(result), state)?
+            }
+        };
+        if let ([state], false) = (&*outcome.done, tree.has_unknown()) {
+            self.answer.used.clone_from(&state.used);
+        }
+        self.fail(outcome.failed);
+        Ok(())
+    }
+
+    /// Notes if the compiler was at this rewrite before, with everything the same. It
+    /// does the same every time, so it never gets out of there.
+    fn look_for_cycle(&mut self, next: &Followed, example: &Constants) {
+        // If something failed or was given up, the compiler may not get here at all.
+        let is_certain = !self.answer.is_rewrite_wrong && self.answer.undecided.is_empty();
+        let mut before = self.rewrites.iter();
+        if let Some(start) = before.position(|old| old.is_same(next, example))
+            && is_certain
+            && self.endless.is_none()
+        {
+            let cycle = self.rewrites[start..].iter();
+            let cycle = cycle.map(|step| self.compiler.rules[step.index].rule.name.clone());
+            self.endless = Some(Endless {
+                cycle: cycle.collect(),
+                example: example.clone(),
+            });
+        }
+    }
+
     /// The part of a path where a condition on its constants holds, and the rest.
     fn split(&self, path: Path, condition: &Number) -> Result<[Option<Path>; 2], String> {
         let found = Match {
@@ -1131,7 +1272,15 @@ impl Selector<'_> {
                     };
                     outcome.extend(match &prepared.rule.action {
                         Action::Rewrite(node) => {
-                            self.rewrite(index, node, &found, result, state)?
+                            let next = Followed {
+                                index,
+                                constants: found.constants.clone(),
+                                root: root.clone(),
+                                result,
+                                free: state.free.clone(),
+                                is_copying: self.mode.is_copying,
+                            };
+                            self.rewrite(next, node, &found, state)?
                         }
                         Action::Select(_) => self.emit(index, &found, slots, state)?,
                     });
@@ -1339,14 +1488,15 @@ impl Selector<'_> {
     /// Selects the replacement of a rewrite.
     fn rewrite(
         &mut self,
-        index: usize,
+        next: Followed,
         replacement: &Node,
         found: &Match,
-        result: Option<Register>,
         state: State,
     ) -> Result<Outcome, String> {
         let compiler = self.compiler;
+        let (index, result) = (next.index, next.result);
         let name = &compiler.rules[index].rule.name;
+        self.look_for_cycle(&next, state.path.example());
         self.followed += 1;
         if self.rewrites.len() >= MAX_REWRITES || self.followed > MAX_FOLLOWED {
             let example = state.path.example();
@@ -1355,8 +1505,8 @@ impl Selector<'_> {
             };
             let current = known(&found.constants)?;
             let mut repeats = 0;
-            for (other, constants) in &self.rewrites {
-                repeats += usize::from(*other == index && known(constants)? == current);
+            for other in &self.rewrites {
+                repeats += usize::from(other.index == index && known(&other.constants)? == current);
             }
             if repeats >= MAX_REPEATS {
                 return Err(format!("the rewrite `{name}` leads back to itself forever"));
@@ -1368,7 +1518,7 @@ impl Selector<'_> {
                 false => undecided.next().is_none(),
             };
             if is_new {
-                let chain = self.rewrites.iter().map(|(index, _)| *index).chain([index]);
+                let chain = self.rewrites.iter().map(|other| other.index).chain([index]);
                 let names = chain.map(|index| compiler.rules[index].rule.name.clone());
                 self.answer.undecided.push(Undecided {
                     chain: names.collect(),
@@ -1399,7 +1549,7 @@ impl Selector<'_> {
                 ));
             }
         }
-        self.rewrites.push((index, found.constants.clone()));
+        self.rewrites.push(next);
         let (shared, failed) = self.share_values(index, replacement, found, state)?;
         let mut outcome = Outcome {
             done: vec![],

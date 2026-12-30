@@ -4,6 +4,7 @@ use model::{TargetModel, Write};
 
 use crate::{
     Action, Node, Operand, Place, PoolValue, Rule, Step,
+    check::NO_LISTS,
     number::{Number, NumberOperator, PRECEDENCE},
     operation::Operation,
 };
@@ -91,7 +92,16 @@ fn read<T>(
     }
     let mut parser = Parser { model, tokens };
     let result = read(&mut parser).and_then(|value| parser.end().map(|()| value));
-    result.map_err(|e| format!("line {line}: {rule}: {e}"))
+    let count = |symbol| {
+        let is_it = |token: &&Token| **token == Token::Symbol(symbol);
+        tokens.iter().filter(is_it).count()
+    };
+    // Then the next lines belong to this one, and the error can be about them.
+    let hint = match count("(") > count(")") {
+        true => "a `(` has no `)`, so the next lines count as a part of this one: ",
+        false => "",
+    };
+    result.map_err(|e| format!("line {line}: {rule}: {hint}{e}"))
 }
 
 fn rule(
@@ -406,7 +416,7 @@ impl Parser<'_> {
                     },
                 })
             }
-            (OperandKind::RegisterList, _) => Err("rules cannot use register lists".into()),
+            (OperandKind::RegisterList, _) => Err(NO_LISTS.into()),
             (OperandKind::Names(names), Some(token)) => {
                 if let Token::Name(text) | Token::Text(text) = &token
                     && let Some((value, _)) = names.iter().find(|(_, name)| name == text)
