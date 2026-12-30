@@ -1292,6 +1292,18 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn says_which_comparisons_an_entry_is_for() {
+        for (comparison, names) in COMPARISONS.into_iter().zip([
+            "`eq`, `ne`",
+            "`ltu`, `leu`, `gtu`, `geu`",
+            "`lts`, `les`, `gts`, `ges`",
+        ]) {
+            let expected = format!("For {names}. A rule for one of them is enough.");
+            assert_eq!(one_is_enough(comparison), expected);
+        }
+    }
+
     /// A question that runs out of time must not look like a missing rule, neither
     /// for all rules together nor while they are left out one by one.
     #[test]
