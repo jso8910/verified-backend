@@ -1376,6 +1376,7 @@ Reviewers still try subtle mistakes by hand, such as a forgotten case. Each one 
 
 Decided on 30 December 2026, passed on by vb-advisor. The designer's reason: such mistakes "only catch testing coverage".
 
+- **Only the reviewer tries them for most code.** For code that decides whether a rule is accepted, such as the prover and the rule check, the author does too. Tests with wrong inputs are not meant: authors still write them as normal tests.
 - **They can run after the merge.** The missing tests that they show are then added, and merged quickly. The review itself, with its reading and its own tests, and all required tests still come before the merge.
 - **At most five for each review** of code that neither decides whether a rule is accepted nor generates the compiler. For other code, the number stays as the task says.
 - If a mistake shows an error in the code itself, and not only a missing test, the error is corrected at once, like every error on main (chosen by Claude).
