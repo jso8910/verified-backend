@@ -606,9 +606,9 @@ impl<'m> Run<'m> {
         self.stop_if_contradicted(text, rule, marked)
     }
 
-    /// Proves each rule with `prove`, which gets its index, also after one that is not proved, so that the agent hears
-    /// about all of them. If two answers contradict each other, the whole run stops, and
-    /// nobody uses any of these rules.
+    /// Proves each rule with `prove`, which gets its index. Goes on after one that is not
+    /// proved, so that the agent hears about all of them. If two answers contradict each
+    /// other, the whole run stops, and nobody uses any of these rules.
     fn prove_all(
         &self,
         rules: &[(String, Rule)],
