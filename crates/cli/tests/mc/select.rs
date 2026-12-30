@@ -624,7 +624,7 @@ fn check_functions(
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
-    let library = run::library(tools, "select-", &[]);
+    let library = run::library(tools);
     for level in ["-O2", "-O0"] {
         for body in [(Body::Mixed(1), 1000), (Body::Mixed(30), 100)] {
             let arguments = [level, "-verify-machineinstrs"];
@@ -694,7 +694,7 @@ fn count_preferred(
 /// if LLVM moves it. So the functions are compiled a second time without this
 /// limit. Then only LLVM's flag keeps the shift behind its check.
 pub fn check_checks(isa: &str, tools: &Tools) {
-    let library = run::library(tools, "checks-", &[]);
+    let library = run::library(tools);
     let source = fs::read_to_string(fixture("checks.ll")).unwrap();
     type Calculate = fn(u32, u32) -> u32;
     let functions: [(&str, Calculate, [Range<u32>; 2]); 3] = [
@@ -752,7 +752,7 @@ pub fn check_undefined(tools: &Tools) {
     let input = fixture("undefined.ll");
     let source = fs::read_to_string(&input).unwrap();
     let limits = fs::read_to_string(fixture("limits.ll")).unwrap();
-    let library = run::library(tools, "undefined-", &[]);
+    let library = run::library(tools);
     let mut failures = vec![];
 
     // LLVM would write a select with `and` and `or`, and use both values.

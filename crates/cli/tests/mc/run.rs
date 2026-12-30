@@ -1,13 +1,14 @@
 //! Runs compiled functions and C programs in the simulator.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -172,13 +173,63 @@ fn source(variable: &str, usual: &str) -> PathBuf {
     })
 }
 
-/// The functions that compiled code can call. `prefix` keeps the files of parallel tests
-/// apart, and `options` are for Clang.
-pub fn library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
+/// The functions that compiled code can call, for the simulator.
+pub fn library(tools: &Tools) -> Vec<PathBuf> {
+    shared(tools, "library-", |prefix| {
+        compile_library(tools, prefix, &[])
+    })
+}
+
+/// Compiles the library with more options for Clang.
+fn compile_library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
     let llvm = source("VB_ROOT", "llvm-verified-backend");
     let options = [&["-O2"], options].concat();
     let objects = programs::library(&llvm, |file| compile_file(tools, prefix, file, &options));
     objects.unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Returns the files that `make` writes. It runs only once for each `prefix` of their
+/// names and each directory of `tools`, and parallel tests wait for it. So nobody may
+/// change the files later, and a prefix must always stand for the same options.
+fn shared(
+    tools: &programs::Tools,
+    prefix: &str,
+    make: impl FnOnce(&str) -> Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    static MADE: Mutex<BTreeMap<PathBuf, Arc<OnceLock<Vec<PathBuf>>>>> =
+        Mutex::new(BTreeMap::new());
+    let mut made = MADE.lock().unwrap();
+    let files = made.entry(tools.path(prefix)).or_default().clone();
+    // Other files can be made at the same time.
+    drop(made);
+    files.get_or_init(|| make(prefix)).clone()
+}
+
+#[test]
+fn shared_files_are_made_once() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared");
+    let tools = |name| {
+        let tools = programs::Tools::new(PathBuf::new(), String::new(), directory.join(name));
+        tools.unwrap()
+    };
+    let (first, second) = (tools("first"), tools("second"));
+    let made = AtomicUsize::new(0);
+    let make = |tools: &programs::Tools, prefix: &str| {
+        shared(tools, prefix, |prefix| {
+            made.fetch_add(1, Ordering::Relaxed);
+            // Long enough for the others to ask at the same time.
+            thread::sleep(Duration::from_millis(100));
+            vec![tools.path(prefix)]
+        })
+    };
+    let cases = [(&first, "a-"), (&first, "b-"), (&second, "a-")];
+    thread::scope(|scope| {
+        for (tools, prefix) in cases.repeat(4) {
+            let make = &make;
+            scope.spawn(move || assert_eq!(make(tools, prefix), [tools.path(prefix)]));
+        }
+    });
+    assert_eq!(made.load(Ordering::Relaxed), cases.len());
 }
 
 /// Runs programs of the target.
@@ -230,24 +281,22 @@ fn qemu(isa: &str) -> Option<Qemu> {
 }
 
 impl Machine {
-    fn library(&self, isa: &str, tools: &Tools, prefix: &str) -> Vec<PathBuf> {
+    fn library(&self, isa: &str, tools: &Tools) -> Vec<PathBuf> {
         let Self::Qemu(qemu) = self else {
-            return library(tools, prefix, &[]);
+            return library(tools);
         };
         let options = [("WRITE", qemu.write), ("EXIT", qemu.exit)]
             .map(|(name, number)| format!("-DVB_SYSCALL_{name}={number}"));
-        let prefix = format!("{prefix}qemu-");
-        let mut library = library(
-            tools,
-            &prefix,
-            &[&[&*options[0], &options[1]], &FAR_CALLS[..]].concat(),
-        );
-        let object = tools.path(&format!("{prefix}syscall.o"));
-        let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
-        let source = format!("{PROGRAMS}/qemu/{isa}.s");
-        tools.llvm_mc(&output, Path::new(&source)).succeeded();
-        library.push(object);
-        library
+        let options = [&[&*options[0], &options[1]], &FAR_CALLS[..]].concat();
+        shared(tools, "library-qemu-", |prefix| {
+            let mut library = compile_library(tools, prefix, &options);
+            let object = tools.path(&format!("{prefix}syscall.o"));
+            let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
+            let source = format!("{PROGRAMS}/qemu/{isa}.s");
+            tools.llvm_mc(&output, Path::new(&source)).succeeded();
+            library.push(object);
+            library
+        })
     }
 
     /// Only the simulator can act like interrupts.
@@ -494,7 +543,7 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             Machine::Simulator => tests.iter().collect(),
             Machine::Qemu(_) => tests.iter().filter(|t| t.excuse.is_none()).collect(),
         };
-        let library = machine.library(isa, tools, &format!("{kind}-"));
+        let library = machine.library(isa, tools);
         // The simulator's programs stay, so that others can run them again.
         let (place, prefix) = match &machine {
             Machine::Simulator => ("the simulator", kind.to_owned()),

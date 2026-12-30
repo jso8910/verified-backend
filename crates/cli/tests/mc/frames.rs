@@ -1204,7 +1204,7 @@ fn check_stack_pointer(isa: &str, tester: &Tester, tools: &Tools) {
         fixed ^ seed
     }
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codegen/stack_pointer.c");
-    let library = library(tools, "frames-", &[]);
+    let library = library(tools);
     for level in ["-O0", "-O1", "-O2", "-Os"] {
         let output = tools.path(&format!("stack_pointer{level}.ll"));
         let options = ["-S", "-emit-llvm", level, "-o", output.to_str().unwrap()];
