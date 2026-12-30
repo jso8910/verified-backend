@@ -1,0 +1,77 @@
+# Search for rules
+
+**State: finding out what an ISA can do in one instruction is built,** in `crates/search`. Not built: sequences, larger patterns, and using the found rules in a run.
+
+## What it does
+
+`vb find-operations ISA --seconds LIMIT` compares every instruction of an ISA with every operation of [the catalogue](work-list.md#the-catalogue). It proves the matches, and prints them as a [rule file](rules.md). `LIMIT` is the time that the solver has for one proof. It has no default yet.
+
+`vb work-list ISA FILE --seconds LIMIT` does the same search first. Then each entry of the [work list](work-list.md#what-one-instruction-can-do) says which instruction can do it.
+
+It needs no LLM, and has no list or special case for any ISA. The ISA specification says what an instruction does, and the catalogue what an operation means.
+
+## How it works
+
+| Step | Code | What it does |
+|---|---|---|
+| 1. Patterns | `pattern.rs` | One operation with registers or constants as its operands. Comparisons and stores also with 0, 1 and -1. |
+| 2. Candidates | `instructions.rs`, `numbers.rs` | For each instruction form, every choice of its operands that the pattern allows |
+| 3. Trials | `trial.rs` | Runs each candidate on a few fixed inputs, and leaves out those that are wrong |
+| 4. Decision | `judge.rs` | [Random inputs and then the solver](prover.md) decide about the rest |
+
+Steps 1 to 3 are one source of candidates. Step 4 takes rules from any source, and does not know how they were made. So other sources can be added later without writing it again.
+
+### Candidates
+
+An operand of an instruction can be:
+
+- a register of the pattern, also the same one twice, or in another order
+- a register that never changes, such as RISC-V's `x0`
+- a fixed number: every value of an operand with up to 5 bits, and otherwise numbers that are one group of ones or its inverse
+- a number from a constant `c` of the pattern: `c`, `-c`, `~c`, `c + 1`, `c - 1`, `32 - c`, the lowest five bits of `c` or `-c`, or the upper part of `c`. For the upper part, the rule gets the condition that all lower bits are 0, or that all are 1.
+- the address of a symbol, or a word near the code
+- a register for a second result that nobody uses, such as the lower half of a long product
+
+### Trials
+
+Millions of candidates would take too long with the random tester. So `trial.rs` runs one instruction once for each input, and compares the result with all patterns of the same shape. The inputs are fixed, and constants are chosen so that the instruction can hold them.
+
+A trial only leaves out candidates. Whatever it cannot run stays, for example everything with a symbol, because only the linker fills in the address. It also leaves out rules for shifts that apply only to distances of 0, or of 32 and more.
+
+### Decisions
+
+For each pattern, the best candidate is proved first: the one with the smallest code, then the one that changes the fewest registers and flags besides its result, then the one with the fewest fixed numbers. Costs of instructions will replace this order. There is one place for it, `quality` in `judge.rs`.
+
+If a rule is proved, others for the same pattern are only tried if they apply to constants that it does not apply to. So the output does not list every way to add two registers. Which constants a rule applies to is tried for about 200 numbers, so a rule that only helps for others can be missing.
+
+A candidate that the solver does not decide in time is neither right nor wrong. It is counted and shown, in the output as a comment.
+
+### Saved results
+
+`Found::save` writes a result as JSON, and `Found::read` reads it again. It has two versions: the revision of `isa-spec`, and a hash of the source code of `model`, `prover`, `rules`, `search` and `toy-isas` with `Cargo.lock`. `Found::read` returns nothing if one of them has changed. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
+
+A run of the harness will use this, so that it does not search again when it continues. Nothing in a saved file counts as proved: whoever uses its rules must prove them again.
+
+## What it does not find
+
+- **An instruction that reads flags or other registers which no operand names,** such as a conditional move after a comparison. A rule with one instruction does not know what is in them.
+- **Operations on certain registers,** such as adding to the stack pointer with an instruction only for that.
+- **Numbers that need another calculation** than those above.
+- **An operand that is a list of registers.** Rules cannot use these.
+- **Instructions that no rule can use.** The [work list](work-list.md#instructions-that-need-attention) names them with the reason.
+
+## What is trusted
+
+Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong rule count as proved. That is up to [the prover](prover.md#what-is-trusted).
+
+"Nothing fits" in the work list is therefore not proved. It says that the search compared every instruction in the ways listed above.
+
+## How to test
+
+- `cargo test -p search` compares the trials with the random tester: for two toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
+- `cargo test -p cli --test search`
+  - finds the rotation of OpenRISC, and that Lanai counts ones and zeros, and compares everything else that these two can do for any registers with a list from their manuals
+  - checks for all ISAs that the instruction of every hand-written rule with one instruction is among the candidates, if the rule is about one operation and not about certain registers
+  - gives wrong rules, rules without instructions, and no time to the decision
+  - checks the four cases in the work list, and saved results
+- The found rules for these operations of OpenRISC and Lanai are the same as the hand-written ones. The check `special_operations` of `scripts/e2e.sh ISA mc` shows that compiled C programs use their instructions.

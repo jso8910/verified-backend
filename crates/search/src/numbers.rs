@@ -56,29 +56,37 @@ pub fn templates(constant: &str, operand: &ResolvedOperand) -> Vec<Template> {
         linear(binary(NumberOperator::Subtract, c(), literal(1)), 1, 1),
         // Shifts in the other direction.
         linear(binary(NumberOperator::Subtract, literal(32), c()), -1, 32),
-        Template {
-            number: binary(NumberOperator::And, c(), literal(31)),
-            condition: None,
-            inverse: Inverse::Modulo32,
-        },
-        Template {
-            number: binary(
-                NumberOperator::And,
-                Box::new(Number::Negate(c())),
-                literal(31),
-            ),
-            condition: None,
-            inverse: Inverse::Linear {
-                factor: -1,
-                summand: 0,
-            },
-        },
     ];
+    // An operand that is the upper part of a number holds no distance but 0.
+    let is_named = matches!(operand.operand.kind, OperandKind::Names(_));
+    if is_named || (1..32).any(|distance| operand.encode(distance).is_ok()) {
+        all.extend([
+            Template {
+                number: binary(NumberOperator::And, c(), literal(31)),
+                condition: None,
+                inverse: Inverse::Modulo32,
+            },
+            Template {
+                number: binary(
+                    NumberOperator::And,
+                    Box::new(Number::Negate(c())),
+                    literal(31),
+                ),
+                condition: None,
+                inverse: Inverse::Linear {
+                    factor: -1,
+                    summand: 0,
+                },
+            },
+        ]);
+    }
     // An instruction can put its number into the upper bits of a register, with
     // zeros or ones below.
     let width = operand.bits.len();
     if let OperandKind::Immediate { signed } = operand.operand.kind
         && (8..32).contains(&width)
+        // Otherwise the operand's own value has these bits already.
+        && operand.operand.low_zeros == 0
     {
         let bits = 32 - width as u32;
         let mask = (1i64 << bits) - 1;
@@ -160,7 +168,7 @@ mod tests {
                 let constants = Constants::from([("c".into(), (constant as i32).into())]);
                 let evaluate = |number: &Number| number.evaluate(&constants).unwrap();
                 assert_eq!(evaluate(&template.number), number, "{:?}", template.number);
-                assert!(template.condition.is_none_or(|c| evaluate(&c) == 1));
+                assert!(template.condition.iter().all(|c| evaluate(c) == 1));
             }
         }
     }

@@ -39,7 +39,7 @@ pub fn candidates(model: &TargetModel, patterns: &[Pattern]) -> (Vec<Vec<Rule>>,
             let same = patterns.iter().enumerate();
             let same: Vec<_> = same.filter(|(_, p)| p.shape == *shape).collect();
             let mut keep = |index: usize, rule| found[index].push(rule);
-            count += instructions::rules(model, form, *shape, &same, &mut trials, &mut keep);
+            count += instructions::rules(model, form, *shape, &same, Some(&mut trials), &mut keep);
         }
     }
     (found, count)

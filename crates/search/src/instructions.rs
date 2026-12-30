@@ -186,14 +186,14 @@ fn choices(model: &TargetModel, form: usize, index: usize, shape: Shape) -> Vec<
 }
 
 /// Gives `keep` a rule for each pattern that one instruction of a form may do, with
-/// the pattern's number. All patterns have this shape. Returns how many choices of
-/// operands there were.
+/// the pattern's number. All patterns have this shape. Without `trials`, it keeps
+/// every one. Returns how many choices of operands there were.
 pub fn rules(
     model: &TargetModel,
     form: usize,
     shape: Shape,
     patterns: &[(usize, &Pattern)],
-    trials: &mut Trials,
+    mut trials: Option<&mut Trials>,
     keep: &mut impl FnMut(usize, Rule),
 ) -> usize {
     if kind(model, form) != Some(shape.kind) {
@@ -223,9 +223,11 @@ pub fn rules(
         let has_address = chosen
             .iter()
             .any(|c| matches!(c.operand, Operand::Pool(_)) || c.uses == Some(Name::Symbol));
-        let possible = match has_address {
-            true => patterns.to_vec(),
-            false => trials.possible(shape, chosen, &step, condition.as_ref(), patterns),
+        let possible = match &mut trials {
+            Some(trials) if !has_address => {
+                trials.possible(shape, chosen, &step, condition.as_ref(), patterns)
+            }
+            _ => patterns.to_vec(),
         };
         for (index, pattern) in possible {
             let Node::Operation(operation, _) = pattern.node else {
@@ -272,4 +274,71 @@ fn uses_all(shape: Shape, chosen: &[&Choice]) -> bool {
         && (0..shape.registers).all(|register| uses(Name::Register(register)))
         && (0..shape.constants).all(|constant| uses(Name::Constant(constant)))
         && (!shape.has_symbol || uses(Name::Symbol))
+}
+
+#[cfg(test)]
+mod tests {
+    use rules::{
+        number::Constants,
+        test::{Failure, test},
+    };
+
+    use super::*;
+    use crate::pattern::patterns;
+
+    /// The random tester must find an example against everything that the trials
+    /// leave out. Otherwise the search would miss rules.
+    fn check(isa: (isa_spec::machine::Machine, isa_abi::Abi)) {
+        let model = TargetModel::derive(&isa.0, &isa.1).unwrap();
+        let patterns = patterns();
+        let mut trials = Trials::new(&model);
+        let mut shapes: Vec<_> = patterns.iter().map(|pattern| pattern.shape).collect();
+        shapes.dedup();
+        let mut tested = 0;
+        for form in 0..model.syntax.forms.len() {
+            for (index, shape) in shapes.iter().enumerate() {
+                if shapes[..index].contains(shape) {
+                    continue;
+                }
+                let same = patterns.iter().enumerate();
+                let same: Vec<_> = same.filter(|(_, p)| p.shape == *shape).collect();
+                let mut kept = vec![];
+                let mut keep = |index, rule: Rule| kept.push((index, rule));
+                rules(&model, form, *shape, &same, Some(&mut trials), &mut keep);
+                let mut check = |index: usize, rule: Rule| {
+                    if kept.contains(&(index, rule.clone())) {
+                        return;
+                    }
+                    tested += 1;
+                    let answer = test(&model, &rule, 1000);
+                    // Rules that shift only by 0 are left out on purpose.
+                    let Node::Operation(_, operands) = &rule.pattern else {
+                        unreachable!("every pattern is an operation");
+                    };
+                    let is_useless = patterns[index].has_distance
+                        && match operands.last() {
+                            Some(Node::Constant(name)) => (1..32).all(|distance| {
+                                let constants = Constants::from([(name.clone(), distance)]);
+                                !rule.applies(&model, &constants).unwrap()
+                            }),
+                            _ => false,
+                        };
+                    let text = rule.text(&model);
+                    assert!(
+                        is_useless || matches!(answer, Err(Failure::Example(_))),
+                        "{answer:?} {text}"
+                    );
+                };
+                rules(&model, form, *shape, &same, None, &mut check);
+            }
+        }
+        assert!(tested > 5000, "{tested}");
+    }
+
+    #[test]
+    fn leaves_out_only_wrong_rules() {
+        // They differ in byte order, flags, and registers that are read and written.
+        check((toy_isas::toymin::machine(), toy_isas::toymin::abi()));
+        check((toy_isas::toyshort::machine(), toy_isas::toyshort::abi()));
+    }
 }

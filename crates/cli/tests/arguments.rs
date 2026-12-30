@@ -60,6 +60,21 @@ fn rejects_wrong_arguments() {
             &["prove", "toymin", "no file", "--seconds", "1"],
             "cannot read",
         ),
+        // The search has no default either, and never runs without a limit.
+        (&["find-operations", "toymin"], "usage"),
+        (
+            &["find-operations", "toymin", "--seconds", "x"],
+            "whole seconds",
+        ),
+        (&["work-list", "toymin", "file", "--seconds"], "usage"),
+        (
+            &["work-list", "toymin", "file", "--seconds", "x"],
+            "whole seconds",
+        ),
+        (
+            &["work-list", "toymin", "file", "--json", "--seconds", "1"],
+            "usage",
+        ),
         (&[], "usage"),
     ] {
         let output = vb(arguments);
