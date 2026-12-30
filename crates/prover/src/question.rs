@@ -22,7 +22,7 @@ use model::{
 use rules::{
     Action, Node, Rule,
     number::{Number, Unknowns},
-    test::{About, Case},
+    test::{About, Case, Chosen},
     tree::{Access, Side, Source, Tree, describe},
 };
 
@@ -153,7 +153,7 @@ impl<'q> Question<'q> {
         Ok(Case {
             about: About::Rule,
             placements: vec![],
-            is_split: false,
+            registers: Chosen::ForEachValue(Default::default()),
             values: named(&self.values)?,
             constants: constants.collect::<Result<_, String>>()?,
             addresses: named(&self.addresses)?,

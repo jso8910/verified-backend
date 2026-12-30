@@ -401,6 +401,17 @@ fn check_distinct(model: &TargetModel, step: &Step) -> Result<(), String> {
     Ok(())
 }
 
+/// Why no rule can use a form at all, if there is a reason.
+pub fn unusable(model: &TargetModel, form: usize) -> Option<String> {
+    let resolved = &model.syntax.forms[form];
+    let mut pairs = resolved.distinct.iter();
+    let effect = model::undescribed_effect(resolved.form).map(|effect| format!("it has {effect}"));
+    let effect = effect.or_else(|| pairs.find_map(|pair| unequal_inputs(model, form, *pair)));
+    // Without any register that the rule chooses.
+    let nothing = vec![None; resolved.operands.len()];
+    effect.or_else(|| model::refuse_lost_access(model, form, &nothing).err())
+}
+
 /// Why no rule can use a form with this pair of operands that must differ, if
 /// the instruction only reads both. LLVM can keep a result apart from an operand,
 /// but two operands can be the same value, as in `x * x`.

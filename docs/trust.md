@@ -110,7 +110,7 @@ So even after a run without a missed mistake, the prover is well tested, and not
 The prover assumes these facts. Generated C++, LLVM or the linker must make them true, and they are only tested:
 
 - A register that never changes, such as RISC-V's `x0`, has the value that the ABI states.
-- LLVM gives each operand a register of its class, and different registers where the rule or the ISA asks for it.
+- LLVM gives each operand a register of its class that holds the right value, and different registers where the rule or the ISA asks for it. A register that the rule names itself stays that one.
 - A rule is used only if its pattern matches, its condition holds and its numbers fit. C++ decides this with its own copy of the calculation.
 - C++ also uses rules for swapped operands of operations that commute, for swapped and opposite comparisons, and for an address without an offset. A test proves once for all ISAs that these are equal. That C++ uses them correctly is only tested.
 - If the ISA needs aligned accesses, the legalizer splits all others before a rule applies.
@@ -123,14 +123,14 @@ The prover assumes these facts. Generated C++, LLVM or the linker must make them
 - A word that the compiler places near the code is in reach, aligned, and holds its value.
 - A program never does what LLVM's documentation calls undefined.
 
-**The world of a proof is simple.** It has one processor core, and memory that only the program changes. There are no interrupts, no other threads, no memory protection and no code that changes itself. Time, energy and what an attacker could learn from them play no role.
+**The world of a proof is simple.** It has one processor core, and memory that only the program changes. There are no interrupts, except that the stack pointer must be safe [between two instructions of a rule](prover.md#the-stack-pointer-between-two-instructions). There are no other threads, no memory protection and no code that changes itself. Time, energy and what an attacker could learn from them play no role.
 
 **The check of the stack pointer** assumes more:
 
 - The first and the last value of a rule are less than 2 GB apart. [Why](decisions.md#the-stack-pointer-inside-a-rule).
 - Both are aligned to the number of the ABI. The compiler keeps this in every function. The simulator [checks it after every instruction](simulator.md#the-stack-pointer) in the tests. Hand-written assembly must keep the stack pointer aligned too, also between two instructions.
 - On an ISA whose calls push the return address, such as Lanai, each of the two can also be the pushed bytes below an aligned address. Only then, a step between them may be like that too, but [never two different ones after another](prover.md#the-stack-pointer-between-two-instructions).
-- There, the compiler asks only for a distance that fits the start: from an unaligned value to an aligned one, or back. The proof does not check this. A rule whose first and last value are both unaligned is allowed, because its distance is wrong and not one of its steps. The code for stack frames ensures the right distance, and the simulator tests it after every instruction. It is not proved.
+- There, the compiler asks only for a distance that fits the start: from an unaligned value to an aligned one, or back. The proof does not check this. A rule whose first and last value are both unaligned is allowed, because its distance is wrong and not one of its steps. The code for stack frames ensures the right distance. This is tested and not proved: the simulator refuses a change from one unaligned value to another, but accepts one between an aligned and an unaligned value from every instruction, also where it is wrong.
 
 ### Why proved rules also work together
 
@@ -177,6 +177,14 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
+- **Proved rules can give wrong programs in five cases,** which [two reviews found](decisions.md#mistakes-found-by-a-review-of-main) by reading the code. They are not corrected yet, and no test shows them yet. None of our hand-written rules is known to do this.
+  - a branch rule with `pool(...)`
+  - two branch rules with several comparisons that wrongly count as opposites
+  - a pattern with more than 32 nodes
+  - a `rewrite` of a `select`, if another rule covers an operand that is not chosen together with the operation around it, and this operand is undefined ([decision](decisions.md#one-value-one-calculation))
+  - a `rewrite` whose replacement names a fixed register that can change, or the PC
+- Perhaps also in a sixth case, which a test must show first: after registers are allocated, two registers of a rule that share an operand of a pseudo-instruction are checked as if they were different.
+- On a new ISA, two more could give wrong results: a return address on the stack with a negative offset, and a list of registers whose bits are not the numbers of the registers.
 - [The check of the stack pointer](prover.md#the-stack-pointer-between-two-instructions) is only about steps inside one rule. It compares signed distances, which is exact if the first and the last value are less than 2 GB apart, and it assumes that both are aligned. That the code for stack frames never exposes data in use is not proved.
 - LLVM's combining and legalizing could rely on more than a proof promises for undefined operands. [Only a search](#3-what-a-proof-assumes-about-the-compiler) looked for such places.
 - Generated targets still accept rules without a proof, with an option for tests.

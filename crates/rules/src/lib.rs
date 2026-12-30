@@ -5,15 +5,20 @@
 //! mistakes but proves nothing. `docs/rules.md` describes the file format.
 mod check;
 pub mod choices;
+pub mod compiler;
 pub mod fits;
 pub mod number;
 pub mod operation;
 mod parse;
+mod paths;
+pub mod pseudo;
 pub mod registers;
 pub mod select;
+pub mod sequence;
 pub mod stack_pointer;
 pub mod test;
 pub mod tree;
+pub mod work_list;
 
 pub use check::{check, name as register_name, pool_address, unequal_inputs};
 
@@ -130,6 +135,23 @@ impl Operand {
     }
 }
 
+/// The values of a rule that can be in any register, as the compiler numbers them.
+pub struct Slots {
+    /// The pattern's registers, then the result, then the values in between.
+    pub names: Vec<String>,
+    /// How many are registers of the pattern.
+    pub inputs: usize,
+    /// None if the result has a fixed register, or if there is none.
+    pub result: Option<usize>,
+}
+
+impl Slots {
+    pub fn index(&self, name: &str) -> usize {
+        let index = self.names.iter().position(|slot| slot == name);
+        index.expect("the names in rules are checked")
+    }
+}
+
 /// The name of the place for a pattern's value.
 pub const RESULT: &str = "dst";
 
@@ -140,6 +162,14 @@ impl Rule {
             Some(register) => Place::Fixed(register),
             None => Place::Virtual(RESULT.into()),
         }
+    }
+
+    /// [`Self::moves_sp`], for those that need the answer.
+    pub fn may_move_sp(&self) -> Result<bool, String> {
+        self.moves_sp.ok_or_else(|| {
+            let name = &self.name;
+            format!("the prover has not said whether `{name}` may move the stack pointer")
+        })
     }
 }
 
@@ -193,6 +223,49 @@ impl Rule {
             Action::Select(steps) => steps,
             Action::Rewrite(_) => &[],
         }
+    }
+
+    pub fn slots(&self) -> Slots {
+        let mut names: Vec<String> = vec![];
+        let mut add = |name: &str| {
+            if names.iter().all(|other| other != name) {
+                names.push(name.into());
+            }
+            names.len()
+        };
+        let mut inputs = 0;
+        self.pattern.visit(&mut |node| {
+            if let Node::Register(name) = node {
+                inputs = add(name);
+            }
+        });
+        let has_value = matches!(&self.pattern, Node::Operation(root, _) if root.has_value());
+        let has_result = has_value && self.into.is_none();
+        if has_result {
+            add(RESULT);
+        }
+        for operand in self.steps().iter().flat_map(|step| &step.operands) {
+            if let Operand::Register {
+                output: Some(Place::Virtual(name)),
+                ..
+            } = operand
+            {
+                add(name);
+            }
+        }
+        Slots {
+            names,
+            inputs,
+            result: has_result.then_some(inputs),
+        }
+    }
+
+    /// Whether the compiler tries the rule for this operation.
+    pub fn serves(&self, operation: Operation) -> bool {
+        let Node::Operation(root, _) = self.pattern else {
+            return false;
+        };
+        root == operation || root == operation.swapped()
     }
 
     /// Bytes of the instructions, without delay slots.
