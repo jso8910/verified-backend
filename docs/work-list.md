@@ -95,7 +95,7 @@ Before LLVM expands pseudo-instructions, a rule may change flags, because none a
 
 A far jump borrows the first two registers that are not reserved. So the frame pointer is only borrowed in functions that do not need one.
 
-An entry has one of three states:
+An entry has one of four states:
 
 - **Covered:** the compiler can always do it with these rules.
 - **Open:** it cannot, or not for all constants. For a required entry, this is an error. Without a rule for an optional one, LLVM uses other operations, or the compiler branches.

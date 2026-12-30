@@ -509,6 +509,16 @@ fn is_true(condition: &Number, error: &mut Option<String>) -> bool {
 }
 
 impl<'a> Compiler<'a> {
+    /// The first question to the solver that had no answer, see [`Solver::failure`].
+    pub fn failure(&self) -> Option<String> {
+        self.solver.failure()
+    }
+
+    #[cfg(test)]
+    pub fn set_question_limit(&mut self, limit: std::time::Duration) {
+        self.solver.set_limit(limit);
+    }
+
     pub fn new(model: &'a TargetModel, rules: &'a RuleSet) -> Result<Self, String> {
         let is_passing = |rule: &&Rule| {
             let is_branch = matches!(rule.pattern, Node::Operation(Operation::Branch, _));

@@ -1449,3 +1449,51 @@ fn few_inputs_are_no_pass() {
     let wrong = rule("c == 50", "XORI");
     assert!(matches!(wrong.tested, Err(Failure::Example(_))));
 }
+
+/// The list shares values exactly like `shareValues` in Rules.cpp: only what is used
+/// at least twice and is no constant. If that fails, no other rule is tried.
+#[test]
+fn shares_only_what_is_used_twice() {
+    let and = "select and\n (and $a $b)\n AND_R rd=$dst rn=$a rm=$b";
+    let not = "select not\n (xor $a -1)\n MVN_R rd=$dst rm=$a";
+    let and_not = "select and_not\n (and (xor $a -1) $b)\n BIC_R rd=$dst rn=$b rm=$a";
+    let sub = "select sub_too\n (sub $a $b)\n SUB_R rd=$dst rn=$a rm=$b";
+    let once = "rewrite sub\n (sub $a $b)\n (and $a $b)";
+    let twice = "rewrite sub\n (sub $a $b)\n (and $a $a)";
+    let unused = "rewrite sub\n (sub $a $b)\n (and $b $b)";
+    let constant = "rewrite sub\n (sub $a $b)\n (xor (xor $a $b) $b)";
+    let ones = || Tree::constant(Number::Literal(-1)).unwrap();
+    let inverted = |a| Tree::operation(Operation::Binary(Binary::Xor), [a, ones()]);
+    let from_inverted = |[a, b]: [Tree; 2]| subtraction([inverted(a), b]);
+    let minus_ones = |[a, _]: [Tree; 2]| subtraction([a, ones()]);
+    let check =
+        |what: &str, rules: &[&str], tree: &dyn Fn([Tree; 2]) -> Tree, free: &[usize], expected| {
+            let compiles = compiles_late(arm(), rules, tree, Some(2), free);
+            assert_eq!(compiles, expected, "{what}");
+        };
+    check("used once", &[once, and_not], &from_inverted, &[], true);
+    check("not used", &[unused, and], &from_inverted, &[3, 4], true);
+    check("a constant", &[constant, not], &minus_ones, &[3], true);
+    check("no rule", &[twice, and], &from_inverted, &[3, 4], false);
+    check(
+        "no register",
+        &[twice, and, not],
+        &from_inverted,
+        &[],
+        false,
+    );
+    check(
+        "one register",
+        &[twice, and, not],
+        &from_inverted,
+        &[3],
+        true,
+    );
+    check(
+        "another rule",
+        &[twice, sub, and],
+        &from_inverted,
+        &[3, 4],
+        false,
+    );
+}

@@ -1086,46 +1086,51 @@ impl RuleSet {
     /// left still compiles all programs, if the list is right.
     pub fn only_required(&self, model: &TargetModel) -> Result<Self, String> {
         let compiler = Compiler::new(model, self)?;
-        let wanted = Wants::all(&compiler);
-        let mut is_used = vec![true; self.rules.len()];
-        let mut undecided = BTreeMap::new();
-        let mut is_complete = |is_used: &[bool]| {
-            let review = Review {
-                compiler: &compiler,
-                is_used,
-            };
-            wanted.iter().all(|wanted| {
-                let (state, _) = review.state(wanted, &mut undecided);
-                let entry = Entry {
-                    state,
-                    ..wanted.entry.clone()
-                };
-                !entry.is_error()
-            })
-        };
-        if !is_complete(&is_used) {
-            return Err("the rules do not cover every required entry".into());
-        }
-        // A rule can be needed only for another one that is left out later.
-        loop {
-            let mut has_changed = false;
-            for index in (0..is_used.len()).rev() {
-                if std::mem::replace(&mut is_used[index], false) {
-                    let is_enough = is_complete(&is_used);
-                    is_used[index] = !is_enough;
-                    has_changed |= is_enough;
-                }
-            }
-            if !has_changed {
-                break;
-            }
-        }
+        let is_used = needed(&compiler)?;
         let rules = compiler.rules().zip(is_used);
         let left: Vec<_> = rules.filter(|(_, is_used)| *is_used).collect();
         let is_left = |rule: &&Rule| left.iter().any(|(other, _)| other.name == rule.name);
         Ok(Self {
             rules: self.rules.iter().filter(is_left).cloned().collect(),
         })
+    }
+}
+
+/// Which rules [`RuleSet::only_required`] keeps. A question to the solver without an
+/// answer is an error. If it only counted as "this rule is needed", the result would
+/// depend on how busy the computer is.
+fn needed(compiler: &Compiler) -> Result<Vec<bool>, String> {
+    let wanted = Wants::all(compiler);
+    let mut is_used = vec![true; compiler.rules().count()];
+    let mut undecided = BTreeMap::new();
+    let mut is_complete = |is_used: &[bool]| {
+        let review = Review { compiler, is_used };
+        let is_complete = wanted.iter().all(|wanted| {
+            let (state, _) = review.state(wanted, &mut undecided);
+            let entry = Entry {
+                state,
+                ..wanted.entry.clone()
+            };
+            !entry.is_error()
+        });
+        compiler.failure().map_or(Ok(is_complete), Err)
+    };
+    if !is_complete(&is_used)? {
+        return Err("the rules do not cover every required entry".into());
+    }
+    // A rule can be needed only for another one that is left out later.
+    loop {
+        let mut has_changed = false;
+        for index in (0..is_used.len()).rev() {
+            if std::mem::replace(&mut is_used[index], false) {
+                let is_enough = is_complete(&is_used)?;
+                is_used[index] = !is_enough;
+                has_changed |= is_enough;
+            }
+        }
+        if !has_changed {
+            return Ok(is_used);
+        }
     }
 }
 
@@ -1169,4 +1174,41 @@ fn values_of(constants: &[String], example: &Constants) -> Option<String> {
     });
     let values: Vec<_> = values.collect();
     (!values.is_empty()).then(|| format!("for {}", values.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A question that runs out of time must not look like a missing rule, neither
+    /// for all rules together nor while they are left out one by one.
+    #[test]
+    fn needed_rules_do_not_depend_on_time() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+        let rules = RuleSet::parse(&model, text).unwrap();
+        let start = "toymin: the solver has no answer, because the time for one question ran out";
+
+        let mut compiler = Compiler::new(&model, &rules).unwrap();
+        compiler.set_question_limit(Duration::ZERO);
+        let error = needed(&compiler).unwrap_err();
+        assert!(error.starts_with(start), "{error}");
+
+        // The solver keeps the answers for all rules, so only the later questions fail.
+        let mut compiler = Compiler::new(&model, &rules).unwrap();
+        let review = Review {
+            compiler: &compiler,
+            is_used: &vec![true; rules.rules.len()],
+        };
+        for wanted in Wants::all(&compiler) {
+            review.state(&wanted, &mut BTreeMap::new());
+        }
+        assert_eq!(compiler.failure(), None);
+        compiler.set_question_limit(Duration::ZERO);
+        let error = needed(&compiler).unwrap_err();
+        assert!(error.starts_with(start), "{error}");
+    }
 }

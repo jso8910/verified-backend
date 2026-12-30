@@ -49,6 +49,8 @@ pub struct Solver {
     limit: Duration,
     /// A case without any example has the example `None`.
     answers: RefCell<HashMap<Question, Option<Constants>>>,
+    /// The first question that had no answer, as an error.
+    failure: RefCell<Option<String>>,
 }
 
 /// The name of the constant with this number.
@@ -92,7 +94,19 @@ impl Solver {
             isa: model.machine.name.clone(),
             limit: model.question_limit,
             answers: RefCell::default(),
+            failure: RefCell::default(),
         }
+    }
+
+    /// The first error of a question. Whoever turns errors into something else, such
+    /// as the state of an entry, needs this to tell "no" from "no answer".
+    pub fn failure(&self) -> Option<String> {
+        self.failure.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub fn set_limit(&mut self, limit: Duration) {
+        self.limit = limit;
     }
 
     /// The part of a path where a condition holds, and the rest. `condition` is
@@ -149,6 +163,20 @@ impl Solver {
 
     /// Values for which these conditions hold.
     fn example(
+        &self,
+        known: &[Expr],
+        condition: &Expr,
+        question: &str,
+    ) -> Result<Option<Constants>, String> {
+        let answer = self.ask(known, condition, question);
+        if let Err(error) = &answer {
+            let mut failure = self.failure.borrow_mut();
+            failure.get_or_insert_with(|| error.clone());
+        }
+        answer
+    }
+
+    fn ask(
         &self,
         known: &[Expr],
         condition: &Expr,
