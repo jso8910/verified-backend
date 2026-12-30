@@ -193,9 +193,10 @@ impl Writer {
     }
 
     /// A function that does what the root says. `result` keeps its value in use.
+    /// Its registers cannot be undefined: the compiler makes such a value 0.
     fn function(mut self, name: &str, tree: &Tree, result: &str) -> String {
         for index in 0..REGISTERS {
-            writeln!(self.text, "    %{index}:gpr(s32) = G_IMPLICIT_DEF").unwrap();
+            writeln!(self.text, "    %{index}:gpr(s32) = COPY ${result}").unwrap();
         }
         match tree {
             Tree::Operation(Operation::Branch, operands) => {
@@ -280,7 +281,7 @@ fn selected(output: &str) -> Vec<Option<BTreeSet<String>>> {
             let instruction = line.split_once(" = ").map_or(line, |(_, right)| right);
             instruction.split(' ').next().unwrap().to_owned()
         });
-        let is_ours = |opcode: &String| !["COPY", "IMPLICIT_DEF", "JUMP"].contains(&&**opcode);
+        let is_ours = |opcode: &String| !["COPY", "JUMP"].contains(&&**opcode);
         Some(opcodes.filter(is_ours).collect())
     };
     functions.map(read).collect()
