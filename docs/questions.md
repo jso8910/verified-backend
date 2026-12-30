@@ -14,9 +14,9 @@ None is urgent.
 
 **Waits for it:** the merge of `run` ([#67](https://github.com/jso8910/verified-backend/pull/67)), in an hour or two.
 
-[Decided](decisions.md#details-of-the-selection-harness) (Q252): "`run` refuses only what can't be run". Some instructions have an effect that the ISA specification leaves out with a reason, such as an exception (`undescribed_effect` in `crates/model/src/lib.rs`). No rule can use them.
+[Decided](decisions.md#details-of-the-selection-harness) (Q252): "`run` refuses only what can't be run". Some instructions have an effect that the ISA specification leaves out with a reason, such as an exception (`undescribed_effect` in `crates/model/src/lib.rs`). No rule can use them. The same holds for an instruction that loses an access to memory with these registers (`find_lost_access` in `crates/model/src/accesses.rs`), such as RISC-V's `lw` into `x0`: the specification leaves the access out there.
 
-- **a) `run` refuses them,** and says which effect is not described. It is built like this.
+- **a) `run` refuses both,** and says what is not described. It is built like this.
 - b) It runs them, and the answer says what it does not show.
 
 **Recommendation:** a. The evaluator cannot run such an effect, and no rule could use the instruction anyway.
