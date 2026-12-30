@@ -422,6 +422,16 @@ impl Run<'_> {
                 self.question.assume(negate(same_number(&a, &b)));
             }
         }
+        // The same holds for a register that the instruction writes by itself.
+        let implicit = model.instructions[step.form].implicit.iter();
+        for (register, _) in implicit.filter(|(_, access)| access.write != Write::Never) {
+            for operand in &written {
+                if let Some(Place::Virtual(name)) = operand.register() {
+                    let differ = negate(same_number(&registers[name], &self::number(*register)));
+                    self.question.assume(differ);
+                }
+            }
+        }
         Ok(registers)
     }
 

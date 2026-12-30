@@ -318,6 +318,21 @@ fn registers_that_an_instruction_reads() {
         "select one_step\n (add r5 $b)\n ADD rd=$dst ra=$b rb=$b\n
          select two_steps\n (sub (add r5 $b) $b)\n ADD rd=$t ra=$b rb=$b\n SUB rd=$dst ra=$t rb=$b",
     );
+
+    // The instruction leaves r5 as it is, or not. So it needs the old value.
+    let (mut machine, abi) = toymin();
+    let [a, b] = ["ra", "rb"].map(|field| read_register_field(field, 32));
+    let is_0 = equal(b, constant(0, 32));
+    instruction(&mut machine, "add").effects = vec![
+        Effect::write_register(register_field("rd"), a.clone()),
+        Effect::write_register_if(is_0, fixed_register(Register(5), 4), a),
+    ];
+    passes(
+        (machine, abi),
+        "select one_step\n (select (eq $b 0) $a r5) -> r5\n ADD rd=$t ra=$a rb=$b\n
+         select two_steps\n (select (eq $b 0) $a r5) -> r5\n ORI rd=$c ra=$b imm=0\n \
+         ADD rd=$t ra=$a rb=$c",
+    );
 }
 
 /// Each of these is wrong for a single constant.

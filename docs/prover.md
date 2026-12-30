@@ -98,6 +98,8 @@ For the others, both are the same.
 | None, but the instruction reads `r5` by itself, or may leave it as it is | `r5` holds the value that the rule means | The same |
 | None, and only another instruction of the rule reads `r5` | Nothing is known about `r5`. LLVM can move that instruction, or copy its value earlier, and use `r5` for something else | `r5` holds the value that the rule means |
 
+Two results of one instruction are never in the same register, also if it writes one of them by itself.
+
 `Run::run` in `select.rs` places exactly these. To leave out a value is safe: it only adds cases that a rule must be correct for. To count one too many is not: it hides cases, and wrong rules were proved in three ways because of that, all corrected on 29 December 2026.
 
 A value can be in every register that LLVM allocates, and in the stack pointer, the frame pointer and the return address, because generated C++ applies rules to these.
