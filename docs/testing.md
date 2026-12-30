@@ -42,6 +42,7 @@ A test is only useful if the expected result does not come from the code that it
 | Encodings and assembly text | The syntax table, and an independent assembler where there is one |
 | Relocations and calls | `isa-abi` |
 | Random functions | The same calculations in Rust |
+| Calculations in rule operands and conditions | `Number::evaluate` in `crates/rules` |
 | Meanings of special integer operations | LLVM's own code for them, on ISAs without a rule. [Seven](work-list.md#the-catalogue) have none, and are compared with a separate calculation in Rust. |
 | C programs | The same program on the host |
 | Embench | Each program checks its own result |
@@ -55,6 +56,15 @@ A test is only useful if the expected result does not come from the code that it
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 
 They run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
+
+### Rules in generated C++
+
+`rule_constants` checks how the generated compiler applies the hand-written rules. The tests in `crates/cli/tests/rule_regressions.rs` add their own rules to those of toyshort, in a build of its own. This ISA has short conditional branches, and immediate operands that can show the result of a calculation.
+
+- `generated_calculations` checks all calculation operators with a fixed seed. It checks the full result in conditions and checks pieces of the result in instruction operands. It includes negative results, wraparound and invalid shifts. An invalid shift must reject the rule in either place.
+- `opposite_branch_condition` checks which pseudo-instruction the branch relaxation pass chooses. The restricted opposite rule applies at zero. At one, the pass must use the unrestricted opposite rule.
+
+These rules are not proved, and exist only for these tests. `scripts/e2e.sh toyshort rules` writes the target with them, builds its `llc`, and runs both tests. Run it after a change to `Rules.cpp`, `crates/rules/src/number.rs`, or how branches are turned around.
 
 ### Lanai programs from another backend
 
