@@ -87,6 +87,8 @@ Every `select` rule is proved twice:
 
 Both proofs are needed for a rule with a single instruction, too. Only the second one has two registers for one value, or an operand in a fixed register that the instruction overwrites. Only the first one shows that `Registers::conditions` names every pair of registers that must differ, and the generator gives the same pairs to LLVM.
 
+The table of overlaps in `Rules.cpp` has the same pairs. They must include every register whose value from before the rule an instruction still reads, also one that the pattern does not name, such as `sp` in `rd=$a -> $dst rm=sp`. Until 30 December 2026 that one was missing, so a rule could pass both proofs and still be wrong: the first proof had `$dst` in `sp`, the second had two other operands in one register, and neither had both.
+
 **What is in the registers directly before an instruction.** A proof may take two values as equal if both are in the same register then. So it may count only values that the generated code really has there:
 
 | Operand | Without a pseudo-instruction | Inside a pseudo-instruction |

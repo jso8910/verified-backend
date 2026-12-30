@@ -1053,4 +1053,32 @@ mod tests {
             assert!(text.contains(&row), "no {row} in {text}");
         }
     }
+
+    /// The stack pointer keeps its value for every instruction that reads it, also if the
+    /// pattern does not name it.
+    #[test]
+    fn a_stack_pointer_that_an_operand_reads_is_in_the_table() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        // The result ($dst, slot 1) replaces `$a` (slot 0).
+        let cases = [
+            "CMP_R rn=$a rm=$a\n MOV_R_COND rd=$a -> $dst rm=sp cond=ne",
+            // This one needs no pseudo-instruction.
+            "UMLAL rdlo=$a -> $dst rdhi=$a -> $high rm=sp rs=$a",
+            // LLVM copies `$a` before the first instruction of a pseudo-instruction.
+            "CMP_R rn=sp rm=sp\n MOV_R_COND rd=$a -> $dst rm=$a cond=ne",
+        ];
+        for steps in cases {
+            let copy = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n";
+            let rules = marked(
+                &model,
+                &format!("select replaced\n (copy $a)\n {steps}\n{copy}"),
+            );
+            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+            let text = files.remove("Rules.inc").unwrap();
+            let sp = names::register_of(&model, model.abi.registers.stack_pointer).unwrap();
+            let row = format!("{{{{false, 1}}, {{true, {sp}}}, {{false, 0}}}}");
+            assert!(text.contains(&row), "{steps}: no {row} in {text}");
+        }
+    }
 }
