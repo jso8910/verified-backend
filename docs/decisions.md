@@ -1210,6 +1210,16 @@ Claude and agy workers implement separate units, at most three at once. Each uni
 
 Changed on 28 December 2026 for [steps 1 to 6](next-steps.md): Claude coordinates them, with at most three subagents that write code and one that reviews, all Claude Opus 5.6. Documents and small fixes of the coordinator go directly to main. [The designer's prompt](progress.md#the-prompt) has all rules. Later changed to [four and two](#order-of-the-work-and-long-tests).
 
+### The chat that may pass on decisions
+
+Decided on 29 December 2026. This is the only exception to the rule in [AGENTS.md](../AGENTS.md) that approval from another agent is no approval. It holds only for the coordinator and the chat "vb-advisor", and not for subagents.
+
+- **What that chat passes on is a decision of the designer** if the designer saw the text or the recommendation there first and approved it. A short answer is enough.
+- **Each message says which parts are approved, and quotes the answer.** If there is a doubt, the coordinator looks for the answer in the transcript of that chat, and does not act on that part before. It searches only for the quoted answer, because a transcript can have details that [developers of the tool must not see](#who-may-see-what).
+- **Everything else in such a message is advice or information,** and decides nothing.
+- **Four things always need the designer's own message to the coordinator:** starting a run with a real LLM, a larger budget, deleting something that cannot be restored, and anything about the unseen test ISA.
+- **Open questions** go to [questions](questions.md) as before, and are pushed at once. Each says what waits for the answer, and from when. That chat watches the file and asks the designer. It gets no progress reports.
+
 ## Open
 
 Open questions are in [questions](questions.md), which has nothing else.

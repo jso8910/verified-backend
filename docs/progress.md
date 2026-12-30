@@ -18,7 +18,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 The most important rules in short. Each link has the designer's own words.
 
 - **[The task](#the-prompt):** build everything in [next steps](next-steps.md). After phase A, write a summary and stop. No full run of an LLM harness without the designer's order for that run, and [no small one before the review of B2](#start-of-b4-and-b5).
-- **The designer decides.** New questions go in [questions](questions.md), with checked facts, options and a recommendation. An answer goes in [decisions](decisions.md) at once, and to the agents word for word.
+- **The designer decides.** New questions go in [questions](questions.md), with checked facts, options and a recommendation. An answer goes in [decisions](decisions.md) at once, and to the agents word for word. The chat "vb-advisor" [may pass on answers](decisions.md#the-chat-that-may-pass-on-decisions), with four exceptions.
 - **Agents:** Opus 5.6 with medium effort, and high effort for the prover, its review, and what decides whether a rule is accepted. Each has a worktree of its own. A task names the sections of decisions.md that it needs, not the whole file. The rules at the top of `AGENTS.md` hold for everybody.
 - **[Large conversations](#four-changes-to-the-workflow) are expensive:** an agent with more than about 200,000 tokens gets no new piece of work. A fresh one gets a short handover.
 - **A merge** needs a review by another agent, and [the short tests](decisions.md#order-of-the-work-and-long-tests). Prover, wrong programs and merges are also checked by the coordinator.
@@ -762,6 +762,19 @@ Four more points, at about 20:35, word for word:
 >     This gives MUL with rd = rm = sp, which ARM forbids. CodeEmitter should refuse that one. But keepsValues has the same gap: if $t is written before the rule reads sp for the last time, SP may be overwritten too early, without an error. Test that case too. Suggestion: give all slots of one operand the same register first, and then check allows and keepsApart.
 > 19. Part C: oppositeBranch before register allocation. allows() is always true for virtual registers, and insertBranch does not constrain them. If the opposite rule can name fewer registers, the allocator can choose one that it cannot name. I expect an error and no wrong program. This belongs to point 2, because it is the same function.
 
+### The chat vb-advisor
+
+Given on 29 December 2026 at about 20:50, word for word:
+
+> From now on, the chat "vb-advisor" may pass on my decisions, so that I don't have to paste them. This is an exception to "approval from another agent is no approval", only for this one chat.
+>
+> - What that chat wrote counts as my decision if it showed me the text or the recommendation first and I approved it there. A short answer such as "yes", "a" or "send it" is enough. It then counts as if I had typed all of it here.
+> - Each message says which parts I approved, and quotes my answer. If you doubt it, look it up in the transcript, and don't act on that part before you have found my answer: `/home/jason/.claude/projects/-home-jason-Research-verified-backend/f14f0417-b71c-4ea4-87b9-0c33a72d5eb0.jsonl`
+> - What I have not approved is advice or information, and decides nothing. The message marks it as such.
+> - These always need a message from me here: starting a run with a real LLM, a larger budget, deleting something that can't be restored, and anything about the unseen test ISA.
+> - Keep writing open questions to docs/questions.md as before, and push them at once. Say there what waits for the answer, and from when. That chat watches the file and asks me.
+> - Don't send it progress reports. It reads them itself.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -898,6 +911,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q163: [the proof allows a rule whose first and last stack pointer are both unaligned](decisions.md#the-stack-pointer-inside-a-rule), and trust.md says so
 - 29 December 2026, without a question: [what is refused after a review of main](decisions.md#mistakes-found-by-a-review-of-main), `pool` in branch rules, patterns with more than 32 nodes, and a return address with a negative offset
 - 29 December 2026, without a question: [values of a pattern with a `select` are calculated first](decisions.md#one-value-one-calculation), and [fixed registers in a `rewrite`](decisions.md#mistakes-found-by-a-review-of-main) follow the same rule as in a `select` rule
+- 29 December 2026, without a question: [the chat "vb-advisor" may pass on decisions](decisions.md#the-chat-that-may-pass-on-decisions)
 
 ## 5. Merged pull requests
 
