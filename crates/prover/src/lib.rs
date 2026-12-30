@@ -63,6 +63,13 @@ pub struct Decision {
     pub stack_pointer: Option<Answer>,
 }
 
+/// Everything that Z3 reports about its version, for results that depend on it. It is
+/// the library that this program has loaded, which an update of the system can change
+/// without a new build.
+pub fn solver_version() -> &'static str {
+    z3::full_version()
+}
+
 /// For each rule, to find out whether its result may be in the stack pointer. The same
 /// everywhere, so that a run of an LLM and `vb generate` get the same answers.
 pub const STACK_POINTER_LIMIT: Duration = Duration::from_secs(60);

@@ -23,7 +23,7 @@ use isa_spec::{
     semantic_matching::{BitWord, MachineState},
     syntax::OperandKind,
 };
-use model::{TargetModel, Write};
+use model::{TargetModel, Write, places::selector};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
@@ -681,13 +681,9 @@ impl Run<'_> {
             // The behavior of the pattern is defined for these inputs.
             let failed = |error: EvalError| {
                 let message = format!("{}: {error}", text());
-                match error {
-                    // It uses other memory than the pattern or a wrong address, or
-                    // the instruction makes no sense for these operands.
-                    EvalError::Memory { .. }
-                    | EvalError::ConflictingMemoryWrite { .. }
-                    | EvalError::ConflictingRegisterWrite { .. } => Stop::Mistake(message),
-                    _ => Stop::Error(message),
+                match is_mistake_of_rule(&error) {
+                    true => Stop::Mistake(message),
+                    false => Stop::Error(message),
                 }
             };
             let undefined = convention.undefined(&prepared, &state);
@@ -1107,8 +1103,16 @@ impl Display for Outcome {
     }
 }
 
-pub(crate) fn selector(register: ArchitecturalRegister) -> BitWord {
-    BitWord::new(register.identifier.into(), register.identifier_width.into())
+/// Whether the rule causes an error of the evaluator: it uses other memory than the
+/// pattern or a wrong address, or the instruction makes no sense for these operands.
+/// With any other error, nobody knows what the instruction does.
+pub fn is_mistake_of_rule(error: &EvalError) -> bool {
+    matches!(
+        error,
+        EvalError::Memory { .. }
+            | EvalError::ConflictingMemoryWrite { .. }
+            | EvalError::ConflictingRegisterWrite { .. }
+    )
 }
 
 fn set(state: &mut MachineState, register: ArchitecturalRegister, value: u32) {

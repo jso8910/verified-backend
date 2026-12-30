@@ -263,15 +263,21 @@ pub fn refusal(syntax: &ResolvedForm) -> String {
     )
 }
 
-/// Refuses an instruction that loses an access to memory with these registers.
-/// `chosen` has the raw value of each operand that is known.
-pub fn refuse_lost_access(
+/// The reason if an instruction loses an access to memory with these registers.
+/// `chosen` has the raw value of each operand that is known. An error means that
+/// nobody knows.
+pub fn find_lost_access(
     model: &TargetModel,
     form: usize,
     chosen: &[Option<u64>],
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let context = Context::new(model.machine, model.abi, model.question_limit);
-    conditions(&context, &model.syntax.forms[form], chosen).map(|_| ())
+    let syntax = &model.syntax.forms[form];
+    match conditions(&context, syntax, chosen) {
+        Ok(_) => Ok(None),
+        Err(reason) if reason == refusal(syntax) => Ok(Some(reason)),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
