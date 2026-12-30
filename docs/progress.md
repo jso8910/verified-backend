@@ -140,9 +140,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q267](questions.md#q267-how-does-an-agent-wait-for-a-new-build-of-llvm) | The second piece of `compile`, before the first full run |
+None is open.
 
 ## 3. Instructions
 
@@ -1087,6 +1085,7 @@ In the order in which the designer made them, since this work began:
   - Q263: [three details of the build for trials](decisions.md#harnesses-for-the-llm)
   - Q265: [`wrong` and `not-sp` are stored at once](decisions.md#stored-proofs)
 - 30 December 2026: Q266, a for all six points: [`compile`](decisions.md#details-of-the-selection-harness). Passed on by vb-advisor: "1. good as long as "test program" ≠ benchmark / 2. good / 3. good / 4. the "not yet" should either interrupt the agent later when it's ready, or tell the agent it will be ready later explicitly / 5-6 good". vb-advisor showed the designer an addition to point 3: without `function`, only an overview.
+- 30 December 2026: Q267: [`compile` can wait](decisions.md#details-of-the-selection-harness) for a new build of LLVM. Passed on by vb-advisor: "yes 267 is good"
 
 ## 5. Merged pull requests
 

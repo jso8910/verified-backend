@@ -8,17 +8,6 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-None is urgent.
-
-### Q267: how does an agent wait for a new build of LLVM?
-
-**Waits for it:** the second piece of `compile`, from about 31 December.
-
-[Decided](decisions.md#details-of-the-selection-harness) (Q266): if a rule needs a new build of LLVM, `compile` answers at once, and the build runs in the background. An agent that has nothing else to do could now call `compile` again and again, and each call costs tokens.
-
-- **a) An argument `wait`:** the call waits for the build, for at most two minutes. The answer then says whether it is ready, still running or has failed.
-- b) No argument. The log of the first run shows whether this happens.
-
-**Recommendation:** a. In [an earlier measurement](harnesses.md#time-of-a-trial), such a build took 14 s. The two minutes are my proposal, not measured.
+None.
 
 The next one is Q268.
