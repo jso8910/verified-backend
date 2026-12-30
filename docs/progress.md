@@ -135,6 +135,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
+| [Q172](questions.md#waiting-for-an-answer), a covered optional entry that the work list can no longer decide | The last tests and the review of B2, from about 22:15 on 29 December |
+| [Q173](questions.md#waiting-for-an-answer), when the tool asks whether a rule may move the stack pointer | The join of B2 with 5, in the same night |
 | [Q171](questions.md#waiting-for-an-answer), other registers for each instruction in the random tester | Nothing yet. It would follow after the corrections of the prover |
 
 ## 3. Instructions
