@@ -78,13 +78,15 @@ The numbers were calculated on 29 December 2026 from the forms and operands of e
 
 This is the number of ways to fill the operands of the first instruction, times that of the second, added up for all kinds of patterns. Nearly all of ARM's come from fixed shift distances in both instructions and from the 14 conditions.
 
+The search meets fewer: nobody knows the flags before the first instruction, so it cannot be one with a condition. For ARM, at most 44,678 ways are left for a first instruction, and 1.5 trillion pairs. Their results fit into 60 MB, by calculation.
+
+On 30 December 2026, ARM's pairs were searched for all patterns without a constant and with at most two registers, and for branches, stores and values with a constant and no more than one register, except values from one register and one constant. That one did not end in 24 minutes: finding its candidates for one instruction needs 23 seconds, but then up to 492 rules for one constant wait for the prover, one after the other for each pattern. The other patterns have not run. The largest one that ended needed 262 seconds and 1.1 GB.
+
 No solver and no random tester can look at each. So pairs are sorted out by results:
 
 1. **Each first instruction runs once for each input.** First instructions with the same results for all inputs form one group. They stay in a list, because equal results for a few inputs are no proof.
 2. **Each second instruction runs once for each result that a first one can have**, one input after the other. After each input, only groups remain that still agree with some pattern. So most of the groups are never looked at one by one.
 3. **For each group that agrees with a pattern for every input,** every pair in it becomes a candidate.
-
-The results of ARM's first instructions would need about 5 GB for three registers and a constant. So the first instructions are looked at in parts, with 1 GB of results at once. Each part meets every second instruction, so no pair is lost.
 
 `code.rs` runs one instruction for 32 inputs at once. The evaluator of `isa-spec` would be too slow. A test compares both for every form of every ISA.
 
@@ -150,7 +152,6 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
   - compares the trials with the random tester: for three toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
   - does the same for about 14,000 random sequences on each of four toy ISAs. If the tester finds nothing, the prover must find the mistake. Rules for constants that are not tried are an exception too.
   - compares `code.rs` with the evaluator, for random operands of every form
-  - expects the same sequences with little memory as with much
   - checks that the trials keep an instruction that the evaluator cannot run, that a question about the target without an answer is an error, and that the hash covers every crate that the search is built from
 - `cargo test -p cli --test search`
   - finds the rotation of OpenRISC, and that Lanai counts ones and zeros, and compares everything else that these two can do for any registers with a list from their manuals
