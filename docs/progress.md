@@ -133,9 +133,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q171](questions.md#waiting-for-an-answer), other registers for each instruction in the random tester | Nothing yet. It would follow after the corrections of the prover |
+None at the moment.
 
 ## 3. Instructions
 
@@ -790,6 +788,12 @@ So the limit of 40% of the weekly limit per day does not hold for this night. Th
 - If a part needs an answer, the question goes to [questions](questions.md), and the next part starts.
 - Work slows down only if the week reaches 70% before 8:00, or the 5-hour limit 90%. Then running work is finished, and nothing new starts until the reset.
 
+A wish of the designer from the same evening, word for word:
+
+> at some point make it clear to build it should go beyond the plan if it finishes more, and it should always look for ways to finish work more quickly
+
+How vb-advisor understands it, as advice: the plan for the night is no upper limit. When its work is done or cannot go on, the next approved units of phase B start. The coordinator looks regularly for ways to finish sooner, such as work on top of a branch instead of after its merge, tests that run together, and waiting that nobody needs, and records what helped. Open questions, required tests and reviews, the number of agents, and the rule about runs with a real LLM stay as they are. Whether the coordinator still stops after the summary of phase A, the designer will be asked. Until then, it stops.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -931,6 +935,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q169, passed on by vb-advisor: [registers that nobody reads are marked as dead](decisions.md#registers-that-nobody-reads)
 - 29 December 2026, passed on by vb-advisor: [finished branches are tested together, and `mc` runs only as far as a change can affect it](decisions.md#order-of-the-work-and-long-tests). [That chat may correct the coordinator on resources](decisions.md#the-chat-that-may-pass-on-decisions). The unit with the [mistakes from the review of main](decisions.md#mistakes-found-by-a-review-of-main) starts before the merge of the stack pointer check.
 - 29 December 2026, Q170, passed on by vb-advisor: [an instruction that overwrites a fixed register and reads it](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it) is refused
+- 29 December 2026, Q171 to Q173, passed on by vb-advisor: [the random tester and the choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers), [entries that can no longer be decided](decisions.md#harnesses-for-the-llm), and [when the tool asks about the stack pointer](decisions.md#costs-before-the-proof)
 
 ## 5. Merged pull requests
 
