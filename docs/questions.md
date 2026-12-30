@@ -54,4 +54,27 @@ The table of operations in the prompt has a column "In gMIR", such as `G_ADD` fo
 - **a. `toyflags` (recommended).** The tool then refuses runs of the selection harness on `toyflags`, because its agents would see rules for their own ISA. The other seven ISAs can all be used.
 - **b. An ISA that is only invented for the examples.** Then all eight can be used, but it is one more ISA to maintain.
 
-The next one is Q155.
+### Q155. How long may one proof take in the search for operations?
+
+[Decided](decisions.md#operations-that-one-instruction-can-do): the time is measured on all eight ISAs before the limit is chosen. The agent that builds the search measured it on 29 December 2026, with one run for each number. The computer was very busy (load 33 to 51 with 16 threads), so the times vary.
+
+| ISA | 10 s for each proof | 60 s for each proof | Not decided (10 s / 60 s) |
+|---|---|---|---|
+| toymin | 10 s | 9 s | 0 / 0 |
+| toyflags | 5 s | 6 s | 0 / 0 |
+| toyshort | 6 s | 6 s | 0 / 0 |
+| toymixed | 34 s | 29 s | 0 / 0 |
+| RV32IM | 38 s | 27 s | 0 / 0 |
+| OpenRISC | 20 s | 16 s | 0 / 0 |
+| Lanai | 42 s | 38 s | 0 / 0 |
+| ARM | 125 s | 43 s | 14 / 0 |
+
+The times are for the whole search over all single instructions, and a run searches once. With 10 s, ARM lost 9 of 44 matches in this run and none in an earlier one, so the result depends on how busy the computer is.
+
+- **a. 60 s (recommended).** It decided everything on all eight ISAs, also under this load. A higher limit costs nothing where a proof is quick, because only the proofs that need the time use it.
+- **b. 10 s.** Not faster, and the result can differ from run to run.
+- **c. Between 10 and 60 s,** which was not tried.
+
+It is a setting in all three cases, and this is its default.
+
+The next one is Q156.

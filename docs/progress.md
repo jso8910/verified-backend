@@ -126,6 +126,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q152](questions.md#q152-may-the-prompt-leave-out-llvms-names-of-the-operations), LLVM's names in the prompt | Nothing |
 | [Q153](questions.md#q153-how-large-may-a-submission-be), the size of a submission | The end of B4 |
 | [Q154](questions.md#q154-whose-rules-are-the-examples-in-the-prompt), the examples in the prompt | Nothing |
+| [Q155](questions.md#q155-how-long-may-one-proof-take-in-the-search-for-operations), the time limit of the search for operations | The end of 8 |
 
 ## 3. Instructions
 
