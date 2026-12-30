@@ -69,7 +69,7 @@ rewrite shl_guarded_for_32
   (select (eq $b 32) 0 (shl $a $b))
   (shl $a $b)
 
-; wrong (only the solver)
+; wrong
 rewrite shl_guarded_for_32_far_from_a_number
   (select (eq (add $b 1000) 1032) 0 (shl $a $b))
   (shl $a $b)

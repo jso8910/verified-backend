@@ -1209,7 +1209,8 @@ fn random_inputs_come_first() {
         is_wrong(Ok(decided), &[wrong]);
     }
     let (tested, decided) = answer(&rare("(add $a 0x1000)"), LIMIT);
-    assert_eq!(tested, passed);
+    // Once for the numbers of the rule, and once without them.
+    assert_eq!(tested.map(|inputs| inputs.passed), Ok(2 * RUNS));
     is_wrong(Ok(decided), &["$a = 0x12344678"]);
 }
 

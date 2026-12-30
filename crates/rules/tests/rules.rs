@@ -1089,7 +1089,7 @@ fn few_inputs_are_no_pass() {
         "{inputs}"
     );
     assert_eq!(rare.proved, Ok(Answer::Proved));
-    let rarer = rule("c - 1000 == 234", "ADDI");
+    let rarer = rule("c - 1000 == 777", "ADDI");
     let Err(Failure::NeverApplied(inputs)) = rarer.tested else {
         panic!("{:?}", rarer.tested);
     };
@@ -1099,8 +1099,11 @@ fn few_inputs_are_no_pass() {
     // most inputs.
     let text = include_str!("../../../tests/unproved-rules/arm7tdmi.rules");
     let set = RuleSet::parse(arm(), text).unwrap();
-    let inverted = set.rules.iter().find(|rule| rule.name == "add_inverted");
-    let inputs = test(arm(), inverted.unwrap(), RUNS).unwrap();
+    let rarest = set
+        .rules
+        .iter()
+        .find(|rule| rule.name == "add_too_high_first");
+    let inputs = test(arm(), rarest.unwrap(), RUNS).unwrap();
     assert!(inputs.skipped() > 200 * inputs.passed, "{inputs}");
     // An example is an example, however rare the inputs are.
     let wrong = rule("c - 20 == 30", "XORI");

@@ -163,8 +163,9 @@ impl From<String> for Stop {
     }
 }
 
-/// Runs a rule until it has passed for `runs` inputs. The error describes the first
-/// difference, or why there were not enough inputs.
+/// Runs a rule until it has passed for `runs` inputs, and twice if it has numbers of
+/// its own: first with inputs near these numbers, and then with others. The error
+/// describes the first difference, or why there were not enough inputs.
 pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<Inputs, Failure> {
     test_within(model, rule, About::Rule, runs, Duration::MAX)
 }
@@ -180,26 +181,66 @@ pub fn test_within(
     limit: Duration,
 ) -> Result<Inputs, Failure> {
     let start = Instant::now();
-    let registers = about.registers(model, rule).map_err(Failure::Error)?;
-    let decoder = model.machine.isa.decode_index();
-    let numbers = numbers_of(rule);
-    let mut rng = StdRng::seed_from_u64(SEED);
+    let tester = Tester {
+        model,
+        decoder: &model.machine.isa.decode_index(),
+        rule,
+        about,
+        registers: about.registers(model, rule).map_err(Failure::Error)?,
+        runs,
+        is_late: &|| start.elapsed() >= limit,
+    };
     let mut inputs = Inputs::default();
-    while inputs.passed < runs {
-        if let Some(why) = why_to_stop(&inputs, runs, start.elapsed() >= limit) {
-            return Err(why(inputs));
-        }
-        let assignment = registers.assign(&mut rng).map_err(Failure::Error)?;
-        let mut case = Case::random(model, rule, assignment, &numbers, &mut rng);
-        case.about = about;
-        match case.run(model, &decoder, rule, &mut rng) {
-            Ok(()) => inputs.passed += 1,
-            Err(Stop::Skip(reason)) => *inputs.skips.entry(reason).or_default() += 1,
-            Err(Stop::Mistake(mistake)) => return Err(Failure::Example(mistake)),
-            Err(Stop::Error(error)) => return Err(Failure::Error(error)),
-        }
+    let numbers = numbers_of(rule);
+    if !numbers.is_empty() {
+        tester.run(&numbers, &mut inputs)?;
     }
-    Ok(inputs)
+    // Apart from the others, so that those take none of the places of these.
+    tester.run(&[], &mut inputs)?;
+    if inputs.passed >= runs {
+        return Ok(inputs);
+    }
+    let why = why_to_stop(&inputs, runs, (tester.is_late)());
+    Err(why.expect("each run stopped for a reason")(inputs))
+}
+
+/// What stays the same for all inputs of a rule.
+struct Tester<'t> {
+    model: &'t TargetModel<'t>,
+    decoder: &'t DecodeIndex<'t>,
+    rule: &'t Rule,
+    about: About,
+    registers: Registers,
+    runs: usize,
+    is_late: &'t dyn Fn() -> bool,
+}
+
+impl Tester<'_> {
+    /// Tries inputs until the rule has passed for enough of them, or until more would
+    /// show next to nothing. Adds them to `all`. An error is an example, or one of the
+    /// tester.
+    fn run(&self, numbers: &[u32], all: &mut Inputs) -> Result<(), Failure> {
+        let mut rng = StdRng::seed_from_u64(SEED);
+        let mut inputs = Inputs::default();
+        while inputs.passed < self.runs
+            && why_to_stop(&inputs, self.runs, (self.is_late)()).is_none()
+        {
+            let assignment = self.registers.assign(&mut rng).map_err(Failure::Error)?;
+            let mut case = Case::random(self.model, self.rule, assignment, numbers, &mut rng);
+            case.about = self.about;
+            match case.run(self.model, self.decoder, self.rule, &mut rng) {
+                Ok(()) => inputs.passed += 1,
+                Err(Stop::Skip(reason)) => *inputs.skips.entry(reason).or_default() += 1,
+                Err(Stop::Mistake(mistake)) => return Err(Failure::Example(mistake)),
+                Err(Stop::Error(error)) => return Err(Failure::Error(error)),
+            }
+        }
+        all.passed += inputs.passed;
+        for (reason, count) in inputs.skips {
+            *all.skips.entry(reason).or_default() += count;
+        }
+        Ok(())
+    }
 }
 
 /// Why no more inputs are tried, although the rule has not passed for `runs` yet.
@@ -263,7 +304,8 @@ fn numbers_of(rule: &Rule) -> Vec<u32> {
     numbers.into_iter().collect()
 }
 
-/// One of `numbers` in a quarter of the cases, and otherwise a random word.
+/// One of `numbers` in a quarter of the cases, if there are any, and otherwise a
+/// random word.
 fn random_input(numbers: &[u32], rng: &mut StdRng) -> u32 {
     if !numbers.is_empty() && rng.random_range(0..4) == 0 {
         return numbers[rng.random_range(0..numbers.len())];
