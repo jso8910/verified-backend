@@ -1,7 +1,5 @@
 //! A rewrite is correct if the replacement does the same as the pattern, and is
 //! defined wherever the pattern is.
-use std::time::{Duration, Instant};
-
 use isa_spec::instruction_semantics::{bool_const, equal};
 use model::{TargetModel, sequence::Semantics};
 use rules::{
@@ -10,15 +8,17 @@ use rules::{
     tree::{Access, Side, Tree},
 };
 
-use crate::question::{Failure, Guarded, Question, implies, same_accesses};
+use crate::{
+    method::Budget,
+    question::{Failure, Guarded, Question, implies, same_accesses},
+};
 
 pub fn prove(
     model: &TargetModel,
     rule: &Rule,
     replacement: &Node,
-    limit: Duration,
+    budget: &Budget,
 ) -> Result<(), Failure> {
-    let deadline = Instant::now().checked_add(limit);
     let semantics = Semantics::new(model);
     let mut question = Question::new(model, &semantics, rule)?;
     rule.pattern.visit(&mut |node| {
@@ -52,7 +52,7 @@ pub fn prove(
         (Meaning::Branch(ours), Meaning::Branch(theirs)) => equal(ours.clone(), theirs.clone()),
         _ => bool_const(false),
     });
-    question.show(None, parts, &pattern.has_result, deadline, |calculate| {
+    question.show(None, parts, &pattern.has_result, budget, |calculate| {
         question.case(calculate)
     })
 }

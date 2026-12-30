@@ -6,7 +6,8 @@
 //! `vb work-list <isa> <file> [--seconds <limit>] [--json]` prints what the rules
 //! cover and what they do not. With a limit, it first does the same search.
 //! `vb prove <isa> <file> --seconds <limit>` decides for each rule whether it is
-//! correct for all inputs. The limit is for one rule.
+//! correct for all inputs. The limit is for the solver and one rule. After bits have
+//! used it up, whole numbers get it again, so a rule can take twice as long.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
@@ -366,7 +367,7 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
     let mut undecided = 0;
     for rule in &set.rules {
         let start = Instant::now();
-        let answer = prover::decide(model, rule, limit);
+        let answer = prover::decide(model, rule, None, limit);
         // The solver may know that a rule is right that random inputs hardly tested.
         let untested = match &answer {
             Ok(Decision {
@@ -381,20 +382,26 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
         let stack_pointer = stack_pointer.and_then(|decision| decision.stack_pointer.as_ref());
         let stack_pointer = match stack_pointer {
             None => String::new(),
-            Some(Answer::Proved) => "\n  its result may be in the stack pointer".into(),
-            Some(Answer::Wrong(reason) | Answer::Unsupported(reason)) => {
-                format!("\n  its result is never put in the stack pointer: {reason}")
+            Some((Answer::Proved, times)) => {
+                format!("\n  its result may be in the stack pointer, proved{times}")
             }
-            Some(Answer::Unknown(reason)) => {
+            Some((Answer::Wrong(reason) | Answer::Unsupported(reason), times)) => {
+                format!("\n  its result is never put in the stack pointer{times}: {reason}")
+            }
+            Some((Answer::Unknown(reason), times)) => {
                 undecided += 1;
-                format!("\n  not known whether its result may be in the stack pointer: {reason}")
+                format!(
+                    "\n  not known{times} whether its result may be in the stack pointer: {reason}"
+                )
             }
         };
-        let (kind, answer) = match answer.map(|decision| decision.answer) {
-            Ok(Answer::Proved) => (0, "proved".into()),
-            Ok(Answer::Wrong(example)) => (1, format!("wrong: {example}")),
-            Ok(Answer::Unknown(reason)) => (2, format!("unknown: {reason}")),
-            Ok(Answer::Unsupported(reason)) => (3, format!("unsupported: {reason}")),
+        let (kind, answer) = match answer {
+            Ok(Decision { answer, times, .. }) => match answer {
+                Answer::Proved => (0, format!("proved{times}")),
+                Answer::Wrong(example) => (1, format!("wrong{times}: {example}")),
+                Answer::Unknown(reason) => (2, format!("unknown{times}: {reason}")),
+                Answer::Unsupported(reason) => (3, format!("unsupported: {reason}")),
+            },
             Err(error) => (4, format!("error: {error}")),
         };
         counts[kind] += 1;

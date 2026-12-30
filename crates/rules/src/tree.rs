@@ -58,6 +58,9 @@ pub trait Source {
     /// Called for each access before its value is used.
     fn access(&mut self, access: &Access) -> Result<(), Self::Error>;
 
+    /// Called for each operation with its operands, before its value is used.
+    fn operation(&mut self, _: Operation, _operands: &[Expr]) {}
+
     /// The same value in a shorter form, which the tree then uses instead.
     fn shorten(&mut self, value: Expr) -> Result<Expr, Self::Error>;
 }
@@ -172,6 +175,7 @@ impl<S: Source> Walk<'_, S> {
                 self.loads.push(access);
             }
         }
+        self.source.operation(*operation, &values);
         let mut shorten = |value| self.source.shorten(value);
         let meaning = match operation.meaning(&values) {
             Meaning::Value(value) => Meaning::Value(shorten(value)?),

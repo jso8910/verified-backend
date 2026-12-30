@@ -52,7 +52,8 @@ impl<'m> Marked<'m> {
     /// in time, the rule counts as one that may not move it.
     pub fn new(model: &'m TargetModel<'m>, text: &str, limit: Duration) -> Result<Self, NotProved> {
         Self::with(model, text, |rule| {
-            prover::stack_pointer(model, rule, limit)
+            let answer = prover::stack_pointer(model, rule, None, limit)?;
+            Ok(answer.map(|(answer, _)| answer))
         })
     }
 
@@ -279,7 +280,8 @@ pub fn prove<'m>(
     limit: Duration,
 ) -> (Result<ProvedRule<'m>, NotProved>, String) {
     prove_with(marked, |rule| {
-        prover::ask(marked.model, rule, About::Rule, limit)
+        let (tested, answer, _) = prover::ask(marked.model, rule, About::Rule, None, limit)?;
+        Ok((tested, answer))
     })
 }
 
