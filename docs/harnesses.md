@@ -176,7 +176,7 @@ The log also has every message of Claude Code, except partial ones and the resul
 
 `Settings::new` has the values that are decided, and `crates/runner/src/models.rs` the weights and the longest conversation of each model. The struct `Open` has the settings that are not decided, without values: the size of a group, after which time an agent is stuck, how often a group may fail, and how long a process may take to stop. Whether a run with a used-up budget may go on with a larger one is open too. Now it ends.
 
-`Settings::process_dollars` is a second limit for each process, `--max-budget-usd` of Claude Code, which also works if the runner counts wrongly. According to its documentation, it uses an estimate, and can be passed a little. Only the two small tests set it. Its value for other runs is not decided, so `vb run` has no option for it.
+`Settings::process_dollars` is a second limit for each process, `--max-budget-usd` of Claude Code, which also works if the runner counts wrongly. According to its documentation, it uses an estimate, and can be passed a little. Claude Code seems to tell the model about it: in [the second small test](#the-first-runs-with-a-real-llm), 4 of 24 agents thought about a budget of 0.10 dollars, and nothing from us names it. Only the two small tests set it. Its value for other runs is not decided, so `vb run` has no option for it.
 
 **What a run can cost more than its budget:** the runner knows the exact output of an answer only when it is complete, and stops then. So each agent that works at that moment can finish one more answer. An answer of Haiku 5.5 with a long thought cost about 90,000 weighted tokens in a test with questions, with the prompt. For the same reason, an answer can take a conversation of Haiku above 90,000 tokens, and above 100,000 each token costs five times more. The weights do not know this.
 
@@ -401,7 +401,7 @@ claude -p "PROMPT" --mcp-config vb.json --strict-mcp-config \
 - The runner starts it in an empty folder, through `setpriv --pdeathsig KILL`.
 - It always starts with the default action for SIGINT, and with SIGINT not blocked. A program inherits both. A script that starts the runner in the background makes it ignore SIGINT, so an agent could miss that it should stop, and go on until SIGKILL without its last message.
 - An agent gets only [a fixed list of environment variables](decisions.md#the-runner), without API keys. The runner sets some more: the time of the cache, waiting for rate limits, no `CLAUDE.md` and no automatic memory, no calls in the background, no updates of Claude Code, and no proxy for 127.0.0.1.
-- **Not checked yet:** whether summaries of the thinking arrive with `-p`, whether they cost more tokens, whether SIGINT leads to a last message with the tokens, and whether `--resume` works after it. The [small tests](#how-to-test) check all but the cost.
+- [The small tests](#the-first-runs-with-a-real-llm) showed that summaries of the thinking arrive with `-p`, that SIGINT leads to a last message with the tokens, and that `--resume` works after it. **Not checked yet:** whether the summaries cost more tokens.
 
 - These options limit what the LLM can reach. They do not make a rule correct, so the server refuses unproved rules, whoever calls it.
 - They do not limit the server itself. Its tools must not accept paths of files.
@@ -452,7 +452,7 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 
 A field that is missing or `null` stops nothing.
 
-- **Not known:** which of these fields a real message has, and when. Nobody has seen one with paid usage. So the runner may learn it late, or not at all if Claude Code uses another field, and nothing checks it before a run. Only switching usage credits off in the account is certain.
+- **Not known:** which of these fields a message has if paid usage is on. An account without it had `isUsingOverage: false` and `overageStatus: rejected` in every message (tested with 2.1.358). Nobody has seen one with paid usage. So the runner may learn it late, or not at all if Claude Code uses another field, and nothing checks it before a run. Only switching usage credits off in the account is certain.
 
 **A rate limit only pauses a run** (decided on 28 December 2026). The runner saves its state, waits until the limit resets, and continues every agent.
 
@@ -485,7 +485,26 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and all limits, crashes, stuck agents, rate limits, notes, false keys in the environment, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
   **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
-  Two are written, in `crates/runner/tests/swarm.rs`, and nobody has started them: `a_small_run_with_haiku` and `haiku_continues_after_it_was_stopped`. The designer must allow each run. They refuse to start without `VB_REAL_LLM=yes`, so that `cargo test -- --ignored` cannot start them by accident. `VB_CLAUDE` must be the full path of the program with the right version, such as `~/.local/share/claude/versions/VERSION`, because an update changes the link `claude`. Each process has a second limit of 10 cents. Their logs are beside those of other runs, in `$VB_RUNS/small-test-1` and `small-test-2`, and nothing deletes them. Starting one again continues its run, or only prints the report if it has ended.
+  Two are written, in `crates/runner/tests/swarm.rs`, and [both passed](#the-first-runs-with-a-real-llm): `a_small_run_with_haiku` and `haiku_continues_after_it_was_stopped`. The designer must allow each run. They refuse to start without `VB_REAL_LLM=yes`, so that `cargo test -- --ignored` cannot start them by accident. `VB_CLAUDE` must be the full path of the program with the right version, such as `~/.local/share/claude/versions/VERSION`, because an update changes the link `claude`. Each process has a second limit of 10 cents. Their logs are beside those of other runs, in `$VB_RUNS/small-test-1` and `small-test-2`, and nothing deletes them. Starting one again continues its run, or only prints the report if it has ended.
+
+### The first runs with a real LLM
+
+On 30 December 2026, with the designer's permission. Haiku 5.5, `toymin`, Claude Code 2.1.358, one agent at a time. The coordinator read both logs completely.
+
+| | `a_small_run_with_haiku` | `haiku_continues_after_it_was_stopped` |
+|---|---|---|
+| Entries | `add` and `sub`, both covered by a proved rule at the first attempt | `add`, not covered: every agent was stopped after its first calls, as planned |
+| Agents | 2 | 24, each stopped once, continued in its session, and replaced after its note. The budget ended the last one before its note |
+| Weighted tokens | 30,979 of 300,000 | 200,961 of 200,000 |
+| Cost by Claude Code's own estimate | 0.31 cents | 2.01 cents |
+| Time | 7 seconds | 109 seconds |
+| Longest silence of an agent | 1.1 seconds | 2.1 seconds |
+
+- **The tokens agree.** For complete answers, the runner's count was the same as Claude Code's last message each time. For 3 answers that SIGINT cut off, the runner had only an estimate, and took over the exact number.
+- **After SIGINT,** the last message came within 1.4 seconds.
+- **The cache lasts 5 minutes as set,** and agents share it: a new agent reads about 9,600 of its first 10,600 tokens from it.
+- **The agents had only our six tools.** No call was refused.
+- **Not shown:** entries that are difficult, several agents at once, a real rate limit, a long conversation, and any other model or ISA. Two easy entries say nothing about how good Haiku is.
 
 ## Experiment: areas or a message board
 

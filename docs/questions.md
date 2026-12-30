@@ -61,4 +61,133 @@ Nothing waits for this. The first small test uses what is decided now. It should
 
 A related point: at the end of a run, all proofs are repeated, but this question is not asked again. `vb generate` asks it itself, and stops without an answer. I recommend to leave it like that until [proofs are stored](decisions.md#stored-proofs).
 
-The next one is Q200.
+### Questions after the first small test
+
+[Both small tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm). They used the settings in Q200 to Q202 only for these tests. Q200 to Q203 should be decided before the next run with a real LLM, and Q204 to Q206 before the first full run. No run waits for them now, because the next one has not been proposed yet.
+
+### Q200. When does an agent count as stuck, and what happens then?
+
+The small tests used 5 minutes without a message or a running tool, one failure, and 60 seconds to stop. The longest silence was 2 seconds, and stopping took at most 1.4 seconds. But larger models can think much longer before they say something, and nobody has measured that here.
+
+- **a) 5 minutes, two attempts, 60 seconds. Recommended.** If an agent crashes or gets stuck, a new one tries its entries once more. Then they count as unsolved.
+- **b) The same with one attempt,** as in the small tests. A failure is seen at once, but a short problem of the network costs an entry.
+- **c) Other numbers.**
+
+How many entries an agent gets, and how many tokens for each, needs a run with more entries first. An easy entry cost about 15,000 weighted tokens.
+
+### Q201. How exactly must a run keep its budget?
+
+The runner knows the exact tokens of an answer only at its end, and checks the budget then. So each agent can go over it by one answer. For Haiku 5.5, that is at most 128,000 tokens, or about 6 cents by Anthropic's price list. For a more expensive model with several agents, it can be much more.
+
+- **a) Leave it.**
+- **b) Also count the estimate for the answer that is being written, and stop the agent when it reaches the budget. Recommended.** This needs no new number. What the agent was writing is lost.
+- **c) A limit for the length of each answer.** Claude Code has a variable with the name `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. The coordinator found the name in version 2.1.358, but nobody has tried it. It also cuts off long answers when there is enough budget left.
+
+**Related: may a run whose budget is used up go on with a larger one?** Now it cannot. I recommend to allow it before the first full run, because a new run cannot start with the rules of an old one. The report then names both budgets. A larger budget always needs the designer's own message.
+
+### Q202. Do other runs get a limit in dollars too?
+
+`--max-budget-usd` stops a process even if our runner counts wrongly. The small tests used 10 cents. But Claude Code seems to tell the model: 4 of 24 agents thought that they had to save because of the "0.10 dollars". So a low limit can change how well an agent works.
+
+- **a) No limit in dollars.** Only our own count protects the budget.
+- **b) The budget of the whole run in dollars, for each process. Recommended.** A mistake in our count can then cost at most this for each process, and agents have less reason to save.
+- **c) A low limit,** such as the expected cost of a group.
+
+### Q203. What must every run fix and write down?
+
+[Next steps](next-steps.md) says that all models use the same effort level, and that the log has it. Now the runner sets no effort, so Claude Code's default holds, and the log does not say which one. The budget and most other settings are not in the log either.
+
+- **a) The effort becomes a required setting, and the log gets all settings at each start. Recommended.** Without this, two runs cannot be compared. The name `vb run selection` and its required options stay.
+- **b) Only the log, with the default effort.**
+
+### Q204. Does the runner check for paid credits before it starts?
+
+A run stops when a message shows paid usage. That can be late, because nobody knows when Claude Code sends such a message. Before the small tests, the coordinator looked at `/usage` by hand.
+
+- **a) By hand before each run,** as now.
+- **b) The runner asks `/usage` itself, and does not start if credits are on or if it cannot read the answer. Recommended.** The text can change with a new version of Claude Code, but the version is fixed for a run.
+
+### Q205. What does Ctrl-C do in a run?
+
+Now it kills the agents at once, so the tokens of an answer that was being written are only an estimate.
+
+- **a) Leave it.**
+- **b) The runner first asks the agents to stop, like at the end of the budget, and a second Ctrl-C kills them. Recommended.**
+
+### Q206. What else stops a whole run?
+
+A run already stops if random inputs show that a rule is wrong which the solver calls proved. There is a similar case: the solver says that a rule is wrong, but our evaluator finds nothing wrong for the solver's own example (`crates/prover/src/question.rs`). That is a mistake in our tool too. Now the agent only gets an error, and the run goes on.
+
+- **a) Leave it.** No wrong rule is accepted this way.
+- **b) It stops the run too. Recommended.** The mistake is then seen at once, and does not cost tokens for hours.
+
+### Q207. What does the random tester say about a rule that passed only near its own numbers?
+
+**The merge of the branch `narrow-conditions` waits for this since 30 December 2026, 5:15.** No proof depends on it: the solver refuses such wrong rules before and after.
+
+[As decided](decisions.md#random-inputs-for-narrow-conditions), the tester now also tries the numbers of a rule, such as 49, 50 and 51 for `c == 50`. A rule with numbers is tested twice: first near its numbers, then with the same inputs as before. The review of the branch found two problems. The coordinator checked both in the code, but did not repeat the reviewer's runs.
+
+**1. A wrong rule can pass `vb check-rules` now.** An example for toymin that is right only for `c == 0x1234`:
+
+    (add $a #c)  if c & 0xffff == 0x1234
+    ADDI rd=$dst ra=$a imm=0x1234
+
+Before, the answer was the error that the rule applied to none of the inputs. Now it passes, because all 1000 inputs that passed had this one constant. In the tests of the prover, such a rule also counts as tested well, so the solver is not asked for more inputs.
+
+- **a) Say it separately: "passed only near its own numbers". Recommended.** This is a notice in `vb check-rules` and `vb prove`, and no error. In the tests of the prover, the solver then finds more inputs, as it does for rules with fewer than 100. Rules with `c == 50` get the notice too, although they are tested completely.
+- **b) The same, but as an error in `vb check-rules`.** Then a correct rule with `c == 50` is refused there, as it is now on main.
+- **c) Leave it, and only describe it.**
+
+**2. Both tests share the one second of `vb prove`, and the new inputs come first.** The reviewer measured this on a busy computer: 37 of 593 questions got none of the old inputs. For 27, the answer was "passed", and nothing said that the second test was not finished.
+
+- **a) Each test gets half of the time, and `vb prove` says if one of them was not finished. Recommended.** The total time stays the same.
+- **b) The old inputs first.** Then the new ones are often missing where they are needed most.
+- **c) One second for each.** Proving many rules then takes a little longer.
+
+### Q208. How do the two new parts of `check` work?
+
+**B12 waits for this since 30 December 2026, 5:25.** It must be finished before the first full run. [Decided](decisions.md#details-of-the-selection-harness) is only that `check` can also compare instructions with instructions, and run instructions on given values. An example for toymin of each, as I recommend it:
+
+    {"compare": {"first": "ADD rd=$dst ra=$a rb=$a", "second": "SLLI rd=$dst ra=$a shamt=1"}}
+      equal: $dst, memory. This is no proof of a rule. Submit the rule to use it.
+
+    {"run": {"instructions": "SLLI rd=$t ra=$a shamt=1\nADD rd=$dst ra=$t rb=$b", "values": {"$a": 5, "$b": 1}}}
+      1 SLLI: reads $a=0x5, $t: unknown -> 0xa
+      2 ADD: reads $t=0xa, $b=0x1, $dst: unknown -> 0xb
+
+These answers accept nothing: only `submit_rule` can add a rule, after its own proof. "Equal" is only said after a proof, and no answer in time is "undecided". You can answer "all a" if you agree with everything.
+
+1. **How does an agent send it?**
+   - **a) `check` gets three arguments: `rules` as now, `compare` and `run`. Each call has exactly one. Recommended.** The description of the tool then explains the format.
+   - b) New words in the text of the rules, beside `select`.
+2. **What does the answer compare?**
+   - **a) It names each place separately, as equal, different with an example, or undecided. Recommended.** The places are `$dst`, each fixed register or flag that one side writes, and memory. So an agent sees that two sequences differ only in a flag. Other registers with names, such as `$t`, are temporary and not compared.
+   - b) Only `$dst` and memory. Then the answer hides a changed flag.
+3. **What if the manual does not define a case, such as a division by 0?**
+   - **a) Nothing is called equal unless both sides are always defined. Recommended.** The answer names the side and an example.
+   - b) Only cases count in which the first side is defined. This needs a change in code that all proofs trust: now it refuses assumptions about values that instructions calculate (`Semantics::prove` in `crates/model/src/sequence.rs`).
+4. **For which registers must it hold?**
+   - **a) For all that the compiler may choose, as in the proof of a rule. Recommended.** So also if two values are in one register.
+   - b) Only for registers that the agent names.
+5. **What if a value is missing in `run`?**
+   - **a) It is never made up. Recommended.** The answer lists the missing values. If a byte of memory is missing, or the manual does not define a step, the run stops there and says why.
+   - b) Random values.
+6. **What is refused?**
+   - **a) More than 50 instructions on one side, and jumps in `compare`. Recommended.** For a jump, the answer says to check a `branch` rule instead. `run` shows where a jump at the end goes. A comparison has the time limit of one proof. The 50 is a guess, and not measured.
+   - b) Another number, or jumps too.
+
+### Q209. Does a rule's number of additional registers follow the ISA or LLVM?
+
+Nothing waits for this now. The branch `rule-order` can be merged with a), and b) is a small change afterwards.
+
+If two rules cover the same and cost the same, [the one with fewer additional registers wins](decisions.md#rules-that-change-less). For some rules, LLVM needs one more than the ISA does. Example: ARM's `MUL` cannot have its result in the same register as `rm`, but `rs` is fine. LLVM can only say that the result must be apart from all operands (`@earlyclobber`). So for this rule, the ISA needs no additional register, but the generated compiler needs one:
+
+    ADD_R rd=$t rn=$a rm=$b
+    MUL rd=$dst rm=$b rs=$t
+
+An agent measured this with LLVM's own allocators, and tried b) with all hand-written rules of the 8 ISAs. One number changes (ARM's `add_inverted`, from 1 to 2), and the order of the rules stays the same everywhere. The coordinator did not repeat this.
+
+- **a) Count what the ISA needs,** as the branch does now. The number is one too low for such rules.
+- **b) Count what LLVM needs. Recommended.** The number then says what programs really pay. For rules that become a pseudo-instruction, this is decided already (Q174).
+
+The next one is Q210.
