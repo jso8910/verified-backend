@@ -22,7 +22,10 @@ use sim::{Caller, Exit, Options, Program, Reason};
 
 use crate::{
     codegen::return_mir,
-    tools::{ElfFile, InstalledClang, Mistake, Tools, decode, run_limited, set_machine_number},
+    tools::{
+        ElfFile, InstalledClang, Mistake, Tools, decode, run_limited, set_machine_number,
+        undefined_values,
+    },
 };
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
@@ -150,19 +153,32 @@ pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync)
 /// some call instructions do not reach past them.
 const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
 
-/// Compiles C files with Clang, and returns the errors of those that fail.
+/// Compiles C files with Clang, and returns the errors of those that fail. The
+/// machine code must have no undefined values, because rules rely on that.
 fn compile_c(
     tools: &Tools,
     prefix: &str,
     files: &[PathBuf],
     options: &[&str],
 ) -> Vec<Result<PathBuf, String>> {
+    let print = tools.print_stages();
+    let print = ["-mllvm", &print[0], "-mllvm", &print[1]];
     in_parallel(files, |file| {
         let model: &[&str] = match stem(file) {
             "long_branch" => &FAR_CALLS,
             _ => &[],
         };
-        compile_file(tools, prefix, file, &[options, model].concat())
+        let options = [options, model].concat();
+        let printing = [&options[..], &print].concat();
+        let Ok((object, printed)) = run_clang(tools, prefix, file, &printing) else {
+            // Only the errors, without the machine code.
+            let error = compile_file(tools, prefix, file, &options).err();
+            return Err(error.unwrap_or("it only compiles without printing".to_owned()));
+        };
+        match undefined_values(&printed)[..] {
+            [] => Ok(object),
+            [first, ..] => Err(format!("undefined value: {first}")),
+        }
     })
 }
 
@@ -174,6 +190,16 @@ pub fn compile_file(
     file: &Path,
     options: &[&str],
 ) -> Result<PathBuf, String> {
+    run_clang(tools, prefix, file, options).map(|(object, _)| object)
+}
+
+/// Compiles a C file, and returns the object file and the messages of Clang.
+fn run_clang(
+    tools: &Tools,
+    prefix: &str,
+    file: &Path,
+    options: &[&str],
+) -> Result<(PathBuf, String), String> {
     let name = stem(file);
     let object = tools.path(&format!("{prefix}{name}.o"));
     let include = format!("-I{LIBC}/include");
@@ -200,7 +226,7 @@ pub fn compile_file(
     if tools.installed_clang.is_some() {
         set_machine_number(&object, tools.abi.elf.machine);
     }
-    Ok(object)
+    Ok((object, run.errors))
 }
 
 /// Where source code from others is: in the directory that `variable` names, or

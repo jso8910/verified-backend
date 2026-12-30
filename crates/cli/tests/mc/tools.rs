@@ -256,6 +256,15 @@ impl Tools {
         self.run("llc", &arguments, &[file])
     }
 
+    /// Options for `llc` that print the machine code for `undefined_values`.
+    pub fn print_stages(&self) -> [String; 2] {
+        let architecture = self.triple.split('-').next().unwrap();
+        [
+            "-print-after=instruction-select,regallocfast,virtregrewriter".into(),
+            format!("-print-before={architecture}-asm-printer"),
+        ]
+    }
+
     /// Links object files with `.text` at `address`.
     pub fn link(&self, address: u32, arguments: &[&str], files: &[&Path], output: &Path) -> Run {
         let text = format!("-Ttext={address:#x}");
@@ -313,6 +322,24 @@ impl ElfFile {
             symbols,
         }
     }
+}
+
+/// The instructions that read or make an undefined value, in what `print_stages`
+/// prints: after instructions are selected, after registers are allocated, and
+/// at the end.
+pub fn undefined_values(printed: &str) -> Vec<&str> {
+    let stage = |title: &str| printed.matches(title).count();
+    let selected = stage("# *** IR Dump After InstructionSelect ");
+    let allocated = stage("# *** IR Dump After Fast Register Allocator ")
+        + stage("# *** IR Dump After Virtual Register Rewriter ");
+    let last = stage("# *** IR Dump Before ");
+    assert_ne!(selected, 0, "no function is printed");
+    assert_eq!([selected; 2], [allocated, last], "a stage is missing");
+    let is_undefined = |line: &&str| {
+        let mut words = line.split_whitespace();
+        words.any(|word| ["undef", "IMPLICIT_DEF"].contains(&word))
+    };
+    printed.lines().filter(is_undefined).collect()
 }
 
 /// The instruction at the start of `bytes` and its size, according to the ISA's

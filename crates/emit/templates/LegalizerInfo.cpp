@@ -21,7 +21,6 @@ using namespace llvm::@ID@;
 
 namespace {
 
-const LLT s1 = LLT::scalar(1);
 const LLT s8 = LLT::scalar(8);
 const LLT s16 = LLT::scalar(16);
 const LLT s32 = LLT::scalar(32);
@@ -306,6 +305,8 @@ void reportUnsupported(MachineInstr &MI, MachineIRBuilder &Builder) {
       .widenScalarToNextPow2(1)
       .clampScalar(1, s32, s32)
       .clampScalar(0, s32, s32);
+  // Never lower this. LLVM would write it with `and` and `or`, without a freeze.
+  // Then an undefined value would matter that the select does not choose.
   getActionDefinitionsBuilder(G_SELECT)
       .legalFor({{s32, s32}, {p0, s32}})
       .scalarize(0)
