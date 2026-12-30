@@ -48,55 +48,58 @@ fn check(isa: &str, cases: &[Case]) {
 
 #[test]
 fn core_entries() {
-    let mut cases: Vec<(String, String)> = vec![];
-    for name in ["sub", "and", "or", "shl", "shru", "shrs"] {
-        cases.push((format!("select {name}"), format!("`{name}`")));
-    }
-    let names: Vec<_> = cases.iter().map(|(a, b)| ([&**a], [&**b])).collect();
-    let cases = names.iter().map(|(a, b)| (&a[..], "", &b[..]));
-    let mut cases: Vec<Case> = cases.collect();
-    cases.extend([
-        (
-            &["select symbol"][..],
-            "",
-            &["the address of a symbol", "the address of a far jump"][..],
-        ),
-        (&["rewrite sext8"], "", &["`sext8`", "`load8s`"]),
-        (&["rewrite sext16"], "", &["`sext16`", "`load16s`"]),
-        // Rules that need the missing one do not work either.
-        (&["select xor"], "", &["`xor`", "`eq`", "`ne`"]),
-        // Only one of the rules for a kind of comparison is left out, or all.
-        (&["select branch_eq"], "", &[]),
-        (
-            &["select branch_eq", "select branch_ne"],
-            "",
-            &["a branch on `eq`"],
-        ),
-        (
-            &["select branch_ltu", "select branch_geu"],
-            "",
-            &["a branch on `ltu`"],
-        ),
-        (
-            &["select branch_lts", "select branch_ges"],
-            "",
-            &["a branch on `lts`"],
-        ),
-        // All loads and stores, also those with an offset.
-        (
-            &["select load32", "select load32_offset"],
-            "",
-            &[
-                "`load32`",
-                "loading a register near `r14`",
-                "loading a register near `r13`",
-                "loading the return address near `r14`",
-                "`load32` at any distance from `r14`",
-                "`load32` at any distance from `r13`",
-            ],
-        ),
-    ]);
-    check("toymin", &cases);
+    let select = "`select` on `lts`";
+    check(
+        "toymin",
+        &[
+            // The rewrites `select_by_parts` and `select_shl_by_parts` need these too.
+            (&["select sub"], "", &["`sub`", select]),
+            (&["select and"], "", &["`and`", select]),
+            (&["select shl"], "", &["`shl`", select]),
+            (&["select or"], "", &["`or`"]),
+            (&["select shru"], "", &["`shru`"]),
+            (&["select shrs"], "", &["`shrs`"]),
+            (
+                &["select symbol"],
+                "",
+                &["the address of a symbol", "the address of a far jump"],
+            ),
+            (&["rewrite sext8"], "", &["`sext8`", "`load8s`"]),
+            (&["rewrite sext16"], "", &["`sext16`", "`load16s`"]),
+            // Rules that need the missing one do not work either.
+            (&["select xor"], "", &["`xor`", "`eq`", "`ne`"]),
+            // Only one of the rules for a kind of comparison is left out, or all.
+            (&["select branch_eq"], "", &[]),
+            (
+                &["select branch_eq", "select branch_ne"],
+                "",
+                &["a branch on `eq`"],
+            ),
+            (
+                &["select branch_ltu", "select branch_geu"],
+                "",
+                &["a branch on `ltu`"],
+            ),
+            (
+                &["select branch_lts", "select branch_ges"],
+                "",
+                &["a branch on `lts`"],
+            ),
+            // All loads and stores, also those with an offset.
+            (
+                &["select load32", "select load32_offset"],
+                "",
+                &[
+                    "`load32`",
+                    "loading a register near `r14`",
+                    "loading a register near `r13`",
+                    "loading the return address near `r14`",
+                    "`load32` at any distance from `r14`",
+                    "`load32` at any distance from `r13`",
+                ],
+            ),
+        ],
+    );
 }
 
 #[test]

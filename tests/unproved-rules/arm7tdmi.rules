@@ -435,3 +435,46 @@ select select_ges
   (select (ges $a $b) $c $d)
   CMP_R rn=$a rm=$b
   MOV_R_COND rd=$d -> $dst rm=$c cond=ge
+
+; Reads `$b` twice, for the test of undefined values. The constant only keeps it
+; away from other code: it does not change the sign.
+select select_masked
+  (select (lts (xor $t 341) 0) $a $b)
+  ASR_I rd=$mask rm=$t amount=31
+  EOR_R rd=$both rn=$a rm=$b
+  AND_R rd=$chosen rn=$both rm=$mask
+  EOR_R rd=$dst rn=$chosen rm=$b
+
+; Uses `$b` and `$t` twice, for the test that both uses see the same number.
+rewrite select_by_parts
+  (select (lts (xor $t 340) 0) $a $b)
+  (add (and (sub (sub $a $b) 84) (shrs $t 31)) (add $b (and (shrs $t 31) 84)))
+
+; Fits a part of the replacement above. For a shift by 32 or more, it calculates
+; with another number than `shl`. Both rules are right, because the result is
+; undefined there.
+select sub_shl_sub
+  (sub (sub $a (shl $b $t)) 84)
+  LSL_R rd=$shifted rm=$b rs=$t
+  LSR_I rd=$far rm=$t amount=5
+  ADD_R rd=$other rn=$shifted rm=$far
+  SUB_R rd=$rest rn=$a rm=$other
+  SUB_I rd=$dst rn=$rest imm=84
+
+; Its replacement is the pattern of `select_by_parts`, whose `$b` is then an
+; operation without a register.
+rewrite select_shl_by_parts
+  (select (lts (xor $t 342) 0) $a (shl $b $c))
+  (select (lts (xor $t 340) 0) $a (shl $b $c))
+
+; Stands for a limited index into a vector with 4 elements. For a shift by 32 or
+; more, the result is undefined, and this gives the index of an element after
+; the vector.
+select index_of_4
+  (and (shl (xor $a 340) $b) 3)
+  LSL_R rd=$shifted rm=$a rs=$b
+  LSL_I rd=$top rm=$shifted amount=30
+  LSR_I rd=$index rm=$top amount=30
+  LSR_I rd=$far rm=$b amount=5
+  LSL_I rd=$outside rm=$far amount=2
+  ADD_R rd=$dst rn=$index rm=$outside

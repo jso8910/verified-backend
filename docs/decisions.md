@@ -375,7 +375,7 @@ Decided on 29 December 2026. Built, except that TrueBit's interpreter was given 
 
 ## Undefined values
 
-Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM's undefined values can differ between two uses, so a proved rule that uses a value twice can give a wrong program, and `freeze` is wrong too.
+Approved on 29 December 2026. [Built](instruction-selection.md#undefined-values). The reason: LLVM's undefined values can differ between two uses, so a proved rule that uses a value twice can give a wrong program, and `freeze` was wrong too.
 
 - **An undefined value becomes the constant 0.** Then one register holds one value, `freeze` is right, and no proof changes.
 - **When:** late enough that no later pass can make new undefined values that reach a rule or a `freeze`. If LLVM can still make them later, these are handled too, and a test finds any that are left.
@@ -389,7 +389,7 @@ Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM'
 
 ### One value, one calculation
 
-Decided on 29 December 2026. Not built. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#2-the-prover) because of that.
+Decided on 29 December 2026. Built for `rewrite`, and not yet for `combine` or in the random mixes. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#3-what-a-proof-assumes-about-the-compiler) because of that.
 
 - **A value that the replacement uses more than once is calculated once into a register,** and all uses read this register. This holds always, and not only if the value can be undefined, because that is simpler and calculates nothing twice.
 - **Constants are left out,** because both uses see the same number anyway, and can keep it inside the instruction. This holds only for real constants, whose value is a fixed number. An undefined value does not count as a constant.
@@ -402,7 +402,7 @@ Decided on 29 December 2026. Not built. A proof gives each operand of a rule one
 
 ### An undefined index of a vector
 
-Decided on 29 December 2026. Not built. LLVM keeps a variable index inside a vector with `i & 3`, for example, and relies on the result. If `i` is undefined, a proved rule may give any number there, so a program could read or write outside of the vector. LLVM's older instruction selector fixes the index with a `freeze`, but GlobalISel does not (`clampVectorIndex` in LLVM 23.1.7, and in main on 29 December 2026).
+Decided on 29 December 2026. Built. LLVM keeps a variable index inside a vector with `i & 3`, for example, and relies on the result. If `i` is undefined, a proved rule may give any number there, so a program could read or write outside of the vector. LLVM's older instruction selector fixes the index with a `freeze`, but GlobalISel does not (`clampVectorIndex` in LLVM 23.1.7, and in main on 29 December 2026).
 
 - **A small step of our own puts a `freeze` on the index, before LLVM's first combining.** This is only for vectors with an index that is not constant, not for normal arrays. `llvm/fixed.patch` does not change.
 - **If LLVM can show that the index is always defined,** the `freeze` may go away again.

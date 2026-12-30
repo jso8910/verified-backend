@@ -148,6 +148,12 @@ RuleSelector::Node
   switch (MI.getOpcode()) {
   case TargetOpcode::G_CONSTANT:
     return Selector.constant(MI.getOperand(1).getCImm()->getSExtValue(), Reg);
+  // LLVM lets each use of an undefined value read something else, but a proof
+  // gives the operand of a rule one value. No later pass makes new undefined
+  // values where code runs: docs/instruction-selection.md says why.
+  // TODO: Check whether this is still needed with an LLVM that has FREEZE.
+  case TargetOpcode::G_IMPLICIT_DEF:
+    return Selector.constant(0, Reg);
   case TargetOpcode::G_PTRTOINT:
   case TargetOpcode::G_INTTOPTR:
     return Operand(1);
@@ -281,8 +287,9 @@ bool @ID@InstructionSelector::select(MachineInstr &MI) {
   switch (MI.getOpcode()) {
   case TargetOpcode::G_PHI:
     return becomes(MI, TargetOpcode::PHI);
-  case TargetOpcode::G_IMPLICIT_DEF:
-    return becomes(MI, TargetOpcode::IMPLICIT_DEF);
+  // The copy holds one value for all uses, also if LLVM calls the operand
+  // poison, as after a shift by 40: an instruction has written some number to
+  // its register. Rules never look through this to calculate it again.
   case TargetOpcode::G_FREEZE:
   case TargetOpcode::G_CONSTANT_FOLD_BARRIER:
   case TargetOpcode::G_PTRTOINT:

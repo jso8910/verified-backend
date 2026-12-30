@@ -361,6 +361,31 @@ bool RuleSelector::match(const Rule &R, unsigned Index, Node N, Match &M) {
   llvm_unreachable("not in a pattern");
 }
 
+/// A proof gives a value one number for all its uses. If each use calculated the
+/// value again, they could choose different rules, and these can disagree where
+/// the result is undefined, as for a shift by 40. Such a value matters although
+/// LLVM's `select` does not choose it, because the replacement may calculate
+/// with it. A constant can stay one: every rule sees the same number.
+bool RuleSelector::shareValues(const Rule &R, Match &M) {
+  for (unsigned Index = 0; Index < M.Values.size(); ++Index) {
+    Node &Value = M.Values[Index];
+    auto Uses = count_if(R.Replacement, [&](const PatternNode &P) {
+      return P.Kind == PatternNode::Register && P.Index == Index;
+    });
+    if (Uses < 2 || Value->Kind == SelectNode::Constant)
+      continue;
+    // Operations from another replacement have no register yet.
+    Register Reg = Value->Reg;
+    if (!Reg) {
+      Reg = newRegister();
+      if (!Reg || !select(Value, Reg))
+        return false;
+    }
+    Value = value(Reg);
+  }
+  return true;
+}
+
 RuleSelector::Node RuleSelector::replacement(const Rule &R, unsigned Index,
                                              const Match &M) {
   const PatternNode &P = R.Replacement[Index];
@@ -537,7 +562,7 @@ bool RuleSelector::applyRules(Node N, Register Result) {
       if (!match(R, 0, N, M) || !applies(R, M.Constants))
         continue;
       if (R.IsRewrite)
-        return select(replacement(R, 0, M), Result);
+        return shareValues(R, M) && select(replacement(R, 0, M), Result);
       // Those that are known already. Other values are copied or calculated.
       SmallVector<Register, 8> Slots(R.NumSlots);
       for (auto [Slot, Value] : enumerate(M.Values))

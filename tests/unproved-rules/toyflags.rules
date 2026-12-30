@@ -222,3 +222,46 @@ select branch_geu_constant
   (branch (geu $a #c) @l)
   CMPI ra=$a imm=c
   BCS target=@l
+
+; Reads `$b` twice, for the test of undefined values. The constant only keeps it
+; away from other code: it does not change the sign.
+select select_masked
+  (select (lts (xor $t 341) 0) $a $b)
+  SRAI rd=$mask ra=$t shamt=31
+  XOR rd=$both ra=$a rb=$b
+  AND rd=$chosen ra=$both rb=$mask
+  XOR rd=$dst ra=$chosen rb=$b
+
+; Uses `$b` and `$t` twice, for the test that both uses see the same number.
+rewrite select_by_parts
+  (select (lts (xor $t 340) 0) $a $b)
+  (add (and (sub (sub $a $b) 84) (shrs $t 31)) (add $b (and (shrs $t 31) 84)))
+
+; Fits a part of the replacement above. For a shift by 32 or more, it calculates
+; with another number than `shl`. Both rules are right, because the result is
+; undefined there.
+select sub_shl_sub
+  (sub (sub $a (shl $b $t)) 84)
+  SLL rd=$shifted ra=$b rb=$t
+  SRLI rd=$far ra=$t shamt=5
+  ADD rd=$other ra=$shifted rb=$far
+  SUB rd=$rest ra=$a rb=$other
+  ADDI rd=$dst ra=$rest imm=-84
+
+; Its replacement is the pattern of `select_by_parts`, whose `$b` is then an
+; operation without a register.
+rewrite select_shl_by_parts
+  (select (lts (xor $t 342) 0) $a (shl $b $c))
+  (select (lts (xor $t 340) 0) $a (shl $b $c))
+
+; Stands for a limited index into a vector with 4 elements. For a shift by 32 or
+; more, the result is undefined, and this gives the index of an element after
+; the vector.
+select index_of_4
+  (and (shl (xor $a 340) $b) 3)
+  SLL rd=$shifted ra=$a rb=$b
+  SLLI rd=$top ra=$shifted shamt=30
+  SRLI rd=$index ra=$top shamt=30
+  SRLI rd=$far ra=$b shamt=5
+  SLLI rd=$outside ra=$far shamt=2
+  ADD rd=$dst ra=$index rb=$outside

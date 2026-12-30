@@ -74,7 +74,8 @@ fn toymin_is_complete() {
         let errors = without(name).into_iter();
         errors.map(|entry| entry.name).collect()
     };
-    assert_eq!(names("select sub"), ["`sub`"]);
+    // `select_by_parts` writes a select with subtractions.
+    assert_eq!(names("select sub"), ["`sub`", "`select` on `lts`"]);
     // The rewrites of `sext8` and `sext16` need shifts by constants, which
     // the general shift also covers.
     assert_eq!(names("select shl_constant"), [""; 0]);
