@@ -149,7 +149,7 @@ Each proof is about one rule alone. Why is a whole function right then?
 **Nobody has read all of LLVM's code for this,** so other places could rely on more than our proofs promise:
 
 - *Read:* the files for combining and legalizing in LLVM 23.1.7 have about 28,000 lines. We only searched them for `select`, `freeze`, shifts by a variable amount and calculated addresses, and read what we found. Nobody read the passes that change LLVM's IR before that with `-O2`.
-- *Tested:* 21,600 calls of random functions with 57 rules that give odd numbers for undefined operations had no wrong result. This ran only on RV32IM. The functions had no vectors, division, floating point, fixed point, saturating shifts, or unusual widths such as 24 and 48 bits, except stores of 24 bits.
+- *Tested:* the merge of #36 records 21,600 calls of random functions on RV32IM, with a set of 57 rules that gives odd numbers for undefined operations. It records no wrong result. The functions had no vectors, division, floating point, fixed point, saturating shifts, or unusual widths such as 24 and 48 bits, except stores of 24 bits. The [progress log](progress.md#6-problems) records the earlier vector-index check and a separate set of calls to functions with other operations.
 
 **It needs one thing:** each rule must run as it was proved. Four causes can break that:
 
@@ -177,6 +177,8 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
+- **The prover can prove a wrong rule** (found by a review on 29 December 2026, not corrected yet). An instruction changes a fixed register in place and puts the result somewhere else, such as `ADD rd=r5 -> $u ra=$b rb=$b`. The compiler copies `r5` before, and may then use `r5` for `$b`. The proof leaves this case out. It matters only if the instruction treats the register `r5` in a special way. The example uses a changed toy ISA, and no hand-written rule has this form.
+- **There is a second way to prove a wrong rule** (found on the same day by a new test that tries every choice of registers on a very small ISA). One instruction reads the same value twice, and does something else if both operands are one register. The proof assumes that they always are, but LLVM can give them two registers with the same value. [The correction](decisions.md#an-instruction-that-reads-the-same-value-twice) is not built yet. No instruction of our eight ISAs that a rule can use does this.
 - On a new ISA, two things could give wrong results: a return address on the stack with a negative offset, and a list of registers whose bits are not the numbers of the registers.
 - [The check of the stack pointer](prover.md#the-stack-pointer-between-two-instructions) is only about steps inside one rule. It compares signed distances, which is exact if the first and the last value are less than 2 GB apart, and it assumes that both are aligned. That the code for stack frames never exposes data in use is not proved.
 - LLVM's combining and legalizing could rely on more than a proof promises for undefined operands. [Only a search](#3-what-a-proof-assumes-about-the-compiler) looked for such places.

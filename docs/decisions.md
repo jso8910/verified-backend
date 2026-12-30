@@ -203,7 +203,7 @@ Decided on 28 December 2026. Only its base is built. [Its page](prover.md) is ap
     - `.side_effects()` in `isa-spec` takes a short text, required for every marked instruction, such as "locks the memory bus between the load and the store".
     - The error gives that text. For example: "swp cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect."
     - The output of the work list names these instructions for each ISA with their reasons, so that a missing rule can be explained. LLM agents see the same text.
-- **How an undefined result spreads** (29 December 2026, not built). LLVM makes the same distinction between a result and behavior.
+- **How an undefined result spreads** (29 December 2026, built). LLVM makes the same distinction between a result and behavior.
   - **Only the result is undefined**, as for `ctlznz` of 0 or a shift by 32 or more. Every calculation that uses this value is undefined too, even if the value seems not to matter, as in `x & 0`. The only exception is a `select` that does not choose it. If the condition of a `select` is undefined, so is its result. So `select(a == 0, 32, ctlznz a)` is a correct rewrite of `ctlz`.
   - An undefined value must never decide a branch, be an address or be stored to memory, unless the pattern is undefined for the same inputs. Such a rule is refused.
   - **The behavior is undefined**, as for division by zero or an unaligned access. The instruction may trap, and `select` computes both values. So the rule is refused, also if the value is not chosen, unless the pattern is undefined for the same inputs.
@@ -233,16 +233,22 @@ Approved on 29 December 2026. All of it is built, unless it says otherwise.
 
 Decided on 29 December 2026. Not built.
 
-- **A text file beside the rules,** with one line for each rule, and what all of them share at the top:
+- **A text file beside the rules,** with one line for each rule, and what all of them share at the top. The details are decided too (Q181, 29 December 2026, passed on by vb-advisor). The hashes are shortened here:
 
   ```text
-  prover 3f9a…  isa 77c1…  abi 0b2e…  z3 5.3.3
-  add      a81c…  proved         hand-written
-  add_late 51d0…  proved not-sp  hand-written
-  remu     9e44…  unknown        hand-written
+  prover 3f9a… isa 77c1… abi 0b2e… z3 5.3.3.0
+  add a81c… proved bits hand-written
+  add_late 51d0… proved bits not-sp hand-written
+  add_two 77aa… proved bits sp search:2026-12-30-1
+  rem 1c0d… proved whole-numbers llm:2026-12-30-1
+  remu 9e44… unknown hand-written
   ```
 
-  - The line also says whether bits or whole numbers worked. A proof with [intermediate steps](harnesses.md#intermediate-steps) has them in indented lines below its rule, so that it can be repeated.
+  - **`bits` or `whole-numbers`** says what worked, and is always there. A proof with [intermediate steps](harnesses.md#intermediate-steps) has them in indented lines below its rule, so that it can be repeated.
+  - **`sp`, `not-sp` or `sp-unknown`** says whether the rule may move [the stack pointer](#the-stack-pointer-inside-a-rule). It is there only for rules where the solver is asked about it. `sp-unknown` means that the solver had no answer in time.
+  - **The origin** is one word: `hand-written`, `search:RUN` or `llm:RUN`, where RUN is the folder of the run.
+  - Rules that are not proved get `wrong`, `unknown`, `unsupported` or `error`.
+  - One space is between words, and hashes are complete. Z3's version is everything that the library reports.
   - A changed rule changes only its own lines. If something at the top changes, all proofs of the file run again.
   - **It has no times.** They go in a log, because otherwise every repetition of the proofs would change every line in git.
 - **The hash of a rule** covers the rule and its intermediate steps and facts. If one of them changes, the proof does not count until it is repeated. Comments and spaces do not count. The hashes are SHA-256, from the library `sha2`.
@@ -251,6 +257,11 @@ Decided on 29 December 2026. Not built.
   - before a merge that changes the prover, rules, the specification or Z3,
   - at the end of each phase,
   - once at the end of each full run with an LLM, for all rules of that run, before its result counts.
+- **`sp-unknown` counts as "may not move the stack pointer" everywhere,** also for submissions. `vb generate` reads the answer from the file, and does not stop. A rule with `-> sp` still needs its full proof.
+- **The answer to an agent keeps "no" and "no answer in time" apart** (the designer's own addition). "No" is proved. "No answer in time" only counts as "no". Then the answer says that time ran out and what this means for the rule, and that the agent can help the proof to make it faster, or leave the rule as it is. If a required entry needs the rule for the stack pointer, the work list shows this entry as open, with this reason.
+- **Names:** `or1k.proofs` is beside `or1k.rules`. `vb prove ISA FILE --seconds N` proves only rules without a valid proof, and tries undecided ones again. `--again` repeats all.
+- **Two options of `vb generate`:** a hand-written file with a rule that is not proved needs both `--allow-hand-written` and `--allow-unproved`. Each option allows one thing.
+- **If only the first line of a file is out of date,** `cargo test` says so and does not fail, but the check before a merge fails. So a branch repeats all proofs once, on the joined state directly before its merge. A line whose rule changed still fails in `cargo test`. `vb generate` never accepts an outdated proof, except with `--allow-unproved`.
 - `cargo test` compares all hashes every time, and repeats a small fixed selection. If somebody writes "proved" into the file by hand, only the repetition finds it.
 
 ### Random inputs and the prover
@@ -603,6 +614,8 @@ Decided on 29 December 2026. Not built.
 6. fewer changed flags
 7. the order of the file
 
+- **Rules that become one pseudo-instruction** count the registers that LLVM really reserves for it (Q174, 29 December 2026). There, almost every value has a register of its own, because the instructions are written out only after LLVM has chosen the registers. The number comes from `crates/rules/src/pseudo.rs` itself, and not from a second calculation, so that it stays right if that code changes.
+  - A later unit beside phase B, not before the first run with a real LLM: values inside a pseudo-instruction share registers. First, it is measured how often programs use such rules, and how much slower they get because of the reserved registers. If that is almost nothing, the unit is not built, and the designer hears the numbers.
 - **Why flags come so late:** no flag passes a value from one rule to another in our compiler. A comparison and its branch are one rule and stay together. So a rule that only overwrites flags takes nothing away from other rules. But on ISAs with instructions of 2 and 4 bytes, the short ones often write flags. Three passes of LLVM do profit from free flags, and [the marks below](#registers-that-nobody-reads) solve this for them. If a later part lets rules share flags, the question comes again.
 - **After pseudo-instructions are expanded,** the code keeps its own check that a rule changes no flag in use (`keepsOthers`), whatever the order is.
 - **A delay slot does not count** in the cost of a rule with a jump, because nobody knows yet whether it gets a useful instruction.
@@ -652,6 +665,17 @@ Decided on 29 December 2026. Built, except that errors of later passes name the 
 - **A short report for LLVM** with a small example is written, but not sent. The designer decides about that.
 - Before the merge of the work list, only the tests that this change can affect run again, and the complete ones afterwards.
 
+### Calls of setjmp
+
+Decided on 29 December 2026 (Q178, passed on by vb-advisor). Not built.
+
+A function that calls `setjmp` of a C library can be translated silently wrong: a value that is still needed after `longjmp` loses its place on the stack. LLVM's passes leave such functions alone only if a mark is set, and GlobalISel does not set it in our version. LLVM's main branch does ([#240861](https://github.com/llvm/llvm-project/pull/240861)).
+
+- **Our class around LLVM's `IRTranslator` sets the mark,** as LLVM's main branch does. This holds for every call of a function that is marked `returns_twice`, not only for the name `setjmp`. `llvm/fixed.patch` does not change.
+- **A second mistake is still open in LLVM** ([#235647](https://github.com/llvm/llvm-project/issues/235647)): `StackColoring` can merge two places on the stack from separate branches after `setjmp`. The same class removes the lifetime markers (`LIFETIME_START` and `LIFETIME_END`) after the translation, only in functions with such a call. Without them, this pass has nothing to merge. The only cost is some more stack in these few functions.
+- **Tests:** the program of the review at every level, where all 24 values must be right, and the program from the report, which must give 7. Both must fail without the correction. If one does not, the reason is explained.
+- When LLVM is updated to a version that has the corrections, ours are removed.
+
 ### Internal errors of the compiler
 
 Decided on 29 December 2026. Not built.
@@ -698,7 +722,22 @@ Decided on 29 December 2026.
 - **Finished branches are tested together** (29 December 2026, 21:17) if they build on each other or do not touch the same files. They are joined, the joined state is tested once, and they are merged right after each other. So main has passed the same tests as before. If a test fails, the coordinator finds the branch that caused it, and the others go on without it. Each branch still gets its own review.
 - **`mc` runs only as far as a change can affect it** (the same day). A script compares what `vb generate` writes for the ISA, and everything else that the tests use, with a run that passed: the simulator, the tests and their programs, scripts, the revision and the patch of LLVM, and `isa-spec`. If all of it is the same, `mc` is left out for this ISA. If only code changed that a few tests call directly, such as `crates/rules`, only these run. In doubt, everything runs. The log says what was left out and why. All tests still run once on all eight ISAs at the end of phase A.
 - **The two normal places in the queue are for what a merge waits for.** Measurements, deliberate mistakes and trials go on the list of long tests, or in the place for small commands.
-- **A faster simulator,** beside phase B and before the benchmark of the harness (B6). It looks up each instruction and walks through its expressions again at every step. Claude measures where the time goes, and proposes how to make it faster. The slow version stays as the reference, and both must agree after every instruction in the tests.
+- **After a merge, `mc` on the other five ISAs runs once for each batch of merges** (29 December 2026, passed on by vb-advisor), not after each one. The three ISAs before a merge stay, and all eight run at the end of each phase.
+- **Lighter tests for the parts of phase B that cannot make a wrong program** (the same). The designer's reason: "it just needs to verify that the harness works which is more fault tolerant".
+  - **Strict as before** is whatever can let a wrong rule through, or changes the compiler: B1, B9, B12 where it says whether something is correct, and in B2 the decision whether a submission is accepted.
+  - **Light** are B3a, B3b, B4, B5, B6, B8, B10, B11 and the rest of B2: `cargo test` of the crates that changed and those that use them, a run with the scripted client, and one review with medium effort. `mc` runs only if the script finds that a generated compiler changed. Small findings of a review go on a list for later, and do not hold up the merge.
+  - **Three points stay strict in the light parts too, with deliberate mistakes:** the budget and its limits, that the hidden half of the benchmark and the unseen ISA stay secret, and that a run keeps its log and can go on after a stop.
+  - B7, the attacks on the harness, stays as planned.
+- **What the first small test with a real LLM needs goes first** (the same): the prover's corrections with the check of the stack pointer, those of [the 19 points](progress.md#a-review-of-main) that can give a wrong program, the first missing test, B2, B4 and B5. The rest of phase A goes on beside it, and nothing of it is dropped. The designer starts this test, and hears as soon as it could start, with a proposed budget.
+- **A faster simulator** (29 December 2026, Q182, passed on by vb-advisor). Each simulated instruction can get about 7 times faster, measured on a trial version. Not built.
+  - **Part A comes first,** before everything that [the first small test](#order-of-the-work-and-long-tests) does not need: the first state is kept for all calls of single functions, and the machine is checked once. All results and cycles stay the same.
+  - **Part B comes after everything for the first small test, and before the benchmark of the harness (B6).** Each instruction is translated into a flat list of steps with 64-bit numbers, and each address is decoded once.
+  - **The slow version stays as the reference.** `cargo test` compares both on random single instructions, single operations and one program, on all eight ISAs. `mc` compares our own C programs, and runs the others only with the fast version.
+  - **All programs on all eight ISAs run once with both versions,** compared after every instruction: before part B is merged, whenever the simulator or the evaluator of isa-spec changes, and at the end of each phase. This is on the list of long tests.
+  - **If both disagree anywhere, the slow one counts.** The test fails, and prints the instruction and the state before it.
+  - **In an unusual case,** such as a fault, an undefined case or a store to a device, the slow version runs this instruction. So all errors still come from it.
+  - Code in memory that a program can write to is read again at every step.
+  - isa-spec gets about 10 lines that make the prepared effects, undefined cases and costs readable. `crates/sim` has no copy of them.
 - **Up to four agents write code at once** (29 December 2026, before that three), and two review. The fourth takes the work list first, then the fixes to GCC's tests and TACLeBench. If the test queue gets clearly longer because of it, Claude goes back to three and says so.
 - **Before the first full run:** [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation).
 - **[Undefined values](#undefined-values) are merged before [the check of the stack pointer](#the-stack-pointer-inside-a-rule)** (chosen by Claude, as the designer asked). They change hardly anything in the prover, so the other order would repeat its tests once more. The branch of the stack pointer then merges main, and repeats the tests of the prover before its own merge.
@@ -732,6 +771,8 @@ It comes before the content, never beside or after it:
 
 - **Where:** at the top of every file about MicroBlaze (specification, tests, data and results), before the steps that use it in [next steps](next-steps.md#5-first-experiments) and [the plan for phase B](progress.md#plan-for-phase-b), and as a rule in AGENTS.md of both repositories.
 - **In the tool** (not built): commands and tests print only "passed" or "not passed" for MicroBlaze. Details need an option of their own, which prints the warning first and explains it.
+  - **Builds and end-to-end tests** write their files to a folder of their own, `target/unseen-isa` (Q183, 29 December 2026). At its top is a file with the warning. Every text file in it also starts with the warning, such as generated C++, and the logs of failed tests. Programs that cannot have one are only in this folder. The LLVM build gets such a folder too. Normal searches leave both out, and the terminal shows only "passed" or "not passed".
+  - **The option for details** is `--show-unseen-details` (the same question).
 - **Until that is built,** the instructions for agents say that searches must leave out `docs/unseen-isa`, with every tool that they use.
 - **Messages to agents** have only the rules about MicroBlaze. The designer and the adviser chat write no details about it to the coordinator, because their messages can be copied to agents.
 - **Folders of their own** (not built). Normal searches and test runs leave them out, and a test checks that every file there starts with the warning.
@@ -794,7 +835,7 @@ Compiling a program needs the parts that the LLM will supply. Until the prover e
   - A test shows that the prover's condition for a valid encoding includes the pairs, once units 1 and 2 are together.
   - After registers are allocated, `Rules.cpp` skips a rule whose registers would be equal and tries the next one. If none is left, that is an error.
   - Two branches count as opposites only if the same pairs must differ in both.
-  - A rule is refused if its instruction needs two different registers for operands that it only reads, because both may be the same value and LLVM cannot keep them apart. The error says this and names the two operands. The output of the work list shows these instructions for each ISA with this reason, like those with [effects that the ISA does not describe](#prover). If an ISA needs such an instruction for a required entry, the designer looks again at the alternative: the generator copies one of the two into a register of its own.
+  - A rule is refused if its instruction needs two different registers for operands that it only reads, because both may be the same value and LLVM cannot keep them apart. The error says this and names the two operands. The output of the work list shows these instructions for each ISA with this reason, like those with [effects that the ISA does not describe](#prover). If an ISA needs such an instruction for a required entry, the designer looks again at the alternative: the generator copies one of the two into a register of its own. With two different fixed registers, the rule is accepted, because these are always different. The work list then says "only with two fixed registers". The fixed registers of a rule never get LLVM's mark `renamable`, because `MachineCopyPropagation` may replace operands that have it (Q179, 29 December 2026, built).
 
 ## Combining †
 
@@ -852,7 +893,7 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 
 Decided on 29 December 2026. Not built. Until then, only proved rules were to wait because of their cost.
 
-**The order for a submission:** format and rule checks, random tests, [the question whether the rule may move the stack pointer](#the-stack-pointer-inside-a-rule), the work list and the checks of `vb generate`, costs, proof, and then the measurement in the optimization harness. The question about the stack pointer goes to the solver, and still comes before the costs, because the work list needs the answer (Q173, 29 December 2026). If the solver has no answer within its limit, the submission is refused, because `vb generate` would stop there too. The answer says so, names the limit, and says that a rule that reaches its result in one step does not need this question. The random tests refuse a wrong rule, whatever it costs.
+**The order for a submission:** format and rule checks, random tests, [the question whether the rule may move the stack pointer](#the-stack-pointer-inside-a-rule), the work list and the checks of `vb generate`, costs, proof, and then the measurement in the optimization harness. The question about the stack pointer goes to the solver, and still comes before the costs, because the work list needs the answer (Q173, 29 December 2026). If the solver has no answer within its limit, the submission goes on, and the rule counts as one that may not move the stack pointer (Q181, on the same day. Before that, it was refused). [The answer to the agent](#stored-proofs) keeps this apart from a proved "no". The random tests refuse a wrong rule, whatever it costs.
 
 - **Optimization harness:** if the right side is not cheaper with the current selection rules for any constants that the rule allows, the rule waits without a proof. It is not rejected. The agent hears both costs, and that nothing is proved yet. If the rule becomes worthwhile later, it is proved then, and everything else goes on as decided.
 - **Selection harness:** if an entry has no rule yet, cost never stops a proof. If accepted rules already cover every case of the new one and cost at most as much, it waits too.
@@ -869,6 +910,8 @@ Decided on 29 December 2026. The tables and the simulator's cycles are built. Th
 - **The size of the factors of ARM's multiplications is not guessed:**
   - When the simulator measures a program, it knows the factors, and uses the exact cost of each multiplication.
   - A comparison of two sides of a rule uses the average cost in the visible benchmark programs, rounded. If the factor is a constant in the rule, its real size counts.
+    - "Average" means: first inside each group of similar programs, then every group counts the same, as in the geometric mean of the benchmark. Only programs that run the instruction count, and only groups with such a program (Q176, 29 December 2026).
+    - An instruction that no visible program runs gets the number of its partner without the addition: `mla` that of `mul`, `umlal` that of `umull`, and `smlal` that of `smull`. The comment in the table says that this is taken over and not measured. This also holds for `mla` now, because only a test rule runs it. The reason: `smlal` always costs one cycle more than `smull` for the same factors. If it kept the value for 16 bits, a rule could win with an `smlal` that adds 0. If a run has rules that use these instructions, somebody can measure again (Q177, 29 December 2026).
   - Until this is measured, a factor counts as 16 bits.
   - There is one average for each of `mul`, `mla`, `umull`, `umlal`, `smull` and `smlal`. They are numbers in ARM's table, with the date and the programs in the comment, and change only if somebody measures again. So the costs of rules stay the same during a run.
 - **An instruction can have a second cost, for when its condition is false,** such as a branch that is not taken. The simulator uses the right one. A comparison of two sides of a rule uses the higher one, because nobody knows the condition there.
@@ -917,6 +960,18 @@ A rule is refused when it is checked if one of its instructions overwrites a fix
 - **The prover also refuses the form itself** if it ever sees one. So a mistake in the check cannot lead to a wrong proof.
 - Tests: one refused rule for each of the two cases, and both ways out as rules that are accepted and proved.
 
+### An instruction that reads the same value twice
+
+Decided on 29 December 2026 (Q180, passed on by vb-advisor). Not built.
+
+LLVM's `MachineCopyPropagation` runs after registers are chosen, and replaces each operand by itself. So two operands that a rule gives the same name, such as `ra=$a rb=$a`, can be in two registers with the same value. This matters only for an instruction that does something else if both are one register. No instruction of our eight ISAs that a rule can use does this.
+
+- **The prover gives each operand that an instruction reads a register of its own, always with the right value.** They may still be the same one, so a rule must be right in both cases. This does not depend on how exactly LLVM's pass decides.
+- **A register that the rule names itself, such as `sp`, stays that register.** LLVM replaces only operands that are marked `renamable`.
+- **The random tester gets the same case,** by itself and not from the prover's code: the same value twice in one instruction, once in one register and once in two.
+- **[The test with every choice of registers](#the-random-tester-and-the-choice-of-registers) runs again** on the prover with this correction, and must find all four kinds of mistakes in the older versions.
+- The table in [the document of the prover](prover.md) gets this case. All hand-written rules are proved again, and any rule that is lost is named.
+
 ### The random tester and the choice of registers
 
 Decided on 29 December 2026 (Q171, passed on by vb-advisor). Not built. It follows after the corrections of the prover.
@@ -925,7 +980,7 @@ Three ways to prove a wrong rule were found on that day. The random tester accep
 
 - **For some of its inputs, the tester chooses new registers before each instruction,** and values that are equal may share one. Equal values are tried often. The tester has to refuse the wrong rules of all three kinds. How much slower it gets is measured first.
 - **The tester decides by itself which registers the compiler may choose.** It must not use the prover's code or its list of registers that are still needed. Otherwise it repeats the prover's mistakes, and finds none of this kind. Code that only runs an instruction with given registers may be shared.
-- **A test of the prover, not of each rule:** a toy ISA with very few registers, where an instruction does something else for one certain register and for two equal ones. The test goes through all short rules of one and two instructions, also those that name a fixed register or overwrite an input, and tries every choice of registers that the compiler could make. Whatever the prover calls proved must be right for all of them. It must find all three known mistakes in the prover as it was before the corrections. It runs in `cargo test` if it takes less than about a minute, and otherwise on the list of long tests.
+- **A test of the prover, not of each rule:** a toy ISA with very few registers, where an instruction does something else for one certain register and for two equal ones. The test goes through all short rules of one and two instructions, also those that name a fixed register or overwrite an input, and tries every choice of registers that the compiler could make. Whatever the prover calls proved must be right for all of them. It must find all known mistakes in the prover as it was before the corrections (first three, and four since Q180). It runs in `cargo test` if it takes less than about a minute, and otherwise on the list of long tests.
 
 ### Mistakes found by a review of main
 
@@ -1059,7 +1114,7 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 - **Where the operations come from:** the prompt begins with what gMIR is, and that a `select` rule has an operation on top and the assembly instructions of the CPU below it. The first example labels both parts.
 - **Facts about the whole ISA** are in the first message, made from the specification: the names of the registers in the ABI, which register always reads 0 or that none does, the byte order, and whether loads and stores must be aligned. It also names the stack pointer, the frame pointer and the return address, from the ABI.
   - If the return address is on the stack, or there is no frame pointer, it says that instead.
-  - If no register always reads 0, it says so clearly. For OpenRISC, for example: "No register always reads 0. r0 is 0 only by convention, so rules cannot rely on it."
+  - If no register always reads 0, it says so clearly. For OpenRISC, for example: "No register always reads 0, not even `r0`. Software may keep a register at 0 by convention, but rules cannot rely on it." The sentence is the same for every ISA without such a register, and isa-spec gets no new field for this (Q175, 29 December 2026).
 - **One entry at a time:** the prompt says to submit rules for one entry, and several together only if they need each other, because one wrong rule refuses the whole submission.
 - **The examples are rules of `toyflags`.** So the selection harness does not run on `toyflags`, because its agents would see rules for their own ISA.
 - **The goal is the lowest cost, then the smallest code,** and not the fewest instructions. `find_instructions` shows the cost of each instruction, and `check` and `submit_rule` the cost of the whole rule. There is no new tool, and no complete table in the prompt. This comes with [the stored costs](#costs-of-instructions), before the first full run.
