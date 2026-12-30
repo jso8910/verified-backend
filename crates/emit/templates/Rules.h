@@ -167,8 +167,12 @@ struct RuleStep {
 /// pattern, then the result, then values passed between instructions.
 struct Rule {
   const char *Name;
-  /// 0 if the rule needs no pseudo-instruction.
+  /// 0 if the rule needs no pseudo-instruction. Rules for which LLVM knows the
+  /// same share one. Its first number is the rule's index in the table.
   uint16_t PseudoOpcode;
+  /// The size of the pseudo-instruction. For a branch, with the copies that
+  /// `insert` may add. They all come before the instruction with the label.
+  uint16_t PseudoBytes;
   bool IsRewrite;
   /// Whether the result can be in the stack pointer. If not, an interrupt between
   /// the instructions could meet a wrong stack pointer.
@@ -262,15 +266,21 @@ public:
   /// Whether a rule fits Op with any registers as operands.
   static bool covers(RuleOp Op);
 
-  /// The branch with the opposite condition that can have these operands, or 0.
-  static unsigned oppositeBranch(const TargetInstrInfo &TII, unsigned Opcode,
-                                 ArrayRef<MachineOperand> Operands);
+  /// Turns Branch around: the opcode of a rule's branch, and then its operands
+  /// without the label. Both the opcode and the number of the rule can change.
+  /// Returns false if no rule with the opposite condition can have the operands.
+  static bool oppositeBranch(const TargetInstrInfo &TII,
+                             MutableArrayRef<MachineOperand> Branch);
 
   /// Marks what the rule of a branch changes as dead, as for each other rule.
   static void markUnread(MachineInstr &Branch);
 
-  /// Whether a branch can go this far from its start.
-  static bool reaches(const MCInstrDesc &Branch, int64_t Distance);
+  /// Whether each rule with this branch can go this far from its start. LLVM
+  /// does not say which rule it is.
+  static bool reaches(unsigned Opcode, int64_t Distance);
+
+  /// The size of a rule's pseudo-instruction, or 0 for something else.
+  static unsigned bytes(const MachineInstr &MI);
 
   /// Replaces a rule's pseudo-instruction by its instructions. Returns false if
   /// MI is something else.
