@@ -9,7 +9,8 @@
 //! is correct for all inputs, and writes the answers into a file beside the rules, which
 //! ends in `.proofs`. The limit is for the solver and one rule. After bits have used it
 //! up, whole numbers get it again, so a rule can take twice as long. A proof from that
-//! file counts if nothing has changed. With `--again`, all proofs are repeated.
+//! file counts if nothing has changed. With `--again`, all proofs are repeated. For an
+//! unseen ISA, it only prints them, and stores nothing.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
