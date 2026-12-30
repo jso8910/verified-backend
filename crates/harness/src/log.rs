@@ -72,6 +72,7 @@ pub enum Event {
         /// What the agent got.
         error: String,
         refused: BTreeSet<Reason>,
+        limit: Limit,
     },
     /// The rules changed. Only [`crate::proved`] writes this.
     Changed(Change),
@@ -90,6 +91,8 @@ pub enum Event {
         /// Why the rules did not change. Empty if they did, and for a tool that never
         /// changes them.
         refused: BTreeSet<Reason>,
+        /// If the call is over a limit that only its rules show, also of `check`.
+        limit: Option<Limit>,
     },
     /// Only the program that starts the agents writes and reads this. No tool shows it.
     Runner(RunnerEvent),
@@ -301,11 +304,22 @@ impl From<&NotProved> for Reason {
     }
 }
 
+/// A limit of the run, with the name that it has in [`crate::Settings`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Limit {
+    SubmissionBytes,
+    SubmissionRules,
+    ReportCharacters,
+    CallsAtOnce,
+}
+
 /// What only the log says about a call.
 #[derive(Default)]
 pub struct Notes {
     pub proofs: Vec<Proof>,
     pub refused: BTreeSet<Reason>,
+    pub limit: Option<Limit>,
 }
 
 /// What only the log says about a proof. An agent must not see the time, because it
@@ -438,6 +452,7 @@ mod tests {
                 milliseconds: 0,
                 proofs: vec![],
                 refused: BTreeSet::new(),
+                limit: None,
             }
         };
         assert_eq!(log.append(answered(1)), Ok(0));

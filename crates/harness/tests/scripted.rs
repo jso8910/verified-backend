@@ -11,7 +11,7 @@ use std::{
 
 use harness::{
     Group, NotProved, Run, Settings, groups,
-    log::{Event, Line, Reason, RunnerEvent},
+    log::{Event, Limit, Line, Reason, RunnerEvent},
     tools::{Answer, Call, Changed, EntryDetails, Overview, RuleId},
 };
 use model::TargetModel;
@@ -70,7 +70,13 @@ fn assert_reasons(folder: &Path) {
                 calls.insert(line.number);
             }
             Event::Changed(change) => assert!(open.remove(&change.call())),
-            Event::Answered { call, refused, .. } => {
+            Event::Answered {
+                call,
+                refused,
+                limit,
+                ..
+            } => {
+                assert!(limit.is_some() || !refused.contains(&Reason::Limit));
                 assert_eq!(open.remove(&call), !refused.is_empty(), "call {call}");
                 others.remove(&call);
             }
@@ -86,6 +92,15 @@ fn reasons(folder: &Path) -> Vec<Reason> {
         Event::Answered { refused, .. }
         | Event::Malformed { refused, .. }
         | Event::Refused { refused, .. } => refused.into_iter().collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The limit in the last line of the log, if the call was over one.
+fn limit(folder: &Path) -> Option<Limit> {
+    match lines(folder).pop().unwrap().event {
+        Event::Answered { limit, .. } => limit,
+        Event::Refused { limit, .. } => Some(limit),
         other => panic!("{other:?}"),
     }
 }
@@ -929,14 +944,17 @@ fn refuses_what_is_over_a_limit() {
         let text = error(&bytes, tool, json!({ "rules": format!("{both};ä") }));
         assert!(text.contains("bytes, and at most"), "{text}");
         assert_eq!(reasons(&folder), expected);
+        assert_eq!(limit(&folder), Some(Limit::SubmissionBytes));
         let text = error(&rules, tool, json!({ "rules": both }));
         assert!(text.contains("2 rules, and at most 1"), "{text}");
         assert_eq!(reasons(&folder.join("rules")), expected);
+        assert_eq!(limit(&folder.join("rules")), Some(Limit::SubmissionRules));
     }
     // Here, characters count.
     let report = |text: &str| json!({ "kind": "general", "text": text });
     let text = error(&bytes, "report_problem", report("äöüß"));
     assert!(text.contains("4 characters, and at most 3"), "{text}");
+    assert_eq!(limit(&folder), Some(Limit::ReportCharacters));
     let log = fs::read_to_string(log(&folder)).unwrap();
     assert!(
         !log.contains("äöüß")
@@ -947,6 +965,7 @@ fn refuses_what_is_over_a_limit() {
         .call_json("a", "report_problem", &report("äöü"))
         .unwrap();
     add(&bytes, "a", &[ADD, SUB, ";"]);
+    assert_eq!(limit(&folder), None);
     add(&rules, "a", &[ADD]);
     // The refused calls are in the log, and the run can still continue from it.
     drop(bytes);

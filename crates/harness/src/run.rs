@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::{
     instructions::Catalog,
-    log::{Contradiction, Event, Line, Log, Notes, Proof, Reason, RunnerEvent},
+    log::{Contradiction, Event, Limit, Line, Log, Notes, Proof, Reason, RunnerEvent},
     proved::{
         NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview, prove,
     },
@@ -201,6 +201,7 @@ impl<'m> Run<'m> {
                     milliseconds: 0,
                     proofs: vec![],
                     refused,
+                    limit: None,
                 },
             )?;
         }
@@ -313,17 +314,18 @@ impl<'m> Run<'m> {
     /// agent gets it.
     pub fn call(&self, agent: &str, call: Call) -> Result<Answer, String> {
         let start = Instant::now();
-        let running = Running::begin(self, agent);
+        let running = Running::begin(self, agent).map_err(|error| (Limit::CallsAtOnce, error));
         let allowed = running.and_then(|running| self.is_short(&call).map(|()| running));
         let _running = match allowed {
             Ok(running) => running,
-            Err(error) => {
+            Err((limit, error)) => {
                 let refused = call.is_change().then_some(Reason::Limit);
                 self.state()?.log.append(Event::Refused {
                     agent: agent.into(),
                     tool: call.tool().into(),
                     error: error.clone(),
                     refused: refused.into_iter().collect(),
+                    limit,
                 })?;
                 return Err(error);
             }
@@ -340,9 +342,9 @@ impl<'m> Run<'m> {
             match call {
                 Call::WorkList(arguments) => self.show(agent, arguments),
                 Call::FindInstructions(arguments) => self.find(&arguments),
-                Call::Check(arguments) => self.check(&arguments.rules, &mut notes.proofs),
+                Call::Check(arguments) => self.check(&arguments.rules, &mut notes),
                 Call::SubmitRule(arguments) => {
-                    let rules = self.read(&arguments.rules).and_then(|rules| {
+                    let rules = self.read(&arguments.rules, &mut notes).and_then(|rules| {
                         let none = "there is no rule in the submission";
                         match rules.is_empty() {
                             true => Err((Reason::Format, none.into())),
@@ -390,18 +392,20 @@ impl<'m> Run<'m> {
                 milliseconds: start.elapsed().as_millis() as u64,
                 proofs: notes.proofs,
                 refused: notes.refused,
+                limit: notes.limit,
             },
         )?;
         answer
     }
 
     /// Refuses a text that is too long. The log does not get it either.
-    fn is_short(&self, call: &Call) -> Result<(), String> {
-        let (what, unit, length, most, advice) = match call {
+    fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
+        let (limit, what, unit, length, most, advice) = match call {
             Call::Check(CheckArguments { rules })
             | Call::SubmitRule(SubmitRuleArguments { rules, .. }) => {
                 let most = self.settings.submission_bytes;
                 (
+                    Limit::SubmissionBytes,
                     "submission",
                     "bytes",
                     rules.len(),
@@ -413,6 +417,7 @@ impl<'m> Run<'m> {
                 let most = self.settings.report_characters;
                 let length = arguments.text.chars().count();
                 (
+                    Limit::ReportCharacters,
                     "report",
                     "characters",
                     length,
@@ -423,15 +428,18 @@ impl<'m> Run<'m> {
             _ => return Ok(()),
         };
         match length > most {
-            true => Err(format!(
-                "the {what} has {length} {unit}, and at most {most} are allowed. {advice}"
-            )),
+            true => {
+                let error = format!(
+                    "the {what} has {length} {unit}, and at most {most} are allowed. {advice}"
+                );
+                Err((limit, error))
+            }
             false => Ok(()),
         }
     }
 
     /// The rules of a submission, each with its text.
-    fn read(&self, text: &str) -> Result<Vec<(String, Rule)>, (Reason, String)> {
+    fn read(&self, text: &str, notes: &mut Notes) -> Result<Vec<(String, Rule)>, (Reason, String)> {
         let rules = RuleSet::split(self.model, text).map_err(|error| (Reason::Format, error))?;
         let most = self.settings.submission_rules;
         match rules.len() > most {
@@ -441,6 +449,7 @@ impl<'m> Run<'m> {
                      parts",
                     rules.len()
                 );
+                notes.limit = Some(Limit::SubmissionRules);
                 Err((Reason::Limit, text))
             }
             false => Ok(rules),
@@ -548,12 +557,12 @@ impl<'m> Run<'m> {
         Ok(Answer::Instructions(found))
     }
 
-    fn check(&self, text: &str, proofs: &mut Vec<Proof>) -> Result<Answer, String> {
-        let rules = self.read(text).map_err(|(_, error)| error)?;
-        let results = self.prove_all(&rules, proofs)?;
+    fn check(&self, text: &str, notes: &mut Notes) -> Result<Answer, String> {
+        let rules = self.read(text, notes).map_err(|(_, error)| error)?;
+        let results = self.prove_all(&rules, &mut notes.proofs)?;
         let problems = results.into_iter().map(Result::err);
         Ok(Answer::Check(Checked {
-            rules: results_of(proofs, problems),
+            rules: results_of(&notes.proofs, problems),
             not_checked: "This tool cannot yet compare instructions with other instructions, or \
                           run them on given values and show each step.",
         }))
@@ -1315,6 +1324,9 @@ mod tests {
         let mut running: Vec<_> = (0..4).map(|_| Running::begin(&run, "a").unwrap()).collect();
         let error = call("a").unwrap_err();
         assert!(error.contains("at most 4 can run at once"), "{error}");
+        let text = fs::read_to_string(folder.join(RUN).join("log.jsonl")).unwrap();
+        let limit = r#""refused":[],"limit":"calls_at_once"}"#;
+        assert!(text.lines().last().unwrap().contains(limit), "{text}");
         call("b").unwrap();
         running.pop();
         // Each call ends before its answer comes, also one that fails.
