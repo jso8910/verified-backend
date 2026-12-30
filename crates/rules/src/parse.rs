@@ -67,6 +67,13 @@ pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, Stri
                 "line {number}: `{kind}` is not `select` or `rewrite`"
             ));
         }
+        if name.len() > MAX_NAME {
+            return Err(format!(
+                "line {number}: the name of the rule has {} characters, and at most {MAX_NAME} are \
+                 allowed. Choose a shorter one",
+                name.len()
+            ));
+        }
         let end = after.iter().position(|(_, line)| is_header(line));
         let (body, others) = after.split_at(end.unwrap_or(after.len()));
         rest = others;
@@ -113,6 +120,15 @@ type Line = (usize, Vec<Token>);
 /// this also limits their depth, before the stack of the program is full. The
 /// hand-written rules have less than 50.
 const MAX_TOKENS: usize = 500;
+
+/// The most instructions in a rule. The time limit of a proof does not cover the work
+/// before the solver, and 800 instructions took 19 seconds. The longest hand-written
+/// rule has 10.
+const MAX_INSTRUCTIONS: usize = 50;
+
+/// The most characters in the name of a rule. A name is ASCII. The longest hand-written
+/// one has 48.
+const MAX_NAME: usize = 100;
 
 /// Reads a whole line. An error names it.
 fn read<T>(
@@ -166,6 +182,14 @@ fn rule(
     }
     let lines = body.iter();
     let action = if is_select {
+        if lines.len() > MAX_INSTRUCTIONS {
+            return Err(format!(
+                "line {header}: {name}: the rule has {} instructions, and at most \
+                 {MAX_INSTRUCTIONS} are allowed. Find a shorter sequence, or use `rewrite` with \
+                 operations that have rules of their own",
+                lines.len()
+            ));
+        }
         let steps = lines.map(|line| read(model, name, line, |parser| parser.step()));
         Action::Select(steps.collect::<Result<_, _>>()?)
     } else {

@@ -37,6 +37,7 @@ rewrite sext8
 
 - `select NAME` gives instructions, one on each line. `rewrite NAME` gives one replacement made of other operations, which need rules of their own.
 - The first line of a rule is its pattern. A line may continue while a parenthesis is open, and has at most 500 words and symbols. `;` starts a comment.
+- A rule has at most 50 instructions, and its name at most 100 characters. [This is checked](decisions.md#attacks-on-the-harness) when the file is read, before any expensive work.
 - `if EXPRESSION` may follow the pattern. The rule applies only if the expression, made of the pattern's constants, is not 0.
 - `(add sp #c) -> sp` puts the result in a fixed register instead of `$dst`.
 
