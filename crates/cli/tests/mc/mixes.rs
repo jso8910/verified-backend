@@ -4,7 +4,12 @@
 //!
 //! `VB_SEEDS=FIRST..END` tests other seeds. `VB_MIX` repeats a single case: a
 //! failure prints the command.
-use std::{collections::BTreeSet, fs, ops::Range};
+use std::{
+    collections::BTreeSet,
+    fs,
+    ops::Range,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 use model::TargetModel;
 
@@ -159,4 +164,46 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         rules.len()
     );
     run_all(isa, model, tools, "mixes", &tests);
+}
+
+/// A wrong result must fail, and the message must say how to repeat the case.
+pub fn check_mistakes(isa: &str, model: &TargetModel, tools: &Tools) {
+    let files = programs();
+    let index = files.iter().position(|file| stem(file) == "crc32").unwrap();
+    // This seed has all conditions.
+    let case = Case::new(&model.names.triple, 4, index, "crc32");
+    let used = format!(
+        "-{}-test-used-rules={}",
+        model.names.triple,
+        tools.path("mistakes-used-rules").display()
+    );
+    let file = &files[index..=index];
+    let object = compile_c(tools, "mistake-", file, &case.arguments(&used)).remove(0);
+    let test = Test {
+        name: "crc32".into(),
+        objects: object.map(|object| vec![object]),
+        expected: b"not what it prints\n".into(),
+        note: case.repeat(isa, tools),
+    };
+    let run = || run_all(isa, model, tools, "mistakes", &[test]);
+    let panic = catch_unwind(AssertUnwindSafe(run)).expect_err("the result is wrong");
+    let message = panic.downcast::<String>().expect("a message");
+    assert!(message.contains("wrong output"), "{message}");
+    let start = message.find("VB_MIX='").expect("a command") + "VB_MIX='".len();
+    let text = message[start..].split('\'').next().unwrap();
+    assert_eq!(Case::parse(text).options, case.options);
+    for condition in ["seed=4", "registers=", "frame-bytes=", "reach="] {
+        assert!(text.contains(condition), "{text}");
+    }
+}
+
+#[test]
+fn only_too_few_registers_are_skipped() {
+    let error = format!("error: {TOO_FEW_REGISTERS} in function 'main'");
+    let hard = Case::parse("sort -O2 -x-test-seed=1 -x-test-registers=4");
+    let easy = Case::parse("sort -O2 -x-test-seed=1");
+    assert!(hard.is_too_hard(&error));
+    assert!(!easy.is_too_hard(&error));
+    assert!(!hard.is_too_hard("error: Incomplete scavenging after 2nd pass"));
+    assert!(!hard.is_too_hard(&format!("{error}\nStack dump:\n0. clang")));
 }

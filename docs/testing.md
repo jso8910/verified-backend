@@ -153,6 +153,7 @@ The normal compiler always takes the first rule that fits. So a mistake in the C
 - **Too few registers for a function** is a known error of LLVM. Such a case is skipped, and the test prints how many there were. A crash is never skipped.
 - **A failure prints one command that repeats it.** `VB_SEEDS=FIRST..END` tests other seeds.
 - **The test prints the rules that no mix used.**
+- **`mixes_with_mistakes`** gives a wrong expected result to one mix. The test must fail, and print the seed and all options.
 
 The libraries that the programs call are compiled normally.
 
