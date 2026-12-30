@@ -325,6 +325,19 @@ select branch_ges_is_not_0
   CMP rs=$a rb=$b
   BGE target=@l
 
+; These two are opposites, but only the second one needs a register in between. So the
+; compiler cannot turn the first one around.
+select branch_ne_is_0
+  (branch (eq (ne $a $b) 0) @l)
+  CMP rs=$a rb=$b
+  BEQ target=@l
+
+select branch_ne_is_not_0
+  (branch (ne (ne $a $b) 0) @l)
+  ADDI rd=$a -> $copy imm=0
+  CMP rs=$copy rb=$b
+  BNE target=@l
+
 ; These two are opposites, but only for the constant that the second one allows.
 select branch_moved_eq
   (branch (eq (add $a 85) #c) @l)
