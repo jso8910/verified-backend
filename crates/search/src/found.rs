@@ -181,9 +181,10 @@ pub fn find_larger(
         let groups: Vec<_> = patterns.into_iter().map(Group::new).collect();
         let judged = judge(model, &groups, limit, threads())?;
         for (group, judged) in groups.into_iter().zip(judged) {
-            // Another instruction can already be proved for the same pattern. Then this
-            // one was not tried, but its complete pattern is not needed either. If it
-            // was tried and is wrong, it is.
+            // If one instruction is proved for a pattern, the complete patterns of the
+            // others are only tried if they were wrong for this one. So a rule can be
+            // missing: an instruction that was not tried or not decided can be wrong
+            // here, and right for its complete pattern.
             let is_proved = !judged.proved.is_empty();
             let pattern = group.candidates[0].pattern.clone();
             for (place, rule) in group.candidates.into_iter().enumerate() {

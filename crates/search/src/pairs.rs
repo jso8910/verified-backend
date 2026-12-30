@@ -96,6 +96,29 @@ pub fn samples(shape: Shape) -> Vec<Sample> {
     .collect()
 }
 
+/// A pair that applies to only a few of the constants was compared with only a few
+/// inputs. It runs again with other registers, until it had about this many. Lanai has
+/// thousands of wrong pairs for each multiplication and division that agree by chance
+/// with small registers, and the prover needs up to two seconds for each.
+const ENOUGH: usize = 128;
+
+/// The same constants again, each time with other registers. What is in an operand
+/// depends only on the constants and on the place of the sample, so [`Filled`] and
+/// [`Ready::applies`] stay the same.
+fn more_samples(samples: &[Sample]) -> Vec<Vec<Sample>> {
+    let rounds = 1..SAMPLES.len();
+    let again = rounds.map(|round| {
+        let all = samples.iter().enumerate();
+        all.map(|(index, sample)| Sample {
+            registers: values(index + round, &sample.constants),
+            constants: sample.constants.clone(),
+            symbol: sample.symbol,
+        })
+        .collect()
+    });
+    again.collect()
+}
+
 /// What an instruction or a pattern does, as one number. Two different stores could
 /// have the same one, which only keeps a pair that is wrong.
 fn key(outcome: &Outcome) -> u64 {
@@ -590,6 +613,25 @@ impl Ready<'_> {
         code.run(samples.len(), memory);
     }
 
+    /// What a second instruction gets from this one: the operands with these outputs, and
+    /// then the registers, which it always writes.
+    fn leave(
+        &mut self,
+        names: &[&str],
+        registers: &[ArchitecturalRegister],
+        lane: usize,
+        to: &mut [u32],
+    ) {
+        let (values, others) = to.split_at_mut(names.len());
+        for (value, name) in values.iter_mut().zip(names) {
+            *value = self.output(name, lane).expect("it writes this");
+        }
+        for (value, register) in others.iter_mut().zip(registers) {
+            let written = self.assigned.code.written(*register, lane);
+            *value = written.expect("it always writes this");
+        }
+    }
+
     /// What the operand with this output has after the instruction.
     fn output(&mut self, name: &str, lane: usize) -> Option<u32> {
         let mut chosen = self.indexes.iter().zip(&self.filled.choices);
@@ -811,11 +853,11 @@ impl Walk<'_, '_> {
             samples = rest;
             count = LANES;
         }
+        // Also if the group agrees with another pattern: nobody else says that nothing is
+        // known about these.
+        self.not_compared |= left & !compared;
         match left & compared {
-            0 if left != 0 => {
-                self.never_applied += tree.groups[group].1.len();
-                self.not_compared |= left;
-            }
+            0 if left != 0 => self.never_applied += tree.groups[group].1.len(),
             0 => {}
             same => self.found.push((group, same)),
         }
@@ -946,7 +988,7 @@ fn one_shape(
         }
     }
 
-    let mut found: Vec<(usize, (u32, u64), (u32, u64))> = vec![];
+    let mut found: Vec<Match> = vec![];
     let mut not_compared: Patterns = 0;
     let mut of_trees = Duration::ZERO;
     let mut of_forms: BTreeMap<usize, Duration> = BTreeMap::new();
@@ -1009,15 +1051,12 @@ fn one_shape(
                     state.never_applied += walk.never_applied;
                     state.not_compared |= walk.not_compared;
                     for (group, same) in walk.found {
-                        for member in &tree.groups[group].1 {
-                            let member = (member.form, member.choice);
-                            for (bit, (pattern, _)) in patterns.iter().enumerate() {
-                                if same >> bit & 1 == 1 {
-                                    let second = (index as u32, choice);
-                                    state.found.push((*pattern, second, member));
-                                }
-                            }
-                        }
+                        let members = tree.groups[group].1.iter();
+                        state.found.extend(members.map(|member| Match {
+                            second: (index as u32, choice),
+                            first: (member.form, member.choice),
+                            same,
+                        }));
                     }
                 }
             }
@@ -1035,6 +1074,15 @@ fn one_shape(
             }
         }
     }
+    let before = found.len();
+    let start = Instant::now();
+    let filled = [&firsts[..], &seconds];
+    let found = compare_again(model, shape, patterns, &samples, filled, found, &is_over)?;
+    let again = format!(
+        "{before} pairs agree with a pattern, and {} also with more registers, after {:.1} s",
+        found.len(),
+        start.elapsed().as_secs_f64()
+    );
     let mut of_forms: Vec<_> = of_forms.into_iter().collect();
     of_forms.sort_by_key(|(_, time)| Reverse(*time));
     let slowest = of_forms.iter().take(5).map(|(form, time)| {
@@ -1063,6 +1111,15 @@ fn one_shape(
             result.not_compared.insert(*index);
         }
     }
+    let mut each: Vec<(usize, (u32, u64), (u32, u64))> = vec![];
+    for found in found {
+        for (bit, (pattern, _)) in patterns.iter().enumerate() {
+            if found.same >> bit & 1 == 1 {
+                each.push((*pattern, found.second, found.first));
+            }
+        }
+    }
+    let mut found = each;
     // Threads finish in any order.
     found.sort_unstable();
     let decoder = model.machine.isa.decode_index();
@@ -1098,8 +1155,7 @@ fn one_shape(
         format!("{first} + {second} {count}")
     });
     let slowest = format!(
-        "{slowest}. {} agree with a pattern, most of them from {}",
-        found.len(),
+        "{slowest}. {again}. Most of them are from {}",
         most.collect::<Vec<_>>().join(", ")
     );
     let written = in_parallel(found.len(), Vec::new, write);
@@ -1111,14 +1167,112 @@ fn one_shape(
     Ok(slowest)
 }
 
+/// Two instructions that do the same as some patterns, for all samples so far. Each has
+/// its position among all [`Filled`], and its choice.
+struct Match {
+    second: (u32, u64),
+    first: (u32, u64),
+    same: Patterns,
+}
+
+/// Compares each match with [`more_samples`], and leaves out the patterns for which one
+/// of them shows that it is wrong. Stops when `is_over`.
+fn compare_again(
+    model: &TargetModel,
+    shape: Shape,
+    patterns: &[(usize, &Pattern)],
+    samples: &[Sample],
+    [firsts, seconds]: [&[Filled]; 2],
+    mut found: Vec<Match>,
+    is_over: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<Match>, String> {
+    if shape.constants == 0 || found.is_empty() {
+        return Ok(found);
+    }
+    let rounds = more_samples(samples);
+    let calculate = |all: &mut Vec<_>, round: usize| {
+        let wanted = rounds[round].iter();
+        let wanted = wanted.map(|sample| Wanted::new(model, patterns, sample));
+        all.push((round, wanted.collect::<Vec<_>>()));
+    };
+    let wanted = in_parallel(rounds.len(), Vec::new, calculate);
+    let wanted: BTreeMap<usize, _> = wanted.into_iter().flatten().collect();
+    // Runners keep only the instructions of one form.
+    let forms = |found: &Match| (found.second.0, found.first.0);
+    found.sort_unstable_by_key(|found| (forms(found), found.second.1, found.first.1));
+    let parts: Vec<_> = found.chunk_by(|a, b| forms(a) == forms(b)).collect();
+    let compare = |all: &mut Vec<Result<Match, String>>, part: usize| {
+        let (second, first) = forms(&parts[part][0]);
+        let (first, second) = (&firsts[first as usize], &seconds[second as usize]);
+        let mut runners = [(); 2].map(|()| Runner::new(model, samples));
+        let [first_runner, second_runner] = &mut runners;
+        let [mut first_applies, mut second_applies] = [(); 2].map(|()| HashMap::new());
+        for found in parts[part] {
+            if is_over() {
+                return;
+            }
+            let mut again = || {
+                let uses = second.chosen(found.second.1);
+                let uses = uses.iter().fold(0, |all, choice| all | choice.uses);
+                let names = names_between(uses);
+                let registers = reads(model, second.form, uses).registers;
+                let mut second = second_runner.ready(second, found.second.1, &registers)?;
+                let mut first = first_runner.ready(first, found.first.1, &[])?;
+                let of_second = second_applies.entry(found.second.1);
+                let of_second = of_second.or_insert_with(|| second.applies());
+                let of_first = first_applies.entry(found.first.1);
+                let of_first = of_first.or_insert_with(|| first.applies());
+                let applies = (0..samples.len()).filter(|s| of_first[*s] && of_second[*s]);
+                let applies: Vec<_> = applies.collect();
+                let mut same = found.same;
+                let mut compared = applies.len();
+                for (samples, wanted) in rounds.iter().zip(wanted.values()) {
+                    if same == 0 || compared >= ENOUGH {
+                        break;
+                    }
+                    compared += applies.len();
+                    first.samples = samples;
+                    second.samples = samples;
+                    for some in applies.chunks(LANES) {
+                        first.run(some, &[]);
+                        let mut rows = vec![];
+                        let mut defined = vec![];
+                        for (lane, sample) in some.iter().enumerate() {
+                            if !first.assigned.code.is_defined(lane) {
+                                same &= wanted[*sample].anything;
+                                continue;
+                            }
+                            let mut row = vec![0; names.len() + registers.len()];
+                            first.leave(&names, &registers, lane, &mut row);
+                            rows.push(row);
+                            defined.push(*sample);
+                        }
+                        let rows: Vec<_> = rows.iter().map(|row| &row[..]).collect();
+                        second.run(&defined, &rows);
+                        for (lane, sample) in defined.iter().enumerate() {
+                            let outcome = second.outcome(model, shape.kind, lane);
+                            same &= wanted[*sample].agree(outcome);
+                        }
+                    }
+                }
+                Ok::<_, String>(Match { same, ..*found })
+            };
+            all.push(again());
+        }
+    };
+    let kept = in_parallel(parts.len(), Vec::new, compare);
+    let mut kept = kept.into_iter().flatten().collect::<Result<Vec<_>, _>>()?;
+    kept.retain(|found| found.same != 0);
+    Ok(kept)
+}
+
 /// What a thread has found.
 #[derive(Default)]
 struct Walked {
     runs: usize,
     never_applied: usize,
     not_compared: Patterns,
-    /// The pattern, the second instruction and the first one.
-    found: Vec<(usize, (u32, u64), (u32, u64))>,
+    found: Vec<Match>,
     left_out: BTreeSet<String>,
     /// For each second instruction, by its form.
     times: Vec<(usize, Duration)>,
@@ -1129,6 +1283,14 @@ fn reads(model: &TargetModel, form: usize, values: Names) -> Reads {
         values,
         registers: implicit_reads(model, form).collect(),
     }
+}
+
+/// The values of the first instruction that are in this set, in the order of
+/// [`Runner::ready`].
+fn names_between(values: Names) -> Vec<&'static str> {
+    let names = BETWEEN.iter().enumerate();
+    let names = names.filter(|(index, _)| values & Name::Between(*index).bit() != 0);
+    names.map(|(_, name)| *name).collect()
 }
 
 /// [`Name::Memory`] if it loads something besides a word near the code.
@@ -1146,9 +1308,7 @@ fn trees(
     reads: &Reads,
     left_out: &mut BTreeSet<String>,
 ) -> BTreeMap<Kept, Tree> {
-    let names = BETWEEN.iter().enumerate();
-    let names = names.filter(|(index, _)| reads.values & Name::Between(*index).bit() != 0);
-    let names: Vec<_> = names.map(|(_, name)| *name).collect();
+    let names = names_between(reads.values);
     let width = 1 + names.len() + reads.registers.len();
     let all: Mutex<HashMap<Kept, Groups>> = Mutex::default();
     let run = |(runner, reasons): &mut (Runner, BTreeSet<String>), index: usize| {
@@ -1195,14 +1355,7 @@ fn trees(
                         continue;
                     }
                     part[0] = HAS_VALUES;
-                    let (values, registers) = part[1..].split_at_mut(names.len());
-                    for (value, name) in values.iter_mut().zip(&names) {
-                        *value = ready.output(name, lane).expect("it writes this");
-                    }
-                    for (value, register) in registers.iter_mut().zip(&reads.registers) {
-                        let written = ready.assigned.code.written(*register, lane);
-                        *value = written.expect("it always writes this");
-                    }
+                    ready.leave(&names, &reads.registers, lane, &mut part[1..]);
                 }
             }
             let uses = chosen.iter().fold(0, |all, choice| all | choice.uses);
@@ -1272,7 +1425,10 @@ fn rule(
 mod tests {
     use prover::{Answer, prove};
     use rand::{RngExt, SeedableRng, rngs::StdRng};
-    use rules::test::{Failure, test};
+    use rules::{
+        RuleSet,
+        test::{Failure, test},
+    };
 
     use super::*;
     use crate::{instructions::tests::shifts_only_by_0, pattern::patterns};
@@ -1437,6 +1593,113 @@ mod tests {
             assert!(isa == "toymin" || kept < count);
             assert_eq!(search(2).candidates, all, "{isa}");
         }
+    }
+
+    /// A pair can be right for one pattern, while it applies to no constant for which the
+    /// other one has a result: `add` with the upper part of a constant, and a shift.
+    #[test]
+    fn names_a_pattern_that_was_not_compared_beside_one_that_was() {
+        let mut targets = cli::targets().into_iter();
+        let (machine, abi) = targets.find(|(m, _)| m.name == "toymin").unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let semantics = Semantics::new(&model);
+        let mut both = patterns();
+        both.retain(|p| ["(add $a #c)", "(shl $a #c)"].contains(&&*p.node.text(&model)));
+        let is_shift = both.iter().position(|pattern| pattern.has_distance);
+        let is_shift: Patterns = 1 << is_shift.unwrap();
+        let both: Vec<_> = both.iter().enumerate().collect();
+        assert_eq!(both.len(), 2);
+        let shape = both[0].1.shape;
+        let samples = samples(shape);
+        let wanted = samples.iter().map(|s| Wanted::new(&model, &both, s));
+        let wanted: Vec<_> = wanted.collect();
+        let filled = |position| {
+            let forms = 0..model.syntax.forms.len();
+            let all = forms.filter_map(|form| {
+                let does = kind(&model, form, position).unwrap();
+                Filled::new(&model, &semantics, (form, does), shape, position, &samples).unwrap()
+            });
+            all.collect::<Vec<_>>()
+        };
+        let firsts = filled(Position::FirstOfTwo);
+        let between = Reads {
+            values: Name::Between(0).bit(),
+            registers: vec![],
+        };
+        let trees = trees(&model, &samples, &firsts, &between, &mut BTreeSet::new());
+        let mut runner = Runner::new(&model, &samples);
+        let mut is_named = false;
+        for second in &filled(Position::SecondOfTwo) {
+            for choice in 0..second.count() {
+                let chosen = second.chosen(choice);
+                let uses = chosen.iter().fold(0, |all, choice| all | choice.uses);
+                let is_read = names_between(uses) == names_between(between.values);
+                if !is_read || !has_result(shape, &chosen) {
+                    continue;
+                }
+                for tree in trees.values() {
+                    for group in 0..tree.groups.len() {
+                        let mut ready = runner.ready(second, choice, &[]).unwrap();
+                        let applies = ready.applies();
+                        let mut walk = Walk {
+                            model: &model,
+                            kind: shape.kind,
+                            ready,
+                            applies: &applies,
+                            wanted: &wanted,
+                            tree,
+                            runs: 0,
+                            never_applied: 0,
+                            not_compared: 0,
+                            found: vec![],
+                        };
+                        walk.row(group, 0, 0b11, 0);
+                        let add_is_found =
+                            walk.found.iter().any(|(_, same)| *same == !is_shift & 0b11);
+                        is_named |= add_is_found && walk.not_compared == is_shift;
+                    }
+                }
+                if is_named {
+                    return;
+                }
+            }
+        }
+        panic!("no pair is right for one and was not compared with the other");
+    }
+
+    /// The first rule applies to very few constants, and agrees with the pattern for the
+    /// registers that each of them gets first.
+    #[test]
+    fn leaves_out_pairs_that_agree_by_chance() {
+        let mut targets = cli::targets().into_iter();
+        let (machine, abi) = targets.find(|(m, _)| m.name == "lanai").unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let is_found = |text: &str| {
+            let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
+            let mut patterns = patterns();
+            patterns.retain(|pattern| pattern.node == rule.pattern);
+            assert_eq!(patterns.len(), 1);
+            let found = pairs(
+                &model,
+                &patterns,
+                &[u32::MAX],
+                Duration::MAX,
+                &Progress::quiet(),
+            );
+            found.unwrap().candidates[0].contains(rule)
+        };
+        assert!(!is_found(
+            "select mulhs_and_ri_lo_sub_ri_hi
+              (mulhs $a #c)
+              AND_RI_LO rs1=$a imm=32 - c rd=$t1
+              SUB_RI_HI rs1=$t1 imm=c - 1 rd=$dst"
+        ));
+        assert!(is_found(
+            "select remu_adds_ri_lo_add_r_cond
+              (remu $a #c)
+              ADDS_RI_LO rs1=$a imm=-c rd=$t1
+              ADD_R_COND rs1=r0 rs2=$a rd=$t1 -> $dst cond=\"ult\""
+        ));
     }
 
     #[test]
