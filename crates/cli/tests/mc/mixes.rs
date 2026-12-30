@@ -31,9 +31,14 @@ impl Case {
         let level = LEVELS[(seed as usize + index) % LEVELS.len()];
         let mut options = vec![level.into(), format!("-{triple}-test-seed={seed}")];
         let round = (seed / 5) as usize;
+        let frame_bytes = match program {
+            // It is 800 calls deep, and the stack has 1 MiB.
+            "recursion" => 1000,
+            _ => [5000, 100, 2000][round % 3],
+        };
         let conditions = [
             ("registers", [6, 4, 8, 5][round % 4]),
-            ("frame-bytes", [5000, 100, 2000][round % 3]),
+            ("frame-bytes", frame_bytes),
             ("reach", [256, 1024, 128][round % 3]),
         ];
         for (kind, (name, value)) in conditions.iter().enumerate() {
