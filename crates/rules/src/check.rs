@@ -458,15 +458,16 @@ fn check_distinct(model: &TargetModel, step: &Step) -> Result<(), String> {
 pub fn unusable(model: &TargetModel, form: usize) -> Option<String> {
     let resolved = &model.syntax.forms[form];
     let effect = model::undescribed_effect(resolved.form).map(|effect| format!("it has {effect}"));
-    let effect = effect.or_else(|| pairs.find_map(|pair| unequal_inputs(model, form, *pair)));
     // Without any register that the rule chooses.
     let nothing = vec![None; resolved.operands.len()];
     effect.or_else(|| model::refuse_lost_access(model, form, &nothing).err())
 }
 
-/// Why no rule can use a form with this pair of operands that must differ, if
-/// the instruction only reads both. LLVM can keep a result apart from an operand,
-/// but two operands can be the same value, as in `x * x`.
+/// What a rule must take care of if this pair of operands must differ, and the
+/// instruction only reads both. LLVM can keep a result apart from an operand, but two
+/// operands can be the same value, as in `x * x`. Two fixed registers always differ,
+/// also later: LLVM only replaces operands that are marked `renamable`, and these never
+/// are.
 pub fn unequal_inputs(model: &TargetModel, form: usize, pair: [usize; 2]) -> Option<String> {
     let operands = &model.instructions[form].operands;
     let is_written = |operand: usize| operands[operand].access.write != Write::Never;
@@ -476,8 +477,9 @@ pub fn unequal_inputs(model: &TargetModel, form: usize, pair: [usize; 2]) -> Opt
     let form = &model.syntax.forms[form];
     let [a, b] = pair.map(|operand| &form.operands[operand].operand.name);
     Some(format!(
-        "it needs two different registers for `{a}` and `{b}`, which it only reads. LLVM cannot \
-         guarantee this, because both can be the same value"
+        "it needs two different registers for `{a}` and `{b}`, which it only reads. A rule can \
+         use it only with two fixed registers. LLVM cannot keep two values apart, because both \
+         can be the same one"
     ))
 }
 

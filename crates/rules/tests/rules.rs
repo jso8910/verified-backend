@@ -1095,7 +1095,7 @@ fn registers_that_must_differ() {
         test(model, rule, RUNS).unwrap();
     }
 
-    // Nothing can keep two operands apart that are only read.
+    // Nothing can keep two operands apart that are only read, unless both are fixed.
     let (mut machine, abi) = toymin();
     require_different(&mut machine, "add", ["ra", "rb"]);
     // The work list says so before anyone writes a rule with it.
@@ -1104,14 +1104,25 @@ fn registers_that_must_differ() {
     let [add] = &list.instructions[..] else {
         panic!("{:?}", list.instructions);
     };
-    assert_eq!((add.name.as_str(), add.is_usable), ("ADD", false));
-    assert!(add.reason.contains("for `ra` and `rb`"), "{}", add.reason);
-    fails(
-        (machine, abi),
-        "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b",
-        "`ADD`: it needs two different registers for `ra` and `rb`, which it only reads. LLVM \
-         cannot guarantee this, because both can be the same value",
-    );
+    assert_eq!((add.name.as_str(), add.is_usable), ("ADD", true));
+    let reason = "it needs two different registers for `ra` and `rb`, which it only reads. A rule \
+                  can use it only with two fixed registers. LLVM cannot keep two values apart, \
+                  because both can be the same one";
+    assert_eq!(add.reason, reason);
+    let rule = |pattern: &str, a: &str, b: &str| {
+        format!("select add\n (add {pattern})\n ADD rd=$dst ra={a} rb={b}")
+    };
+    passes(&model, &rule("sp r5", "sp", "r5"));
+    let same = same("`ra` and `rb`", "`r5`");
+    fails(&model, &rule("r5 r5", "r5", "r5"), &same);
+    let reason = format!("`ADD`: {reason}");
+    for (pattern, a, b) in [
+        ("$a $b", "$a", "$b"),
+        ("sp $b", "sp", "$b"),
+        ("$a sp", "$a", "sp"),
+    ] {
+        fails(&model, &rule(pattern, a, b), &reason);
+    }
 }
 
 /// A form can lose its access to memory whatever a rule writes, if the register that

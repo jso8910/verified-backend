@@ -213,4 +213,4 @@ The meanings of the operations, the ISA specification, and the code that turns r
 ## Known gaps
 
 - The random tester uses only values in the stack pointer that it can have between two functions: aligned addresses, and where calls push the return address, as on Lanai, also addresses that are the pushed bytes below one, for half of the inputs. A rule may not rely on that, and the prover refuses one that does.
-- A rule cannot use an instruction that needs two different registers for operands that it only reads. LLVM cannot guarantee this, because both can be the same value. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).
+- A rule can use an instruction that needs two different registers for operands that it only reads only with two different fixed registers. LLVM cannot keep two values apart, because both can be the same one. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).
