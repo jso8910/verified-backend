@@ -661,15 +661,16 @@ fn core_dumps_and_signals() {
         }
         condition()
     };
-    // Ctrl-C is INT. A background shell can ignore it, and children inherit that.
+    // Ctrl-C is INT. A background shell can ignore it, and children inherit that. So
+    // Perl sets it back first: only newer versions of `env` can do this.
     for (signal, options) in [
         ("INT", &[][..]),
         ("TERM", &[]),
         ("KILL", &[]),
         ("INT", &[DETAILS]),
     ] {
-        let mut command = Command::new("env")
-            .arg("--default-signal=INT")
+        let mut command = Command::new("perl")
+            .args(["-e", "$SIG{INT} = 'DEFAULT'; exec @ARGV or die", "--"])
             .arg(std::env::current_exe().unwrap())
             .arg("--fixture-command")
             .args(options)
