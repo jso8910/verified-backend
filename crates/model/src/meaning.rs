@@ -54,6 +54,51 @@ pub struct Meaning {
     pub operations: BTreeSet<&'static str>,
 }
 
+/// One effect of an instruction, as trees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Action {
+    /// It happens only if none of these is 0.
+    pub conditions: Vec<Node>,
+    pub target: Target,
+    /// The lowest bits are right: as many as the target has.
+    pub value: Node,
+    /// The width of `value`.
+    width: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// `$rd` for an operand, or the name of a register.
+    Register(String),
+    Memory {
+        address: Node,
+        bits: u16,
+    },
+}
+
+/// What a form does with these raw values of its operands. Whatever is `None` can have
+/// any value, and has the name of the operand. An effect that the notation cannot
+/// express is an error in the list, after the name of what it changes.
+pub fn actions(
+    model: &TargetModel,
+    form: usize,
+    chosen: &[Option<u64>],
+) -> Result<Vec<Result<Action, (String, String)>>, String> {
+    let context = Context::new(model.machine, model.abi, model.question_limit);
+    let syntax = &model.syntax.forms[form];
+    let resolved = resolve(&context, syntax, chosen)?.ok_or("no encoding is allowed")?;
+    let writer = Writer {
+        model,
+        context: &context,
+        operands: &syntax.operands,
+    };
+    let actions = resolved.effects.iter().map(|effect| {
+        let action = writer.action(effect);
+        action.map_err(|what| (writer.target(effect), what))
+    });
+    Ok(actions.collect())
+}
+
 /// What a form does, for all operands.
 pub fn meaning(model: &TargetModel, form: usize) -> Result<Meaning, String> {
     let context = Context::new(model.machine, model.abi, model.question_limit);
@@ -111,8 +156,9 @@ pub fn meaning(model: &TargetModel, form: usize) -> Result<Meaning, String> {
     Ok(meaning)
 }
 
+/// A calculation in the notation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Node {
+pub enum Node {
     Literal(i64),
     /// `$ra`, `r0` or `imm`.
     Name(String),
@@ -404,43 +450,23 @@ impl Writer<'_> {
         texts
     }
 
-    fn effect(&self, effect: &Effect) -> Result<Shows, Missing> {
+    fn action(&self, effect: &Effect) -> Result<Action, Missing> {
         let (Effect::WriteRegister { guard, .. } | Effect::WriteMemory { guard, .. }) = effect;
         let mut known = vec![];
         split(guard, &mut known);
-        let mut condition = String::new();
+        let mut conditions = vec![];
         for part in &known {
-            if constant_value(part).is_some() || self.is_ignored(part, effect) {
-                continue;
+            if constant_value(part).is_none() && !self.is_ignored(part, effect) {
+                conditions.push(self.show(part, &[])?.as_unsigned()?);
             }
-            let part = self.show(part, &[])?.as_unsigned()?;
-            // `&&` binds tighter only than `||`.
-            let part = match part {
-                Node::Binary("||", ..) => format!("({part})"),
-                _ => part.to_string(),
-            };
-            let word = if condition.is_empty() { "if " } else { " && " };
-            condition += word;
-            condition += &part;
-        }
-        if !condition.is_empty() {
-            condition += ": ";
         }
         let known = &known[..];
-        let mut operations = BTreeSet::new();
-        let mut is_flag = false;
-        let action = match effect {
+        let (target, value) = match effect {
             Effect::WriteRegister {
                 register, value, ..
             } => {
                 let shown = self.show(value, known)?;
-                let name = self.register(register)?;
-                is_flag = shown.width == 1;
-                match &*name {
-                    "pc" => _ = operations.insert("jump"),
-                    _ => shown.node.operations(&mut operations),
-                }
-                format!("{name} = {}", shown.node)
+                (Target::Register(self.register(register)?), shown)
             }
             Effect::WriteMemory {
                 address,
@@ -449,9 +475,46 @@ impl Writer<'_> {
                 ..
             } => {
                 let address = self.show(address, known)?.node;
-                let value = self.show(value, known)?.node;
-                value.operations(&mut operations);
-                let store = match access(*width)? {
+                let shown = self.show(value, known)?;
+                let bits = access(*width)?;
+                (Target::Memory { address, bits }, shown)
+            }
+        };
+        Ok(Action {
+            conditions,
+            target,
+            value: value.node,
+            width: value.width,
+        })
+    }
+
+    fn effect(&self, effect: &Effect) -> Result<Shows, Missing> {
+        let Action {
+            conditions,
+            target,
+            value,
+            width,
+        } = self.action(effect)?;
+        let conditions = conditions.iter().map(|part| match part {
+            // `&&` binds tighter only than `||`.
+            Node::Binary("||", ..) => format!("({part})"),
+            _ => part.to_string(),
+        });
+        let mut condition = conditions.collect::<Vec<_>>().join(" && ");
+        if !condition.is_empty() {
+            condition = format!("if {condition}: ");
+        }
+        let mut operations = BTreeSet::new();
+        if target == Target::Register("pc".into()) {
+            operations.insert("jump");
+        } else {
+            value.operations(&mut operations);
+        }
+        let is_flag = matches!(target, Target::Register(_)) && width == 1;
+        let action = match target {
+            Target::Register(name) => format!("{name} = {value}"),
+            Target::Memory { address, bits } => {
+                let store = match bits {
                     8 => "store8",
                     16 => "store16",
                     _ => "store32",
