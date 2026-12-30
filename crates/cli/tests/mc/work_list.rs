@@ -12,7 +12,10 @@ use emit::names;
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IteratorRandom};
 
-use crate::{rules, tools::Tools};
+use crate::{
+    rules::{self, RuleNumbers},
+    tools::Tools,
+};
 
 const ADD: Operation = Operation::Binary(Binary::Add);
 const TREES: usize = 400;
@@ -297,7 +300,7 @@ fn instructions(compiler: &Compiler, answer: &Answer) -> BTreeSet<String> {
 }
 
 /// The instructions of each function, or none if LLVM could not select them all.
-fn selected(output: &str) -> Vec<Option<BTreeSet<String>>> {
+fn selected(output: &str, numbers: &RuleNumbers) -> Vec<Option<BTreeSet<String>>> {
     let functions = output.split("\nname:").skip(1);
     let read = |function: &str| {
         let (properties, body) = function.split_once("\nbody:").unwrap();
@@ -312,6 +315,9 @@ fn selected(output: &str) -> Vec<Option<BTreeSet<String>>> {
                     .any(|s| line.starts_with(s))
         });
         let opcodes = lines.map(|line| {
+            if let Some((rule, _)) = numbers.rule_in(line) {
+                return names::pseudo(rule);
+            }
             let instruction = line.split_once(" = ").map_or(line, |(_, right)| right);
             instruction.split(' ').next().unwrap().to_owned()
         });
@@ -410,7 +416,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     ];
     let run = tools.llc(&[&options[..], &["-o", "-"]].concat(), &input);
     assert!(run.success, "{}", run.errors);
-    let found = selected(&run.output);
+    let found = selected(&run.output, RuleNumbers::get(isa, model));
     assert_eq!(found.len(), cases.len());
     let [mut good, mut bad] = [0; 2];
     for (index, ((tree, answer), found)) in cases.iter().zip(found).enumerate() {

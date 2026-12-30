@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use isa_abi::registers::Preservation;
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 pub use model::pool_address;
-use model::{Destination, TargetModel, Transfer, Write};
+use model::{Destination, OperandModel, TargetModel, Transfer, Write};
 
 use crate::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, number::Number,
@@ -291,18 +291,7 @@ fn check_steps(
             let Operand::Register { input, output } = operand else {
                 continue;
             };
-            // A register that may keep its old value needs one.
-            let reads = facts.access.needs_old_value();
-            let writes = facts.access.write != Write::Never;
-            if input.is_some() != reads || output.is_some() != writes {
-                let wanted = match (reads, writes) {
-                    (true, true) => "reads and writes a register, as in `$a -> $b`",
-                    (true, false) => "only reads a register",
-                    (false, true) => "only writes a register",
-                    (false, false) => "does not use a register",
-                };
-                return error(format!("it {wanted}"));
-            }
+            check_access(facts, input.is_some(), output.is_some()).or_else(error)?;
             match input {
                 Some(Place::Virtual(value)) if !values.contains(value) => {
                     return error(format!("`${value}` has no value yet"));
@@ -315,7 +304,7 @@ fn check_steps(
         // Constants from the pattern are known only when the rule is used.
         match holds_numbers(model, step, None) {
             Ok(true) => {}
-            Ok(false) => return error("the ISA does not allow it with these numbers".into()),
+            Ok(false) => return error(NUMBERS.into()),
             Err(reason) => return error(reason),
         }
         for (register, access) in &facts.implicit {
@@ -408,6 +397,109 @@ fn check_steps(
     Ok(())
 }
 
+/// Why instructions that belong to no rule cannot run one after the other, if there is a
+/// reason. Such instructions may do what a rule may not, such as changing the stack
+/// pointer. But if the ISA specification leaves out something that one does, nobody could
+/// show it.
+pub(crate) fn check_given(model: &TargetModel, steps: &[Step]) -> Result<(), String> {
+    for (index, step) in steps.iter().enumerate() {
+        let form = &model.syntax.forms[step.form];
+        let facts = &model.instructions[step.form];
+        let error = |message: String| {
+            let number = index + 1;
+            Err(format!(
+                "instruction {number}, `{}`: {message}",
+                form.form.name
+            ))
+        };
+        if let Some(effect) = model::undescribed_effect(form.form) {
+            return error(format!(
+                "it has {effect}. So nobody can show all that it does"
+            ));
+        }
+        let writes_pc = step.operands.iter().any(|operand| {
+            matches!(operand, Operand::Register { output: Some(Place::Fixed(register)), .. }
+                if *register == model.machine.isa.pc)
+        });
+        if index + 1 < steps.len() && (facts.transfer.is_some() || writes_pc) {
+            return error("only the last instruction can jump".into());
+        }
+        for (operand, facts) in step.operands.iter().zip(&facts.operands) {
+            if let Operand::Register { input, output } = operand {
+                check_access(facts, input.is_some(), output.is_some()).or_else(error)?;
+            }
+        }
+        for pair in &form.distinct {
+            check_not_shared(model, step, *pair).or_else(error)?;
+        }
+        if !holds_numbers(model, step, None).or_else(|reason| error(reason).map(|()| false))? {
+            return error(NUMBERS.into());
+        }
+        check_replaced(model, step).or_else(error)?;
+        check_one_value(model, step).or_else(error)?;
+        for (index, operand) in step.operands.iter().enumerate() {
+            check_address(model, step.form, index, operand).or_else(error)?;
+        }
+        if lost_access(model, step)?.is_some() {
+            let reason = "with a register that never changes in this place, a processor may still \
+                          access memory, but the ISA specification leaves the access out. So \
+                          nobody can show all that it does";
+            return error(reason.into());
+        }
+    }
+    Ok(())
+}
+
+/// Refuses to put two values into the register of one name: an operand that reads and
+/// writes has the register of its new name, and another operand can read the old value of
+/// that name. A rule has no such names, because each gets a value only once.
+fn check_one_value(model: &TargetModel, step: &Step) -> Result<(), String> {
+    let operands = &model.syntax.forms[step.form].operands;
+    let mut old: Vec<(&Place, &Place, &str)> = vec![];
+    for (operand, syntax) in step.operands.iter().zip(operands) {
+        let (
+            Some(place),
+            Operand::Register {
+                input: Some(input), ..
+            },
+        ) = (operand.register(), operand)
+        else {
+            continue;
+        };
+        let ours = &*syntax.operand.name;
+        let mut others = old.iter().filter(|(other, ..)| *other == place);
+        if let Some((_, _, theirs)) = others.find(|(_, value, _)| *value != input) {
+            return Err(format!(
+                "`{theirs}` and `{ours}` need different values in one register, because the new \
+                 value of one has the name that the other one reads. Give the new value another \
+                 name"
+            ));
+        }
+        old.push((place, input, ours));
+    }
+    Ok(())
+}
+
+/// Why no instruction can have its numbers.
+const NUMBERS: &str = "the ISA does not allow it with these numbers";
+
+/// Whether an operand names a value to read and one to write, as the instruction does.
+/// A register that may keep its old value needs one.
+fn check_access(facts: &OperandModel, has_input: bool, has_output: bool) -> Result<(), String> {
+    let reads = facts.access.needs_old_value();
+    let writes = facts.access.write != Write::Never;
+    if has_input == reads && has_output == writes {
+        return Ok(());
+    }
+    let wanted = match (reads, writes) {
+        (true, true) => "reads and writes a register, as in `$a -> $b`",
+        (true, false) => "only reads a register",
+        (false, true) => "only writes a register",
+        (false, false) => "does not use a register",
+    };
+    Err(format!("it {wanted}"))
+}
+
 /// Refuses to replace the value of a fixed register before an instruction that
 /// also needs the old one there. The register would need two values at once.
 /// Without this, the prover would take the two as equal.
@@ -468,31 +560,37 @@ fn check_replaced(model: &TargetModel, step: &Step) -> Result<(), String> {
 
 /// Refuses to put two operands that must differ into one register.
 fn check_distinct(model: &TargetModel, step: &Step) -> Result<(), String> {
-    let form = &model.syntax.forms[step.form];
-    for pair in &form.distinct {
-        // The old value of an operand that is read and written does not count. If
-        // it is also the other operand, LLVM copies it to another register.
-        let operands = pair.map(|operand| &step.operands[operand]);
-        let places = operands.map(Operand::register);
-        let names = pair.map(|operand| format!("`{}`", form.operands[operand].operand.name));
-        let names = names.join(" and ");
-        if let [Some(ours), Some(theirs)] = places
-            && ours == theirs
-        {
-            let shared = match ours {
-                Place::Virtual(name) => format!("`${name}`"),
-                Place::Fixed(register) => name(model, *register),
-            };
-            return Err(format!(
-                "operands {names} must be different registers, but both use {shared}"
-            ));
-        }
+    for pair in &model.syntax.forms[step.form].distinct {
+        check_not_shared(model, step, *pair)?;
+        let places = pair.map(|operand| step.operands[operand].register());
         let is_virtual = |place: &Option<&Place>| matches!(place, Some(Place::Virtual(_)));
         if let Some(reason) = unequal_inputs(model, step.form, *pair)
             && places.iter().any(is_virtual)
         {
             return Err(reason);
         }
+    }
+    Ok(())
+}
+
+/// Refuses one place for two operands that must differ.
+fn check_not_shared(model: &TargetModel, step: &Step, pair: [usize; 2]) -> Result<(), String> {
+    let form = &model.syntax.forms[step.form];
+    // The old value of an operand that is read and written does not count. If
+    // it is also the other operand, LLVM copies it to another register.
+    let places = pair.map(|operand| step.operands[operand].register());
+    if let [Some(ours), Some(theirs)] = places
+        && ours == theirs
+    {
+        let names = pair.map(|operand| format!("`{}`", form.operands[operand].operand.name));
+        let names = names.join(" and ");
+        let shared = match ours {
+            Place::Virtual(name) => format!("`${name}`"),
+            Place::Fixed(register) => name(model, *register),
+        };
+        return Err(format!(
+            "operands {names} must be different registers, but both use {shared}"
+        ));
     }
     Ok(())
 }

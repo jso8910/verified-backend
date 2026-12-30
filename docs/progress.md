@@ -140,14 +140,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q259](questions.md#q259-may-run-refuse-an-instruction-whose-effects-are-not-all-described) | The merge of `run` |
-| [Q260](questions.md#q260-how-does-a-proof-in-steps-name-the-facts-that-the-prover-already-has), [Q261](questions.md#q261-may-a-step-say-something-about-memory-from-before-the-rule) | Later pieces of B9 |
-| [Q263](questions.md#q263-three-details-of-the-build-for-trials) | The merge of B1's second half |
-| [Q264](questions.md#q264-may-a-step-name-sp-and-registers-that-never-change) | The merge of helper facts, [#65](https://github.com/jso8910/verified-backend/pull/65) |
-| [Q265](questions.md#q265-does-vb-prove-save-wrong-at-once) | Nothing yet |
-| [Q262](questions.md#q262-does-the-list-of-an-entrys-rules-get-a-limit-too) | The first full run |
+None is open.
 
 ## 3. Instructions
 
@@ -876,6 +869,25 @@ Given on 30 December 2026 at 9:49, passed on by vb-advisor. The designer saw all
 > 3. The scripts for the evaluation (B8) may come after the first full run with an LLM, because the log keeps everything.
 > 4. Propose a practice run: Haiku 5.5 on all required entries of toymin, with a small fixed budget. Its results do not count. It shows whether agents understand the instructions, and where they get stuck. Only propose it, with its budget and what must be finished first. The designer starts it in your chat with a message of their own.
 
+### Helpers for the coordinator
+
+Given on 30 December 2026 at about 14:40, passed on by vb-advisor. The designer saw this message before it was sent. Their words: "the orchestrator, if it's significantly more expensive per turn, should be overall doing a lot less, maybe just making decisions based on information, but not gathering information itself, or making plans. Like it should have a dedicated agent for making plans to give to other agents", and then: "that sounds good. also monitor the effects of this for the next 6 hours. if it appears to be increasing cost significantly, immediately alert me".
+
+> WHY: Since 2:04, your own conversation cost $88 in 964 steps. Reading was 26 %, starting and checking tests 25 %, merges and pushes 15 %.
+>
+> 1. Reading goes to a helper. For long logs, several files or a search, start an agent with a precise question. It answers in at most about 150 words, with file and line, and says what it did not check. Look up single lines yourself, because each request costs you steps too.
+>    - A new helper for each topic. Ask the same one again only for a question on the same topic within about five minutes.
+> 2. A new planner for each larger part. It reads the code and the decisions, writes the task file, and gives you at most ten lines: goal, files, what it depends on, tests, and open questions. You start the writer with "read this file".
+>    - Planners start no other agents, so that you keep the overview.
+>    - A planner decides nothing. New design questions go to you, and you ask the designer as before.
+> 3. Scripts for tests and merges. One command does the whole sequence and prints one line, or the errors if something failed.
+> 4. Keep the state in files, not in your conversation or in a permanent helper. After a summary, open only what the next step needs. You start again with about 100,000 tokens each time, and less would be better.
+> 5. At most two of these helpers at once, in addition to the writers and reviewers that are allowed. They change no code. Opus 5.6 with medium effort. The rules at the top of AGENTS.md hold for them too, so repeat them in each task.
+>
+> THIS STAYS WITH YOU: questions for the designer, which part starts next, and your own check of the prover, of errors that give wrong programs, and of merges. Read the changes themselves for these, not only a summary.
+
+vb-advisor measures the cost, and asks that the description of each helper starts with "Helper:" or "Planner:". If a helper costs more than it saves, the coordinator tells vb-advisor.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1066,6 +1078,14 @@ In the order in which the designer made them, since this work began:
   - Q256: [when the random tester stops](decisions.md#random-inputs-for-narrow-conditions) for a narrow condition
   - Q257: [a number inside a name](decisions.md#a-number-inside-a-name)
 - 30 December 2026: Q258: [what changes after the practice run](decisions.md#details-of-the-selection-harness). Passed on by vb-advisor: "ok 4 and 6 sound good"
+- 30 December 2026: Q259 to Q265, all as recommended, passed on by vb-advisor. The designer's words: "Qs look good" and "other qs are also good".
+  - Q259: [what `run` refuses](decisions.md#details-of-the-selection-harness)
+  - Q260, Q261, Q264: [what a step can name](harnesses.md#intermediate-steps)
+  - Q262: [the limit for the rules of one entry](decisions.md#attacks-on-the-harness)
+  - Q263: [three details of the build for trials](decisions.md#harnesses-for-the-llm)
+  - Q265: [`wrong` and `not-sp` are stored at once](decisions.md#stored-proofs)
+- 30 December 2026: Q266, a for all six points: [`compile`](decisions.md#details-of-the-selection-harness). Passed on by vb-advisor: "1. good as long as "test program" ≠ benchmark / 2. good / 3. good / 4. the "not yet" should either interrupt the agent later when it's ready, or tell the agent it will be ready later explicitly / 5-6 good". vb-advisor showed the designer an addition to point 3: without `function`, only an overview.
+- 30 December 2026: Q267: [`compile` can wait](decisions.md#details-of-the-selection-harness) for a new build of LLVM. Passed on by vb-advisor: "yes 267 is good"
 
 ## 5. Merged pull requests
 
@@ -1152,6 +1172,7 @@ Committed directly to main:
   - **Tests:** the complete `cargo test` of the joined version (553). One prover test got no answer in 60 seconds on the busy computer, and passed alone. Two reviews, all points corrected.
   - **Not tested:** a real limit in dollars, and `/usage` with paid credits on. **Not built:** Q240.
 - 30 December 2026: [#66](https://github.com/jso8910/verified-backend/pull/66), `b2bc263`: the joint version of phase A. It contains #38, #51, #52, #55, #57 and #62, the stored proofs, the clear errors and the corrections of the mixes. [The tests](#phase-a-steps-1-to-3).
+- 30 December 2026: [#69](https://github.com/jso8910/verified-backend/pull/69), `fbd4860`, contains #59 and #63. [Whole numbers](prover.md#whole-numbers) know shifts, masks, bit ranges, choices and signs. [Attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken or very large input, and access to entries of others. Two reviews found no wrong proof and no way around the check. The complete `cargo test` passed, and all proofs were made again.
 
 ## 6. Problems
 

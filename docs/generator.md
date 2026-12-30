@@ -26,7 +26,7 @@ A target has three kinds of files:
 | `ABI.h` | Roles of registers, alignment and other facts from the ABI | `codegen.rs` |
 | `Idioms.inc` | The instructions for calls, returns and jumps | `idioms.rs` |
 | `Rules.inc` | The rules, in the order in which to try them | `rules.rs` |
-| `Rules.td` | A pseudo-instruction for each rule whose instructions must stay together | `rules.rs` |
+| `Rules.td` | The [pseudo-instructions](instruction-selection.md#applying-rules) for rules whose instructions must stay together. Rules can share one. | `rules.rs` |
 | `Target.inc` | Name, machine number, data layout and relocation types | `machine_code.rs` |
 
 The header next to each table describes its format: `Forms.h`, `Relocations.h`, `Idioms.h` and `Rules.h`.

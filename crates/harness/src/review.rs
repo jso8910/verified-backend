@@ -31,8 +31,7 @@ pub fn review(
     let set = set_of(rules);
     let mut list = WorkList::decided(model, &set).map_err(|why| no_list(model, why))?;
     let reason = ask_generator(model, &set, &mut list);
-    let refused = list.refused.take();
-    list.refused = refused.map(|error| hide_limit(&error, model.question_limit));
+    hide_limit_of_refusal(model, &mut list);
     // This only explains why an entry is open. So a submission is not refused if this has
     // no answer: the answer about the rule itself says the same.
     for (index, names) in waiting(model, rules, &list).unwrap_or_default() {
@@ -49,6 +48,13 @@ pub fn review(
         ));
     }
     Ok((list, reason))
+}
+
+/// Agents read why the generator refuses the rules. Today, its check asks the solver nothing,
+/// so the text has no limit.
+fn hide_limit_of_refusal(model: &TargetModel, list: &mut WorkList) {
+    let refused = list.refused.take();
+    list.refused = refused.map(|error| hide_limit(&error, model.question_limit));
 }
 
 /// The entries of the list of these rules that would be covered if every rule without an
@@ -230,8 +236,29 @@ fn pairs<'a>(
 
 #[cfg(test)]
 mod tests {
+    use isa_spec::{claim, instruction_semantics::bool_const};
+    use model::no_answer;
+
     use super::*;
     use crate::common::model;
+
+    #[test]
+    fn a_refusal_shows_no_limit() {
+        let model = model("toymin");
+        let mut list = WorkList::new(model, &RuleSet { rules: vec![] }).unwrap();
+        hide_limit_of_refusal(model, &mut list);
+        assert_eq!(list.refused, None);
+        let reason = claim::Reason::TimeLimit(model.question_limit);
+        let error = no_answer("toymin", &reason, "it", &bool_const(true));
+        assert!(error.contains(" after 60 seconds"), "{error}");
+        list.refused = Some(error);
+        hide_limit_of_refusal(model, &mut list);
+        let shown = list.refused.unwrap();
+        assert!(
+            shown.contains("the time for one question ran out. "),
+            "{shown}"
+        );
+    }
 
     #[test]
     fn a_failure_of_the_tool_is_not_called_late() {

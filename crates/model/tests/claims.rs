@@ -720,6 +720,25 @@ fn cases_are_for_one_claim() {
     assert!(matches!(verdict, Verdict::Broken { .. }), "{verdict:?}");
 }
 
+/// Two factors can be equal only where a value is chosen. This says nothing about the same
+/// factors elsewhere in the claim.
+#[test]
+fn factors_that_are_equal_under_a_condition() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut before = semantics.sequence();
+    let [a, b, factor] = [1, 2, 3].map(|number| value(&mut before, &x(number)));
+    let [of_a, of_b] = [&a, &b].map(|value| mul(value.clone(), factor.clone()));
+    let chosen = select(equal(a, b), of_b.clone(), of_a.clone());
+    let right = equal(of_a.clone(), chosen);
+    let wrong = equal(of_a, of_b);
+    let ask = |conclusion: &Expr| prove(&semantics, &[&before], &[], conclusion);
+    assert_eq!(ask(&right), Verdict::Proved);
+    let verdict = ask(&and_expr(right, wrong));
+    assert!(is_refuted(&verdict), "{verdict:?}");
+}
+
 /// Without any time, every question is for the other solver. If that one is Z3 with
 /// bits again, the verdict must be the same.
 #[test]
