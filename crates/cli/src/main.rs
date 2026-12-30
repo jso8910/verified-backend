@@ -1,10 +1,13 @@
 //! `vb list` prints the names of the public ISAs.
 //! `vb model <isa>` prints what the generators know about a target.
 //! `vb check-rules <isa> <file>` tests hand-written rules on random inputs.
-//! `vb work-list <isa> <file> [--json]` prints what the rules cover and what they do
-//! not.
+//! `vb find-operations <isa> [--seconds <limit>]` compares every instruction with every
+//! operation, and prints the matches as proved rules. The limit is for one proof.
+//! `vb work-list <isa> <file> [--seconds <limit>] [--json]` prints what the rules
+//! cover and what they do not. With a limit, it first does the same search.
 //! `vb prove <isa> <file> --seconds <limit>` decides for each rule whether it is
-//! correct for all inputs. The limit is for one rule.
+//! correct for all inputs. The limit is for the solver and one rule. After bits have
+//! used it up, whole numbers get it again, so a rule can take twice as long.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
@@ -46,7 +49,8 @@ use run::Options;
 const USAGE: &str = "usage: vb list\n       \
     vb model <isa>\n       \
     vb check-rules <isa> <file>\n       \
-    vb work-list <isa> <file> [--json]\n       \
+    vb find-operations <isa> [--seconds <limit>]\n       \
+    vb work-list <isa> <file> [--seconds <limit>] [--json]\n       \
     vb prove <isa> <file> --seconds <limit>\n       \
     vb prompt <isa> <entry>...\n       \
     vb mcp selection <isa> <run> --seconds <limit>\n       \
@@ -75,19 +79,9 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
         ["check-rules", isa, file] => scope.with_model(isa, question_limit, |model, _| {
             check_rules(model, &scope.read(file)?).map_err(|error| anyhow!("{file}: {error}"))
         }),
-        ["work-list", isa, file] => {
-            print_work_list(
-                scope,
-                isa,
-                file,
-                question_limit,
-                |list| Ok(list.to_string()),
-            )
-        }
+        ["work-list", isa, file] => print_work_list(scope, isa, file, question_limit, None, false),
         ["work-list", isa, file, "--json"] => {
-            print_work_list(scope, isa, file, question_limit, |list| {
-                Ok(serde_json::to_string_pretty(list)? + "\n")
-            })
+            print_work_list(scope, isa, file, question_limit, None, true)
         }
         ["prove", isa, file, "--seconds", limit] => {
             let limit = seconds(limit)?;
@@ -116,6 +110,27 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 writeln!(std::io::stdout(), "{}", machine.name)?;
             }
             Ok(())
+        }
+        ["find-operations", isa, options @ ..] => {
+            let limit = match options {
+                [] => search::LIMIT,
+                ["--seconds", limit] => seconds(limit)?,
+                _ => bail!("{}", usage()),
+            };
+            with_model_within(isa, question_limit, |model, _| {
+                let found =
+                    search::find(model, limit).map_err(|error| anyhow!("{isa}: {error}"))?;
+                write!(std::io::stdout(), "{found}")?;
+                Ok(())
+            })
+        }
+        ["work-list", isa, file, "--seconds", limit] => {
+            let limit = Some(seconds(limit)?);
+            print_work_list(scope, isa, file, question_limit, limit, false)
+        }
+        ["work-list", isa, file, "--seconds", limit, "--json"] => {
+            let limit = Some(seconds(limit)?);
+            print_work_list(scope, isa, file, question_limit, limit, true)
         }
         ["prompt", isa, entries @ ..] if !entries.is_empty() => {
             with_model_within(isa, question_limit, |model, _| {
@@ -189,12 +204,14 @@ fn are_names(arguments: &[&str]) -> bool {
     !arguments.is_empty() && arguments.iter().all(|a| !a.starts_with('-'))
 }
 
+/// Searches for single instructions first if there is a limit for each proof.
 fn print_work_list(
     scope: &Scope<'_>,
     isa: &str,
     file: &str,
     question_limit: Duration,
-    print: impl Fn(&WorkList) -> Result<String>,
+    limit: Option<Duration>,
+    is_json: bool,
 ) -> Result<()> {
     scope.with_model(isa, question_limit, |model, _| {
         let text = scope.read(file)?;
@@ -202,8 +219,17 @@ fn print_work_list(
             prover::mark(model, &mut rules, STACK_POINTER_LIMIT)?;
             work_list(model, &rules)
         });
-        let list = list.map_err(|error| anyhow!("{file}: {error}"))?;
-        std::io::stdout().write_all(print(&list)?.as_bytes())?;
+        let mut list = list.map_err(|error| anyhow!("{file}: {error}"))?;
+        if let Some(limit) = limit {
+            let found = search::find(model, limit);
+            let added = found.and_then(|found| found.add_to(model, &mut list));
+            added.map_err(|error| anyhow!("{isa}: {error}"))?;
+        }
+        let text = match is_json {
+            true => serde_json::to_string_pretty(&list)? + "\n",
+            false => list.to_string(),
+        };
+        std::io::stdout().write_all(text.as_bytes())?;
         Ok(())
     })
 }
@@ -341,7 +367,7 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
     let mut undecided = 0;
     for rule in &set.rules {
         let start = Instant::now();
-        let answer = prover::decide(model, rule, limit);
+        let answer = prover::decide(model, rule, None, limit);
         // The solver may know that a rule is right that random inputs hardly tested.
         let untested = match &answer {
             Ok(Decision {
@@ -356,20 +382,26 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
         let stack_pointer = stack_pointer.and_then(|decision| decision.stack_pointer.as_ref());
         let stack_pointer = match stack_pointer {
             None => String::new(),
-            Some(Answer::Proved) => "\n  its result may be in the stack pointer".into(),
-            Some(Answer::Wrong(reason) | Answer::Unsupported(reason)) => {
-                format!("\n  its result is never put in the stack pointer: {reason}")
+            Some((Answer::Proved, times)) => {
+                format!("\n  its result may be in the stack pointer, proved{times}")
             }
-            Some(Answer::Unknown(reason)) => {
+            Some((Answer::Wrong(reason) | Answer::Unsupported(reason), times)) => {
+                format!("\n  its result is never put in the stack pointer{times}: {reason}")
+            }
+            Some((Answer::Unknown(reason), times)) => {
                 undecided += 1;
-                format!("\n  not known whether its result may be in the stack pointer: {reason}")
+                format!(
+                    "\n  not known{times} whether its result may be in the stack pointer: {reason}"
+                )
             }
         };
-        let (kind, answer) = match answer.map(|decision| decision.answer) {
-            Ok(Answer::Proved) => (0, "proved".into()),
-            Ok(Answer::Wrong(example)) => (1, format!("wrong: {example}")),
-            Ok(Answer::Unknown(reason)) => (2, format!("unknown: {reason}")),
-            Ok(Answer::Unsupported(reason)) => (3, format!("unsupported: {reason}")),
+        let (kind, answer) = match answer {
+            Ok(Decision { answer, times, .. }) => match answer {
+                Answer::Proved => (0, format!("proved{times}")),
+                Answer::Wrong(example) => (1, format!("wrong{times}: {example}")),
+                Answer::Unknown(reason) => (2, format!("unknown{times}: {reason}")),
+                Answer::Unsupported(reason) => (3, format!("unsupported: {reason}")),
+            },
             Err(error) => (4, format!("error: {error}")),
         };
         counts[kind] += 1;

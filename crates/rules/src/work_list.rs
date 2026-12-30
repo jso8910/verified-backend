@@ -50,8 +50,43 @@ pub struct Entry {
     pub comment: String,
     /// Why it is not covered, if rules for it exist, or an example.
     pub problem: Option<String>,
+    /// What the search for single instructions says. `None` if it is not about this
+    /// entry, because only certain registers count.
+    pub search: Option<Search>,
+    /// Every pattern for any registers or constants for which one rule helps here.
+    #[serde(skip)]
+    pub served_by: Vec<String>,
     #[serde(skip)]
     root: Root,
+}
+
+/// Whether one instruction does the same as an operation. This says nothing about
+/// sequences.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Search {
+    pub state: SearchState,
+    /// Those that do it.
+    pub instructions: Vec<String>,
+    /// Those that do it only if some operand is a number in the program.
+    pub only_with_numbers: Vec<String>,
+    /// Those that may do it, but the prover did not decide. Another one can still be
+    /// found.
+    pub undecided: Vec<String>,
+    /// The same if some operand is a number in the program.
+    pub undecided_with_numbers: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchState {
+    #[default]
+    NotSearched,
+    Found,
+    /// Every single instruction was compared, and none does the same.
+    NothingFits,
+    /// The prover did not decide about some instructions, and no other one fits. This
+    /// is only about the search: an entry that rules cover stays covered.
+    Undecided,
 }
 
 /// What a rule has in common with every entry that it is for.
@@ -198,12 +233,15 @@ fn related(comparison: Comparison) -> [Comparison; 4] {
     ]
 }
 
+/// The same as operations, each once.
+fn related_operations(comparison: Comparison) -> impl Iterator<Item = Operation> {
+    let all: BTreeSet<_> = related(comparison).into();
+    all.into_iter().map(Operation::Compare)
+}
+
 /// Which comparisons an entry for a branch or a `select` is about.
 fn one_is_enough(comparison: Comparison) -> String {
-    let all: BTreeSet<_> = related(comparison).into_iter().collect();
-    let names = all
-        .into_iter()
-        .map(|c| format!("`{}`", Operation::Compare(c).name()));
+    let names = related_operations(comparison).map(|o| format!("`{}`", o.name()));
     let names: Vec<_> = names.collect();
     format!(
         "For {}. A rule for one of them is enough.",
@@ -266,6 +304,23 @@ impl Need {
         }
     }
 
+    /// What the pattern of a rule that helps can look like.
+    fn patterns(&self) -> Vec<String> {
+        let related = |wanted: &Comparison, before: &str, after: &str| {
+            related_operations(*wanted)
+                .map(|comparison| format!("({before} {} {after})", general(comparison)))
+                .collect()
+        };
+        match self {
+            Self::Constant => vec!["(value #c)".into()],
+            Self::Symbol => vec!["(value @s)".into()],
+            Self::Operation(operation) => vec![general(*operation)],
+            Self::Select(wanted) => related(wanted, "select", "$c $d"),
+            Self::Branch(wanted) => related(wanted, "branch", "@l"),
+            Self::Frame(_) => vec![],
+        }
+    }
+
     fn root(&self) -> Root {
         let operation = |operation| Root::new(operation, None);
         match self {
@@ -287,9 +342,8 @@ impl Need {
         let register = |index| Tree::Value(Register::Virtual(index));
         let registers = |count: usize| (0..count as u32).map(register);
         let compared = |wanted: &Comparison| {
-            let all = related(*wanted).into_iter().collect::<BTreeSet<_>>();
-            let all = all.into_iter().map(Operation::Compare);
-            all.map(|comparison| Tree::operation(comparison, [register(8), register(9)]))
+            related_operations(*wanted)
+                .map(|comparison| Tree::operation(comparison, [register(8), register(9)]))
         };
         match self {
             Self::Constant => vec![Tree::unknown(0)],
@@ -350,6 +404,7 @@ impl Wants<'_> {
     }
 
     fn add(&mut self, section: Section, need: Need, name: &str, pattern: &str, comment: &str) {
+        let served_by = need.patterns();
         self.wanted.push(Wanted {
             entry: Entry {
                 root: need.root(),
@@ -360,6 +415,8 @@ impl Wants<'_> {
                 pattern: pattern.into(),
                 comment: comment.into(),
                 problem: None,
+                search: (section != Section::Frame).then(Search::default),
+                served_by,
             },
             need,
         });
@@ -1061,7 +1118,8 @@ pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList
     }
 }
 
-/// Why there is no list that says for sure what the rules cover.
+/// Why there is no list that says for sure what the rules cover, or why nobody can use
+/// the text of some rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoList {
     /// The time for a question to the solver ran out. This says nothing about the rules.
@@ -1078,6 +1136,14 @@ impl From<Failure> for NoList {
         match failure.is_late {
             true => Self::NoAnswer(failure.error),
             false => Self::Failed(failure.error),
+        }
+    }
+}
+
+impl From<NoList> for String {
+    fn from(why: NoList) -> Self {
+        match why {
+            NoList::NoAnswer(error) | NoList::Failed(error) | NoList::Refused(error) => error,
         }
     }
 }
@@ -1128,7 +1194,13 @@ impl WorkList {
         warnings.extend(undecided);
         let forms = model.syntax.forms.iter().enumerate();
         let instructions = forms.filter_map(|(index, form)| {
-            let reason = unusable(model, index);
+            let reason = match unusable(model, index) {
+                Ok(reason) => reason,
+                Err(error) => {
+                    let error = format!("{}: {error}", form.form.name);
+                    return Some(Err(compiler.fail(Failure::about_target(error))));
+                }
+            };
             let pairs = form.distinct.iter();
             let mut care = pairs.filter_map(|pair| unequal_inputs(model, index, *pair));
             let mut care = Vec::from_iter(care.next());
@@ -1140,17 +1212,17 @@ impl WorkList {
                     cases.join(", or if ")
                 ));
             }
-            Some(Instruction {
+            Some(Ok(Instruction {
                 name: form.form.name.clone(),
                 is_usable: reason.is_none(),
                 reason: reason.or((!care.is_empty()).then(|| care.join(". Also, ")))?,
-            })
+            }))
         });
         Ok(Self {
             isa: model.machine.name.clone(),
             entries,
             warnings,
-            instructions: instructions.collect(),
+            instructions: instructions.collect::<Result<_, String>>()?,
             refused: None,
         })
     }
@@ -1158,6 +1230,68 @@ impl WorkList {
     /// Entries for which the compiler would fail.
     pub fn errors(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|entry| entry.is_error())
+    }
+}
+
+impl WorkList {
+    /// What single instructions can do for the entries that are not covered.
+    fn show_search(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let open = self.entries.iter().filter(|e| e.state != State::Covered);
+        let open = open.filter_map(|entry| Some((entry, entry.search.as_ref()?)));
+        let open: Vec<_> = open.collect();
+        for (state, title) in [
+            (
+                SearchState::Found,
+                "One instruction can do these, but constants only if they fit into it",
+            ),
+            (
+                SearchState::NothingFits,
+                "No single instruction does the same as these for any registers, but sequences were not \
+                 tried",
+            ),
+            (
+                SearchState::NotSearched,
+                "Not searched for a single instruction, which needs `--seconds LIMIT`",
+            ),
+        ] {
+            let entries = open.iter().filter(|(_, search)| search.state == state);
+            let entries = entries.map(|(entry, search)| {
+                with_instructions(entry, &search.instructions, &search.only_with_numbers)
+            });
+            let entries: Vec<_> = entries.collect();
+            if !entries.is_empty() {
+                writeln!(f, "\n{title}: {}.", entries.join(", "))?;
+            }
+        }
+        // Also at entries that are covered, or for which another instruction was found.
+        let searched = self.entries.iter().filter_map(|entry| {
+            let search = entry.search.as_ref()?;
+            let (all, some) = (&search.undecided, &search.undecided_with_numbers);
+            let is_empty = all.is_empty() && some.is_empty();
+            (!is_empty).then(|| with_instructions(entry, all, some))
+        });
+        let undecided: Vec<_> = searched.collect();
+        if !undecided.is_empty() {
+            let title =
+                "Undecided: the prover did not decide whether these instructions can do these";
+            writeln!(f, "\n{title}: {}.", undecided.join(", "))?;
+        }
+        Ok(())
+    }
+}
+
+/// The name of an entry with instructions for any registers, and with those that need
+/// a number.
+fn with_instructions(entry: &Entry, all: &[String], some: &[String]) -> String {
+    let some = match some.is_empty() {
+        true => String::new(),
+        false => format!("with a number: {}", some.join(", ")),
+    };
+    let parts = [all.join(", "), some];
+    let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    match parts.is_empty() {
+        true => entry.name.clone(),
+        false => format!("{} ({})", entry.name, parts.join(", ")),
     }
 }
 
@@ -1211,6 +1345,7 @@ impl fmt::Display for WorkList {
                 writeln!(f, "  {}: {problem}.", entry.name)?;
             }
         }
+        self.show_search(f)?;
         let is_covered = |entry: &&Entry| entry.state == State::Covered;
         let covered = self.entries.iter().filter(is_covered);
         let covered: Vec<_> = covered.map(|entry| &*entry.name).collect();

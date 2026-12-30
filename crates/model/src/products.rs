@@ -17,20 +17,27 @@ use crate::context::{negate, visit};
 pub struct Shared {
     pub definitions: Vec<Definition>,
     pub conclusion: Expr,
+    /// The facts, with the same names.
+    pub facts: Vec<Expr>,
     /// The definitions of the new names. Without them, the claim is about any
     /// products.
     products: Vec<BitWord>,
 }
 
 impl Shared {
-    /// `None` if the claim has no products. `are_equal` gets some conditions and two
-    /// expressions. It must only say yes if these have the same value in every
-    /// state that the claim is about and in which all the conditions are true.
+    /// `None` if the claim has no products. `facts` are true in every state, and say
+    /// how products of the claim are related, which their names alone do not.
+    ///
+    /// `are_equal` gets the definitions so far, also those of products, some
+    /// conditions, and two expressions. It must only say yes if these have the same
+    /// value in every state that the claim is about and in which all the conditions
+    /// are true.
     pub fn new(
         definitions: &[Definition],
         conclusion: &Expr,
+        facts: &[Expr],
         new_name: impl FnMut() -> BitWord,
-        are_equal: impl FnMut(&[Expr], &Expr, &Expr) -> bool,
+        are_equal: impl FnMut(&[Definition], &[Expr], &Expr, &Expr) -> bool,
     ) -> Option<Self> {
         let mut sharing = Sharing {
             known: vec![],
@@ -46,9 +53,15 @@ impl Shared {
             sharing.definitions.push(Definition { name, value });
         }
         let conclusion = sharing.share(conclusion.clone());
-        (!sharing.known.is_empty()).then(|| Self {
+        if sharing.known.is_empty() {
+            return None;
+        }
+        let facts = facts.iter().map(|fact| sharing.share(fact.clone()));
+        let facts = facts.collect();
+        Some(Self {
             definitions: sharing.definitions,
             conclusion,
+            facts,
             products: sharing.known.into_iter().map(|(_, name)| name).collect(),
         })
     }
@@ -84,7 +97,11 @@ struct Sharing<N, F> {
     are_equal: F,
 }
 
-impl<N: FnMut() -> BitWord, F: FnMut(&[Expr], &Expr, &Expr) -> bool> Sharing<N, F> {
+impl<N, F> Sharing<N, F>
+where
+    N: FnMut() -> BitWord,
+    F: FnMut(&[Definition], &[Expr], &Expr, &Expr) -> bool,
+{
     fn share(&mut self, expr: Expr) -> Expr {
         if !is_there(&expr) {
             return expr;
@@ -135,7 +152,7 @@ impl<N: FnMut() -> BitWord, F: FnMut(&[Expr], &Expr, &Expr) -> bool> Sharing<N, 
 
     fn are_both_equal(&mut self, ours: [&Expr; 2], theirs: [&Expr; 2]) -> bool {
         let mut pairs = ours.into_iter().zip(theirs);
-        pairs.all(|(a, b)| a == b || (self.are_equal)(&self.path, a, b))
+        pairs.all(|(a, b)| a == b || (self.are_equal)(&self.definitions, &self.path, a, b))
     }
 }
 
@@ -185,7 +202,7 @@ fn operands(expr: &Expr) -> Option<Operands<'_>> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::{collections::BTreeSet, slice};
 
     use isa_spec::{
         claim::Defined,
@@ -265,8 +282,13 @@ mod tests {
             mul(Definition::read(name, 32), mul(a.clone(), c.clone())),
             add(
                 unsigned_remainder(a.clone(), c.clone()),
-                add(unsigned_divide(a.clone(), c), mul(a, b)),
+                add(unsigned_divide(a.clone(), c.clone()), mul(a.clone(), b)),
             ),
+        );
+        // It shares some of its products with the claim.
+        let fact = add(
+            mul(c.clone(), a.clone()),
+            unsigned_divide(Definition::read(name, 32), add(a, c)),
         );
         let mut counts = BTreeSet::new();
         for seed in 0..500 {
@@ -276,22 +298,28 @@ mod tests {
                 let defined = Defined::new(&state, definitions, order).unwrap();
                 evaluate_with_endianness(expr, &defined, order).ok()
             };
-            let expected = calculate(&definitions, &conclusion).unwrap();
+            let expected = [&conclusion, &fact].map(|expr| calculate(&definitions, expr).unwrap());
             // This state finds registers by number alone.
             let mut next = 100;
             let new_name = || {
                 next += 1;
                 BitWord::new(next, NAMES)
             };
-            let shared = Shared::new(&definitions, &conclusion, new_name, |path, a, b| {
-                let holds =
-                    |expr: &Expr| calculate(&definitions, expr) == Some(BitWord::bool(true));
-                // Names of products have no value here, so nothing is known.
-                let values = [a, b].map(|expr| calculate(&definitions, expr));
-                !path.iter().all(holds) || values[0].is_some() && values[0] == values[1]
-            });
+            let are_equal = |known: &[Definition], path: &[Expr], a: &Expr, b: &Expr| {
+                let holds = |expr: &Expr| calculate(known, expr) == Some(BitWord::bool(true));
+                let [a, b] = [a, b].map(|expr| calculate(known, expr).unwrap());
+                !path.iter().all(holds) || a == b
+            };
+            let shared = Shared::new(
+                &definitions,
+                &conclusion,
+                slice::from_ref(&fact),
+                new_name,
+                are_equal,
+            );
             let shared = shared.unwrap();
-            let actual = calculate(&shared.definitions, &shared.conclusion).unwrap();
+            let shared_exprs = [&shared.conclusion, &shared.facts[0]];
+            let actual = shared_exprs.map(|expr| calculate(&shared.definitions, expr).unwrap());
             assert_eq!(actual, expected, "{seed}");
             counts.insert(shared.products.len());
             assert!(shared.without_products().len() == 1);

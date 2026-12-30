@@ -1861,7 +1861,17 @@ fn splits_a_file_into_its_rules() {
             ];
             assert_eq!(ends, [true, false], "{part}");
         }
-        assert!(RuleSet::split(model, "select x\n  (add $a $b)").is_err());
+        // Nobody can read the first. The second writes no result.
+        let add =
+            |result: &str| format!("select x\n  (add $a $b)\n  ADD rd={result} ra=$a rb=$b\n");
+        for wrong in [
+            "select x\n  (add $a $b)",
+            &add("$c"),
+            &add("$dst").repeat(2),
+        ] {
+            let error = RuleSet::split(model, wrong).unwrap_err();
+            assert!(matches!(error, NoList::Refused(_)), "{error:?}");
+        }
         assert_eq!(RuleSet::split(model, "; nothing\n").unwrap().len(), 0);
     });
 }

@@ -65,7 +65,7 @@ fn main() -> ExitCode {
             crashes();
             core_dumps_and_signals();
             generated_files();
-            runs_with_agents();
+            commands_without_protected_output();
             e2e();
             tracked_files();
             match check_tracked(&repository(), unseen::WARNING_NAMES) {
@@ -746,9 +746,9 @@ fn generated_files() {
     fs::remove_dir(&scratch).unwrap();
 }
 
-/// The commands for agents refuse a marked target, also with details: they print no
-/// facts, start no program and write no files.
-fn runs_with_agents() {
+/// The commands for agents and the search refuse a marked target, also with details:
+/// they print no facts, start no program and write no files.
+fn commands_without_protected_output() {
     let scratch = scratch("agents");
     let logs = scratch.join("logs");
     let (program, started) = (scratch.join("claude"), scratch.join("started"));
@@ -763,7 +763,17 @@ fn runs_with_agents() {
     let mcp = ["mcp", "selection", NAME, "unseen-test", "--seconds", "1"];
     let refusal = "this command has no protected output workflow";
     let warning = unseen::warning(TARGETS[0].warning_name);
-    for arguments in [&["prompt", NAME, "add"][..], &mcp, &run] {
+    let search = ["find-operations", NAME, "--seconds", "1"];
+    let list = ["work-list", NAME, CORRECT, "--seconds", "1", "--json"];
+    for arguments in [
+        &["prompt", NAME, "add"][..],
+        &mcp,
+        &run,
+        &search[..2],
+        &search,
+        &list[..5],
+        &list,
+    ] {
         let command = |options: &[&str]| {
             let mut command = test_command(&[options, arguments].concat());
             command.current_dir(&scratch).env("VB_RUNS", &logs);

@@ -14,7 +14,7 @@ pub fn usage() -> String {
          --claude <program> --claude-version <version> --model <name>\n           \
          --budget <weighted tokens> --entry-limit <weighted tokens> --agents <number>\n           \
          --group-size <entries> --attempts <number>\n           \
-         --stuck-seconds <time> --stop-seconds <time> --seconds <limit for a proof>\n           \
+         --stuck-seconds <time> --stop-seconds <time> --seconds <limit for each way to prove a rule>\n           \
          [--entries <entry>...]"
     )
 }

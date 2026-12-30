@@ -48,7 +48,7 @@ before the command runs.
 
 Only the read-only forms of `model`, `check-rules`, `work-list`, and `prove`
 can open a marked target. New commands start in the public dispatcher.
-`prompt`, `mcp` and `run` refuse it, so no agent gets anything about it.
+`prompt`, `mcp` and `run` refuse it, so no agent gets anything about it. `find-operations` and `work-list` with `--seconds` refuse it too, until somebody has checked what they print and store.
 `generate` refuses a request that includes a marked target before it writes
 any files. The public end-to-end script builds `vb` and then refuses marked
 targets before it compares models, builds LLVM, or runs tests. Errors of this
@@ -93,7 +93,7 @@ A compiler with a mistake can need all memory of the computer, and then Linux ma
 
 - **Each program that a test starts** gets at most 4 GB of data and a time limit: 120 seconds for a compiler or linker, and 60 seconds for a compiled program. If it needs more, the test fails and names the program and its files. `run_limited` in `crates/cli/tests/mc/tools.rs` does this. Our simulator is part of the test and has a limit of 500 million instructions instead.
 - **`scripts/heavy.sh COMMAND`** runs a heavy command. Two of them run at once, for all worktrees together, and the others wait. Each has 8 GB for all its processes, and 4 GB for each of them. If it needs more, Linux ends a process of this command and nothing else.
-- `scripts/e2e.sh ISA mc`, `scripts/build-llvm.sh` and `scripts/check-c-tests.sh` use it themselves. Start other long commands with it by hand, such as all of `cargo test`, or `vb prove` for all rules, because the solver runs inside those programs.
+- `scripts/e2e.sh ISA mc`, `scripts/build-llvm.sh` and `scripts/check-c-tests.sh` use it themselves. Start other long commands with it by hand, such as all of `cargo test`, or `vb prove` for all rules, because the solver runs inside those programs. A rule that stays undecided can take [twice its limit](prover.md#bits-first-then-whole-numbers).
 - **With `VB_FIRST=1`,** a command that a merge waits for goes before all others that wait for a normal place, also if it has `VB_SMALL=1` too. It does not stop one that already runs.
 - **`heavy.sh` prints the time twice:** when a command begins to wait, and when it starts.
 - **`scripts/quiet.sh LOG scripts/heavy.sh COMMAND`** writes all output to the file `LOG`, and prints one line with the number of tests if all is well. Otherwise, it also prints the errors.
