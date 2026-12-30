@@ -279,8 +279,9 @@ Some correct rules stay unknown, because the first question, in which [products]
 
 - **`vb prove` writes it.** A rule is proved again only if it, or something in the first line, has changed, or if it had no complete answer. `--again` repeats all proofs. If an answer then contradicts the stored one, that is an error: the prover has a mistake, or somebody has changed the file by hand.
 - **Everything is written at once,** into a new file that then replaces the old one. If the program is killed, the whole old file or the whole new one is there.
-- **The times are only printed,** with the median, the slowest ten and the total of all rules that ran.
+- **The times are only printed,** with the method that worked, the median, the slowest ten and the total of all rules that ran.
 - **`vb generate` compares the hashes,** and never asks the prover. It refuses a file that is not exactly as the tool writes it, and every rule without a valid proof or [not from a run](decisions.md#a-run-uses-only-its-own-rules). The error names the rules and the reason. `--allow-unproved` and `--allow-hand-written` are for tests, and the generated code then names these rules. Each allows one thing, so a hand-written rule without a proof needs both.
+- **`bits` or `whole-numbers` comes from the prover.** It is `whole-numbers` if they answered at least one question about the rule. The line has one word for this. If the rule was proved in one way and "may be in the stack pointer" in the other, no word is right, so `vb prove` stops with an error and stores nothing. This has never happened: only `select` rules get the second question, and [whole numbers cannot prove those yet](#bits-first-then-whole-numbers).
 - **"No" and "no answer" about the stack pointer are different.** `not-sp` is proved. `sp-unknown` means that the time ran out. The compiler puts the result there in neither case, but only the second one can change with more time or an easier proof. `rules::stack_pointer::StackPointer` has both, and [the work list](work-list.md) says at an open entry if a rule matches that only lacks this answer.
 - **`cargo test` compares the hashes of all rules,** and repeats four proofs of each ISA. If only the first line of a file is out of date, it says so and passes. `cargo test -p cli --test proofs -- --ignored` then fails. It is for the check before a merge.
 - **Proved rules of a run** go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
@@ -298,8 +299,10 @@ If something is missing in this list, an old proof would count for a new questio
 | Registers, constants such as `x0`, stack alignment, relocations | `Abi`, from the crate of the ISA | `abi`: the `Abi` that the proof used. Its source code is in `isa`. |
 | Which ABI belongs to an ISA | `targets` in `crates/cli/src/lib.rs`, in no crate of an ISA | `abi`, because it is made from the value and not from the source code |
 | What the tool derives from both, such as implicit writes | `crates/model` | `prover` |
-| What operations mean, which registers LLVM can choose, conditions, the steps of the stack pointer, the check of rules, random inputs with their seed and number | `crates/rules` | `prover` |
-| The claims, and how an answer is made | `crates/prover` | `prover` |
+| What operations mean, which registers LLVM can choose, also for a value that an instruction changes, conditions, the steps of the stack pointer, the check of rules, random inputs with their seed and number | `crates/rules` | `prover` |
+| The claims, and how an answer is made: [with bits, then with whole numbers](#bits-first-then-whole-numbers), and [the fact about division](#the-fact-about-division) | `crates/prover` | `prover` |
+| Whether bits or whole numbers proved the rule | `Times::method` | Its line. `vb prove` chooses no method. |
+| [Whether the result may be in the stack pointer](#the-stack-pointer-between-two-instructions) | `prover::stack_pointer` | Its line. The question is about the same rule, so the same hashes cover it. |
 | How an answer becomes a line of the file | `crates/proofs` | `prover` |
 | What expressions mean, their translation for Z3, the evaluator, the options of Z3 | `isa-spec`, which all ISAs share | `prover` |
 | The form of an ABI | `isa-abi`, which all ISAs share | `prover` |
@@ -315,6 +318,7 @@ These can change without making a proof invalid, for these reasons:
 | Other rules, and their order | A proof is about one rule alone |
 | Another ISA | It has a crate of its own. All toy ISAs share one, so a change of one of them counts for all. |
 | Tests of the crates above in `tests/` | No proof runs them |
+| Which rules become pseudo-instructions, and which registers are marked as dead | No proof asks. The generator uses both. The code is in `crates/rules`, so a change of it makes proofs invalid anyway. |
 | `crates/emit` and the C++ templates | They are the reason why the [assumptions](#what-a-proof-assumes) hold, and are [trusted](trust.md). A change there needs a look at the assumptions, not a new proof. |
 
 These are covered by no hash, and trusted:
