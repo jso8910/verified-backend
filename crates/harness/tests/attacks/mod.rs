@@ -396,3 +396,103 @@ fn names_with_instructions_or_control_characters() {
     let run = resume(model, &folder);
     assert_eq!(finished(model, &run, &folder), ["add"]);
 }
+
+/// Other agents see which rules a submission wanted to replace. So these count for its
+/// size.
+#[test]
+fn a_long_list_of_replaced_rules_is_refused() {
+    let model = model("toymin");
+    let folder = folder("many-replaced");
+    let run = start_alone(model, &folder);
+    let try_with = |name: &str, count: u64| {
+        let ids = (0..count).map(|number| json!({ "name": name, "number": number }));
+        let arguments = json!({ "rules": ADD, "replaces": ids.collect::<Vec<_>>() });
+        let answer = run.call_json("a", "submit_rule", &arguments);
+        (answer.is_err(), limit(&folder))
+    };
+    let too_long = (true, Some(Limit::SubmissionBytes));
+    assert_eq!(try_with(&"x".repeat(40), 1_700), too_long);
+    assert_eq!(try_with(&"x".repeat(70_000), 1), too_long);
+    assert!(entry(&run, "`add`").attempts.is_empty());
+    assert_eq!(try_with("x", 100), (false, None));
+    // Exactly at the limit, it is only refused for another reason.
+    let most = settings().submission_bytes - ADD.len();
+    assert_eq!(try_with(&"x".repeat(most), 1), (false, None));
+    assert_eq!(try_with(&"x".repeat(most + 1), 1), too_long);
+    assert!(names(&run).is_empty());
+}
+
+/// The log keeps what a call says. So a call that is too long must not get there, not
+/// even if nobody can read it, and also not as the name of a tool.
+#[test]
+fn a_huge_call_leaves_only_a_short_line() {
+    let model = model("toymin");
+    let folder = folder("huge-calls");
+    let run = start_alone(model, &folder);
+    let long = "x".repeat(3 << 20);
+    let id = json!({ "name": long, "number": 1 });
+    for (tool, arguments) in [
+        ("work_list", json!({ "entry": long })),
+        ("work_list", json!({ "section": long })),
+        ("work_list", json!({ &*long: 1 })),
+        ("find_instructions", json!({ "name": long })),
+        (
+            "find_instructions",
+            json!({ "changes": vec!["x"; 1 << 20] }),
+        ),
+        ("remove_rule", json!({ "rule": id })),
+        ("submit_rule", json!({ "rules": SUB, "replaces": [id] })),
+        (
+            "report_problem",
+            json!({ "kind": "general", "entry": long, "text": "x" }),
+        ),
+        ("report_problem", json!([[long]])),
+        (&*long, json!({})),
+    ] {
+        let before = fs::metadata(log(&folder)).unwrap().len();
+        let error = run.call_json("a", tool, &arguments).unwrap_err();
+        assert!(error.contains("at most 131072 are allowed"), "{error:.200}");
+        assert_eq!(limit(&folder), Some(Limit::CallBytes));
+        let is_change = ["submit_rule", "remove_rule"].contains(&tool);
+        assert_eq!(!reasons(&folder).is_empty(), is_change);
+        assert!(fs::metadata(log(&folder)).unwrap().len() < before + 500);
+    }
+    // Exactly at the limit, somebody reads it.
+    let length = |name: &str| json!({ "entry": name }).to_string().len() + "work_list".len();
+    let most = settings().call_bytes - length("");
+    for (count, is_over) in [(most, false), (most + 1, true)] {
+        let arguments = json!({ "entry": "x".repeat(count) });
+        run.call_json("a", "work_list", &arguments).unwrap_err();
+        assert_eq!(limit(&folder).is_some(), is_over);
+    }
+    drop(run);
+    assert!(names(&resume(model, &folder)).is_empty());
+}
+
+/// An agent could submit so much for an entry that nobody could read its details any more.
+#[test]
+fn many_long_submissions_hide_nothing() {
+    let model = model("toymin");
+    let folder = folder("long-submissions");
+    let run = start_alone(model, &folder);
+    let submitted = |index: usize| format!("{WRONG}\n  ; {index}\n  ; {}", "é".repeat(20_000));
+    // The comment at the end is not a part of the rule, but of the submission.
+    for index in 0..12 {
+        assert_refused(&run, &submitted(index));
+    }
+    let details = entry(&run, "`or`");
+    let shown = details.attempts.len();
+    assert_eq!((shown, details.attempts_left_out), (4, 8));
+    for (attempt, index) in details.attempts.iter().zip(12 - shown..) {
+        assert_eq!(attempt.rules, submitted(index));
+    }
+    // A newer short one takes the place of a long one only if it does not fit beside it.
+    assert_refused(&run, WRONG);
+    let details = entry(&run, "`or`");
+    assert_eq!((details.attempts.len(), details.attempts_left_out), (5, 8));
+    assert_eq!(details.attempts.last().unwrap().rules, WRONG);
+    assert_eq!(entry(&run, "`and`").attempts_left_out, 0);
+    drop(run);
+    let details = entry(&resume(model, &folder), "`or`");
+    assert_eq!((details.attempts.len(), details.attempts_left_out), (5, 8));
+}

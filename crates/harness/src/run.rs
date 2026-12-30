@@ -27,7 +27,7 @@ use crate::{
     },
     review::{differences, endless, missing, no_list, objections, review},
     tools::{
-        Answer, Attempt, Call, Changed, CheckArguments, Checked, CurrentRule, EntryDetails,
+        self, Answer, Attempt, Call, Changed, CheckArguments, Checked, CurrentRule, EntryDetails,
         FindInstructionsArguments, ForOthers, Overview, ProblemKind, ReportProblemArguments,
         Reported, RuleId, RuleResult, SubmitRuleArguments, WorkListArguments,
     },
@@ -52,6 +52,10 @@ pub struct Settings {
     pub stack_pointer_limit: Duration,
     /// How many instructions `find_instructions` shows with their full meaning.
     pub full_matches: usize,
+    /// How long all arguments of one call can be together, with the name of the tool.
+    pub call_bytes: usize,
+    /// How long the earlier submissions can be that `work_list` shows for an entry.
+    pub attempts_characters: usize,
     /// How long the text of the rules in one submission can be.
     pub submission_bytes: usize,
     /// How many rules one submission can have. Each can use the whole time of the solver.
@@ -67,6 +71,8 @@ impl Settings {
             proof_limit,
             stack_pointer_limit: STACK_POINTER_LIMIT,
             full_matches: 20,
+            call_bytes: 128 << 10,
+            attempts_characters: 100_000,
             submission_bytes: 64 << 10,
             submission_rules: 50,
             report_characters: 10_000,
@@ -303,10 +309,21 @@ impl<'m> Run<'m> {
 
     /// Answers a call in JSON. The error is for the agent, too.
     pub fn call_json(&self, agent: &str, tool: &str, arguments: &Value) -> Result<Answer, String> {
+        let length = tool.len() + arguments.to_string().len();
+        let most = self.settings.call_bytes;
+        if length > most {
+            let error = format!(
+                "the arguments of this call have {length} bytes, and at most {most} are allowed. \
+                 Nothing was read"
+            );
+            // Nobody knows whether this is the name of a tool, so it can be long, too.
+            let tool = tool.chars().take(100).collect::<String>();
+            return Err(self.refuse(agent, &tool, Limit::CallBytes, error)?);
+        }
         match Call::read(tool, arguments) {
             Ok(call) => self.call(agent, call),
             Err(error) => {
-                let is_change = matches!(tool, "submit_rule" | "remove_rule");
+                let is_change = tools::is_change(tool);
                 self.state()?.log.append(Event::Malformed {
                     agent: agent.into(),
                     tool: tool.into(),
@@ -328,15 +345,7 @@ impl<'m> Run<'m> {
         let _running = match allowed {
             Ok(running) => running,
             Err((limit, error)) => {
-                let refused = call.is_change().then_some(Reason::Limit);
-                self.state()?.log.append(Event::Refused {
-                    agent: agent.into(),
-                    tool: call.tool().into(),
-                    error: error.clone(),
-                    refused: refused.into_iter().collect(),
-                    limit,
-                })?;
-                return Err(error);
+                return Err(self.refuse(agent, call.tool(), limit, error)?);
             }
         };
         let event = Event::Called {
@@ -407,20 +416,46 @@ impl<'m> Run<'m> {
         answer
     }
 
-    /// Refuses a text that is too long. The log does not get it either.
+    /// Writes that a call is over a limit, without its text. Returns the error for the
+    /// agent.
+    fn refuse(
+        &self,
+        agent: &str,
+        tool: &str,
+        limit: Limit,
+        error: String,
+    ) -> Result<String, String> {
+        let refused = tools::is_change(tool).then_some(Reason::Limit);
+        self.state()?.log.append(Event::Refused {
+            agent: agent.into(),
+            tool: tool.into(),
+            error: error.clone(),
+            refused: refused.into_iter().collect(),
+            limit,
+        })?;
+        Ok(error)
+    }
+
+    /// Refuses a text that is too long. The log does not get it either. The rules that a
+    /// submission replaces are a part of it: other agents see them, too.
     fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
+        let submission = |length| {
+            let most = self.settings.submission_bytes;
+            let advice = "Submit it in parts";
+            (
+                Limit::SubmissionBytes,
+                "submission",
+                "bytes",
+                length,
+                most,
+                advice,
+            )
+        };
         let (limit, what, unit, length, most, advice) = match call {
-            Call::Check(CheckArguments { rules })
-            | Call::SubmitRule(SubmitRuleArguments { rules, .. }) => {
-                let most = self.settings.submission_bytes;
-                (
-                    Limit::SubmissionBytes,
-                    "submission",
-                    "bytes",
-                    rules.len(),
-                    most,
-                    "Submit it in parts",
-                )
+            Call::Check(CheckArguments { rules }) => submission(rules.len()),
+            Call::SubmitRule(SubmitRuleArguments { rules, replaces }) => {
+                let replaced = replaces.iter().map(|id| id.name.len());
+                submission(rules.len() + replaced.sum::<usize>())
             }
             Call::ReportProblem(arguments) => {
                 let most = self.settings.report_characters;
@@ -560,10 +595,13 @@ impl<'m> Run<'m> {
             let rules = state.rules.views().filter(|view| entry.is_for(view.rule));
             let submissions = state.history.submissions.values();
             let attempts = submissions.filter(|submission| submission.entries.contains(&name));
+            let all: Vec<_> = attempts.map(Submission::show).collect();
+            let attempts = newest(&all, self.settings.attempts_characters);
             return Ok(Answer::Entry(Box::new(EntryDetails {
                 entry: entry.clone(),
                 rules: rules.map(current).collect(),
-                attempts: attempts.map(Submission::show).collect(),
+                attempts_left_out: all.len() - attempts.len(),
+                attempts: attempts.to_vec(),
             })));
         }
         let entries = entries.filter(|entry| arguments.section.is_none_or(|s| s == entry.section));
@@ -1180,6 +1218,18 @@ impl History {
             _ => {}
         }
     }
+}
+
+/// The newest attempts that have at most this many characters together, as JSON.
+fn newest(attempts: &[Attempt], most: usize) -> &[Attempt] {
+    let mut left = most;
+    let fits = attempts.iter().rev().take_while(|attempt| {
+        let text = serde_json::to_string(attempt).expect("the log could write it");
+        let rest = left.checked_sub(text.chars().count());
+        left = rest.unwrap_or(0);
+        rest.is_some()
+    });
+    &attempts[attempts.len() - fits.count()..]
 }
 
 impl Submission {
