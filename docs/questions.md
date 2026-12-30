@@ -40,4 +40,22 @@ What should the refusal say there?
 - **b:** also a new sentence: "Without it, the submission is still refused, for the other reasons."
 - **c:** the sentence of Q272, although it is slightly wrong there.
 
-The next one is Q276.
+### Q276: details of proofs with unknown values and cases
+
+**Waits for it:** the merge of the second piece of [the proof steps](harnesses.md#intermediate-steps). No run waits for it. The writer chose these details. A reviewer checked each in the code (branch `proof-unknown`, commit 9645dd29) and found none that can prove a wrong rule. The review itself still goes on.
+
+1. **Four restrictions.** Each only refuses something, and the answer names the reason:
+   - no case inside a case
+   - `fact`, and steps that are for all cases, stand above the first `case`
+   - no `unknown` and no `case` inside a `fact`
+   - An instruction can have a requirement, such as "the divisor is not 0", which must be shown before its result means anything. If the condition of a case is about the result of an instruction, no case helps to show requirements.
+   - **a (recommended):** keep them, until an agent in a run really needs more.
+   - **b:** build cases inside cases now too.
+2. **With an unknown value, the built-in fact about division is not used by itself.** The question without steps still has it, and an agent can name it with `use` (Q260, not built yet).
+   - **a (recommended):** so. [The form](harnesses.md#intermediate-steps) says that only the agent's facts are known about an unknown value.
+   - **b:** always add it. It is true, but it can make the solver slower.
+3. **A plain number is never replaced by an unknown value.** The form says that a part is replaced "wherever the solver shows that it is equal", so this differs from its text.
+   - **a (recommended):** numbers stay. The solver then knows more, and only true things, so it can prove more and nothing wrong. A number can also be the number of a register, which must not be replaced.
+   - **b:** replace numbers too, as the text says.
+
+The next one is Q277.
