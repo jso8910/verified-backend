@@ -270,7 +270,7 @@ pub fn refuse_lost_access(
     form: usize,
     chosen: &[Option<u64>],
 ) -> Result<(), String> {
-    let context = Context::new(model.machine, model.abi);
+    let context = Context::new(model.machine, model.abi, model.question_limit);
     conditions(&context, &model.syntax.forms[form], chosen).map(|_| ())
 }
 
@@ -292,7 +292,7 @@ mod tests {
     fn every_way_to_lose_an_access_is_found() {
         let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let context = Context::new(&machine, &abi);
+        let context = Context::new(&machine, &abi, model.question_limit);
         let mut forms = model.syntax.forms.iter();
         let add = forms.find(|form| form.form.name == "ADD").unwrap();
         let x = |field| read_register_field(field, 32);

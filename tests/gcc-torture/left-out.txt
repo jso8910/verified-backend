@@ -87,7 +87,7 @@ It needs an operating system, for `mmap`
 => exit status 1
   20031003-1
 
-(-O1, -O2, -Os) Undefined behavior, it uses the results of functions that return none, and variables without a value
+(-O1, -Os) Undefined behavior, it uses the results of functions that return none, and variables without a value
 => exit status
 => no instruction matches the bytes
   921202-1

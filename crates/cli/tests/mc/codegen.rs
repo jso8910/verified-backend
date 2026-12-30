@@ -310,6 +310,21 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
         "{}",
         run.errors
     );
+    // Removing the lines of the instructions leaves that of the function.
+    compile(&["-g", "-fstack-usage"], &plain);
+    let usage = fs::read_to_string(tools.path("unsupported.su")).unwrap();
+    assert!(usage.contains("plain.c:2:f\t"), "{usage}");
+    // It also leaves the line that Clang writes at such a call.
+    let call = "__attribute__((warning(\"x\"))) void f(void);\nvoid g(void) {\n  f();\n}\n";
+    let call = tools.write("call-with-warning.c", call);
+    let run = compile(&["-g"], &call);
+    let message = "warning: call to 'f' declared with 'warning' attribute";
+    let complaints = run.complaints(&call);
+    assert!(
+        matches!(*complaints, [(3, warning)] if warning.starts_with(message)),
+        "{}",
+        run.errors
+    );
 }
 
 /// Checks that LLVM's combining rules run before and after the legalizer, and

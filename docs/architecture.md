@@ -28,10 +28,10 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Choosing instructions | `Rules.cpp`, `LegalizerInfo.cpp` and others in `crates/emit/templates` | [Instruction selection](instruction-selection.md) | Built |
 | Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
-| Work list | `crates/rules/src/select.rs` | [Work list](work-list.md) | A first version |
+| Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built, except for finding out what an ISA can do |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
 | LLM harnesses | | [Harnesses](harnesses.md) | Not built |
-| Instruction costs | | [Instruction costs](instruction-costs.md) | Approved, not built |
+| Instruction costs | `isa-spec`, `crates/sim` | [Instruction costs](instruction-costs.md) | Tables and simulator built. Rules do not use them yet. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
 | Toy ISAs | `crates/toy-isas` | [Toy ISAs](toy-isas.md) | Built |

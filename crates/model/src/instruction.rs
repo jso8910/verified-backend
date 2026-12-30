@@ -139,11 +139,9 @@ impl<'a> Facts<'a> {
             let values = [&self.form, &other.form].map(|f| f.allowed[index].clone());
             if values[0] != values[1] {
                 let [ours, theirs] = values;
-                if !self
-                    .form
-                    .context
-                    .implies(&[], &[], &equal(ours, theirs), &[])?
-                {
+                let name = &self.form.syntax.form.name;
+                let context = self.form.context;
+                if !context.implies(name, &[], &[], &equal(ours, theirs), &[])? {
                     return Ok(false);
                 }
             }
