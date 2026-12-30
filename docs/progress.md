@@ -135,6 +135,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
+| [Q178](questions.md#waiting-for-an-answer), calls of `setjmp`, which are silently wrong today | The merge of #38 with the clear errors, from about 23:00 on 29 December |
 | [Q176 and Q177](questions.md#waiting-for-an-answer), averages of ARM's factors | Nothing before B6 chooses the visible programs |
 
 ## 3. Instructions
