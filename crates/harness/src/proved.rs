@@ -490,6 +490,11 @@ impl<'m> Rules<'m> {
         })
     }
 
+    pub fn number_of(&self, name: &str) -> Option<u64> {
+        let view = self.views().find(|view| view.rule.name == name);
+        view.map(|view| view.number)
+    }
+
     /// Makes a change that was checked for this version of the rules, all of it or
     /// nothing. It is in the log before anybody can see it.
     pub fn commit(
@@ -538,19 +543,37 @@ impl<'m> Rules<'m> {
     }
 }
 
-/// The rules after a change, to check them before the proofs.
+/// The rules after a change, to check them before the proofs. A new one can have the name of
+/// another one here, so that an answer can also say what else is wrong. [`Rules::commit`]
+/// refuses that.
 pub fn preview<'m>(
     rules: Vec<Marked<'m>>,
     removed: &[String],
     added: Vec<Marked<'m>>,
 ) -> Result<Vec<Marked<'m>>, String> {
-    exchange(rules, |marked| &marked.rule.name, removed, added)
+    exchange_any(rules, |marked| &marked.rule.name, removed, added)
+}
+
+/// Like [`exchange_any`], but no two rules can have the same name.
+fn exchange<T>(
+    rules: Vec<T>,
+    name: impl Fn(&T) -> &str,
+    removed: &[String],
+    added: Vec<T>,
+) -> Result<Vec<T>, String> {
+    let new: Vec<_> = added.iter().map(|rule| name(rule).to_owned()).collect();
+    let rules = exchange_any(rules, &name, removed, added)?;
+    let count = |new: &String| rules.iter().filter(|rule| name(rule) == new).count();
+    match new.iter().find(|name| count(name) > 1) {
+        Some(name) => Err(format!("there is already a rule named `{name}`")),
+        None => Ok(rules),
+    }
 }
 
 /// Removes the rules with these names, and adds others in the place of the first of
 /// them, or at the end if none is removed. The compiler uses the order to choose between
 /// rules that are equally good otherwise.
-fn exchange<T>(
+fn exchange_any<T>(
     mut rules: Vec<T>,
     name: impl Fn(&T) -> &str,
     removed: &[String],
@@ -564,12 +587,7 @@ fn exchange<T>(
         // Removing an earlier rule moves the place, too.
         place = place.min(index);
     }
-    for rule in added.into_iter().rev() {
-        if rules.iter().any(|other| name(other) == name(&rule)) {
-            return Err(format!("there is already a rule named `{}`", name(&rule)));
-        }
-        rules.insert(place, rule);
-    }
+    rules.splice(place..place, added);
     Ok(rules)
 }
 
