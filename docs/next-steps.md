@@ -175,7 +175,7 @@ An idea of the designer from 29 December 2026, for the plan of this step. Not de
 - The rule for the single constant 10 is proved in 0.03 seconds.
 - A general rule with a condition that allows too much is refused at once, with a counterexample.
 - **The right general rule is not decided in 20 seconds.** A multiplication by an unknown constant is hard for the solver.
-- There are only 496 such constants. So the tool could prove a rule for each constant that its condition allows, if these are few. At 0.03 seconds each, this would take about 15 seconds. [Intermediate steps](harnesses.md#intermediate-steps) may help too. Neither has been tried, and proving each constant would be a new decision about the prover.
+- There are only 496 such constants. So the tool could prove a rule for each constant that its condition allows, if these are few. At 0.03 seconds each, this would take about 15 seconds. [Intermediate steps](harnesses.md#intermediate-steps) may help too. Neither has been tried. Proving each constant stays a part of this proposal, and the prover does not change for it now (the designer, 29 December 2026).
 - The rule format has no way to say "the position of the highest bit". The tried rule calculates it from comparisons, which is hard to read.
 
 **Recommendation:** build it as a second kind of candidate in `search_sequence`, without a tool of its own. First only fixed patterns with open constants, and up to three operations. The agent generalizes, and the tool shows which of its examples a rule covers. A search that generalizes is only worth it if agents often fail at this.

@@ -971,6 +971,11 @@ Decided on 29 December 2026. Being built. The runner starts the agents and count
   - Claude checks whether the thinking really arrives, because Claude Code often leaves it empty. If summaries can be switched on without more tokens, they are, the same for all runs.
   - Nothing from these logs goes into git before somebody has looked at it. Logs of the unseen ISA fall under [its protection](#the-isa-that-nobody-used).
 - **An agent gets only a fixed list of environment variables:** `HOME`, `PATH`, the language, the proxy and `CLAUDE_CONFIG_DIR`, besides what the runner sets. No `CLAUDE.md` and no automatic memory reach it. API keys are not passed on, so agents use the subscription. The log has the names of the variables, and never a value that could be secret. A test sets a false `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, and checks that neither reaches the agent.
+- **No agent goes on without its runner.** Agents start through `setpriv --pdeathsig KILL` from util-linux, so Linux ends them if the runner is killed.
+  - Before a run starts, the runner checks that `setpriv` exists and knows this option. Otherwise it stops with a clear error, and never starts an agent without it.
+  - Linux ends an agent when the thread that started it ends, and not only the whole runner. A test or an assertion makes sure that this thread lives as long as its agent.
+  - A test kills the runner with SIGKILL, and checks that the program that pretends to be Claude Code ends too.
+  - Runs with LLMs need Linux and util-linux. The documentation and [the attribution](attribution.md) say so.
 - **Long calls:** the server starts to answer at once, and sends progress at least once a minute. One small test with a real model checks this before the server is merged: Haiku 5.5, one tool that needs 6 minutes and sends progress, and one that is silent for 70 seconds, with the settings of the runner, for at most 5 cents.
 
 ### Facts and the proof helper
