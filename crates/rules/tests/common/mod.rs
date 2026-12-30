@@ -74,14 +74,16 @@ pub struct Counted {
     about: About,
     /// The random ones.
     pub inputs: Inputs,
-    /// If those are [`FEW`]: what was asked of the solver, and what it found. The
+    /// If [`Self::are_few`]: what was asked of the solver, and what it found. The
     /// evaluator has run all of these, and each counts.
     pub searches: Vec<(String, Search)>,
 }
 
 impl Counted {
+    /// Fewer than [`FEW`] random inputs counted, or nearly all of them were near the
+    /// rule's own numbers.
     pub fn are_few(&self) -> bool {
-        self.inputs.passed < FEW
+        self.inputs.passed < FEW || self.inputs.only_near().is_some()
     }
 }
 
@@ -96,6 +98,9 @@ impl Display for Counted {
              result was not defined for {undefined}.",
             self.about
         )?;
+        for notice in &self.inputs.notices {
+            write!(f, " Notice: {notice}.")?;
+        }
         if !self.are_few() {
             return Ok(());
         }
@@ -121,6 +126,15 @@ pub fn few(counted: &[Counted]) -> Option<String> {
     let few = counted.iter().filter(|counted| counted.are_few());
     let few: Vec<_> = few.map(Counted::to_string).collect();
     (!few.is_empty()).then(|| few.join(" "))
+}
+
+/// Prints how many entries there are, and each. They have the texts of [`few`].
+pub fn print_few(entries: &[String]) {
+    println!(
+        "{} proved with fewer than {FEW} random inputs, or only near their own numbers",
+        entries.len()
+    );
+    entries.iter().for_each(|entry| println!("{entry}"));
 }
 
 /// Lets the evaluator run the inputs that the solver found for a proved rule. It is an
@@ -185,16 +199,8 @@ fn both_about(
         return Err(is_wrong(what.to_owned()));
     }
     let mut counted = vec![];
-    if let (
-        Ok(Answer::Proved),
-        Ok(inputs)
-        | Err(
-            Failure::NeverApplied(inputs)
-            | Failure::NearlyAllSkipped(inputs)
-            | Failure::Timeout(inputs),
-        ),
-    ) = (&proved, &tested)
-    {
+    let inputs = tested.as_ref().map_or_else(Failure::inputs, Some);
+    if let (Ok(Answer::Proved), Some(inputs)) = (&proved, inputs) {
         let mut one = Counted {
             about,
             inputs: inputs.clone(),

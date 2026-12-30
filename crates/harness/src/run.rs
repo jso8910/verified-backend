@@ -22,8 +22,8 @@ use crate::{
     instructions::Catalog,
     log::{Contradiction, Event, Limit, Line, Log, Notes, Proof, Reason, RunnerEvent},
     proved::{
-        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview,
-        prove, set_of,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, Tested, View, contradiction,
+        preview, prove, set_of,
     },
     review::{differences, endless, missing, no_list, objections, review},
     tools::{
@@ -591,7 +591,7 @@ impl<'m> Run<'m> {
         let results = self.prove_all(&rules, &mut notes.proofs, |index| {
             Ok(match self.mark(&rules[index])? {
                 Ok(marked) => prove(&marked, self.settings.proof_limit),
-                Err(why) => (Err(why), String::new()),
+                Err(why) => (Err(why), Tested::default()),
             })
         })?;
         Ok(Answer::Check(Checked {
@@ -617,7 +617,7 @@ impl<'m> Run<'m> {
         &self,
         rules: &[(String, Rule)],
         proofs: &mut Vec<Proof>,
-        prove: impl Fn(usize) -> Result<(Result<ProvedRule<'m>, NotProved>, String), String>,
+        prove: impl Fn(usize) -> Result<(Result<ProvedRule<'m>, NotProved>, Tested), String>,
     ) -> Result<Vec<Result<ProvedRule<'m>, NotProved>>, String> {
         let results = rules.iter().enumerate().map(|(index, (text, rule))| {
             let start = Instant::now();
@@ -627,7 +627,8 @@ impl<'m> Run<'m> {
             proofs.push(Proof {
                 rule: rule.name.clone(),
                 milliseconds: start.elapsed().as_millis() as u64,
-                tested,
+                tested: tested.text,
+                only_near: tested.only_near,
                 hidden_steps: vec![],
             });
             self.stop_if_contradicted(text, rule, result)
@@ -690,6 +691,7 @@ impl<'m> Run<'m> {
                     rule: rule.name.clone(),
                     milliseconds: start.elapsed().as_millis() as u64,
                     tested: example.clone(),
+                    only_near: None,
                     hidden_steps: vec![],
                 });
                 problems.push(NotProved::Wrong(example));
@@ -716,6 +718,7 @@ impl<'m> Run<'m> {
                         rule: rule.1.name.clone(),
                         milliseconds: start.elapsed().as_millis() as u64,
                         tested: String::new(),
+                        only_near: None,
                         hidden_steps: vec![],
                     });
                     problems.push(problem);
@@ -1015,6 +1018,10 @@ fn results_of(proofs: &[Proof], results: &[Result<ProvedRule, NotProved>]) -> Ve
             problem: result.as_ref().err().cloned(),
             note: (result.is_ok() && !proof.hidden_steps.is_empty())
                 .then_some("proved, with additional steps that you cannot see"),
+            random_inputs: proof
+                .only_near
+                .as_ref()
+                .map(|text| format!("{text}. This is no error. The proof decides.")),
             stack_pointer: result
                 .as_ref()
                 .ok()
@@ -1513,6 +1520,7 @@ mod tests {
             rule: "add".into(),
             milliseconds: 1,
             tested: "tested".into(),
+            only_near: None,
             hidden_steps: hidden_steps.iter().map(|step| (*step).into()).collect(),
         };
         // The helper can also try steps that do not help.

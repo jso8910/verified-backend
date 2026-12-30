@@ -4,7 +4,7 @@ mod common;
 
 use rules::{RuleSet, test::Failure};
 
-use common::{Both, FEW, LIMIT, RUNS, Target, both, few};
+use common::{Both, LIMIT, RUNS, Target, both, few, print_few};
 
 /// Fails if the two contradict each other. Prints how many inputs each rule skipped,
 /// and all rules that are proved and hardly tested.
@@ -17,19 +17,12 @@ fn compare(target: impl Target, text: &str) {
                 panic!("stop and tell the designer, see docs/prover.md:\n{contradiction}")
             });
             let Both { tested, proved, .. } = &both;
-            let inputs = match tested {
-                Ok(inputs) => inputs,
-                Err(Failure::NeverApplied(inputs) | Failure::NearlyAllSkipped(inputs)) => inputs,
-                Err(failure) => panic!("{}: {failure}", rule.name),
-            };
+            let inputs = tested.as_ref().map_or_else(Failure::inputs, Some);
+            let inputs = inputs.unwrap_or_else(|| panic!("{}: {tested:?}", rule.name));
             println!("{}\t{inputs}\t{proved:?}", rule.name);
             hardly.extend(few(&both.counted).map(|few| format!("{}: {few}", rule.name)));
         }
-        println!(
-            "{} proved with fewer than {FEW} random inputs",
-            hardly.len()
-        );
-        hardly.iter().for_each(|rule| println!("{rule}"));
+        print_few(&hardly);
     });
 }
 

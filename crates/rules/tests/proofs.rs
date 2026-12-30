@@ -2,7 +2,7 @@
 //! registers that LLVM chooses later, and in a model of the target.
 mod common;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::time::{Duration, Instant};
 
 use isa_abi::elf::{Range, Relocation};
 use isa_spec::{
@@ -23,7 +23,10 @@ use rules::{
     operation::{OPERATIONS, Operation},
     registers::Registers,
     stack_pointer,
-    test::{About, Failure, INSERTED_AS_ONE, INSERTED_SEPARATELY, Inputs, test, test_within},
+    test::{
+        About, Failure, INSERTED_AS_ONE, INSERTED_SEPARATELY, Inputs, Notice, Part, test,
+        test_within,
+    },
 };
 
 use common::{
@@ -564,6 +567,91 @@ fn registers_beside_implicit_ones() {
         ),
         &["written twice"],
     );
+}
+
+/// Inputs near a rule's numbers get new registers for each instruction too. No others
+/// meet this condition, and the rule is right while each value has one register.
+#[test]
+fn new_registers_near_the_numbers_of_a_rule() {
+    let [a, b] = ["ra", "rb"].map(|field| read_register_field(field, 32));
+    let same = equal(number_of("ra"), number_of("rb"));
+    let (mut machine, abi) = toymin();
+    let value = select(same, add(a, b), constant(0, 32));
+    instruction(&mut machine, "add").effects =
+        vec![Effect::write_register(register_field("rd"), value)];
+    let rule = "select doubled\n (shl (xor $a #c) 1)\n if c == 0x1234\n \
+                XORI rd=$t ra=$a imm=c\n ADD rd=$dst ra=$t rb=$t";
+    refused_by_tester(&(machine, abi), rule).unwrap();
+}
+
+/// Both tests of a rule with numbers get time, also if neither is ever finished. If one
+/// ends early, the other one uses the rest.
+#[test]
+fn both_tests_share_the_time() {
+    let limit = Duration::from_millis(500);
+    let late = |condition: &str| {
+        toymin().with(|model| {
+            let text =
+                format!("select add\n (add $a #c)\n if {condition}\n ADDI rd=$dst ra=$a imm=c");
+            let set = RuleSet::parse(model, &text).unwrap();
+            let start = Instant::now();
+            let tested = test_within(model, &set.rules[0], About::Rule, usize::MAX >> 20, limit);
+            assert!(start.elapsed() >= limit, "{condition}");
+            let Err(Failure::Timeout(inputs)) = tested else {
+                panic!("{tested:?}");
+            };
+            let late = inputs.notices.into_iter().map(|notice| match notice {
+                Notice::NotFinished { part, passed, .. } => {
+                    assert!(passed > 0, "{condition}: {part:?}");
+                    part
+                }
+                notice => panic!("{notice}"),
+            });
+            Vec::from_iter(late)
+        })
+    };
+    assert_eq!(late("c >= 0"), [Part::NearItsNumbers, Part::Others]);
+    // The others stop after 5,000, so the first test goes on after them.
+    assert_eq!(late("c == 0x1235"), [Part::NearItsNumbers]);
+}
+
+/// A rule that only inputs near its own numbers have tested gets a notice, whether it is
+/// wrong elsewhere or not. A mistake near the numbers is a mistake.
+#[test]
+fn passed_only_near_its_own_numbers() {
+    let tested = |condition: &str, form: &str, imm: &str| {
+        toymin().with(|model| {
+            let text = format!(
+                "select it\n (add $a #c)\n if {condition}\n {form} rd=$dst ra=$a imm={imm}"
+            );
+            let set = RuleSet::parse(model, &text).unwrap();
+            test(model, &set.rules[0], RUNS)
+        })
+    };
+    for (condition, imm) in [
+        ("c == 0x1235", "c"),
+        ("c & 0xffff == 0x1234", "0x1234"),
+        ("zext(c, 20) == 77", "77"),
+    ] {
+        let inputs = tested(condition, "ADDI", imm).unwrap();
+        let [
+            notice @ Notice::OnlyNearItsNumbers {
+                near,
+                others,
+                skipped,
+            },
+        ] = &inputs.notices[..]
+        else {
+            panic!("{condition}: {:?}", inputs.notices);
+        };
+        assert_eq!((*near, near + others), (RUNS, inputs.passed), "{condition}");
+        assert!(*skipped >= 5000 && skipped > &(others * 1000), "{notice}");
+        assert_eq!(inputs.only_near(), Some(notice));
+    }
+    let usual = tested("c >= 0", "ADDI", "c").unwrap();
+    assert_eq!((usual.passed, usual.notices), (2 * RUNS, vec![]));
+    let wrong = tested("c == 0x1235", "XORI", "c");
+    assert!(matches!(wrong, Err(Failure::Example(_))), "{wrong:?}");
 }
 
 /// A copy to a register that is always 0 is lost, so the instruction reads 0 there.
@@ -2094,6 +2182,7 @@ fn loads_that_some_registers_leave_out() {
 #[test]
 fn random_inputs_come_first() {
     let answer = |text: &str, limit| {
+        let has_numbers = text.contains("0x");
         toymin().with(|model| {
             let set = RuleSet::parse(model, text).unwrap();
             let rule = &set.rules[0];
@@ -2101,7 +2190,22 @@ fn random_inputs_come_first() {
             // The inputs are the same ones every time.
             assert_eq!(tested, test(model, rule, RUNS));
             let hurried = test_within(model, rule, About::Rule, RUNS, Duration::ZERO);
-            assert_eq!(hurried, Err(Failure::Timeout(Inputs::default())));
+            // Without time, none of its tests is finished.
+            let late = |part| Notice::NotFinished {
+                part,
+                passed: 0,
+                skipped: 0,
+            };
+            let parts = [Part::NearItsNumbers, Part::Others];
+            let none = Inputs {
+                notices: if has_numbers {
+                    parts.map(late).into()
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            };
+            assert_eq!(hurried, Err(Failure::Timeout(none)));
             let decision = decide(model, rule, None, limit).unwrap();
             // The second is over early on a busy computer.
             if let Ok(_) | Err(Failure::Example(_)) = decision.tested {
@@ -2120,7 +2224,7 @@ fn random_inputs_come_first() {
     assert_eq!(decided, Answer::Wrong(example));
     let passed = Ok(Inputs {
         passed: RUNS,
-        skips: BTreeMap::new(),
+        ..Default::default()
     });
     let right = "select right\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
     let (tested, decided) = answer(right, Duration::ZERO);

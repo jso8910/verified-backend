@@ -291,7 +291,7 @@ Decided on 29 December 2026. Only the changed rules are built.
 
 ### Random inputs for narrow conditions
 
-Decided on 29 December 2026. Not built. It comes after the merge of the prover, still in phase A.
+Decided on 29 December 2026. [Built](rules.md#random-inputs). It comes after the merge of the prover, still in phase A.
 
 Random inputs rarely meet narrow conditions, and are skipped where the result is undefined. So they are weakest where the prover is most likely to have a mistake.
 

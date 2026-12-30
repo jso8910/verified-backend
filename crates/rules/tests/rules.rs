@@ -1816,7 +1816,7 @@ fn few_inputs_are_no_pass() {
     // Random inputs try the numbers of a rule and those next to them.
     for condition in ["c == 50", "c == 1234", "c + 1 == 50"] {
         let tested = rule(condition, "ADDI").tested;
-        assert!(tested.is_ok(), "{tested:?}");
+        assert!(tested.unwrap().only_near().is_some(), "{condition}");
     }
     let rare = rule("c - 20 == 30", "ADDI");
     let Err(Failure::NearlyAllSkipped(inputs)) = rare.tested else {

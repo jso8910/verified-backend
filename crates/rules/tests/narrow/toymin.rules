@@ -245,3 +245,15 @@ select condition_without_a_value
   (add $a #c)
   if ~(1 << c)
   ADDI rd=$dst ra=$a imm=c & 63
+
+; wrong (only the solver)
+select one_number_of_its_low_half
+  (add $a #c)
+  if c & 0xffff == 0x1234
+  ADDI rd=$dst ra=$a imm=0x1234
+
+; wrong (only the solver)
+select one_number_of_its_low_20_bits
+  (add $a #c)
+  if zext(c, 20) == 77
+  ADDI rd=$dst ra=$a imm=77

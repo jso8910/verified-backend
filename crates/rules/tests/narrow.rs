@@ -277,7 +277,12 @@ fn undefined_inputs_are_counted_apart() {
 /// The solver finds inputs exactly if few random ones counted, for both questions.
 #[test]
 fn few_inputs_lead_to_a_search() {
-    for (condition, are_few) in [("c >= 0", false), ("c - 1000 == 232", true)] {
+    // The third one passes, but only near its own number.
+    for (condition, are_few) in [
+        ("c >= 0", false),
+        ("c - 1000 == 232", true),
+        ("c == 1232", true),
+    ] {
         with_rule_of(toymixed(), &in_two_steps(condition), |model, rule| {
             let Both { counted, .. } = both(model, rule, RUNS, LIMIT).unwrap();
             assert_eq!(counted.len(), 2, "one for each question");

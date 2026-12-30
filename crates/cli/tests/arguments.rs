@@ -189,6 +189,30 @@ fn shows_rules_that_were_hardly_tested() {
     }
 }
 
+/// A rule that passed only near its own numbers gets a notice, which is no error.
+#[test]
+fn names_rules_that_passed_only_near_their_numbers() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("only-near.rules");
+    let rules = include_str!("../../../tests/unproved-rules/toymin.rules");
+    let narrow = "select narrow\n (add $a #c)\n if c == 0x1235\n ADDI rd=$dst ra=$a imm=c\n";
+    fs::write(&file, format!("{rules}\n{narrow}")).unwrap();
+    let file = file.to_str().unwrap();
+    let checked = vb(&["check-rules", "toymin", file]);
+    let text = String::from_utf8(checked.stdout).unwrap();
+    assert!(checked.status.success(), "{text}");
+    let notice = "it passed only near its own numbers: 1000 inputs passed there, and with other \
+                  inputs, 0 passed and 5000 were skipped";
+    let named = format!("Notice, no error: narrow: {notice}\n");
+    assert!(text.contains(&named), "{text}");
+
+    fs::write(file, narrow).unwrap();
+    let proved = vb(&["prove", "toymin", file, "--seconds", "60"]);
+    let text = String::from_utf8(proved.stdout).unwrap();
+    assert!(proved.status.success(), "{text}");
+    let named = format!("\n  random inputs, no error: {notice}\n");
+    assert!(text.contains(&named), "{text}");
+}
+
 /// Every target has a complete set of rules that pass random tests.
 #[test]
 fn stand_in_rules_are_complete() {

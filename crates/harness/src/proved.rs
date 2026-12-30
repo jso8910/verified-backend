@@ -271,6 +271,15 @@ fn no_answer_again(rules: &[Marked]) -> Option<String> {
     ))
 }
 
+/// What random inputs showed about a rule.
+#[derive(Clone, Debug, Default)]
+pub struct Tested {
+    /// Only for the log.
+    pub text: String,
+    /// If the rule passed only near its own numbers, a sentence about that.
+    pub only_near: Option<String>,
+}
+
 /// Proves a rule. Also returns what random inputs showed.
 ///
 /// Stored proofs (unit 7 of phase A) belong here: a stored one can replace the call of
@@ -278,7 +287,7 @@ fn no_answer_again(rules: &[Marked]) -> Option<String> {
 pub fn prove<'m>(
     marked: &Marked<'m>,
     limit: Duration,
-) -> (Result<ProvedRule<'m>, NotProved>, String) {
+) -> (Result<ProvedRule<'m>, NotProved>, Tested) {
     prove_with(marked, |rule| {
         let (tested, answer, _) = prover::ask(marked.model, rule, About::Rule, None, limit)?;
         Ok((tested, answer))
@@ -288,7 +297,7 @@ pub fn prove<'m>(
 fn prove_with<'m>(
     marked: &Marked<'m>,
     ask: impl FnOnce(&Rule) -> Result<(Result<Inputs, Failure>, Answer), String>,
-) -> (Result<ProvedRule<'m>, NotProved>, String) {
+) -> (Result<ProvedRule<'m>, NotProved>, Tested) {
     // With the mark, the proof would leave out the stack pointer where it is `no`.
     let rule = Rule {
         moves_sp: None,
@@ -296,10 +305,14 @@ fn prove_with<'m>(
     };
     let (answer, tested) = match no_crash(|| ask(&rule)) {
         Ok((tested, answer)) => {
-            let tested = tested.map_or_else(|failure| failure.to_string(), |i| i.to_string());
+            let only_near = tested.as_ref().ok().and_then(Inputs::only_near);
+            let tested = Tested {
+                only_near: only_near.map(ToString::to_string),
+                text: tested.map_or_else(|failure| failure.to_string(), |i| i.to_string()),
+            };
             (Ok(answer), tested)
         }
-        Err(error) => (Err(error), String::new()),
+        Err(error) => (Err(error), Tested::default()),
     };
     // Every other answer is listed, so that a new one cannot count as a proof.
     let result = match answer {
@@ -543,7 +556,7 @@ fn exchange<T>(
 mod tests {
     use std::cell::RefCell;
 
-    use rules::test::{Failure, Inputs};
+    use rules::test::{Failure, Inputs, Notice};
 
     use super::*;
     use crate::{
@@ -604,10 +617,25 @@ mod tests {
             .0
             .err();
         assert_eq!(crashed, Some(NotProved::Error("the prover crashed".into())));
-        // What random inputs show is only for the log.
+        // Other things that random inputs show are only for the log.
         let tested = Err(Failure::Error("stuck".into()));
         let (result, shown) = prove_with(&marked, |_| Ok((tested, Answer::Proved)));
-        assert!(result.is_ok() && shown.contains("stuck"), "{shown}");
+        assert!(result.is_ok() && shown.text.contains("stuck"), "{shown:?}");
+        assert_eq!(shown.only_near, None);
+        // An agent hears about this one, whatever the answer is.
+        let notice = Notice::OnlyNearItsNumbers {
+            near: 1000,
+            others: 0,
+            skipped: 5000,
+        };
+        for answer in [Answer::Proved, Answer::Unknown(text())] {
+            let inputs = Inputs {
+                notices: vec![notice.clone()],
+                ..Default::default()
+            };
+            let shown = prove_with(&marked, |_| Ok((Ok(inputs), answer))).1;
+            assert_eq!(shown.only_near, Some(notice.to_string()));
+        }
     }
 
     /// Only `Unknown` is a lack of time, and a rule without an answer never counts as one

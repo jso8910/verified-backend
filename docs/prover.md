@@ -39,9 +39,9 @@ Both sides of a rule are expressions of `isa-spec`: the instructions have them i
 
 ### Random inputs come first
 
-`vb prove` first runs a rule on up to 1000 random inputs, for at most one second. It uses the [random tester](rules.md) with a fixed seed, so a rule always gets the same inputs. If they show that the rule is wrong, the answer is that example, and the solver does not run. This finds most mistakes in milliseconds.
+`vb prove` first runs a rule on up to 1000 random inputs, and on 1000 more if it has [numbers of its own](rules.md#random-inputs), for at most one second together. It uses the [random tester](rules.md) with a fixed seed, so a rule always gets the same inputs. If they show that the rule is wrong, the answer is that example, and the solver does not run. This finds most mistakes in milliseconds.
 
-Random inputs never make a rule count as proved. In all other cases the solver decides, also if the rule applied to none or [nearly none](rules.md#random-inputs) of the inputs, or the second was over. `vb prove` then prints the reason below the answer, with how many inputs passed and were skipped. This is only a notice: a proof counts without any random input. If both [contradict each other](#comparing-random-inputs-with-the-solver), the answer is an error that names both sides. If both fail, it has both messages.
+Random inputs never make a rule count as proved. In all other cases the solver decides, also if the rule applied to none or [nearly none](rules.md#random-inputs) of the inputs, or the second was over. `vb prove` then prints the reason below the answer, with how many inputs passed and were skipped. It also says if the rule [passed only near its own numbers](rules.md#random-inputs), or if there was no time to finish a test. These are only notices: a proof counts without any random input. If both [contradict each other](#comparing-random-inputs-with-the-solver), the answer is an error that names both sides. If both fail, it has both messages.
 
 On a busy computer, the second can be over before all 1000 inputs. Then the same wrong rule can be "wrong" in one run, and "unknown" in another in which the solver has too little time as well. This can never turn an answer into "proved". In the tests that [compare both](#comparing-random-inputs-with-the-solver), only the number of inputs counts, and not the time.
 
@@ -316,7 +316,7 @@ In these tests, the random tester and the solver always both run, and `both` in 
 
 If a rule applied to none or nearly none of the inputs, that is an answer of its own, and agrees with everything else that the solver says.
 
-**Every proved rule is listed with how many random inputs counted.** An input [counts](rules.md#random-inputs) if the rule applied and the result was defined. The list says how often each of the two was missing. Fewer than 100 say next to nothing about the prover. So for such a rule:
+**Every proved rule is listed with how many random inputs counted.** An input [counts](rules.md#random-inputs) if the rule applied and the result was defined. The list says how often each of the two was missing. Fewer than 100 say next to nothing about the prover. The same is true if the rule passed only [near its own numbers](rules.md#random-inputs), however many inputs counted there. So for such a rule:
 
 1. The solver finds up to 10 inputs to which the rule applies and for which the result is defined. Each has another operand than all before.
 2. It finds up to 10 more at each edge of what the rule applies to: the rule applies to a constant `c`, but not to `c + 1`, or not to `c - 1`. Both the condition and what the operands can hold count.

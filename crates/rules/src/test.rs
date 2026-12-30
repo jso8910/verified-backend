@@ -73,6 +73,66 @@ pub struct Inputs {
     /// The rule applied, the pattern had a defined result, and both sides agreed.
     pub passed: usize,
     pub skips: BTreeMap<String, usize>,
+    /// What the sums above hide, if the rule has numbers of its own. Then they are those
+    /// of two tests.
+    pub notices: Vec<Notice>,
+}
+
+/// The two tests of a rule with numbers of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Its inputs are often the numbers in the rule and those next to them.
+    NearItsNumbers,
+    /// It gets the same inputs as a rule without numbers.
+    Others,
+}
+
+/// Something about the two tests of a rule that is no error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The rule passed, but so few of the others count that they show next to nothing.
+    /// The rule can be wrong wherever it applies far from its numbers.
+    OnlyNearItsNumbers {
+        near: usize,
+        others: usize,
+        skipped: usize,
+    },
+    /// The time was up before this test had enough inputs.
+    NotFinished {
+        part: Part,
+        passed: usize,
+        skipped: usize,
+    },
+}
+
+impl Display for Notice {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match self {
+            Self::OnlyNearItsNumbers {
+                near,
+                others,
+                skipped,
+            } => write!(
+                f,
+                "it passed only near its own numbers: {near} inputs passed there, and with \
+                 other inputs, {others} passed and {skipped} were skipped"
+            ),
+            Self::NotFinished {
+                part,
+                passed,
+                skipped,
+            } => {
+                let part = match part {
+                    Part::NearItsNumbers => "near its own numbers",
+                    Part::Others => "with other inputs",
+                };
+                write!(
+                    f,
+                    "the test {part} was not finished in time: {passed} passed, {skipped} skipped"
+                )
+            }
+        }
+    }
 }
 
 impl Inputs {
@@ -85,6 +145,12 @@ impl Inputs {
     pub fn undefined(&self) -> usize {
         let reasons = [NO_BEHAVIOR, NO_RESULT].iter();
         reasons.filter_map(|reason| self.skips.get(*reason)).sum()
+    }
+
+    /// That the rule passed only near its own numbers.
+    pub fn only_near(&self) -> Option<&Notice> {
+        let mut notices = self.notices.iter();
+        notices.find(|notice| matches!(notice, Notice::OnlyNearItsNumbers { .. }))
     }
 }
 
@@ -115,6 +181,18 @@ pub enum Failure {
     Timeout(Inputs),
     /// The tester could not calculate something. Neither side is to blame.
     Error(String),
+}
+
+impl Failure {
+    /// The inputs that were tried, if there were too few that count.
+    pub fn inputs(&self) -> Option<&Inputs> {
+        match self {
+            Self::NeverApplied(inputs) | Self::NearlyAllSkipped(inputs) | Self::Timeout(inputs) => {
+                Some(inputs)
+            }
+            Self::Example(_) | Self::Error(_) => None,
+        }
+    }
 }
 
 impl Display for Failure {
@@ -185,9 +263,9 @@ pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<Inputs, Fai
     test_within(model, rule, About::Rule, runs, Duration::MAX)
 }
 
-/// Like [`test`], for either question, but stops after about `limit`. The inputs are
-/// the same ones every time, but how many of them there is time for depends on the
-/// computer.
+/// Like [`test`], for either question, but stops after about `limit`. Each of the two
+/// tests gets half of the time, and what the other one leaves. The inputs are the same
+/// ones every time, but how many of them there is time for depends on the computer.
 pub fn test_within(
     model: &TargetModel,
     rule: &Rule,
@@ -195,7 +273,6 @@ pub fn test_within(
     runs: usize,
     limit: Duration,
 ) -> Result<Inputs, Failure> {
-    let start = Instant::now();
     let mut compiler = Compiler::new(model, rule);
     compiler.same_name = SameName::TwoRegisters;
     let tester = Tester {
@@ -205,20 +282,70 @@ pub fn test_within(
         about,
         compiler,
         runs,
-        is_late: &|| start.elapsed() >= limit,
+        start: Instant::now(),
     };
-    let mut inputs = Inputs::default();
+    // Apart from each other, so that no input near the numbers takes the place of another.
+    let mut others = Trial::new(&[]);
     let numbers = numbers_of(rule);
-    if !numbers.is_empty() {
-        tester.run(&numbers, &mut inputs)?;
+    if numbers.is_empty() {
+        tester.run(&mut others, limit)?;
+        let is_late = !tester.is_finished(&others);
+        return tester.verdict(others.inputs, is_late);
     }
-    // Apart from the others, so that those take none of the places of these.
-    tester.run(&[], &mut inputs)?;
-    if inputs.passed >= runs {
-        return Ok(inputs);
+    let mut near = Trial::new(&numbers);
+    tester.run(&mut near, limit / 2)?;
+    tester.run(&mut others, limit)?;
+    // It goes on where it stopped, or does nothing if it is finished.
+    tester.run(&mut near, limit)?;
+
+    let mut both = Inputs::default();
+    for (part, trial) in [(Part::NearItsNumbers, &near), (Part::Others, &others)] {
+        both.passed += trial.inputs.passed;
+        for (reason, count) in &trial.inputs.skips {
+            *both.skips.entry(reason.clone()).or_default() += count;
+        }
+        if !tester.is_finished(trial) {
+            both.notices.push(Notice::NotFinished {
+                part,
+                passed: trial.inputs.passed,
+                skipped: trial.inputs.skipped(),
+            });
+        }
     }
-    let why = why_to_stop(&inputs, runs, (tester.is_late)());
-    Err(why.expect("each run stopped for a reason")(inputs))
+    let is_late = !both.notices.is_empty();
+    let mut both = tester.verdict(both, is_late)?;
+    let is_late = !tester.is_finished(&others);
+    if let Err(Failure::NeverApplied(few) | Failure::NearlyAllSkipped(few)) =
+        tester.verdict(others.inputs, is_late)
+    {
+        both.notices.push(Notice::OnlyNearItsNumbers {
+            near: near.inputs.passed,
+            others: few.passed,
+            skipped: few.skipped(),
+        });
+    }
+    Ok(both)
+}
+
+/// One test of a rule, which can go on after a pause with the inputs that come next.
+struct Trial<'n> {
+    /// See [`random_input`].
+    numbers: &'n [u32],
+    rng: StdRng,
+    inputs: Inputs,
+    /// The last inputs again, but an operand is equal to another value of the rule.
+    equal: Option<Case>,
+}
+
+impl<'n> Trial<'n> {
+    fn new(numbers: &'n [u32]) -> Self {
+        Self {
+            numbers,
+            rng: StdRng::seed_from_u64(SEED),
+            inputs: Inputs::default(),
+            equal: None,
+        }
+    }
 }
 
 /// What stays the same for all inputs of a rule.
@@ -229,14 +356,14 @@ struct Tester<'t> {
     about: About,
     compiler: Compiler<'t>,
     runs: usize,
-    is_late: &'t dyn Fn() -> bool,
+    start: Instant,
 }
 
 impl Tester<'_> {
-    /// Tries inputs until the rule has passed for enough of them, or until more would
-    /// show next to nothing. Adds them to `all`. An error is an example, or one of the
-    /// tester.
-    fn run(&self, numbers: &[u32], all: &mut Inputs) -> Result<(), Failure> {
+    /// Tries inputs until the rule has passed for enough of them, until more would show
+    /// next to nothing, or until this time after the start. An error is an example, or one
+    /// of the tester.
+    fn run(&self, trial: &mut Trial, until: Duration) -> Result<(), Failure> {
         // A value between two instructions is never in the stack pointer, so only one
         // register for each value says something about that question.
         // The prover asks about new registers for every rule, also if it becomes one
@@ -244,20 +371,21 @@ impl Tester<'_> {
         let can_be_new = self.about == About::Rule && !self.rule.steps().is_empty();
         let sp = self.model.abi.registers.stack_pointer;
         let result = (self.about == About::StackPointer).then_some(sp);
-        let mut rng = StdRng::seed_from_u64(SEED);
-        let mut inputs = Inputs::default();
-        // The last inputs again, but an operand is equal to another value of the rule.
-        let mut equal = None;
+        let Trial {
+            numbers,
+            rng,
+            inputs,
+            equal,
+        } = trial;
         while inputs.passed < self.runs
-            && why_to_stop(&inputs, self.runs, (self.is_late)()).is_none()
+            && why_to_stop(inputs, self.runs, self.start.elapsed() >= until).is_none()
         {
             let (case, is_new, is_last) = match equal.take() {
                 Some(case) => (case, true, true),
                 None => {
-                    let assignment = assign(&self.compiler, result, &mut rng);
+                    let assignment = assign(&self.compiler, result, rng);
                     let assignment = assignment.map_err(Failure::Error)?;
-                    let mut case =
-                        Case::random(self.model, self.rule, assignment, numbers, &mut rng);
+                    let mut case = Case::random(self.model, self.rule, assignment, numbers, rng);
                     case.about = self.about;
                     (
                         case,
@@ -268,21 +396,32 @@ impl Tester<'_> {
             };
             let again = (is_new && !is_last).then(|| case.clone());
             let compiler = is_new.then_some(&self.compiler);
-            match case.run(self.model, self.decoder, self.rule, compiler, &mut rng) {
+            match case.run(self.model, self.decoder, self.rule, compiler, rng) {
                 Ok(values) => {
                     inputs.passed += 1;
-                    equal = again.map(|case| case.with_one_of(&values, &mut rng));
+                    *equal = again.map(|case| case.with_one_of(&values, rng));
                 }
                 Err(Stop::Skip(reason)) => *inputs.skips.entry(reason).or_default() += 1,
                 Err(Stop::Mistake(mistake)) => return Err(Failure::Example(mistake)),
                 Err(Stop::Error(error)) => return Err(Failure::Error(error)),
             }
         }
-        all.passed += inputs.passed;
-        for (reason, count) in inputs.skips {
-            *all.skips.entry(reason).or_default() += count;
-        }
         Ok(())
+    }
+
+    /// Whether it stopped for another reason than the time.
+    fn is_finished(&self, trial: &Trial) -> bool {
+        let Inputs { passed, .. } = trial.inputs;
+        passed >= self.runs || why_to_stop(&trial.inputs, self.runs, false).is_some()
+    }
+
+    /// What these inputs show about the rule. `is_late` if there was no time for more.
+    fn verdict(&self, inputs: Inputs, is_late: bool) -> Result<Inputs, Failure> {
+        if inputs.passed >= self.runs {
+            return Ok(inputs);
+        }
+        let why = why_to_stop(&inputs, self.runs, is_late);
+        Err(why.expect("each test stopped for a reason")(inputs))
     }
 }
 
@@ -1422,6 +1561,7 @@ mod tests {
             let inputs = Inputs {
                 passed,
                 skips: skips.into(),
+                notices: vec![],
             };
             let why = why_to_stop(&inputs, 1000, is_late)?;
             Some(match why(inputs) {
@@ -1451,6 +1591,7 @@ mod tests {
         let inputs = Inputs {
             passed: 4,
             skips: skips.into(),
+            notices: vec![],
         };
         let text = "4 passed, 32 skipped: often (30), rare (2)";
         assert_eq!(inputs.to_string(), text);

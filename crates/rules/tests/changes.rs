@@ -26,7 +26,7 @@ use rules::{
 };
 
 use common::{
-    FEW, Target, both, few,
+    Target, both, few, print_few,
     results::{Results, commit},
     toyflags, toymin, toyshort,
 };
@@ -465,8 +465,7 @@ fn summary(
     for ([tested, answer], (count, [testing, proving])) in counts {
         println!("{count:6} {tested} ({testing:.0?}), {answer} ({proving:.0?})");
     }
-    println!("{} proved with fewer than {FEW} random inputs", few.len());
-    few.iter().for_each(|few| println!("{few}"));
+    print_few(&few);
     assert!(
         mistakes.is_empty(),
         "stop and tell the designer, see docs/prover.md:\n{}",

@@ -39,7 +39,7 @@ use prover::{Answer, Decision, STACK_POINTER_LIMIT};
 use rules::{
     RuleSet,
     stack_pointer::is_open,
-    test::{Failure, test},
+    test::{Failure, Inputs, test},
     work_list::{Entry, State, WorkList},
 };
 
@@ -338,6 +338,11 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
     for warning in &list.warnings {
         eprintln!("{warning}");
     }
+    for (inputs, name) in &passed {
+        for notice in &inputs.notices {
+            println!("Notice, no error: {name}: {notice}");
+        }
+    }
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
@@ -360,6 +365,22 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What random inputs could not show, one line for each. The solver may know that a rule
+/// is right that they hardly tested.
+fn not_shown(tested: &Result<Inputs, Failure>) -> String {
+    let mut lines = String::new();
+    if let Err(failure) = tested
+        && !matches!(failure, Failure::Example(_))
+    {
+        lines += &format!("\n  random inputs: {failure}");
+    }
+    let inputs = tested.as_ref().map_or_else(Failure::inputs, Some);
+    for notice in inputs.iter().flat_map(|inputs| &inputs.notices) {
+        lines += &format!("\n  random inputs, no error: {notice}");
+    }
+    lines
+}
+
 /// Prints an answer for every rule. It is an error if one is not proved.
 fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String> {
     let set = RuleSet::parse(model, text)?;
@@ -368,16 +389,8 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
     for rule in &set.rules {
         let start = Instant::now();
         let answer = prover::decide(model, rule, None, limit);
-        // The solver may know that a rule is right that random inputs hardly tested.
-        let untested = match &answer {
-            Ok(Decision {
-                tested: Err(failure),
-                ..
-            }) if !matches!(failure, Failure::Example(_)) => {
-                format!("\n  random inputs: {failure}")
-            }
-            _ => String::new(),
-        };
+        let untested = answer.as_ref().ok();
+        let untested = untested.map_or_else(String::new, |decision| not_shown(&decision.tested));
         let stack_pointer = answer.as_ref().ok();
         let stack_pointer = stack_pointer.and_then(|decision| decision.stack_pointer.as_ref());
         let stack_pointer = match stack_pointer {
@@ -428,4 +441,46 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
     }
     println!("{summary}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rules::test::{Notice, Part};
+
+    use super::*;
+
+    #[test]
+    fn says_what_random_inputs_did_not_show() {
+        let late = |part| Notice::NotFinished {
+            part,
+            passed: 3,
+            skipped: 4,
+        };
+        let only_near = Notice::OnlyNearItsNumbers {
+            near: 1000,
+            others: 2,
+            skipped: 9000,
+        };
+        let inputs = |notices| Inputs {
+            notices,
+            ..Default::default()
+        };
+        assert_eq!(not_shown(&Ok(inputs(vec![]))), "");
+        assert_eq!(not_shown(&Err(Failure::Example("wrong".into()))), "");
+        assert_eq!(
+            not_shown(&Ok(inputs(vec![late(Part::Others), only_near]))),
+            "\n  random inputs, no error: the test with other inputs was not finished in time: \
+             3 passed, 4 skipped\
+             \n  random inputs, no error: it passed only near its own numbers: 1000 inputs \
+             passed there, and with other inputs, 2 passed and 9000 were skipped"
+        );
+        assert_eq!(
+            not_shown(&Err(Failure::Timeout(inputs(vec![late(
+                Part::NearItsNumbers
+            )])))),
+            "\n  random inputs: the random tests took too long: 0 passed, 0 skipped\
+             \n  random inputs, no error: the test near its own numbers was not finished in \
+             time: 3 passed, 4 skipped"
+        );
+    }
 }
