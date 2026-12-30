@@ -560,6 +560,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "server"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "model",
+ "rand",
+ "serde_json",
+ "toy-isas",
+]
+
+[[package]]
 name = "sim"
 version = "0.1.0"
 dependencies = [
