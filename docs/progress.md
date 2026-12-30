@@ -113,7 +113,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 | 3 | B9. Intermediate steps | [Five kinds of steps](harnesses.md#intermediate-steps) that an agent can use, each proved separately, and `prompts/proofs.md`. High effort. Must be finished before the first full run with an LLM (decided). | B2, and the translation to whole numbers |
 | After B9 | B11. Proof helper | [A second agent for slow proofs](decisions.md#facts-and-the-proof-helper), tested with the scripted client and an attack. The first full run does not wait for it. | B5, B9 |
 | 3 | B12. The rest of `check` | [Comparing instructions with instructions, and running them on given values](decisions.md#details-of-the-selection-harness). Must be finished before the first full run, and before the small tests that compare how well agents work. | B2, 5 |
-| Before the specification of MicroBlaze | B10. Protection of the unseen ISA. **The first part is written** (`unseen-protection`) by a Codex agent, and waits for its review. The rest waits for an open question | [What the tool prints about it, its folders, and the test for the warning](decisions.md#the-warning), tested with a toy ISA that is marked as unseen | – |
+| Before the specification of MicroBlaze | B10. Protection of the unseen ISA. **The first part is written** (`unseen-protection`) by a Codex agent, and waits for its review. The rest is [decided](decisions.md#the-warning), and not built | [What the tool prints about it, its folders, and the test for the warning](decisions.md#the-warning), tested with a toy ISA that is marked as unseen | – |
 
 The numbers without a B are the pieces in [the list for phase A](#before-phase-b).
 
@@ -135,7 +135,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q183](questions.md#waiting-for-an-answer), builds and tests of the unseen ISA. Only a message in the coordinator's chat answers it | The rest of B10, before the specification of the unseen ISA |
 
 ## 3. Instructions
 
@@ -969,6 +968,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q178 and Q179, passed on by vb-advisor: [calls of `setjmp`](decisions.md#calls-of-setjmp), and [two fixed registers for operands that must differ](decisions.md#rule-files-)
 - 29 December 2026, Q180, Q181 and three more, passed on by vb-advisor: [an instruction that reads the same value twice](decisions.md#an-instruction-that-reads-the-same-value-twice), [the file with stored proofs](decisions.md#stored-proofs), and [lighter tests for phase B, `mc` once for each batch of merges, and what goes first](decisions.md#order-of-the-work-and-long-tests)
 - 29 December 2026, Q182, passed on by vb-advisor: [a faster simulator](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026, Q183: [builds and tests of the unseen ISA](decisions.md#the-warning)
 
 ## 5. Merged pull requests
 

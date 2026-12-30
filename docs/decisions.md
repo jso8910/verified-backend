@@ -771,6 +771,8 @@ It comes before the content, never beside or after it:
 
 - **Where:** at the top of every file about MicroBlaze (specification, tests, data and results), before the steps that use it in [next steps](next-steps.md#5-first-experiments) and [the plan for phase B](progress.md#plan-for-phase-b), and as a rule in AGENTS.md of both repositories.
 - **In the tool** (not built): commands and tests print only "passed" or "not passed" for MicroBlaze. Details need an option of their own, which prints the warning first and explains it.
+  - **Builds and end-to-end tests** write their files to a folder of their own, `target/unseen-isa` (Q183, 29 December 2026). At its top is a file with the warning. Every text file in it also starts with the warning, such as generated C++, and the logs of failed tests. Programs that cannot have one are only in this folder. The LLVM build gets such a folder too. Normal searches leave both out, and the terminal shows only "passed" or "not passed".
+  - **The option for details** is `--show-unseen-details` (the same question).
 - **Until that is built,** the instructions for agents say that searches must leave out `docs/unseen-isa`, with every tool that they use.
 - **Messages to agents** have only the rules about MicroBlaze. The designer and the adviser chat write no details about it to the coordinator, because their messages can be copied to agents.
 - **Folders of their own** (not built). Normal searches and test runs leave them out, and a test checks that every file there starts with the warning.
