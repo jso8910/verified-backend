@@ -158,16 +158,16 @@ fn shows_rules_that_were_hardly_tested() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hardly-tested.rules");
     let file = file.to_str().unwrap();
     let few = "it could hardly be tested, because nearly all random inputs were skipped: ";
-    for (condition, hidden) in [
-        ("c == 50", few),
+    for (rule, hidden) in [
+        ("(add $a #c)\n if c == 50\n ADDI rd=$dst rs1=$a imm=c", few),
+        // Practically no random number is this one. A small number, such as 1234, can be
+        // among the first inputs by chance after each change of the choices.
         (
-            "c == 1234",
+            "(value #c)\n if c == 0x12345000\n LUI rd=$dst imm=(c >> 12 & 0xfffff)",
             "it could not be tested, because it applied to none of the random inputs: 0 passed, ",
         ),
     ] {
-        let rule =
-            format!("select rare\n (add $a #c)\n if {condition}\n ADDI rd=$dst rs1=$a imm=c\n");
-        fs::write(file, rule).unwrap();
+        fs::write(file, format!("select rare\n {rule}\n")).unwrap();
         let checked = vb(&["check-rules", "rv32im", file]);
         let error = String::from_utf8(checked.stderr).unwrap();
         assert!(!checked.status.success(), "{error}");
