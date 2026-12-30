@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. The command that starts the runner, `search_sequence`, `compile` and the search that runs first are not, so no LLM has used it yet. The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence`, `compile` and the search that runs first are not. No LLM has used it yet. The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -141,11 +141,15 @@ If `submit_rule` or `remove_rule` changes nothing, the answer explains it in wor
 
 #### The runner
 
-Built, in `crates/runner`, but no command starts it yet. It has only run with a program that pretends to be Claude Code, never with an LLM. [The decisions](decisions.md#the-runner) have the reasons.
+Built, in `crates/runner`. It has only run with a program that pretends to be Claude Code, never with an LLM. [The decisions](decisions.md#the-runner) have the reasons.
 
 **It needs Linux and util-linux.** `setpriv` from util-linux starts each agent, so that Linux ends the agent if the runner is killed. Before a run, the runner checks that `setpriv` knows `--pdeathsig`, and otherwise stops with an error.
 
-`Job::start` starts a run, and `Job::resume` continues it. Both work until the agents are done or the budget is used up, then end the run and return an `Outcome`, whose text is the report. After any other stop, there is an error that says why, and the run can be continued.
+`vb run selection ISA RUN` starts a run, and with `--continue` it continues one. **This calls a real LLM.** The name of the command is not decided yet. It needs a value for every setting that is not decided and for the budget, the model, and the program and version of Claude Code, so nothing starts with a value that nobody chose. `vb` without arguments lists the options. Without `--entries`, agents work on all required entries that are open. The log goes to `$VB_RUNS/RUN`, and the rules to `rules/ISA/RUN` in the folder where the command runs, which should be the main folder of the repository.
+
+The command calls `Job::start` or `Job::resume`. Both work until the agents are done or the budget is used up, then end the run and return an `Outcome`, whose text is the report. After any other stop, there is an error that says why, and the run can be continued.
+
+**Ctrl-C stops everything at once.** Linux then kills the agents, and the run can be continued. An answer that an agent was writing counts only with what the log already had: its input, but not its output.
 
 - **Two rounds.** The first gives each [group of entries](decisions.md#details-of-the-selection-harness) to one agent. The second gives the entries that are still open to new agents, in new groups. In both, groups with optional entries wait until the required ones are finished.
 - **One agent** is one session of Claude Code. It can need several processes, for example after a rate limit or a crash. Each one gets all options again.
@@ -157,6 +161,10 @@ Built, in `crates/runner`, but no command starts it yet. It has only run with a 
 The log also has every message of Claude Code, except partial ones and the results of tools. **Nothing from it goes into git before somebody has looked at it.** It has the names of the environment variables that agents get, but not their values.
 
 `Settings::new` has the values that are decided, and `crates/runner/src/models.rs` the weights and the longest conversation of each model. The struct `Open` has the settings that are not decided, without values: the size of a group, after which time an agent is stuck, how often a group may fail, and how long a process may take to stop. Whether a run with a used-up budget may go on with a larger one is open too. Now it ends.
+
+**What a run can cost more than its budget:** the runner knows the exact output of an answer only when it is complete, and stops then. So each agent that works at that moment can finish one more answer. An answer of Haiku 5.5 with a long thought cost about 90,000 weighted tokens in a test with questions, with the prompt. For the same reason, an answer can take a conversation of Haiku above 90,000 tokens, and above 100,000 each token costs five times more. The weights do not know this.
+
+**What Claude Code prints goes into the log,** also its errors. The runner writes no secret itself, but it does not search these texts for one.
 
 ### Optimization harness
 
@@ -443,9 +451,10 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
-  `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and all limits, crashes, stuck agents, rate limits, notes, false keys in the environment, and killing the runner with SIGKILL.
+  `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and all limits, crashes, stuck agents, rate limits, notes, false keys in the environment, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
+  **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
-  Two are written, in `crates/runner/tests/swarm.rs`, and nobody has started them: `a_small_run_with_haiku` and `haiku_continues_after_it_was_stopped`. The designer must allow each run. They refuse to start without `VB_REAL_LLM=yes`, so that `cargo test -- --ignored` cannot start them by accident.
+  Two are written, in `crates/runner/tests/swarm.rs`, and nobody has started them: `a_small_run_with_haiku` and `haiku_continues_after_it_was_stopped`. The designer must allow each run. They refuse to start without `VB_REAL_LLM=yes`, so that `cargo test -- --ignored` cannot start them by accident. Their logs are beside those of other runs, in `$VB_RUNS/small-test-1` and `small-test-2`, and nothing deletes them. Starting one again continues its run, or only prints the report if it has ended.
 
 ## Experiment: areas or a message board
 

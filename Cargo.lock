@@ -124,6 +124,7 @@ dependencies = [
  "prover",
  "rand",
  "rules",
+ "runner",
  "serde_json",
  "server",
  "sim",

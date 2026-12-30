@@ -9,6 +9,8 @@
 //! the work list at the start of a run.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
 //! answers the tools for a client. It ends when its input ends.
+//! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
+//! real LLM. It prints the report. The name of this command is only a proposal.
 //! `vb generate <directory> [--rules <directory> --allow-unproved] <isa>...` writes
 //! LLVM targets. Only with rules can they compile programs. `--only-required`
 //! leaves out rules that programs can do without, to test the work list.
@@ -33,6 +35,9 @@ use rules::{
     work_list::{Entry, State, WorkList},
 };
 
+mod run;
+use run::Options;
+
 const USAGE: &str = "usage: vb list\n       \
     vb model <isa>\n       \
     vb check-rules <isa> <file>\n       \
@@ -41,7 +46,7 @@ const USAGE: &str = "usage: vb list\n       \
     vb prompt <isa> <entry>...\n       \
     vb mcp selection <isa> <run> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> --allow-unproved [--only-required]] <isa>...\n\
-    all of them also with --question-seconds <limit>";
+    all of them, and the next one, also with --question-seconds <limit>";
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -89,6 +94,16 @@ fn main() -> Result<()> {
                 Ok(())
             })
         }
+        [run::COMMAND, "selection", isa, name, ref options @ ..] => {
+            // Before the model, which takes a while, and before anything starts.
+            let options =
+                Options::parse(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
+            with_model_within(isa, question_limit, |model, _| {
+                let report = options.run(model, name).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{report}")?;
+                Ok(())
+            })
+        }
         ["mcp", "selection", isa, run, "--seconds", limit] => {
             let limit = seconds(limit)?;
             with_model_within(isa, question_limit, |model, _| {
@@ -118,8 +133,12 @@ fn main() -> Result<()> {
         ["generate", directory, ref isas @ ..] if are_names(isas) => {
             generate(directory, None, isas, question_limit)
         }
-        _ => bail!("{USAGE}"),
+        _ => bail!("{}", usage()),
     }
+}
+
+fn usage() -> String {
+    format!("{USAGE}\n{}", run::usage())
 }
 
 fn seconds(limit: &str) -> Result<Duration> {
