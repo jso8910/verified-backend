@@ -25,16 +25,27 @@ pub fn usage() -> String {
 /// In git, so these commands belong in the main folder of the repository.
 const RULES: &str = "rules";
 
+/// Whether a run with only the search continues, and the time limit for each proof.
+pub fn search_options(options: &[&str]) -> Result<(bool, Duration), String> {
+    let (is_continued, rest) = match options {
+        ["--continue", rest @ ..] => (true, rest),
+        rest => (false, rest),
+    };
+    let limit = match rest {
+        [] => search::LIMIT,
+        ["--seconds", limit] => seconds("--seconds", limit)?,
+        _ => return Err(format!("wrong options: {}", rest.join(" "))),
+    };
+    Ok((is_continued, limit))
+}
+
 /// Starts or continues a run with only the search, and ends it for good. Returns its report,
 /// which is also beside the log. After an error, `--continue` goes on.
-pub fn search(model: &TargetModel, name: &str, options: &[&str]) -> Result<String, String> {
-    let (is_continued, limit) = match options {
-        [] => (false, search::LIMIT),
-        ["--continue"] => (true, search::LIMIT),
-        ["--seconds", limit] => (false, seconds("--seconds", limit)?),
-        ["--continue", "--seconds", limit] => (true, seconds("--seconds", limit)?),
-        _ => return Err(usage()),
-    };
+pub fn search(
+    model: &TargetModel,
+    name: &str,
+    (is_continued, limit): (bool, Duration),
+) -> Result<String, String> {
     let logs = default_folder()?;
     let settings = harness::Settings::new(limit);
     let run = match is_continued {

@@ -186,6 +186,8 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             })
         }
         [run::COMMAND, "search", isa, name, options @ ..] => {
+            let options =
+                run::search_options(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
             with_model_within(isa, question_limit, |model, _| {
                 let report = run::search(model, name, options).map_err(Error::msg)?;
                 write!(std::io::stdout(), "{report}")?;

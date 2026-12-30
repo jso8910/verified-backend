@@ -1,6 +1,6 @@
 //! The search must find by itself what each ISA can do with one instruction. Nothing
 //! that it finds may be wrong, and what it does not know must stay visible.
-use std::{collections::BTreeMap, fs, time::Duration};
+use std::{collections::BTreeMap, fs, path::Path, process::Command, time::Duration};
 
 use cli::{targets, with_model};
 use model::TargetModel;
@@ -496,4 +496,76 @@ fn saved_results() {
         Ok(())
     })
     .unwrap();
+}
+
+/// The whole command, with a saved result with few rules, because the search takes long.
+#[test]
+fn a_run_with_only_the_search() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-only");
+    let _ = fs::remove_dir_all(&folder);
+    let run = folder.join("runs/first");
+    fs::create_dir_all(&run).unwrap();
+    with_model("toymin", |model, _| {
+        let add = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+        let wrong = "select sub\n  (sub $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+        // Only named, and never taken.
+        let found = result(model, &[add], &[wrong]);
+        assert_eq!(found.limit_seconds, 3);
+        fs::write(run.join("search.json"), found.save()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let vb = |arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+        let command = command.args(arguments).current_dir(&folder);
+        let output = command
+            .env("VB_RUNS", folder.join("runs"))
+            .output()
+            .unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        match output.status.success() {
+            true => Ok(text(output.stdout)),
+            false => Err(text(output.stderr)),
+        }
+    };
+    let search = |options: &[&str]| vb(&[&["run", "search", "toymin", "first"], options].concat());
+    assert!(search(&["--second", "3"]).unwrap_err().contains("usage"));
+    assert!(search(&["--seconds", "0"]).unwrap_err().contains("above 0"));
+    assert!(
+        search(&["--continue"])
+            .unwrap_err()
+            .contains("has not started")
+    );
+    let report = search(&["--seconds", "3"]).unwrap();
+    assert!(
+        report.contains("1 taken, 0 left out. 1 candidates were not decided"),
+        "{report}"
+    );
+    assert!(report.contains("- time out\n    select sub"), "{report}");
+    assert_eq!(fs::read_to_string(run.join("report.txt")).unwrap(), report);
+    let rules = folder.join("rules/toymin/first/toymin.rules");
+    assert_eq!(
+        fs::read_to_string(&rules)
+            .unwrap()
+            .matches("select ")
+            .count(),
+        1
+    );
+    let proved = vb(&[
+        "prove",
+        "toymin",
+        rules.to_str().unwrap(),
+        "--seconds",
+        "60",
+    ])
+    .unwrap();
+    assert!(proved.contains("1 proved, 0 wrong"), "{proved}");
+
+    // The run has ended, and asking again changes nothing.
+    assert!(
+        search(&["--seconds", "3"])
+            .unwrap_err()
+            .contains("already started")
+    );
+    assert_eq!(search(&["--continue", "--seconds", "3"]).unwrap(), report);
 }
