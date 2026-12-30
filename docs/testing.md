@@ -70,6 +70,7 @@ On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench abo
 - **At `-O2`, all programs run on every ISA,** except for the large ones: [three of GCC's tests](../tests/gcc-torture/large.txt) and [eight of TACLeBench](../tests/tacle-bench/large.txt).
 - **At `-O0`, `-O1` and `-Os`, each program runs on only one of the ISAs,** and so do the large ones at `-O2`. A fixed rule chooses it from the numbers of the program, the level and the ISA, so together they cover every program at every level. `is_in_short` in `crates/cli/tests/mc/suites.rs` is this rule, and `cargo test` checks it.
 - **Seven of the large programs take turns only on RV32IM, OpenRISC and ARM,** until the simulator is faster. The two lists name them.
+- **Not known yet:** how long `test3` runs at `-O0` on `toyflags` and `toymixed`. It takes more than 15 minutes there, and only the complete version runs it on them.
 
 **Before a merge, `mc` runs only on OpenRISC, ARM and `toyshort`,** as far as the change can affect them. The other five ISAs run directly after it. So a turn on one of these five comes only then.
 
