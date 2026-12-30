@@ -8,26 +8,6 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q246: how does a file with stored proofs say that a rule has a contradiction?
-
-**Waits for it:** the merge of the stored proofs, which is part of the joint version of phase A, from about noon on 30 December.
-
-`vb prove` must fail each time while there is a contradiction (Q214). But the file cannot show one. If two proofs disagree about the stack pointer, the file afterwards says "proved, and it writes the stack pointer", exactly like a normal rule that writes it. So a plain `vb prove` passes. Source: the author read and checked this in the code of the branch (`crates/proofs/src/file.rs`).
-
-**Options:** (a) A word of its own in the line of the rule, `contradicted`. It stays until the rule, the prover, the specification or Z3 changes, and `vb prove` fails and names the rule. `vb generate` still accepts the rule if its proof stays (Q245), and treats it as one that writes the stack pointer. (b) No new word, and `vb prove` asks the solver again about each rule that writes the stack pointer, which takes 14 seconds for all eight ISAs. The alarm is lost if the solver then says "it writes it" again. (c) As now, and the documentation says so. This does not do what Q214 says.
-
-**Recommendation:** a.
-
-### Q247: does "it writes the stack pointer" also stay if the repeated proof ends with another problem than the time?
-
-**Waits for it:** the same as Q246.
-
-Q237 decided this only for a proof that runs out of time. The same contradiction could get lost if the repetition ends with an error, or with "not supported". Source: the author read this in the code, and has not seen it with a real rule.
-
-**Options:** (a) It stays in these cases too. (b) Only after a timeout, and the documentation says so.
-
-**Recommendation:** a. The reason is the same, and so is the code.
-
 ### Q248: how many values does a store for stack frames need after it has read the stored value?
 
 **Waits for it:** `frame-values` ([#55](https://github.com/jso8910/verified-backend/pull/55)), which is part of the joint version, from about noon on 30 December.
