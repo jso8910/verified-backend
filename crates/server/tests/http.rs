@@ -15,6 +15,7 @@ use harness::{Run, Settings, tools::Description};
 use serde_json::{Value, json};
 use server::{Server, prompt, serve, serve_tools};
 
+mod attacks;
 mod common;
 #[path = "../../harness/tests/common/mod.rs"]
 #[allow(dead_code, reason = "the tests of `harness` need more of it")]
