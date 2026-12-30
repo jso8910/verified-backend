@@ -6,22 +6,13 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q149. May `-fstack-usage` lose the line of a function?
+### Q162. May a step go from one unaligned value to another in the proof?
 
-[Line numbers are removed](decisions.md#line-numbers-and-debug-information) before instruction selection. The second review of #29 found an effect that nobody had thought of: `-fstack-usage` writes `a.c:f` now instead of `a.c:2:f`, also without `-g`. LLVM takes this line from the description of the function, which is removed too (`AsmPrinter.cpp`).
+On Lanai, a value that is exactly the pushed bytes below an aligned address is allowed [in some places](decisions.md#the-stack-pointer-inside-a-rule). The simulator and the proof differ in one case. A rule starts at such a value, goes to another such value, and then to an aligned one. The simulator refuses this, because it never accepts a change from one unaligned value to another. The proof allows it, because the first value is unaligned.
 
-- **a. Keep only the description of the function, if the code stays the same (recommended).** The lines of all instructions still disappear, and these caused the mistake. Then `-fstack-usage` keeps its line, and errors of later passes can perhaps name the file and the line of the function. Not tried yet. The test that compares the code with and without `-g` decides whether it works. If it fails, b.
-- **b. Accept and document it.** The name of the function is still there.
+No hand-written rule does this. If one did, the simulator would stop in a test.
 
-Can change in #29 without delay, because its author has other corrections to make at the moment.
+- **a. The proof refuses it too (recommended).** Then an LLM never gets a rule accepted that fails later in a test. It is one more condition, and an ISA hardly needs such a rule: it can go to the aligned value directly.
+- **b. As it is.** The tests would find such a rule, but only after it is proved and accepted.
 
-### Q150. What does the work list say about an optional entry that it could not decide?
-
-[Decided](decisions.md#legalization): a required entry that the list could not decide is open. For an optional one, the list says `covered` and adds a warning, also with `--json`. So an agent that looks only at the state does not see it.
-
-- **a. A state of its own, `undecided` (recommended),** in the text and in JSON, with the chain of rules as the reason. `vb generate` still accepts the rules, because the entry is optional.
-- **b. As it is:** `covered` with a warning.
-
-Does not block #29. It can come with the second part of the work list.
-
-The next one is Q151.
+The next one is Q163.

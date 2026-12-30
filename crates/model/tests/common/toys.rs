@@ -222,6 +222,7 @@ pub fn target(name: &str, toys: Vec<Toy>, relocations: Vec<Relocation>) -> Targe
             forms,
             ..Default::default()
         },
+        costs: vec![],
     };
     Target { machine, abi }
 }

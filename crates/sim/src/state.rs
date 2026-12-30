@@ -21,6 +21,7 @@ pub struct State<'a> {
     regions: Vec<Region>,
     pub output: Vec<u8>,
     pub executed: HashSet<u32>,
+    pub cycles: u64,
     /// Bytes stored to the exit device, in memory order.
     exit: Vec<u8>,
     /// How many instructions ran before this one.
@@ -52,6 +53,7 @@ impl<'a> State<'a> {
             regions,
             output: vec![],
             executed: HashSet::new(),
+            cycles: 0,
             exit: vec![],
             step: 0,
             accesses: None,

@@ -304,7 +304,10 @@ impl Machine<'_> {
                     Some(status) => Ok(Exit {
                         status: status as u32,
                         output: run.stdout,
+                        // QEMU counts nothing, so only the simulator's numbers may be
+                        // compared or written down.
                         steps: 0,
+                        cycles: 0,
                         executed: HashSet::new(),
                     }),
                     None => Err(String::from_utf8_lossy(&run.stderr).into()),

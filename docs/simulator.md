@@ -4,7 +4,7 @@
 
 ## What it does
 
-It runs linked 32-bit ELF programs, using only the ISA specification (`isa_spec::machine::Machine`) and the ABI (`isa_abi::Abi`). It has no code for a particular ISA. Tests use it to run compiled code, and it counts the executed instructions.
+It runs linked 32-bit ELF programs, using only the ISA specification (`isa_spec::machine::Machine`) and the ABI (`isa_abi::Abi`). It has no code for a particular ISA. Tests use it to run compiled code, and it counts the executed instructions and their [cycles](instruction-costs.md).
 
 ```rust
 let program = sim::Program::load(&machine, &abi, &elf_bytes)?;
@@ -51,6 +51,10 @@ Loads from a device, stores of another size, and missing or overlapping symbols 
 ### First state
 
 Registers and stack memory start with random bytes, which are the same in every run. That includes condition flags and `abi.registers.constants`. So a program cannot rely on zeros without a test noticing. Only the program counter, the stack pointer and, for `call`, the arguments and the return address have chosen values.
+
+### Cycles
+
+`cycles` is the sum of the [costs](instruction-costs.md) of all instructions that ran, for the default processor of the ISA. A branch that is not taken has its lower cost, and ARM's multiplications the cost for their real factors. The toy ISAs have no processor, so there it equals `steps`. It is an estimate, and never a measurement of real hardware.
 
 ## What is trusted
 
