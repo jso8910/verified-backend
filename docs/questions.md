@@ -39,4 +39,16 @@ The coordinator counted them in all our hand-written rules: none has more than 2
 - **b) At most 10. Recommended.** The rule check refuses more, and says why. At 10, all combinations take about 1 ms.
 - **c) Try the orders at each operation by itself,** so that the work no longer doubles. That changes the code that matches rules in the compiler, and its copy in the tool.
 
-The next one is Q198.
+### Q198. Can a run continue if nobody knows whether one of its rules may move the stack pointer?
+
+Nothing waits for this. The first small test uses what is decided now. It should be decided before the first full run with an LLM.
+
+[A run asks this question again](decisions.md#details-of-the-selection-harness) for each accepted rule when it continues (Q184). Without an answer in time, the run does not continue. But a rule can also be accepted without ever having an answer (Q181). It then counts as a rule that may not move the stack pointer. If the solver never finds an answer for it, the run can never continue, even if no entry of the work list depends on the answer. This follows from the two decisions. It has not happened yet.
+
+- **a) Keep it.** Such a run stays stopped until the solver has an answer.
+- **b) Stop only if an entry of the work list depends on the answer. Recommended.** The reason for Q184 was that no covered entry gets lost unnoticed, and this still holds.
+- **c) Write the answer into the log of the run,** and use it when the run continues. Then a corrected prover does not check it again.
+
+A related point: at the end of a run, all proofs are repeated, but this question is not asked again. `vb generate` asks it itself, and stops without an answer. I recommend to leave it like that until [proofs are stored](decisions.md#stored-proofs).
+
+The next one is Q199.
