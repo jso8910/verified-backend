@@ -351,8 +351,8 @@ fn number(name: &str, otherwise: usize) -> usize {
 /// [`all_short_rules`], because each proof takes time.
 fn short_list() -> Size {
     Size {
-        first: vec!["mov", "sub"],
-        second: vec!["acc_ab"],
+        first: vec!["mov", "sub", "ign_sp"],
+        second: vec!["acc_ab", "cmp_sp"],
         ..Size::all()
     }
 }

@@ -61,6 +61,11 @@ pub struct Compiler<'r> {
     fixed: Vec<ArchitecturalRegister>,
     /// For [`Self::separate`].
     pub same_name: SameName,
+    /// Whether the generated compiler refuses to put the result into the stack pointer
+    /// if the old value of an operand is copied there while the instruction still reads
+    /// the stack pointer. It has to: `selectCopy` writes `$dst` as the stack pointer
+    /// from the start, and LLVM does not follow the values of a reserved register.
+    pub keeps_sp: bool,
 }
 
 struct Instruction<'r> {
@@ -256,6 +261,7 @@ impl<'r> Compiler<'r> {
             stack_pointer: abi.stack_pointer,
             fixed,
             same_name: SameName::TwoForTwoClasses,
+            keeps_sp: true,
         }
     }
 
@@ -366,7 +372,8 @@ impl<'r> Compiler<'r> {
                     class.retain(|r| {
                         self.can_be_written(output, *r)
                             && !is_needed(*r)
-                            && !step.needs_in_place(*r)
+                            && (!step.needs_in_place(*r)
+                                || *r == self.stack_pointer && !self.keeps_sp)
                             && !written.contains(r)
                             && step.allows(&chosen, index, *r)
                     });

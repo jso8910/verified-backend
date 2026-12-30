@@ -78,8 +78,8 @@ fn put(values: &mut Values, place: Place, new: u32) {
     values.push((place, new));
 }
 
-/// What `r0` to `r3` and `sp` hold, by their numbers. The others have 0.
-type Held = [u32; 7];
+/// What `r0` to `r3`, `sp` and `lr` hold, by their numbers. The others have 0.
+type Held = [u32; 8];
 
 /// One number for all of these, which are below 8.
 fn packed(numbers: impl IntoIterator<Item = u32>) -> usize {
@@ -117,7 +117,7 @@ impl<'m> Cpu<'m> {
     /// `registers` has at most three.
     fn execute(&self, form: usize, registers: &[u8], before: Held) -> Result<Held, String> {
         let numbers = registers.iter().map(|r| u32::from(*r));
-        let index = (form << 9 | packed(numbers)) << 21 | packed(before);
+        let index = (form << 9 | packed(numbers)) << 24 | packed(before);
         if let Some(after) = self.known.borrow().get(&index) {
             return Ok(*after);
         }
@@ -141,7 +141,7 @@ impl<'m> Cpu<'m> {
         };
         convention.step(&prepared, &mut state).expect("it can run");
         let mut after = Held::default();
-        for register in [0, 1, 2, 3, 6] {
+        for register in [0, 1, 2, 3, 6, 7] {
             let value = state.read_register(BitWord::new(register, 3)).unwrap();
             after[register as usize] = value.value as u32;
         }
@@ -175,13 +175,21 @@ fn count(choices: &Cell<usize>) {
 
 impl<'a> Runs<'a> {
     pub fn new(cpu: &'a Cpu<'a>, rule: &'a Rule) -> Self {
+        // Without a register for some value, no compiler is generated.
+        let generator = Registers::new(cpu.model, rule).ok();
+        let mut compiler = Compiler::new(cpu.model, rule);
+        let sp = Place::Fixed(cpu.model.abi.registers.stack_pointer);
+        let result = Place::Virtual(RESULT.into());
+        compiler.keeps_sp = generator.as_ref().is_none_or(|generator| {
+            let mut conditions = generator.conditions();
+            conditions.any(|apart| apart.written == result && apart.other == sp)
+        });
         Self {
             cpu,
             rule,
-            compiler: Compiler::new(cpu.model, rule),
+            compiler,
             choices: Default::default(),
-            // Without a register for some value, no compiler is generated.
-            generator: Registers::new(cpu.model, rule).ok(),
+            generator,
             unexpected: RefCell::default(),
         }
     }

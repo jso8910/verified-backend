@@ -53,10 +53,22 @@ LLVM sees what each instruction reads and writes, also without an operand. It pr
    It can be the register of an operand that is read, whatever value that has, because the instruction reads first.
 6. **An operand that is read and written,** `$a -> $b`. Directly before the instruction, `TwoAddressInstructionPass` copies `$a` to the register of `$b`. So:
    - `$a` itself stays where it was.
-   - The register of `$b` must be free before the instruction reads. It cannot be that of another operand, unless that has an equal value. It cannot be a fixed register that the instruction still reads.
+   - The register of `$b` must be free before the instruction reads. It cannot be that of another operand, unless that has an equal value.
+   - It cannot be a fixed register that the instruction still reads. For the stack pointer, [only the generator ensures this](#the-result-in-the-stack-pointer).
    - If the register of `$b` is a fixed one, its old value is lost before the instruction reads. An operand that names this register reads `$a`. The rule check refuses such rules.
    - If `$a` is a fixed register, the copy is its last use there, if nothing reads it later. Then the instruction can already have another operand in this register.
 7. **A fixed register of the rule** holds its value from the start of the rule, or from the instruction that writes it, until the last instruction that reads it. If it is the result, it holds it until the end. Outside of these times, LLVM can use it for anything, if it can allocate it at all. It cannot allocate the stack pointer, so that always holds its own value. The register that a rule names, but does not change, can be in use after the rule or not.
+
+#### The result in the stack pointer
+
+If the program copies a value to `sp`, for example for `llvm.stackrestore`, `selectCopy` in `InstructionSelector.cpp` gives the rule `sp` itself as the register of `$dst`. So `$dst` is there before LLVM allocates registers, and **every choice from above is possible for the other operands at the same time**: values in one register, or one value in two.
+
+LLVM does not follow the value of a reserved register such as `sp`. If `$a -> $dst` replaces a value, the copy of `$a` to `sp` comes before the instruction, and an operand `sp` of the same instruction then reads `$a`. Only `keepsApart` in `Rules.cpp` prevents this, with the list from `Registers::overlaps`. `keeps_sp` in `choices.rs` says whether the list has this pair.
+
+This is only so for `sp`:
+
+- For every other register, such as those of arguments and return values, `selectCopy` leaves a copy, and `$dst` is a virtual register. Then LLVM chooses its register, or joins the two where no value is lost.
+- A rule with `-> REGISTER` writes this register itself, also from the start. The rule names it, so its instructions read and write it in their order. The rule check refuses an instruction that replaces it and reads it in another operand.
 
 What LLVM never does: write a value to a register that is still needed, even if the new value is equal to the old one.
 
@@ -91,7 +103,7 @@ With `DOMAINS=1`, it also asks about each pattern only for equal and only for di
 The test uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operands and values of two bits. Its instructions do something else if one certain register is named, or if two operands are one register.
 
 1. **`programs.rs` writes the rules.** They are all of one or two instructions within these limits: at most one instruction with such an odd case, one fixed register and two other values in the pattern. For each, it writes the patterns that say what the instructions do in their usual and their odd case. Each pattern is also asked about only for two equal inputs, and only for two different ones.
-2. **`runs.rs` runs each rule** for all inputs with every choice from `choices.rs`, in every order and in both ways to insert a rule. It calculates with the evaluator of `isa-spec`, and not with the prover. It also runs every choice of one register for each value that the generator's own list (`Registers::conditions`) allows. If this page excludes such a choice, the test fails and names the rule, whether the rule is right with it or not.
+2. **`runs.rs` runs each rule** for all inputs with every choice from `choices.rs`, in every order and in both ways to insert a rule. If the generator's list lets the result replace `sp` while an operand reads it, it does so. It calculates with the evaluator of `isa-spec`, and not with the prover. It also runs every choice of one register for each value that the generator's own list (`Registers::conditions`) allows. If this page excludes such a choice, the test fails and names the rule, whether the rule is right with it or not.
 3. **`main.rs` asks the prover.** A rule that it calls proved must be right in every run. The test also counts the rules that are right although the prover refuses them. These are no mistakes.
 
 **What the short list finds in older versions of the prover,** on 30 December 2026. The numbers are rules that it proved although they are wrong:
@@ -106,13 +118,16 @@ The test uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operan
 
 In the first two versions, two of the rules with `sp` may belong to the second mistake.
 
-**A pair that the generator's list missed in b6b099a:** an instruction reads `sp` with an operand, the pattern does not name `sp`, and the result replaces another value in `sp`. The short list has three such rules, for example `IGN_SP rd=$a -> $dst ra=sp`. The table does not count them, because the prover called none of them proved although it is wrong.
+**A pair that the generator's list missed in b6b099a:** an instruction reads `sp` with an operand, the pattern does not name `sp`, and the result replaces another value in `sp`. The table does not count these rules. The short list has two kinds:
+
+- Rules that are right in spite of it, such as `IGN_SP rd=$a -> $dst ra=sp`. The test names the choice.
+- Wrong rules that b6b099a proved, such as `IGN_SP rd=sp -> $t ra=sp` before `CMP_SP rd=$a -> $dst ra=sp rb=$t`. They are wrong only if `$dst` is in `sp` and `$t` in `r1`, which has an equal value.
 
 **Forms with a fixed register,** which is `r1` or `r2`:
 
 - an operand that is read, written, or both, as in `ra=r1`, `rd=r1`, `rd=r1 -> $t`, `rd=$a -> r1` and `rd=r1 -> r1`
 - a value that is changed on the way from one fixed register to another, as in `rd=r2 -> r1`. Only here can a rule name both.
-- the same with the stack pointer, as in `rd=sp -> r1` and `rd=sp -> $dst`, and one instruction that names it, `IGN_SP rd=$a -> $dst ra=sp`. The pattern names `sp` only if the usual or odd result depends on it.
+- the same with the stack pointer, as in `rd=sp -> r1` and `rd=sp -> $dst`, and two instructions that name it, as in `IGN_SP rd=$a -> $dst ra=sp`. The pattern names `sp` only if the usual or odd result depends on it.
 - instructions that read `r1`, write it, or read it and change another register, without an operand for it
 - the result of the rule in `r1` or `r2`, written by the first or the second instruction
 
@@ -121,5 +136,6 @@ In the first two versions, two of the rules with `sp` may belong to the second m
 - rules of three instructions, two odd instructions, or two fixed registers in any other form
 - `sp` as a result, and the question of whether the result may be there
 - memory, branches, flags, constants, and registers that always hold the same number
-- an operand that reads `sp`, except in one instruction, `ign_sp`, whose result does not depend on `sp`
+- an operand that reads `sp`, except in `ign_sp`, whose result does not depend on `sp`, and in `cmp_sp`, where it depends on `sp` only if `rb` is `r1`
+- the reviewer's rule that found the gap in b6b099a, because it has three instructions. `cmp_sp` shows the same gap with two.
 - mistakes in this page, in `choices.rs`, or in the evaluator

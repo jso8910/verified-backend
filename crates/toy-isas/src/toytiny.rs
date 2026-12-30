@@ -15,7 +15,7 @@
 //! - `11` `op:4` `0:7` `ra:3`          `jr`, `callr`
 //!
 //! The first bit of `rd`, `ra` and `rb` is 0, so they name `r0` to `r3`. Only those of
-//! `ign_sp` can name `sp`.
+//! `ign_sp` and `cmp_sp` can also name `sp` and `lr`, but not `r0` and `r1`.
 use isa_abi::{
     Abi,
     elf::{Bits, Formula, Patch, Range},
@@ -36,7 +36,7 @@ use crate::common::{self, *};
 
 const FP: Register = Register(3);
 const SP: Register = Register(6);
-const LR: Register = Register(5);
+const LR: Register = Register(7);
 const PC: Pc = Pc {
     register: Register(4),
     id_width: ID_WIDTH,
@@ -70,8 +70,11 @@ pub enum Kind {
     Accumulate,
     /// `rd = ra - rb`, but it also reads the old value of `rd`.
     Ignore,
-    /// `rd = rd`, but it also reads `ra`. Both can only be `r2` or `sp`.
+    /// `rd = rd`, but it also reads `ra`. Both can only be `r2`, `r3`, `sp` or `lr`.
     NamesSp,
+    /// `rd = rd`, but it also reads the others and `r1`. If `rb` is `r1`, then
+    /// `rd = rd + ra - r1`. `rd` and `ra` can only be `r2`, `r3`, `sp` or `lr`.
+    ComparesSp,
     /// `rd = ra - r1`
     ReadsR1,
     /// `rd = rd + ra - r1`
@@ -81,8 +84,8 @@ pub enum Kind {
 }
 
 /// The instructions that do something else for certain registers. There, the result
-/// is the last operand, and not what [`Kind`] says.
-pub const ODD: [(&str, Kind, When); 24] = [
+/// is the last operand, and not what [`Kind`] says, except for [`Kind::ComparesSp`].
+pub const ODD: [(&str, Kind, When); 25] = [
     ("sub", Kind::Plain, When::Never),
     ("sub_ab", Kind::Plain, When::Same("ra", "rb")),
     ("sub_da", Kind::Plain, When::Same("rd", "ra")),
@@ -100,7 +103,8 @@ pub const ODD: [(&str, Kind, When); 24] = [
     ("acc_d1", Kind::Accumulate, When::IsR1("rd")),
     ("ign_db", Kind::Ignore, When::Same("rd", "rb")),
     ("ign_d1", Kind::Ignore, When::IsR1("rd")),
-    ("ign_sp", Kind::NamesSp, When::Same("rd", "ra")),
+    ("ign_sp", Kind::NamesSp, When::Never),
+    ("cmp_sp", Kind::ComparesSp, When::IsR1("rb")),
     ("rd1_a1", Kind::ReadsR1, When::IsR1("ra")),
     ("rd1_da", Kind::ReadsR1, When::Same("rd", "ra")),
     ("acr_a1", Kind::AccumulateR1, When::IsR1("ra")),
@@ -158,6 +162,11 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
             let rd = register_operand("rd", width.into(), true, true);
             (rd, none(), add(read("rd"), nothing), "ra")
         }
+        Kind::ComparesSp => {
+            let rd = register_operand("rd", width.into(), true, true);
+            let nothing = sub(read("rb"), read("rb"));
+            (rd, b, add(read("rd"), nothing), "rb")
+        }
         Kind::ReadsR1 => (destination(false), none(), sub(read("ra"), r1()), "ra"),
         Kind::AccumulateR1 => {
             let sum = add(read("rd"), read("ra"));
@@ -172,6 +181,10 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
     };
     let value = match when {
         When::Never => low(usual),
+        _ if let Kind::ComparesSp = kind => {
+            let sum = add(read("rd"), read("ra"));
+            select(is_odd, low(sub(sum, r1())), low(usual))
+        }
         _ => select(is_odd, read(last), low(usual)),
     };
     let register = match kind {
@@ -180,11 +193,11 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
     };
     let opcode = InstructionField::constant(&format!("{number:05b}"));
     let mut fields = [c("00"), opcode, rd, source("ra"), rb];
-    if let Kind::NamesSp = kind {
+    if let Kind::NamesSp | Kind::ComparesSp = kind {
         fields[3] = register_operand("ra", width.into(), true, false);
-        // `r2` and `sp` have the numbers 2 and 6.
+        // Those have the numbers 2, 3, 6 and 7.
         for field in &mut fields[2..4] {
-            field.pattern.bits[1..].clone_from_slice(&c("10").pattern.bits);
+            field.pattern.bits[1] = c("1").pattern.bits[0].clone();
         }
     }
     let mut instruction = instruction(name, fields, [Effect::write_register(register, value)]);

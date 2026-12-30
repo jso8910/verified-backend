@@ -96,7 +96,7 @@ fn is_fixed(name: &str) -> bool {
 impl Line {
     fn reads(&self) -> impl Iterator<Item = &'static str> {
         let implicit = match self.kind {
-            Kind::ReadsR1 | Kind::AccumulateR1 => Some("r1"),
+            Kind::ReadsR1 | Kind::AccumulateR1 | Kind::ComparesSp => Some("r1"),
             _ => None,
         };
         [self.old, Some(self.a), self.b, implicit]
@@ -126,16 +126,20 @@ impl Line {
         };
         let boxed = |name: Option<&str>| Box::new(read(name.expect("the kind has it")));
         let a = || boxed(Some(self.a));
+        let old = || Box::new(value(self.old.expect("the kind has it")));
         if is_odd {
+            if let Kind::ComparesSp = self.kind {
+                let sum = Term::Add(old(), a());
+                return Term::Low(Box::new(Term::Sub(Box::new(sum), boxed(self.b))));
+            }
             return Term::Low(boxed(self.b.or(Some(self.a))));
         }
-        let old = || Box::new(value(self.old.expect("the kind has it")));
         Term::Low(Box::new(match self.kind {
             Kind::Plain | Kind::Distinct | Kind::Narrow | Kind::Ignore | Kind::WritesR1 => {
                 Term::Sub(a(), boxed(self.b))
             }
             Kind::Accumulate => Term::Sub(Box::new(Term::Add(old(), boxed(self.b))), a()),
-            Kind::NamesSp => *old(),
+            Kind::NamesSp | Kind::ComparesSp => *old(),
             Kind::ReadsR1 => Term::Sub(a(), boxed(Some("r1"))),
             Kind::AccumulateR1 => Term::Sub(Box::new(Term::Add(old(), a())), boxed(Some("r1"))),
         }))
@@ -154,15 +158,15 @@ fn lines(
 ) -> Vec<(Line, Vec<&'static str>)> {
     let mut found = vec![];
     for &(name, kind, when) in instructions {
-        let names_sp = matches!(kind, Kind::NamesSp);
+        let names_sp = matches!(kind, Kind::NamesSp | Kind::ComparesSp);
         let reads_old =
             names_sp || matches!(kind, Kind::Accumulate | Kind::Ignore | Kind::AccumulateR1);
         let reads_r1 = matches!(kind, Kind::ReadsR1 | Kind::AccumulateR1);
-        let has_b = name != "mov" && !names_sp && !reads_r1;
+        let has_b = name != "mov" && !reads_r1 && !matches!(kind, Kind::NamesSp);
         let targets = match kind {
             Kind::WritesR1 => vec![None],
             // The others are fixed registers that it cannot name.
-            Kind::NamesSp => targets
+            Kind::NamesSp | Kind::ComparesSp => targets
                 .iter()
                 .filter(|name| !is_fixed(name))
                 .map(|name| Some(*name))
