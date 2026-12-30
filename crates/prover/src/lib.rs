@@ -306,6 +306,8 @@ pub fn mark(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use isa_abi::Abi;
     use isa_spec::{
         claim::{self, Claim},
@@ -447,6 +449,65 @@ mod tests {
                 "{whole:?} for {about:?}: {text}"
             );
         }
+    }
+
+    thread_local! {
+        /// How many questions [`some_answers`] still answers.
+        static ANSWERS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn some_answers(claim: &Claim, limit: Duration) -> Result<claim::Answer, whole::Refusal> {
+        let left = ANSWERS.get();
+        if left == 0 {
+            let reason = claim::Reason::TimeLimit(limit);
+            return Ok(claim::Answer::Unknown(claim::Unknown::Conclusion(reason)));
+        }
+        ANSWERS.set(left - 1);
+        bits(claim, limit)
+    }
+
+    /// A proof needs every answer, also the last one: that the pattern can have a result.
+    #[test]
+    fn one_open_question_is_no_proof() {
+        let model = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&model.0, &model.1).unwrap();
+        let text = "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
+        let set = RuleSet::parse(&model, text).unwrap();
+        let answer = |answers| {
+            ANSWERS.set(answers);
+            let budget = Budget::only(some_answers, LIMIT);
+            solve_within(&model, &set.rules[0], About::Rule, &budget).unwrap()
+        };
+        assert_eq!(answer(usize::MAX), Answer::Proved);
+        let questions = usize::MAX - ANSWERS.get();
+        assert!(questions >= 2, "{questions}");
+        for answers in 0..questions {
+            let answer = answer(answers);
+            assert!(
+                matches!(answer, Answer::Unknown(_)),
+                "{answers}: {answer:?}"
+            );
+        }
+    }
+
+    /// The question about the stack pointer uses the method that was chosen.
+    #[test]
+    fn the_stack_pointer_question_has_a_method() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = "select add\n (add $a sp)\n CMP_R rn=$a rm=$a\n \
+                    ADD_R_COND rd=$a -> $dst rn=$a rm=sp cond=eq";
+        let set = RuleSet::parse(&model, text).unwrap();
+        let ask = |method| {
+            let answer = stack_pointer(&model, &set.rules[0], Some(method), LIMIT);
+            answer.unwrap().expect("there is a question")
+        };
+        let (answer, times) = ask(Method::Bits);
+        assert_eq!(answer, Answer::Proved);
+        assert!(times.bits.is_some() && times.whole_numbers.is_none());
+        let (answer, times) = ask(Method::WholeNumbers);
+        assert!(matches!(answer, Answer::Unknown(_)), "{answer:?}");
+        assert!(times.bits.is_none(), "{times:?}");
     }
 
     #[test]
