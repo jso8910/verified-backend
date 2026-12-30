@@ -180,6 +180,10 @@ fn numbers_of_a_rule_are_inputs() {
         "rewrite wrong\n (eq (sub $a 1) 0x12345678)\n (ne $a $a)",
         // In the replacement.
         "rewrite wrong\n (or $a 0)\n (add $a (eq $a 0x12345678))",
+        // Only together with a random number in `$b`: it ends in 0b11, which no number
+        // of the rule and no aligned stack pointer does.
+        "rewrite wrong\n (or $a $b)\n \
+         (xor (or $a $b) (and (eq $a 0x12345671) (and (shru $b 1) $b)))",
         // In an instruction, for a constant.
         "select wrong\n (add $a #c)\n ADDI rd=$dst ra=$a imm=c + (c == 12345)",
         "select wrong\n (add $a #c)\n ADDI rd=$dst ra=$a imm=c + (c - 1 == 12345)",
