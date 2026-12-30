@@ -108,7 +108,7 @@ pub enum Reason {
     NoAnswer,
     /// An entry would break.
     Breaks,
-    /// A covered entry would be open.
+    /// A covered entry would be open or undecided.
     Uncovers,
     /// The name of a new rule is taken, or a rule is replaced twice.
     Names,
