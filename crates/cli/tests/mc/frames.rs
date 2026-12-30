@@ -950,27 +950,34 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     run("fast.mir", &shapes, &fast);
 }
 
-/// A frame from LLVM IR, with each register allocator. Rules for large constants
-/// must work for the stack pointer, which is the operand and the result.
-fn check_large_frame(tester: &Tester, tools: &Tools) {
-    let ir = "
-        define i32 @large(i32 %a, i32 %b) {
-          %array = alloca [25001 x i32]
-          %last = getelementptr [25001 x i32], ptr %array, i32 0, i32 25000
-          store volatile i32 %a, ptr %array
-          store volatile i32 %b, ptr %last
-          %x = load volatile i32, ptr %array
-          %y = load volatile i32, ptr %last
-          %difference = sub i32 %x, %y
-          ret i32 %difference
+/// Frames from LLVM IR, with each register allocator. Rules for large constants
+/// must work for the stack pointer, which is the operand and the result. ARM has
+/// two for the smaller ones that must not be used there.
+fn check_large_frames(tester: &Tester, tools: &Tools) {
+    for words in [6_000, 10_000, 25_001] {
+        let ir = format!(
+            "
+            define i32 @large(i32 %a, i32 %b) {{
+              %array = alloca [{words} x i32]
+              %last = getelementptr [{words} x i32], ptr %array, i32 0, i32 {}
+              store volatile i32 %a, ptr %array
+              store volatile i32 %b, ptr %last
+              %x = load volatile i32, ptr %array
+              %y = load volatile i32, ptr %last
+              %difference = sub i32 %x, %y
+              ret i32 %difference
+            }}
+            ",
+            words - 1
+        );
+        for allocator in ALLOCATORS {
+            let arguments = [allocator, &["-verify-machineinstrs"]].concat();
+            let name = format!("large-{words}.ll");
+            let program = compile(tester.model, tools, &name, &ir, &arguments, &[]);
+            // This also checks that the stack pointer is restored.
+            let results = call(&program, &mut program.caller(), "large", &[50, 8]);
+            assert_eq!(results[0], 42, "{words} words, {allocator:?}");
         }
-        ";
-    for allocator in ALLOCATORS {
-        let arguments = [allocator, &["-verify-machineinstrs"]].concat();
-        let program = compile(tester.model, tools, "large.ll", ir, &arguments, &[]);
-        // This also checks that the stack pointer is restored.
-        let results = call(&program, &mut program.caller(), "large", &[50, 8]);
-        assert_eq!(results[0], 42, "{allocator:?}");
     }
 }
 
@@ -1655,6 +1662,6 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_distinct(isa, model, tools);
     check_small_frames(&tester, tools);
     check_stack_pointer(isa, &tester, tools);
-    check_large_frame(&tester, tools);
+    check_large_frames(&tester, tools);
     check_steps(isa, model, tools);
 }

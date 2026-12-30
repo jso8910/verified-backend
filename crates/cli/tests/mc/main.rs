@@ -66,6 +66,7 @@ checks! {
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, Tools::new(t.model, t.machine_number));
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.model, t.tools);
+    opposite_branches: |t| branches::check_opposites(t.isa, t.model, t.tools);
     work_list: |t| work_list::check(t.isa, t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.model, t.tools);

@@ -16,6 +16,8 @@ use crate::{rules, tools::Tools};
 
 const ADD: Operation = Operation::Binary(Binary::Add);
 const TREES: usize = 400;
+/// How many of these there are more, see [`Trees::shared`].
+const SHARED: usize = 200;
 /// How many registers the operations share.
 const REGISTERS: u32 = 3;
 /// How often each tree gets random constants.
@@ -75,6 +77,38 @@ impl Trees {
             operands[1] = Tree::Label;
         }
         Tree::operation(operation, operands)
+    }
+
+    /// A tree for the rewrites `select_by_parts`, `select_shl_by_parts` and
+    /// `select_once`, or nearly. The compiler calculates some of its values before the
+    /// others, so that no rule takes them into its instructions.
+    fn shared(&mut self) -> Tree {
+        let shift = Operation::Binary(Binary::ShiftLeft);
+        let number = |number| Tree::constant(Number::Literal(number)).unwrap();
+        let tag = *[340, 342, 343].iter().choose(&mut self.rng).unwrap();
+        let test = self.operand(2);
+        let first = self.operand(1);
+        let second = match self.rng.random_bool(0.7) {
+            true => self.operation(shift, 1),
+            false => self.operand(1),
+        };
+        let test = Tree::operation(Operation::Binary(Binary::Xor), [test, number(tag)]);
+        let (comparison, compared, values) = match self.rng.random_range(0..3) {
+            0 => (
+                Comparison::GreaterSigned,
+                [number(0), test],
+                [first, second],
+            ),
+            1 => (
+                Comparison::GreaterEqualSigned,
+                [test, number(0)],
+                [second, first],
+            ),
+            _ => (Comparison::LessSigned, [test, number(0)], [first, second]),
+        };
+        let condition = Tree::operation(Operation::Compare(comparison), compared);
+        let [first, second] = values;
+        Tree::operation(Operation::Select, [condition, first, second])
     }
 }
 
@@ -319,10 +353,14 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     };
     // An answer for all constants must also hold for each of them.
     let mut cases = vec![];
-    for root in roots.cycle().take(TREES) {
+    let roots = roots.cycle().take(TREES).map(Some);
+    for root in roots.chain([None; SHARED]) {
         trees.constants = 0;
         let depth = trees.rng.random_range(0..3);
-        let tree = trees.operation(root, depth);
+        let tree = match root {
+            Some(root) => trees.operation(root, depth),
+            None => trees.shared(),
+        };
         let count = trees.constants;
         let general = ask(&tree, count).unwrap_or_else(|error| panic!("{tree:?}: {error}"));
         assert!(general.undecided.is_empty(), "{tree:?}");

@@ -41,11 +41,13 @@ const PROVED: &str = "proved";
 /// These rules calculate in an odd way on purpose, so that a mistake of the
 /// compiler shows. Many of their changes are right too, for example because
 /// they only change what comes out for a far shift, which is undefined.
-const ODD_RULES: [&str; 4] = [
+const ODD_RULES: [&str; 6] = [
     "select_by_parts",
     "sub_shl_sub",
     "select_shl_by_parts",
     "index_of_4",
+    "select_once",
+    "masked_shl",
 ];
 
 /// Every rule that differs from this one in a single place, with what differs.

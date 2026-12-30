@@ -141,7 +141,7 @@ Each proof is about one rule alone. Why is a whole function right then?
 **It also needs that every use of one value in a rule sees the same number.** The compiler must guarantee this, also where LLVM does not:
 
 - *Undefined values:* LLVM lets each use read something else, and has [a bug](https://github.com/llvm/llvm-project/issues/60429) because of that. So [selection replaces them by 0](instruction-selection.md#undefined-values). That no later pass of LLVM makes new ones is only tested, and read in its code.
-- *Undefined operations,* such as a shift by 40: two rules can calculate different numbers for the same one. So a value that the replacement of a `rewrite` uses more than once [is calculated once](instruction-selection.md#one-value-one-calculation).
+- *Undefined operations,* such as a shift by 40: two rules can calculate different numbers for the same one. So a value that the replacement of a `rewrite` uses more than once, or once if the pattern has a `select`, [is calculated once](instruction-selection.md#one-value-one-calculation).
 - *LLVM's own steps:* LLVM may calculate an undefined operation again for each of its uses. This is right as long as everything that is calculated from it counts as undefined too, except in a `select` that does not choose it, in a PHI, and after `freeze`. So LLVM must put a `freeze` before it turns a `select` into `and` and `or`, and may move a `freeze` only over operations that cannot make an undefined value.
 
 **And a limit must hold for undefined operands too.** LLVM can access an element of a vector early whose index is undefined, such as `v[x << n]` for n = 40, and then not use it. It keeps the address inside the vector with `index & 3`, for example. A proof promises less: if an operand is undefined, a proved rule may give any number, also a large one. So [the index gets a `freeze`](instruction-selection.md#indexes-of-vectors).
@@ -177,13 +177,10 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
-- **Proved rules can give wrong programs in five cases,** which [two reviews found](decisions.md#mistakes-found-by-a-review-of-main) by reading the code. They are not corrected yet, and no test shows them yet. None of our hand-written rules is known to do this.
+- **Proved rules can give wrong programs in three cases,** which [two reviews found](decisions.md#mistakes-found-by-a-review-of-main) by reading the code. They are not corrected yet, and no test shows them yet. None of our hand-written rules is known to do this.
   - a branch rule with `pool(...)`
-  - two branch rules with several comparisons that wrongly count as opposites
   - a pattern with more than 32 nodes
-  - a `rewrite` of a `select`, if another rule covers an operand that is not chosen together with the operation around it, and this operand is undefined ([decision](decisions.md#one-value-one-calculation))
   - a `rewrite` whose replacement names a fixed register that can change, or the PC
-- Perhaps also in a sixth case, which a test must show first: after registers are allocated, two registers of a rule that share an operand of a pseudo-instruction are checked as if they were different.
 - On a new ISA, two more could give wrong results: a return address on the stack with a negative offset, and a list of registers whose bits are not the numbers of the registers.
 - [The check of the stack pointer](prover.md#the-stack-pointer-between-two-instructions) is only about steps inside one rule. It compares signed distances, which is exact if the first and the last value are less than 2 GB apart, and it assumes that both are aligned. That the code for stack frames never exposes data in use is not proved.
 - LLVM's combining and legalizing could rely on more than a proof promises for undefined operands. [Only a search](#3-what-a-proof-assumes-about-the-compiler) looked for such places.
