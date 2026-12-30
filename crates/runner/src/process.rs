@@ -174,7 +174,7 @@ fn check_death_signal(program: &str) -> Result<(), String> {
 /// runner in the background makes it ignore SIGINT, for example. Then an agent could miss
 /// that it should stop, and would go on until SIGKILL, without its last message.
 fn hearing_interrupts<T>(start: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    if false && is_interrupt_ignored()? {
+    if is_interrupt_ignored()? {
         // A new program gets the default action for each signal that has a handler. This
         // one only sets a value that nobody reads, so the runner still ignores the signal.
         signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::default())?;
