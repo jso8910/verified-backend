@@ -47,9 +47,6 @@ const ODD_RULES: [&str; 4] = [
     "select_shl_by_parts",
     "index_of_4",
 ];
-/// More of them, which only the files of these ISAs have.
-const MORE_ODD_RULES: [&str; 2] = ["select_once", "masked_shl"];
-const ISAS_WITH_MORE: [&str; 2] = ["toyshort", "rv32im"];
 
 /// Every rule that differs from this one in a single place, with what differs.
 fn changed(model: &TargetModel, rule: &Rule) -> Vec<(String, Rule)> {
@@ -418,12 +415,8 @@ fn still_proved_of_all(target: impl Target, text: &str) -> Vec<String> {
 fn all_changes(model: &TargetModel, text: &str) -> Vec<(String, Rule)> {
     let mut rules = RuleSet::parse(model, text).unwrap().rules;
     let count = rules.len();
-    let mut odd = ODD_RULES.to_vec();
-    if ISAS_WITH_MORE.contains(&&*model.machine.name) {
-        odd.extend(MORE_ODD_RULES);
-    }
-    rules.retain(|rule| !odd.contains(&&*rule.name));
-    assert_eq!(rules.len(), count - odd.len());
+    rules.retain(|rule| !ODD_RULES.contains(&&*rule.name));
+    assert_eq!(rules.len(), count - ODD_RULES.len());
     let changes = rules.iter().flat_map(|rule| {
         let changes = changed(model, rule).into_iter();
         changes.map(|(what, changed)| (format!("{}: {what}", rule.name), changed))
@@ -624,6 +617,36 @@ fn changed_rules_of_toyshort() {
         "select_masked: 1 XOR: rd and rs swapped",
         "select_masked: 2 AND: rd and rs swapped",
         "select_masked: 3 XOR: rd and rs swapped",
+        // One of the two terms is 0, because one mask is 0 and the other one has all
+        // bits.
+        "select_once: add to or",
+        "select_once: add to xor",
+        "select_once: add to maxu",
+        "select_once: add to abdu",
+        "select_once: add to addsatu",
+        "select_once: add to addsats",
+        "select_once: add with swapped operands",
+        // The smaller one of a number and such a mask, for each of the two.
+        "select_once: and to minu",
+        "select_once: and with swapped operands",
+        "select_once: and to minu",
+        "select_once: and with swapped operands",
+        // For a mask, these also give the other one.
+        "select_once: xor to abdu",
+        "select_once: xor to cmpu",
+        "select_once: xor with swapped operands",
+        "masked_shl: 2 OR: rd and rs swapped",
+        // `$sign` is 0, or both operands have all bits.
+        "masked_shl: 3 XOR: SUB",
+        "masked_shl: 3 XOR: rd and rs swapped",
+        // `$far` is 0 for every distance whose result is defined.
+        "masked_shl: 4 SRLI: SRAI",
+        "masked_shl: 4 SRLI: shamt + 1",
+        "masked_shl: 5 ADD: SUB",
+        "masked_shl: 5 ADD: OR",
+        "masked_shl: 5 ADD: XOR",
+        "masked_shl: 5 ADD: SLL",
+        "masked_shl: 5 ADD: rd and rs swapped",
     ];
     assert_eq!(proved, harmless);
 }

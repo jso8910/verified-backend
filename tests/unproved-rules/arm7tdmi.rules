@@ -493,7 +493,7 @@ select index_of_4
 ; reading it, and in the second one, MUL would have one register twice.
 select add_sp_overwritten
   (add sp #c)
-  if c < -32768 && c >= -65536
+  if c < -256 && (c & 128) != 0
   LDR_I_PCREL rd=$number offset=pool(c)
   MOV_I rd=$t imm=0
   CMP_I rn=$t imm=0
@@ -502,7 +502,7 @@ select add_sp_overwritten
 
 select add_sp_multiplied
   (add sp #c)
-  if c < -16384 && c >= -32768
+  if c < -256 && (c & 128) == 0
   LDR_I_PCREL rd=$number offset=pool(c)
   MOV_I rd=$one imm=1
   MUL rd=$t rm=sp rs=$one
