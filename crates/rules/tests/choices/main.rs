@@ -320,7 +320,7 @@ fn number(name: &str, otherwise: usize) -> usize {
 fn some_short_rules() {
     let size = Size {
         first: vec!["sub"],
-        second: vec!["sub_ab", "acc_d1"],
+        second: vec!["sub_ab", "acc_da"],
         ..Size::all()
     };
     let report = run(&size, Domains::One, 1, 10);
