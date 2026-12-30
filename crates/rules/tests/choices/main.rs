@@ -237,7 +237,8 @@ fn cases(program: &Program, domains: Domains, mut found: impl FnMut(&Term, Domai
     }
 }
 
-/// Asks about all rules of every `step`-th program, with a few threads. Each thread
+/// Asks about all rules of one instruction, and those of every `step`-th program of
+/// two, with a few threads. Each thread
 /// makes the programs again and takes its own ones, so none of them needs a list.
 fn run(size: &Size, domains: Domains, step: usize) -> Report {
     let (machine, abi) = (toytiny::machine(), toytiny::abi());
@@ -248,12 +249,15 @@ fn run(size: &Size, domains: Domains, step: usize) -> Report {
             let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
             let cpu = Cpu::new(&model);
             let mut report = Report::default();
-            let mut number = 0;
+            let (mut number, mut taken) = (0, 0);
             size.programs(|program| {
-                if number % step == 0 && number / step % THREADS == worker {
-                    cases(&program, domains, |term, domain| {
-                        compare(&cpu, &program, term, domain, &mut report);
-                    });
+                if program.lines.len() == 1 || number % step == 0 {
+                    if taken % THREADS == worker {
+                        cases(&program, domains, |term, domain| {
+                            compare(&cpu, &program, term, domain, &mut report);
+                        });
+                    }
+                    taken += 1;
                 }
                 number += 1;
             });
