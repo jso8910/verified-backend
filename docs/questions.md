@@ -51,4 +51,13 @@ Blocks this part of B5.
 
 With a, **an `ANTHROPIC_API_KEY` is not passed on,** so agents always use the subscription. Otherwise Claude Code would use the key and charge for it, even if somebody is logged in ([environment variables](https://code.claude.com/docs/en/env-vars)). Blocks this part of B5.
 
-The next one is Q148.
+### Q148. How does the work list learn what an ISA can do in one instruction?
+
+The tool will compare every instruction with every operation, and prove the matches. The work list then names the instruction at an optional entry that has no rule. This search takes time, which is not measured yet. But `vb generate`, the harness after each change, and many tests build the work list too.
+
+- **a. Only when asked (recommended).** A new command, `vb find-operations ISA --seconds LIMIT`, prints the matches as rules. `vb work-list ISA FILE --seconds LIMIT` runs the same search first. `LIMIT` is the time for each proof, as in `vb prove`. Without it, the list says that nothing was searched, so nobody takes a missing instruction for "there is none". A run of the harness searches once at its start, and uses the result for every list.
+- **b. Always.** The list is always complete, but every `vb generate` and every test waits for the search.
+
+Blocks only the connection to the work list. The search itself continues.
+
+The next one is Q149.
