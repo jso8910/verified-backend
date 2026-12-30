@@ -285,6 +285,9 @@ fn entries_after_expansion() {
          LDR_I_PCREL rd=$t offset=pool(c)\n CMP_R rn=$t rm=$t\n \
          ADD_R_COND rd=$t -> $sum rn=$t rm=$a cond=eq\n ADD_R rd=$dst rn=$sum rm=$t";
     let reads_again = format!("{reads_again}\n\n{adds}");
+    // For distances from the stack pointer, these two together come before it.
+    let from_sp = ["select add_sp_overwritten", "select add_sp_multiplied"];
+    let with_one_of_them = [late, from_sp[0]];
     check(
         "arm7tdmi",
         &[
@@ -296,6 +299,19 @@ fn entries_after_expansion() {
             (&clean, adds, &[]),
             (
                 &and(&[late]),
+                &reads_again,
+                &["`add` at any distance from `r11`"],
+            ),
+            (
+                &and(&with_one_of_them),
+                &reads_again,
+                &[
+                    "`add` at any distance from `sp`",
+                    "`add` at any distance from `r11`",
+                ],
+            ),
+            (
+                &and(&[&[late], &from_sp[..]].concat()),
                 &reads_again,
                 &[
                     "`add` at any distance from `sp`",
