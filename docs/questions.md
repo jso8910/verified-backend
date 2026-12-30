@@ -8,6 +8,16 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
+### Q250: how many entries does one agent get in the practice run?
+
+**Waits for it:** the start of the practice run, from about 11:50 on 30 December.
+
+The table of groups is decided, and the highest number of entries in one group is a setting that Claude proposes after measuring. Your numbers for the practice run did not name it. The 54 required entries of `toymin` give these groups: loads and stores 30, arithmetic 10, frames and copies 8, constants and addresses 3, comparisons and branches 3. Source: `vb work-list` for `toymin` without rules, and the table in [decisions](decisions.md#details-of-the-selection-harness).
+
+**Options:** (a) at most 10. Loads and stores then go to three agents, and there are seven agents in the first round, four at once. (b) At most 30. No group is split, and one agent has most of the budget. (c) At most 5, so twelve agents. More of them need the same rules, such as a constant in a register.
+
+**Recommendation:** a, only for this run. Its log then shows whether 10 is a good number. The time limit for a proof is the normal 60 seconds.
+
 ### Q249: how large may one rule be?
 
 **Waits for it:** nothing now. It is needed before the first full run with an LLM.
@@ -18,4 +28,4 @@ A submission may have 64 KiB in one single rule. The time limit of a proof only 
 
 **Recommendation:** a. It is simple, and gives an agent a clear error. The numbers are a guess, far above every hand-written rule.
 
-The next one is Q250.
+The next one is Q251.
