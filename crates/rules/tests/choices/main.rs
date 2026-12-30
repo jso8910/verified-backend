@@ -21,7 +21,7 @@ use rules::{Place, RuleSet, choices::SameName};
 use toy_isas::toytiny;
 
 use programs::{Domain, Program, Size, Term};
-use runs::{Cpu, Mistake, Runs};
+use runs::{Cpu, Mistake, Runs, show_all};
 
 /// For one proof. They take milliseconds.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -109,7 +109,7 @@ impl Report {
     fn add(&mut self, what: impl Into<String>, example: impl FnOnce() -> String) {
         let what = what.into();
         // A long run shows these before its end.
-        let is_urgent = ["PROVED", "unknown", "no answer", NO_CHOICE];
+        let is_urgent = ["PROVED", "unknown", "no answer", NO_CHOICE, UNEXPECTED];
         let is_urgent = is_urgent.iter().any(|start| what.starts_with(start));
         let (count, examples) = self.counts.entry(what.clone()).or_default();
         *count += 1;
@@ -144,7 +144,7 @@ impl Report {
     }
 
     fn check(&self) {
-        for mistake in [MISTAKE, KNOWN_MISTAKE, KNOWN_FOR_SP, NO_CHOICE] {
+        for mistake in [MISTAKE, KNOWN_MISTAKE, KNOWN_FOR_SP, NO_CHOICE, UNEXPECTED] {
             assert_eq!(self.count(mistake), 0, "{mistake}");
         }
         assert!(self.count("proved, and right") > 0 && self.count("wrong for both") > 0);
@@ -160,6 +160,9 @@ impl Report {
     }
 }
 
+/// The generated compiler would really make this choice. If the rule is wrong with it,
+/// then the test says so too.
+const UNEXPECTED: &str = "the generator allows a choice of registers that cannot be right";
 const NO_CHOICE: &str = "no choice of registers for one of the two ways";
 /// See Q180 in `docs/questions.md`.
 const KNOWN_MISTAKE: &str = "PROVED ALTHOUGH WRONG if one value is in two registers";
@@ -190,6 +193,10 @@ fn compare(
     let start = Instant::now();
     let runs = Runs::new(cpu, rule);
     let truth = truth(&runs, program, term, domain);
+    if let Some(assignment) = &*runs.unexpected.borrow() {
+        let choice = show_all(assignment);
+        report.add(UNEXPECTED, || format!("{text}\n{choice}"));
+    }
     // Whether it is wrong with other registers for a value that is read twice.
     let is_wrong_with = |mut runs: Runs, same_name| {
         runs.compiler.same_name = same_name;

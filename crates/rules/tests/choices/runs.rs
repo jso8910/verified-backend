@@ -9,8 +9,9 @@ use isa_spec::{
 };
 use model::TargetModel;
 use rules::{
-    Operand, Place, RESULT, Rule,
+    Node, Operand, Place, RESULT, Rule,
     choices::{Assignment, Chosen, Compiler, Pick},
+    registers::Registers,
 };
 
 /// Goes through all possibilities, one after the other.
@@ -150,6 +151,12 @@ pub struct Runs<'a> {
     /// How many choices there were with new registers for each instruction, and with
     /// one for each value.
     pub choices: [Cell<usize>; 2],
+    /// What the generator allows. Only for choices that it allows by mistake: which
+    /// ones are right does not come from there.
+    generator: Option<Registers>,
+    /// A choice that the generator allows, although the description says that the
+    /// compiler cannot make it.
+    pub unexpected: RefCell<Option<Assignment>>,
 }
 
 fn count(choices: &Cell<usize>) {
@@ -163,6 +170,9 @@ impl<'a> Runs<'a> {
             rule,
             compiler: Compiler::new(cpu.model, rule),
             choices: Default::default(),
+            // Without a register for some value, no compiler is generated.
+            generator: Registers::new(cpu.model, rule).ok(),
+            unexpected: RefCell::default(),
         }
     }
 
@@ -282,27 +292,90 @@ impl<'a> Runs<'a> {
         })
     }
 
-    /// The same with one register for each value.
+    /// The same with one register for each value, also for each choice that only the
+    /// generator allows. After register allocation, nothing else would prevent it.
     pub fn whole(&self, inputs: &Values, expected: u32) -> Option<Mistake> {
-        Every::first(|every| {
+        let mut described = vec![];
+        let run = |assignment: &Assignment| {
+            let actual = self.run_whole(assignment, inputs);
+            (actual != expected)
+                .then(|| format!("{actual} and not {expected} with {}", show_all(assignment)))
+        };
+        let mistake = Every::first(|every| {
             let are_equal = |a: &Place, b: &Place| value(inputs, a) == value(inputs, b);
             let assignment = self.compiler.whole(are_equal, None, every)?;
             count(&self.choices[1]);
-            let mut values = inputs.clone();
-            for (index, step) in self.rule.steps().iter().enumerate() {
-                let chosen = step.operands.iter().map(|operand| operand.register());
-                let chosen: Chosen = chosen.map(|p| Some(register(&assignment, p?))).collect();
-                values = self.step(index, &chosen, &values);
-            }
-            let actual = value(&values, &self.result());
-            (actual != expected).then(|| {
-                let names = assignment
-                    .iter()
-                    .map(|(name, r)| format!("${name} in r{}", r.identifier));
-                let names: Vec<_> = names.collect();
-                format!("{actual} and not {expected} with {}", names.join(", "))
+            let mistake = run(&assignment);
+            described.push(assignment);
+            mistake
+        });
+        mistake.or_else(|| {
+            Every::first(|every| {
+                let assignment = self.generated(inputs, every)?;
+                if described.contains(&assignment) {
+                    return None;
+                }
+                let mistake = run(&assignment);
+                self.unexpected.borrow_mut().get_or_insert(assignment);
+                mistake
             })
         })
+    }
+
+    /// A choice that the conditions of the generator allow, if there is one after these
+    /// picks. Only values that are equal can be in one register at the start.
+    fn generated(&self, inputs: &Values, every: &mut Every) -> Option<Assignment> {
+        let generator = self.generator.as_ref()?;
+        let mut assignment = Assignment::new();
+        for (name, class) in generator.classes() {
+            let register = class[every.pick(0, class.len())];
+            assignment.insert(name.into(), register);
+        }
+        let home = |place: &Place| register(&assignment, place);
+        let is_kept = generator.conditions().all(|apart| {
+            let written = home(&apart.written);
+            let needs_no_copy = apart.copied.is_some_and(|old| home(&old) == written);
+            written != home(&apart.other) || needs_no_copy
+        });
+        let mut starts = vec![];
+        self.rule.pattern.visit(&mut |node| match node {
+            Node::Register(name) => starts.push(Place::Virtual(name.clone())),
+            Node::Fixed(register) => starts.push(Place::Fixed(*register)),
+            _ => {}
+        });
+        let is_start =
+            |a: &Place, b: &Place| home(a) != home(b) || value(inputs, a) == value(inputs, b);
+        let is_possible = is_kept && starts.iter().all(|a| starts.iter().all(|b| is_start(a, b)));
+        is_possible.then_some(assignment)
+    }
+
+    /// Executes the instructions one after the other, as they are after register
+    /// allocation. So a register that is overwritten too early gives a wrong result.
+    fn run_whole(&self, assignment: &Assignment, inputs: &Values) -> u32 {
+        // Every register of the toy has another number.
+        let home = |place: &Place| usize::from(register(assignment, place).identifier);
+        let mut held = [0; 8];
+        for (place, value) in inputs {
+            held[home(place)] = *value;
+        }
+        for step in self.rule.steps() {
+            for operand in &step.operands {
+                if let Operand::Register {
+                    input: Some(old),
+                    output: Some(new),
+                } = operand
+                {
+                    held[home(new)] = held[home(old)];
+                }
+            }
+            let numbers = step.operands.iter().filter_map(Operand::register);
+            let numbers: Vec<_> = numbers.map(|place| home(place) as u8).collect();
+            let before = [0, 1, 2, 3].map(|number| held[number]);
+            let after = self.cpu.execute(step.form, &numbers, before);
+            let after = after.unwrap_or_else(|error| panic!("{error}: {:?}", self.rule));
+            held[..4].copy_from_slice(&after);
+        }
+        held[home(&self.result())]
     }
 }
 
@@ -311,6 +384,14 @@ fn register(assignment: &Assignment, place: &Place) -> ArchitecturalRegister {
         Place::Virtual(name) => assignment[name],
         Place::Fixed(register) => *register,
     }
+}
+
+pub fn show_all(assignment: &Assignment) -> String {
+    let names = assignment
+        .iter()
+        .map(|(name, r)| format!("${name} in r{}", r.identifier));
+    let names: Vec<_> = names.collect();
+    names.join(", ")
 }
 
 fn show(step: usize, chosen: &Chosen) -> String {
