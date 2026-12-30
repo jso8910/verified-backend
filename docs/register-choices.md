@@ -148,20 +148,18 @@ The test uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operan
 2. **`runs.rs` runs each rule** for all inputs with every choice from `choices.rs`, in every order and in both ways to insert a rule. If the generator's list lets the result replace `sp` while an operand reads it, it does so. It calculates with the evaluator of `isa-spec`, and not with the prover. It also runs every choice of one register for each value that the generator's own list (`Registers::conditions`) allows. If this page excludes such a choice, the test fails and names the rule, whether the rule is right with it or not.
 3. **`main.rs` asks the prover.** A rule that it calls proved must be right in every run. The test also counts the rules that are right although the prover refuses them. These are no mistakes.
 
-**These numbers are older than the correction of point 7** (a copy of a fixed register can move up). The short list has the same numbers with it.
-
-**The complete list on the prover of 409b657,** on 30 December 2026 with `DOMAINS=0 RIGHT=10`, in two halves of 8 threads and 31 minutes each. **No rule that it proved is wrong,** no proof ended without a decision, and the generator allowed no choice that this page excludes:
+**The complete list on the prover of f372c75,** on 30 December 2026 with `DOMAINS=0 RIGHT=10`, in two halves of 8 threads and 35 minutes each. This includes the correction of point 7 (a copy of a fixed register can move up). Against the list before it, 118 rules went from right to wrong, also for the prover. **No rule that it proved is wrong,** no proof ended without a decision, and the generator allowed no choice that this page excludes:
 
 | Rules | Number |
 |---|---|
 | All | 363,185 |
 | The rule check refuses them | 159,598 |
-| Wrong, also for the prover | 112,356 |
+| Wrong, also for the prover | 112,474 |
 | Right only because they become a pseudo-instruction. The prover refuses them. | 2,876 |
-| Unsupported, or the prover says that they can never apply | 1,726 |
-| Right. **The prover was asked about 8,657 of them.** | 86,653 |
+| Unsupported, or the prover says that they can never apply | 1,728 |
+| Right. **The prover was asked about 8,648 of them.** | 86,535 |
 
-Of those 8,657, it proved 8,023. It called 610 wrong: 203 because one value can be in two registers, and 407 because it lets a value be where this page says that LLVM never puts it. It gave no answer for the other 24, which are also among the 1,726.
+Of those 8,648, it proved 8,023. It called 599 wrong: 215 because one value can be in two registers, and 384 because it lets a value be where this page says that LLVM never puts it. It gave no answer for the other 26, which are also among the 1,728.
 
 **What the short list finds in older versions of the prover,** on 30 December 2026, before `ign_sp` and `cmp_sp` were added. The numbers are rules that it proved although they are wrong:
 
