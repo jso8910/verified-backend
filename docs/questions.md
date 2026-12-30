@@ -206,4 +206,14 @@ Options:
 
 I recommend to build a) before the end of phase A. Until then, [trust](trust.md#5-known-gaps-today) names the gap.
 
-The next one is Q211.
+### Q211. Does the short list of register choices stay in `cargo test`?
+
+The merge of `register-choices` needs this. Its corrections after the review take a while, so nothing waits yet.
+
+[Decided](decisions.md#the-random-tester-and-the-choice-of-registers) is that it runs with `cargo test` if it needs less than about a minute, and otherwise only with the long tests. The reviewer measured 67 s with 3 threads and 47 s with 8, on a computer that was half busy. With much other work beside it, it took 162 s and 198 s. After the review, about 7 s are added, because the list missed one kind of mistake. Almost all of the time is the solver, and the reviewer sees no way to make it faster without checking less.
+
+- **a) It stays in `cargo test`. Recommended.** It is the test that finds wrong proofs, and it runs beside other tests. The complete `cargo test` needs about 16 minutes on the server anyway.
+- **b) It runs only if the prover, the rule check or the model changed,** and before each merge of such a change.
+- **c) Only with the long tests.**
+
+The next one is Q212.
