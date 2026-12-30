@@ -250,6 +250,10 @@ public:
   /// Whether a rule fits that needs no other register. Inserts nothing.
   bool fits(Node N, Register Result = Register());
 
+  /// Like select. With the hidden option for random choices, also stops the
+  /// compiler if `fits` says that no other register is needed, but one is.
+  bool selectAsTried(Node N, Register Result);
+
   /// Ends the block with a branch to True if the comparison Condition is true,
   /// and to False otherwise.
   bool branch(Node Condition, MachineBasicBlock &True,

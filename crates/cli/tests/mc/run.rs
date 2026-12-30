@@ -61,18 +61,19 @@ pub fn compile<'a>(
     // The tests call single functions, so there is no program to start.
     let options = ["--entry=0", "--defsym=main=0"];
     let program = link(tools, name, &[object], libraries, &options);
+    let program = program.unwrap_or_else(|error| panic!("{error}"));
     load(&tools.simulator, &program)
 }
 
 /// Links a program with those of the `libraries` that it needs, and returns its
-/// path.
+/// path, or the linker's errors.
 fn link(
     tools: &Tools,
     name: &str,
     objects: &[PathBuf],
     libraries: &[PathBuf],
     options: &[&str],
-) -> PathBuf {
+) -> Result<PathBuf, String> {
     let script = format!("{PROGRAMS}/link.ld");
     let program = tools.path(&format!("{name}.elf"));
     let mut arguments = vec!["-T", &script, "-o", program.to_str().unwrap()];
@@ -82,8 +83,11 @@ fn link(
     arguments.push("--start-lib");
     arguments.extend(libraries.iter().map(|path| path.to_str().unwrap()));
     arguments.push("--end-lib");
-    tools.run("ld.lld", &arguments, &[]).succeeded();
-    program
+    let run = tools.run("ld.lld", &arguments, &[]);
+    match run.success && run.errors.is_empty() {
+        true => Ok(program),
+        false => Err(run.errors),
+    }
 }
 
 fn load<'a>(simulator: &Simulator<'a>, program: &Path) -> Program<'a> {
@@ -353,7 +357,7 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             let objects = test.objects.as_ref()?;
             // Both kinds have a `crc32`, and they run at the same time.
             let name = format!("{prefix}-{}", test.name);
-            let program = link(tools, &name, objects, &library, &[]);
+            let program = link(tools, &name, objects, &library, &[])?;
             let run = |interrupts| {
                 let exit = machine.run(tools, &program, interrupts)?;
                 if exit.status != 0 {

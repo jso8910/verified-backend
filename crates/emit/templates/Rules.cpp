@@ -717,6 +717,18 @@ bool RuleSelector::fits(Node N, Register Result) {
   return Fits;
 }
 
+bool RuleSelector::selectAsTried(Node N, Register Result) {
+  if (!Seed.getNumOccurrences() || !MakesRegisters)
+    return select(N, Result);
+  const MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
+  bool Fits = fits(N, Result);
+  unsigned Before = MRI.getNumVirtRegs();
+  bool Done = select(N, Result);
+  if (Fits && (!Done || MRI.getNumVirtRegs() != Before))
+    reportFatalUsageError("fits and select choose different rules");
+  return Done;
+}
+
 Register RuleSelector::newRegister() {
   if (MakesRegisters) {
     MachineFunction &MF = *MBB.getParent();
