@@ -11,6 +11,7 @@ use std::{
 
 use harness::{
     Group, NotProved, Run, Settings, groups,
+    log::{Event, Line, Reason},
     tools::{Answer, Call, Changed, EntryDetails, Overview, RuleId},
 };
 use model::TargetModel;
@@ -41,7 +42,49 @@ fn start(model: Target, folder: &Path) -> Run<'static> {
 fn resume(model: Target, folder: &Path) -> Run<'static> {
     let run = Run::resume(model, folder, RUN, settings()).unwrap();
     assert_only_proved(model, &run);
+    assert_reasons(folder);
     run
+}
+
+fn lines(folder: &Path) -> Vec<Line> {
+    let text = fs::read_to_string(log(folder)).unwrap();
+    let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
+    lines.collect()
+}
+
+/// Every call has an answer, and exactly the changes that did not happen have a reason.
+fn assert_reasons(folder: &Path) {
+    let mut open = BTreeSet::new();
+    let mut others = BTreeSet::new();
+    for line in lines(folder) {
+        match line.event {
+            Event::Called { call, .. } => {
+                let calls = if call.is_change() {
+                    &mut open
+                } else {
+                    &mut others
+                };
+                calls.insert(line.number);
+            }
+            Event::Changed(change) => assert!(open.remove(&change.call())),
+            Event::Answered { call, refused, .. } => {
+                assert_eq!(open.remove(&call), !refused.is_empty(), "call {call}");
+                others.remove(&call);
+            }
+            _ => {}
+        }
+    }
+    assert!(open.is_empty() && others.is_empty(), "{open:?} {others:?}");
+}
+
+/// The reasons in the last line of the log.
+fn reasons(folder: &Path) -> Vec<Reason> {
+    match lines(folder).pop().unwrap().event {
+        Event::Answered { refused, .. } | Event::Malformed { refused, .. } => {
+            refused.into_iter().collect()
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// A run in which one agent has all entries.
@@ -360,6 +403,7 @@ fn a_timeout_is_not_a_proof() {
         "{changed:?}"
     );
     assert_eq!((changed.is_done, run.rules().unwrap().trim()), (false, ""));
+    assert_eq!(reasons(&folder), [Reason::Unknown]);
     drop(run);
 
     // A run whose proofs take too long the next time does not continue, and loses nothing.
@@ -889,6 +933,79 @@ fn a_run_belongs_to_one_isa_and_one_program() {
     assert!(error.contains("is for toymin, not toymixed"), "{error}");
 }
 
+#[test]
+fn the_log_has_the_reason_of_every_refusal() {
+    let model = model("toymin");
+    let folder = folder("reasons");
+    let run = start_alone(model, &folder);
+    run.assign("b", &["`or`".into()]).unwrap();
+    let expect = |agent: &str, tool: &str, arguments: Value, expected: &[Reason]| {
+        let _ = run.call_json(agent, tool, &arguments);
+        assert_eq!(reasons(&folder), expected, "{tool} {arguments}");
+    };
+    let submit = |rules: &[&str], replaces: &[RuleId], expected: &[Reason]| {
+        let arguments = json!({ "rules": rules.join("\n"), "replaces": replaces });
+        expect("a", "submit_rule", arguments, expected);
+    };
+    use Reason::*;
+    expect("a", "submit_rule", json!({ "rule": ADD }), &[Arguments]);
+    expect("a", "remove_rule", json!({}), &[Arguments]);
+    // These could not change anything.
+    expect("a", "work_list", json!({ "rule": ADD }), &[]);
+    expect("a", "work_list", json!({ "entry": "?" }), &[]);
+    expect("a", "check", json!({ "rules": WRONG }), &[]);
+    expect("a", "check", json!({ "rules": "select" }), &[]);
+    submit(&["select sub"], &[], &[Format]);
+    submit(&["; nothing"], &[], &[Format]);
+    submit(&[SUB, WRONG], &[], &[Wrong]);
+    submit(&[CONSTANT], &[], &[]);
+    // The compiler calculates `ne` from `eq` and `xor`.
+    submit(&[EQ], &[], &[Breaks]);
+    expect("b", "submit_rule", json!({ "rules": SUB }), &[NotYours]);
+
+    submit(&[ADD], &[], &[]);
+    let add = entry(&run, "`add`").rules.remove(0).id;
+    let old = RuleId {
+        number: 0,
+        ..add.clone()
+    };
+    let other = RuleId {
+        name: "other".into(),
+        ..add.clone()
+    };
+    submit(&[ADD], &[], &[Names]);
+    submit(&[ADD], &[add.clone(), add.clone()], &[Names]);
+    submit(&[ADD], std::slice::from_ref(&old), &[Outdated]);
+    submit(&[SUB], std::slice::from_ref(&add), &[Uncovers]);
+    expect("a", "remove_rule", json!({ "rule": other }), &[NoSuchRule]);
+    expect("a", "remove_rule", json!({ "rule": add }), &[Uncovers]);
+    let several = json!({ "rules": SUB, "replaces": [add, other] });
+    expect("b", "submit_rule", several, &[NotYours, NoSuchRule]);
+    run.finish(&folder.join("rules")).unwrap();
+    submit(&[SUB], &[], &[Ended]);
+    drop(run);
+    resume(model, &folder);
+}
+
+/// What the generator says about all rules together. A missing copy has its own kind.
+#[test]
+fn the_log_says_if_a_copy_is_missing() {
+    let folder = folder("copies");
+    let run = start_alone(model("toyshort"), &folder);
+    let sum = "select branch_sum\n  (branch (eq (add $a $b) $a) @l)\n  \
+               ADD rd=$a -> $t rs=$b\n  CMP rs=$t rb=$a\n  BEQ target=@l";
+    let changed = submit(&run, "a", &[sum]);
+    assert!(changed.refused[0].contains("no rule copies"), "{changed:?}");
+    assert_eq!(reasons(&folder), [Reason::MissingCopy]);
+    let copy = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a";
+    let same_name = sum.replace("branch_sum", "Branch_sum");
+    let changed = submit(&run, "a", &[copy, sum, &same_name]);
+    assert!(changed.refused[0].contains("is also named"), "{changed:?}");
+    assert_eq!(reasons(&folder), [Reason::RuleSet]);
+    add(&run, "a", &[copy, sum]);
+    assert_eq!(reasons(&folder), []);
+}
+
 /// Each call and its answer are there, with what only the log says.
 #[test]
 fn the_log_has_everything() {
@@ -922,6 +1039,8 @@ fn the_log_has_everything() {
     );
     let proof = &answered["proofs"][0];
     assert!(proof["milliseconds"].is_u64() && proof["tested"].as_str().unwrap().contains("passed"));
-    assert_eq!(events[5]["malformed"]["arguments"], json!({ "text": 5 }));
+    let malformed = &events[5]["malformed"];
+    assert_eq!(malformed["arguments"], json!({ "text": 5 }));
+    assert!(malformed["error"].as_str().unwrap().contains("`submit`"));
     assert_eq!(events[7]["answered"]["answer"]["Err"], error);
 }

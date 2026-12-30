@@ -25,13 +25,35 @@ use crate::{
 /// Stands for a register that a rule does not have, as in `Rules.h`.
 const NO_SLOT: u8 = 0xff;
 
+/// Why the generator refuses a set of rules, with an explanation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// A rule needs a copy of a register, and no rule makes one that fits.
+    MissingCopy(String),
+    Other(String),
+}
+
+impl From<String> for Refusal {
+    fn from(text: String) -> Self {
+        Self::Other(text)
+    }
+}
+
+impl From<Refusal> for String {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::MissingCopy(text) | Refusal::Other(text) => text,
+        }
+    }
+}
+
 /// Writes `Rules.td`, and adds the register classes it needs to `classes`.
 pub(crate) fn emit_td(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
     classes: &mut Classes,
     files: &mut Files,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     let mut text =
         String::from("// Rules whose instructions pass a value in a fixed register or in flags.\n");
     let mut seen = HashSet::new();
@@ -43,10 +65,11 @@ pub(crate) fn emit_td(
         if !layout.needs_pseudo {
             continue;
         }
-        check_copies(model, &copying, rule, &layout).map_err(in_rule)?;
+        check_copies(model, &copying, rule, &layout)
+            .map_err(|error| Refusal::MissingCopy(in_rule(error)))?;
         let opcode = names::pseudo(&rule.name);
         if !seen.insert(opcode.clone()) {
-            return Err(in_rule(format!("another rule is also named {opcode}")));
+            return Err(in_rule(format!("another rule is also named {opcode}")).into());
         }
         text.push('\n');
         text += &emit_rule_pseudo(model, rule, &layout, &opcode, classes).map_err(in_rule)?;
@@ -547,7 +570,7 @@ fn check_copies(
 }
 
 /// Refuses rules that need others which are not there, for `vb check-rules`.
-pub fn check(model: &TargetModel, set: &RuleSet) -> Result<(), String> {
+pub fn check(model: &TargetModel, set: &RuleSet) -> Result<(), Refusal> {
     emit_td(
         model,
         Some(set),

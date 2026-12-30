@@ -3,6 +3,7 @@
 //! It is also the only state of a run on disk. A change of the rules is one line,
 //! so it is there completely or not at all, whenever the program is killed.
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::Path,
@@ -12,7 +13,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{proved::Change, tools::Call};
+use crate::{
+    proved::{Change, NotProved},
+    tools::Call,
+};
 
 const FILE: &str = "log.jsonl";
 
@@ -50,6 +54,9 @@ pub enum Event {
         agent: String,
         tool: String,
         arguments: Value,
+        /// What the agent got.
+        error: String,
+        refused: BTreeSet<Reason>,
     },
     /// The rules changed. Only [`crate::proved`] writes this.
     Changed(Change),
@@ -66,7 +73,69 @@ pub enum Event {
         answer: Result<Value, String>,
         milliseconds: u64,
         proofs: Vec<Proof>,
+        /// Why the rules did not change. Empty if they did, and for a tool that never
+        /// changes them.
+        refused: BTreeSet<Reason>,
     },
+}
+
+/// Why `submit_rule` or `remove_rule` changed nothing. The answer says it in words, and
+/// this is for counting. One call can have several reasons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Nobody can read the arguments of the call.
+    Arguments,
+    /// Nobody can read the rules, one of them does not fit the ISA, or there is none.
+    Format,
+    /// [`NotProved::Wrong`].
+    Wrong,
+    /// [`NotProved::Unknown`]: usually, the time was not enough.
+    Unknown,
+    /// [`NotProved::Unsupported`].
+    Unsupported,
+    /// [`NotProved::Error`].
+    ProofError,
+    /// A rule needs a copy of a register, and no rule makes one that fits.
+    MissingCopy,
+    /// `vb generate` refuses the rules together for another reason.
+    RuleSet,
+    /// An entry would break.
+    Breaks,
+    /// A covered entry would be open.
+    Uncovers,
+    /// The name of a new rule is taken, or a rule is replaced twice.
+    Names,
+    /// The rule is for none of the entries of the agent.
+    NotYours,
+    /// There is no rule with the name of a replaced or removed one.
+    NoSuchRule,
+    /// The replaced or removed rule has changed.
+    Outdated,
+    /// The run has ended.
+    Ended,
+    /// The tool failed or crashed.
+    ToolFailed,
+    /// The program was stopped in the middle of the call.
+    Stopped,
+}
+
+impl From<&NotProved> for Reason {
+    fn from(why: &NotProved) -> Self {
+        match why {
+            NotProved::Wrong(_) => Self::Wrong,
+            NotProved::Unknown(_) => Self::Unknown,
+            NotProved::Unsupported(_) => Self::Unsupported,
+            NotProved::Error(_) => Self::ProofError,
+        }
+    }
+}
+
+/// What only the log says about a call.
+#[derive(Default)]
+pub struct Notes {
+    pub proofs: Vec<Proof>,
+    pub refused: BTreeSet<Reason>,
 }
 
 /// What only the log says about a proof. An agent must not see the time, because it

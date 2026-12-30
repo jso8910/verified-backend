@@ -64,9 +64,9 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 |---|---|
 | `started`, `continued` | The program starts the run, or continues it. With the time limit for proofs. |
 | `assigned` | An agent gets entries. They replace the ones that it had. |
-| `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as they came. |
+| `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as they came, with the error that the agent gets and the [reason](#reasons-for-refusals). |
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones |
-| `answered` | The agent gets this answer. It also has the time of the call and of each proof, which the agent does not see. |
+| `answered` | The agent gets this answer. It also has the time of the call and of each proof, and the [reasons](#reasons-for-refusals) if the call was refused, which the agent does not see. |
 | `contradicted` | A rule that was proved before is wrong. The run never continues. |
 | `finished` | The rules are in `rules/`, and never change again |
 
@@ -95,6 +95,24 @@ A rule is named by its name and a number, which is the line of the call that add
 - `check` only proves rules. Comparing instructions with instructions, and running them on given values, come later, and the answer says so.
 - The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
 - Limits for the size of a call and of an answer.
+
+#### Reasons for refusals
+
+If `submit_rule` or `remove_rule` changes nothing, the answer explains it in words, and `refused` in the log has a fixed kind for each reason, so that [the reports](decisions.md#refused-submissions-in-the-reports) can count them. One call can have several. It is empty if the rules changed, and for all other tools.
+
+| Kind | Meaning |
+|---|---|
+| `arguments` | Nobody can read the arguments of the call |
+| `format` | Nobody can read the rules, one of them does not fit the ISA, or there is none |
+| `wrong`, `unknown`, `unsupported`, `proof_error` | What [the prover](prover.md) says about a rule. `unknown` usually means that the time was not enough. |
+| `missing_copy` | A rule needs a copy of a register, and no rule makes one that fits |
+| `rule_set` | `vb generate` refuses the rules together for another reason |
+| `breaks`, `uncovers` | An entry would break, or would no longer be covered |
+| `names` | The name of a new rule is taken, or a rule is replaced twice |
+| `not_yours` | The rule is for none of the entries of the agent |
+| `no_such_rule`, `outdated` | The replaced or removed rule does not exist, or has changed |
+| `ended` | The run has ended |
+| `tool_failed`, `stopped` | The tool failed or crashed, or the program was stopped during the call |
 
 ### Optimization harness
 

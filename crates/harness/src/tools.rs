@@ -27,6 +27,11 @@ impl Call {
         let call = json!({ "tool": tool, "arguments": arguments });
         serde_json::from_value(call).map_err(|error| error.to_string())
     }
+
+    /// Whether it asks for a change of the rules.
+    pub fn is_change(&self) -> bool {
+        matches!(self, Self::SubmitRule(_) | Self::RemoveRule(_))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

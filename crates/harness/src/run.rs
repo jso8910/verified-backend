@@ -18,9 +18,9 @@ use serde_json::Value;
 
 use crate::{
     instructions::Catalog,
-    log::{Event, Line, Log, Proof},
+    log::{Event, Line, Log, Notes, Proof, Reason},
     proved::{NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove},
-    review::{differences, missing, objections, work_list},
+    review::{differences, missing, objections, review, work_list},
     tools::{
         Answer, Attempt, Call, Changed, Checked, CurrentRule, EntryDetails,
         FindInstructionsArguments, ForOthers, Overview, ProblemKind, ReportProblemArguments,
@@ -167,7 +167,7 @@ impl<'m> Run<'m> {
         })?;
         let unanswered = unanswered(&lines);
         let run = Self::with(model, name, settings, log, rules, lines)?;
-        for (call, answer) in unanswered {
+        for (call, (answer, refused)) in unanswered {
             run.state()?.record(
                 model,
                 Event::Answered {
@@ -175,6 +175,7 @@ impl<'m> Run<'m> {
                     answer: Err(answer),
                     milliseconds: 0,
                     proofs: vec![],
+                    refused,
                 },
             )?;
         }
@@ -256,10 +257,13 @@ impl<'m> Run<'m> {
         match Call::read(tool, arguments) {
             Ok(call) => self.call(agent, call),
             Err(error) => {
+                let is_change = matches!(tool, "submit_rule" | "remove_rule");
                 self.state()?.log.append(Event::Malformed {
                     agent: agent.into(),
                     tool: tool.into(),
                     arguments: arguments.clone(),
+                    error: error.clone(),
+                    refused: is_change.then_some(Reason::Arguments).into_iter().collect(),
                 })?;
                 Err(error)
             }
@@ -275,22 +279,25 @@ impl<'m> Run<'m> {
             call: call.clone(),
         };
         let number = self.state()?.record(self.model, event)?;
-        let mut proofs = vec![];
+        let is_change = call.is_change();
+        let mut notes = Notes::default();
         let work = || {
             self.reach(Step::Called);
             match call {
                 Call::WorkList(arguments) => self.show(agent, arguments),
                 Call::FindInstructions(arguments) => self.find(&arguments),
-                Call::Check(arguments) => self.check(&arguments.rules, &mut proofs),
+                Call::Check(arguments) => self.check(&arguments.rules, &mut notes.proofs),
                 Call::SubmitRule(arguments) => {
-                    let rules = RuleSet::split(self.model, &arguments.rules)?;
-                    if rules.is_empty() {
-                        return Err("there is no rule in the submission".into());
-                    }
-                    self.change(number, agent, &arguments.replaces, rules, &mut proofs)
+                    let rules = RuleSet::split(self.model, &arguments.rules);
+                    let rules = rules.and_then(|rules| match rules.is_empty() {
+                        true => Err("there is no rule in the submission".into()),
+                        false => Ok(rules),
+                    });
+                    let rules = rules.inspect_err(|_| _ = notes.refused.insert(Reason::Format))?;
+                    self.change(number, agent, &arguments.replaces, rules, &mut notes)
                 }
                 Call::RemoveRule(arguments) => {
-                    self.change(number, agent, &[arguments.rule], vec![], &mut proofs)
+                    self.change(number, agent, &[arguments.rule], vec![], &mut notes)
                 }
                 Call::ReportProblem(arguments) => self.report(number, agent, &arguments),
             }
@@ -302,6 +309,15 @@ impl<'m> Run<'m> {
         let answer = answer.unwrap_or_else(|_| {
             Err("the tool crashed. Nothing was changed. Please report this problem".into())
         });
+        let is_refused = match &answer {
+            Ok(Answer::Change(changed)) => !changed.is_done,
+            Ok(_) => false,
+            Err(_) => is_change,
+        };
+        if is_refused && notes.refused.is_empty() {
+            // Every other reason was noted where it was found.
+            notes.refused.insert(Reason::ToolFailed);
+        }
         let logged = match &answer {
             Ok(answer) => Ok(serde_json::to_value(answer).map_err(|error| error.to_string())?),
             Err(error) => Err(error.clone()),
@@ -312,7 +328,8 @@ impl<'m> Run<'m> {
                 call: number,
                 answer: logged,
                 milliseconds: start.elapsed().as_millis() as u64,
-                proofs,
+                proofs: notes.proofs,
+                refused: notes.refused,
             },
         )?;
         answer
@@ -451,12 +468,13 @@ impl<'m> Run<'m> {
         agent: &str,
         replaced: &[RuleId],
         added: Vec<(String, Rule)>,
-        proofs: &mut Vec<Proof>,
+        notes: &mut Notes,
     ) -> Result<Answer, String> {
-        let refuse = |refused, rules| {
+        let refuse = |notes: &mut Notes, reasons: Vec<(Reason, String)>| {
+            let (reasons, refused): (Vec<_>, _) = reasons.into_iter().unzip();
+            notes.refused.extend(reasons);
             Ok(Answer::Change(Changed {
                 refused,
-                rules,
                 ..Changed::default()
             }))
         };
@@ -467,7 +485,7 @@ impl<'m> Run<'m> {
             let (rules, before, own) = {
                 let state = self.state()?;
                 if let Some(End::Finished) = state.history.end {
-                    return refuse(vec!["the run has ended".into()], vec![]);
+                    return refuse(notes, vec![(Reason::Ended, "the run has ended".into())]);
                 }
                 let own = state.history.agents.get(agent).cloned();
                 (state.rules.clone(), Arc::clone(&state.list), own)
@@ -479,47 +497,51 @@ impl<'m> Run<'m> {
             };
             let reasons = replaced.iter().filter_map(|id| {
                 let Some(view) = rules.views().find(|view| view.rule.name == id.name) else {
-                    return Some(format!("there is no rule named `{}`", id.name));
+                    let text = format!("there is no rule named `{}`", id.name);
+                    return Some((Reason::NoSuchRule, text));
                 };
                 if view.number != id.number {
-                    return Some(format!(
+                    let text = format!(
                         "the rule `{}` has changed. It has the number {} now:\n{}",
                         id.name, view.number, view.text
-                    ));
+                    );
+                    return Some((Reason::Outdated, text));
                 }
-                let reason = || format!("the rule `{}` is for none of your entries", id.name);
-                (!is_own(view.rule)).then(reason)
+                let text = || format!("the rule `{}` is for none of your entries", id.name);
+                (!is_own(view.rule)).then(|| (Reason::NotYours, text()))
             });
             let reasons: Vec<_> = reasons.collect();
             if !reasons.is_empty() {
-                return refuse(reasons, vec![]);
+                return refuse(notes, reasons);
             }
-            let review = |new: Vec<Rule>| -> Result<_, String> {
-                let after = match preview(rules.set(), &removed, new) {
-                    Ok(rules) => work_list(self.model, &rules)?,
-                    Err(reason) => return Ok(Err(vec![reason])),
+            let try_with = |new: Vec<Rule>| -> Result<_, String> {
+                let (after, reason) = match preview(rules.set(), &removed, new) {
+                    Ok(rules) => review(self.model, &rules)?,
+                    Err(text) => return Ok(Err(vec![(Reason::Names, text)])),
                 };
-                let reasons = objections(&before, &after);
+                let reasons = objections(&before, (&after, reason));
                 Ok(match reasons.is_empty() {
                     true => Ok(after),
                     false => Err(reasons),
                 })
             };
-            let after = match review(new.clone())? {
+            let after = try_with(new.clone());
+            let after = match after.inspect_err(|_| _ = notes.refused.insert(Reason::RuleSet))? {
                 Ok(after) => after,
-                Err(reasons) => return refuse(reasons, vec![]),
+                Err(reasons) => return refuse(notes, reasons),
             };
             let mut reasons = vec![];
             let mut for_others = vec![];
             for (index, rule) in new.iter().enumerate().filter(|(_, rule)| !is_own(rule)) {
                 let mut without = new.clone();
                 without.remove(index);
-                if review(without)?.is_ok() {
-                    reasons.push(format!(
+                if try_with(without)?.is_ok() {
+                    let text = format!(
                         "the rule `{}` is for none of your entries, and the rest of the \
                          submission does not need it",
                         rule.name
-                    ));
+                    );
+                    reasons.push((Reason::NotYours, text));
                 }
                 let filled = before.entries.iter().zip(&after.entries);
                 let filled = filled.filter(|(before, after)| {
@@ -533,7 +555,7 @@ impl<'m> Run<'m> {
                 });
             }
             if !reasons.is_empty() {
-                return refuse(reasons, vec![]);
+                return refuse(notes, reasons);
             }
             self.reach(Step::Checked);
             // Comparing costs (unit 9 of phase A) belongs here: after random tests of all
@@ -542,10 +564,16 @@ impl<'m> Run<'m> {
             let ready = match &proved {
                 Some(rules) => rules.clone(),
                 None => {
-                    let results = self.prove_all(&added, proofs);
+                    let results = self.prove_all(&added, &mut notes.proofs);
                     if results.iter().any(Result::is_err) {
-                        let results = results_of(proofs, results.into_iter().map(Result::err));
-                        return refuse(vec!["not every rule is proved".into()], results);
+                        let problems = results.iter().filter_map(|result| result.as_ref().err());
+                        notes.refused.extend(problems.map(Reason::from));
+                        let problems = results.into_iter().map(Result::err);
+                        return Ok(Answer::Change(Changed {
+                            refused: vec!["not every rule is proved".into()],
+                            rules: results_of(&notes.proofs, problems),
+                            ..Changed::default()
+                        }));
                     }
                     let rules: Vec<_> = results.into_iter().flatten().collect();
                     proved.insert(rules).clone()
@@ -561,7 +589,7 @@ impl<'m> Run<'m> {
             let answer = Answer::Change(Changed {
                 is_done: true,
                 refused: vec![],
-                rules: results_of(proofs, new.iter().map(|_| None)),
+                rules: results_of(&notes.proofs, new.iter().map(|_| None)),
                 number: (!new.is_empty()).then_some(call),
                 entries,
                 for_others,
@@ -762,18 +790,19 @@ impl Submission {
 }
 
 /// The calls that the program did not answer before it stopped, with an answer that
-/// says what happened.
-fn unanswered(lines: &[Line]) -> BTreeMap<u64, String> {
+/// says what happened, and the reason if this was a refused change.
+fn unanswered(lines: &[Line]) -> BTreeMap<u64, (String, BTreeSet<Reason>)> {
     let mut calls = BTreeMap::new();
     for line in lines {
         match &line.event {
-            Event::Called { .. } => {
+            Event::Called { call, .. } => {
                 let answer = "the tool stopped before it could answer. Nothing was changed";
-                calls.insert(line.number, answer);
+                let refused = call.is_change().then_some(Reason::Stopped);
+                calls.insert(line.number, (answer.into(), refused.into_iter().collect()));
             }
             Event::Changed(change) => {
                 let answer = "the tool stopped before it could answer. The change was made";
-                calls.insert(change.call(), answer);
+                calls.insert(change.call(), (answer.into(), BTreeSet::new()));
             }
             Event::Answered { call, .. } => {
                 calls.remove(call);
@@ -782,9 +811,6 @@ fn unanswered(lines: &[Line]) -> BTreeMap<u64, String> {
         }
     }
     calls
-        .into_iter()
-        .map(|(call, answer)| (call, answer.into()))
-        .collect()
 }
 
 #[cfg(test)]
@@ -824,6 +850,16 @@ mod tests {
             }
         }
         answers.into_values().collect()
+    }
+
+    /// Why the calls in the log were refused, in the order of the answers.
+    fn reasons(folder: &Path) -> Vec<Vec<Reason>> {
+        let (_, lines) = Log::open(&folder.join(RUN)).unwrap();
+        let reasons = lines.into_iter().filter_map(|line| match line.event {
+            Event::Answered { refused, .. } => Some(refused.into_iter().collect()),
+            _ => None,
+        });
+        reasons.collect()
     }
 
     #[test]
@@ -875,6 +911,11 @@ mod tests {
             let after = answers(&folder);
             assert!(matches!(&after[1], Some(Err(error)) if error.contains("Nothing was changed")));
             assert!(after.iter().all(Option::is_some));
+            let expected = match is_locked {
+                true => [vec![], vec![Reason::Stopped], vec![]].to_vec(),
+                false => [vec![], vec![Reason::ToolFailed], vec![], vec![]].to_vec(),
+            };
+            assert_eq!(reasons(&folder), expected);
         }
     }
 
@@ -904,5 +945,6 @@ mod tests {
         assert!(error.contains("the tool crashed"), "{error}");
         drop(run);
         assert_eq!(answers(&folder), [Some(Err(error))]);
+        assert_eq!(reasons(&folder), [vec![]]);
     }
 }
