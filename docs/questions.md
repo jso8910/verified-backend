@@ -237,4 +237,16 @@ The decided format has one word for the method of a proof. But the prover can an
 - **c) `whole-numbers`, if either question needed them.** Then the file does not show which one.
 - **d) A second word after `sp` or `not-sp`.** This is exact, but changes the decided format.
 
-The next one is Q214.
+### Q214. What does the file with stored proofs keep if a new answer contradicts the old one?
+
+**The merge of [stored proofs](decisions.md#stored-proofs) waits for this.** Its review found the problem on 30 December 2026, and the coordinator read the code too.
+
+If nothing changed that a proof depends on, a rule can't be `wrong` once and `proved` the next time. One of the two answers is a mistake in our tools. Today `vb prove` prints an error then, but it has already stored the new answer. The next `vb prove` says that nothing has changed, and `vb generate` accepts the rule. So one overlooked error is enough. The reviewer showed this with a file that they had changed by hand, and not with a real rule. It could happen without that: random inputs stop after a second, so a busy computer can miss an input that shows the mistake.
+
+- **a) Store nothing at all.** The alarm comes back each time, but the proofs of all other rules are lost too.
+- **b) Keep `wrong` for this rule, and store the others. Recommended.** `wrong` wins, whichever answer is newer. So the alarm comes back each time, and no compiler can use the rule. If the prover, the specification or Z3 changes, the rule is asked again as usual. The same holds if two answers about the stack pointer differ: then `not-sp` stays.
+- **c) A new word `contradiction`.** It says best what happened, but changes the decided format.
+
+`error` or `unknown` and then `proved` is no contradiction in any of them, because these are missing answers.
+
+The next one is Q215.
