@@ -133,7 +133,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None at the moment.
+| Question | Blocks |
+|---|---|
+| [Q176 and Q177](questions.md#waiting-for-an-answer), averages of ARM's factors | Nothing before B6 chooses the visible programs |
 
 ## 3. Instructions
 
