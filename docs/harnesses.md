@@ -338,7 +338,7 @@ Both harnesses have `report_problem` (decided on 28 December 2026). A report has
 | Harness | A tool fails, an error message is confusing, a feature is missing |
 | General complaint | Not enough information, unclear instructions, or any idea for an improvement |
 | Giving up | The agent cannot solve an entry, and says why |
-| Too many values | The agent gives up an entry because every rule for it needs [more new values at once](decisions.md#legalization) than a rule for stack frames can have. The report of the run says that this limit is the reason, with the agent's text. |
+| Too many values | The agent gives up an entry because every rule for it needs [more new values at once](decisions.md#legalization) than a rule for stack frames can have. Refused for an entry that is not in the section `frame`, because only these have the limit. The report of the run says that this limit is the reason, with the agent's text. |
 
 - **The agent keeps working** after a report, except on an entry that it gives up.
 - **A report changes nothing by itself**, neither the specification, nor the prover, nor a rule.

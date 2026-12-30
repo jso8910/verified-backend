@@ -87,7 +87,7 @@ fn contradicts(what: &str, answers: &str) -> String {
 }
 
 /// Whether an error of [`decide`] is a [`contradiction`], or says that the evaluator finds
-/// nothing wrong for the solver's own example. Then nobody can trust the prover any more,
+/// nothing wrong for the solver's own example, in the claim or in the rule. Then nobody can trust the prover any more,
 /// and all work must stop.
 pub fn is_contradiction(error: &str) -> bool {
     error.contains(CONTRADICTION)
@@ -478,6 +478,52 @@ mod tests {
                 matches!(&whole, Answer::Unknown(reason) if reason.reason.contains("do not know")),
                 "{whole:?} for {about:?}: {text}"
             );
+        }
+    }
+
+    /// Usually, the example is checked before the rule runs with it. This must not be a
+    /// normal error, because then a run would go on.
+    #[test]
+    fn a_claim_that_holds_for_the_example_is_a_contradiction() {
+        // A mistake in the translation: the solver gets the opposite.
+        let opposite = |claim: &Claim, limit: Duration| {
+            let translated = Claim {
+                conclusion: &not_expr(claim.conclusion.clone()),
+                ..*claim
+            };
+            whole::check_translated(claim, &translated, limit)
+        };
+        // Whole numbers do not know the registers of instructions.
+        let nothing_wrong =
+            |_: &Claim, _: Duration| Err(whole::Refusal::NothingWrong("text".into()));
+        // For example without a value.
+        let no_value = |_: &Claim, _: Duration| {
+            let error = claim::ClaimError::Disagreement("text".into());
+            Err(whole::Refusal::Error(error))
+        };
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let sum = "rewrite sum\n (add $a $b)\n (add $b $a)";
+        let moved = "select moved\n (add sp #c) -> sp\n ADDI rd=sp ra=sp imm=c\n \
+                     ADDI rd=sp ra=sp imm=0";
+        type Second = fn(&Claim, Duration) -> Result<claim::Answer, whole::Refusal>;
+        let cases: [(&str, About, Second, bool); 5] = [
+            (sum, About::Rule, opposite, true),
+            (sum, About::Rule, whole::check, false),
+            (moved, About::Rule, nothing_wrong, true),
+            (moved, About::StackPointer, nothing_wrong, true),
+            (moved, About::Rule, no_value, false),
+        ];
+        for (text, about, second, is_expected) in cases {
+            let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
+            let answer = solve_within(&model, rule, about, &Budget::only(second, LIMIT));
+            // The random inputs find nothing wrong, and do not hide it.
+            let answer = combine(&Ok(test::Inputs::default()), || answer);
+            let found = matches!(&answer, Err(error) if is_contradiction(error));
+            assert_eq!(found, is_expected, "{answer:?} for {about:?}: {text}");
+            if found {
+                assert!(answer.unwrap_err().contains("The example: "));
+            }
         }
     }
 

@@ -217,7 +217,7 @@ The solver gets every question with bits first. If their time is over, it gets t
 - **[Both questions about a rule](#the-stack-pointer-between-two-instructions) get the second attempt,** each with a limit of its own. An open claim is about the same registers, conditions and undefined values as with bits. A test lets bits run again in place of whole numbers, and gets the same answers. On 30 December 2026, the same was tried once on all 636 hand-written rules, for both questions and with 20 seconds: 656 of 673 answers were the same. The other 17 are multiplications and divisions, which stay unknown without names for products.
 - A caller of `solve_with` or `decide` can choose one method. Then only that one is used. `vb prove` never does this.
 - The evaluator replays an example from whole numbers like every other one.
-- If it finds nothing wrong for the solver's own example, that is [a contradiction](#comparing-random-inputs-with-the-solver).
+- If it finds nothing wrong for the solver's own example, in the claim or in the rule, that is [a contradiction](#comparing-random-inputs-with-the-solver).
 
 **An agent never sees the method or a time** ([decided](decisions.md#details-of-the-selection-harness)). Only [the log of a run](harnesses.md#the-state-of-a-run) has the method and both times. So `Unknown` has two texts: `reason` for people, with the limit and the operation that whole numbers do not know, and `for_agents`, which only says that the time was not enough or that the solver gave up.
 

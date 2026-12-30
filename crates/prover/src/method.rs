@@ -10,6 +10,7 @@ use std::{
 
 use isa_spec::claim::{Answer, Claim};
 
+use model::sequence::NoVerdict;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -136,7 +137,7 @@ impl Budget {
 
     /// The answer to a question that bits left open. `None` if this method is not
     /// allowed, or does not know an operation of the question.
-    pub fn whole_numbers(&self, claim: &Claim) -> Result<Option<Answer>, String> {
+    pub fn whole_numbers(&self, claim: &Claim) -> Result<Option<Answer>, NoVerdict> {
         if self.method == Some(Method::Bits) {
             return Ok(None);
         }
@@ -148,7 +149,8 @@ impl Budget {
                 self.refused.borrow_mut().get_or_insert(operation);
                 return Ok(None);
             }
-            Err(Refusal::Error(error)) => return Err(error.to_string()),
+            Err(Refusal::NothingWrong(text)) => return Err(NoVerdict::NothingWrong(text)),
+            Err(Refusal::Error(error)) => return Err(NoVerdict::Error(error.to_string())),
         };
         self.times.borrow_mut().whole_numbers = Some(used + start.elapsed());
         Ok(Some(answer))

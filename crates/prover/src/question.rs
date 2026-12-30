@@ -14,7 +14,7 @@ use model::{
     conditions::{all, any, both, choose, either, negate},
     lost_access,
     places::{is_multiple, number, same_number, selector},
-    sequence::{Requirement, RequirementKind, Semantics, Sequence, Verdict, with_limit},
+    sequence::{NoVerdict, Requirement, RequirementKind, Semantics, Sequence, Verdict, with_limit},
 };
 use rules::{
     Action, Node, Rule,
@@ -195,7 +195,13 @@ impl<'q> Question<'q> {
                     &|claim| budget.whole_numbers(claim),
                 )
             });
-            verdict.map_err(Failure::Error)
+            verdict.map_err(|error| {
+                Failure::Error(match error {
+                    // Usually found here, before the rule runs with the example.
+                    NoVerdict::NothingWrong(text) => nothing_wrong(&text),
+                    NoVerdict::Error(text) => text,
+                })
+            })
         };
         let unknown = |requirement: Option<(usize, Requirement)>, reason| {
             let place = match requirement {
@@ -288,15 +294,26 @@ impl<'q> Question<'q> {
                 Err(error) => Failure::Error(format!(
                     "the evaluator cannot run a counterexample: {error}"
                 )),
-                Ok(None) => Failure::Error(crate::contradicts(
-                    "the solver calls the rule wrong, but the evaluator finds nothing wrong for \
-                     the solver's own example",
-                    &format!("The example: {case:?}"),
-                )),
+                Ok(None) => {
+                    let mut case = case;
+                    case.before.registers.retain(|_, value| value.value != 0);
+                    Failure::Error(nothing_wrong(&format!(
+                        "{case:?}. Every other register is 0"
+                    )))
+                }
             },
             Err(error) => Failure::Error(format!("the counterexample has no value: {error}")),
         }
     }
+}
+
+/// The error if the evaluator finds nothing wrong for the solver's own example.
+fn nothing_wrong(example: &str) -> String {
+    crate::contradicts(
+        "the solver calls the rule wrong, but the evaluator finds nothing wrong for the solver's \
+         own example",
+        &format!("The example: {example}"),
+    )
 }
 
 /// What is open, without the time limit. The solver's own words are left out too, because

@@ -14,7 +14,7 @@ use prover::STACK_POINTER_LIMIT;
 use rules::{
     Rule, RuleSet,
     test::{About, Failure},
-    work_list::{NoList, State as EntryState, WorkList},
+    work_list::{NoList, Section, State as EntryState, WorkList},
 };
 use serde_json::Value;
 
@@ -230,7 +230,8 @@ impl<'m> Run<'m> {
         lines: Vec<Line>,
     ) -> Result<Self, String> {
         let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
-        // Only another version of the tool can say something else than before.
+        // Another version of the tool can say something else than before, and so can a rule
+        // without an answer about the stack pointer that had one before.
         if let Some(reason) = &list.refused {
             return Err(format!(
                 "`vb generate` refuses the rules of this run: {reason}"
@@ -967,6 +968,13 @@ impl<'m> Run<'m> {
             let own = state.history.agents.get(agent);
             if !own.is_some_and(|own| own.contains(entry)) {
                 return Err(format!("{entry} is not one of your entries"));
+            }
+            let is_frame = state.entry(entry)?.section == Section::Frame;
+            if arguments.kind == ProblemKind::TooManyValues && !is_frame {
+                return Err(format!(
+                    "{entry} is not in the section `frame`, and only rules for these entries have \
+                     a limit for new values. Use the kind `giving_up` to give it up"
+                ));
             }
         }
         Ok(Answer::Report(Reported { number }))

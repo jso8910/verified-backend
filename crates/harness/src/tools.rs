@@ -233,7 +233,8 @@ pub enum ProblemKind {
     /// The agent cannot solve an entry, for any other reason than `too_many_values`.
     GivingUp,
     /// The agent gives up an entry, because every rule for it would need more new values at
-    /// once than a rule for stack frames can have. The text has the best rule and its values.
+    /// once than a rule for stack frames can have. Only for the section `frame`. The text
+    /// has the best rule and its values.
     TooManyValues,
 }
 

@@ -1626,6 +1626,9 @@ fn shows_what_is_missing_and_what_was_tried() {
             .is_err()
     );
 
+    const FRAME: &str = "`add` at any distance from `r13`";
+    assert_eq!(entry(&run, FRAME).entry.section, Section::Frame);
+    run.assign("a", &["`or`", FRAME].map(String::from)).unwrap();
     let report = |arguments| run.call_json("a", "report_problem", &arguments);
     for (arguments, is_right) in [
         (json!({ "kind": "harness", "text": "unclear" }), true),
@@ -1656,16 +1659,23 @@ fn shows_what_is_missing_and_what_was_tried() {
             false,
         ),
         (
-            json!({ "kind": "too_many_values", "entry": "`or`", "text": "needs 4" }),
+            json!({ "kind": "too_many_values", "entry": FRAME, "text": "needs 4" }),
             true,
         ),
     ] {
         assert_eq!(report(arguments.clone()).is_ok(), is_right, "{arguments}");
     }
+    // Other entries have no limit for new values. The refused report gives up nothing.
+    let refused = json!({ "kind": "too_many_values", "entry": "`or`", "text": "needs 4" });
+    let error = report(refused).unwrap_err();
+    assert!(
+        error.contains("`frame`") && error.contains("`giving_up`"),
+        "{error}"
+    );
     let given_up = [
         ("`or`", "too hard"),
         // The report of the run says that it is because of this limit.
-        ("`or`", "too many new values at once: needs 4"),
+        (FRAME, "too many new values at once: needs 4"),
     ];
     let given_up = given_up.map(|(entry, why)| (entry.to_owned(), why.to_owned()));
     assert_eq!(run.given_up().unwrap(), given_up);

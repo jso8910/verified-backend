@@ -11,7 +11,8 @@ pub fn time_in(text: &str) -> Option<&str> {
         "with bits",
     ];
     let word = words.iter().find_map(|word| {
-        let start = text.find(word)?;
+        // It can also begin a sentence. The places stay the same.
+        let start = text.to_ascii_lowercase().find(word)?;
         Some(&text[start..start + word.len()])
     });
     word.or_else(|| number_with_unit(text))
@@ -52,8 +53,8 @@ fn finds_times() {
         ("proved in 2 minutes", "2 minutes"),
         ("proved with bits", "with bits"),
         (
-            "Whole numbers, so whole numbers do not know `And`",
-            "whole numbers",
+            "Z3 gave up. Whole numbers do not know `And`",
+            "Whole numbers",
         ),
         (r#"{"milliseconds":7}"#, "milliseconds"),
     ] {

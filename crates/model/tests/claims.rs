@@ -581,6 +581,7 @@ fn a_fact_relates_products() {
 
     // Like an assumption, a fact cannot be about what an instruction calculates.
     let error = ask(&[], &[about(quotient)], &is_a(&sum)).unwrap_err();
+    let error = error.to_string();
     assert!(error.contains("that an instruction calculates"), "{error}");
 
     // A contradiction can also be about the register that a quotient is put in: with a
