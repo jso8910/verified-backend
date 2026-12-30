@@ -61,7 +61,7 @@ As the C standard says, a local variable that changes between `setjmp` and `long
 
 ### Unwinding the stack
 
-`-funwind-tables`, `-fasynchronous-unwind-tables` and `-fexceptions` are only a warning, once for each file: no tables are made, and functions of the attribute `cleanup` do not run if something unwinds the stack. This is [an exception](decisions.md#c-features-that-have-no-effect), because some build systems always pass these options, also for C. In C, nothing unwinds the stack unless a program or a library does so itself. A file that does so with the compiler's builtins or the functions `_Unwind_...` is an error, also without these options.
+`-funwind-tables`, `-fasynchronous-unwind-tables` and `-fexceptions` are only a warning, once for each file: no tables are made, and functions of the attribute `cleanup` do not run if something unwinds the stack. This is [an exception](decisions.md#c-features-that-have-no-effect), because some build systems always pass these options, also for C. In C, nothing unwinds the stack unless a program or a library does so itself. The warning stays one with `-Werror`, and `-w` does not hide it. A file that does so with the compiler's builtins or the functions `_Unwind_...` is an error, also without these options.
 
 ### Ignored with a warning of Clang
 
@@ -70,7 +70,7 @@ As the C standard says, a local variable that changes between `setjmp` and `long
 | **`interrupt`**, for functions that handle interrupts | **Such a function would destroy registers of the program that it interrupts,** because it is compiled like any other. Clang only warns that it does not know the attribute. Use `-Werror=unknown-attributes` for such code, which makes it an error. |
 | Other attributes that Clang does not know for our targets, and other calling conventions | They have no effect |
 | `-fstack-clash-protection` | It has no effect. Clang calls it an unused argument. |
-| `-frounding-math`, `-ffp-exception-behavior=strict`, `-ffp-model=strict`, `#pragma STDC FENV_ACCESS ON`, `#pragma STDC FENV_ROUND` and `#pragma float_control` | **They can change results.** Clang warns that the target does not support them, and compiles as without them: rounding is to nearest, and nothing keeps exceptions of floating point. Use `-Werror` if a program needs them. |
+| `-frounding-math`, `-ffp-exception-behavior=strict`, `-ffp-model=strict`, `#pragma STDC FENV_ACCESS ON`, `#pragma STDC FENV_ROUND` and `#pragma float_control` | **They can change results.** Clang warns that the target does not support them, and compiles as without them: rounding is to nearest, and nothing keeps exceptions of floating point. For a program that needs them, use `-Werror=unsupported-floating-point-opt` and `-Werror=ignored-pragmas`. |
 
 ### Ignored without harm
 
@@ -129,7 +129,7 @@ This does not affect C without the extension.
 
 ### Debug information
 
-`-g` and its variants give the warning "debug information is not supported, and left out". The object file is the same as without them: it has no information about lines, variables or types. So a debugger shows only the machine code and the names of functions. [This is a decision](decisions.md#version-1) for version 1.
+`-g` and its variants give the warning "debug information is not supported, and left out", which `-Werror` makes an error. The object file is the same as without them: it has no information about lines, variables or types. So a debugger shows only the machine code and the names of functions. [This is a decision](decisions.md#version-1) for version 1.
 
 The compiler removes it [before instruction selection](decisions.md#line-numbers-and-debug-information), also the lines of the instructions. Only the description of each function stays, for `-fstack-usage`. Otherwise, LLVM can make other code with `-g`: `generateCopiesIfRequired` in `llvm/lib/CodeGen/GlobalISel/CSEMIRBuilder.cpp` puts an equal instruction that has a line into its table again. Support for debug information needs another solution, probably a correction there.
 

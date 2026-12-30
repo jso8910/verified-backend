@@ -466,6 +466,55 @@ fn check_warnings(tools: &Tools) {
         }
     }
 
+    // These can change results, so the user must hear about them.
+    let divide = "float f(float a, float b) { return a / b; }\n";
+    for (option, pragma, group) in [
+        ("-frounding-math", "", "unsupported-floating-point-opt"),
+        (
+            "-ffp-exception-behavior=strict",
+            "",
+            "unsupported-floating-point-opt",
+        ),
+        ("-ffp-model=strict", "", "unsupported-floating-point-opt"),
+        ("", "STDC FENV_ACCESS", "ignored-pragmas"),
+        ("", "STDC FENV_ROUND", "ignored-pragmas"),
+        ("", "float_control", "ignored-pragmas"),
+    ] {
+        let line = match pragma {
+            "" => String::new(),
+            "STDC FENV_ACCESS" => format!("#pragma {pragma} ON\n"),
+            "STDC FENV_ROUND" => format!("#pragma {pragma} FE_UPWARD\n"),
+            _ => format!("#pragma {pragma}(except, on)\n"),
+        };
+        let file = tools.write("rounding.c", &(line + divide));
+        let options: Vec<_> = ["-O1", option]
+            .into_iter()
+            .filter(|o| !o.is_empty())
+            .collect();
+        let (run, _) = compile(tools, &options, &file);
+        let warning = format!("[-W{group}]");
+        assert!(
+            run.success && run.errors.contains(&warning),
+            "{option}{pragma}: {}",
+            run.errors
+        );
+        let error = format!("-Werror={group}");
+        let (run, has_output) = compile(tools, &[&options[..], &[&error]].concat(), &file);
+        assert!(!run.success && !has_output, "{option}{pragma}");
+        for name in [option, pragma, &error] {
+            assert!(DOCUMENT.contains(name), "{name}");
+        }
+    }
+
+    // The assembler reads this, not the compiler.
+    let file = tools.write("outside.c", "__asm__(\".globl name\");\n");
+    let (run, _) = compile(tools, &["-O1"], &file);
+    assert!(run.success && run.errors.is_empty(), "{}", run.errors);
+    let file = tools.write("outside.c", "__asm__(\"unknown\");\n");
+    let (run, has_output) = compile(tools, &["-O1"], &file);
+    assert_clear_error(&run, "unknown instruction");
+    assert!(!has_output);
+
     let interrupt = "__attribute__((interrupt)) void f(void) {}";
     let (run, _) = compile(tools, &["-O1"], &tools.write("interrupt.c", interrupt));
     assert!(run.success, "{}", run.errors);
