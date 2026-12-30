@@ -822,6 +822,14 @@ A server for long tests. Passed on by vb-advisor, and checked in its transcript 
 - The agent that manages it comes in addition to the three writers and two reviewers. It writes no code of the tool.
 - The name of the server and of the account never go into git, because this repository is public. They are in `target/agent-tasks/server/login`.
 
+Storage. Passed on by vb-advisor (30 December 2026, about 1:25):
+
+> get build do make the script and do everything. allow it to temporarily add an extra agent to make it quickly
+
+- A script deletes old builds of agents about once an hour, without an LLM. It deletes only what a compiler can make again. Its first list is checked before it deletes anything.
+- Builds get smaller: only line numbers for our own code, and no debug information for libraries.
+- One agent more than usual, only for this and only until it is done.
+
 The first small test with a real LLM. The designer's own message in this chat, 30 December 2026, 0:53:
 
 > You may start the first small test with a real LLM without asking me again, if it is ready before 9:00 on 30 December. Conditions: only Haiku 5.5, only toymin, at most 1 dollar at API prices for everything together, and only after the review of B2, the corrections of the prover and those for wrong programs are merged. This includes the two small tests of B5. For settings that I haven't decided, use your recommendations for this test only, and list them for me afterwards. If it isn't ready by 9:00, ask me first. Full runs and other models are not included.
@@ -981,6 +989,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, Q188: [the time limit of one test of whole numbers](decisions.md#proof-timeouts-), passed on by vb-advisor
 - 30 December 2026: [the complete test with every choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers) asks about every tenth right rule, passed on by vb-advisor
 - 30 December 2026, Q189 to Q192: [details of the marks](decisions.md#details-of-the-marks), passed on by vb-advisor
+- 30 December 2026, Q193 and Q194: [hints for loops, and options after `-Xclang`](decisions.md#c-features-that-have-no-effect), passed on by vb-advisor
 
 ## 5. Merged pull requests
 
