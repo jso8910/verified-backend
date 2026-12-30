@@ -22,7 +22,7 @@ The most important rules in short. Each link has the designer's own words.
 - **Agents:** Opus 5.6 with medium effort, and high effort for the prover, its review, and what decides whether a rule is accepted. Each has a worktree of its own. A task names the sections of decisions.md that it needs, not the whole file. The rules at the top of `AGENTS.md` hold for everybody.
 - **[Large conversations](#four-changes-to-the-workflow) are expensive:** an agent with more than about 200,000 tokens gets no new piece of work. A fresh one gets a short handover.
 - **A merge** needs a review by another agent, and [the short tests](decisions.md#order-of-the-work-and-long-tests). Prover, wrong programs and merges are also checked by the coordinator.
-- **Nothing runs twice:** [one ISA first](#no-runs-that-show-nothing-new), and no test again that passed on the same code (`passed.sh`). [Long tests](#long-tests-run-day-and-night) are on one list that runs day and night. Before that, check whether a merge waits for them.
+- **Nothing runs twice:** [one ISA first](#no-runs-that-show-nothing-new), and no test again that passed on the same code (`passed.sh`). It also says [which `mc` tests a change needs](decisions.md#order-of-the-work-and-long-tests). Finished branches are tested together. [Long tests](#long-tests-run-day-and-night) are on one list that runs day and night. Before that, check whether a merge waits for them.
 - **[Usage](#the-usage-limit):** checked about once an hour. Once a day, the designer gets one short message.
 - **What waits for something else** is in `target/agent-tasks/waiting-messages.md`, and the rules for all agents are in `common.md` and `review-common.md` beside it.
 
@@ -53,7 +53,7 @@ The most important rules in short. Each link has the designer's own words.
 
 | Work | Must be finished | State |
 |---|---|---|
-| **[Mistakes found by a review of main](#a-review-of-main):** five cases in which proved rules give wrong programs, and perhaps a sixth, two for new ISAs, six that stop with an error, and corrections of documents | The wrong programs: before the first run with a real LLM, also a small one | Waits for the merges of 4 and 5. Task: `target/agent-tasks/review-of-main.md` |
+| **[Mistakes found by a review of main](#a-review-of-main):** five cases in which proved rules give wrong programs, and perhaps a sixth, two for new ISAs, six that stop with an error, and corrections of documents | The wrong programs: before the first run with a real LLM, also a small one | Starts as soon as a writer's place is free, and is joined with 5 before its merge. Task: `target/agent-tasks/review-of-main.md` |
 | [Two missing tests](#checked-findings-of-other-models): calculations with all operators in generated C++, and conditions that are neither 0 nor 1 | The first one before the first run with a real LLM, also a small one | The agent of 6 builds them |
 | [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
@@ -916,6 +916,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, without a question: [the chat "vb-advisor" may pass on decisions](decisions.md#the-chat-that-may-pass-on-decisions)
 - 29 December 2026, Q164 to Q168, passed on by vb-advisor: [the order of rules that fit](decisions.md#rules-that-change-less)
 - 29 December 2026, Q169, passed on by vb-advisor: [registers that nobody reads are marked as dead](decisions.md#registers-that-nobody-reads)
+- 29 December 2026, passed on by vb-advisor: [finished branches are tested together, and `mc` runs only as far as a change can affect it](decisions.md#order-of-the-work-and-long-tests). [That chat may correct the coordinator on resources](decisions.md#the-chat-that-may-pass-on-decisions). The unit with the [mistakes from the review of main](decisions.md#mistakes-found-by-a-review-of-main) starts before the merge of the stack pointer check.
 
 ## 5. Merged pull requests
 
@@ -1098,7 +1099,7 @@ Committed directly to main:
 - 29 December 2026: **another model found [mistakes in merged code](#a-review-of-main),** by reading it. In three cases, proved rules give wrong programs on ISAs that we have. No test had found them, because none of the hand-written rules has such a form. Our reviews of the pull requests had missed them too.
 - 29 December 2026: a second review of main found two more such cases, a `rewrite` of a `select` and fixed registers in a `rewrite`, and perhaps a third. The first is a gap in [the correction of #36](decisions.md#one-value-one-calculation), which looked only at values with two uses.
 - 29 December 2026, about 20:50: **the review of the stack pointer check found that the prover can prove a wrong rule,** also on main ([known gaps](trust.md#5-known-gaps-today)). `Run::is_needed` in `crates/prover/src/select.rs` says that the old value of the register that a rule writes is needed before every step, also the one that overwrites it. If that step changes a value in place, two values are placed in one register, and the proof then assumes that they are equal. So it covers too few cases. The same mistake makes the prover stop at some correct ARM rules that move `sp` in steps. The coordinator confirmed it by reading the code. Until it is corrected, no other change of the prover is merged.
-- 29 December 2026, about 21:20: **a second way to prove a wrong rule,** found by the agent that corrects the first one. One instruction overwrites a fixed register with another value and also reads it. The prover, the random tester and LLVM treat this differently. The coordinator confirmed it by reading the code, and asked [Q170](questions.md#waiting-for-an-answer).
+- 29 December 2026, about 21:20: **a second way to prove a wrong rule,** found by the agent that corrects the first one. One instruction overwrites a fixed register with another value and also reads it. The prover, the random tester and LLVM treat this differently. The coordinator confirmed it by reading the code, and asked [Q170](questions.md#waiting-for-an-answer). The prover on main says "proved" for three rules of this form. None of the 621 hand-written rules on main has it, checked with the model.
 
 ## 7. Summaries
 

@@ -26,9 +26,12 @@ Today, each part does something else (read in the code):
 | LLVM, before registers are allocated | Its comment says that this "will not work". Only debug builds check it (`TwoAddressInstructionPass.cpp`, from line 1634). |
 | Our compiler, after registers are allocated | Stops with an error (`Rules.cpp`, line 731 on main) |
 
-A text search found no hand-written rule of this form. It does not cover registers that an instruction reads without naming them. But every rule may read `sp`, so an LLM could write one with `-> sp`.
+**Checked since then:**
+- The prover on main says "proved" for three rules of this form, with one, two and three instructions. The random tester passes 1000 inputs for each.
+- **No answer affects a rule that we have.** The model of each ISA was used to check all 621 hand-written rules on main, also for registers that an instruction reads without naming them. None has this form. But every rule may read `sp`, so an LLM could write one with `-> sp`.
+- The wrong case needs no bad luck. After the copy, LLVM's pass also replaces the other uses of `$a` in this instruction by `r5` (`TwoAddressInstructionPass.cpp`, lines 1725 to 1735, read in the code). Nobody has compiled a wrong program with it.
 
-- **a. Refuse it when the rule is checked (recommended).** This holds for registers that an operand names, and for those that the instruction reads by itself. The error says to copy the old value in an instruction before. Prover, tester and compiler then never see such a rule. Nothing is lost, because the same calculation can be written with one more instruction. Before the merge, all hand-written rules are checked, also for registers that are not named.
+- **a. Refuse it when the rule is checked (recommended).** This holds for registers that an operand names, and for those that the instruction reads by itself. The error says to copy the old value in an instruction before. Prover, tester and compiler then never see such a rule. Nothing is lost, because the same calculation can be written with one more instruction.
 - **b. Only the prover answers "unsupported".** The tester still runs such a rule in its own way, and the agent hears only after the random tests that it cannot be used.
 - **c. Give it a meaning:** the instruction reads the copy. Then all five parts have to do the same, also LLVM's pass, which does not promise it.
 
