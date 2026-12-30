@@ -276,7 +276,7 @@ The evaluator also confirms each counterexample of the solver. So if the evaluat
 
 ### Results
 
-On 29 December 2026, 619 of the 622 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.3 seconds, and the slowest took 8.4, on a computer with other work. In an earlier version with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
+On 29 December 2026, 619 of the 622 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.5 seconds, and the slowest took 9.7, on a computer with much other work. That every rule is proved twice, and each operand has a register of its own, costs about 10% more processor time than before for the rules that are proved. In an earlier version with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 
 | ISA | Proved | Unknown |
 |---|---|---|
