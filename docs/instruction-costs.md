@@ -1,6 +1,6 @@
 # Instruction costs
 
-**State: approved on 29 December 2026, and built in part.** `isa-spec` has the tables, and the simulator counts cycles. The rules do not use the costs yet, so for them every instruction still costs 1. The real sizes of ARM's factors are not measured yet, and there is no comparison with published numbers of cycles. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
+**State: approved on 29 December 2026, and built in part.** `isa-spec` has the tables, and the simulator counts cycles. The tool can calculate the cost of a rule, but [the order of the rules](decisions.md#rules-that-change-less) does not use it yet. The average sizes of ARM's factors are not in the table yet. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
 
 ## What it does
 
@@ -19,6 +19,7 @@ The tables are in `isa-spec`, in `src/costs.rs` of each ISA's crate, and [its do
 
 - **Running a program:** the simulator adds up the exact cost of each instruction, with its real operands and its real condition, and returns it as [`cycles`](simulator.md).
 - **Comparing two sides of a rule:** `PreparedInstruction::expected_cycles` answers for one instruction. It uses the higher cost if there is a condition, and ARM's typical m, or the real one if the factor is known.
+- **The instructions of a rule:** `Rule::cost` in `crates/rules/src/cost.rs` adds up their costs, without delay slots. The real m of a factor counts only if the rule itself calculates it from numbers. For a constant of the program, such as `#c`, the typical one counts. A `rewrite` has no cost yet.
 
 ### RV32IM
 
@@ -108,4 +109,32 @@ The numbers decide which correct code is preferred. A wrong number can make prog
 - `cargo test -p isa-spec --test machine` checks that the default is 1, and that a table is refused if it leaves out an instruction form or names one that does not exist.
 - `cargo test -p sim` compares the cycles of two compiled functions with numbers counted by hand.
 
-Not built: if there are published numbers of cycles for a real processor, such as Ibex, the simulator's cycles are compared with them once, and the difference is logged.
+- `cargo test -p rules --test rules cost` compares the costs of rules with numbers calculated by hand.
+
+### The sizes of ARM's factors
+
+`crates/sim/examples/arm_factors.rs` runs programs in the simulator. For each program and each of the six multiplications, it prints how often the multiplication ran and its average m. A multiplication whose condition is false does not count.
+
+```sh
+scripts/e2e.sh arm7tdmi mc
+cargo run --release -p sim --example arm_factors -- target/tmp/VBArm7tdmi/Embench-{ud,edn}-O{2,s}.elf
+```
+
+The averages for the table may only use the [visible benchmark programs](testing.md#benchmark-programs), which are not chosen yet. Until then, m = 2 stays in the table.
+
+### Compared with published numbers
+
+Done once, on 29 December 2026, with CoreMark on Ibex. The simulator needs 1.3 % more cycles than published. **This is no measurement of real hardware, and no proof that the table is right.**
+
+| | CoreMark/MHz | Cycles for one iteration |
+|---|---|---|
+| Published by Ibex, configuration `small` | 2.47 | about 404,900, calculated from the score |
+| Our simulator | 2.44 | 410,086 |
+
+- **Published:** [Ibex's README](https://github.com/lowRISC/ibex/blob/c06c5bde6c73315f37d5523c5a3827380d71a7bf/README.md), revision `c06c5bd`. The number comes from a simulation of the processor's source code, with memory that answers in one cycle. `ibex_configs.yaml` describes `small` as our table does: 3 cycles for `mul`, 4 for `mulh`, no separate adder for branch targets, and no writeback stage.
+- **Ours:** the CoreMark sources in the same revision, with the options of its makefile (`examples/sw/benchmarks/coremark/ibex/core_portme.mak`) for `rv32im`, which its documentation calls the best choice for `small`. CoreMark's own checksums were right. The number is the difference between 20 and 10 iterations, divided by 10, so start and end do not count.
+- **No official result:** Ibex's copy of CoreMark is changed so that it accepts a run of less than 10 seconds.
+- **What differs:** we used GCC 16.1.0, and the README does not name its compiler. The code for time and output is our own. So the 1.3 % also contains the difference between two compilers, and mistakes in the table could cancel each other out.
+- **How much the setup matters:** [a paper](https://carrv.github.io/2021/papers/CARRV2021_paper_8_Gallmann.pdf) (Gallmann and others, CARRV 2021, Table 2) has 2.36 for the default Ibex, with GCC 10.2.0 and similar options. That is 4.7 % more cycles than in Ibex's README.
+
+For the ARM7TDMI and the OR1200, we found no numbers that can be compared fairly. The Dhrystone and CoreMark scores that we found do not name the compiler, its options or the memory.

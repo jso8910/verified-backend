@@ -1497,3 +1497,119 @@ fn shares_only_what_is_used_twice() {
         false,
     );
 }
+
+/// What the only rule in the text costs.
+fn cost(model: &TargetModel, text: &str) -> Result<u32, String> {
+    let rules = RuleSet::parse(model, text).unwrap();
+    let [rule] = &rules.rules[..] else {
+        panic!("{text} is not one rule");
+    };
+    rule.cost(model)
+}
+
+/// The numbers are calculated by hand from the table in docs/instruction-costs.md.
+#[test]
+fn costs_of_rules() {
+    for (instructions, expected) in [
+        ("ADD_R rd=$dst rn=$a rm=$b", 1),
+        // A shift by a register.
+        ("LSL_R rd=$dst rm=$a rs=$b", 2),
+        ("MUL rd=$dst rm=$a rs=$b", 3),
+        ("MOV_I rd=$t imm=1\nMLA rd=$dst rm=$a rs=$b rn=$t", 1 + 4),
+        ("UMULL rdlo=$t rdhi=$dst rm=$a rs=$b", 4),
+        (
+            "LDR_I_PCREL rd=$t offset=pool(7)\nADD_R rd=$dst rn=$a rm=$t",
+            3 + 1,
+        ),
+        // Nobody knows the condition, so the higher cost counts.
+        (
+            "CMP_R rn=$a rm=$b\nMUL_COND rd=$a -> $dst rm=$a rs=$b cond=eq",
+            1 + 3,
+        ),
+    ] {
+        let text = format!("select rule\n(sub $a $b)\n{instructions}");
+        assert_eq!(cost(arm(), &text), Ok(expected), "{text}");
+    }
+    let branch = "select rule\n(branch (eq $a $b) @l)\nCMP_R rn=$a rm=$b\nBEQ target=@l";
+    assert_eq!(cost(arm(), branch), Ok(1 + 3));
+    let rewrite = "rewrite rule\n(sext8 $a)\n(shrs (shl $a 24) 24)";
+    assert_eq!(cost(arm(), rewrite), Ok(0));
+    // The toy ISAs have no processor.
+    let toy = "select rule\n(value @s)\nLUI rd=$high imm=reloc(\"%hi\", @s)\n\
+               ORI rd=$dst ra=$high imm=reloc(\"%lo\", @s)";
+    toymin().with(|model| assert_eq!(cost(model, toy), Ok(2)));
+    // This branch has a delay slot, which does not count.
+    let branch = "select rule\n(branch (eq $a $b) @l)\nCMP ra=$a rb=$b\nBEQ target=@l";
+    toyflags().with(|model| assert_eq!(cost(model, branch), Ok(2)));
+    let all = include_str!("../../../tests/unproved-rules/arm7tdmi.rules");
+    for rule in RuleSet::parse(arm(), all).unwrap().rules {
+        assert!(
+            rule.cost(arm()).is_ok(),
+            "{}: {:?}",
+            rule.name,
+            rule.cost(arm())
+        );
+    }
+}
+
+#[test]
+fn the_cost_of_a_factor_that_the_rule_calculates() {
+    let multiply = "MUL rd=$dst rm=$a rs=$t";
+    let condition = |name| {
+        format!(
+            "MOV_I rd=$s imm=1\nCMP_I rn=$s imm=1\nMOV_I_COND rd=$s -> $t imm=0x10000 cond={name}\n\
+             MUL rd=$u rm=$a rs=$t\nADD_R rd=$dst rn=$u rm=$s"
+        )
+    };
+    for (instructions, expected) in [
+        (format!("MOV_I rd=$t imm=100\n{multiply}"), 1 + 2),
+        // The other factor does not count.
+        ("MOV_I rd=$t imm=100\nMUL rd=$dst rm=$t rs=$a".into(), 1 + 3),
+        (format!("MOV_I rd=$t imm=0x10000\n{multiply}"), 1 + 4),
+        (
+            format!("MOV_I rd=$s imm=1\nLSL_I rd=$t rm=$s amount=24\n{multiply}"),
+            1 + 1 + 5,
+        ),
+        (
+            format!("LDR_I_PCREL rd=$t offset=pool(5)\n{multiply}"),
+            3 + 2,
+        ),
+        (
+            format!("LDR_I_PCREL rd=$t offset=pool(0x12345678)\n{multiply}"),
+            3 + 5,
+        ),
+        // The first one counts ones at the start of the factor, the second does not.
+        (
+            "MVN_I rd=$t imm=0\nSMULL rdlo=$low rdhi=$dst rm=$a rs=$t".into(),
+            1 + 3,
+        ),
+        (
+            "MVN_I rd=$t imm=0\nUMULL rdlo=$low rdhi=$dst rm=$a rs=$t".into(),
+            1 + 6,
+        ),
+        // It depends on `$a`, or on a condition.
+        (
+            format!("MOV_I rd=$s imm=1\nADD_R rd=$t rn=$s rm=$a\n{multiply}"),
+            1 + 1 + 3,
+        ),
+        (
+            format!(
+                "MOV_I rd=$s imm=1\nCMP_I rn=$a imm=0\n\
+                 MOV_I_COND rd=$s -> $t imm=0x10000 cond=eq\n{multiply}"
+            ),
+            1 + 1 + 1 + 3,
+        ),
+        // The compiler knows no constant of the program before it runs.
+        (format!("MOV_I rd=$t imm=c\n{multiply}"), 1 + 3),
+        (
+            format!("LDR_I_PCREL rd=$t offset=pool(c)\n{multiply}"),
+            3 + 3,
+        ),
+        // Here the rule decides the condition too.
+        (condition("eq"), 1 + 1 + 1 + 4 + 1),
+        (condition("ne"), 1 + 1 + 1 + 2 + 1),
+    ] {
+        let text = format!("select rule\n(mul $a #c)\n{instructions}");
+        assert_eq!(cost(arm(), &text), Ok(expected), "{text}");
+    }
+}
