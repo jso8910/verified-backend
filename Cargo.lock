@@ -927,7 +927,6 @@ name = "server"
 version = "0.1.0"
 dependencies = [
  "harness",
- "http-body-util",
  "hyper",
  "hyper-util",
  "model",

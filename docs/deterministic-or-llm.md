@@ -40,6 +40,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | Selection rules that the search does not find, including those for constants, spills and copies | **LLM** | No | 4 |
 | Which agent works on which missing rule | Deterministic, from a fixed table | The table, but nothing starts agents yet | 4 |
 | Whether a submitted rule is added | Deterministic. It must be proved. | Yes, for the selection harness | 4 |
+| Which agent makes a call, and who may call at all | Deterministic, from the connection. Nothing that an LLM writes counts. | Yes, for the selection harness | 4 |
 | Budget, rate limits, restarts and logs | Deterministic | Only logs, and continuing a run | 4 |
 | Larger patterns that the search does not find | **LLM** | No | 6 |
 | `combine` rules for one ISA | **LLM** | No | 6 |
