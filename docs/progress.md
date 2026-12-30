@@ -135,6 +135,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
+| [Q184](questions.md): the question about the stack pointer has no answer when a run continues | The join of B2 with the stack pointer check, before the first small test with a real LLM |
 
 ## 3. Instructions
 
