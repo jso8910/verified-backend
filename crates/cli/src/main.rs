@@ -1,10 +1,13 @@
-//! `vb list` prints the names of the known ISAs.
+//! `vb list` prints the names of the public ISAs.
 //! `vb model <isa>` prints what the generators know about a target.
 //! `vb check-rules <isa> <file>` tests hand-written rules on random inputs.
-//! `vb work-list <isa> <file> [--json]` prints what the rules cover and what they do
-//! not.
+//! `vb find-operations <isa> [--seconds <limit>]` compares every instruction with every
+//! operation, and prints the matches as proved rules. The limit is for one proof.
+//! `vb work-list <isa> <file> [--seconds <limit>] [--json]` prints what the rules
+//! cover and what they do not. With a limit, it first does the same search.
 //! `vb prove <isa> <file> --seconds <limit>` decides for each rule whether it is
-//! correct for all inputs. The limit is for one rule.
+//! correct for all inputs. The limit is for the solver and one rule. After bits have
+//! used it up, whole numbers get it again, so a rule can take twice as long.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
@@ -25,7 +28,11 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail};
-use cli::{targets, with_model_within};
+use cli::{
+    find_public, targets,
+    unseen::{self, Scope},
+    with_model_within,
+};
 use harness::{Run, Settings, default_folder, missing, work_list};
 use model::{QUESTION_LIMIT, TargetModel};
 use prover::{Answer, Decision, STACK_POINTER_LIMIT};
@@ -42,49 +49,90 @@ use run::Options;
 const USAGE: &str = "usage: vb list\n       \
     vb model <isa>\n       \
     vb check-rules <isa> <file>\n       \
-    vb work-list <isa> <file> [--json]\n       \
+    vb find-operations <isa> [--seconds <limit>]\n       \
+    vb work-list <isa> <file> [--seconds <limit>] [--json]\n       \
     vb prove <isa> <file> --seconds <limit>\n       \
     vb prompt <isa> <entry>...\n       \
     vb mcp selection <isa> <run> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> --allow-unproved [--only-required]] <isa>...\n\
     all of them, and the next one, also with --question-seconds <limit>";
 
-fn main() -> Result<()> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let mut arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+pub fn main() -> std::process::ExitCode {
+    unseen::run(unseen::TARGETS, dispatch)
+}
+
+pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
+    let mut arguments = arguments.to_vec();
     let mut question_limit = QUESTION_LIMIT;
     if let Some(index) = arguments.iter().position(|a| *a == "--question-seconds") {
         let end = arguments.len().min(index + 2);
         let limit = arguments.drain(index..end).nth(1);
         question_limit = seconds(limit.unwrap_or_default())?;
     }
+    // Only these read-only forms can open an unseen target. Keep new commands
+    // in the public dispatcher until their file and output effects are checked.
     match arguments[..] {
+        ["model", isa] => scope.with_model(isa, question_limit, |model, _| {
+            write!(std::io::stdout(), "{model}")?;
+            Ok(())
+        }),
+        ["check-rules", isa, file] => scope.with_model(isa, question_limit, |model, _| {
+            check_rules(model, &scope.read(file)?).map_err(|error| anyhow!("{file}: {error}"))
+        }),
+        ["work-list", isa, file] => print_work_list(scope, isa, file, question_limit, None, false),
+        ["work-list", isa, file, "--json"] => {
+            print_work_list(scope, isa, file, question_limit, None, true)
+        }
+        ["prove", isa, file, "--seconds", limit] => {
+            let limit = seconds(limit)?;
+            scope.with_model(isa, question_limit, |model, _| {
+                prove(model, &scope.read(file)?, limit).map_err(|error| anyhow!("{file}: {error}"))
+            })
+        }
+        _ => {
+            scope
+                .require_public_arguments()
+                .context("this command has no protected output workflow")?;
+            dispatch_public(scope, &arguments, question_limit)
+        }
+    }
+}
+
+fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Duration) -> Result<()> {
+    match arguments {
+        // The script checks all of its arguments before constructing paths.
+        ["public-target", isa, ..] => {
+            find_public(isa)?;
+            Ok(())
+        }
         ["list"] => {
             for (machine, _) in targets() {
                 writeln!(std::io::stdout(), "{}", machine.name)?;
             }
             Ok(())
         }
-        ["model", isa] => with_model_within(isa, question_limit, |model, _| {
-            write!(std::io::stdout(), "{model}")?;
-            Ok(())
-        }),
-        ["check-rules", isa, file] => with_model_within(isa, question_limit, |model, _| {
-            check_rules(model, &read(file)?).map_err(|error| anyhow!("{file}: {error}"))
-        }),
-        ["work-list", isa, file] => {
-            print_work_list(isa, file, question_limit, |list| Ok(list.to_string()))
-        }
-        ["work-list", isa, file, "--json"] => print_work_list(isa, file, question_limit, |list| {
-            Ok(serde_json::to_string_pretty(list)? + "\n")
-        }),
-        ["prove", isa, file, "--seconds", limit] => {
-            let limit = seconds(limit)?;
+        ["find-operations", isa, options @ ..] => {
+            let limit = match options {
+                [] => search::LIMIT,
+                ["--seconds", limit] => seconds(limit)?,
+                _ => bail!("{}", usage()),
+            };
             with_model_within(isa, question_limit, |model, _| {
-                prove(model, &read(file)?, limit).map_err(|error| anyhow!("{file}: {error}"))
+                let found =
+                    search::find(model, limit).map_err(|error| anyhow!("{isa}: {error}"))?;
+                write!(std::io::stdout(), "{found}")?;
+                Ok(())
             })
         }
-        ["prompt", isa, ref entries @ ..] if !entries.is_empty() => {
+        ["work-list", isa, file, "--seconds", limit] => {
+            let limit = Some(seconds(limit)?);
+            print_work_list(scope, isa, file, question_limit, limit, false)
+        }
+        ["work-list", isa, file, "--seconds", limit, "--json"] => {
+            let limit = Some(seconds(limit)?);
+            print_work_list(scope, isa, file, question_limit, limit, true)
+        }
+        ["prompt", isa, entries @ ..] if !entries.is_empty() => {
             with_model_within(isa, question_limit, |model, _| {
                 let list = RuleSet::parse(model, "").and_then(|rules| work_list(model, &rules));
                 let list = list.map_err(Error::msg)?;
@@ -95,7 +143,7 @@ fn main() -> Result<()> {
                 Ok(())
             })
         }
-        [run::COMMAND, "selection", isa, name, ref options @ ..] => {
+        [run::COMMAND, "selection", isa, name, options @ ..] => {
             // Before the model, which takes a while, and before anything starts.
             let options =
                 Options::parse(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
@@ -118,21 +166,25 @@ fn main() -> Result<()> {
             rules,
             "--allow-unproved",
             "--only-required",
-            ref isas @ ..,
-        ] if are_names(isas) => generate(directory, Some((rules, true)), isas, question_limit),
+            isas @ ..,
+        ] if are_names(isas) => {
+            generate(scope, directory, Some((rules, true)), isas, question_limit)
+        }
         [
             "generate",
             directory,
             "--rules",
             rules,
             "--allow-unproved",
-            ref isas @ ..,
-        ] if are_names(isas) => generate(directory, Some((rules, false)), isas, question_limit),
-        ["generate", _, "--rules", _, ref isas @ ..] if are_names(isas) => {
+            isas @ ..,
+        ] if are_names(isas) => {
+            generate(scope, directory, Some((rules, false)), isas, question_limit)
+        }
+        ["generate", _, "--rules", _, isas @ ..] if are_names(isas) => {
             bail!("nothing has proved these rules, so using them needs --allow-unproved")
         }
-        ["generate", directory, ref isas @ ..] if are_names(isas) => {
-            generate(directory, None, isas, question_limit)
+        ["generate", directory, isas @ ..] if are_names(isas) => {
+            generate(scope, directory, None, isas, question_limit)
         }
         _ => bail!("{}", usage()),
     }
@@ -152,24 +204,32 @@ fn are_names(arguments: &[&str]) -> bool {
     !arguments.is_empty() && arguments.iter().all(|a| !a.starts_with('-'))
 }
 
-fn read(file: &str) -> Result<String> {
-    fs::read_to_string(file).with_context(|| format!("cannot read {file}"))
-}
-
+/// Searches for single instructions first if there is a limit for each proof.
 fn print_work_list(
+    scope: &Scope<'_>,
     isa: &str,
     file: &str,
     question_limit: Duration,
-    print: impl Fn(&WorkList) -> Result<String>,
+    limit: Option<Duration>,
+    is_json: bool,
 ) -> Result<()> {
-    with_model_within(isa, question_limit, |model, _| {
-        let text = read(file)?;
+    scope.with_model(isa, question_limit, |model, _| {
+        let text = scope.read(file)?;
         let list = RuleSet::parse(model, &text).and_then(|mut rules| {
             prover::mark(model, &mut rules, STACK_POINTER_LIMIT)?;
             work_list(model, &rules)
         });
-        let list = list.map_err(|error| anyhow!("{file}: {error}"))?;
-        std::io::stdout().write_all(print(&list)?.as_bytes())?;
+        let mut list = list.map_err(|error| anyhow!("{file}: {error}"))?;
+        if let Some(limit) = limit {
+            let found = search::find(model, limit);
+            let added = found.and_then(|found| found.add_to(model, &mut list));
+            added.map_err(|error| anyhow!("{isa}: {error}"))?;
+        }
+        let text = match is_json {
+            true => serde_json::to_string_pretty(&list)? + "\n",
+            false => list.to_string(),
+        };
+        std::io::stdout().write_all(text.as_bytes())?;
         Ok(())
     })
 }
@@ -198,6 +258,7 @@ fn serve(model: &TargetModel, name: &str, limit: Duration) -> Result<(), String>
 /// Writes the targets of ISAs. The rules are a directory, and whether to use only
 /// those for required entries.
 fn generate(
+    scope: &Scope<'_>,
     directory: &str,
     rules: Option<(&str, bool)>,
     isas: &[&str],
@@ -205,8 +266,9 @@ fn generate(
 ) -> Result<()> {
     for isa in isas {
         with_model_within(isa, question_limit, |model, machine_number| {
-            let rules = rules
-                .map(|(directory, only_required)| read_rules(model, directory, isa, only_required));
+            let rules = rules.map(|(directory, only_required)| {
+                read_rules(scope, model, directory, isa, only_required)
+            });
             let files = emit::emit(model, machine_number, rules.transpose()?.as_ref());
             let files = files.map_err(|error| anyhow!("{isa}: {error}"))?;
             let directory = Path::new(directory).join(&model.names.id);
@@ -219,6 +281,7 @@ fn generate(
 
 /// Reads an ISA's rules, which must cover every required entry of its work list.
 fn read_rules(
+    scope: &Scope<'_>,
     model: &TargetModel,
     directory: &str,
     isa: &str,
@@ -227,7 +290,7 @@ fn read_rules(
     let path = Path::new(directory).join(format!("{isa}.rules"));
     let file = path.display().to_string();
     let explain = |error| anyhow!("{file}: {error}");
-    let mut rules = RuleSet::parse(model, &read(&file)?).map_err(explain)?;
+    let mut rules = RuleSet::parse(model, &scope.read(&file)?).map_err(explain)?;
     prover::mark(model, &mut rules, STACK_POINTER_LIMIT).map_err(explain)?;
     let mut list = WorkList::new(model, &rules).map_err(explain)?;
     let missing = missing(&list);
@@ -304,7 +367,7 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
     let mut undecided = 0;
     for rule in &set.rules {
         let start = Instant::now();
-        let answer = prover::decide(model, rule, limit);
+        let answer = prover::decide(model, rule, None, limit);
         // The solver may know that a rule is right that random inputs hardly tested.
         let untested = match &answer {
             Ok(Decision {
@@ -319,20 +382,26 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
         let stack_pointer = stack_pointer.and_then(|decision| decision.stack_pointer.as_ref());
         let stack_pointer = match stack_pointer {
             None => String::new(),
-            Some(Answer::Proved) => "\n  its result may be in the stack pointer".into(),
-            Some(Answer::Wrong(reason) | Answer::Unsupported(reason)) => {
-                format!("\n  its result is never put in the stack pointer: {reason}")
+            Some((Answer::Proved, times)) => {
+                format!("\n  its result may be in the stack pointer, proved{times}")
             }
-            Some(Answer::Unknown(reason)) => {
+            Some((Answer::Wrong(reason) | Answer::Unsupported(reason), times)) => {
+                format!("\n  its result is never put in the stack pointer{times}: {reason}")
+            }
+            Some((Answer::Unknown(reason), times)) => {
                 undecided += 1;
-                format!("\n  not known whether its result may be in the stack pointer: {reason}")
+                format!(
+                    "\n  not known{times} whether its result may be in the stack pointer: {reason}"
+                )
             }
         };
-        let (kind, answer) = match answer.map(|decision| decision.answer) {
-            Ok(Answer::Proved) => (0, "proved".into()),
-            Ok(Answer::Wrong(example)) => (1, format!("wrong: {example}")),
-            Ok(Answer::Unknown(reason)) => (2, format!("unknown: {reason}")),
-            Ok(Answer::Unsupported(reason)) => (3, format!("unsupported: {reason}")),
+        let (kind, answer) = match answer {
+            Ok(Decision { answer, times, .. }) => match answer {
+                Answer::Proved => (0, format!("proved{times}")),
+                Answer::Wrong(example) => (1, format!("wrong{times}: {example}")),
+                Answer::Unknown(reason) => (2, format!("unknown{times}: {reason}")),
+                Answer::Unsupported(reason) => (3, format!("unsupported: {reason}")),
+            },
             Err(error) => (4, format!("error: {error}")),
         };
         counts[kind] += 1;

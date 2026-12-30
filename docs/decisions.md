@@ -101,7 +101,7 @@ Approved on 29 December 2026:
 
 ### Operations that one instruction can do
 
-Decided on 29 December 2026. Being built. The tool compares every instruction with every operation, and proves the matches.
+Decided on 29 December 2026. [Built](search.md), except that a run does not use the saved result yet. The tool compares every instruction with every operation, and proves the matches.
 
 - **It searches only when asked,** because this takes time. `vb find-operations ISA --seconds LIMIT` prints the matches as rules, and `vb work-list ISA FILE --seconds LIMIT` searches first. `LIMIT` is the time for each proof. A run of the harness searches once at its start, and uses the result for every list.
 - **The work list tells four cases apart:** found, compared and nothing fits, out of time (with the instructions concerned), and not searched. An agent sees this at its entry.
@@ -292,9 +292,9 @@ Random inputs rarely meet narrow conditions, and are skipped where the result is
 
 ### A fact about division
 
-Decided on 29 December 2026. Not built. The solver does not find out by itself that `a = (a / b) * b + a % b`, so OpenRISC's `remu` and `rems` stay unknown.
+Decided on 29 December 2026. [Built](prover.md#the-fact-about-division). The solver does not find out by itself that `a = (a / b) * b + a % b`, so OpenRISC's `remu` and `rems` need this fact.
 
-- **The prover may use this fact,** for signed and unsigned division, and not for division by 0. It is proved for 32 bits, and never only trusted. Until then, the two rules stay unknown.
+- **The prover may use this fact,** for signed and unsigned division, and not for division by 0. It is proved for 32 bits, and never only trusted.
 - **How it is proved** (changed on 29 December 2026, instead of long runs, other solvers or Lean). No new tool is needed:
   1. **Unsigned, with whole numbers.** The prover translates 32-bit expressions to whole numbers, which Z3 calls `Int`.
   2. **Signed, with 32 bits, from the unsigned fact.** One question for each of the four combinations of signs, with unknown values for the unsigned quotient and remainder. The questions use the definitions of signed division in `isa-spec`, and not Z3's own. `rems` needs these cases too.
@@ -438,7 +438,7 @@ Decided on 29 December 2026. Built. LLVM keeps a variable index inside a vector 
 
 The default timeout must be generous enough that ordinary rules do not hit it. Choose it from measured proof times. When a proof does time out, try in order:
 
-1. Prove it with [whole numbers](#a-fact-about-division) instead of bits, if the translation knows every operation of the claim (29 December 2026).
+1. Prove it with [whole numbers](#a-fact-about-division) instead of bits, if the translation knows every operation of the claim (29 December 2026). [Built](prover.md#bits-first-then-whole-numbers).
 2. Split the proof into cases.
 3. Run other solvers beside Z3.
 4. Test every input, when there are few enough for that to be complete.
@@ -612,7 +612,7 @@ Decided on 30 December 2026 (Q189 to Q192, passed on by vb-advisor). Not built. 
 
 ### Rules that change less
 
-Decided on 29 December 2026. Not built.
+Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-backend/pull/50).
 
 - If several proved rules do the same at the same cost, the compiler prefers the one that changes fewer registers besides its result. Flags come only after the size (changed on 29 December 2026, before: "above all flags").
 
@@ -784,7 +784,7 @@ It comes before the content, never beside or after it:
 > **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. The rules: "The ISA that nobody used" in docs/decisions.md of verified-backend.
 
 - **Where:** at the top of every file about MicroBlaze (specification, tests, data and results), before the steps that use it in [next steps](next-steps.md#5-first-experiments) and [the plan for phase B](progress.md#plan-for-phase-b), and as a rule in AGENTS.md of both repositories.
-- **In the tool** (not built): commands and tests print only "passed" or "not passed" for MicroBlaze. Details need an option of their own, which prints the warning first and explains it.
+- **In the tool** ([partly built](testing.md), [#47](https://github.com/jso8910/verified-backend/pull/47)): commands and tests print only "passed" or "not passed" for MicroBlaze. Details need an option of their own, which prints the warning first and explains it.
   - **Builds and end-to-end tests** write their files to a folder of their own, `target/unseen-isa` (Q183, 29 December 2026). At its top is a file with the warning. Every text file in it also starts with the warning, such as generated C++, and the logs of failed tests. Programs that cannot have one are only in this folder. The LLVM build gets such a folder too. Normal searches leave both out, and the terminal shows only "passed" or "not passed".
   - **The option for details** is `--show-unseen-details` (the same question).
 - **Until that is built,** the instructions for agents say that searches must leave out `docs/unseen-isa`, with every tool that they use.
@@ -943,7 +943,7 @@ Decided on 29 December 2026. The tables and the simulator's cycles are built. Th
 
 Chosen by Claude, and open to change.
 
-- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`, then fewer bytes, then the order of the file. [The new order](#rules-that-change-less) adds the cost, additional registers and flags, and is not built yet.
+- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`. [The rest of the order](#rules-that-change-less) is decided: cycles, additional registers, bytes, flags, and then the order of the file.
 - The tool tries both orders of operands that commute, and swapped comparisons. An address without an offset matches a rule for one with an offset of 0. A constant that fits no rule is computed into a register first.
 - If the instructions of a rule pass a value in a fixed register or in flags, they are one pseudo-instruction until registers are allocated. Nothing can then come between them.
 - An access to the stack frame also stays a pseudo-instruction until its offset is known, because the offset decides which rule applies.

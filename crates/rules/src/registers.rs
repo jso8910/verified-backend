@@ -18,14 +18,14 @@
 //!
 //! The operands and the result of the pattern can also be in some registers that
 //! LLVM does not allocate. See `can_be_given`.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use isa_abi::registers::ReturnAddress;
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::{TargetModel, Write};
 use rand::{RngExt, rngs::StdRng, seq::IndexedRandom};
 
-use crate::{Node, Operand, Place, RESULT, Rule};
+use crate::{Node, Operand, Place, RESULT, Rule, pseudo::Pseudo};
 
 /// The register of each value that a rule names.
 pub type Assignment = BTreeMap<String, ArchitecturalRegister>;
@@ -285,6 +285,41 @@ impl Registers {
         values.map(|value| (&*value.name, &*value.candidates))
     }
 
+    /// How many registers the rule needs at the same time besides its operands, its
+    /// result and flags, with one for each fixed register that it overwrites. For a
+    /// pseudo-instruction, this is what LLVM reserves.
+    pub fn additional(&self, model: &TargetModel, rule: &Rule) -> usize {
+        let pseudo = Pseudo::new(model, rule, &rule.slots(), self);
+        let values = pseudo.map_or_else(|| self.fewest(rule), |pseudo| pseudo.additional());
+        let changed = rule.changes(model).into_iter();
+        values + changed.filter(|register| register.width != 1).count()
+    }
+
+    /// The least number of registers for the values in between. A value can take the
+    /// place of the one before, in the same register, and be in the result's before
+    /// that is written. It cannot take the register of an operand, because the
+    /// program may need the operand again.
+    fn fewest(&self, rule: &Rule) -> usize {
+        let in_between = self.values.iter().filter(|value| !value.is_input);
+        let (result, values): (Vec<_>, Vec<_>) = in_between.partition(|v| v.name == RESULT);
+        let mut shared: Vec<_> = result.into_iter().map(Shared::new).collect();
+        shared.extend(rule.into.map(|register| Shared {
+            places: vec![Place::Fixed(register)],
+            candidates: vec![register],
+        }));
+        let results = shared.len();
+
+        let conditions: Vec<_> = self.conditions().collect();
+        // With a register of its own for each value.
+        let mut search = Search {
+            conditions: &conditions,
+            fewest: results + values.len(),
+            seen: HashSet::new(),
+        };
+        search.share(&values, &mut shared);
+        search.fewest - results
+    }
+
     /// A random choice. Values share a register where that is possible more
     /// often than chance would have it.
     pub fn assign(&self, rng: &mut StdRng) -> Result<Assignment, String> {
@@ -330,6 +365,103 @@ impl Registers {
             return Ok(assignment);
         }
         Err("there are too few registers for its values".into())
+    }
+}
+
+/// Values that are in the same register, one after the other.
+struct Shared {
+    places: Vec<Place>,
+    /// The registers that can hold all of them.
+    candidates: Vec<ArchitecturalRegister>,
+}
+
+impl Shared {
+    fn new(value: &Value) -> Self {
+        Self {
+            places: vec![Place::Virtual(value.name.clone())],
+            candidates: value.candidates.clone(),
+        }
+    }
+
+    /// Whether a condition keeps the value out of this register.
+    fn is_apart(&self, value: &Value, conditions: &[Apart]) -> bool {
+        let new = Place::Virtual(value.name.clone());
+        // `Apart::copied` changes nothing. Its value and `other` are read by the same
+        // instruction, so they are in different registers, and `written` can never be
+        // in both.
+        conditions.iter().any(|apart| {
+            let pair = [&apart.written, &apart.other];
+            pair.contains(&&new) && pair.iter().any(|place| self.places.contains(place))
+        })
+    }
+
+    /// With one more value, if that is possible.
+    fn with(&self, value: &Value, conditions: &[Apart]) -> Option<Self> {
+        let new = Self::new(value);
+        let mut candidates = self.candidates.clone();
+        candidates.retain(|register| new.candidates.contains(register));
+        (!self.is_apart(value, conditions) && !candidates.is_empty()).then(|| Self {
+            places: [&self.places[..], &new.places].concat(),
+            candidates,
+        })
+    }
+}
+
+/// Looks for the least number of registers for the values.
+struct Search<'a> {
+    conditions: &'a [Apart],
+    fewest: usize,
+    /// What [`Self::share`] has tried already, see [`Self::is_new`].
+    seen: HashSet<(usize, Vec<Future>)>,
+}
+
+/// All that a register means for the values that have none yet: which of them cannot be
+/// there, and the numbers of the registers that can hold what it has.
+type Future = (Vec<bool>, Vec<[u8; 3]>);
+
+impl Search<'_> {
+    /// Tries every way to put the values into the registers that are there already, or
+    /// into new ones, and lowers `fewest` to the least number of registers.
+    fn share(&mut self, values: &[&Value], shared: &mut Vec<Shared>) {
+        if shared.len() >= self.fewest {
+            return;
+        }
+        let [value, rest @ ..] = values else {
+            self.fewest = shared.len();
+            return;
+        };
+        if !self.is_new(values, shared) {
+            return;
+        }
+        for index in 0..shared.len() {
+            if let Some(larger) = shared[index].with(value, self.conditions) {
+                let smaller = std::mem::replace(&mut shared[index], larger);
+                self.share(rest, shared);
+                shared[index] = smaller;
+            }
+        }
+        shared.push(Shared::new(value));
+        self.share(rest, shared);
+        shared.pop();
+    }
+
+    /// Whether these registers differ from all before in what they mean for the rest.
+    /// Values that nobody needs any more do not matter. Without this, the time doubles
+    /// or triples with each of them.
+    fn is_new(&mut self, rest: &[&Value], shared: &[Shared]) -> bool {
+        let future = |shared: &Shared| {
+            let is_apart = |value: &&Value| shared.is_apart(value, self.conditions);
+            let candidates = shared.candidates.iter();
+            (
+                rest.iter().map(is_apart).collect(),
+                candidates
+                    .map(|r| [r.identifier, r.identifier_width, r.width])
+                    .collect(),
+            )
+        };
+        let mut futures: Vec<Future> = shared.iter().map(future).collect();
+        futures.sort();
+        self.seen.insert((rest.len(), futures))
     }
 }
 
@@ -449,4 +581,107 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
         }
     }
     overlaps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+
+    fn register(identifier: u8) -> ArchitecturalRegister {
+        ArchitecturalRegister {
+            identifier,
+            identifier_width: 4,
+            width: 32,
+        }
+    }
+
+    fn value(index: usize, candidates: Vec<ArchitecturalRegister>) -> Value {
+        Value {
+            name: format!("t{index}"),
+            candidates,
+            is_input: false,
+        }
+    }
+
+    fn fewest(values: &[Value], conditions: &[Apart]) -> usize {
+        let mut search = Search {
+            conditions,
+            fewest: values.len(),
+            seen: HashSet::new(),
+        };
+        search.share(&values.iter().collect::<Vec<_>>(), &mut vec![]);
+        search.fewest
+    }
+
+    /// The third value fits the first register and the second one. Both ways leave a
+    /// register with one candidate and one with two, but the last value only fits one.
+    #[test]
+    fn registers_with_other_candidates_are_new() {
+        let candidates = [&[0, 1][..], &[2, 3], &[0, 2], &[1]].into_iter();
+        let candidates = candidates.map(|some| some.iter().copied().map(register).collect());
+        let values = candidates
+            .enumerate()
+            .map(|(index, some)| value(index, some));
+        assert_eq!(fewest(&values.collect::<Vec<_>>(), &[]), 2);
+    }
+
+    /// The search skips what it has seen in another form. Here, every way to divide the
+    /// values is tried instead.
+    #[test]
+    fn finds_the_least_number_of_registers() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut counts = [0; 6];
+        for _ in 0..500 {
+            let candidates = |rng: &mut StdRng| {
+                let one = rng.random_range(0..4);
+                let some = (0..4).filter(|other| *other == one || rng.random());
+                some.map(register).collect()
+            };
+            let values: Vec<_> = (0..5)
+                .map(|index| value(index, candidates(&mut rng)))
+                .collect();
+            let mut conditions = vec![];
+            for a in 0..5 {
+                for b in 0..a {
+                    if rng.random_range(0..5) < 2 {
+                        conditions.push(Apart {
+                            written: Place::Virtual(format!("t{a}")),
+                            other: Place::Virtual(format!("t{b}")),
+                            copied: None,
+                        });
+                    }
+                }
+            }
+
+            let is_possible = |register: &Vec<usize>| {
+                let is_together = |a: usize, b: usize| register[a] == register[b];
+                let is_apart = conditions.iter().any(|apart| {
+                    let index = |place: &Place| {
+                        let place = Place::clone(place);
+                        (0..5).position(|i| place == Place::Virtual(format!("t{i}")))
+                    };
+                    is_together(index(&apart.written).unwrap(), index(&apart.other).unwrap())
+                });
+                let has_one = |number: usize| {
+                    let here = || (0..5).filter(|value| register[*value] == number);
+                    let mut first = values[here().next().unwrap_or(0)].candidates.iter();
+                    first.any(|r| here().all(|value| values[value].candidates.contains(r)))
+                };
+                !is_apart && (0..5).all(has_one)
+            };
+            let ways = (0..5usize.pow(5))
+                .map(|way| (0..5).map(|value| way / 5usize.pow(value) % 5).collect());
+            let expected = ways.filter(is_possible).map(|register: Vec<usize>| {
+                let used: HashSet<_> = register.into_iter().collect();
+                used.len()
+            });
+            let expected = expected.min().unwrap();
+
+            assert_eq!(fewest(&values, &conditions), expected);
+            counts[expected] += 1;
+        }
+        // Not only easy cases.
+        assert!(counts[2..5].iter().all(|count| *count > 20), "{counts:?}");
+    }
 }

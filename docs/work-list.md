@@ -1,6 +1,6 @@
 # Work list
 
-**State: the list and [the catalogue](#the-catalogue) of operations are built**, in `crates/rules`: `work_list.rs`, `compiler.rs` and `paths.rs`. Not built: [finding out what an ISA can do](#how-it-works) in one instruction, which is part of [step 3](next-steps.md). The design is [decided](decisions.md#legalization), except for phase 3.
+**State: the list, [the catalogue](#the-catalogue) of operations and [the search for single instructions](#what-one-instruction-can-do) are built.** The list is in `crates/rules`: `work_list.rs`, `compiler.rs` and `paths.rs`. The search is in [`crates/search`](search.md). The design is [decided](decisions.md#legalization), except for phase 3.
 
 ## What it does
 
@@ -10,7 +10,7 @@ The LLM needs to know what to write, and the tool must know when it is finished.
 
 An entry of the list is an operation, not an instruction of LLVM's IR. LLVM translates IR into operations such as `G_ADD`, which are the same for all backends. Each backend says which ones its CPU can do, and LLVM's legalizer rewrites the others until only those are left.
 
-`operation.rs` has one catalogue for all ISAs. The list of what an ISA should have must depend on the ISA (decided on 28 December 2026): OpenRISC can rotate, and Lanai can count ones and zeros. This is not built, so the list shows open optional entries even when the ISA cannot do them:
+`operation.rs` has one catalogue for all ISAs. The list of what an ISA should have must depend on the ISA (decided on 28 December 2026): OpenRISC can rotate, and Lanai can count ones and zeros. The list shows open optional entries even when the ISA cannot do them, and [says at each one](#what-one-instruction-can-do) whether an instruction of the ISA can do it:
 
 | Phase | Entries | Where they come from |
 |---|---|---|
@@ -18,9 +18,9 @@ An entry of the list is an operation, not an instruction of LLVM's IR. LLVM tran
 | 2. More operations | Multiplication, division, comparisons, `select`, rotation, minimum, counting zeros and so on | [A catalogue](decisions.md#legalization) of all 32-bit integer operations with one result, without those that LLVM never makes, reduced to those that this ISA can do. |
 | 3. Larger patterns, in the [optimization harness](harnesses.md#optimization-harness) | Several operations in one instruction, or a special case, such as adding a constant, a load with an offset, or a shift and an addition | Open. Depends on the ISA. |
 
-**Finding out what an ISA can do needs no LLM** (decided on 28 December 2026). The specification says what each instruction does, and the catalogue what each operation means. The tool compares every form with every operation, for all values, and lists the matches. `crates/model` already finds jumps, calls and returns this way. An operation then becomes legal exactly if there is a proved rule for it, as it is for multiplication today. An LLM can still suggest an operation that takes two or three instructions, if that is better than what LLVM would write.
+**Finding out what an ISA can do needs no LLM** (decided on 28 December 2026). The specification says what each instruction does, and the catalogue what each operation means. The tool [compares every form with every operation](search.md), for all values, and lists the matches. `crates/model` already finds jumps, calls and returns this way. An operation then becomes legal exactly if there is a proved rule for it, as it is for multiplication today. An LLM can still suggest an operation that takes two or three instructions, if that is better than what LLVM would write.
 
-The same search can go further. The meaning of a single instruction, such as "add a register and a shifted register", is already a pattern of phase 3. So the tool can write many rules with one instruction by itself, and prove them like all others. What is left for the LLM is what needs several instructions. See [the search that runs first](harnesses.md#the-search-runs-first).
+The same search can go further, which is not built. The meaning of a single instruction, such as "add a register and a shifted register", is already a pattern of phase 3. So the tool can write many rules with one instruction by itself, and prove them like all others. What is left for the LLM is what needs several instructions. See [the search that runs first](harnesses.md#the-search-runs-first).
 
 Not solved: an instruction that adds with a carry passes a flag from one operation to the next. Rules can pass flags only between their own instructions.
 
@@ -116,6 +116,23 @@ For every rewrite that LLVM can lead to, the list also checks the program that t
 
 If a rule changes an operand in the middle of a pseudo-instruction, the operand must be copied there without changing anything else. This is no entry, because programs in general do not need this copy. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and says at the end why they [refuse](rules.md#what-the-tool-works-out-itself) the rules.
 
+### What one instruction can do
+
+`vb work-list ISA FILE --seconds LIMIT` first [searches](search.md) for an instruction that does the same as each entry. `LIMIT` is for each proof. Without it, nothing is searched. The list tells four cases apart:
+
+| Case | Meaning |
+|---|---|
+| Found | At least one instruction does the same, and this is proved. The list names all that the search kept. For `a constant`, it is enough that the instruction can hold some constants. |
+| Nothing fits | The search compared every instruction, and found none that does the same for any registers. **This is only about single instructions:** a sequence can still do it. |
+| Undecided | The prover did not decide in time about some instructions, and no other one fits. This is not a "no". It is only about the search: rules can still cover the entry. |
+| Not searched | There was no limit |
+
+The list names every instruction that was not decided, also at entries that are covered or that another instruction can do.
+
+If an instruction only does the operation with a number, such as a shift by a constant, it is named separately. Such a rule alone does not cover the entry.
+
+Entries of the section Frame have none of these cases, because they are about certain registers. The search does not add rules, and does not change what is covered.
+
 ### Warnings
 
 - **A rule that is never used**, because other rules always come before it, or because LLVM never makes its pattern and no rewrite does. The first is decided for all constants, but only for the rule's own pattern and for rules that can use the same registers. So some of these rules are not found. For a rule for a branch, there is no warning if another one is for the opposite comparison, because LLVM can turn a branch around and then uses its opposite.
@@ -162,11 +179,12 @@ An entry has:
 | `pattern` | What the pattern of a rule can look like. An entry can need several rules. |
 | `comment` | What a rule must take care of, or what happens without one |
 | `problem` | Why it is open, undecided or broken, with an example of a constant if there is one, or `null` |
+| `search` | [What one instruction can do](#what-one-instruction-can-do), or `null` for the section `frame`. An object with `state` (`not_searched`, `found`, `nothing_fits` or `undecided`) and four lists of names: `instructions` (found), `only_with_numbers` (found, but only with a number), `undecided` and `undecided_with_numbers`. |
 
 ### What it does not decide
 
 - **Calls with very many arguments.** The arguments on the stack lie below the compiler's own slots. With very many, no load or store reaches a slot, and compiling stops with an error. No rule can solve this, so no entry includes it. It will be [fixed later](decisions.md#calls-with-very-many-arguments).
-- **What is only slow.** An optional entry is shown as open, but not whether this ISA could do better.
+- **What is only slow.** An optional entry is shown as open, and whether one instruction could do it, but not whether a sequence would be better than what LLVM writes.
 - **Many registers at once.** The compiler keeps three slots in the stack frame for registers that an address needs. The list does not count how many a rule needs at the same time. In a test with an artificial rule for constants that needs four, LLVM crashed in a function with a large frame, although the list was complete. Later, the list will count them and [refuse more than three](decisions.md#legalization). No hand-written rule set is known to need more than three there.
 - **Which larger patterns are useful.** That is phase 3.
 
@@ -182,4 +200,4 @@ The list decides only whether something is missing, not whether a rule is correc
 - `scripts/e2e.sh ISA required` runs all machine tests with a compiler that has only the rules for required entries. `RuleSet::only_required` leaves out all others, so the compiler must then not use the instructions of optional rules either. If the list forgets something that programs need, a test program does not compile.
 - `work_list` in both stages gives the compiler random operations and constants, right before it selects instructions. It must use the instructions of the same rules as `compiler.rs`, or fail if that fails. This compares only what happens before register allocation, and only with complete rules.
 - `special_operations` in `scripts/e2e.sh ISA mc` compares the meanings of special operations with LLVM's own code, or runs the rules if there are some.
-- **Later:** the tool must find operations of OpenRISC and Lanai without help.
+- `cargo test -p cli --test search` [tests the search](search.md#how-to-test): it finds operations of OpenRISC and Lanai without help, and the list tells the four cases apart.

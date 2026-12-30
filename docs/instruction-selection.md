@@ -1,6 +1,6 @@
 # Instruction selection
 
-**State: built**, except for combining rules of the LLM and choosing by cost. The C++ is in `crates/emit/templates`.
+**State: built**, except for combining rules of the LLM and comparing the cost of whole expressions. Between rules that cover the same, [the cycles count](#applying-rules). The C++ is in `crates/emit/templates`.
 
 ## What it does
 
@@ -35,7 +35,16 @@ Loads and stores that are too large or not aligned enough are split by our own c
 
 `InstructionSelector.cpp` builds a small tree for each operation, with the operations that calculate its operands. `Rules.cpp` compares it with the patterns in `Rules.inc`, and inserts the instructions of the first rule that fits.
 
-- **Order.** The generator sorts the rules: the largest pattern first, then the most specific, then `select` before `rewrite`, then the fewest bytes, then the order in the file. Choosing by cost will [replace this](harnesses.md#costs).
+- **Order.** If several rules fit, the compiler takes the first one in this order ([decision](decisions.md#rules-that-change-less)). The generator sorts the rules, and each criterion counts only if all before it are equal:
+  1. most operations, constants and symbols of the program, then most fixed values and registers
+  2. a `select` before a `rewrite`, whose cost is not known
+  3. [fewest cycles](instruction-costs.md)
+  4. fewest additional registers at the same time, besides the operands and the result. Values that take the place of each other need one together, and none if the result can be in the same register. Two values share no register if both are needed at once, if an instruction needs them to be different, or if no register fits both. A value never takes the place of an operand. Each fixed register that is overwritten counts as one, without flags. `Registers::additional` in `crates/rules/src/registers.rs` calculates this. The number follows the ISA, and can be one too low where LLVM keeps a result apart from all operands although the ISA only needs that for one, as in ARM's `MUL` ([open question](questions.md), Q209). For a pseudo-instruction, it counts what LLVM reserves, from `Pseudo` in `crates/rules/src/pseudo.rs`. There, only a value that replaces another one in the same operand shares its register.
+  5. fewest bytes
+  6. fewest changed flags. A flag is a register with one bit.
+  7. the order of the file
+
+  `RuleSet::by_priority` in `crates/rules/src/select.rs` is the only place of this order. [The work list](work-list.md) uses it too, so it predicts the same choices. `cargo test -p rules --test rules` compares two rules for each criterion.
 - **What fits.** The condition must hold, every number must fit its operand, and the ISA must allow the instruction with these numbers. If registers are already known, as after register allocation, those that must differ must do so, and no instruction of the rule may overwrite a value that it still needs. Otherwise the next rule is tried. For example, a rule that writes its result before it last reads the operand cannot move the stack pointer directly. Values that share an operand of a pseudo-instruction are one register from the beginning, so all of these checks see the register that is used. The matcher also tries both orders of operands that commute, and swapped comparisons.
 - **What has no register yet.** A constant that fits no rule is first put into a register. Values between the instructions of a rule get new virtual registers.
 - **What must stay together.** A branch, or a rule that passes a value in flags or a fixed register, becomes one pseudo-instruction. It is expanded after register allocation. LLVM can turn a branch around. Then it becomes that of a rule with the opposite condition and otherwise the same pattern, if this rule applies to the constants, can name the registers, and changes no other ones. From then on, only rules are used that [change nothing else that is in use](prover.md#what-the-compiler-relies-on-besides-the-proofs), such as flags.
