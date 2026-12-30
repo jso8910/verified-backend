@@ -137,8 +137,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q184](questions.md): the question about the stack pointer has no answer when a run continues | The join of B2 with the stack pointer check, before the first small test with a real LLM |
-| [Q185](questions.md): another version of Z3 and a saved search result | The use of saved results in a run (B3b) |
 
 ## 3. Instructions
 
@@ -973,6 +971,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q180, Q181 and three more, passed on by vb-advisor: [an instruction that reads the same value twice](decisions.md#an-instruction-that-reads-the-same-value-twice), [the file with stored proofs](decisions.md#stored-proofs), and [lighter tests for phase B, `mc` once for each batch of merges, and what goes first](decisions.md#order-of-the-work-and-long-tests)
 - 29 December 2026, Q182, passed on by vb-advisor: [a faster simulator](decisions.md#order-of-the-work-and-long-tests)
 - 29 December 2026, Q183: [builds and tests of the unseen ISA](decisions.md#the-warning)
+- 30 December 2026, Q184: [no answer about the stack pointer when a run continues](decisions.md#details-of-the-selection-harness), passed on by vb-advisor
+- 30 December 2026, Q185: [the version of Z3 in a saved search result](decisions.md#operations-that-one-instruction-can-do), passed on by vb-advisor
 
 ## 5. Merged pull requests
 

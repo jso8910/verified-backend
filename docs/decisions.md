@@ -107,6 +107,7 @@ Decided on 29 December 2026. Being built. The tool compares every instruction wi
 - **The work list tells four cases apart:** found, compared and nothing fits, out of time (with the instructions concerned), and not searched. An agent sees this at its entry.
 - **"Nothing fits" only means that no single instruction does the same.** The text says so, so that an agent still tries sequences.
 - **The run saves the result in its folder,** with the versions of the specification and the tool. If it continues with the same versions, it does not search again. Matches that are used as rules are proved like all others.
+  - **The version of Z3 is saved too** (Q185, 30 December 2026), as in the file with [stored proofs](#stored-proofs), and read with the same function. If it changes, the run searches again.
 - **A test** finds the rotation of OpenRISC, and that Lanai counts ones and zeros, without help.
 - **The limit is 60 seconds for each proof,** if `--seconds` gives no other. With it, every instruction of all eight ISAs was decided, in 6 to 43 seconds for a whole ISA, on a busy computer. With 10 seconds, ARM lost 9 of 44 matches in one run and none in another.
 - **An instruction whose proof is not decided in time is listed as undecided,** and never left out.
@@ -962,7 +963,7 @@ A rule is refused when it is checked if one of its instructions overwrites a fix
 
 ### An instruction that reads the same value twice
 
-Decided on 29 December 2026 (Q180, passed on by vb-advisor). Not built.
+Decided on 29 December 2026 (Q180, passed on by vb-advisor). Built in the prover. Not built in the random tester.
 
 LLVM's `MachineCopyPropagation` runs after registers are chosen, and replaces each operand by itself. So two operands that a rule gives the same name, such as `ra=$a rb=$a`, can be in two registers with the same value. This matters only for an instruction that does something else if both are one register. No instruction of our eight ISAs that a rule can use does this.
 
@@ -1075,6 +1076,7 @@ Decided on 29 December 2026. Not built.
 
 - **The order in the file:** a new rule goes to the end, and the new rules of a replacement take the place of the first rule that it replaces.
 - **When a run continues, its rules are proved again,** until [proofs are stored](#stored-proofs). If the time runs out for one, the tool tries again automatically, one rule at a time, with a limit up to four times as long. If that fails too, the run does not continue, the error names the rule, and nothing changes. **If the solver finds a counterexample, that is a serious mistake:** the tool never tries again, it stops, and the designer hears about it.
+  - **The question whether a rule may move the stack pointer is asked again too,** and is treated like a proof (Q184, 30 December 2026): without an answer in time, the tool asks again, one rule at a time, with a limit up to four times as long. If that fails too, the run does not continue, and nothing changes. The error names the rule and the entry that depends on it. It also says that nothing is lost, and that the run can be continued later when the computer is less busy. Once [proofs are stored](#stored-proofs), the answer comes from their file, and this is not needed any more.
 - **The end of a run:** all proofs are repeated first, with the same retries.
   - If one still fails, nothing is written to `rules/`. The run and its log stay complete, and ending it can be repeated later.
   - Otherwise, the rules go to `rules/ISA/RUN/ISA.rules`, and the run accepts no more changes. This also happens if required entries are missing. Then the folder clearly says so and lists them.

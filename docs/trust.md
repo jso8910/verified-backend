@@ -110,7 +110,7 @@ So even after a run without a missed mistake, the prover is well tested, and not
 The prover assumes these facts. Generated C++, LLVM or the linker must make them true, and they are only tested:
 
 - A register that never changes, such as RISC-V's `x0`, has the value that the ABI states.
-- LLVM gives each operand a register of its class, and different registers where the rule or the ISA asks for it.
+- LLVM gives each operand a register of its class that holds the right value, and different registers where the rule or the ISA asks for it. A register that the rule names itself stays that one.
 - A rule is used only if its pattern matches, its condition holds and its numbers fit. C++ decides this with its own copy of the calculation.
 - C++ also uses rules for swapped operands of operations that commute, for swapped and opposite comparisons, and for an address without an offset. A test proves once for all ISAs that these are equal. That C++ uses them correctly is only tested.
 - If the ISA needs aligned accesses, the legalizer splits all others before a rule applies.
@@ -177,8 +177,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
-- **The prover can prove a wrong rule** (found by a review on 29 December 2026, not corrected yet). An instruction changes a fixed register in place and puts the result somewhere else, such as `ADD rd=r5 -> $u ra=$b rb=$b`. The compiler copies `r5` before, and may then use `r5` for `$b`. The proof leaves this case out. It matters only if the instruction treats the register `r5` in a special way. The example uses a changed toy ISA, and no hand-written rule has this form.
-- **There is a second way to prove a wrong rule** (found on the same day by a new test that tries every choice of registers on a very small ISA). One instruction reads the same value twice, and does something else if both operands are one register. The proof assumes that they always are, but LLVM can give them two registers with the same value. [The correction](decisions.md#an-instruction-that-reads-the-same-value-twice) is not built yet. No instruction of our eight ISAs that a rule can use does this.
+- **What the prover assumes about registers has no independent check yet.** Until 29 December 2026, it could prove a wrong rule in four ways, all because it counted a value as in a register where it need not be. Reviews and a new test found them, and all are corrected. [A test that tries every choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers) is not finished, and the random tester still keeps each value in one register for the whole rule.
 - On a new ISA, two things could give wrong results: a return address on the stack with a negative offset, and a list of registers whose bits are not the numbers of the registers.
 - [The check of the stack pointer](prover.md#the-stack-pointer-between-two-instructions) is only about steps inside one rule. It compares signed distances, which is exact if the first and the last value are less than 2 GB apart, and it assumes that both are aligned. That the code for stack frames never exposes data in use is not proved.
 - LLVM's combining and legalizing could rely on more than a proof promises for undefined operands. [Only a search](#3-what-a-proof-assumes-about-the-compiler) looked for such places.

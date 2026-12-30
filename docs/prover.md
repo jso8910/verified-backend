@@ -53,7 +53,7 @@ On a busy computer, the second can be over before all 1000 inputs. Then the same
 5. The instructions load and store exactly what the pattern does, each access once and with the same size. This is a [known limit](#known-limits).
 6. The pattern has a result for some input. Otherwise the rule can never apply.
 
-If a register operand and an instruction's implicit write can be the same register, the rule is unsupported. This is a [known limit](#known-limits) too.
+If an instruction writes a register without an operand for it, and LLVM can have another value there, the rule is unsupported. This is a [known limit](#known-limits) too. It is allowed if that register is the result of the rule. Then LLVM keeps the other results of the instruction out of it. If the rule itself names the register as another result, as in `rd=r5`, the rule is wrong, because the register is written twice.
 
 ### The stack pointer between two instructions
 
@@ -79,12 +79,13 @@ The second question is only asked about rules that write the stack pointer more 
 
 ### Which registers a proof is about
 
-A rule is proved twice if it has more than one instruction, or if its pattern names a fixed register:
+Every `select` rule is proved twice:
 
 - **One register for each value.** This is what a pseudo-instruction gets. The registers are unknown numbers of the classes in `registers.rs`, and differ only where `Registers::conditions` says so. Its reasons are `@earlyclobber`, tied operands and, after register allocation, `keepsApart` in `Rules.cpp`.
 - **New registers for each instruction.** Without a pseudo-instruction, LLVM can move a value between two instructions, use an equal value that exists already, or put two equal values into one register. So each instruction gets new unknown registers. The compiler puts the right values there, and nothing else is known. An instruction may do something else if two of its operands are the same register, and not just equal. The rule must be correct for that too.
+- **An operand that is only read has a register of its own there,** also if the instruction reads the same value twice, as in `ra=$a rb=$a`. LLVM's `MachineCopyPropagation` replaces each operand by itself. So the two can be in one register or in two ([decision](decisions.md#an-instruction-that-reads-the-same-value-twice)). A register that the rule names itself, such as `sp`, stays that one, because the pass replaces only operands with the mark `renamable`. The register allocator sets it for operands that were virtual registers, and generated C++ never does.
 
-For the others, both are the same.
+Both proofs are needed for a rule with a single instruction, too. Only the second one has two registers for one value, or an operand in a fixed register that the instruction overwrites. Only the first one shows that `Registers::conditions` names every pair of registers that must differ, and the generator gives the same pairs to LLVM.
 
 **What is in the registers directly before an instruction.** A proof may take two values as equal if both are in the same register then. So it may count only values that the generated code really has there:
 
@@ -92,6 +93,7 @@ For the others, both are the same.
 |---|---|---|
 | `ra=$a` | `$a` is in the register of this operand | `$a` is in its one register |
 | `ra=r5` | `r5` holds the value that the rule means | The same |
+| `ra=$a rb=$a` | `$a` is in the register of each operand. These can be one or two | `$a` is in its one register |
 | `rd=$a -> $x` | `$a` is in the register of `$x`, because LLVM copies it there before. Where it came from can hold something else already | `$a` is in the register of `$x`, copied directly before if that is another one |
 | `rd=$a -> r5` | `$a` is in `r5`, no longer the old value | The same |
 | `rd=r5 -> $x` | The old value of `r5` is in the register of `$x`. After the copy, `r5` is free, and another operand can be there | The old value is in the register of `$x`. No other value of the pattern is in `r5`, unless it is equal, because all of them are in their registers when the rule starts |
@@ -100,7 +102,7 @@ For the others, both are the same.
 
 Two results of one instruction are never in the same register, also if it writes one of them by itself.
 
-`Run::run` in `select.rs` places exactly these. To leave out a value is safe: it only adds cases that a rule must be correct for. To count one too many is not: it hides cases, and wrong rules were proved in three ways because of that, all corrected on 29 December 2026.
+`Run::run` in `select.rs` places exactly these. To leave out a value is safe: it only adds cases that a rule must be correct for. To count one too many is not: it hides cases, and wrong rules were proved because of that until 29 December 2026.
 
 A value can be in every register that LLVM allocates, and in the stack pointer, the frame pointer and the return address, because generated C++ applies rules to these.
 
@@ -268,11 +270,13 @@ These parts exist twice, so the comparison tests them:
 
 Some mistakes only the solver can see. The random tester keeps each value in one register, so it never tries [new registers for each instruction](#which-registers-a-proof-is-about). Its stack pointer is always aligned. It also rarely finds a mistake for a few inputs among billions.
 
+**What is in the registers before an instruction** is in both, too. The random tester runs the counterexamples of the solver, so `execute` in `test.rs` has the same [table](#which-registers-a-proof-is-about) as `Run::run` in `select.rs`. So it does not notice if the prover assumes too much there: that only hides counterexamples. A test that [tries every choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers) covers this, and is not built yet.
+
 The evaluator also confirms each counterexample of the solver. So if the evaluator is wrong, a wrong counterexample can look right. This never makes a rule count as proved.
 
 ### Results
 
-On 29 December 2026, 619 of the 622 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.3 seconds, and the slowest took 8.4, on a computer with other work. In an earlier version with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
+On 29 December 2026, 619 of the 622 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.5 seconds, and the slowest took 9.7, on a computer with much other work. That every rule is proved twice, and each operand has a register of its own, costs about 10% more processor time than before for the rules that are proved. In an earlier version with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 
 | ISA | Proved | Unknown |
 |---|---|---|

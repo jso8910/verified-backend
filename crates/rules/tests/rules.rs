@@ -22,7 +22,7 @@ use rules::{
     number::Number,
     operation::{Binary, Comparison, Operation},
     registers::{Assignment, Registers},
-    test::{About, Case, Failure, Placement, test},
+    test::{About, Case, Chosen, Failure, Placement, test},
     work_list::{Entry, State as Coverage, Warning, WorkList},
 };
 
@@ -1626,19 +1626,15 @@ fn words_near_the_code_are_apart() {
         }
         // `$a` is the only one that is read before it is written.
         let names = ["x", "y", "a", "dst"].map(str::to_owned);
+        let assignment = names.into_iter().zip(registers.iter().copied());
         let placements = (0..3).map(|index| Placement {
             address: 0x1000 + 4 * index,
-            registers: names
-                .iter()
-                .cloned()
-                .zip(registers.iter().copied())
-                .collect(),
             pool: (index == 0).then_some(word),
         });
         let case = Case {
             about: About::Rule,
             placements: placements.collect(),
-            is_split: false,
+            registers: Chosen::ForEachValue(assignment.collect()),
             values: [("a".to_owned(), 0x1010)].into(),
             constants: [("c".to_owned(), 5)].into(),
             addresses: BTreeMap::new(),
