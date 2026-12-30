@@ -79,14 +79,14 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 - Continuing a run proves all its rules again, because [proofs are not stored yet](decisions.md#stored-proofs). It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
 - A log from before this question existed is read too. Nothing in it counts as proved, so its rules go through the checks of today. An entry that only an unsafe rule covered is open then, and a rule that the tool refuses today stops the run with an error that names the line.
 
-**A submission** goes through these steps, and the first one that fails refuses all of it:
+**A submission** goes through these steps. A step that fails refuses all of it, and the later ones do not happen:
 
 1. Read the rules.
 2. Check that the replaced rules are still the same, and that each one is for an entry of this agent. An entry and a rule belong together if they have the same outermost operation.
 3. Try each new rule with [random inputs](prover.md#how-it-works). If they show that rules are wrong, the answer has an example for each of them, and nothing is proved. They never accept a rule, and step 7 repeats them. If a rule passed them [only near its own numbers](rules.md#random-inputs), the answer to step 7 says so in `random_inputs`, and that this is no error and the proof decides.
 4. Ask whether the compiler may put the result of each new rule [in the stack pointer](#the-question-about-the-stack-pointer). No answer in time does not refuse the submission.
 5. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission. A new rule is also refused if [rewrites surely lead back to each other](work-list.md#how-it-is-decided) with it, even if nothing covers their entries yet ([decided](decisions.md#harnesses-for-the-llm)). The answer names them, and those that are in the run already with their numbers.
-6. Check that each new rule is for an entry of this agent, or that the submission would be refused without it.
+6. Check that each new rule is for an entry of this agent, or that the submission would be refused without it, for a reason that it does not have with it. This happens also if step 5 found something.
 7. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2, 5 and 6 are repeated, but not what steps 3, 4 and 7 found out about each rule alone.
 8. Write the change to the log, then make it. If the run has ended in the meantime, the submission is refused.
 
@@ -95,6 +95,14 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 Steps 5 and 6 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
 **Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): all arguments of a call have at most 128 KiB together, with the name of the tool, a submission or a `check` has at most 64 KiB, with the names of the rules that it replaces, and 50 rules, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `call_bytes`, `submission_bytes`, `submission_rules`, `report_characters` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
+
+**[A refusal names all problems](decisions.md#details-of-the-selection-harness), as far as they are known then:**
+
+- All new names that exist already, whichever step fails. If the old rule is for entries of other agents, the answer does not propose to replace it.
+- All rules for entries of others that the submission does not need, together with everything that step 5 found. For this, the tool looks at the rules as if every name were free. If a replaced rule is not right, or random inputs show a wrong rule, nobody knows yet whether the others are needed, and the answer does not say it.
+- Not yet: if nobody can read the rules, the answer has only the first error.
+
+**`all_yours_are_covered`** is in every answer of `submit_rule`, `remove_rule` and `work_list`, unless the answer is only an error. It is true if rules cover all entries of the agent, also if the call changed nothing. **A warning has the name and the number of its rule,** in the form that `remove_rule` needs.
 
 For one entry, `work_list` shows the newest submissions that have at most 100,000 characters together, and `attempts_left_out` says how many are missing. One that is longer alone is skipped. The same limit holds for the new versions of outdated rules in a refusal, which only names the others.
 
@@ -176,17 +184,21 @@ Built in `crates/runner`. [The decisions](decisions.md#the-runner) have the reas
 
 **It needs Linux and util-linux.** `setpriv` from util-linux starts each agent, so that Linux ends the agent if the runner is killed. Before a run, the runner checks that `setpriv` knows `--pdeathsig`, and otherwise stops with an error.
 
-`vb run selection ISA RUN` starts a run. Add `--continue` to continue one. **This calls a real LLM.** The command needs the model, effort, budget, and Claude Code program and version. It also needs the limits listed in its help. Without `--entries`, agents work on all required entries that are open. The log goes to `$VB_RUNS/RUN`. When the work ends, the harness proves the rules again and writes them to `rules/ISA/RUN` under the current folder. Run the command from the main folder of the repository.
+`vb run selection ISA RUN` starts a run. Add `--continue` to continue one. **This calls a real LLM.** The command needs the model, effort, budget, and Claude Code program and version. It also needs the limits listed in its help. Without `--entries`, agents work on all entries for which the compiler would fail: the required ones that are open, and optional ones that are [broken](work-list.md#entries). The log goes to `$VB_RUNS/RUN`. When the work ends, the harness proves the rules again and writes them to `rules/ISA/RUN` under the current folder. Run the command from the main folder of the repository.
 
 When the budget is used up, the runner prints a report. It also proves the rules again and writes them to `rules/ISA/RUN`, with `INCOMPLETE.txt` if something is missing. Work can resume from that point, and later files replace these. Only the designer may add `--raise-budget-to N` to `--continue`. Give the last recorded budget as `--budget` and a strictly larger one as `N`. The log and the report name both budgets. A budget stop without a raise returns the same report.
 
 **The files are replaced as a whole.** The new ones are first written to a folder beside the old one, and then the folders change places. A runner that is killed in between leaves all old files, all new files, or no folder `RUN`. In the last case, the old files are in `.RUN.old`, and `--continue` writes the new ones. The runner only replaces files that the log of the run names. If somebody changed them, it stops with an error.
 
-**`--continue` needs the same version, model, cache time and effort level.** It also refuses a run whose log does not name the effort level, such as those of the first small tests.
+**`--only-required` is the setting for only required entries.** It is `only_required` in the log, and the report says it. Without it, agents also get the optional entries that the search can solve ([decided](decisions.md#details-of-the-selection-harness)). **It makes no difference yet,** because the runner does not use [the search](search.md). An optional entry that is broken is given out with this setting too, because `vb generate` refuses such rules. It cannot be used together with `--entries`.
+
+**`--continue` needs the same version, model, cache time, effort level and `--only-required`.** It also refuses a run whose log does not name the effort level, such as those of the first small tests.
 
 **Ctrl-C asks the agents to stop.** It gives them the same time as a budget stop to report their final token counts. A second Ctrl-C kills their process groups. Then the runner ends at once with exit code 130, also during a proof. The tokens of the agents are in the log by then. The solver is a library in the same process, so nothing of it stays behind. Z3 normally handles SIGINT itself during a question. The runner switches that off (`ctrl_c=false`), because it would miss the signal, and the proof would count as undecided. The proof is lost, and the run can be continued. After only one Ctrl-C, the runner waits for proofs that are already running.
 
 - **Two rounds.** The first gives each [group of entries](decisions.md#details-of-the-selection-harness) to one agent. The second gives the entries that are still open to new agents, in new groups. In both, groups with optional entries wait until the required ones are finished.
+- **Loads and stores of stack frames wait** until all groups with the general ones have ended, with or without success, because general rules often cover them too. They are never in one group with the general ones. A free agent takes another group in the meantime, or waits.
+- **When a group starts, only entries that still need an agent are given out:** not those that are covered by then, and not optional ones that are no error any more. For example, all comparisons of `toymin` are broken without rules, because they become branches that have none. When the branches are covered, the comparisons work. An entry that `--entries` names is given out until it is covered.
 - **One agent** is one session of Claude Code. It can need several processes, for example after a rate limit. Each process gets all options again, including effort.
 - **A group ends** when its entries are covered, the agent has nothing more to do, the token limit is reached, or it reaches the failure limit. After the first crash or stuck agent, the replacement starts a new session and works on the entries that are still open.
 - **A process is stuck** after 5 minutes with no message and no running tool. Waiting for a rate limit does not count. The runner sends SIGINT and gives it 60 seconds to finish. After the signal it cannot call tools. The runner kills the process group if the process times out or starts another answer. The log has the longest silence of each agent when its process ends. The time before an agent is stuck, the stop time and the number of attempts are settings.
@@ -585,6 +597,9 @@ On 30 December 2026, with the designer's permission (Q224). Haiku 5.5 with mediu
 - **An agent did not understand that it was finished.** Its rules were accepted, but the answer lists only entries whose state changed, and there were none.
 - **Claude Code tells the agents its limit in dollars.** Five of eight wrote about a "tight" budget, and one skipped steps because of it. The limit is for the whole run, and is only a safety net.
 - **Nobody submitted one entry at a time,** as the prompt says. Up to 16 rules together were accepted at once.
+- **The 10 optional comparisons were given out by accident.** They were broken when the run started, because the branches had no rules yet, and nobody looked again before their agent started.
+
+**Changed since then** ([decided](decisions.md#details-of-the-selection-harness) on 30 December 2026): the prompt, the answers and the order of the groups, for each of these points. No LLM has worked with the changes yet.
 
 ## Experiment: areas or a message board
 
