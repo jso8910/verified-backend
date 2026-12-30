@@ -50,9 +50,9 @@ const ATTEMPTS: usize = 5000;
 /// passes. The hand-written rules skip up to 268, see `docs/rules.md`.
 const NEARLY_ALL: usize = 1000;
 
-/// How often the compiler chooses new registers for each instruction, if it can do that
-/// for a rule. For all hand-written rules together, the tester then takes as long as
-/// without it: 104 s of processor time instead of 102 s, for 1,000 inputs each.
+/// How often the compiler chooses new registers for each instruction. For all
+/// hand-written rules together, with 1,000 inputs each, the tester then took 95 s of
+/// processor time, and 102 s when each value always had one register.
 const NEW_REGISTERS: f64 = 0.5;
 
 /// Every run gets the same inputs.
@@ -182,7 +182,9 @@ pub fn test_within(
     compiler.same_name = SameName::TwoRegisters;
     // A value between two instructions is never in the stack pointer, so only one
     // register for each value says something about that question.
-    let can_be_new = about == About::Rule && !rule.steps().is_empty() && !compiler.stays_together();
+    // The prover asks about new registers for every rule, also if it becomes one
+    // pseudo-instruction today.
+    let can_be_new = about == About::Rule && !rule.steps().is_empty();
     let result = (about == About::StackPointer).then_some(model.abi.registers.stack_pointer);
     let decoder = model.machine.isa.decode_index();
     let mut rng = StdRng::seed_from_u64(SEED);

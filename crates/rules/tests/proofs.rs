@@ -401,9 +401,7 @@ fn registers_that_are_free() {
     let rule = "(add (add $a (and (divu 1 (xor r5 $a)) 0)) $b)\n ADD rd=$dst ra=$a rb=$b";
     try_rule(toy, "$a in r5", rule);
     assert!(proved.is_empty(), "wrong rules are proved: {proved:#?}");
-    // The tester chooses no new registers if the rule is one pseudo-instruction today,
-    // as the last of the five rules is. Whether it should is open (Q217).
-    assert_eq!(missed.len(), 2, "{missed:#?}");
+    assert!(missed.is_empty(), "{missed:#?}");
 }
 
 /// The first ADD is wrong if `$b` is in r5. After it, r5 has the value again that the

@@ -92,7 +92,7 @@ LLVM sees one instruction with all operands of the pattern, and one result for e
 - For the other half, it chooses an order of the instructions, and new registers just before each one. It takes registers that hold an equal value more often than chance would. An instruction that reads one value twice can have it in two registers.
 - After half of those inputs, it runs the rule again, with one operand of the pattern equal to another value of the rule. Without this, a calculated value is nearly never equal to an operand.
 
-**Open (Q217):** should it also choose new registers if the rule becomes one pseudo-instruction today? The prover asks about them for every rule. The tester does not do it yet, and so accepts such a rule that is wrong only for separate instructions.
+**Open (Q217):** should it choose new registers also if the rule becomes one pseudo-instruction today? It does so now, as the prover does for every rule. So it refuses such a rule if it is wrong only for separate instructions, although no program is wrong today. The designer has not decided this yet.
 
 If too few registers are left after some choices, the input counts as skipped.
 

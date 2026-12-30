@@ -991,7 +991,7 @@ LLVM's `MachineCopyPropagation` runs after registers are chosen, and replaces ea
 
 ### The random tester and the choice of registers
 
-Decided on 29 December 2026 (Q171, passed on by vb-advisor). Built, except that the tester does not choose new registers yet for a rule that becomes one pseudo-instruction (Q217).
+Decided on 29 December 2026 (Q171, passed on by vb-advisor). Built. Whether the tester should also choose new registers for a rule that becomes one pseudo-instruction is open (Q217).
 
 Three ways to prove a wrong rule were found on that day. The random tester accepted the wrong rules of the first two kinds, because it keeps each value in one register for the whole rule.
 
