@@ -202,7 +202,7 @@ pub fn compile_file(
         return compile(options).map(|(object, _)| object);
     }
     let print = tools.print_stages();
-    let print = ["-mllvm", &print[0], "-mllvm", &print[1]];
+    let print = print.each_ref().map(|option| ["-mllvm", option]).concat();
     let Ok((object, printed)) = compile(&[options, &print].concat()) else {
         // Only the errors, without the machine code.
         let error = compile(options).err();

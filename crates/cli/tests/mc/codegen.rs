@@ -964,6 +964,61 @@ fn check_asm_printer(model: &TargetModel, tools: &Tools) {
     let run = tools.try_llc(&[&pass, "-filetype=asm", "-o", "-"], &pseudo_path);
     let problem = "internal check failed in function 'pseudo_err': pseudo-instruction reached";
     assert_internal_error(run, problem);
+    check_buffered_errors(model, &pseudo_path, tools);
+}
+
+/// The option that makes printing faster must not lose or change any text: not if
+/// the compiler succeeds, stops with an error, or crashes.
+fn check_buffered_errors(model: &TargetModel, crashing: &Path, tools: &Tools) {
+    let code = tools.write("buffered.c", "unsigned f(unsigned x) { return x + 1; }\n");
+    let [after, before, buffer] = tools.print_stages();
+    let architecture = &model.names.triple;
+    let start = format!("-start-before={architecture}-asm-printer");
+    let no_file = format!("-{architecture}-test-used-rules=/nonexistent/file");
+    let print = ["-mllvm", &after, "-mllvm", &before];
+    let clang = |options: &[&str]| {
+        let fixed = ["-fno-crash-diagnostics", "-c", "-o", "/dev/null"];
+        tools.try_clang(&[&fixed, &print[..], options].concat(), &code)
+    };
+    // The stack and the arguments differ in each run.
+    let text = |run: Result<Run, String>| {
+        let errors = run.map_or_else(|error| error, |run| run.errors);
+        // `try_run` puts this before the first line, which can be another one.
+        let errors = match errors.split_once(" (SIGABRT): ") {
+            Some((_, errors)) => errors,
+            None => &errors,
+        };
+        let is_same = |line: &&str| {
+            !line.starts_with(|c: char| c.is_ascii_digit()) && !line.contains("0x0000")
+        };
+        let mut lines: Vec<_> = errors.lines().filter(is_same).map(String::from).collect();
+        lines.sort();
+        lines
+    };
+    let works = [clang(&[]), clang(&["-mllvm", &buffer])].map(|run| run.unwrap().errors);
+    assert!(works[0].contains("IR Dump After"), "{}", works[0]);
+    assert_eq!(works[0], works[1]);
+
+    let fails = ["-mllvm", &no_file];
+    let fails = [
+        clang(&fails),
+        clang(&[&fails[..], &["-mllvm", &buffer]].concat()),
+    ]
+    .map(text);
+    let is_error = |line: &String| line.contains("cannot write /nonexistent/file");
+    assert!(fails[0].iter().any(is_error), "{:?}", fails[0]);
+    assert_eq!(fails[0], fails[1]);
+
+    let llc = |options: &[&str]| {
+        let fixed = [&start, &before, "-o", "-"];
+        tools.try_llc(&[&fixed, options].concat(), crashing)
+    };
+    let crashes = [llc(&[]), llc(&[&buffer])].map(text);
+    for expected in ["IR Dump Before", "PLEASE submit a bug report"] {
+        let has_text = crashes[0].iter().any(|line| line.contains(expected));
+        assert!(has_text, "no {expected:?} in {:?}", crashes[0]);
+    }
+    assert_eq!(crashes[0], crashes[1]);
 }
 
 /// Checks which instructions LLVM writes for calls, returns and jumps, with the

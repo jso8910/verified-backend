@@ -23,11 +23,31 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/PassRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Compiler.h"
+#include "llvm/Support/Signals.h"
+#include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetOptions.h"
 #include "llvm/Transforms/Utils/LoopUtils.h"
 
 using namespace llvm;
+
+static cl::opt<bool>
+    BufferErrors("@NAME@-test-buffer-errors", cl::Hidden,
+                 cl::desc("Write standard error in large pieces, for tests that "
+                          "print the machine code"));
+
+/// No text gets lost, also if the compiler crashes: LLVM runs the handlers for
+/// that in the order in which they were added, so this one writes what is left
+/// after LLVM's own has added the stack. Only the message of a fatal error, which
+/// LLVM writes without this stream, can come earlier than the text before it.
+static void bufferErrors() {
+  static bool IsFirst = true;
+  if (IsFirst)
+    sys::AddSignalHandler([](void *) { errs().flush(); }, nullptr);
+  IsFirst = false;
+  errs().SetBufferSize(1 << 16);
+}
 
 @ID@TargetMachine::@ID@TargetMachine(const Target &T, const Triple &TT,
                                      StringRef CPU, StringRef FS,
@@ -42,6 +62,9 @@ using namespace llvm;
       TLOF(std::make_unique<TargetLoweringObjectFileELF>()),
       Subtarget(TT, CPU, FS, *this),
       WantsPositionIndependent(RM && *RM != Reloc::Static) {
+  // LLVM writes each word on its own, which takes most of the time of printing.
+  if (BufferErrors)
+    bufferErrors();
   initAsmInfo();
   setGlobalISel(true);
   setFastISel(false);

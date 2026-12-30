@@ -140,8 +140,9 @@ bool fits(RuleSelector &Selector, RuleOp Op, Register Reg, Register Base,
 }
 
 /// The slots for saving registers late are right above the arguments of calls.
-/// Reports an error if only these arguments move a slot out of reach, and returns
-/// false otherwise.
+/// No rule could access one without another register. Reports an error if a rule
+/// could without these arguments. Returns false if there is another reason, which
+/// is a mistake in this compiler or its rules.
 bool reportManyArguments(RuleSelector &Selector, const MachineFunction &MF,
                          RuleOp Op, Register Reg, Register Base,
                          int64_t Offset) {
