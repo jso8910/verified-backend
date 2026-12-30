@@ -20,7 +20,7 @@ mod rewrite;
 mod select;
 pub mod whole;
 
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use model::TargetModel;
 use rules::{
@@ -42,20 +42,53 @@ pub enum Answer {
     /// It is wrong for the inputs in this text. The evaluator has confirmed that.
     Wrong(String),
     /// The solver did not decide it in time. It may be correct or wrong.
-    Unknown(String),
+    Unknown(Open),
     /// It uses something that the prover cannot describe.
     Unsupported(String),
+}
+
+/// Why the solver did not decide something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Open {
+    /// For people, with the time limit and an operation that whole numbers do not know.
+    pub reason: String,
+    /// The same without the limit and the method, which an LLM that writes rules must not
+    /// see.
+    pub for_agents: String,
+}
+
+/// For a reason without a limit and a method.
+impl From<&str> for Open {
+    fn from(reason: &str) -> Self {
+        Self {
+            reason: reason.into(),
+            for_agents: reason.into(),
+        }
+    }
+}
+
+impl fmt::Display for Open {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.reason)
+    }
 }
 
 /// The error of [`prove`] if no inputs fit a rule.
 pub const NEVER: &str = "it can never apply";
 
-/// In every error of [`decide`] that says that random inputs and the solver contradict
-/// each other, and in no other one.
+/// In every error of [`decide`] that says that the solver and the evaluator contradict
+/// each other, and in no other one. The evaluator runs the random inputs, and also each
+/// example of the solver.
 const CONTRADICTION: &str = "so the random tester or the prover has a mistake";
 
-/// Whether an error of [`decide`] is a [`contradiction`]. Then nobody can trust the
-/// prover any more, and all work must stop.
+/// The error for two answers that cannot both be right.
+fn contradicts(what: &str, answers: &str) -> String {
+    format!("{what}, {CONTRADICTION}. {answers}")
+}
+
+/// Whether an error of [`decide`] is a [`contradiction`], or says that the evaluator finds
+/// nothing wrong for the solver's own example, in the claim or in the rule. Then nobody can trust the prover any more,
+/// and all work must stop.
 pub fn is_contradiction(error: &str) -> bool {
     error.contains(CONTRADICTION)
 }
@@ -169,9 +202,8 @@ fn combine(
             Ok(answer) => format!("{answer:?}"),
             Err(error) => error,
         };
-        return Err(format!(
-            "{what}, {CONTRADICTION}. Random inputs: {shown}. Solver: {answer}"
-        ));
+        let answers = format!("Random inputs: {shown}. Solver: {answer}");
+        return Err(contradicts(what, &answers));
     }
     // The solver may have an answer of its own, however little the inputs show.
     proved.map_err(|error| match tested {
@@ -450,9 +482,55 @@ mod tests {
             let whole = solve_with(&model, rule, about, Some(Method::WholeNumbers), LIMIT);
             let (whole, _) = whole.unwrap();
             assert!(
-                matches!(&whole, Answer::Unknown(reason) if reason.contains("do not know")),
+                matches!(&whole, Answer::Unknown(reason) if reason.reason.contains("do not know")),
                 "{whole:?} for {about:?}: {text}"
             );
+        }
+    }
+
+    /// Usually, the example is checked before the rule runs with it. This must not be a
+    /// normal error, because then a run would go on.
+    #[test]
+    fn a_claim_that_holds_for_the_example_is_a_contradiction() {
+        // A mistake in the translation: the solver gets the opposite.
+        let opposite = |claim: &Claim, limit: Duration| {
+            let translated = Claim {
+                conclusion: &not_expr(claim.conclusion.clone()),
+                ..*claim
+            };
+            whole::check_translated(claim, &translated, limit)
+        };
+        // Whole numbers do not know the registers of instructions.
+        let nothing_wrong =
+            |_: &Claim, _: Duration| Err(whole::Refusal::NothingWrong("text".into()));
+        // For example without a value.
+        let no_value = |_: &Claim, _: Duration| {
+            let error = claim::ClaimError::Disagreement("text".into());
+            Err(whole::Refusal::Error(error))
+        };
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let sum = "rewrite sum\n (add $a $b)\n (add $b $a)";
+        let moved = "select moved\n (add sp #c) -> sp\n ADDI rd=sp ra=sp imm=c\n \
+                     ADDI rd=sp ra=sp imm=0";
+        type Second = fn(&Claim, Duration) -> Result<claim::Answer, whole::Refusal>;
+        let cases: [(&str, About, Second, bool); 5] = [
+            (sum, About::Rule, opposite, true),
+            (sum, About::Rule, whole::check, false),
+            (moved, About::Rule, nothing_wrong, true),
+            (moved, About::StackPointer, nothing_wrong, true),
+            (moved, About::Rule, no_value, false),
+        ];
+        for (text, about, second, is_expected) in cases {
+            let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
+            let answer = solve_within(&model, rule, about, &Budget::only(second, LIMIT));
+            // The random inputs find nothing wrong, and do not hide it.
+            let answer = combine(&Ok(test::Inputs::default()), || answer);
+            let found = matches!(&answer, Err(error) if is_contradiction(error));
+            assert_eq!(found, is_expected, "{answer:?} for {about:?}: {text}");
+            if found {
+                assert!(answer.unwrap_err().contains("The example: "));
+            }
         }
     }
 

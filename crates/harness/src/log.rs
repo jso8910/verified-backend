@@ -9,9 +9,11 @@ use std::{
     iter::Sum,
     ops::Add,
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use prover::{Method, Times};
+use rules::Rule;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -44,6 +46,8 @@ pub enum Event {
     Continued {
         proof_seconds: f64,
         question_seconds: f64,
+        #[serde(flatten)]
+        questions: Questions,
     },
     /// From now on, the agent works on exactly these entries of the work list.
     Assigned {
@@ -74,6 +78,8 @@ pub enum Event {
         refused: BTreeSet<Reason>,
         limit: Limit,
     },
+    /// All rules are proved again, because the run is about to end, or stops before that.
+    ProvedAgain(Questions),
     /// The rules changed. Only [`crate::proved`] writes this.
     Changed(Change),
     /// The prover or the random tester has a mistake: they contradict each other, or a
@@ -97,7 +103,8 @@ pub enum Event {
         /// What the agent got.
         answer: Result<Value, String>,
         milliseconds: u64,
-        proofs: Vec<Proof>,
+        #[serde(flatten)]
+        questions: Questions,
         /// Why the rules did not change. Empty if they did, and for a tool that never
         /// changes them.
         refused: BTreeSet<Reason>,
@@ -341,20 +348,34 @@ pub enum Limit {
     CallsAtOnce,
 }
 
+/// What the prover was asked about rules. No tool may show this.
+/// Older logs do not have all of it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Questions {
+    #[serde(default)]
+    pub proofs: Vec<Proof>,
+    #[serde(default)]
+    pub stack_pointer: Vec<StackPointer>,
+}
+
 /// What only the log says about a call.
 #[derive(Default)]
 pub struct Notes {
-    pub proofs: Vec<Proof>,
+    pub questions: Questions,
     pub refused: BTreeSet<Reason>,
     pub limit: Option<Limit>,
 }
 
 /// What only the log says about a proof. An agent must not see the time, because it
 /// would show whether an answer was stored.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Proof {
     pub rule: String,
+    /// With the random inputs.
     pub milliseconds: u64,
+    /// Older logs do not have it.
+    #[serde(default)]
+    pub solver: Solver,
     /// What the random inputs showed.
     pub tested: String,
     /// The steps and facts of the proof helper (B11). No agent may ever see them, so
@@ -363,10 +384,73 @@ pub struct Proof {
     pub hidden_steps: Vec<String>,
 }
 
+impl Proof {
+    /// For an attempt that began at `start`, without the solver.
+    pub fn since(start: Instant, rule: &Rule, tested: String) -> Self {
+        Self {
+            rule: rule.name.clone(),
+            milliseconds: milliseconds(start.elapsed()),
+            tested,
+            ..Self::default()
+        }
+    }
+}
+
+/// The question whether a rule may move the stack pointer, if there was one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackPointer {
+    pub rule: String,
+    pub answer: MovesSp,
+    pub solver: Solver,
+}
+
+/// The rule counts as one that may not move it for both `No` and `TimedOut`, but only
+/// `No` is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MovesSp {
+    Yes,
+    No,
+    /// The solver had no answer in time.
+    TimedOut,
+}
+
+/// How the solver answered one question about a rule.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Solver {
+    /// What gave the answer, or was tried last if there is none. `None` if the solver was
+    /// not asked, or failed.
+    pub method: Option<Method>,
+    /// `None` for a method that was not used.
+    pub bits_milliseconds: Option<u64>,
+    pub whole_numbers_milliseconds: Option<u64>,
+    /// Why there is no answer, with the limit and the method. An agent only gets
+    /// [`prover::Open::for_agents`].
+    pub open: Option<String>,
+}
+
+impl Solver {
+    pub fn new(times: &Times, answer: &prover::Answer) -> Self {
+        Self {
+            method: times.method(),
+            bits_milliseconds: times.bits.map(milliseconds),
+            whole_numbers_milliseconds: times.whole_numbers.map(milliseconds),
+            open: match answer {
+                prover::Answer::Unknown(open) => Some(open.reason.clone()),
+                _ => None,
+            },
+        }
+    }
+}
+
+pub fn milliseconds(time: Duration) -> u64 {
+    time.as_millis() as u64
+}
+
 /// Milliseconds since 1970.
 pub fn now() -> u64 {
     let time = SystemTime::now().duration_since(UNIX_EPOCH);
-    time.map_or(0, |time| time.as_millis() as u64)
+    time.map_or(0, milliseconds)
 }
 
 pub struct Log {
@@ -477,7 +561,7 @@ mod tests {
                 call: 0,
                 answer: Ok(answer),
                 milliseconds: 0,
-                proofs: vec![],
+                questions: Questions::default(),
                 refused: BTreeSet::new(),
                 limit: None,
             }
