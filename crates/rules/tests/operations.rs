@@ -323,13 +323,17 @@ fn documentation_agrees() {
             panic!("{name}: a row has another number of cells: {row:?}");
         };
         let operands = match operation {
-            Operation::Value => "#c",
             Operation::Select => "$c $a $b",
             Operation::Branch => "$c @l",
             Operation::Ternary(Ternary::ExtractUnsigned | Ternary::ExtractSigned) => "$a $l $w",
             _ => &"$a $b $c"[..3 * operation.operands() - 1],
         };
-        assert_eq!(pattern, format!("`({name} {operands})`"));
+        let expected = match operation {
+            // Agents do not see LLVM's names, so this column has both kinds of values.
+            Operation::Value => "`(value #c)`, `(value @s)`".into(),
+            _ => format!("`({name} {operands})`"),
+        };
+        assert_eq!(pattern, expected);
         let (expected, is_all) = generic_name(operation, llvm);
         assert!(generic.starts_with(&expected), "{name}: {generic}");
         assert!(!is_all || generic == expected, "{name}: {generic}");

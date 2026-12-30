@@ -92,6 +92,7 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 | [The fact about division](prover.md#the-fact-about-division), `crates/prover/src/division.rs` | That it is true. It is proved in the tests for all 32-bit numbers, and `vb prove` does not repeat that. So it holds for a version of the code whose tests pass. The proof for signed numbers also trusts the translation to Z3 in `isa-spec`, and the test helper `without_division`, which puts unknown values in place of the unsigned quotient and remainder. |
 | [Intermediate steps](harnesses.md#intermediate-steps) (decided, not built) | That the steps together prove exactly the claim of the rule |
 | [The file with stored proofs](decisions.md#stored-proofs) (decided, not built) | That nobody wrote "proved" into it by hand. Only a repetition of all proofs finds that. |
+| The rules of a run, `crates/harness/src/proved.rs` | That only a proved rule is added, and with exactly the text that was proved. The log does not count as a proof: a run that continues or ends proves its rules again. So nobody has to trust the log, or the other parts of the [harness](harnesses.md#the-state-of-a-run). |
 | Z3 | That "no counterexample exists" is true. Z3 gives no proof that another program checks. |
 | Rust's compiler, its libraries and the computer | |
 

@@ -1,0 +1,239 @@
+//! What an agent is told. The instructions are files in `prompts/`, and the rest is data.
+use std::fmt::{self, Write};
+
+use harness::{Run, tools::descriptions};
+use model::TargetModel;
+use rules::work_list::{Entry, WorkList};
+
+use crate::facts::facts;
+
+/// The examples in the instructions are rules for this ISA. A run uses only its own
+/// rules, so its agents must not see them.
+pub const EXAMPLES: &str = "toyflags";
+
+const RULES: &str = include_str!("../../../docs/rules.md");
+
+/// In `docs/rules.md`, for an operation that no agent needs.
+const NEVER: &str = "LLVM never makes this operation.";
+
+/// Everything that an agent gets before its first call. `Display` shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    /// The same for every agent and every ISA.
+    pub system: String,
+    pub first_message: String,
+    /// The names, descriptions and arguments of the tools, as the server sends them.
+    pub tools: String,
+}
+
+impl fmt::Display for Prompt {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Self {
+            system,
+            first_message,
+            tools,
+        } = self;
+        write!(
+            f,
+            "===== System prompt =====\n\n{system}\n\
+             ===== Tools =====\n\n{tools}\n\
+             ===== First message =====\n\n{first_message}"
+        )
+    }
+}
+
+/// What an agent for these entries gets. `note` is the short note of the agent that
+/// worked on them before, if there is one.
+pub fn prompt(run: &Run, entries: &[String], note: Option<&str>) -> Result<Prompt, String> {
+    let list = run.work_list()?;
+    prompt_for(run.model(), &list, entries, note)
+}
+
+/// The same without a run.
+pub fn prompt_for(
+    model: &TargetModel,
+    list: &WorkList,
+    entries: &[String],
+    note: Option<&str>,
+) -> Result<Prompt, String> {
+    if list.isa == EXAMPLES {
+        return Err(format!(
+            "the examples in prompts/selection/agent.md are rules for {EXAMPLES}, so its own \
+             agents must not see them"
+        ));
+    }
+    let own = entries.iter().map(|name| {
+        let entry = list.entries.iter().find(|entry| entry.name == *name);
+        entry.ok_or_else(|| format!("the work list has no entry named {name}"))
+    });
+    let own: Vec<&Entry> = own.collect::<Result<_, _>>()?;
+    let json = |error: serde_json::Error| error.to_string();
+    let own = serde_json::to_string_pretty(&own).map_err(json)?;
+    let note = note.map(|note| {
+        // In JSON, the note cannot end the block that it is in.
+        let note = serde_json::to_string(note).map_err(json)?;
+        let handover = include_str!("../../../prompts/selection/handover.md");
+        fill(handover, &[("note", &note)])
+    });
+    let start = include_str!("../../../prompts/selection/start.md");
+    Ok(Prompt {
+        system: system()?,
+        first_message: fill(
+            start,
+            &[
+                ("isa", &list.isa),
+                ("facts", &facts(model)?),
+                ("entries", &own),
+                ("note", &note.transpose()?.unwrap_or_default()),
+            ],
+        )?,
+        tools: tools()?,
+    })
+}
+
+/// The instructions, with parts of `docs/rules.md`, so that agents and people read
+/// the same.
+fn system() -> Result<String, String> {
+    fill(
+        include_str!("../../../prompts/selection/agent.md"),
+        &[
+            ("patterns", section(RULES, "Patterns")?),
+            ("operations", &operations()?),
+            ("instructions", section(RULES, "Instructions")?),
+        ],
+    )
+}
+
+/// What a text says below this heading, up to the next one.
+pub fn section<'t>(text: &'t str, heading: &str) -> Result<&'t str, String> {
+    let section = text.split_once(&format!("\n### {heading}\n"));
+    let section = section.and_then(|(_, rest)| rest.split("\n### ").next());
+    let section = section.ok_or_else(|| format!("there is no heading {heading}"))?;
+    Ok(section.trim())
+}
+
+/// Only the table of the operations, without LLVM's names for them and without those that
+/// LLVM never makes. The text around it is about LLVM.
+fn operations() -> Result<String, String> {
+    let section = section(RULES, "Operations")?;
+    let table = section.split("\n\n").find(|part| part.starts_with('|'));
+    let table = table.ok_or("docs/rules.md has no table of operations")?;
+    let rows = table.lines().filter(|row| !row.contains(NEVER));
+    let rows = rows.map(|row| match row.split('|').collect::<Vec<_>>()[..] {
+        ["", operation, _, result, undefined, ""] => {
+            Ok(format!("|{operation}|{result}|{undefined}|"))
+        }
+        _ => Err(format!(
+            "docs/rules.md: this row has not four columns: {row}"
+        )),
+    });
+    Ok(rows.collect::<Result<Vec<_>, _>>()?.join("\n"))
+}
+
+fn tools() -> Result<String, String> {
+    let mut text = String::new();
+    for tool in descriptions() {
+        let arguments = serde_json::to_string_pretty(&tool.arguments);
+        let arguments = arguments.map_err(|error| error.to_string())?;
+        let _ = writeln!(
+            text,
+            "{}\n\n{}\n\n{arguments}\n",
+            tool.name, tool.description
+        );
+    }
+    Ok(text)
+}
+
+/// Replaces each `{{name}}`. What is put in stays as it is, even if it looks the same.
+pub fn fill(template: &str, values: &[(&str, &str)]) -> Result<String, String> {
+    let mut parts = template.split("{{");
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (name, rest) = part.split_once("}}").ok_or("a `{{` has no end")?;
+        let value = values.iter().find(|(known, _)| *known == name);
+        let (_, value) = value.ok_or_else(|| format!("nothing is known about {{{{{name}}}}}"))?;
+        text += value;
+        text += rest;
+    }
+    Ok(text)
+}
+
+/// Asks an agent for a short note, before another one takes its place.
+pub fn ask_for_note() -> &'static str {
+    include_str!("../../../prompts/selection/note.md")
+}
+
+/// Tells an agent whose process stopped to go on.
+pub fn go_on() -> &'static str {
+    include_str!("../../../prompts/selection/go-on.md")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use model::TargetModel;
+    use prover::Answer;
+    use rules::RuleSet;
+
+    use super::*;
+
+    #[test]
+    fn puts_data_in_only_once() {
+        let values = [("a", "{{b}}"), ("b", "x")];
+        assert_eq!(fill("1 {{a}} 2 {{b}}", &values).unwrap(), "1 {{b}} 2 x");
+        assert!(fill("{{c}}", &values).is_err());
+        assert!(fill("{{a", &values).is_err());
+    }
+
+    #[test]
+    fn the_instructions_are_complete() {
+        let system = system().unwrap();
+        for part in [
+            "| `$a` |",
+            "| `(value #c)`, `(value @s)` | The number",
+            "`$c` must be a comparison, such as",
+            "| `(branch $c @l)` |",
+            "| `pool(c)`",
+            "#(c + 1)",
+            "zext(n, 16)",
+        ] {
+            assert!(system.contains(part), "{part}");
+        }
+        assert!(!system.contains("{{"));
+        // Only people need LLVM's names.
+        let names = ["G_", "In gMIR", NEVER, "(abds", "(abdu", "(clmul"];
+        for name in names {
+            assert!(RULES.contains(name), "{name}");
+            assert!(!system.contains(name), "{name}");
+        }
+        let rows = |text: &str| text.lines().filter(|line| line.starts_with("| `(")).count();
+        let all = rows(section(RULES, "Operations").unwrap());
+        assert_eq!(rows(&operations().unwrap()), all - 3);
+        for tool in descriptions() {
+            assert!(
+                system.contains(&format!("`{}`", tool.name)),
+                "{}",
+                tool.name
+            );
+        }
+        assert!(tools().unwrap().contains("giving_up"));
+    }
+
+    /// An agent learns the format from them, so they must be right.
+    #[test]
+    fn the_examples_are_proved() {
+        let mut all = toy_isas::all().into_iter();
+        let (machine, abi) = all.find(|(m, _)| m.name == EXAMPLES).unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let blocks = include_str!("../../../prompts/selection/agent.md");
+        let blocks: Vec<_> = blocks.split("\n```\n").skip(1).step_by(2).collect();
+        assert_eq!(blocks.len(), 7);
+        for block in blocks {
+            for rule in RuleSet::parse(&model, block).unwrap().rules {
+                let answer = prover::prove(&model, &rule, Duration::from_secs(60));
+                assert_eq!(answer, Ok(Answer::Proved), "{}", rule.name);
+            }
+        }
+    }
+}

@@ -1376,6 +1376,13 @@ fn remainders_from_divisions() {
             passes(toymin(), &rewrite(pattern, &replacement, signs));
         }
     }
+    // Each division has a fact of its own.
+    let two = rewrite(
+        "(add (rem $a $b) (rem $c $d))",
+        "(add (sub $a (mul (div $a $b) $b)) (sub $c (mul (div $c $d) $d)))",
+        ["u", "s"],
+    );
+    passes(toymin(), &two);
     let wrong = [
         // Another operand in the product or the difference
         ("(rem $a $b)", "(sub $a (mul (div $a $b) $a))"),
