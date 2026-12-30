@@ -20,7 +20,7 @@ mod common;
 #[allow(dead_code, reason = "the tests of `harness` need more of it")]
 mod runs;
 use common::{Client, next_message, request, result};
-use runs::{LIMIT, folder, model};
+use runs::{LIMIT, folder, model, path};
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n";
 const WRONG: &str = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b\n";
@@ -178,9 +178,7 @@ fn a_refusal_says_why() {
             assert_eq!(both["is_done"], true, "{both}");
             assert_eq!(both["refused"], json!([]));
 
-            let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/tests/server/refusals/rules");
-            run.finish(&folder).unwrap();
+            run.finish(&path("refusals").join("rules")).unwrap();
             let late = submit(ADD).unwrap();
             assert_eq!(late["refused"], json!(["the run has ended"]));
         })
