@@ -1,10 +1,11 @@
 //! The targets that the `vb` command knows.
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use isa_abi::Abi;
 use isa_spec::machine::Machine;
 use model::{QUESTION_LIMIT, TargetModel};
+use proofs::Versions;
 
 /// ELF machine number of the first target. `llvm/README.md` reserves 16.
 const FIRST_MACHINE_NUMBER: u16 = 0x7660;
@@ -13,14 +14,30 @@ const MACHINE_NUMBERS: usize = 16;
 /// Every known target. The machine's name selects it, and its position gives
 /// its ELF machine number.
 pub fn targets() -> Vec<(Machine, Abi)> {
+    let targets = targets_with_crates().into_iter();
+    targets.map(|(_, machine, abi)| (machine, abi)).collect()
+}
+
+/// Every known target, after the name of the crate that describes it.
+fn targets_with_crates() -> Vec<(&'static str, Machine, Abi)> {
     let mut targets = vec![
-        (isa_arm::machine(), isa_arm::abi::aapcs32()),
-        (isa_lanai::machine(), isa_lanai::abi::abi()),
-        (isa_or1k::machine(), isa_or1k::abi::abi()),
-        (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+        ("isa-arm", isa_arm::machine(), isa_arm::abi::aapcs32()),
+        ("isa-lanai", isa_lanai::machine(), isa_lanai::abi::abi()),
+        ("isa-or1k", isa_or1k::machine(), isa_or1k::abi::abi()),
+        ("isa-riscv", isa_riscv::machine(), isa_riscv::abi::ilp32()),
     ];
-    targets.extend(toy_isas::all());
+    let toys = toy_isas::all().into_iter();
+    targets.extend(toys.map(|(machine, abi)| ("toy-isas", machine, abi)));
     targets
+}
+
+/// What stored proofs about a target depend on.
+pub fn versions(model: &TargetModel) -> Result<Versions> {
+    let name = &model.machine.name;
+    let mut targets = targets_with_crates().into_iter();
+    let target = targets.find(|(_, machine, _)| machine.name == *name);
+    let (source, ..) = target.with_context(|| format!("unknown ISA {name}"))?;
+    Versions::new(model, source).map_err(|error| anyhow!("{name}: {error}"))
 }
 
 /// Calls `action` with the target's model and its ELF machine number.

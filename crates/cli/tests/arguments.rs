@@ -60,6 +60,22 @@ fn rejects_wrong_arguments() {
             &["prove", "toymin", "no file", "--seconds", "1"],
             "cannot read",
         ),
+        (
+            &["prove", "toymin", "file", "--seconds", "1", "--all"],
+            "usage",
+        ),
+        (
+            &[
+                "generate",
+                "directory",
+                "--rules",
+                "r",
+                "--allow-all",
+                "toymin",
+            ],
+            "usage",
+        ),
+        (&["generate", "directory", "--rules", "r"], "usage"),
         (&["find-operations"], "usage"),
         (&["find-operations", "toymin", "--seconds"], "usage"),
         (
@@ -105,6 +121,8 @@ fn prints_an_answer_for_every_rule() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("answers.rules");
     let prove = |text: String, seconds: &str| {
         fs::write(&file, text).unwrap();
+        // Otherwise the proofs of the last call would count.
+        let _ = fs::remove_file(file.with_extension("proofs"));
         let output = vb(&[
             "prove",
             "toymin",
@@ -151,7 +169,7 @@ fn shows_rules_that_were_hardly_tested() {
         assert!(!checked.status.success(), "{error}");
         assert!(error.contains(&format!("rare: {hidden}")), "{error}");
 
-        let proved = vb(&["prove", "rv32im", file, "--seconds", "60"]);
+        let proved = vb(&["prove", "rv32im", file, "--seconds", "60", "--again"]);
         let text = String::from_utf8(proved.stdout).unwrap();
         assert!(proved.status.success(), "{text}");
         assert!(

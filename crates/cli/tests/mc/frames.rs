@@ -1206,7 +1206,7 @@ fn check_stack_pointer(isa: &str, tester: &Tester, tools: &Tools) {
 /// Rules may name the stack pointer, but no value that is copied to or from it may
 /// have a register class with it. LLVM could then use it for that value.
 fn check_copied_class(isa: &str, model: &TargetModel, tools: &Tools, input: &Path) {
-    let files = emit::emit(model, 0, Some(&rule_files::read(isa, model))).unwrap();
+    let files = emit::emit(model, 0, Some(&rule_files::read(isa, model)), "").unwrap();
     let mut classes = HashMap::new();
     for definition in files["Target.td"].split("\ndef ").skip(1) {
         if let Some((name, rest)) = definition.split_once(" : RegisterClass<") {

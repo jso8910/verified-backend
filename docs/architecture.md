@@ -1,6 +1,6 @@
 # Architecture
 
-**State: the deterministic parts are built. The prover decides about single rules, but nothing uses its answers yet. The LLM harnesses are not built.**
+**State: the deterministic parts are built. The prover decides about single rules, and its answers are stored. The LLM harnesses are not built.**
 
 ## What it does
 
@@ -30,7 +30,8 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
 | Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built |
 | Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one instruction can do. Sequences and larger patterns are not built. |
-| Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
+| Prover | `crates/prover` | [Prover](prover.md) | Single rules |
+| Stored proofs | `crates/proofs`, `crates/source-hash` | [Stored proofs](prover.md#stored-proofs) | Built. No file is in the repository yet. |
 | LLM harnesses | | [Harnesses](harnesses.md) | Not built |
 | Instruction costs | `isa-spec`, `crates/sim` | [Instruction costs](instruction-costs.md) | Tables and simulator built. Rules do not use them yet. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |

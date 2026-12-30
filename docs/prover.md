@@ -1,8 +1,8 @@
 # Prover
 
-**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file. The limit is for the solver and one rule. It has no default yet.
+**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file, and [stores the answers](#stored-proofs). The limit is for the solver and one rule. It has no default yet.
 
-Not built: stored proofs, and with them `vb generate` without `--allow-unproved`, `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-).
+Not built: `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-).
 
 The design is [decided](decisions.md#prover), also in its [details](decisions.md#details-of-proofs).
 
@@ -73,7 +73,7 @@ So a rule with several steps can only pass on Lanai if its condition limits the 
 There are two questions about a rule, and the random tester and the solver answer both:
 
 1. **Is it correct?** A rule that names `sp` as its result must also meet the two points above. Otherwise it is wrong.
-2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. `vb generate` asks this itself, and writes the answer into the table of rules (`MovesSP`), which `applyRules` checks wherever it chooses a rule for the stack pointer. A rule with a pseudo-instruction also gets it in its register classes. For the others, LLVM could still put a result there when it removes a copy to the stack pointer. It does that only for a value with one definition (`canJoinPhys`), and then the stack pointer changes in one step. It stops with an error if there is no answer within 60 seconds. If the prover cannot describe the rule, the answer is no.
+2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. The answer is [stored with the proof](#stored-proofs). `vb generate` writes it into the table of rules (`MovesSP`), which `applyRules` checks wherever it chooses a rule for the stack pointer. A rule with a pseudo-instruction also gets it in its register classes. For the others, LLVM could still put a result there when it removes a copy to the stack pointer. It does that only for a value with one definition (`canJoinPhys`), and then the stack pointer changes in one step. If the solver has no answer in time, or cannot describe the rule, the compiler never puts the result there.
 
 The second question is only asked about rules that write the stack pointer more than once if their result is there. With one write, it never has another value than its first and its last one. `rules::stack_pointer` counts the writes, and has the only definition of the two points. Of the hand-written rules, 13 on ARM and 12 on toymixed must never move the stack pointer. One of the 13, `add_too_high_first`, exists only to test this. A test has the list.
 
@@ -200,7 +200,14 @@ The first and the third are [decided](decisions.md#details-of-proofs), and the s
 
 ### Stored proofs
 
-**Being built.** [Decided](decisions.md#stored-proofs): a text file beside the rules, with a hash of everything that a proof depends on. If something changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
+**Built in `crates/proofs`,** except that the details of the format wait for the designer, and that no file is in the repository yet. [Decided](decisions.md#stored-proofs): a text file beside the rules, such as `or1k.proofs` beside `or1k.rules`, with hashes of [everything that a proof depends on](#what-an-answer-depends-on). Only the tool writes it.
+
+- **`vb prove` writes it.** A rule is proved again only if it, or something in the first line, has changed, or if it had no complete answer. `--again` repeats all proofs. If an answer then contradicts the stored one, that is an error: the prover has a mistake, or somebody has changed the file by hand.
+- **Everything is written at once,** into a new file that then replaces the old one. If the program is killed, the whole old file or the whole new one is there.
+- **The times are only printed,** with the median, the slowest ten and the total of all rules that ran.
+- **`vb generate` compares the hashes,** and never asks the prover. It refuses a file that is not exactly as the tool writes it, and every rule without a valid proof or [not from a run](decisions.md#a-run-uses-only-its-own-rules). The error names the rules and the reason. `--allow-unproved` and `--allow-hand-written` are for tests, and the generated code then names these rules.
+- **A rule counts as one that must not move the stack pointer** if the file has no answer for a rule where [the prover is asked](#the-stack-pointer-between-two-instructions).
+- **Proved rules of a run** go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
 
 #### What an answer depends on
 
@@ -257,6 +264,8 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | `cargo test -p cli --test generate` | A rule set in which every copy changes flags is refused if a rule needs a copy between its instructions |
 | `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. For each of these rules, a small function shows that the compiler really uses it. For `carry_copy_with_flags` this is the only one: the random functions never use it, because it is a pseudo-instruction and only allowed before the expansion. For copies after that, the tests show that it is refused. Long jumps also keep the frame pointer. Only on OpenRISC could one borrow it, because there it is the first register that LLVM allocates. A jump borrows the first two, and on the other ISAs with long jumps these are never reserved. An instruction that reads flags too early is an error. |
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
+| `cargo test -p source-hash`, `cargo test -p proofs` | [Stored proofs](#stored-proofs): each part of a hash changes one at a time. A file is cut off after every character, and each character is replaced. A program is killed again and again while it writes. No other answer than a proof is stored as one. |
+| `cargo test -p cli --test generate` | The way from `vb prove` to the generated code, also with a proof that somebody wrote by hand |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
 
 ### Comparing random inputs with the solver

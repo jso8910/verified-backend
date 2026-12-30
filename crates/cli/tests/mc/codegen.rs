@@ -383,7 +383,7 @@ fn check_unreachable(model: &TargetModel, machine_number: u16, tools: &Tools) {
 /// LLVM never moves an instruction that writes another register too, such as
 /// flags. Nothing else may explain that no calculation of an ISA moves.
 fn check_moves(model: &TargetModel, machine_number: u16, tools: &Tools) {
-    let files = emit::emit(model, machine_number, None).unwrap();
+    let files = emit::emit(model, machine_number, None, "").unwrap();
     let description = &files["Target.td"];
     let source = fs::read_to_string(fixture("checks.mir")).unwrap();
     let mut kept = 0;

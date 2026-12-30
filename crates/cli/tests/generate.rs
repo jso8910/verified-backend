@@ -41,10 +41,101 @@ fn generate_all(name: &str, options: &[&str]) -> (Option<PathBuf>, String) {
     (is_done.then(|| directory.join("VBToymin")), messages)
 }
 
+/// A new directory with these rules for toymin.
+fn write_rules(name: &str, text: &str) -> PathBuf {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("toymin.rules"), text).unwrap();
+    directory
+}
+
+/// From `vb prove` to the generated code. The tests of `crates/proofs` change
+/// everything else that a proof depends on.
 #[test]
-fn refuses_unproved_rules() {
-    let error = generate("unproved", &["--rules", RULES]).unwrap_err();
-    assert!(error.contains("--allow-unproved"), "{error}");
+fn needs_a_valid_proof_for_each_rule() {
+    let text = fs::read_to_string(Path::new(RULES).join("toymin.rules")).unwrap();
+    let directory = write_rules("proofs", &text);
+    let [rules, proofs] = ["rules", "proofs"].map(|e| directory.join("toymin").with_extension(e));
+    let from = ["--rules", directory.to_str().unwrap()];
+    let use_with = |options: &[&str]| {
+        let target = generate("proved", &[&from, options].concat())?;
+        Ok::<_, String>(fs::read_to_string(target.join("Rules.inc")).unwrap())
+    };
+    let prove = |options: &[&str]| {
+        let file = rules.to_str().unwrap();
+        vb(&[&["prove", "toymin", file, "--seconds", "60"], options].concat())
+    };
+    let error = use_with(&[]).unwrap_err();
+    assert!(error.contains("nothing has proved these rules"), "{error}");
+
+    let first = prove(&[]);
+    assert!(first.status.success(), "{first:?}");
+    let error = use_with(&[]).unwrap_err();
+    assert!(error.contains("needs --allow-hand-written"), "{error}");
+    let code = use_with(&["--allow-hand-written"]).unwrap();
+    assert!(code.starts_with("// HAND-WRITTEN: "), "{}", &code[..80]);
+    assert!(!code.contains("UNPROVED"));
+
+    // The rules of a run need no option.
+    let known = fs::read_to_string(&proofs).unwrap();
+    fs::write(&proofs, known.replace("hand-written", "search:run-1")).unwrap();
+    let code = use_with(&[]).unwrap();
+    assert!(
+        code.starts_with("static ") || code.starts_with("const"),
+        "{}",
+        &code[..80]
+    );
+    fs::write(&proofs, &known).unwrap();
+
+    // One other number in one rule.
+    let add = "ADDI rd=$dst ra=$a imm=c";
+    let changed = text.replacen(add, &add.replace("imm=c", "imm=c + 0"), 1);
+    assert_ne!(changed, text);
+    fs::write(&rules, &changed).unwrap();
+    let error = use_with(&["--allow-hand-written"]).unwrap_err();
+    assert!(
+        error.contains(": the rule has changed since its proof"),
+        "{error}"
+    );
+    let code = use_with(&["--allow-unproved"]).unwrap();
+    let first_line = code.lines().next().unwrap();
+    assert!(first_line.starts_with("// UNPROVED: "), "{first_line}");
+    assert!(!first_line.contains(','), "only one rule: {first_line}");
+    let again = String::from_utf8(prove(&[]).stdout).unwrap();
+    assert!(
+        again.contains(" 50 of the proofs were stored before"),
+        "{again}"
+    );
+    assert!(use_with(&["--allow-hand-written"]).is_ok());
+
+    // A damaged file is an error for both commands, with every option.
+    fs::write(&proofs, &known[..known.len() - 1]).unwrap();
+    for error in [
+        use_with(&["--allow-hand-written", "--allow-unproved"]).unwrap_err(),
+        String::from_utf8(prove(&[]).stderr).unwrap(),
+    ] {
+        assert!(error.contains("the file is cut off"), "{error}");
+    }
+
+    // Somebody writes "proved" beside a wrong rule. Only `--again` finds it.
+    fs::write(
+        &rules,
+        "select wrong\n (sub $a $b)\n ADD rd=$dst ra=$a rb=$b\n",
+    )
+    .unwrap();
+    fs::remove_file(&proofs).unwrap();
+    assert!(!prove(&[]).status.success());
+    let honest = fs::read_to_string(&proofs).unwrap();
+    fs::write(&proofs, honest.replace(" wrong hand", " proved bits hand")).unwrap();
+    assert!(prove(&[]).status.success());
+    let repeated = prove(&["--again"]);
+    let error = String::from_utf8(repeated.stderr).unwrap();
+    assert!(
+        error.contains("contradict the stored ones: wrong"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), honest);
 }
 
 #[test]
@@ -55,9 +146,7 @@ fn refuses_incomplete_rules() {
     let is_removed = |rule: &&str| removed.contains(&rule.lines().next().unwrap_or_default());
     assert_eq!(rules.split("\n\n").filter(is_removed).count(), 2);
     let rest: Vec<_> = rules.split("\n\n").filter(|r| !is_removed(r)).collect();
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("incomplete-rules");
-    fs::create_dir_all(&directory).unwrap();
-    fs::write(directory.join("toymin.rules"), rest.join("\n\n")).unwrap();
+    let directory = write_rules("incomplete-rules", &rest.join("\n\n"));
 
     let options = ["--rules", directory.to_str().unwrap(), "--allow-unproved"];
     let error = generate("incomplete", &options).unwrap_err();

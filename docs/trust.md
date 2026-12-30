@@ -89,7 +89,7 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 | The translation to Z3, in `isa-spec` | |
 | The translation to whole numbers, in `crates/prover` (decided, not built) | Exactly the same value as with 32 bits, also when a result wraps around. It is right because [SMT-LIB](https://smt-lib.org/theories-FixedSizeBitVectors.shtml) defines these operations on bits by whole numbers. |
 | [Intermediate steps](harnesses.md#intermediate-steps) (decided, not built) | That the steps together prove exactly the claim of the rule |
-| [The file with stored proofs](decisions.md#stored-proofs) (decided, not built) | That nobody wrote "proved" into it by hand. Only a repetition of all proofs finds that. |
+| [The file with stored proofs](prover.md#stored-proofs) | That nobody wrote "proved" into it by hand. Only a repetition of all proofs finds that. |
 | Z3 | That "no counterexample exists" is true. Z3 gives no proof that another program checks. |
 | Rust's compiler, its libraries and the computer | |
 
@@ -188,7 +188,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 - [The check of the stack pointer](prover.md#the-stack-pointer-between-two-instructions) is only about steps inside one rule. It compares signed distances, which is exact if the first and the last value are less than 2 GB apart, and it assumes that both are aligned. That the code for stack frames never exposes data in use is not proved.
 - LLVM's combining and legalizing could rely on more than a proof promises for undefined operands. [Only a search](#3-what-a-proof-assumes-about-the-compiler) looked for such places.
 - Generated targets still accept rules without a proof, with an option for tests.
-- Proofs are not stored yet. Later, each has a hash of what it depends on, and runs again if that changes.
+- Each [stored proof](prover.md#stored-proofs) has a hash of what it depends on, and runs again if that changes. A list there says what no hash covers.
 - Random inputs test the prover least where a mistake is most likely: at narrow conditions, and next to undefined results. [Better inputs](decisions.md#random-inputs-for-narrow-conditions) are decided and not built.
 - An automatic change of the hand-written rules gave 480 that were still proved. An LLM looked at each one and found it harmless. No person has checked this list.
 - The specifications, the prover, the tests and the reviews were mostly written by LLMs, often the same model. The same misunderstanding could be in all of them. Checks against programs by other people count more for this reason.

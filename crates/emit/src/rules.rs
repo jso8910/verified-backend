@@ -61,13 +61,14 @@ pub(crate) fn emit_td(
 pub fn emit(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
+    note: &str,
     files: &mut Files,
 ) -> Result<(), String> {
     let id = ("ID", &*model.names.id);
     let operations = OPERATIONS.map(|(_, operation, _)| operation_name(operation));
     template!("Rules.h").fill(files, &[id, ("OPERATIONS", &operations.join(", "))]);
     template!("Rules.cpp").fill(files, &[id, ("NAME", &model.names.triple)]);
-    files.insert("Rules.inc".into(), emit_inc(model, rule_set)?);
+    files.insert("Rules.inc".into(), emit_inc(model, rule_set, note)?);
     Ok(())
 }
 
@@ -378,7 +379,7 @@ fn emit_rule_pseudo(
     ))
 }
 
-fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, String> {
+fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>, note: &str) -> Result<String, String> {
     let mut arrays = Arrays::default();
     let rules = rule_set.map_or(vec![], |set| set.by_priority(model));
     let mut rows = vec![];
@@ -387,10 +388,16 @@ fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, S
         rows.push(row.map_err(|error| format!("rule `{}`: {error}", rule.name))?);
     }
     let rows = arrays.add("Rule", rows);
-    let warning = match rule_set {
-        Some(_) => "// UNPROVED: nothing has proved these rules. Use them only in tests.\n\n",
-        None => "",
-    };
+    let lines = note.lines().map(|line| {
+        format!(
+            "// {line}
+"
+        )
+    });
+    let mut warning: String = lines.collect();
+    if !note.is_empty() {
+        warning.push('\n');
+    }
 
     let (mut info, mut by_operation) = (vec![], vec![]);
     for (_, operation, _) in OPERATIONS {
@@ -718,7 +725,7 @@ mod tests {
         let (machine, abi) = toys.find(|(machine, _)| machine.name == isa).unwrap();
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let rules = marked(&model, rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules))?;
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "")?;
         Ok(files.remove("Rules.td").unwrap())
     }
 
@@ -733,7 +740,7 @@ mod tests {
         let mut rules = marked(&model, &format!("{copy}{eq}"));
         let mut result = |mark| {
             rules.rules[1].moves_sp = mark;
-            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules))?;
+            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "")?;
             let pseudos = files.remove("Rules.td").unwrap();
             let class = pseudos.split("(outs ").nth(1).unwrap().split(':').next();
             let class = format!("def {} ", class.unwrap());
@@ -792,7 +799,7 @@ mod tests {
               BF target=@l
             ";
         let rules = marked(&model, rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.td").unwrap();
         let (quotient, sum) = text.split_once("P_BRANCH_QUOTIENT").unwrap();
         assert!(quotient.contains("hasSideEffects = true"), "{text}");
@@ -918,7 +925,7 @@ mod tests {
               MOV_I_COND rd=$zero -> $dst imm=1 cond=eq
             ";
         let rules = marked(&model, rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         // C is the class of the registers that a rule can be given. Other
         // values are only in allocatable ones, unless the result replaces them.
         let pseudos = files.remove("Rules.td").unwrap();
@@ -1021,7 +1028,7 @@ mod tests {
                 .distinct()
                 .is_empty()
         );
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.td").unwrap();
         assert!(text.contains(":$dst, GPR:$t0), (ins"), "{text}");
     }
@@ -1045,7 +1052,7 @@ mod tests {
                 .pseudo
                 .is_some()
         );
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.inc").unwrap();
         // $dst (slot 2) with $a and $b, and $t (slot 3) with $dst.
         for (written, other) in [(2, 0), (2, 1), (3, 2)] {
