@@ -1,0 +1,187 @@
+//! What the instructions of a rule cost.
+//!
+//! The numbers decide which of several correct rules the compiler takes, see
+//! `RuleSet::by_priority`.
+use isa_spec::{
+    evaluator::{Fault, PreparedInstruction, ReadState},
+    isa_specification::ArchitecturalRegister,
+    machine::{Endianness, word_to_bits},
+    semantic_matching::BitWord,
+};
+use model::{TargetModel, Write};
+use rand::{SeedableRng, rngs::StdRng};
+
+use crate::{
+    Operand, PoolValue, Rule, Step,
+    number::Constants,
+    registers::{Assignment, Registers},
+    select::{operand_value, placeholder},
+    test::{SEED, register, selector},
+};
+
+/// The state before an instruction, as far as the rule alone decides it.
+struct Known<'a> {
+    model: &'a TargetModel<'a>,
+    values: Vec<(ArchitecturalRegister, BitWord)>,
+    /// The word near the code that the instruction loads.
+    pool: Option<u32>,
+}
+
+impl Known<'_> {
+    fn get(&self, register: ArchitecturalRegister) -> Option<BitWord> {
+        let known = self.values.iter().find(|(known, _)| *known == register);
+        known.map(|(_, value)| *value)
+    }
+
+    fn set(&mut self, register: ArchitecturalRegister, value: Option<BitWord>) {
+        self.values.retain(|(known, _)| *known != register);
+        self.values.extend(value.map(|value| (register, value)));
+    }
+
+    fn find(&self, wanted: BitWord) -> Result<ArchitecturalRegister, Fault> {
+        let mut registers = self.model.machine.isa.registers.iter();
+        let found = registers.find(|register| selector(**register) == wanted);
+        found.copied().ok_or(Fault::Unmapped)
+    }
+}
+
+impl ReadState for Known<'_> {
+    fn read_register(&self, selector: BitWord) -> Result<BitWord, Fault> {
+        let pc = self.model.machine.isa.pc;
+        // The address of a word near the code is not real, so any PC does.
+        if self.pool.is_some() && selector == self::selector(pc) {
+            return Ok(BitWord::new(0, pc.width.into()));
+        }
+        self.get(self.find(selector)?).ok_or(Fault::Unmapped)
+    }
+
+    fn register_width(&self, selector: BitWord) -> Result<u16, Fault> {
+        Ok(self.find(selector)?.width.into())
+    }
+
+    fn read_byte(&self, address: u128) -> Result<u8, Fault> {
+        let word = self.pool.ok_or(Fault::Unmapped)?;
+        let bytes = match self.model.machine.data_endianness {
+            Endianness::Little => word.to_le_bytes(),
+            Endianness::Big => word.to_be_bytes(),
+        };
+        Ok(bytes[(address % 4) as usize])
+    }
+
+    fn check_store(&self, _: u128) -> Result<(), Fault> {
+        Err(Fault::Unmapped)
+    }
+
+    fn check_access(&self, address: u128, _: u16) -> Result<(), Fault> {
+        match address.is_multiple_of(4) {
+            true => Ok(()),
+            false => Err(Fault::Unmapped),
+        }
+    }
+}
+
+/// The word of an instruction. Only the registers and the numbers that do not
+/// depend on the program are the real ones.
+fn encode(model: &TargetModel, step: &Step, registers: &Assignment) -> Result<u64, String> {
+    let mut values = vec![];
+    for (index, operand) in step.operands.iter().enumerate() {
+        let named = &model.instructions[step.form].operands[index].registers;
+        let value = match operand {
+            Operand::Register { .. } => {
+                let place = operand.register().expect("rules are checked before");
+                let register = register(registers, place);
+                let named = named.iter().find(|(_, r)| *r == register);
+                Some(named.expect("the class has only such registers").0)
+            }
+            Operand::Number(number) | Operand::Named(number) if !number.has_constants() => {
+                operand_value(model, step.form, index, operand, &Constants::new())?
+            }
+            _ => None,
+        };
+        values.push(value.map_or_else(|| placeholder(model, step, index), Ok)?);
+    }
+    model.syntax.forms[step.form].encode(&values)
+}
+
+impl Rule {
+    /// The cycles of its instructions on the default processor, without delay slots.
+    /// A rewrite has no instructions, so it is 0.
+    ///
+    /// If an instruction has a condition, its higher cost counts. If its cost
+    /// depends on a value in a register, the real value counts if the rule itself
+    /// calculates it from numbers. Otherwise the typical one does, also for a
+    /// constant of the program such as `#c`.
+    pub fn cost(&self, model: &TargetModel) -> Result<u32, String> {
+        let mut rng = StdRng::seed_from_u64(SEED);
+        let registers = Registers::new(model, self)?.assign(&mut rng)?;
+        let decoder = model.machine.isa.decode_index();
+        let mut known = Known {
+            model,
+            values: vec![],
+            pool: None,
+        };
+        let mut cycles = 0;
+        for step in self.steps() {
+            let bits = model.syntax.forms[step.form].pattern.len();
+            let word = encode(model, step, &registers)?;
+            let decoded = decoder.decode(&word_to_bits(word.into(), bits));
+            let decoded = decoded.ok_or("one of its instructions cannot be decoded")?;
+            let prepared = PreparedInstruction::for_machine(&decoded, model.machine);
+            let prepared = prepared.map_err(|error| error.to_string())?;
+
+            // The compiler copies old values to the registers of the results first. All
+            // are read before the first copy, because a result can be in the register
+            // of another old value.
+            let (mut copies, mut changed) = (vec![], vec![]);
+            for operand in &step.operands {
+                let Operand::Register { input, output } = operand else {
+                    continue;
+                };
+                let place = operand.register().expect("rules are checked before");
+                if let Some(input) = input {
+                    let value = known.get(register(&registers, input));
+                    copies.push((register(&registers, place), value));
+                }
+                changed.extend(output.as_ref().map(|output| register(&registers, output)));
+            }
+            for (register, value) in copies {
+                known.set(register, value);
+            }
+            let implicit = model.instructions[step.form].implicit.iter();
+            let written = implicit.filter(|(_, access)| access.write != Write::Never);
+            changed.extend(written.map(|(register, _)| *register));
+
+            let expected = prepared.expected_cycles(&known);
+            cycles += expected.map_err(|error| error.to_string())?;
+
+            // If it needs an unknown value, nothing is known about its results.
+            let mut is_known = true;
+            for operand in &step.operands {
+                match operand {
+                    Operand::Pool(PoolValue::Number(number)) if !number.has_constants() => {
+                        known.pool = Some(number.evaluate(&Constants::new())? as u32);
+                    }
+                    Operand::Number(number) | Operand::Named(number) => {
+                        is_known &= !number.has_constants();
+                    }
+                    Operand::Pool(_) | Operand::Symbol { .. } => is_known = false,
+                    Operand::Register { .. } => {}
+                }
+            }
+            let writes = is_known.then(|| prepared.writes(&known).ok()).flatten();
+            known.pool = None;
+            for register in changed {
+                let Some(writes) = &writes else {
+                    known.set(register, None);
+                    continue;
+                };
+                // With a false condition, the old value stays.
+                let mut writes = writes.registers().iter();
+                if let Some((_, value)) = writes.find(|(r, _)| *r == selector(register)) {
+                    known.set(register, Some(*value));
+                }
+            }
+        }
+        Ok(cycles)
+    }
+}
