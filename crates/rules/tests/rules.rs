@@ -1904,7 +1904,17 @@ fn splits_a_file_into_its_rules() {
             ];
             assert_eq!(ends, [true, false], "{part}");
         }
-        assert!(RuleSet::split(model, "select x\n  (add $a $b)").is_err());
+        // Nobody can read the first. The second writes no result.
+        let add =
+            |result: &str| format!("select x\n  (add $a $b)\n  ADD rd={result} ra=$a rb=$b\n");
+        for wrong in [
+            "select x\n  (add $a $b)",
+            &add("$c"),
+            &add("$dst").repeat(2),
+        ] {
+            let error = RuleSet::split(model, wrong).unwrap_err();
+            assert!(matches!(error, NoList::Refused(_)), "{error:?}");
+        }
         assert_eq!(RuleSet::split(model, "; nothing\n").unwrap().len(), 0);
     });
 }
@@ -2196,4 +2206,330 @@ fn shares_only_what_is_used_twice() {
         &[3, 4],
         false,
     );
+}
+
+/// What the only rule in the text costs.
+fn cost(model: &TargetModel, text: &str) -> Result<u32, String> {
+    let rules = RuleSet::parse(model, text).unwrap();
+    let [rule] = &rules.rules[..] else {
+        panic!("{text} is not one rule");
+    };
+    rule.cost(model)
+}
+
+/// The numbers are calculated by hand from the table in docs/instruction-costs.md.
+#[test]
+fn costs_of_rules() {
+    for (instructions, expected) in [
+        ("ADD_R rd=$dst rn=$a rm=$b", 1),
+        // A shift by a register.
+        ("LSL_R rd=$dst rm=$a rs=$b", 2),
+        ("MUL rd=$dst rm=$a rs=$b", 3),
+        ("MOV_I rd=$t imm=1\nMLA rd=$dst rm=$a rs=$b rn=$t", 1 + 4),
+        ("UMULL rdlo=$t rdhi=$dst rm=$a rs=$b", 4),
+        (
+            "LDR_I_PCREL rd=$t offset=pool(7)\nADD_R rd=$dst rn=$a rm=$t",
+            3 + 1,
+        ),
+        // Nobody knows the condition, so the higher cost counts.
+        (
+            "CMP_R rn=$a rm=$b\nMUL_COND rd=$a -> $dst rm=$a rs=$b cond=eq",
+            1 + 3,
+        ),
+    ] {
+        let text = format!("select rule\n(sub $a $b)\n{instructions}");
+        assert_eq!(cost(arm(), &text), Ok(expected), "{text}");
+    }
+    let branch = "select rule\n(branch (eq $a $b) @l)\nCMP_R rn=$a rm=$b\nBEQ target=@l";
+    assert_eq!(cost(arm(), branch), Ok(1 + 3));
+    let rewrite = "rewrite rule\n(sext8 $a)\n(shrs (shl $a 24) 24)";
+    assert_eq!(cost(arm(), rewrite), Ok(0));
+    // The number depends on the program, and this form allows neither 0 nor all ones.
+    let rotated = "select rule\n(add $a #c)\nif c == 4\nADD_IR rd=$dst rn=$a imm=0xefd + c";
+    assert_eq!(cost(arm(), rotated), Ok(1));
+    // The toy ISAs have no processor.
+    let toy = "select rule\n(value @s)\nLUI rd=$high imm=reloc(\"%hi\", @s)\n\
+               ORI rd=$dst ra=$high imm=reloc(\"%lo\", @s)";
+    toymin().with(|model| assert_eq!(cost(model, toy), Ok(2)));
+    // This branch has a delay slot, which does not count.
+    let branch = "select rule\n(branch (eq $a $b) @l)\nCMP ra=$a rb=$b\nBEQ target=@l";
+    toyflags().with(|model| assert_eq!(cost(model, branch), Ok(2)));
+    let all = include_str!("../../../tests/unproved-rules/arm7tdmi.rules");
+    for rule in RuleSet::parse(arm(), all).unwrap().rules {
+        assert!(
+            rule.cost(arm()).is_ok(),
+            "{}: {:?}",
+            rule.name,
+            rule.cost(arm())
+        );
+    }
+}
+
+#[test]
+fn the_cost_of_a_factor_that_the_rule_calculates() {
+    let multiply = "MUL rd=$dst rm=$a rs=$t";
+    let condition = |name| {
+        format!(
+            "MOV_I rd=$s imm=1\nCMP_I rn=$s imm=1\nMOV_I_COND rd=$s -> $t imm=0x10000 cond={name}\n\
+             MUL rd=$u rm=$a rs=$t\nADD_R rd=$dst rn=$u rm=$s"
+        )
+    };
+    for (instructions, expected) in [
+        (format!("MOV_I rd=$t imm=100\n{multiply}"), 1 + 2),
+        // The other factor does not count.
+        ("MOV_I rd=$t imm=100\nMUL rd=$dst rm=$t rs=$a".into(), 1 + 3),
+        (format!("MOV_I rd=$t imm=0x10000\n{multiply}"), 1 + 4),
+        (
+            format!("MOV_I rd=$s imm=1\nLSL_I rd=$t rm=$s amount=24\n{multiply}"),
+            1 + 1 + 5,
+        ),
+        (
+            format!("LDR_I_PCREL rd=$t offset=pool(5)\n{multiply}"),
+            3 + 2,
+        ),
+        (
+            format!("LDR_I_PCREL rd=$t offset=pool(0x12345678)\n{multiply}"),
+            3 + 5,
+        ),
+        // The first one counts ones at the start of the factor, the second does not.
+        (
+            "MVN_I rd=$t imm=0\nSMULL rdlo=$low rdhi=$dst rm=$a rs=$t".into(),
+            1 + 3,
+        ),
+        (
+            "MVN_I rd=$t imm=0\nUMULL rdlo=$low rdhi=$dst rm=$a rs=$t".into(),
+            1 + 6,
+        ),
+        // It depends on `$a`, or on a condition.
+        (
+            format!("MOV_I rd=$s imm=1\nADD_R rd=$t rn=$s rm=$a\n{multiply}"),
+            1 + 1 + 3,
+        ),
+        (
+            format!(
+                "MOV_I rd=$s imm=1\nCMP_I rn=$a imm=0\n\
+                 MOV_I_COND rd=$s -> $t imm=0x10000 cond=eq\n{multiply}"
+            ),
+            1 + 1 + 1 + 3,
+        ),
+        // The compiler knows no constant of the program before it runs.
+        (format!("MOV_I rd=$t imm=c\n{multiply}"), 1 + 3),
+        (
+            format!("LDR_I_PCREL rd=$t offset=pool(c)\n{multiply}"),
+            3 + 3,
+        ),
+        // Here the rule decides the condition too.
+        (condition("eq"), 1 + 1 + 1 + 4 + 1),
+        (condition("ne"), 1 + 1 + 1 + 2 + 1),
+    ] {
+        let text = format!("select rule\n(mul $a #c)\n{instructions}");
+        assert_eq!(cost(arm(), &text), Ok(expected), "{text}");
+    }
+}
+
+/// The names of the rules in the order in which the compiler tries them.
+fn order(model: &TargetModel, text: &str) -> Vec<String> {
+    let rules = RuleSet::parse(model, text).unwrap();
+    let order = rules.by_priority(model).unwrap().into_iter();
+    order.map(|rule| rule.name.clone()).collect()
+}
+
+/// For each criterion, the first rule wins only because of it: the next criterion
+/// says the opposite, and so does the order of the file.
+#[test]
+fn each_criterion_goes_before_the_next_one() {
+    let multiply = "MUL rd=$t rm=$a rs=$b\nADD_R rd=$dst rn=$t rm=$b";
+    let long = "UMULL rdlo=$t rdhi=$dst rm=$a rs=$b";
+    for (criterion, first, second) in [
+        (
+            "operations, constants and symbols",
+            "select first\n(add (add $a $b) $c)\nADD_R rd=$t rn=$a rm=$b\nADD_R rd=$dst rn=$t rm=$c",
+            "select second\n(add $a $a)\nADD_R rd=$dst rn=$a rm=$a",
+        ),
+        (
+            "fixed values and registers",
+            "rewrite first\n(add $a $a)\n(shl $a 1)",
+            "select second\n(add $a $b)\nADD_R rd=$dst rn=$a rm=$b",
+        ),
+        (
+            "no rewrite",
+            "select first\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b",
+            "rewrite second\n(sub $a $b)\n(add $a (sub 0 $b))",
+        ),
+        // 4 cycles and one more register, or 5 cycles.
+        (
+            "cycles",
+            &format!("select first\n(sub $a $b)\n{long}"),
+            &format!(
+                "select second\n(sub $a $b)\n{}\nADD_R rd=$dst rn=$u rm=$b",
+                multiply.replace("$dst", "$u")
+            ),
+        ),
+        // Both need 4 cycles. One has 8 bytes, the other one 4.
+        (
+            "additional registers",
+            &format!("select first\n(sub $a $b)\n{multiply}"),
+            &format!("select second\n(sub $a $b)\n{long}"),
+        ),
+        // Both need 3 cycles and no additional register. One has 8 bytes, the other
+        // one 12.
+        (
+            "bytes",
+            "select first\n(sub $a $b)\nCMP_R rn=$a rm=$b\nLSL_R rd=$dst rm=$a rs=$b",
+            "select second\n(sub $a $b)\nADD_R rd=$t rn=$a rm=$b\nADD_R rd=$u rn=$t rm=$b\n\
+             ADD_R rd=$dst rn=$u rm=$b",
+        ),
+        (
+            "flags",
+            "select first\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b",
+            "select second\n(sub $a $b)\nSUBS_R rd=$dst rn=$a rm=$b",
+        ),
+    ] {
+        let text = format!("{second}\n\n{first}");
+        assert_eq!(order(arm(), &text), ["first", "second"], "{criterion}");
+    }
+    // Nothing else is different.
+    let [one, other] = ["one", "other"]
+        .map(|name| format!("select {name}\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b"));
+    let both = |a, b| order(arm(), &format!("{a}\n\n{b}"));
+    assert_eq!(both(&one, &other), ["one", "other"]);
+    assert_eq!(both(&other, &one), ["other", "one"]);
+}
+
+/// How many registers the only rule in the text needs besides its operands and its
+/// result.
+fn additional(model: &TargetModel, text: &str) -> usize {
+    let rules = RuleSet::parse(model, text).unwrap();
+    let [rule] = &rules.rules[..] else {
+        panic!("{text} is not one rule");
+    };
+    let registers = Registers::new(model, rule).unwrap();
+    registers.additional(model, rule).unwrap()
+}
+
+#[test]
+fn additional_registers_are_those_at_the_same_time() {
+    for (instructions, expected) in [
+        ("dst=a+b", 0),
+        // Each value takes the place of the one before, whatever its name is.
+        ("t=a+a; u=t+t; dst=u+b", 0),
+        // Two values, and then three, at the same time.
+        ("t=a+a; u=b+b; dst=t+u", 1),
+        ("t=a+a; u=b+b; v=a+a; w=t+u; dst=w+v", 2),
+        // Never more than two of the five.
+        ("t=a+a; u=b+b; v=t+u; w=a+a; x=w+w; dst=v+x", 1),
+        // The result is there already when `$t` is written.
+        ("UMULL rdlo=$t rdhi=$dst rm=$a rs=$b", 1),
+        // `rd` must not be `rm`, but it can be `rs`.
+        ("t=a+a; MUL rd=$dst rm=$t rs=$b", 1),
+        ("t=a+a; MUL rd=$dst rm=$b rs=$t", 0),
+        // `$v` can only take the place of `$t`, so `$t` must leave the result's to
+        // `$u`.
+        ("t=a+a; u=b+b; v=t+b; MUL rd=$dst rm=$v rs=$u", 1),
+        // In a pseudo-instruction, LLVM reserves one for each value, except if the
+        // result replaces it in the same operand.
+        ("t=a+a; CMP_R rn=$t rm=$b; ADC_R rd=$dst rn=$t rm=$b", 1),
+        (
+            "t=a+a; u=t+t; CMP_R rn=$u rm=$b; ADC_R rd=$dst rn=$u rm=$b",
+            2,
+        ),
+        // The old value is in the register of the result before `$t` is read.
+        (
+            "t=a+a; u=b+b; CMP_R rn=$a rm=$b; ADD_R_COND rd=$u -> $dst rn=$t rm=$b cond=eq",
+            1,
+        ),
+        (
+            "t=a+a; CMP_R rn=$a rm=$b; ADD_R_COND rd=$a -> $dst rn=$t rm=$b cond=eq",
+            1,
+        ),
+        (
+            "t=a+a; CMP_R rn=$a rm=$b; ADD_R_COND rd=$t -> $dst rn=$a rm=$b cond=eq",
+            0,
+        ),
+        // Flags do not count.
+        ("SUBS_R rd=$dst rn=$a rm=$b", 0),
+    ] {
+        let mut text = String::from("select rule\n(sub $a $b)");
+        for instruction in instructions.split("; ") {
+            text += "\n";
+            // `t=a+b` is short for an addition of registers.
+            text += &match instruction.split(['=', '+']).collect::<Vec<_>>()[..] {
+                [sum, a, b] if !instruction.contains(' ') => {
+                    format!("ADD_R rd=${sum} rn=${a} rm=${b}")
+                }
+                _ => instruction.into(),
+            };
+        }
+        assert_eq!(additional(arm(), &text), expected, "{text}");
+    }
+    // Without a result, or with one in a fixed register that does not count.
+    let store = "select rule\n(store32 $a $b)\nMOV_R rd=$t rm=$a\nSTR_I rd=$t rn=$b offset=0";
+    assert_eq!(additional(arm(), store), 1);
+    let copy = |into| {
+        format!("select rule\n(copy $a) -> {into}\nMOV_R rd=$t rm=$a\nMOV_R rd={into} rm=$t")
+    };
+    // LLVM gives a value the return address's register, and never the stack pointer.
+    assert_eq!(additional(arm(), &copy("lr")), 0);
+    assert_eq!(additional(arm(), &copy("sp")), 1);
+    // `SETLR` overwrites a register that it does not name. That counts, but only
+    // once, and also if a value needs no additional register.
+    for (instructions, expected) in [
+        ("SETLR rs=$a\nMOV rd=$dst rs=$a", 1),
+        ("SETLR rs=$a\nSETLR rs=$a\nMOVLR rd=$dst", 1),
+        ("MOV rd=$t rs=$a\nSETLR rs=$t\nMOV rd=$dst rs=$t", 1),
+        // Without `SETLR`. `$a` is copied to the register of the result before `$t` is
+        // read, so `$t` cannot be there.
+        ("MOV rd=$t rs=$a\nSUB rd=$a -> $dst rs=$t", 1),
+        ("MOV rd=$t rs=$a\nSUB rd=$t -> $dst rs=$a", 0),
+        (
+            "MOV rd=$t rs=$a\nMOV rd=$u rs=$a\nSETLR rs=$t\nADD rd=$u -> $dst rs=$t",
+            2,
+        ),
+    ] {
+        let text = format!("select rule\n(copy $a)\n{instructions}");
+        toyshort().with(|model| assert_eq!(additional(model, &text), expected, "{text}"));
+    }
+    // Nothing is overwritten.
+    let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let zero = "select rule\n(copy $a)\nADD rd=x0 rs1=$a rs2=$a\nADD rd=$dst rs1=$a rs2=x0";
+    riscv.with(|model| assert_eq!(additional(model, zero), 0));
+}
+
+/// Each value that takes the place of the one before could be in several registers.
+/// Trying all of these ways would take years.
+#[test]
+fn many_values_take_no_time() {
+    let mut text = String::from("select rule\n(sub $a $b)\nADD_R rd=$t0 rn=$a rm=$a\n");
+    for index in 1..30 {
+        let old = index - 1;
+        text += &format!("ADD_R rd=$t{index} rn=$t{old} rm=$t{old}\n");
+    }
+    // Then five at the same time.
+    for index in 0..5 {
+        text += &format!("ADD_R rd=$u{index} rn=$a rm=$t29\n");
+    }
+    text += "ADD_R rd=$v0 rn=$u4 rm=$u0\nADD_R rd=$v1 rn=$v0 rm=$u1\n\
+             ADD_R rd=$v2 rn=$v1 rm=$u2\nADD_R rd=$dst rn=$v2 rm=$u3";
+    assert_eq!(additional(arm(), &text), 4, "{text}");
+}
+
+/// If an instruction replaces two values, the first result can be in the register
+/// of the second old value. The cost must not depend on that random choice, which
+/// more instructions in front change.
+#[test]
+fn the_cost_when_two_results_cross() {
+    for others in 0..40 {
+        let other = |index| format!("MOV_I rd=$other{index} imm=0\n");
+        let others_first: String = (0..others).map(other).collect();
+        // The upper half is large, and the lower one small.
+        let text = format!(
+            "select rule\n(mul $a $b)\n{others_first}MOV_I rd=$one imm=1\nMOV_I rd=$x imm=1\n\
+             MOV_I rd=$y imm=0x1000000\nUMLAL rdlo=$x -> $low rdhi=$y -> $high rm=$one rs=$one\n"
+        );
+        for (factor, expected) in [("low", 1 + 1), ("high", 1 + 4)] {
+            let text = format!("{text}MUL rd=$dst rm=$a rs=${factor}");
+            let expected = others + 3 + 4 + expected;
+            assert_eq!(cost(arm(), &text), Ok(expected), "{text}");
+        }
+    }
 }

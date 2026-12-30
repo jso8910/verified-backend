@@ -19,7 +19,7 @@ use isa_spec::{
     semantic_matching::MachineState,
 };
 use model::{Base, TargetModel};
-use prover::{Answer, NEVER, contradiction, decide, prove};
+use prover::{Answer, Method, NEVER, contradiction, decide, prove, solve_with};
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
     Action, Place, RESULT, Rule, RuleSet,
@@ -928,9 +928,13 @@ fn the_result_decides_where_another_value_is() {
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let decision = |text: &str| {
         let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
-        let decision = decide(&model, rule, LIMIT).unwrap();
+        let decision = decide(&model, rule, None, LIMIT).unwrap();
         assert_eq!(decision.answer, Answer::Proved, "{text}");
-        decision.stack_pointer
+        decision.stack_pointer.map(|(answer, times)| {
+            // Random inputs alone never say yes.
+            assert_eq!(answer == Answer::Proved, times.bits.is_some(), "{text}");
+            answer
+        })
     };
     let replaced = |old: &str, sum: &str| {
         format!(
@@ -1048,7 +1052,7 @@ fn a_result_stays_out_of_a_stack_pointer_that_an_operand_reads() {
             assert!(choice[RESULT] != sp || is_there(&old), "{text}: {choice:?}");
         }
         // This fails if the tester contradicts the proof.
-        let answer = decide(&model, rule, LIMIT).expect(&text).answer;
+        let answer = decide(&model, rule, None, LIMIT).expect(&text).answer;
         assert_eq!(answer, Answer::Proved, "{text}");
     }
     passes(arm(true), &combined("$t rn=$w\n MOV_R rd=$dst rm=$t"));
@@ -1089,9 +1093,9 @@ fn a_mark_needs_an_answer() {
     let text = "select copy\n (copy $a)\n ORI rd=$t ra=$a imm=0\n \
                 ADD rd=$t -> $dst ra=$a rb=$a\n";
     let mut set = RuleSet::parse(&model, text).unwrap();
-    let there = prover::stack_pointer(&model, &set.rules[0], LIMIT);
+    let there = prover::stack_pointer(&model, &set.rules[0], None, LIMIT);
     assert!(
-        matches!(there, Ok(Some(Answer::Unsupported(_)))),
+        matches!(there, Ok(Some((Answer::Unsupported(_), _)))),
         "{there:?}"
     );
     prover::mark(&model, &mut set, LIMIT).unwrap();
@@ -1104,7 +1108,10 @@ fn the_question_is_about_the_result() {
     let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let rule = |text: &str| RuleSet::parse(&model, text).unwrap().rules.remove(0);
-    let ask = |rule: &Rule| prover::stack_pointer(&model, rule, LIMIT);
+    let ask = |rule: &Rule| {
+        let answer = prover::stack_pointer(&model, rule, None, LIMIT)?;
+        Ok::<_, String>(answer.map(|(answer, _)| answer))
+    };
 
     // The copy of `$a` is an unsafe step, unless `$a` is in the stack pointer already.
     let mut sum = rule(
@@ -1474,6 +1481,194 @@ fn divisions_by_undefined_numbers() {
     );
 }
 
+/// The prover knows that `a = (a / b) * b + a % b`. It must use this for the same
+/// numbers, the same signs and no division by 0.
+#[test]
+fn remainders_from_divisions() {
+    let rewrite = |pattern: &str, replacement: &str, signs: [&str; 2]| {
+        let [same, other] = signs;
+        let text = format!("rewrite rule\n {pattern}\n {replacement}");
+        let text = text.replace("other_div ", &format!("div{other} "));
+        let text = text.replace("other_rem ", &format!("rem{other} "));
+        let text = text.replace("div ", &format!("div{same} "));
+        text.replace("rem ", &format!("rem{same} "))
+    };
+    let signs = [["u", "s"], ["s", "u"]];
+    // `$b` is never 0 or -1 here.
+    let odd = "(or (and $b 0xffff) 1)";
+    let right = [
+        ("(rem $a $b)", "(sub $a (mul (div $a $b) $b))"),
+        ("(rem $a $b)", "(sub $a (mul $b (div $a $b)))"),
+        ("(rem $a #c)", "(sub $a (mul (div $a #c) #c))"),
+        ("(sub $a (mul (div $a $b) $b))", "(rem $a $b)"),
+        ("(mul (div $a $b) $b)", "(sub $a (rem $a $b))"),
+        (
+            "(or $a (and $b 0))",
+            "(add (mul (div $a ODD) ODD) (rem $a ODD))",
+        ),
+    ];
+    for (pattern, replacement) in right {
+        for signs in signs {
+            let replacement = replacement.replace("ODD", odd);
+            passes(toymin(), &rewrite(pattern, &replacement, signs));
+        }
+    }
+    // Each division has a fact of its own.
+    let two = rewrite(
+        "(add (rem $a $b) (rem $c $d))",
+        "(add (sub $a (mul (div $a $b) $b)) (sub $c (mul (div $c $d) $d)))",
+        ["u", "s"],
+    );
+    passes(toymin(), &two);
+    let wrong = [
+        // Another operand in the product or the difference
+        ("(rem $a $b)", "(sub $a (mul (div $a $b) $a))"),
+        ("(rem $a $b)", "(sub $b (mul (div $a $b) $b))"),
+        ("(rem $a $b)", "(sub (mul (div $a $b) $b) $a)"),
+        // Another division
+        ("(rem $a $b)", "(sub $a (mul (other_div $a $b) $b))"),
+        ("(rem $a $b)", "(sub $a (mul (div $b $a) $b))"),
+        ("(rem $a $b)", "(sub $a (mul (div $a (or $b 1)) (or $b 1)))"),
+        (
+            "(or (rem $a $c) (and $b 0))",
+            "(sub $a (mul (div $a $b) $b))",
+        ),
+        ("(rem $a #c)", "(sub $a (mul (div $a #c) #(c + 1)))"),
+        // Another operation
+        ("(rem $a $b)", "(add $a (mul (div $a $b) $b))"),
+        ("(rem $a $b)", "(sub $a (div $a $b))"),
+        ("(rem $a $b)", "(other_rem $a $b)"),
+        // The pattern is defined if `$b` is 0. The fact would be about the right
+        // numbers.
+        (
+            "(or $a (and $b 0))",
+            "(add (mul (div $a $b) $b) (rem $a $b))",
+        ),
+        // The quotient is of other numbers than the remainder.
+        (
+            "(or $a (and $b 0))",
+            "(add (mul (div $a ODD) $b) (rem $a ODD))",
+        ),
+        (
+            "(or $a (and $b 0))",
+            "(add (mul (div $a ODD) ODD) (other_rem $a ODD))",
+        ),
+    ];
+    for (pattern, replacement) in wrong {
+        for signs in signs {
+            let replacement = replacement.replace("ODD", odd);
+            fails(toymin(), &rewrite(pattern, &replacement, signs), "for ");
+        }
+    }
+    // The remainder has the sign of the dividend, and not that of the divisor.
+    let negative = "(lts (xor $a $b) 0)";
+    for (right, flipped) in [
+        ("(rems $a $b)", "(sub 0 (rems $a $b))"),
+        (
+            "(sub $a (mul (divs $a $b) $b))",
+            "(sub (mul (divs $a $b) $b) $a)",
+        ),
+    ] {
+        let rule = format!("rewrite wrong\n (rems $a $b)\n (select {negative} {flipped} {right})");
+        fails(toymin(), &rule, "for ");
+    }
+
+    // Each is wrong for a single number, which random inputs do not find. The
+    // solver may need long for the example, but must never call it proved.
+    let [a, b] = [
+        "(select (eq $a 0x12345678) 0 $a)",
+        "(select (eq $b 0x7654321) 8 $b)",
+    ];
+    for (pattern, replacement) in [
+        ("(rem $a $b)", "(sub $a (mul (div $a $b) B))"),
+        ("(rem $a $b)", "(sub A (mul (div $a $b) $b))"),
+        ("(rem $a $b)", "(sub $a (mul (div A $b) $b))"),
+        (
+            "(rem $a #c)",
+            "(sub $a (mul (div $a #c) #(c + (c == 0x7654321))))",
+        ),
+    ] {
+        for signs in signs {
+            let replacement = replacement.replace('A', a).replace('B', b);
+            let text = rewrite(pattern, &replacement, signs);
+            let answer = toymin().with(|model| {
+                let set = RuleSet::parse(model, &text).unwrap();
+                prove(model, &set.rules[0], Duration::from_secs(3))
+            });
+            let is_open = matches!(answer, Ok(Answer::Wrong(_) | Answer::Unknown(_)));
+            assert!(is_open, "{answer:?} for {text}");
+        }
+    }
+}
+
+/// The same with instructions. Their operands are values in registers.
+#[test]
+fn remainders_from_division_instructions() {
+    let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let single = |divide: &str, instruction: &str| {
+        format!(
+            "select rule\n (sub $a (mul ({divide} $a $b) $b))\n \
+             {instruction} rd=$dst rs1=$a rs2=$b"
+        )
+    };
+    passes(riscv(), &single("divu", "REMU"));
+    passes(riscv(), &single("divs", "REM"));
+    fails(riscv(), &single("divs", "REMU"), "instead of");
+    fails(riscv(), &single("divu", "REM"), "instead of");
+    fails(riscv(), &single("divu", "DIVU"), "instead of");
+
+    for [divide, factor, subtract] in [
+        ["DIV", "$b", "SUB"],
+        ["REMU", "$b", "SUB"],
+        ["DIVU", "$a", "SUB"],
+        ["DIVU", "$q", "SUB"],
+        ["DIVU", "$b", "ADD"],
+    ] {
+        let wrong = format!(
+            "select wrong\n (remu $a $b)\n {divide} rd=$q rs1=$a rs2=$b\n \
+             MUL rd=$p rs1=$q rs2={factor}\n {subtract} rd=$dst rs1=$a rs2=$p"
+        );
+        fails(riscv(), &wrong, "instead of");
+    }
+}
+
+/// Knowing the fact about division does not hide what depends on the choice of
+/// registers.
+#[test]
+fn remainders_in_shared_registers() {
+    let right = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let unless_same = |[x, y]: [&str; 2]| {
+        let (mut machine, abi) = right();
+        let effects = &mut instruction(&mut machine, "remu").effects;
+        let [Effect::WriteRegister { value, .. }] = &mut effects[..] else {
+            panic!("it only writes its result");
+        };
+        let same = equal(number_of(x), number_of(y));
+        *value = select(same, not_expr(value.clone()), value.clone());
+        (machine, abi)
+    };
+    let one_step = "select one_step\n (sub $a (mul (divu $a $b) $b))\n REMU rd=$dst rs1=$a rs2=$b";
+    let two_steps = "select two_steps\n \
+                     (sub (add $a 1) (mul (divu (add $a 1) $b) $b))\n \
+                     ADDI rd=$t rs1=$a imm=1\n REMU rd=$dst rs1=$t rs2=$b";
+    for (fields, places) in [
+        (["rd", "rs1"], ["$a in", "$dst in"]),
+        (["rd", "rs2"], ["$b in", "$dst in"]),
+        (["rs1", "rs2"], ["$a in", "$b in"]),
+    ] {
+        is_wrong(answer(unless_same(fields), one_step), &places);
+        // Here, `$t` and `$b` can only share a register in the second way of choosing,
+        // and the solver does not find equal values for them in time.
+        if fields != ["rs1", "rs2"] {
+            let places = places.map(|place| place.replace("$a", "$t"));
+            let places = places.each_ref().map(String::as_str);
+            is_wrong(answer(unless_same(fields), two_steps), &places);
+        }
+    }
+    passes(right(), one_step);
+    passes(right(), two_steps);
+}
+
 /// Every instruction here does what the rule needs and one thing more. The model
 /// says nothing about it, as if the model had a mistake. Without that, most of
 /// these are refused before the proof.
@@ -1714,6 +1909,89 @@ fn a_timeout_is_not_a_proof() {
     });
 }
 
+/// Whole numbers get what bits leave open, and nothing else.
+#[test]
+fn whole_numbers_come_after_bits() {
+    let limit = Duration::from_secs(2);
+    let ask = |rule: &str, method| {
+        // Whole numbers alone take below a second, but a busy computer needs longer.
+        let limit = match method {
+            Some(Method::WholeNumbers) => Duration::from_secs(20),
+            _ => limit,
+        };
+        toymin().with(|model| {
+            let set = RuleSet::parse(model, rule).unwrap();
+            solve_with(model, &set.rules[0], About::Rule, method, limit).unwrap()
+        })
+    };
+    let rewrite = |pattern: &str, replacement: &str| {
+        format!("rewrite rule\n (divu {pattern})\n ({replacement})")
+    };
+    let [bits, whole] = [Method::Bits, Method::WholeNumbers].map(Some);
+
+    let right = rewrite("$a $b", "divu (sub $a (remu $a $b)) $b");
+    let (answer, times) = ask(&right, None);
+    assert_eq!(answer, Answer::Proved);
+    assert!(times.bits.unwrap() > limit / 2 && times.whole_numbers.is_some());
+    let (answer, times) = ask(&right, bits);
+    assert!(matches!(answer, Answer::Unknown(_)), "{answer:?}");
+    assert_eq!(times.whole_numbers, None);
+    let (answer, times) = ask(&right, whole);
+    assert_eq!((answer, times.bits), (Answer::Proved, None));
+
+    // Bits need no help here.
+    let (answer, times) = ask("rewrite easy\n (add $a $b)\n (add $b $a)", None);
+    assert_eq!((answer, times.whole_numbers), (Answer::Proved, None));
+
+    // The second and third are only wrong if a product wraps around.
+    for (pattern, replacement) in [
+        ("$a $b", "divu (add $a (remu $a $b)) $b"),
+        ("(mul $a $b) $b", "sub (add $a $b) $b"),
+        ("(divu $a $b) $c", "divu $a (mul $b $c)"),
+    ] {
+        let (answer, _) = ask(&rewrite(pattern, replacement), whole);
+        is_wrong(Ok(answer), &["$a = 0x", "$b = 0x"]);
+    }
+
+    // Also with numbers, and with the result of a comparison. No random inputs run
+    // here, so whole numbers alone find each mistake.
+    for (pattern, right, wrong) in [
+        (
+            "divu (divu $a $b) $c",
+            "divu (divu $a $c) $b",
+            "divu (divu $a $c) $c",
+        ),
+        ("divu (divu $a 100) 10", "divu $a 1000", "divu $a 1001"),
+        (
+            "divu (divu $a $b) 3",
+            "divu (divu $a 3) $b",
+            "divu (divu $a 4) $b",
+        ),
+        (
+            "ltu (remu $a $b) (divu (divu $a $b) $c)",
+            "ltu (remu $a $b) (divu (divu $a $c) $b)",
+            "ltu (divu (divu $a $c) $b) (remu $a $b)",
+        ),
+    ] {
+        let rule = |replacement| format!("rewrite rule\n ({pattern})\n ({replacement})");
+        // The proof with a comparison takes the longest, so it gets the longer limit.
+        let methods = match pattern.starts_with("ltu") {
+            true => &[whole][..],
+            false => &[None, whole],
+        };
+        for method in methods {
+            assert_eq!(ask(&rule(right), *method).0, Answer::Proved, "{pattern}");
+            is_wrong(Ok(ask(&rule(wrong), *method).0), &["$a = 0x"]);
+        }
+    }
+
+    // The answer names an operation that is missing, and bits do not step in.
+    let (answer, times) = ask("rewrite and\n (and $a $b)\n (and $b $a)", whole);
+    let reason = "whole numbers do not know `And`";
+    assert_eq!(answer, Answer::Unknown(reason.into()));
+    assert_eq!(times, Default::default());
+}
+
 /// A counterexample names every input and what each side gave.
 #[test]
 fn counterexamples_are_complete() {
@@ -1890,7 +2168,7 @@ fn random_inputs_come_first() {
             assert_eq!(tested, test(model, rule, RUNS));
             let hurried = test_within(model, rule, About::Rule, RUNS, Duration::ZERO);
             assert_eq!(hurried, Err(Failure::Timeout(Inputs::default())));
-            let decision = decide(model, rule, limit).unwrap();
+            let decision = decide(model, rule, None, limit).unwrap();
             // The second is over early on a busy computer.
             if let Ok(_) | Err(Failure::Example(_)) = decision.tested {
                 assert_eq!(decision.tested, tested);

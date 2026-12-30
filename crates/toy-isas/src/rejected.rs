@@ -7,8 +7,8 @@ use isa_abi::{
 };
 use isa_spec::{
     instruction_semantics::{
-        Effect, Expr, OperandRef, Register, RegisterRef, add, constant, extract, fixed_register,
-        read_fixed_register,
+        Effect, Expr, OperandRef, Register, RegisterRef, add, constant, derived_value, extract,
+        fixed_register, read_fixed_register,
     },
     isa_specification::{Instruction, InstructionField, StackDirection, and, field_in},
     machine::Machine,
@@ -203,4 +203,16 @@ fn wide_registers(machine: &mut Machine, abi: &mut Abi) {
     }
     abi.data.pointer = Layout::natural(8);
     abi.data.long = Layout::natural(8);
+}
+
+/// The same instruction, but nobody can say when it writes its registers, because a
+/// value for this is missing.
+pub fn with_unknown_guards(instruction: &Instruction) -> Instruction {
+    let mut instruction = instruction.clone();
+    for effect in &mut instruction.effects {
+        if let Effect::WriteRegister { guard, .. } = effect {
+            *guard = derived_value("missing");
+        }
+    }
+    instruction
 }

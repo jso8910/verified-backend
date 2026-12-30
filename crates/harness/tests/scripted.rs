@@ -125,7 +125,7 @@ fn assign_all(run: &Run, agent: &str) {
 /// Asks the prover itself, and not the run.
 fn assert_only_proved(model: Target, run: &Run) {
     for rule in RuleSet::parse(model, &run.rules().unwrap()).unwrap().rules {
-        let decision = prover::decide(model, &rule, LIMIT).unwrap();
+        let decision = prover::decide(model, &rule, None, LIMIT).unwrap();
         assert_eq!(decision.answer, prover::Answer::Proved, "{}", rule.name);
     }
 }
@@ -971,6 +971,41 @@ fn a_run_that_was_killed_while_it_ended_accepts_no_change() {
     run.finish(&folder.join("rules")).unwrap();
 }
 
+/// The order of the rules needs the cost and the registers of each one, which can fail.
+/// That refuses only this submission.
+#[test]
+fn a_rule_without_a_place_in_the_order_is_refused() {
+    let folder = folder("no-order");
+    let run = start_alone(model("toyshort"), &folder);
+    // More values at the same time than there are registers.
+    let values = 0..12;
+    let copies: String = values
+        .clone()
+        .map(|index| format!("  MOV rd=$t{index} rs=$a\n"))
+        .collect();
+    let sums: String = values
+        .map(|index| format!("  ADD rd=$s{index} -> $s{} rs=$t{index}\n", index + 1))
+        .collect();
+    let rule = format!(
+        "select too_many\n  (copy $a)\n{copies}  MOV rd=$s0 rs=$a\n{sums}  MOV rd=$dst rs=$a"
+    );
+    let submission = json!({ "rules": rule });
+    let error = run.call_json("a", "submit_rule", &submission).unwrap_err();
+    assert!(
+        error.contains("rule `too_many`: there are too few registers"),
+        "{error}"
+    );
+    assert!(error.contains("Nothing was changed"), "{error}");
+    assert_eq!(reasons(&folder), [Reason::RuleSet]);
+    // Everybody can go on.
+    add(
+        &run,
+        "a",
+        &["select copy\n  (copy $a)\n  MOV rd=$dst rs=$a"],
+    );
+    assert_eq!(names(&run), ["copy"]);
+}
+
 /// Only another version of the tool, or somebody who changes the log, can cause this.
 #[test]
 fn a_run_with_refused_rules_does_not_continue() {
@@ -1147,7 +1182,8 @@ fn a_run_continues_after_it_was_killed() {
     let run = start_alone(model, &folder);
     let mut before = names(&run);
     drop(run);
-    for more in [1, 700, 5000, 20_000, 33_333] {
+    // The first answer has about 36,000 bytes. Only the last one is after it.
+    for more in [1, 700, 5000, 20_000, 33_333, 45_000] {
         let size = || fs::metadata(log(&folder)).unwrap().len();
         let enough = size() + more;
         let mut child = Command::new(env::current_exe().unwrap())

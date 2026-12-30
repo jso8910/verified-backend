@@ -457,9 +457,15 @@ enum NoAnswer {
     Error(ClaimError),
 }
 
+/// A register's number, which finds the register in a machine state.
+pub fn selector(register: ArchitecturalRegister) -> BitWord {
+    BitWord::new(register.identifier.into(), register.identifier_width.into())
+}
+
 /// A register's number as a constant.
 pub fn number(register: ArchitecturalRegister) -> Expr {
-    constant(register.identifier.into(), register.identifier_width.into())
+    let BitWord { value, width } = selector(register);
+    constant(value, width)
 }
 
 #[cfg(test)]

@@ -1,0 +1,13 @@
+[package]
+name = "source-hash"
+description = "A hash of source files, for results that depend on the code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2.workspace = true

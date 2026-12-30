@@ -26,7 +26,7 @@ pub mod conditions {
 /// Registers and addresses in expressions.
 pub mod places {
     pub use crate::{
-        context::{number, same_number},
+        context::{number, same_number, selector},
         form::offset,
         instruction::is_multiple,
     };
@@ -41,7 +41,7 @@ use isa_spec::{
     syntax::{AsmForm, ResolvedSyntax},
 };
 
-pub use accesses::{refusal as lost_access, refuse_lost_access};
+pub use accesses::{find_lost_access, refusal as lost_access};
 pub use context::{QUESTION_LIMIT, no_answer};
 pub use form::encodable;
 pub use relocation::Relocated;

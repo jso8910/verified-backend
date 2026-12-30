@@ -2,12 +2,12 @@
 //! runs of the real instructions.
 mod common;
 
-use std::{collections::HashMap, thread, time::Duration};
+use std::{cell::Cell, collections::HashMap, thread, time::Duration};
 
 use common::{Before, Checker, Step, TestState, form_index, toys::*};
 use isa_abi::Abi;
 use isa_spec::{
-    claim::{Reason, Unknown},
+    claim::{Answer, Claim, Reason, Unknown},
     evaluator::{ReadState, evaluate_with_endianness},
     instruction_semantics::*,
     machine::{Endianness, Machine},
@@ -526,6 +526,151 @@ fn a_broken_requirement_is_never_a_proof() {
     let contradiction = [assumption[0].clone(), equal(start, constant(1, 32))];
     let verdict = prove(&semantics, &[&sequence], &contradiction, &conclusion);
     assert_eq!(verdict, Verdict::Contradiction);
+}
+
+/// The fact is about the state before, and the claim about what four instructions
+/// calculate from it.
+#[test]
+fn a_fact_relates_products() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let [a, b] = [1, 2].map(|number| value(&mut sequence, &x(number)));
+    for (name, operands) in [
+        ("DIVU", [3, 1, 2]),
+        ("REMU", [4, 1, 2]),
+        ("MUL", [5, 2, 3]),
+        ("ADD", [6, 5, 4]),
+    ] {
+        push(&model, &mut sequence, name, &operands.map(x));
+    }
+    let [quotient, sum] = [3, 6].map(|number| value(&mut sequence, &x(number)));
+    let about = |quotient: Expr| {
+        let remainder = unsigned_remainder(a.clone(), b.clone());
+        equal(a.clone(), add(mul(quotient, b.clone()), remainder))
+    };
+    // With a divisor of 0, the quotient is multiplied by 0, so this is always true.
+    let fact = [about(unsigned_divide(a.clone(), b.clone()))];
+    let ask = |assumptions: &[Expr], facts: &[Expr], conclusion: &Expr| {
+        let limit = Duration::from_secs(5);
+        let nothing_more = |_: &Claim| Ok(None);
+        semantics.prove_with(
+            &[&sequence],
+            assumptions,
+            facts,
+            conclusion,
+            limit,
+            &nothing_more,
+        )
+    };
+    let is_a = |value: &Expr| equal(value.clone(), a.clone());
+    let is_divisor = |value| equal(b.clone(), constant(value, 32));
+    assert_eq!(ask(&[], &fact, &is_a(&sum)), Ok(Verdict::Proved));
+    // The same fact shows nothing else.
+    let verdict = ask(&[], &fact, &is_a(&quotient)).unwrap();
+    assert!(is_refuted(&verdict), "{verdict:?}");
+
+    // A contradiction stays one, also if only the real quotient shows it.
+    let verdict = ask(&[is_divisor(1), is_divisor(2)], &fact, &is_a(&sum));
+    assert_eq!(verdict, Ok(Verdict::Contradiction));
+    let real = unsigned_divide(a.clone(), b.clone());
+    let impossible = [is_divisor(1), differ(&real, &a)];
+    let verdict = ask(&impossible, &fact, &is_a(&sum));
+    assert_eq!(verdict, Ok(Verdict::Contradiction));
+
+    // Like an assumption, a fact cannot be about what an instruction calculates.
+    let error = ask(&[], &[about(quotient)], &is_a(&sum)).unwrap_err();
+    assert!(error.contains("that an instruction calculates"), "{error}");
+
+    // A contradiction can also be about the register that a quotient is put in: with a
+    // divisor of 1, two different values would have to be in one register.
+    let mut sequence = semantics.sequence();
+    let [a, b, other, address] = [1, 2, 5, 6].map(|number| value(&mut sequence, &x(number)));
+    push(&model, &mut sequence, "DIVU", &[3, 1, 2].map(x));
+    let quotient = value(&mut sequence, &x(3));
+    let placed = [(x(7), quotient.clone()), (x(7), other.clone())];
+    sequence.place(&address, &placed).unwrap();
+    let conclusion = equal(mul(quotient.clone(), b.clone()), mul(b.clone(), quotient));
+    let impossible = [equal(b, constant(1, 32)), differ(&other, &a)];
+    for (assumptions, verdict) in [
+        (&impossible[..1], Verdict::Proved),
+        (&impossible, Verdict::Contradiction),
+    ] {
+        let actual = prove(&semantics, &[&sequence], assumptions, &conclusion);
+        assert_eq!(actual, verdict);
+    }
+}
+
+/// Without any time, every question is for the other solver. If that one is Z3 with
+/// bits again, the verdict must be the same.
+#[test]
+fn another_solver_gets_the_same_questions() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let start = value(&mut sequence, &x(6));
+    push(&model, &mut sequence, "SW", &[x(6), constant(0, 12), x(6)]);
+    push(&model, &mut sequence, "LW", &[x(7), constant(0, 12), x(6)]);
+    push(&model, &mut sequence, "MUL", &[x(8), x(6), x(7)]);
+    let product = value(&mut sequence, &x(8));
+    let square = equal(product.clone(), mul(start.clone(), start.clone()));
+    let is_zero = equal(product, constant(0, 32));
+    let aligned = is_aligned(start.clone());
+    let impossible = [aligned.clone(), equal(start, constant(1, 32))];
+
+    // The address of the load is only aligned because of what is placed later. That must
+    // not help to show it.
+    let mut placed_later = semantics.sequence();
+    let [first, address] = [6, 9].map(|number| value(&mut placed_later, &x(number)));
+    push(
+        &model,
+        &mut placed_later,
+        "LW",
+        &[x(7), constant(0, 12), x(6)],
+    );
+    let placed = [(x(8), first.clone()), (x(8), constant(8, 32))];
+    placed_later.place(&address, &placed).unwrap();
+    let is_8 = equal(first, constant(8, 32));
+
+    let mut counts = vec![];
+    for (sequence, assumptions, conclusion) in [
+        (&sequence, &impossible[..1], square.clone()),
+        (
+            &sequence,
+            &impossible[..1],
+            and_expr(square.clone(), is_zero),
+        ),
+        (&sequence, &[], square.clone()),
+        (&sequence, &impossible, square.clone()),
+        (&placed_later, &[], is_8),
+    ] {
+        let expected = prove(&semantics, &[sequence], assumptions, &conclusion);
+        let is_broken = matches!(expected, Verdict::Broken { .. });
+        assert_eq!(is_broken, assumptions.is_empty(), "{expected:?}");
+        let count = Cell::new(0);
+        let ask = |answer: &dyn Fn(&Claim) -> Option<Answer>| {
+            let answer = |claim: &Claim| {
+                count.set(count.get() + 1);
+                Ok(answer(claim))
+            };
+            let zero = Duration::ZERO;
+            let sequences = [sequence];
+            semantics.prove_with(&sequences, assumptions, &[], &conclusion, zero, &answer)
+        };
+        let verdict = ask(&|claim| Some(claim.check(LIMIT).unwrap())).unwrap();
+        // The examples can differ.
+        let kind = std::mem::discriminant;
+        assert_eq!(kind(&verdict), kind(&expected), "{verdict:?} {expected:?}");
+        counts.push(count.take());
+        // One open question is enough for no proof.
+        let verdict = ask(&|_| None).unwrap();
+        assert!(matches!(verdict, Verdict::Unknown { .. }), "{verdict:?}");
+        assert_eq!(count.get(), 1);
+    }
+    // Two requirements, and then each part of the conclusion, until one fails.
+    assert_eq!(counts, [3, 4, 1, 1, 1]);
 }
 
 /// Requirements of a sequence that is not in the list are not shown. This must
