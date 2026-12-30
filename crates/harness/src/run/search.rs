@@ -35,7 +35,7 @@ use crate::{
         milliseconds,
     },
     proved::{
-        Marked, NotAgain, NotChanged, NotProved, ProvedRule, mark_longer, prove, prove_longer,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, mark_longer, prove, prove_found,
         unproved,
     },
     review::{objections, review},
@@ -309,7 +309,8 @@ impl<'m> Run<'m> {
     }
 
     /// The inner error is why the rule is left out. The outer one ends the search. Both
-    /// questions get more time if the first answer is late (Q274).
+    /// questions get more time if the first answer is late (Q274), and the proof also gets
+    /// more tries after an error of the tool (Q279).
     fn prove_one(
         &self,
         text: &str,
@@ -330,7 +331,7 @@ impl<'m> Run<'m> {
             Err(why) => return Ok(Err(why.to_string())),
         };
         let limit = self.settings.proof_limit;
-        let prove = |_| Ok(prove_longer(limit, |limit| prove(&marked, limit)));
+        let prove = |_| Ok(prove_found(limit, |limit| prove(&marked, limit)));
         let mut results = self.prove_all(&[rule], &mut questions.proofs, prove)?;
         let result = results.pop().expect("there is one for each rule");
         let is_wrong = |why: &NotProved| matches!(why, NotProved::Wrong(_));
@@ -563,6 +564,58 @@ mod tests {
             assert_eq!(outcome.left_out, Vec::from_iter(left_out));
             // Only the last attempt.
             assert_eq!(outcome.questions.proofs.len(), 1);
+        }
+    }
+
+    /// Q279: a rare crash must not change which rules a run gets, and one that always comes
+    /// back must not stop the run.
+    #[test]
+    fn a_proof_that_crashes_is_tried_again() {
+        const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+        let model = model("toymin");
+        let settings = Settings::new(LIMIT);
+        let run = Run::start(model, &folder("search-crash"), "run", settings).unwrap();
+        type Why = fn(String) -> NotProved;
+        for (why, failures, expected, left_out) in [
+            (NotProved::Error as Why, 1, 2, None),
+            (NotProved::Error, 2, 3, None),
+            (NotProved::Error, 3, 3, Some("error: text")),
+            // Another try cannot change this.
+            (NotProved::Unsupported, 1, 1, Some("unsupported: text")),
+        ] {
+            let tries = Mutex::new(0);
+            let proofs = Proofs {
+                mark: |text: &str, limit| Marked::new(model, text, limit),
+                prove: |marked: &Marked<'static>, limit: Duration| {
+                    if marked.rule().name == "add" {
+                        let mut tries = tries.lock().unwrap();
+                        *tries += 1;
+                        if *tries <= failures {
+                            return (Err(why("text".into())), Proof::default());
+                        }
+                    }
+                    prove(marked, limit)
+                },
+            };
+            let outcome = run.prove_found(&[ADD, SUB], &proofs).unwrap();
+            assert_eq!(tries.into_inner().unwrap(), expected);
+            let proved = outcome.proved.iter();
+            let proved: Vec<_> = proved.map(|rule| &*rule.marked().rule().name).collect();
+            let left_out: Vec<_> = Vec::from_iter(left_out)
+                .into_iter()
+                .map(|reason| LeftOut {
+                    rule: ADD.into(),
+                    reason: reason.into(),
+                })
+                .collect();
+            let names: &[_] = match left_out.is_empty() {
+                true => &["add", "sub"],
+                false => &["sub"],
+            };
+            assert_eq!(proved, names);
+            assert_eq!(outcome.left_out, left_out);
+            // The run goes on.
+            assert!(run.rules().is_ok());
         }
     }
 

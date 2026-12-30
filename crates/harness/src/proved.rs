@@ -215,8 +215,8 @@ pub fn contradiction(name: &str, rule: &str, both: &str) -> Contradiction {
     }
 }
 
-/// Asks with this limit. Only if the time runs out, it asks again, with twice and four
-/// times the limit.
+/// Asks with this limit. Only if `is_late` is true for the answer, it asks again, with
+/// twice and four times the limit.
 fn with_more_time<T>(
     limit: Duration,
     ask: impl Fn(Duration) -> T,
@@ -243,7 +243,20 @@ pub fn prove_longer<'m>(
     })
 }
 
-/// The same for the question about the stack pointer (Q184, Q274). The answer can still be
+/// The same for the second proof of a rule that the search found. Here, an error of the
+/// tool such as a crash gets more tries too (Q279): the rule is left out afterwards, and a
+/// rare crash must not change which rules a run has. When a run continues, an error
+/// instead stops the program, and nothing is lost.
+pub fn prove_found<'m>(
+    limit: Duration,
+    prove: impl Fn(Duration) -> (Result<ProvedRule<'m>, NotProved>, Proof),
+) -> (Result<ProvedRule<'m>, NotProved>, Proof) {
+    with_more_time(limit, prove, |(result, _)| {
+        matches!(result, Err(NotProved::Unknown(_) | NotProved::Error(_)))
+    })
+}
+
+/// The same as [`prove_longer`] for the question about the stack pointer (Q184, Q274). The answer can still be
 /// late, see [`Marked::is_late`].
 pub fn mark_longer<'m>(
     limit: Duration,
