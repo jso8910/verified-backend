@@ -13,7 +13,12 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 are merged.
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
 - **The first small test with a real LLM is done** (30 December 2026, 4:28): [both tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm), for 2.3 cents together. The harness (B2, B4, B5) is merged, [#46](https://github.com/jso8910/verified-backend/pull/46). Another run needs the designer's own message. The questions Q200 to Q206 follow from the tests.
-- **Waiting for a merge:** #39 (operations that one instruction can do) waits for its last complete test. #35 (the fact about division), with whole numbers after a timeout ([#49](https://github.com/jso8910/verified-backend/pull/49)), is being reviewed. #38 with the clear errors: reviewed again, and waits for Q197 and Q199.
+- **Waiting for a merge:**
+  - #38 with the clear errors is reviewed again, and waits for Q197 and Q199.
+  - The leftovers of the review of main (#51, #52) are being reviewed, and one more correction follows.
+  - The test with every choice of registers (`register-choices`) is corrected after its review, and runs once more.
+  - The stored proofs are being reviewed, and need Q214.
+- **`mc` runs on main** for Lanai, RV32IM, toymin, toymixed and toyflags, for everything merged on 30 December.
 - After a merge, other branches merge a local branch such as `joined-45`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
 ### How the work goes on
@@ -42,7 +47,7 @@ The most important rules in short. Each link has the designer's own words.
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule), [#44](https://github.com/jso8910/verified-backend/pull/44) | **Merged,** with the corrections of the prover. `mc` passes on OpenRISC, ARM and toyshort, and runs on main for the other five ISAs | – |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | **Built,** joined with main and reviewed (`narrow-conditions`) | Q207, then small corrections |
 | 7 | [Stored proofs](decisions.md#stored-proofs), then a proposal for the default time limit | **Being joined** (`stored-proofs`) with 5, 8 and whole numbers | 8 |
-| 8 | Finding operations, [#39](https://github.com/jso8910/verified-backend/pull/39) | **Built and reviewed.** Its last complete test runs together with main. [B3a](#plan-for-phase-b) continues it already (`pair-search`) | The review |
+| 8 | Finding operations, [#39](https://github.com/jso8910/verified-backend/pull/39) | **Merged.** [B3a](#plan-for-phase-b) continues it (`pair-search`) | – |
 | 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | **The specifications and the simulator are done,** [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20) and [#37](https://github.com/jso8910/verified-backend/pull/37). The cost of a rule and [the new order](decisions.md#rules-that-change-less) are merged, [#50](https://github.com/jso8910/verified-backend/pull/50), and so are the marks for [registers that nobody reads](decisions.md#registers-that-nobody-reads), [#48](https://github.com/jso8910/verified-backend/pull/48). **Done,** except `mc` on five ISAs | – |
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** `mc` passes on all eight ISAs | – |
 | 11 | GCC's tests and TACLeBench, [#38](https://github.com/jso8910/verified-backend/pull/38) | **Built,** and joined with 3, 4 and 9. Its last step is being reviewed. It is merged together with 12 | The review |
@@ -61,7 +66,7 @@ The most important rules in short. Each link has the designer's own words.
 | [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | [All details are decided](decisions.md#details-of-the-marks) |
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is merged. Another model compared the other 154 forms with the manual, and found no new mistake. **Done.** |
-| [The fact about division](decisions.md#a-fact-about-division), [#35](https://github.com/jso8910/verified-backend/pull/35), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | **The fact is built and reviewed.** `remu` and `rems` are proved. It waits for deliberate mistakes and for 5. **Whole numbers are being finished** (`whole-numbers`) |
+| [The fact about division](decisions.md#a-fact-about-division), [#35](https://github.com/jso8910/verified-backend/pull/35), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | **Both are merged,** [#49](https://github.com/jso8910/verified-backend/pull/49). `remu` and `rems` are proved. The harness does not log the method yet (Q215) |
 | [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Measured, and tried on the branch `sim-trial`. Decided. Part A is [merged](https://github.com/jso8910/verified-backend/pull/42), part B comes after everything for the first small test |
 | [Calculating constants again](decisions.md#undefined-values) instead of storing them on the stack: measure with a small trial, then tell the designer | Any time, not urgent | Not started, waits for a free place |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
@@ -1078,6 +1083,14 @@ Committed directly to main:
   - **Tests:** `cargo test` (471) and `mc` on OpenRISC, ARM and toyshort. The number of additional registers is the same as in a calculation that tries every choice, for about 100,000 rules of two and three instructions. Of the hand-written rules, only one winner changed, on ARM.
   - **Corrected after the review:** a correct rule with a number that can be neither 0 nor all ones was refused, because its cost failed. No hand-written rule was affected.
   - **Left:** `mc` on the other five ISAs, small gaps in tests, and Q209.
+- 30 December 2026: [#39](https://github.com/jso8910/verified-backend/pull/39), `b2b64c0`. `vb find-operations` compares each instruction with each operation, and proves the matches as rules. `vb work-list --seconds` shows them.
+  - **Tests:** `cargo test` together with #49 (517). Two reviews and one of the join. It finds 52 rules for toymin and 86 for RV32IM with 60 seconds for each proof. All 520 generated files stayed the same, so `mc` did not run.
+  - **Left:** before a run uses saved results, the hash must also notice a specification from a local folder. Agents see `not_searched` until B3a.
+- 30 December 2026: [#49](https://github.com/jso8910/verified-backend/pull/49), `ae62289`, with #35. The prover knows [the fact about division](decisions.md#a-fact-about-division). If bits run out of time, it asks again with [whole numbers](decisions.md#proof-timeouts-).
+  - **Tests:** the same 517. 635 of the 636 hand-written rules are proved, all with bits. Only `clmul` on OpenRISC is not, after 60 seconds.
+  - **Review:** no wrong proof. The translation gave the evaluator's value for all pairs of numbers with 4 to 6 bits, and for 49,040 random expressions.
+  - **cargo-mutants:** 47 deliberate mistakes that compile, 5 not noticed. Four of these can only change the time or make a proof harder. The fifth is a check of examples that never fails while the translation is right, and gets a test.
+  - **Left:** the long test with changed rules runs on main. Three small tests are missing.
 
 ## 6. Problems
 
