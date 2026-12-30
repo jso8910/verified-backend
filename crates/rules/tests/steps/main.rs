@@ -19,6 +19,10 @@ fn or1k() -> Toy {
     (isa_or1k::machine(), isa_or1k::abi::abi())
 }
 
+fn riscv() -> Toy {
+    (isa_riscv::machine(), isa_riscv::abi::ilp32())
+}
+
 /// Proves one rule with the steps for it, without the built-in fact about division.
 /// `change` can break the steps in a way that the reader would refuse.
 #[track_caller]

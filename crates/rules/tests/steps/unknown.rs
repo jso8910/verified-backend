@@ -6,14 +6,10 @@ use rules::steps::{Proof, Step};
 
 use crate::{
     MULHU, REMU, REMU_PROOF,
-    common::{LIMIT, Toy, toymin},
+    common::{LIMIT, toymin},
     facts::MULHU_PROOF,
-    is_unknown, is_wrong, or1k, prove, prove_changed,
+    is_unknown, is_wrong, or1k, prove, prove_changed, riscv,
 };
-
-fn riscv() -> Toy {
-    (isa_riscv::machine(), isa_riscv::abi::ilp32())
-}
 
 /// The fact that [`REMU_PROOF`] proves and uses.
 fn division() -> &'static str {

@@ -11,7 +11,7 @@ use rules::{
 use crate::{
     MULHU, REMU, REMU_PROOF,
     common::{LIMIT, Target, toymin},
-    is_unknown, is_wrong, or1k, prove, prove_changed,
+    is_unknown, is_wrong, or1k, prove, prove_changed, riscv,
 };
 
 /// Without the use, bits have no answer, and leave it to whole numbers.
@@ -241,6 +241,11 @@ fn a_fact_without_a_proof_is_named() {
                 "the fact `f`: it is wrong for $x = ",
             ),
             ("  fact f\n    0\n", "the fact `f`: it is wrong"),
+            // Every value but 0 is a true condition, for a proof as for a use.
+            (
+                "  fact f $x\n    if $x\n    (eq $x 1)\n",
+                "the fact `f`: it is wrong for $x = ",
+            ),
             // It would prove everything, but nobody can use it.
             (
                 "  fact f $x\n    if (ltu $x $x)\n    0\n",
@@ -341,10 +346,39 @@ fn steps_of_another_rule_are_refused() {
 /// itself is still found.
 #[test]
 fn a_rule_that_never_applies_is_not_proved() {
-    let rule = "rewrite r\n (mul $a #c)\n if c < c\n (add (mul $a #c) 1)";
+    // The solver only sees the second contradiction with the real product.
+    for condition in ["c < c", "c * c == 2"] {
+        let rule = format!("rewrite r\n (mul $a #c)\n if {condition}\n (mul #c $a)");
+        let proof = format!("proof r\n{SMALL}  use small $a #c");
+        let error = prove_changed(toymin(), &rule, &proof, LIMIT, |_| {}).unwrap_err();
+        assert_eq!(error, NEVER, "{condition}");
+    }
+}
+
+/// Q264: also if the rule does not name them.
+#[test]
+fn steps_can_name_registers_that_never_change() {
+    let rule = "select r\n (add $a 1)\n ADDI rd=$dst rs1=$a imm=1";
+    let steps = "proof r\n  fact f $x\n    (eq (add $x 0) $x)\n  use f sp\n";
+    let ask = |register: &str| {
+        let proof = format!("{steps}  use f {register}\n  unknown $q {register}\n");
+        prove_changed(riscv(), rule, &proof, LIMIT, |_| {})
+    };
+    assert_eq!(ask("zero").unwrap().answer, Answer::Proved);
+    let error = ask("ra").unwrap_err();
+    assert!(error.contains("other code can change it"), "{error}");
+}
+
+/// 2^61 - 1 is a prime number and both factors are below 2^31, so this rule never applies.
+/// That takes the solver too long. The claim itself is easy.
+#[test]
+fn a_rule_without_an_example_is_not_proved() {
+    let rule = "rewrite r\n (add (mul $a #c) #d)\n \
+                if c > 1 && d > 1 && c * d == 2305843009213693951\n (add #d (mul #c $a))";
     let proof = format!("proof r\n{SMALL}  use small $a #c");
-    let error = prove_changed(toymin(), rule, &proof, LIMIT, |_| {}).unwrap_err();
-    assert_eq!(error, NEVER);
+    let result = prove_changed(toymin(), rule, &proof, Duration::from_secs(4), |_| {});
+    let proved = matches!(&result, Ok(result) if result.answer == Answer::Proved);
+    assert!(!proved, "{result:?}");
 }
 
 /// Steps that say nothing useful change no answer, for both questions about a rule.
@@ -355,7 +389,7 @@ fn other_answers_stay_the_same() {
         for (rule, uses) in [
             (
                 "(add $a #c)\n ADDI rd=$dst ra=$a imm=c",
-                "  use f $dst\n  use f #(c << 40)\n",
+                "  use f $dst\n  use f #(c << 40)\n  use f sp\n",
             ),
             ("(add $a 1)\n ADDI rd=$dst ra=$a imm=2", "  use f $dst\n"),
             (

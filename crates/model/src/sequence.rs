@@ -285,14 +285,13 @@ impl<'a> Semantics<'a> {
                     if let Some(answer) = known {
                         return answer;
                     }
-                    let answer = ask();
-                    let is_true = answer == Ok(Answer::AlwaysTrue);
-                    if is_true || matches!(answer, Ok(Answer::Counterexample(_))) {
+                    let is_true = decided(&ask());
+                    if let Some(is_true) = is_true {
                         let mut asked = asked.borrow_mut();
                         let asked = asked.entry(assumptions.to_vec()).or_default();
                         asked.insert(are_equal.clone(), is_true);
                     }
-                    is_true
+                    is_true == Some(true)
                 };
             // Fewer assumptions than there are only leave more factors different.
             //
@@ -1616,6 +1615,16 @@ fn check_widths<'r>(
     Ok(())
 }
 
+/// Whether a claim is true, if this answer decides it. Any other answer, such as one without
+/// enough time, says nothing, so nobody may remember it.
+fn decided(answer: &Result<Answer, NoVerdict>) -> Option<bool> {
+    match answer {
+        Ok(Answer::AlwaysTrue) => Some(true),
+        Ok(Answer::Counterexample(_)) => Some(false),
+        Ok(Answer::Contradiction | Answer::Unknown(_)) | Err(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use isa_spec::{
@@ -1625,6 +1634,27 @@ mod tests {
 
     use super::*;
     use crate::context::visit;
+
+    #[test]
+    fn only_an_answer_decides_a_claim() {
+        let out_of_time = || Reason::TimeLimit(Duration::ZERO);
+        for (answer, expected) in [
+            (Ok(Answer::AlwaysTrue), Some(true)),
+            (Ok(Answer::Counterexample(Example::default())), Some(false)),
+            (Ok(Answer::Contradiction), None),
+            (
+                Ok(Answer::Unknown(Unknown::Conclusion(out_of_time()))),
+                None,
+            ),
+            (
+                Ok(Answer::Unknown(Unknown::Assumptions(out_of_time()))),
+                None,
+            ),
+            (Err("no verdict".into()), None),
+        ] {
+            assert_eq!(decided(&answer), expected, "{answer:?}");
+        }
+    }
 
     /// The texts are those of `replay` and `add_inputs` in `isa-spec`.
     #[test]
