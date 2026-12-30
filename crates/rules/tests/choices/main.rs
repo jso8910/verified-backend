@@ -16,7 +16,10 @@ use std::{
 
 use model::TargetModel;
 use prover::Answer;
-use rules::{Place, RuleSet, choices::Compiler};
+use rules::{
+    Place, RuleSet,
+    choices::{Compiler, SameName},
+};
 use toy_isas::toytiny;
 
 use programs::{Domain, Program, Size, Term};
@@ -166,10 +169,10 @@ fn compare(cpu: &Cpu, program: &Program, term: &Term, domain: Domain, report: &m
         choices,
     };
     let truth = truth(&runs, program, term, domain);
-    // Whether only the choices of the known kind are wrong.
-    let is_known = |mut runs: Runs| {
-        runs.compiler.is_one_register_for_a_name = true;
-        !matches!(self::truth(&runs, program, term, domain), Truth::Wrong(_))
+    // Whether it is wrong with other registers for a value that is read twice.
+    let is_wrong_with = |mut runs: Runs, same_name| {
+        runs.compiler.same_name = same_name;
+        matches!(self::truth(&runs, program, term, domain), Truth::Wrong(_))
     };
     // Otherwise, a rule would be right only because nothing was tried.
     let [separate, whole] = runs.choices.each_ref().map(Cell::get);
@@ -185,10 +188,10 @@ fn compare(cpu: &Cpu, program: &Program, term: &Term, domain: Domain, report: &m
     match (answer, truth) {
         (Ok(Answer::Proved), Truth::Right) => report.add("proved, and right", || text),
         (Ok(Answer::Proved), Truth::Wrong(mistake)) => {
-            let what = match is_known(runs) {
-                true => KNOWN_MISTAKE,
-                false if program.changes_a_copy_of_sp() && !names_sp(&text) => KNOWN_FOR_SP,
-                false => MISTAKE,
+            let what = match is_wrong_with(runs, SameName::OneRegister) {
+                false => KNOWN_MISTAKE,
+                true if program.changes_a_copy_of_sp() && !names_sp(&text) => KNOWN_FOR_SP,
+                true => MISTAKE,
             };
             report.add(what, || format!("{text}\n{mistake}"));
         }
@@ -202,7 +205,12 @@ fn compare(cpu: &Cpu, program: &Program, term: &Term, domain: Domain, report: &m
             report.add(what, || format!("{text}\n{example}"));
         }
         (Ok(Answer::Wrong(example)), Truth::Right) => {
-            report.add("called wrong, but right", || format!("{text}\n{example}"));
+            // The prover is more careful than LLVM needs, as decided for Q180.
+            let what = match is_wrong_with(runs, SameName::TwoRegisters) {
+                true => "called wrong, and wrong only with one value in two registers of a class",
+                false => "called wrong, but right",
+            };
+            report.add(what, || format!("{text}\n{example}"));
         }
         (Ok(Answer::Unsupported(reason)), _) => {
             report.add(format!("unsupported: {reason}"), || text);

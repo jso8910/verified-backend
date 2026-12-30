@@ -31,6 +31,18 @@ pub type Assignment = BTreeMap<String, ArchitecturalRegister>;
 /// The register of each operand of an instruction. `None` for a number.
 pub type Chosen = Vec<Option<ArchitecturalRegister>>;
 
+/// Where the value of a name is, if an instruction reads it with two operands that it
+/// does not write (Q180).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SameName {
+    OneRegister,
+    /// Also in two registers, if the operands have different classes. Only this is
+    /// known from LLVM.
+    TwoForTwoClasses,
+    /// Also in two registers of one class. A rule should be right for these too.
+    TwoRegisters,
+}
+
 /// What the compiler does with a rule.
 pub struct Compiler<'r> {
     rule: &'r Rule,
@@ -47,10 +59,8 @@ pub struct Compiler<'r> {
     stack_pointer: ArchitecturalRegister,
     /// Those that the rule names or that an instruction uses without an operand.
     fixed: Vec<ArchitecturalRegister>,
-    /// Leaves out the choices with one value in two registers, for two operands that
-    /// are only read and have different classes. The prover does not know them yet
-    /// (Q180).
-    pub is_one_register_for_a_name: bool,
+    /// For [`Self::separate`].
+    pub same_name: SameName,
 }
 
 struct Instruction<'r> {
@@ -245,7 +255,7 @@ impl<'r> Compiler<'r> {
             inputs,
             stack_pointer: abi.stack_pointer,
             fixed,
-            is_one_register_for_a_name: false,
+            same_name: SameName::TwoForTwoClasses,
         }
     }
 
@@ -391,13 +401,18 @@ impl<'r> Compiler<'r> {
                             .filter(|(_, o)| o.output.is_none() && o.input == Some(input));
                         is_right
                             && step.allows(&chosen, index, *r)
-                            && (!self.is_one_register_for_a_name
+                            && (self.same_name != SameName::OneRegister
                                 || others.all(|(_, o)| o.class.contains(r)))
                     });
                     match same {
                         // Otherwise the classes differ, and copy propagation can
                         // have replaced only one of the two.
-                        Some(same) if class.contains(&same) => same,
+                        Some(same)
+                            if class.contains(&same)
+                                && self.same_name != SameName::TwoRegisters =>
+                        {
+                            same
+                        }
                         _ => self.pick(class, &held, pick)?,
                     }
                 }

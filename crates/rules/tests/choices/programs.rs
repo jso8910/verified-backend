@@ -375,15 +375,19 @@ impl Program {
         matches!(self.lines[..], [line] if line.old == Some("sp"))
     }
 
-    /// The rule in the form of a file. Names all inputs, as the rule check wants. Only
-    /// the stack pointer can be read without that.
+    /// The rule in the form of a file. Names every fixed register that is read, also if
+    /// an instruction writes it first, as the rule check wants. Only the stack pointer
+    /// can be read without that.
     pub fn rule(&self, term: &Term, domain: Domain) -> String {
         let mut pattern = match term {
             // A pattern must be an operation.
             Term::Leaf(name) => format!("(copy {name})"),
             _ => term.to_string(),
         };
-        for input in self.inputs() {
+        let mut read = self.inputs();
+        let fixed = self.lines.iter().flat_map(Line::reads);
+        read.extend(fixed.filter(|name| is_fixed(name)));
+        for input in read {
             if input != "sp" && !pattern.contains(input) {
                 pattern = format!("(add {pattern} (and {input} 0))");
             }
