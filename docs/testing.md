@@ -228,7 +228,17 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 - **13 programs are left out,** because they need fewer than 10,000 instructions on at least one ISA: `cover`, `fac`, `prime`, `binarysearch`, `petrinet`, `insertsort`, `recursion`, `jfdctint`, `iir`, `duff`, `matrix1`, `bitonic` and `countnegative`. So 36 of the 42 groups are left. The tests still run these programs.
 - **Five programs wait for a faster simulator,** because they need more than 200 million instructions on at least one ISA: `ammunition`, `pm`, `mpeg2`, `test3` and `filterbank`. They get their place in the visible or the hidden half like all others, but are not measured until then.
 
-The hidden half is not chosen yet.
+**The hidden half is not chosen yet.** The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) does it once, for all ISAs and runs, and prints nothing:
+
+- **Pairs:** integer groups, floating-point groups, and groups that have only programs that wait are sorted by length. Neighbours form pairs. If the longest group of a kind is left over, it forms a pair with that of another kind. The pairs are no secret.
+- **The length of a group** is the geometric mean of its programs that count, from the numbers in the list. The number of a program is the geometric mean over all ISAs and both levels.
+- **The choice:** one random bit for each pair says which group is hidden.
+- **The secret file** has the seed, both halves and 128 more random bits. It is `~/.local/share/verified-backend-hidden-half/hidden-half.txt`, outside of every repository. **No agent reads it.** It begins with a warning, and has no permissions from the first moment, so nobody can read it without `chmod`. This prevents accidents, but not reading it on purpose.
+- **Git gets only its SHA-256,** in `tests/hidden-half.sha256`. The script refuses to run if one of the two files exists. After the last run, `chmod 400` on the secret file, and then `sha256sum --check` in its folder with the path of the public file, show whether it is still the same.
+- **The draw:** the designer is told first. It runs in a clean checkout of main, and `tests/hidden-half.sha256` is committed and pushed at once, because until then nothing public binds the choice.
+- **If the script stops with an error or in the middle,** nobody opens, changes or deletes one of the two files, and nobody starts it again. The designer decides what happens. The secret file can be complete although the hash is missing.
+
+`cargo test -p cli --test hidden_half` tests this with invented groups only. **Never run the script to try it.**
 
 ### Speed and size
 

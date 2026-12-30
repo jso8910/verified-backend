@@ -32,6 +32,10 @@ This holds for every agent and subagent, so repeat it in the instructions of eac
 
 [The rules](docs/decisions.md#the-isa-that-nobody-used) have no details, so everybody may read them.
 
+## The hidden half of the benchmark is off limits
+
+**Do not open, search for or ask about `~/.local/share/verified-backend-hidden-half`,** and do not change its permissions. Never run the example `hidden-half` of the crate `cli`: it chooses this half once, for good. This holds for every agent and subagent, until [the last run](docs/decisions.md#test-programs). If you see something by accident, stop reading and report it at once.
+
 ## Rules
 
 - The rule-writing LLM submits data through the tool: rules, instruction sequences and choices from fixed lists. It never writes C++, TableGen or Rust, and never edits files. This limit does not apply to agents developing the tool itself.
