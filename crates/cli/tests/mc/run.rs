@@ -372,8 +372,11 @@ fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[T
                     false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
                 }
             };
-            match (run(true), &machine) {
-                (Err(error), Machine::Simulator) => Err(match run(false) {
+            // Google's compiler for Lanai reads below the stack pointer at the end of a
+            // function, which only our own compilers must not do.
+            let interrupts = tools.installed_clang.is_none();
+            match (run(interrupts), &machine) {
+                (Err(error), Machine::Simulator) if interrupts => Err(match run(false) {
                     Ok(_) => format!("only with interrupts: {error}"),
                     Err(same) => format!("{error}\n  without interrupts: {same}"),
                 }),

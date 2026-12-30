@@ -5,6 +5,12 @@
 //! not.
 //! `vb prove <isa> <file> --seconds <limit>` decides for each rule whether it is
 //! correct for all inputs. The limit is for one rule.
+//! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
+//! the work list at the start of a run.
+//! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
+//! answers the tools for a client. It ends when its input ends.
+//! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
+//! real LLM. It prints the report. The name of this command is only a proposal.
 //! `vb generate <directory> [--rules <directory> --allow-unproved] <isa>...` writes
 //! LLVM targets. Only with rules can they compile programs. `--only-required`
 //! leaves out rules that programs can do without, to test the work list.
@@ -18,10 +24,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Error, Result, anyhow, bail};
 use cli::{targets, with_model_within};
+use harness::{Run, Settings, default_folder, missing, work_list};
 use model::{QUESTION_LIMIT, TargetModel};
-use prover::{Answer, Decision};
+use prover::{Answer, Decision, STACK_POINTER_LIMIT};
 use rules::{
     RuleSet,
     stack_pointer::is_open,
@@ -29,16 +36,18 @@ use rules::{
     work_list::{Entry, State, WorkList},
 };
 
+mod run;
+use run::Options;
+
 const USAGE: &str = "usage: vb list\n       \
     vb model <isa>\n       \
     vb check-rules <isa> <file>\n       \
     vb work-list <isa> <file> [--json]\n       \
     vb prove <isa> <file> --seconds <limit>\n       \
+    vb prompt <isa> <entry>...\n       \
+    vb mcp selection <isa> <run> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> --allow-unproved [--only-required]] <isa>...\n\
-    all of them also with --question-seconds <limit>";
-
-/// For each rule, to find out whether its result may be in the stack pointer.
-const STACK_POINTER_LIMIT: Duration = Duration::from_secs(60);
+    all of them, and the next one, also with --question-seconds <limit>";
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -75,6 +84,33 @@ fn main() -> Result<()> {
                 prove(model, &read(file)?, limit).map_err(|error| anyhow!("{file}: {error}"))
             })
         }
+        ["prompt", isa, ref entries @ ..] if !entries.is_empty() => {
+            with_model_within(isa, question_limit, |model, _| {
+                let list = RuleSet::parse(model, "").and_then(|rules| work_list(model, &rules));
+                let list = list.map_err(Error::msg)?;
+                let entries: Vec<_> = entries.iter().map(|&entry| entry.to_owned()).collect();
+                let prompt =
+                    server::prompt_for(model, &list, &entries, None).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{prompt}")?;
+                Ok(())
+            })
+        }
+        [run::COMMAND, "selection", isa, name, ref options @ ..] => {
+            // Before the model, which takes a while, and before anything starts.
+            let options =
+                Options::parse(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
+            with_model_within(isa, question_limit, |model, _| {
+                let report = options.run(model, name).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{report}")?;
+                Ok(())
+            })
+        }
+        ["mcp", "selection", isa, run, "--seconds", limit] => {
+            let limit = seconds(limit)?;
+            with_model_within(isa, question_limit, |model, _| {
+                serve(model, run, limit).map_err(Error::msg)
+            })
+        }
         [
             "generate",
             directory,
@@ -98,8 +134,12 @@ fn main() -> Result<()> {
         ["generate", directory, ref isas @ ..] if are_names(isas) => {
             generate(directory, None, isas, question_limit)
         }
-        _ => bail!("{USAGE}"),
+        _ => bail!("{}", usage()),
     }
+}
+
+fn usage() -> String {
+    format!("{USAGE}\n{}", run::usage())
 }
 
 fn seconds(limit: &str) -> Result<Duration> {
@@ -126,14 +166,33 @@ fn print_work_list(
         let text = read(file)?;
         let list = RuleSet::parse(model, &text).and_then(|mut rules| {
             prover::mark(model, &mut rules, STACK_POINTER_LIMIT)?;
-            let mut list = WorkList::new(model, &rules)?;
-            list.refused = emit::check_rules(model, &rules).err();
-            Ok(list)
+            work_list(model, &rules)
         });
         let list = list.map_err(|error| anyhow!("{file}: {error}"))?;
         std::io::stdout().write_all(print(&list)?.as_bytes())?;
         Ok(())
     })
+}
+
+/// Answers the tools of a new run until the input ends. One agent has all entries.
+fn serve(model: &TargetModel, name: &str, limit: Duration) -> Result<(), String> {
+    const AGENT: &str = "client";
+    let folder = default_folder()?;
+    let run = Run::start(model, &folder, name, Settings::new(limit))?;
+    let list = run.work_list()?;
+    let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
+    run.assign(AGENT, &entries)?;
+    // It has the key, so it is deleted at the end.
+    let file = folder.join(name).join("client.json");
+    let served = server::serve(&run, |server| {
+        server.register(AGENT)?;
+        server.write_configuration(AGENT, &file)?;
+        println!("{}", file.display());
+        let ended = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        ended.map(|_| ()).map_err(|error| error.to_string())
+    });
+    let _ = fs::remove_file(&file);
+    served?
 }
 
 /// Writes the targets of ISAs. The rules are a directory, and whether to use only
@@ -194,19 +253,6 @@ fn read_rules(
     Ok(rules)
 }
 
-/// What the compiler would fail for.
-fn missing(list: &WorkList) -> Vec<String> {
-    let missing = list.errors().map(|entry| {
-        let problem = entry.problem.iter().map(|problem| format!(": {problem}"));
-        format!(
-            "no rule covers {}{}",
-            entry.name,
-            problem.collect::<String>()
-        )
-    });
-    missing.collect()
-}
-
 /// Tests every rule on random inputs, and lists what the rules do not cover. Also
 /// names the rule that skipped the most inputs, so that nobody mistakes a rule that
 /// was hardly tested for one that passed easily.
@@ -223,8 +269,8 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
             Err(failure) => problems.push(format!("{}: {failure}", rule.name)),
         }
     }
-    problems.extend(emit::check_rules(model, &set).err());
-    let list = WorkList::new(model, &set)?;
+    let list = work_list(model, &set)?;
+    problems.extend(list.refused.clone());
     problems.extend(missing(&list));
     for warning in &list.warnings {
         eprintln!("{warning}");

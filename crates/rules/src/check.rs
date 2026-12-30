@@ -2,8 +2,9 @@
 use std::collections::{BTreeSet, HashSet};
 
 use isa_abi::registers::Preservation;
-use isa_spec::isa_specification::ArchitecturalRegister;
-use model::{Base, Destination, TargetModel, Write};
+use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
+pub use model::pool_address;
+use model::{Destination, TargetModel, Transfer, Write};
 
 use crate::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, number::Number,
@@ -458,9 +459,29 @@ fn check_distinct(model: &TargetModel, step: &Step) -> Result<(), String> {
 pub fn unusable(model: &TargetModel, form: usize) -> Option<String> {
     let resolved = &model.syntax.forms[form];
     let effect = model::undescribed_effect(resolved.form).map(|effect| format!("it has {effect}"));
+    let mut operands = resolved.operands.iter();
+    let effect = effect.or_else(|| {
+        let has_list = operands.any(|o| o.operand.kind == OperandKind::RegisterList);
+        has_list.then(|| NO_LISTS.into())
+    });
+    let transfer = model.instructions[form].transfer.as_ref();
+    let effect = effect.or_else(|| label_of(transfer?).err());
     // Without any register that the rule chooses.
     let nothing = vec![None; resolved.operands.len()];
     effect.or_else(|| model::refuse_lost_access(model, form, &nothing).err())
+}
+
+/// Why no rule can use an instruction with such an operand.
+pub const NO_LISTS: &str = "rules cannot use register lists";
+
+/// The operand with the label of a jump. A rule can jump nowhere else.
+fn label_of(transfer: &Transfer) -> Result<usize, String> {
+    match transfer.target {
+        Destination::Label(operand) | Destination::Absolute(operand) => Ok(operand),
+        Destination::Register(_) | Destination::Memory(_) | Destination::Other => {
+            Err("it jumps, but not to a label".into())
+        }
+    }
 }
 
 /// What a rule must take care of if this pair of operands must differ, and the
@@ -521,20 +542,6 @@ fn check_address(
     }
 }
 
-/// For an operand that is the distance from the PC to a word that the
-/// instruction loads, what the instruction adds to that.
-pub fn pool_address(model: &TargetModel, form: usize, operand: usize) -> Option<i64> {
-    let [memory] = &model.instructions[form].memory[..] else {
-        return None;
-    };
-    let address = memory.address.as_ref()?;
-    let is_pool = !memory.write
-        && memory.bytes == 4
-        && address.base == Base::Fixed(model.machine.isa.pc)
-        && address.offset == Some(operand);
-    is_pool.then_some(address.constant)
-}
-
 /// Only the last instruction of a branch may change the PC.
 fn check_transfer(
     model: &TargetModel,
@@ -563,12 +570,10 @@ fn check_transfer(
             false => Ok(()),
         };
     };
+    let target = label_of(transfer)?;
     if !is_branch {
         return Err("it changes the PC".into());
     }
-    let (Destination::Label(target) | Destination::Absolute(target)) = transfer.target else {
-        return Err("it does not go to a label".into());
-    };
     match &step.operands[target] {
         Operand::Symbol {
             operator: None,

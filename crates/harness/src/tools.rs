@@ -1,0 +1,403 @@
+//! The questions and answers of the tools that an agent has. [`crate::Run::call`]
+//! answers them.
+//!
+//! Everything in an answer is for the agent. So the times of proofs are only in the
+//! log, see [`crate::log::Proof`].
+use rules::work_list::{Entry, Section, State, Warning};
+use schemars::{JsonSchema, generate::SchemaSettings};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::proved::NotProved;
+
+/// A call of a tool. `search_sequence` and `compile` are not built yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tool", content = "arguments", rename_all = "snake_case")]
+pub enum Call {
+    WorkList(WorkListArguments),
+    FindInstructions(FindInstructionsArguments),
+    Check(CheckArguments),
+    SubmitRule(SubmitRuleArguments),
+    RemoveRule(RemoveRuleArguments),
+    ReportProblem(ReportProblemArguments),
+}
+
+impl Call {
+    /// Reads a call from the name of the tool and its arguments.
+    pub fn read(tool: &str, arguments: &Value) -> Result<Self, String> {
+        let call = json!({ "tool": tool, "arguments": arguments });
+        serde_json::from_value(call).map_err(|error| error.to_string())
+    }
+
+    /// The name of the tool, as in [`descriptions`].
+    pub fn tool(&self) -> &'static str {
+        match self {
+            Self::WorkList(_) => "work_list",
+            Self::FindInstructions(_) => "find_instructions",
+            Self::Check(_) => "check",
+            Self::SubmitRule(_) => "submit_rule",
+            Self::RemoveRule(_) => "remove_rule",
+            Self::ReportProblem(_) => "report_problem",
+        }
+    }
+
+    /// Whether it asks for a change of the rules.
+    pub fn is_change(&self) -> bool {
+        matches!(self, Self::SubmitRule(_) | Self::RemoveRule(_))
+    }
+}
+
+/// What an LLM gets to know about a tool. The comments of its arguments are for the LLM,
+/// too.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Description {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// A JSON schema.
+    pub arguments: Value,
+}
+
+/// The tools that an agent has, in the order in which it needs them.
+pub fn descriptions() -> Vec<Description> {
+    fn tool<Arguments: JsonSchema>(name: &'static str, description: &'static str) -> Description {
+        let mut settings = SchemaSettings::draft2020_12();
+        settings.inline_subschemas = true;
+        settings.meta_schema = None;
+        let schema = settings
+            .into_generator()
+            .into_root_schema_for::<Arguments>();
+        let mut arguments = Value::from(schema);
+        if let Some(arguments) = arguments.as_object_mut() {
+            // The name and the comment of the type are for people who read the code.
+            arguments.remove("title");
+            arguments.remove("description");
+        }
+        Description {
+            name,
+            description,
+            arguments,
+        }
+    }
+    vec![
+        tool::<WorkListArguments>(
+            "work_list",
+            "Shows your entries, and everything that no rule covers yet. With `entry`, shows \
+             that entry instead, with its current rules and all earlier submissions for it, also \
+             those of other agents, with their answers.",
+        ),
+        tool::<FindInstructionsArguments>(
+            "find_instructions",
+            "Finds instructions of the ISA, and shows exactly what they do. An instruction must \
+             fit everything that you give. Shows the first ones with their meaning, and only the \
+             names of the others: give a name to see its meaning.",
+        ),
+        tool::<CheckArguments>(
+            "check",
+            "Proves rules, or shows why they are wrong, without adding them. For a wrong rule, \
+             you get values for which it fails. It does not look at the other rules of the run. \
+             A proof can take minutes.",
+        ),
+        tool::<SubmitRuleArguments>(
+            "submit_rule",
+            "Checks and proves rules, and then adds all of them, or none. If `is_done` is false, \
+             nothing changed, and `refused` and the `problem` of each rule say why. Otherwise, \
+             `entries` has every entry whose state changed. Refuses rules that are for none of your entries, unless one of your \
+             rules needs them, and every change after which a covered entry would no longer be \
+             covered. There is no need to call `check` with the same rules before. A proof can \
+             take minutes.",
+        ),
+        tool::<RemoveRuleArguments>(
+            "remove_rule",
+            "Removes a rule for one of your entries. Refused if an entry would no longer be \
+             covered. To exchange a rule, use `replaces` of `submit_rule` instead.",
+        ),
+        tool::<ReportProblemArguments>(
+            "report_problem",
+            "Tells the people who develop this tool about anything that gets in your way, also \
+             small things, and about ideas. Or gives up an entry. A report changes nothing by \
+             itself, and nobody answers it. So go on with your work, except for an entry that you \
+             gave up.",
+        ),
+    ]
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkListArguments {
+    /// Only this part of the list.
+    #[serde(default)]
+    pub section: Option<Section>,
+    /// Everything about one entry, by its exact name, with the backticks that are in it.
+    #[serde(default)]
+    pub entry: Option<String>,
+}
+
+/// An instruction must fit everything that is given.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindInstructionsArguments {
+    /// A part of the name, in upper or lower case.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Something that it calculates, as in the answers, such as `+`, `>>`, `rotr`,
+    /// `load8`, `store32` or `jump`. Calculations of addresses do not count.
+    #[serde(default)]
+    pub operation: Option<String>,
+    /// The kinds of all its operands, in any order. For two registers, give `register`
+    /// twice.
+    #[serde(default)]
+    pub operands: Option<Vec<OperandType>>,
+    /// Registers or flags that it changes and that are not operands, by name.
+    #[serde(default)]
+    pub changes: Vec<String>,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OperandType {
+    Register,
+    /// Several registers in one operand.
+    RegisterSet,
+    /// The distance to a target of a jump, or to data.
+    Distance,
+    Number,
+    /// One of a few values with names, such as a condition.
+    Choice,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckArguments {
+    /// One or more rules.
+    pub rules: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubmitRuleArguments {
+    /// One or more rules that belong together. All of them are added, or none.
+    pub rules: String,
+    /// Every rule that they replace. A new rule can have the name of one of these, but not
+    /// of any other rule.
+    #[serde(default)]
+    pub replaces: Vec<RuleId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveRuleArguments {
+    /// The rule to remove.
+    pub rule: RuleId,
+}
+
+/// Exactly one rule of the run. If somebody changes it, the new one has another number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleId {
+    pub name: String,
+    /// `work_list` shows it for each rule of an entry.
+    pub number: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReportProblemArguments {
+    /// What the report is about.
+    pub kind: ProblemKind,
+    /// The entry that it is about, by its exact name. Giving up needs one.
+    #[serde(default)]
+    pub entry: Option<String>,
+    /// What is wrong, and what would help. For giving up, what you tried and why it
+    /// cannot work.
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProblemKind {
+    /// The meaning of an instruction looks wrong.
+    Specification,
+    /// A rule that is needed cannot be written.
+    RuleFormat,
+    /// A tool fails, or its answer is confusing.
+    Harness,
+    /// Missing information, unclear instructions, or an idea: anything that would make the
+    /// work easier or faster, such as a missing filter, a missing tool or a clearer
+    /// answer, even if nothing is broken.
+    General,
+    /// The agent cannot solve an entry.
+    GivingUp,
+}
+
+/// The answer of a tool.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum Answer {
+    WorkList(Overview),
+    Entry(Box<EntryDetails>),
+    Instructions(FoundInstructions),
+    Check(Checked),
+    /// Of `submit_rule` and `remove_rule`.
+    Change(Changed),
+    Report(Reported),
+}
+
+/// What is missing.
+#[derive(Clone, Debug, Serialize)]
+pub struct Overview {
+    /// The entries of this agent.
+    pub yours: Vec<String>,
+    /// How many entries are covered, and how many there are.
+    pub covered: usize,
+    pub all: usize,
+    /// All entries that are not covered.
+    pub missing: Vec<Entry>,
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FoundInstructions {
+    /// What the words and signs of the effects mean, or what to do if nothing fits.
+    pub notation: &'static str,
+    /// The first ones, those that rules can use before the others.
+    pub instructions: Vec<InstructionDetails>,
+    /// Only the names of all others.
+    pub others: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct InstructionDetails {
+    pub name: String,
+    pub is_usable: bool,
+    /// Why no rule can use it, or what a rule must take care of.
+    pub note: Option<String>,
+    pub operands: Vec<String>,
+    /// All of them happen at the same time.
+    pub effects: Vec<String>,
+    /// What the effects do not say.
+    pub missing: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EntryDetails {
+    pub entry: Entry,
+    /// The current rules for it.
+    pub rules: Vec<CurrentRule>,
+    /// The earlier submissions for it, of all agents.
+    pub attempts: Vec<Attempt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CurrentRule {
+    pub id: RuleId,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Attempt {
+    pub rules: String,
+    pub replaces: Vec<RuleId>,
+    /// The answer. Without this and an error, it is still being checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Checked {
+    pub rules: Vec<RuleResult>,
+    /// What this tool cannot do yet, so that no agent expects it.
+    pub not_checked: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RuleResult {
+    pub name: String,
+    pub is_proved: bool,
+    /// Why it is not proved.
+    pub problem: Option<NotProved>,
+    /// What the agent may know about the proof, besides.
+    pub note: Option<&'static str>,
+    /// If the compiler never puts the result of the proved rule in the stack pointer: why,
+    /// and whether that is known or the solver had no answer in time.
+    pub stack_pointer: Option<String>,
+}
+
+/// What a submission or a removal did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Changed {
+    /// Whether the rules changed. If not, nothing did.
+    pub is_done: bool,
+    /// Why not.
+    pub refused: Vec<String>,
+    /// What the prover says about each new rule, if it was asked. If random inputs show
+    /// that rules are wrong, only those are here, because nothing was proved.
+    pub rules: Vec<RuleResult>,
+    /// The number of the new rules, to replace or remove them later.
+    pub number: Option<u64>,
+    /// The entries whose state changed.
+    pub entries: Vec<EntryChange>,
+    /// The new rules that are only for entries of other agents. They were needed.
+    pub for_others: Vec<ForOthers>,
+    /// New warnings about rules, such as one that is never used.
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EntryChange {
+    pub name: String,
+    pub state: State,
+    /// Why it is still open.
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ForOthers {
+    pub rule: String,
+    /// The entries that are covered now, and were not before.
+    pub filled: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Reported {
+    /// The number of the report in the log.
+    pub number: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Claude Code cuts longer descriptions.
+    const MOST_CHARACTERS: usize = 4096;
+
+    #[test]
+    fn describes_every_tool() {
+        let error = Call::read("nothing", &json!({})).unwrap_err();
+        let (_, known) = error
+            .split_once("expected one of ")
+            .expect("lists all tools");
+        let described = descriptions();
+        let names: Vec<_> = described
+            .iter()
+            .map(|tool| format!("`{}`", tool.name))
+            .collect();
+        assert!(known.starts_with(&names.join(", ")), "{known}");
+        for tool in &described {
+            assert!(tool.description.len() < MOST_CHARACTERS, "{}", tool.name);
+            assert_eq!(tool.arguments["type"], "object", "{}", tool.name);
+            assert_eq!(
+                tool.arguments["additionalProperties"], false,
+                "{}",
+                tool.name
+            );
+            for (name, argument) in tool.arguments["properties"].as_object().unwrap() {
+                let is_clear = argument.get("description").is_some();
+                assert!(is_clear, "{}: {name} has no description", tool.name);
+            }
+        }
+    }
+}
