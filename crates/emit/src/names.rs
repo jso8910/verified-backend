@@ -60,7 +60,8 @@ pub fn opcode(form: &AsmForm) -> String {
     format!("I_{}", identifier(&form.name))
 }
 
-/// Opcode of a rule pseudo-instruction in `Rules.td`, such as `P_BRANCH_EQ`.
+/// How a rule is named where only capital letters, digits and `_` are possible, such as
+/// `P_BRANCH_EQ`.
 pub fn pseudo(name: &str) -> String {
     format!("P_{}", identifier(name))
 }

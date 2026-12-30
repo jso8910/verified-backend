@@ -105,6 +105,58 @@ pub fn has_test_rules(isa: &str) -> bool {
     isa == test_rules::ISA && !only_required()
 }
 
+/// The rules by their numbers in the compiler, each with the pseudo-instruction that it
+/// has. Several rules can have the same one, so only the number says which rule it is.
+pub struct RuleNumbers(Vec<(String, Option<String>)>);
+
+impl RuleNumbers {
+    /// For the compiler that the tests use.
+    pub fn get(isa: &str, model: &TargetModel) -> &'static Self {
+        static NUMBERS: OnceLock<RuleNumbers> = OnceLock::new();
+        NUMBERS.get_or_init(|| {
+            let set = match has_test_rules(isa) {
+                true => test_rules::all_rules(model).0,
+                false => read(isa, model),
+            };
+            let pseudos = emit::pseudos(model, &set).unwrap();
+            let ordered = set.by_priority(model).unwrap();
+            let ordered = ordered.into_iter().map(|rule| {
+                let pseudo = pseudos.get(&rule.name);
+                (
+                    rule.name.clone(),
+                    pseudo.map(|pseudo| pseudo.opcode.clone()),
+                )
+            });
+            Self(ordered.collect())
+        })
+    }
+
+    /// The pseudo-instruction and the number of a rule.
+    pub fn of(&self, rule: &str) -> (&str, usize) {
+        let number = self.0.iter().position(|(name, _)| name == rule);
+        let number = number.unwrap_or_else(|| panic!("no rule {rule}"));
+        let opcode = self.0[number].1.as_ref();
+        (opcode.expect("the rule has a pseudo-instruction"), number)
+    }
+
+    /// The rule of the pseudo-instruction in a line of LLVM's machine code text, and the
+    /// opcode. None if the line has something else.
+    pub fn rule_in<'a>(&self, line: &'a str) -> Option<(&str, &'a str)> {
+        let mut words = line.split([' ', ',']);
+        let opcode = words.find(|word| word.starts_with("P_RULE"))?;
+        let number = words.find_map(|word| word.parse::<usize>().ok());
+        let (name, expected) = &self.0[number.expect("the number of the rule")];
+        assert_eq!(expected.as_deref(), Some(opcode), "{line}");
+        Some((name, opcode))
+    }
+
+    /// The rules of all pseudo-instructions in LLVM's machine code text.
+    pub fn all_in(&self, text: &str) -> Vec<&str> {
+        let rules = text.lines().filter_map(|line| self.rule_in(line));
+        rules.map(|(name, _)| name).collect()
+    }
+}
+
 /// Compares calculations with every operator, for constants whose result is known
 /// without the rule, and for others.
 pub fn check_calculations(isa: &str, model: &TargetModel, tools: &Tools) {
