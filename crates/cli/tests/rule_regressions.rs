@@ -25,6 +25,8 @@ const ISA: &str = "toyshort";
 const FORWARD: &str = "branch_eq_constant";
 const OPPOSITE: &str = "branch_ne_constant";
 const CONDITIONAL: &str = "test_branch_ne_zero";
+/// Needs a register for the address, where the usual rule needs none.
+const THROUGH_REGISTER: &str = "test_store_through_register";
 
 fn constant() -> Number {
     Number::Constant("c".into())
@@ -229,6 +231,12 @@ fn fixture(model: &TargetModel) -> (RuleSet, Queries) {
         }
     }
 
+    let text = format!(
+        "select {THROUGH_REGISTER}\n  (store32 (add sp #c) $v)\n  MOVSP rd=$t\n  \
+         ADDI rd=$t -> $u imm=c\n  SW rs=$v imm=0 rb=$u\n"
+    );
+    set.rules
+        .extend(RuleSet::parse(model, &text).unwrap().rules);
     let queries = calculation_rules(model, &mut set);
     for rule in &set.rules {
         rules::check(model, rule).unwrap_or_else(|error| panic!("{}: {error}", rule.name));
@@ -317,6 +325,53 @@ fn opposite_branch_condition() -> anyhow::Result<()> {
                 .collect();
             assert_eq!(found, [expected.as_str()], "c={c}\n{}", run.output);
         }
+        Ok(())
+    })
+}
+
+/// LLVM's scavenger saves registers in slots of its own when none is free. An
+/// access to such a slot must not need another register, even if the first rule
+/// that fits does. LLVM would look for one without knowing which slots are in use.
+#[test]
+#[ignore = "needs llc built with generate_rule_regression_target"]
+fn scavenger_slots() -> anyhow::Result<()> {
+    with_model(ISA, |model, machine_number| {
+        let tools = Tools::new(model, machine_number);
+        let roles = model.abi.registers.roles.iter();
+        let registers: Vec<_> = roles
+            .filter(|role| model.is_allocatable(role.register))
+            .map(|role| format!("${}", emit::names::register(role).to_lowercase()))
+            .collect();
+        // No instruction reaches this far, so the address needs registers. All of
+        // them are in use before and after.
+        let mir = format!(
+            "---\nname: slots\ntracksRegLiveness: true\nselected: true\n\
+             stack:\n  - {{ id: 0, size: 8000, alignment: 4 }}\nbody: |\n\
+             \x20 bb.0:\n    liveins: {}\n\
+             \x20   P_FRAME_STORE32 {}, %stack.0, 6000\n\
+             \x20   RETURN implicit {}\n...\n",
+            registers.join(", "),
+            registers[0],
+            registers.join(", implicit "),
+        );
+        let input = tools.write("scavenger-slots.mir", &mir);
+        let option = format!(
+            "-{}-test-preferred-rule={THROUGH_REGISTER}",
+            model.names.triple
+        );
+        let run = tools.llc(
+            &[
+                "-run-pass=prolog-epilog",
+                "-verify-machineinstrs",
+                &option,
+                "-o",
+                "-",
+            ],
+            &input,
+        );
+        run.succeeded();
+        // Otherwise the scavenger saved nothing, and this tests nothing.
+        assert!(run.output.contains("(store (s32) into %stack.1)"));
         Ok(())
     })
 }
