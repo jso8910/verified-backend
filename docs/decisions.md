@@ -527,7 +527,7 @@ Decided on 29 December 2026. Not built. It comes after the prover is merged.
 
 Decided on 29 December 2026. Not built. Valid C stops the generated compilers if a call puts very many arguments on the stack, such as 257 of type `int` on toyshort. The slots that the compiler needs when no register is free lie above the arguments, and no load or store reaches them there. This gives no wrong program.
 
-- **It is fixed together with [large structures](#large-structures-passed-by-value),** beside phase B and before the first full run with an LLM.
+- **It is fixed together with [large structures](#large-structures-passed-by-value),** beside phase B. Both [may be finished after the first full run](#order-of-the-work-and-long-tests).
 - **Until then, the error is clear:** it names the function, and says that the call has too many arguments on the stack. This belongs to [the internal errors](#internal-errors-of-the-compiler) of phase A, if it is only a small addition there. If it is not, Claude asks.
 
 ## Supported ISAs †
@@ -591,7 +591,7 @@ Decided on 29 December 2026. Not built.
 
 ### The check at the end of each compilation
 
-Decided on 29 December 2026. Not built. A trial showed that [the marks survive](#details-of-the-marks). The check is built beside phase B, and is [finished before the first full run](#order-of-the-work-and-long-tests).
+Decided on 29 December 2026. Not built. A trial showed that [the marks survive](#details-of-the-marks). The check is built beside phase B, and [may be finished after the first full run](#order-of-the-work-and-long-tests).
 
 **When it runs:** as the last pass, after delay slots are filled. Only printing comes later. The window that it watches is small: LLVM's passes that change registers are already done when a rule is expanded. After that come the placement of blocks, words near the code, long jumps, conditional branches and delay slots.
 
@@ -737,7 +737,7 @@ Decided on 29 December 2026. Not built.
 Decided on 29 December 2026.
 
 - **What comes before phase B is a fixed list,** with the state of each item in [progress](progress.md#before-phase-b).
-  - [Large structures](#large-structures-passed-by-value) and [Csmith](#test-programs) moved beside phase B later on the same day. Neither can make a wrong rule count as proved, but a mistake that Csmith would find comes to light later. Both must be finished before the first full run with an LLM.
+  - [Large structures](#large-structures-passed-by-value) and [Csmith](#test-programs) moved beside phase B later on the same day. Neither can make a wrong rule count as proved, but a mistake that Csmith would find comes to light later.
   - The plan and the questions for phase B are written now, and no longer while the last tests of phase A run.
 - **New work goes beside phase B or later,** unless it could make a wrong rule count as proved, or phase B needs it. If something new seems to belong before phase B, Claude asks first, and says how much it delays the start.
 - **Long tests do not hold up phase B:**
@@ -777,9 +777,10 @@ Decided on 29 December 2026.
   - Code in memory that a program can write to is read again at every step.
   - isa-spec gets about 10 lines that make the prepared effects, undefined cases and costs readable. `crates/sim` has no copy of them.
 - **Up to four agents write code at once** (29 December 2026, before that three), and two review. The fourth takes the work list first, then the fixes to GCC's tests and TACLeBench. If the test queue gets clearly longer because of it, Claude goes back to three and says so.
-- **Before the first full run:** [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation).
 - **[Undefined values](#undefined-values) are merged before [the check of the stack pointer](#the-stack-pointer-inside-a-rule)** (chosen by Claude, as the designer asked). They change hardly anything in the prover, so the other order would repeat its tests once more. The branch of the stack pointer then merges main, and repeats the tests of the prover before its own merge.
-- **Before the first full run with an LLM:** [large structures](#large-structures-passed-by-value), [Csmith](#test-programs), and the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
+- **Before the first full run with an LLM:** the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
+- **Perhaps only after the first full run with an LLM** (30 December 2026, passed on by vb-advisor): [large structures](#large-structures-passed-by-value), [Csmith](#test-programs), and [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation). What is being built already can go on. If a mistake in the compiler is found after the run, it is corrected, and the programs are compiled again with the same rules. The run is only repeated if that is really needed.
+- **The run with only the search,** without an LLM, can happen as soon as the search is ready for it (the same). It does not wait for the attacks, `compile`, steps in proofs, Csmith, or the other parts that a full run with an LLM needs. The designer starts it, after a proposal.
 - **Phase A ends with one joint test** (30 December 2026, passed on by vb-advisor). The parts that are left are joined into one version: #38 with the clear errors, the narrow conditions, the stored proofs, the random mixes with #54, and [registers that never change](#details-of-proofs).
   - It is tested once on all eight ISAs, and this is also the final test of phase A. Only this time, changes to the prover may be in the same bundle as others.
   - Each branch still gets its own review, and no test is dropped.
@@ -1072,7 +1073,7 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Claude Code runs the agents**, also for measurements. Another harness can be considered later, but is not required.
 - **An LLM can submit [intermediate steps](harnesses.md#intermediate-steps),** each proved separately, from its first submission on and not only after a timeout (changed on 29 December 2026).
   - **The form of the steps is decided** (30 December 2026, Q223, passed on by vb-advisor): blocks with `proof RULE` in a second argument of `submit_rule`. [Intermediate steps](harnesses.md#intermediate-steps) has the details.
-  - There are five kinds: a step in between, cases, helper facts, unknown values, and induction. For each step, the agent can choose bits or whole numbers.
+  - There are four kinds: a step in between, cases, helper facts and unknown values. Induction is not built, because no rule is known that needs it (30 December 2026, passed on by vb-advisor). The instructions for agents do not mention it. Whoever analyses a run looks for agents that say that they needed it, and tells the designer. For each step, the agent can choose bits or whole numbers.
   - The agent never writes a question for the solver, and never the final claim. The tool builds the claim from the rule, and checks that the steps together prove exactly this.
   - The rule counts as proved only if every step is. The stored proof has the steps and facts, so that it can be repeated.
   - Facts belong to the run that proved them. [Which facts agents see](#facts-and-the-proof-helper) was decided later that day. [The fact about division](#a-fact-about-division) is part of the prover, so every run may use it.
