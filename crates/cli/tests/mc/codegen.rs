@@ -16,6 +16,7 @@ use isa_spec::{
     isa_specification::ArchitecturalRegister, machine::Endianness, syntax::OperandKind,
 };
 use model::{IdiomOperand, TargetModel, Write};
+use rules::idiom::address_registers;
 
 use crate::tools::{ElfFile, Run, Tools, decode};
 
@@ -778,7 +779,14 @@ fn check_idioms(model: &TargetModel, tools: &Tools) {
     /// The number of the block after all others.
     const LAST: usize = 100;
     let idioms = &model.idioms;
-    let argument = model.abi.call.arguments[0];
+    // Both a jump and a call can name it.
+    let named = |steps: &[model::Idiom]| address_registers(model, steps).unwrap();
+    let mut registers = named(slice::from_ref(&idioms.jump_register));
+    if let Some(steps) = &idioms.call_register {
+        let called = named(steps);
+        registers.retain(|register| called.contains(register));
+    }
+    let argument = registers[0];
     let register = mir_reg_of(model, argument);
     let is_plain = |form: usize| {
         let facts = &model.instructions[form];
