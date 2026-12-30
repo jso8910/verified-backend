@@ -5,12 +5,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cli::benchmark;
 use isa_spec::machine::Endianness;
 use model::TargetModel;
 use programs::{c_files, entries, host_output, in_parallel, stem};
 
 use crate::{
-    benchmark,
     run::{Test, USUAL_STEPS, compile_file, run_all},
     tools::{Excuse, Tools},
 };
@@ -556,7 +556,7 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
     });
     let programs: Vec<_> = programs.collect();
     let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
-    benchmark::check_programs("TACLeBench", &names);
+    benchmark::check_programs("TACLeBench", &names).unwrap();
     let with_result = programs.iter().filter(|program| program.prints_result);
     assert_eq!(
         with_result.count(),

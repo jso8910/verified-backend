@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cli::benchmark;
 use isa_spec::{
     instruction_semantics::{Effect, constant, register_field, select},
     isa_specification::Undefined,
@@ -24,7 +25,6 @@ use programs::{
 use sim::{Caller, Exit, Options, Program, Reason, Simulator};
 
 use crate::{
-    benchmark,
     codegen::return_mir,
     suites::{LEFT_OUT, excuse_of, read_lists},
     tools::{
@@ -791,7 +791,7 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
     let mut programs = entries(&sources).unwrap();
     programs.retain(|path| path.is_dir());
     let names: Vec<_> = programs.iter().map(|path| stem(path)).collect();
-    benchmark::check_programs("Embench", &names);
+    benchmark::check_programs("Embench", &names).unwrap();
     let list = include_str!("../../../../tests/embench/left-out.txt");
     let left_out = read_lists(isa, model, "Embench", &[(LEFT_OUT, list)], &names);
     let common = [

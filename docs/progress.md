@@ -141,7 +141,8 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None is open.
+- [Q278](questions.md#q278-what-if-the-benchmark-list-changes-after-the-hidden-half-is-chosen): the benchmark list after the draw.
+- [Q279](questions.md#q279-what-if-the-prover-crashes-on-a-rule-that-the-search-found): a crash of the prover for a found rule.
 
 ## 3. Instructions
 

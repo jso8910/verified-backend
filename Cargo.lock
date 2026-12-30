@@ -145,6 +145,7 @@ dependencies = [
  "search",
  "serde_json",
  "server",
+ "sha2",
  "sim",
  "toy-isas",
 ]
