@@ -17,7 +17,7 @@ It needs no LLM, and has no list or special case for any ISA. The ISA specificat
 | 1. Patterns | `pattern.rs` | One operation with registers or constants as its operands. Comparisons and stores also with 0, 1 and -1. |
 | 2. Candidates | `instructions.rs`, `numbers.rs` | For each instruction form, every choice of its operands that the pattern allows |
 | 3. Trials | `trial.rs` | Runs each candidate on a few fixed inputs, and leaves out those that are wrong |
-| 4. Decision | `judge.rs` | [Random inputs and then the solver](prover.md) decide about the rest |
+| 4. Decision | `judge.rs` | [Random inputs and then the solver](prover.md) decide about the rest. Random inputs also try the numbers of a rule, so they meet a condition such as `c == 16` |
 
 Steps 1 to 3 are one source of candidates. Step 4 takes rules from any source, and does not know how they were made. So other sources can be added later without writing it again.
 

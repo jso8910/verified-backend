@@ -716,6 +716,25 @@ fn random_inputs_come_before_the_solver() {
     assert_eq!(reasons(&folder), [Reason::Wrong, Reason::ProofError]);
     assert_eq!(changed.rules.len(), 2);
     assert_eq!(names(&run), ["rare"]);
+
+    // An agent hears if they tested a rule only near its own numbers, and that this is no
+    // error. The log has it too.
+    let near = rare("ADDI").replace("c - 1000 == 234", "c == 0x1235");
+    let changed = add(&run, "a", &[&near.replace("rare", "near"), ADD]);
+    let shown = changed
+        .rules
+        .iter()
+        .map(|rule| rule.random_inputs.as_deref());
+    let [Some(near), None] = shown.collect::<Vec<_>>()[..] else {
+        panic!("{:?}", changed.rules);
+    };
+    assert!(near.starts_with("it passed only near its own numbers: 1000 inputs passed there"));
+    assert!(near.ends_with(". This is no error. The proof decides."));
+    let Event::Answered { proofs, .. } = lines(&folder).pop().unwrap().event else {
+        panic!("the last line is the answer");
+    };
+    let logged = proofs.iter().map(|proof| proof.only_near.is_some());
+    assert_eq!(logged.collect::<Vec<_>>(), [true, false]);
 }
 
 /// An optional entry that was covered may not become undecided, but one that was not may.

@@ -10,6 +10,11 @@ publish.workspace = true
 name = "vb"
 path = "src/main.rs"
 
+# For `scripts/e2e.sh ISA mc`.
+[[example]]
+name = "test-target"
+path = "tests/common/test_target.rs"
+
 [lints]
 workspace = true
 

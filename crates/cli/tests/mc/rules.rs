@@ -9,6 +9,7 @@ use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants};
 
 use crate::{
     rule_queries::{Queries, expected_line},
+    test_rules,
     tools::{Tools, decode},
 };
 
@@ -89,7 +90,37 @@ pub fn count_uses(
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
-    let set = read(isa, model);
+    compare(&read(isa, model), model, tools, "eval-rules.txt");
+}
+
+/// Whether the compiler has the rules of [`test_rules`] too.
+pub fn has_test_rules(isa: &str) -> bool {
+    isa == test_rules::ISA && !only_required()
+}
+
+/// Compares calculations with every operator, for constants whose result is known
+/// without the rule, and for others.
+pub fn check_calculations(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !has_test_rules(isa) {
+        println!("only {} has rules for this", test_rules::ISA);
+        return;
+    }
+    let (mut set, known) = test_rules::all_rules(model);
+    set.rules
+        .retain(|rule| known.iter().any(|query| query.rule == rule.name));
+    let mut queries = Queries::default();
+    for (rule, query) in set.rules.iter().zip(&known) {
+        assert_eq!(rule.name, query.rule);
+        let constants = pattern_constants(rule).into_iter().zip(query.values);
+        let expected = expected_line(model, rule, &constants.collect());
+        assert_eq!(expected, query.expected, "{rule:?} {:?}", query.values);
+        queries.add(&rule.name, &query.values, expected);
+    }
+    queries.check(model, tools, "eval-calculations.txt");
+    compare(&set, model, tools, "eval-more-calculations.txt");
+}
+
+fn compare(set: &RuleSet, model: &TargetModel, tools: &Tools, name: &str) {
     let borders = border_constants();
     let mut rng = StdRng::seed_from_u64(15);
     let mut queries = Queries::default();
@@ -106,7 +137,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             queries.add(&rule.name, &values, expected_line(model, rule, &constants));
         }
     }
-    queries.check(model, tools, "eval-rules.txt");
+    queries.check(model, tools, name);
 }
 
 /// Pattern constant names in `Node::visit` pre-order.

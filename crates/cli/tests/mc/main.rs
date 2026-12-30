@@ -10,6 +10,8 @@ mod forms;
 mod frames;
 mod mixes;
 mod operations;
+#[path = "../common/random_number.rs"]
+mod random_number;
 mod refused;
 mod relocations;
 #[path = "../common/rule_queries.rs"]
@@ -19,6 +21,8 @@ mod run;
 mod select;
 mod setjmp;
 mod suites;
+#[path = "../common/test_rules.rs"]
+mod test_rules;
 mod tools;
 mod unread;
 mod work_list;
@@ -71,6 +75,7 @@ checks! {
     combining: |t| codegen::check_combining(t.model, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
     calls_of_setjmp: |t| setjmp::check(t.model, t.tools);
+    rule_calculations: |t| rules::check_calculations(t.isa, t.model, t.tools);
     single_function: |t| _ = run::check_return(t.model, t.tools);
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
@@ -80,8 +85,10 @@ checks! {
     tacle_bench: |t| suites::check_tacle_bench(t.isa, t.model, t.tools);
     gcc_torture: |t| suites::check_torture(t.isa, t.model, t.tools);
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
+    scavenger_slots: |t| frames::check_scavenger_slots(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.isa, t.model, t.tools);
     opposite_branches: |t| branches::check_opposites(t.isa, t.tools);
+    opposite_branch_condition: |t| branches::check_opposite_condition(t.isa, t.model, t.tools);
     work_list: |t| work_list::check(t.isa, t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.tools);

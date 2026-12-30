@@ -1870,7 +1870,12 @@ fn few_inputs_are_no_pass() {
             both(model, &set.rules[0], RUNS, LIMIT).unwrap()
         })
     };
-    let rare = rule("c == 50", "ADDI");
+    // Random inputs try the numbers of a rule and those next to them.
+    for condition in ["c == 50", "c == 1234", "c + 1 == 50"] {
+        let tested = rule(condition, "ADDI").tested;
+        assert!(tested.unwrap().only_near().is_some(), "{condition}");
+    }
+    let rare = rule("c - 20 == 30", "ADDI");
     let Err(Failure::NearlyAllSkipped(inputs)) = rare.tested else {
         panic!("{:?}", rare.tested);
     };
@@ -1879,8 +1884,7 @@ fn few_inputs_are_no_pass() {
         "{inputs}"
     );
     assert_eq!(rare.proved, Ok(Answer::Proved));
-    // With 1234, one of the first 5,000 inputs applies by chance.
-    let rarer = rule("c == 1235", "ADDI");
+    let rarer = rule("c - 1000 == 777", "ADDI");
     let Err(Failure::NeverApplied(inputs)) = rarer.tested else {
         panic!("{:?}", rarer.tested);
     };
@@ -1890,11 +1894,14 @@ fn few_inputs_are_no_pass() {
     // most inputs.
     let text = include_str!("../../../tests/unproved-rules/arm7tdmi.rules");
     let set = RuleSet::parse(arm(), text).unwrap();
-    let inverted = set.rules.iter().find(|rule| rule.name == "add_inverted");
-    let inputs = test(arm(), inverted.unwrap(), RUNS).unwrap();
+    let rarest = set
+        .rules
+        .iter()
+        .find(|rule| rule.name == "add_too_high_first");
+    let inputs = test(arm(), rarest.unwrap(), RUNS).unwrap();
     assert!(inputs.skipped() > 200 * inputs.passed, "{inputs}");
     // An example is an example, however rare the inputs are.
-    let wrong = rule("c == 50", "XORI");
+    let wrong = rule("c - 20 == 30", "XORI");
     assert!(matches!(wrong.tested, Err(Failure::Example(_))));
 }
 

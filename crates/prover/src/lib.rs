@@ -31,6 +31,7 @@ use rules::{
 
 use method::Budget;
 use question::Failure;
+pub use question::{End, Search};
 
 pub use method::{Method, Times};
 
@@ -249,6 +250,33 @@ fn solve_within(
         Err(Failure::Unsupported(reason)) => Ok(Answer::Unsupported(reason)),
         Err(Failure::Error(error)) => Err(error),
     }
+}
+
+/// Asks the solver for inputs to which a proved rule applies and for which its pattern
+/// has a defined result: up to `count` that differ, and as many at each edge of what
+/// the rule applies to. `limit` is for each question. Each answer comes with what was
+/// asked for, which is empty for any input.
+///
+/// This is for tests of the prover, when random inputs say next to nothing about a
+/// rule. The solver only proposes the inputs. [`rules::test::Case::judge`] decides
+/// about each, and everything but `Counted` is a contradiction.
+pub fn find_inputs(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    count: usize,
+    limit: Duration,
+) -> Result<Vec<(String, Search)>, String> {
+    let found = match &rule.action {
+        Action::Select(steps) => select::find(model, rule, steps, about, count, limit),
+        Action::Rewrite(_) => rewrite::find(model, rule, count, limit),
+    };
+    found.map_err(|failure| match failure {
+        Failure::Wrong(text)
+        | Failure::Unknown(text)
+        | Failure::Unsupported(text)
+        | Failure::Error(text) => text,
+    })
 }
 
 /// Whether the compiler may put the result of a rule in the stack pointer, which is

@@ -6,7 +6,11 @@ use emit::names;
 use model::{Destination, TargetModel};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
-use crate::{run, tools::Tools};
+use crate::{
+    rules, run,
+    test_rules::{self, CONDITIONAL, FORWARD, OPPOSITE, base_rules},
+    tools::Tools,
+};
 
 /// No test needs more code than this between two places.
 const MAX_REACH: i64 = 1 << 21;
@@ -236,5 +240,58 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             "{} functions near the reaches {reaches:?} {level}",
             shapes.len()
         );
+    }
+}
+
+/// LLVM turns a branch around only with a rule that applies to its constant. The rule
+/// that applies only to 0 comes first.
+pub fn check_opposite_condition(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !rules::has_test_rules(isa) {
+        println!("only {} has a rule for this", test_rules::ISA);
+        return;
+    }
+    let [forward, fallback, restricted] = [FORWARD, OPPOSITE, CONDITIONAL].map(emit::names::pseudo);
+    let argument = model
+        .abi
+        .registers
+        .roles
+        .iter()
+        .find(|role| model.is_allocatable(role.register))
+        .unwrap();
+    let argument = emit::names::register(argument).to_lowercase();
+    let base = base_rules(model);
+    let rule = base.rules.iter().find(|rule| rule.name == FORWARD).unwrap();
+    // CMPI writes flags. MIR needs the pseudo's implicit definitions too.
+    let defs: String = rule
+        .sequence(model)
+        .defs
+        .into_iter()
+        .map(|reg| {
+            let reg = emit::names::register_of(model, reg).unwrap().to_lowercase();
+            format!(", implicit-def ${reg}")
+        })
+        .collect();
+    for (c, expected) in [(0, &restricted), (1, &fallback)] {
+        // 512 bytes is outside the conditional branch's reach but inside
+        // the jump's reach. The pass must reverse EQ to branch to bb.1.
+        let mir = format!(
+            "---\nname: branch\ntracksRegLiveness: true\nselected: true\nbody: |\n\
+             \x20 bb.0:\n    successors: %bb.1, %bb.2\n    liveins: ${argument}\n\
+             \x20   {forward} ${argument}, {c}, %bb.2{defs}\n    JUMP %bb.1\n\
+             \x20 bb.1:\n    RETURN\n\
+             \x20 bb.2 (align 512):\n    RETURN\n...\n"
+        );
+        let input = tools.write(&format!("opposite-branch-{c}.mir"), &mir);
+        let run = tools.llc(&["-run-pass=branch-relaxation", "-o", "-"], &input);
+        run.succeeded();
+        let found: Vec<_> = run
+            .output
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|opcode| {
+                [forward.as_str(), fallback.as_str(), restricted.as_str()].contains(opcode)
+            })
+            .collect();
+        assert_eq!(found, [expected.as_str()], "c={c}\n{}", run.output);
     }
 }

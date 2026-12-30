@@ -156,13 +156,13 @@ All programs run in the [simulator](simulator.md), [with interrupts](simulator.m
 
 ### Rules in generated C++
 
-`rule_constants` checks how the generated compiler applies the hand-written rules. The tests in `crates/cli/tests/rule_regressions.rs` add their own rules to those of toyshort, in a build of its own. This ISA has short conditional branches, and immediate operands that can show the result of a calculation.
+`rule_constants` checks how the generated compiler applies the hand-written rules. For three more tests, `scripts/e2e.sh ISA mc` adds rules to the compiler of toyshort, from `crates/cli/tests/common/test_rules.rs`. This ISA has short conditional branches, and immediate operands that can show the result of a calculation.
 
-- `generated_calculations` checks all calculation operators with a fixed seed. It checks the full result in conditions and checks pieces of the result in instruction operands. It includes negative results, wraparound and invalid shifts. An invalid shift must reject the rule in either place.
+- `rule_calculations` checks all operators with a fixed seed: 517 calculations with two constants, each in four rules. Three have it in their condition: compared with the right result, compared with everything else, and as the condition itself. These check all 64 bits. The fourth has pieces of the result in its operands. The calculations include negative results, wraparound and invalid shifts. An invalid shift must reject the rule in either place. Each rule is then also compared for the same constants as the hand-written rules.
 - `opposite_branch_condition` checks which pseudo-instruction the branch relaxation pass chooses. The restricted opposite rule applies at zero. At one, the pass must use the unrestricted opposite rule.
 - `scavenger_slots` prefers a rule for stores to the stack that needs another register, while all registers are in use. LLVM's scavenger must save registers without that rule.
 
-These rules are not proved, and exist only for these tests. `scripts/e2e.sh toyshort rules` writes the target with them, builds its `llc`, and runs these tests. Run it after a change to `Rules.cpp`, `crates/rules/src/number.rs`, or how branches are turned around.
+These rules are not proved, and exist only for these tests. No program uses those with calculations, because LLVM never makes their pattern. The one for branches has the same instructions as the rule that it stands before. The one for stores has more instructions than the usual rule, so the compiler tries that one first. Run `scripts/e2e.sh toyshort mc` after a change to `Rules.cpp`, `crates/rules/src/number.rs`, or how branches are turned around.
 
 ### Random mixes of rules
 

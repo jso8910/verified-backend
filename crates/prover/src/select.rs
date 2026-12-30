@@ -17,7 +17,10 @@
 //! for two equal values, or two for the same one. The first one finds mistakes that
 //! the second one hides, such as a value that is overwritten too early. This is so
 //! for rules with one instruction, too.
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
 
 use isa_abi::elf::Formula;
 use isa_spec::{
@@ -38,14 +41,16 @@ use rules::{
     operation::{Meaning, Operation},
     pool_address,
     registers::{Registers, can_be_given, given},
-    stack_pointer::{is_open, is_safe},
-    test::{About, Chosen, Placement},
-    tree::{Access, Side},
+    stack_pointer::{can_be_end, is_open, is_safe},
+    test::{About, Case, Chosen, Placement},
+    tree::{Access, Side, Tree},
 };
 
 use crate::{
     method::Budget,
-    question::{Calculate, Failure, Guarded, Question, chosen_register, implies, same_accesses},
+    question::{
+        Calculate, Failure, Guarded, Question, Search, chosen_register, implies, same_accesses,
+    },
     rewrite::stores,
 };
 
@@ -55,6 +60,8 @@ enum Choice {
     OneForEachValue,
     NewForEachInstruction,
 }
+
+const CHOICES: [Choice; 2] = [Choice::OneForEachValue, Choice::NewForEachInstruction];
 
 pub fn prove(
     model: &TargetModel,
@@ -66,26 +73,63 @@ pub fn prove(
     check_values(model, steps)?;
     check_implicit_writes(model, rule, steps)?;
     let registers = about.registers(model, rule)?;
-    let names_sp = rule.into == Some(model.abi.registers.stack_pointer);
-    let is_about_sp = about == About::StackPointer || names_sp && is_open(model, rule)?;
     let semantics = Semantics::new(model);
-    for choice in [Choice::OneForEachValue, Choice::NewForEachInstruction] {
-        let question = Question::new(model, &semantics, rule)?;
-        let run = Run {
-            question,
-            registers: &registers,
-            steps,
-            about,
-            is_about_sp,
-            stack_pointer: vec![],
-            choice,
-            numbers: BTreeMap::new(),
-            held: vec![],
-            instructions: vec![],
-        };
-        run.prove(budget)?;
+    for choice in CHOICES {
+        Run::new(model, &semantics, rule, steps, &registers, about, choice)?.prove(budget)?;
     }
     Ok(())
+}
+
+/// Inputs to which a proved rule applies, see [`crate::find_inputs`], for both ways in
+/// which LLVM chooses registers.
+pub fn find(
+    model: &TargetModel,
+    rule: &Rule,
+    steps: &[Step],
+    about: About,
+    count: usize,
+    limit: Duration,
+) -> Result<Vec<(String, Search)>, Failure> {
+    let registers = about.registers(model, rule)?;
+    let semantics = Semantics::new(model);
+    let mut all = vec![];
+    for choice in CHOICES {
+        let mut run = Run::new(model, &semantics, rule, steps, &registers, about, choice)?;
+        let pattern = run.start()?;
+        let mut wanted = pattern.has_result;
+        let mut after = None;
+        if about == About::StackPointer {
+            // The evaluator skips other values, because they never occur.
+            after = Some(run.execute()?);
+            for value in [run.stack_pointer.first(), run.stack_pointer.last()] {
+                let value = value.expect("it starts with a value");
+                wanted = both(wanted, can_be_end(model, value));
+            }
+        }
+        let Run {
+            mut question,
+            numbers,
+            instructions,
+            ..
+        } = run;
+        let code = Code {
+            about,
+            choice,
+            steps,
+            numbers: &numbers,
+            instructions: &instructions,
+        };
+        let case = |question: &Question, calculate: Calculate| code.case(question, calculate);
+        let found = question.find_all(after.as_ref(), &wanted, count, limit, &case)?;
+        all.extend(found.into_iter().map(|(what, search)| match choice {
+            Choice::OneForEachValue => (what, search),
+            Choice::NewForEachInstruction => {
+                let what = format!("{what} with registers for each operand");
+                (what.trim_start().to_owned(), search)
+            }
+        }));
+    }
+    Ok(all)
 }
 
 /// Each place needs only one value at the start of an instruction. Otherwise
@@ -176,8 +220,33 @@ struct Run<'r> {
     instructions: Vec<Instruction>,
 }
 
-impl Run<'_> {
-    fn prove(mut self, budget: &Budget) -> Result<(), Failure> {
+impl<'r> Run<'r> {
+    fn new(
+        model: &'r TargetModel<'r>,
+        semantics: &'r Semantics<'r>,
+        rule: &'r Rule,
+        steps: &'r [Step],
+        registers: &'r Registers,
+        about: About,
+        choice: Choice,
+    ) -> Result<Self, Failure> {
+        let names_sp = rule.into == Some(model.abi.registers.stack_pointer);
+        Ok(Self {
+            question: Question::new(model, semantics, rule)?,
+            registers,
+            steps,
+            about,
+            is_about_sp: about == About::StackPointer || names_sp && is_open(model, rule)?,
+            stack_pointer: vec![],
+            choice,
+            numbers: BTreeMap::new(),
+            held: vec![],
+            instructions: vec![],
+        })
+    }
+
+    /// Everything before the first instruction. Returns what the pattern does.
+    fn start(&mut self) -> Result<Tree, Failure> {
         self.choose_registers()?;
         for index in 0..self.steps.len() {
             let instruction = self.instruction(index)?;
@@ -187,14 +256,23 @@ impl Run<'_> {
         let pattern = self.question.describe(&rule.pattern, Side::Pattern)?;
         // The program never does what is undefined.
         self.question.assume(pattern.has_behavior.clone());
+        Ok(pattern)
+    }
 
+    /// Runs all instructions.
+    fn execute(&mut self) -> Result<Sequence<'r>, Failure> {
         let sp = number(self.question.model.abi.registers.stack_pointer);
         self.stack_pointer = vec![self.question.before.register(&sp, 32)?];
         let mut after = self.question.semantics.sequence();
         for index in 0..self.steps.len() {
             self.run(&mut after, index)?;
         }
+        Ok(after)
+    }
 
+    fn prove(mut self, budget: &Budget) -> Result<(), Failure> {
+        let pattern = self.start()?;
+        let mut after = self.execute()?;
         if self.about == About::StackPointer {
             let is_safe = is_safe(self.question.model, &self.stack_pointer);
             return self.show(after, vec![is_safe], &pattern.has_result, budget);
@@ -225,6 +303,16 @@ impl Run<'_> {
         self.show(after, parts, &pattern.has_result, budget)
     }
 
+    fn code(&self) -> Code<'_> {
+        Code {
+            about: self.about,
+            choice: self.choice,
+            steps: self.steps,
+            numbers: &self.numbers,
+            instructions: &self.instructions,
+        }
+    }
+
     fn show(
         &self,
         after: Sequence,
@@ -234,19 +322,7 @@ impl Run<'_> {
     ) -> Result<(), Failure> {
         self.question
             .show(Some(after), parts, has_result, budget, |calculate| {
-                let mut case = self.question.case(calculate)?;
-                case.about = self.about;
-                case.registers = self.chosen(calculate)?;
-                let placements = self.instructions.iter();
-                let placements = placements.map(|one| {
-                    let pool = one.pool.as_ref().map(calculate);
-                    Ok(Placement {
-                        address: calculate(&one.address)?,
-                        pool: pool.transpose()?,
-                    })
-                });
-                case.placements = placements.collect::<Result<_, String>>()?;
-                Ok(case)
+                self.code().case(&self.question, calculate)
             })
     }
 
@@ -782,12 +858,42 @@ impl Run<'_> {
         let label = &self.question.addresses[label.ok_or("a branch has a label".to_owned())?];
         Ok(equal(target, choose(condition, label.clone(), next)))
     }
+}
 
-    /// The registers in a counterexample.
-    fn chosen(&self, calculate: Calculate) -> Result<Chosen, String> {
+/// The instructions of a rule and their registers, as an example of the solver needs
+/// them.
+struct Code<'c> {
+    about: About,
+    choice: Choice,
+    steps: &'c [Step],
+    /// See [`Run::numbers`].
+    numbers: &'c BTreeMap<String, Expr>,
+    instructions: &'c [Instruction],
+}
+
+impl Code<'_> {
+    /// The inputs of an example of the solver, without the state.
+    fn case(&self, question: &Question, calculate: Calculate) -> Result<Case, String> {
+        let mut case = question.case(calculate)?;
+        case.about = self.about;
+        case.registers = self.chosen(question.model, calculate)?;
+        let placements = self.instructions.iter();
+        let placements = placements.map(|one| {
+            let pool = one.pool.as_ref().map(calculate);
+            Ok(Placement {
+                address: calculate(&one.address)?,
+                pool: pool.transpose()?,
+            })
+        });
+        case.placements = placements.collect::<Result<_, String>>()?;
+        Ok(case)
+    }
+
+    /// The registers in an example of the solver.
+    fn chosen(&self, model: &TargetModel, calculate: Calculate) -> Result<Chosen, String> {
         let find = |register: &Expr| {
             let number = calculate(register)?;
-            let mut registers = given(self.question.model);
+            let mut registers = given(model);
             let register = registers.find(|r| u32::from(r.identifier) == number);
             register.ok_or("a counterexample has a wrong register".to_owned())
         };
@@ -798,7 +904,7 @@ impl Run<'_> {
                 assignment.collect::<Result<_, String>>()?,
             ));
         }
-        let steps = self.steps.iter().zip(&self.instructions);
+        let steps = self.steps.iter().zip(self.instructions);
         let registers = steps.map(|(step, instruction)| {
             let operands = step.operands.iter().zip(&instruction.registers);
             let registers = operands.map(|(operand, number)| match (operand.register(), number) {

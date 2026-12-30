@@ -153,6 +153,9 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `work_list` | For random operations and constants, that the compiler uses the instructions of the same rules as [the work list's copy of it](work-list.md#how-it-is-decided), or fails if that does |
 | `opposite_branches` | That LLVM turns a branch around only into its opposite, also if a comparison compares the result of another one, and if the opposite rule has a condition |
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
+| `rule_calculations` | The same for more than 2000 rules with random conditions and numbers, because the hand-written rules use only some of the operators. Only toyshort has them. See [testing](testing.md#rules-in-generated-c). |
+| `opposite_branch_condition` | That a branch is turned around only with a rule whose condition holds for its constant. This needs the extra rules of toyshort too. |
+| `scavenger_slots` | That LLVM's scavenger saves registers without a rule that needs another register, also if that one comes first. This needs the extra rules of toyshort too. |
 | `combining` | Operations that LLVM's combining rules should replace |
 | `unsupported_features` | That unsupported code is an error, and that LLVM never chooses more alignment for a local variable than the stack has |
 | `refused_features` | For every feature that [is refused](unsupported.md#c-features), the text of the error, that it does not look like a crash, and that no output file is left. Also the warnings, the functions of the C library that operations call, the text of internal errors, and the address in the messages for real crashes of Clang and llc. It fails if a feature is missing in the document. |

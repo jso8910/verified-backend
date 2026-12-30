@@ -26,6 +26,7 @@ use crate::{
     codegen::{assert_error, assert_internal_error, format_mir, mir_reg_of, return_mir},
     rules as rule_files,
     run::{call, check_return, compile, library, steps_of},
+    test_rules::{self, THROUGH_REGISTER},
     tools::{ElfFile, Tools, decode, nop},
 };
 
@@ -1721,4 +1722,49 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_steps_without_registers(&tester, tools);
     check_no_renaming(tools);
     check_steps(isa, model, tools);
+}
+
+/// LLVM's scavenger saves registers in slots of its own when none is free. An
+/// access to such a slot must not need another register, even if the first rule
+/// that fits does. LLVM would look for one without knowing which slots are in use.
+pub fn check_scavenger_slots(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !rule_files::has_test_rules(isa) {
+        println!("only {} has a rule for this", test_rules::ISA);
+        return;
+    }
+    let roles = model.abi.registers.roles.iter();
+    let registers: Vec<_> = roles
+        .filter(|role| model.is_allocatable(role.register))
+        .map(|role| format!("${}", names::register(role).to_lowercase()))
+        .collect();
+    // No instruction reaches this far, so the address needs registers. All of
+    // them are in use before and after.
+    let mir = format!(
+        "---\nname: slots\ntracksRegLiveness: true\nselected: true\n\
+         stack:\n  - {{ id: 0, size: 8000, alignment: 4 }}\nbody: |\n\
+         \x20 bb.0:\n    liveins: {}\n\
+         \x20   P_FRAME_STORE32 {}, %stack.0, 6000\n\
+         \x20   RETURN implicit {}\n...\n",
+        registers.join(", "),
+        registers[0],
+        registers.join(", implicit "),
+    );
+    let input = tools.write("scavenger-slots.mir", &mir);
+    let option = format!(
+        "-{}-test-preferred-rule={THROUGH_REGISTER}",
+        model.names.triple
+    );
+    let run = tools.llc(
+        &[
+            "-run-pass=prolog-epilog",
+            "-verify-machineinstrs",
+            &option,
+            "-o",
+            "-",
+        ],
+        &input,
+    );
+    run.succeeded();
+    // Otherwise the scavenger saved nothing, and this tests nothing.
+    assert!(run.output.contains("(store (s32) into %stack.1)"));
 }

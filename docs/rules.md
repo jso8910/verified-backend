@@ -193,7 +193,15 @@ The error for an undescribed effect gives the reason from the specification: "`S
 
 ### Random inputs
 
-`vb check-rules` and `vb prove` aim for 1000 passed inputs per rule. `vb prove` gives random testing about one second per rule. An input is skipped, and counted with the reason, if
+A rule gets random inputs until it has passed for 1000. `vb prove` gives this about one second per rule, and `vb check-rules` as long as it needs. An input *counts* if the rule applied, and the result of the pattern was defined.
+
+The inputs are random words. Many of those are special, such as 0, the smallest negative number, or a number with few bits.
+
+A rule that contains numbers is tested twice, each time until it has passed for 1000. The first time, a quarter of the registers and constants get a number of the rule itself, or one next to it: 49, 50 or 51 for `if c == 50`. These numbers come from the pattern, the condition, and the instructions or the replacement, cut to 32 bits. The result of a calculation without constants, such as `1 << 12`, is one of them too. The second time, it gets the same inputs as if it had no numbers.
+
+**Both tests share the time** ([decision](decisions.md#random-inputs-for-narrow-conditions)). In `vb prove`, each gets half of the second, and if one ends early, the other may use the rest. So a rule with numbers can get fewer of the inputs that it would have without them. `vb prove` says if one of the tests was not finished.
+
+An input is skipped, and its reason is counted, if
 
 - a constant does not meet the rule's condition or does not fit an operand,
 - the behavior of the pattern is not defined, or its result is not. Without a defined result, everything else is still tested,
@@ -205,7 +213,9 @@ A rule that was hardly tested must not look like one that passed. So there are t
 - **It applied to none of the inputs:** 5000 were skipped, and none passed.
 - **Nearly all inputs were skipped:** more than 1000 per requested pass, or more than 1000 per actual pass if the time runs out ([decision](decisions.md#random-inputs-and-the-prover)). The limit is one constant, `NEARLY_ALL` in `test.rs`.
 
-For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 622 hand-written rules, 257 skip nothing. All others except two on ARM skip at most 88 inputs for each one that passes. `add_inverted` skips 252, because its constant must fit after inverting all bits, and `add_too_high_first` skips 268, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM skips over 3000 (measured on 29 December 2026).
+**A rule can also pass only near its own numbers.** Then the first test passed, and the second one ended with one of the two answers above. A mistake elsewhere would stay hidden: `if c & 0xffff == 0x1234` holds for 65,536 constants, but the only one near a number of the rule is `0x1234` itself. So `vb check-rules` and `vb prove` print a notice, which is no error. A rule such as `if c == 0x1235` gets it too, although no other constant exists. The proof decides.
+
+For `vb check-rules` the two answers above are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 636 hand-written rules, 259 skip nothing. All others except two on ARM skip at most 84 inputs for each one that passes. `add_inverted` skips 120, because its constant must fit after inverting all bits, and `add_too_high_first` skips 257, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM passes with the notice, because 50 is one of its numbers. With `if c - 20 == 30`, which contains no number near 50, nearly all inputs are skipped. None of the 636 gets the notice (measured on 30 December 2026).
 
 ## What is trusted
 

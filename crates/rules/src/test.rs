@@ -5,7 +5,7 @@
 use std::{
     cell::RefCell,
     cmp::Reverse,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},
     time::{Duration, Instant},
 };
@@ -47,7 +47,7 @@ use crate::{
 const ATTEMPTS: usize = 5000;
 
 /// Nearly all inputs are skipped if there are more than this many for each one that
-/// passes. The hand-written rules skip up to 268, see `docs/rules.md`.
+/// passes. The hand-written rules skip up to 257, see `docs/rules.md`.
 const NEARLY_ALL: usize = 1000;
 
 /// In an example, how the compiler inserts the rule: with one register for each value,
@@ -63,16 +63,94 @@ const NEW_REGISTERS: f64 = 0.5;
 /// Every run gets the same inputs.
 pub const SEED: u64 = 1;
 
-/// How often a rule passed, and how often it did not apply, with the reasons.
+/// The reasons to skip an input to which the rule applies.
+const NO_BEHAVIOR: &str = "the behavior of the pattern is not defined";
+const NO_RESULT: &str = "the result of the pattern is not defined";
+
+/// How many inputs counted, and how many were skipped for each reason.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inputs {
+    /// The rule applied, the pattern had a defined result, and both sides agreed.
     pub passed: usize,
     pub skips: BTreeMap<String, usize>,
+    /// What the sums above hide, if the rule has numbers of its own. Then they are those
+    /// of two tests.
+    pub notices: Vec<Notice>,
+}
+
+/// The two tests of a rule with numbers of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Its inputs are often the numbers in the rule and those next to them.
+    NearItsNumbers,
+    /// It gets the same inputs as a rule without numbers.
+    Others,
+}
+
+/// Something about the two tests of a rule that is no error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The rule passed, but so few of the others count that they show next to nothing.
+    /// The rule can be wrong wherever it applies far from its numbers.
+    OnlyNearItsNumbers {
+        near: usize,
+        others: usize,
+        skipped: usize,
+    },
+    /// The time was up before this test had enough inputs.
+    NotFinished {
+        part: Part,
+        passed: usize,
+        skipped: usize,
+    },
+}
+
+impl Display for Notice {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match self {
+            Self::OnlyNearItsNumbers {
+                near,
+                others,
+                skipped,
+            } => write!(
+                f,
+                "it passed only near its own numbers: {near} inputs passed there, and with \
+                 other inputs, {others} passed and {skipped} were skipped"
+            ),
+            Self::NotFinished {
+                part,
+                passed,
+                skipped,
+            } => {
+                let part = match part {
+                    Part::NearItsNumbers => "near its own numbers",
+                    Part::Others => "with other inputs",
+                };
+                write!(
+                    f,
+                    "the test {part} was not finished in time: {passed} passed, {skipped} skipped"
+                )
+            }
+        }
+    }
 }
 
 impl Inputs {
     pub fn skipped(&self) -> usize {
         self.skips.values().sum()
+    }
+
+    /// The skipped inputs for which the pattern was not defined, although the rule
+    /// applied.
+    pub fn undefined(&self) -> usize {
+        let reasons = [NO_BEHAVIOR, NO_RESULT].iter();
+        reasons.filter_map(|reason| self.skips.get(*reason)).sum()
+    }
+
+    /// That the rule passed only near its own numbers.
+    pub fn only_near(&self) -> Option<&Notice> {
+        let mut notices = self.notices.iter();
+        notices.find(|notice| matches!(notice, Notice::OnlyNearItsNumbers { .. }))
     }
 }
 
@@ -103,6 +181,18 @@ pub enum Failure {
     Timeout(Inputs),
     /// The tester could not calculate something. Neither side is to blame.
     Error(String),
+}
+
+impl Failure {
+    /// The inputs that were tried, if there were too few that count.
+    pub fn inputs(&self) -> Option<&Inputs> {
+        match self {
+            Self::NeverApplied(inputs) | Self::NearlyAllSkipped(inputs) | Self::Timeout(inputs) => {
+                Some(inputs)
+            }
+            Self::Example(_) | Self::Error(_) => None,
+        }
+    }
 }
 
 impl Display for Failure {
@@ -166,15 +256,16 @@ impl From<String> for Stop {
     }
 }
 
-/// Runs a rule until it has passed for `runs` inputs. The error describes the first
-/// difference, or why there were not enough inputs.
+/// Runs a rule until it has passed for `runs` inputs, and twice if it has numbers of
+/// its own: first with inputs near these numbers, and then with others. The error
+/// describes the first difference, or why there were not enough inputs.
 pub fn test(model: &TargetModel, rule: &Rule, runs: usize) -> Result<Inputs, Failure> {
     test_within(model, rule, About::Rule, runs, Duration::MAX)
 }
 
-/// Like [`test`], for either question, but stops after about `limit`. The inputs are
-/// the same ones every time, but how many of them there is time for depends on the
-/// computer.
+/// Like [`test`], for either question, but stops after about `limit`. Each of the two
+/// tests gets half of the time, and what the other one leaves. The inputs are the same
+/// ones every time, but how many of them there is time for depends on the computer.
 pub fn test_within(
     model: &TargetModel,
     rule: &Rule,
@@ -182,50 +273,156 @@ pub fn test_within(
     runs: usize,
     limit: Duration,
 ) -> Result<Inputs, Failure> {
-    let start = Instant::now();
     let mut compiler = Compiler::new(model, rule);
     compiler.same_name = SameName::TwoRegisters;
-    // A value between two instructions is never in the stack pointer, so only one
-    // register for each value says something about that question.
-    // The prover asks about new registers for every rule, also if it becomes one
-    // pseudo-instruction today.
-    let can_be_new = about == About::Rule && !rule.steps().is_empty();
-    let result = (about == About::StackPointer).then_some(model.abi.registers.stack_pointer);
-    let decoder = model.machine.isa.decode_index();
-    let mut rng = StdRng::seed_from_u64(SEED);
-    let mut inputs = Inputs::default();
-    // The last inputs again, but an operand is equal to another value of the rule.
-    let mut equal = None;
-    while inputs.passed < runs {
-        if let Some(why) = why_to_stop(&inputs, runs, start.elapsed() >= limit) {
-            return Err(why(inputs));
+    let tester = Tester {
+        model,
+        decoder: &model.machine.isa.decode_index(),
+        rule,
+        about,
+        compiler,
+        runs,
+        start: Instant::now(),
+    };
+    // Apart from each other, so that no input near the numbers takes the place of another.
+    let mut others = Trial::new(&[]);
+    let numbers = numbers_of(rule);
+    if numbers.is_empty() {
+        tester.run(&mut others, limit)?;
+        let is_late = !tester.is_finished(&others);
+        return tester.verdict(others.inputs, is_late);
+    }
+    let mut near = Trial::new(&numbers);
+    tester.run(&mut near, limit / 2)?;
+    tester.run(&mut others, limit)?;
+    // It goes on where it stopped, or does nothing if it is finished.
+    tester.run(&mut near, limit)?;
+
+    let mut both = Inputs::default();
+    for (part, trial) in [(Part::NearItsNumbers, &near), (Part::Others, &others)] {
+        both.passed += trial.inputs.passed;
+        for (reason, count) in &trial.inputs.skips {
+            *both.skips.entry(reason.clone()).or_default() += count;
         }
-        let (case, is_new, is_last) = match equal.take() {
-            Some(case) => (case, true, true),
-            None => {
-                let assignment = assign(&compiler, result, &mut rng).map_err(Failure::Error)?;
-                let mut case = Case::random(model, rule, assignment, &mut rng);
-                case.about = about;
-                (
-                    case,
-                    can_be_new && rng.random_bool(NEW_REGISTERS),
-                    rng.random(),
-                )
-            }
-        };
-        let again = (is_new && !is_last).then(|| case.clone());
-        let compiler = is_new.then_some(&compiler);
-        match case.run(model, &decoder, rule, compiler, &mut rng) {
-            Ok(values) => {
-                inputs.passed += 1;
-                equal = again.map(|case| case.with_one_of(&values, &mut rng));
-            }
-            Err(Stop::Skip(reason)) => *inputs.skips.entry(reason).or_default() += 1,
-            Err(Stop::Mistake(mistake)) => return Err(Failure::Example(mistake)),
-            Err(Stop::Error(error)) => return Err(Failure::Error(error)),
+        if !tester.is_finished(trial) {
+            both.notices.push(Notice::NotFinished {
+                part,
+                passed: trial.inputs.passed,
+                skipped: trial.inputs.skipped(),
+            });
         }
     }
-    Ok(inputs)
+    let is_late = !both.notices.is_empty();
+    let mut both = tester.verdict(both, is_late)?;
+    let is_late = !tester.is_finished(&others);
+    if let Err(Failure::NeverApplied(few) | Failure::NearlyAllSkipped(few)) =
+        tester.verdict(others.inputs, is_late)
+    {
+        both.notices.push(Notice::OnlyNearItsNumbers {
+            near: near.inputs.passed,
+            others: few.passed,
+            skipped: few.skipped(),
+        });
+    }
+    Ok(both)
+}
+
+/// One test of a rule, which can go on after a pause with the inputs that come next.
+struct Trial<'n> {
+    /// See [`random_input`].
+    numbers: &'n [u32],
+    rng: StdRng,
+    inputs: Inputs,
+    /// The last inputs again, but an operand is equal to another value of the rule.
+    equal: Option<Case>,
+}
+
+impl<'n> Trial<'n> {
+    fn new(numbers: &'n [u32]) -> Self {
+        Self {
+            numbers,
+            rng: StdRng::seed_from_u64(SEED),
+            inputs: Inputs::default(),
+            equal: None,
+        }
+    }
+}
+
+/// What stays the same for all inputs of a rule.
+struct Tester<'t> {
+    model: &'t TargetModel<'t>,
+    decoder: &'t DecodeIndex<'t>,
+    rule: &'t Rule,
+    about: About,
+    compiler: Compiler<'t>,
+    runs: usize,
+    start: Instant,
+}
+
+impl Tester<'_> {
+    /// Tries inputs until the rule has passed for enough of them, until more would show
+    /// next to nothing, or until this time after the start. An error is an example, or one
+    /// of the tester.
+    fn run(&self, trial: &mut Trial, until: Duration) -> Result<(), Failure> {
+        // A value between two instructions is never in the stack pointer, so only one
+        // register for each value says something about that question.
+        // The prover asks about new registers for every rule, also if it becomes one
+        // pseudo-instruction today.
+        let can_be_new = self.about == About::Rule && !self.rule.steps().is_empty();
+        let sp = self.model.abi.registers.stack_pointer;
+        let result = (self.about == About::StackPointer).then_some(sp);
+        let Trial {
+            numbers,
+            rng,
+            inputs,
+            equal,
+        } = trial;
+        while inputs.passed < self.runs
+            && why_to_stop(inputs, self.runs, self.start.elapsed() >= until).is_none()
+        {
+            let (case, is_new, is_last) = match equal.take() {
+                Some(case) => (case, true, true),
+                None => {
+                    let assignment = assign(&self.compiler, result, rng);
+                    let assignment = assignment.map_err(Failure::Error)?;
+                    let mut case = Case::random(self.model, self.rule, assignment, numbers, rng);
+                    case.about = self.about;
+                    (
+                        case,
+                        can_be_new && rng.random_bool(NEW_REGISTERS),
+                        rng.random(),
+                    )
+                }
+            };
+            let again = (is_new && !is_last).then(|| case.clone());
+            let compiler = is_new.then_some(&self.compiler);
+            match case.run(self.model, self.decoder, self.rule, compiler, rng) {
+                Ok(values) => {
+                    inputs.passed += 1;
+                    *equal = again.map(|case| case.with_one_of(&values, rng));
+                }
+                Err(Stop::Skip(reason)) => *inputs.skips.entry(reason).or_default() += 1,
+                Err(Stop::Mistake(mistake)) => return Err(Failure::Example(mistake)),
+                Err(Stop::Error(error)) => return Err(Failure::Error(error)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether it stopped for another reason than the time.
+    fn is_finished(&self, trial: &Trial) -> bool {
+        let Inputs { passed, .. } = trial.inputs;
+        passed >= self.runs || why_to_stop(&trial.inputs, self.runs, false).is_some()
+    }
+
+    /// What these inputs show about the rule. `is_late` if there was no time for more.
+    fn verdict(&self, inputs: Inputs, is_late: bool) -> Result<Inputs, Failure> {
+        if inputs.passed >= self.runs {
+            return Ok(inputs);
+        }
+        let why = why_to_stop(&inputs, self.runs, is_late);
+        Err(why.expect("each test stopped for a reason")(inputs))
+    }
 }
 
 /// Registers that hold something already show the most mistakes, so they are frequent.
@@ -280,6 +477,48 @@ pub(crate) fn random_word(rng: &mut StdRng) -> u32 {
     }
 }
 
+/// The numbers in a rule's pattern, condition and action, and the two next to each,
+/// cut to 32 bits. A narrow condition is true only near these, and many mistakes are
+/// at the last number that a condition or an operand allows.
+fn numbers_of(rule: &Rule) -> Vec<u32> {
+    let mut numbers = BTreeSet::new();
+    let mut add = |number: &Number| {
+        number.visit_known(&mut |value| {
+            numbers.extend([-1, 0, 1].map(|distance| value.wrapping_add(distance) as u32));
+        });
+    };
+    rule.condition.iter().for_each(&mut add);
+    let mut add_node = |node: &Node| {
+        if let Node::Number(number) = node {
+            add(number);
+        }
+    };
+    rule.pattern.visit(&mut add_node);
+    match &rule.action {
+        Action::Rewrite(replacement) => replacement.visit(&mut add_node),
+        Action::Select(steps) => {
+            for operand in steps.iter().flat_map(|step| &step.operands) {
+                if let Operand::Number(number)
+                | Operand::Named(number)
+                | Operand::Pool(PoolValue::Number(number)) = operand
+                {
+                    add(number);
+                }
+            }
+        }
+    }
+    numbers.into_iter().collect()
+}
+
+/// One of `numbers` in a quarter of the cases, if there are any, and otherwise a
+/// random word.
+fn random_input(numbers: &[u32], rng: &mut StdRng) -> u32 {
+    if !numbers.is_empty() && rng.random_range(0..4) == 0 {
+        return numbers[rng.random_range(0..numbers.len())];
+    }
+    random_word(rng)
+}
+
 /// The registers that the compiler chooses for a rule.
 #[derive(Clone, Debug)]
 pub enum Chosen {
@@ -319,13 +558,20 @@ pub struct Case {
 }
 
 impl Case {
-    fn random(model: &TargetModel, rule: &Rule, assignment: Assignment, rng: &mut StdRng) -> Self {
+    /// `numbers` are those of [`numbers_of`].
+    fn random(
+        model: &TargetModel,
+        rule: &Rule,
+        assignment: Assignment,
+        numbers: &[u32],
+        rng: &mut StdRng,
+    ) -> Self {
         let machine = model.machine;
         let mut before = MachineState::default();
         for register in &machine.isa.registers {
             let constant = model.abi.registers.constant(*register);
             let value = constant.unwrap_or_else(|| match register.width {
-                32 => random_word(rng),
+                32 => random_input(numbers, rng),
                 _ => rng.random::<bool>().into(),
             });
             set(&mut before, *register, value);
@@ -350,7 +596,7 @@ impl Case {
                 values.insert(name.clone(), get(&before, assignment[name]));
             }
             Node::Constant(name) => {
-                constants.insert(name.clone(), (random_word(rng) as i32).into());
+                constants.insert(name.clone(), (random_input(numbers, rng) as i32).into());
             }
             Node::Symbol(name) => {
                 addresses.insert(name.clone(), random_word(rng));
@@ -423,17 +669,42 @@ impl Case {
         run.run()
     }
 
-    /// What a rule does wrong here, in words. `None` if both sides agree, or if
-    /// the rule does not apply. The error is one of the tester.
-    pub fn mistake(self, model: &TargetModel, rule: &Rule) -> Result<Option<String>, String> {
+    /// The value of a register before the rule.
+    pub fn before_of(&self, register: ArchitecturalRegister) -> u32 {
+        get(&self.before, register)
+    }
+
+    /// Runs both sides of the rule for these inputs. The error is one of the tester.
+    pub fn judge(self, model: &TargetModel, rule: &Rule) -> Result<Judgment, String> {
         let decoder = model.machine.isa.decode_index();
         let mut rng = StdRng::seed_from_u64(SEED);
         match self.run(model, &decoder, rule, None, &mut rng) {
-            Err(Stop::Mistake(mistake)) => Ok(Some(mistake)),
-            Err(Stop::Skip(_)) | Ok(_) => Ok(None),
+            Ok(_) => Ok(Judgment::Counted),
+            Err(Stop::Skip(reason)) => Ok(Judgment::Skipped(reason)),
+            Err(Stop::Mistake(mistake)) => Ok(Judgment::Mistake(mistake)),
             Err(Stop::Error(error)) => Err(error),
         }
     }
+
+    /// What a rule does wrong here, in words. `None` if both sides agree, or if
+    /// the rule does not apply.
+    pub fn mistake(self, model: &TargetModel, rule: &Rule) -> Result<Option<String>, String> {
+        Ok(match self.judge(model, rule)? {
+            Judgment::Mistake(mistake) => Some(mistake),
+            Judgment::Counted | Judgment::Skipped(_) => None,
+        })
+    }
+}
+
+/// What the evaluator says about a rule and one input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Judgment {
+    /// The rule applies, the pattern has a defined result, and both sides agree.
+    Counted,
+    /// The input says nothing about the result, for this reason.
+    Skipped(String),
+    /// The rule does this wrong.
+    Mistake(String),
 }
 
 struct Run<'r> {
@@ -467,9 +738,7 @@ impl Run<'_> {
         // uses other memory fails.
         let pattern = self.evaluate(&rule.pattern, Side::Pattern)?;
         if !pattern.has_behavior {
-            return Err(Stop::Skip(
-                "the behavior of the pattern is not defined".into(),
-            ));
+            return Err(Stop::Skip(NO_BEHAVIOR.into()));
         }
         for (address, bytes) in &pattern.loads {
             let value = memory(self.model, &self.case.before, *address, *bytes);
@@ -1176,7 +1445,7 @@ impl State for Watched<'_> {
 }
 
 fn undefined_result() -> Stop {
-    Stop::Skip("the result of the pattern is not defined".into())
+    Stop::Skip(NO_RESULT.into())
 }
 
 /// Whether two lists have the same accesses, in any order.
@@ -1292,6 +1561,7 @@ mod tests {
             let inputs = Inputs {
                 passed,
                 skips: skips.into(),
+                notices: vec![],
             };
             let why = why_to_stop(&inputs, 1000, is_late)?;
             Some(match why(inputs) {
@@ -1321,6 +1591,7 @@ mod tests {
         let inputs = Inputs {
             passed: 4,
             skips: skips.into(),
+            notices: vec![],
         };
         let text = "4 passed, 32 skipped: often (30), rare (2)";
         assert_eq!(inputs.to_string(), text);

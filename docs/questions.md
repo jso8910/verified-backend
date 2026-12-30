@@ -8,14 +8,6 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q235: may proofs about an unseen ISA be stored in a file?
+None at the moment.
 
-**Waits for it:** nothing until somebody writes rules for such an ISA. **Only the designer's own message in the coordinator's chat counts for this one.**
-
-Now `vb prove` only prints its answers for an unseen ISA, and stores nothing.
-
-**Options:** (a) keep it so until a run needs more. (b) A file in the protected folder that begins with the warning. This changes the format of the file.
-
-**Recommendation:** a.
-
-The next one is Q237.
+The next one is Q249.

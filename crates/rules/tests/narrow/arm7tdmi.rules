@@ -1,0 +1,9 @@
+; proved
+select shift_distance_of_one_byte
+  (select (leu $b 255) (select (ltu $b 32) (shl $a $b) 0) (shl $a $b))
+  LSL_R rd=$dst rm=$a rs=$b
+
+; wrong
+select shift_distance_of_nine_bits
+  (select (leu $b 256) (select (ltu $b 32) (shl $a $b) 0) (shl $a $b))
+  LSL_R rd=$dst rm=$a rs=$b
