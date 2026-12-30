@@ -309,6 +309,12 @@ pub struct Proof {
     pub hidden_steps: Vec<String>,
 }
 
+/// Milliseconds since 1970.
+pub fn now() -> u64 {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    time.map_or(0, |time| time.as_millis() as u64)
+}
+
 pub struct Log {
     file: File,
     next: u64,
@@ -380,10 +386,9 @@ impl Log {
                 "the log could not be written before, so the run must be continued again".into(),
             );
         }
-        let time = SystemTime::now().duration_since(UNIX_EPOCH);
         let line = Line {
             number: self.next,
-            milliseconds: time.map_or(0, |time| time.as_millis() as u64),
+            milliseconds: now(),
             event,
         };
         let text = serde_json::to_string(&line).map_err(|e| e.to_string())? + "\n";

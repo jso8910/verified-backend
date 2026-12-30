@@ -1,5 +1,9 @@
-//! Shared by all tests of this crate.
-use std::{fs, path::PathBuf, time::Duration};
+//! Shared by the tests of `harness`, `server` and `runner`.
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use model::{QUESTION_LIMIT, TargetModel};
 
@@ -22,10 +26,15 @@ pub fn model_within(name: &str, limit: Duration) -> &'static TargetModel<'static
     Box::leak(Box::new(model))
 }
 
+/// Where a test of this crate has its files.
+pub fn path(name: &str) -> PathBuf {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tests/");
+    Path::new(folder).join(env!("CARGO_PKG_NAME")).join(name)
+}
+
 /// The path of a folder that does not exist yet.
 pub fn folder(name: &str) -> PathBuf {
-    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let folder = folder.join("../../target/tests/harness").join(name);
+    let folder = path(name);
     let _ = fs::remove_dir_all(&folder);
     folder
 }

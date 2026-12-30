@@ -2,7 +2,7 @@
 use std::{
     fs,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
@@ -12,29 +12,27 @@ use std::{
 };
 
 use harness::{Run, Settings, tools::Description};
-use model::TargetModel;
 use serde_json::{Value, json};
 use server::{Server, prompt, serve, serve_tools};
 
 mod common;
+#[path = "../../harness/tests/common/mod.rs"]
+#[allow(dead_code, reason = "the tests of `harness` need more of it")]
+mod runs;
 use common::{Client, next_message, request, result};
+use runs::{LIMIT, folder, model};
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n";
 const WRONG: &str = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b\n";
 
 /// A new run for `toymin`, in which the agent `a` has every entry.
 fn with_run<T>(name: &str, action: impl FnOnce(&Run, &Path) -> T) -> T {
-    let mut all = toy_isas::all().into_iter();
-    let (machine, abi) = all.find(|(m, _)| m.name == "toymin").unwrap();
-    let model = TargetModel::derive(&machine, &abi).unwrap();
-    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tests/server");
-    let _ = fs::remove_dir_all(folder.join(name));
-    let settings = Settings::new(Duration::from_secs(60));
-    let run = Run::start(&model, &folder, name, settings).unwrap();
+    let folder = folder(name);
+    let run = Run::start(model("toymin"), &folder, "run", Settings::new(LIMIT)).unwrap();
     let list = run.work_list().unwrap();
     let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
     run.assign("a", &entries).unwrap();
-    action(&run, &folder.join(name).join("log.jsonl"))
+    action(&run, &folder.join("run/log.jsonl"))
 }
 
 fn client(server: &Server, agent: &str) -> Client {

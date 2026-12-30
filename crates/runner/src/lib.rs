@@ -18,7 +18,7 @@ use harness::{
     log::{RunnerEvent, Tokens},
 };
 use model::TargetModel;
-use rules::work_list::{Entry, State};
+use rules::work_list::{State, WorkList};
 use server::serve;
 
 pub mod models;
@@ -157,6 +157,12 @@ pub struct SecondAttempts {
     pub spent: f64,
 }
 
+/// The names of the entries that a rule covers.
+fn covered(list: &WorkList) -> BTreeSet<&str> {
+    let covered = list.entries.iter().filter(|e| e.state == State::Covered);
+    covered.map(|entry| &*entry.name).collect()
+}
+
 impl<'a> Job<'a> {
     /// Starts a run, and returns when it is finished. After an error, it can be continued.
     pub fn start(&self) -> Result<Outcome, String> {
@@ -250,8 +256,7 @@ impl<'a> Job<'a> {
         let list = run.work_list()?;
         let second = progress.rounds.get(1).map(|groups| groups.concat());
         let second = second.unwrap_or_default();
-        let covered = list.entries.iter().filter(|e| e.state == State::Covered);
-        let covered: BTreeSet<_> = covered.map(|entry| &*entry.name).collect();
+        let covered = covered(&list);
         let solved = second.iter().filter(|name| covered.contains(&***name));
         let mut given_up = run.given_up()?;
         given_up.retain(|(name, _)| !covered.contains(&**name));
@@ -275,14 +280,17 @@ impl<'a> Job<'a> {
 
     /// Lets the agents work. All of them and all of their calls have ended afterwards.
     fn work(&self, run: &Run) -> Result<Result<(), Stop>, String> {
-        let entries = match &self.entries {
-            Some(entries) => entries.clone(),
-            None => {
-                let list = run.work_list()?;
-                let is_missing = |e: &&Entry| e.is_required && e.state != State::Covered;
-                let entries = list.entries.iter().filter(is_missing);
-                entries.map(|entry| entry.name.clone()).collect()
+        let list = run.work_list()?;
+        let entries: Vec<_> = match &self.entries {
+            Some(entries) => {
+                // Otherwise, nobody would work on it, and the run would end all the same.
+                let is_known = |name: &&String| list.entries.iter().any(|e| e.name == **name);
+                if let Some(name) = entries.iter().find(|name| !is_known(name)) {
+                    return Err(format!("the work list has no entry named {name}"));
+                }
+                entries.clone()
             }
+            None => list.errors().map(|entry| entry.name.clone()).collect(),
         };
         // Agents run in another folder, so relative paths would be wrong for them.
         let folder = self.logs.join(self.name).canonicalize();
@@ -299,6 +307,10 @@ impl<'a> Job<'a> {
 #[path = "../../server/tests/common/mod.rs"]
 #[allow(dead_code)]
 mod client;
+#[cfg(test)]
+#[path = "../../harness/tests/common/mod.rs"]
+#[allow(dead_code)]
+mod common;
 
 #[cfg(test)]
 mod tests {
@@ -313,7 +325,11 @@ mod tests {
     use serde_json::{Value, json};
     use server::serve_tools;
 
-    use super::{client::Client, *};
+    use super::{
+        client::Client,
+        common::{folder, model},
+        *,
+    };
 
     const LONG: Duration = Duration::from_secs(60);
 
@@ -328,15 +344,10 @@ mod tests {
     /// A job for toymin in a new folder. The program does not exist.
     fn with_job<T>(name: &str, act: impl FnOnce(&Job) -> T) -> T {
         let _turn = take_turns();
-        let mut all = toy_isas::all().into_iter();
-        let (machine, abi) = all.find(|(machine, _)| machine.name == "toymin").unwrap();
-        let model = TargetModel::derive(&machine, &abi).unwrap();
-        let logs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tests/runner-units");
-        let logs = logs.join(name);
-        let _ = std::fs::remove_dir_all(&logs);
+        let logs = folder("units").join(name);
         let each = 1.0;
         act(&Job {
-            model: &model,
+            model: model("toymin"),
             logs: &logs,
             name: "run",
             rules: &logs.join("rules"),

@@ -4,15 +4,17 @@ use std::{
     collections::{BTreeSet, VecDeque},
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-use harness::{Run, log::RunnerEvent};
-use rules::work_list::State as EntryState;
+use harness::{
+    Run,
+    log::{RunnerEvent, now},
+};
 use server::{Server, ask_for_note, go_on, prompt};
 
 use crate::{
-    Settings,
+    Settings, covered,
     messages::{self, Answer, Ended, Message, RateLimit, Started},
     process::{Files, Next, Options, Process, passed_names},
     progress::{Agent, Pause, Place, Progress},
@@ -258,11 +260,8 @@ impl<'a, 'm> Swarm<'a, 'm> {
     /// The entries that no rule covers.
     fn open(&self, entries: &[String]) -> Result<Vec<String>, Stop> {
         let list = self.run.work_list().map_err(Stop::Run)?;
-        let is_covered = |name: &String| {
-            let mut all = list.entries.iter();
-            all.any(|entry| entry.name == *name && entry.state == EntryState::Covered)
-        };
-        let open = entries.iter().filter(|name| !is_covered(name));
+        let covered = covered(&list);
+        let open = entries.iter().filter(|name| !covered.contains(&***name));
         Ok(open.cloned().collect())
     }
 
@@ -774,12 +773,6 @@ impl Watcher<'_, '_> {
             _ => End::Failed(how.into()),
         })
     }
-}
-
-/// Milliseconds since 1970.
-pub fn now() -> u64 {
-    let time = SystemTime::now().duration_since(UNIX_EPOCH);
-    time.map_or(0, |time| time.as_millis() as u64)
 }
 
 #[cfg(test)]
