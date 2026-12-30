@@ -50,10 +50,17 @@ else
 fi
 : "${VB_ROOT:=$HOME/Research/compiler/llvm-verified-backend}"
 
-[[ $# -gt 0 ]] || {
+case ${1-} in
+-h | --help)
+    # The comment at the top.
+    sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"
+    exit
+    ;;
+'' | -*)
     sed -n '4s/^# *//p' "$0" >&2
     exit 2
-}
+    ;;
+esac
 [[ -z ${VB_HEAVY-} ]] || exec "$@"
 export VB_HEAVY=1
 SECONDS=0
