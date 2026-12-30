@@ -120,7 +120,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q158 to Q160](questions.md#the-stack-pointer-on-lanai), the stack pointer on Lanai | The merge of 5 |
+| [Q161](questions.md#q161-how-long-may-one-question-to-the-solver-take-when-the-compiler-is-generated), the solver's limit of 5 seconds | Nothing |
 
 ## 3. Instructions
 
@@ -728,6 +728,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q154: [the examples in the prompt](decisions.md#what-the-prompt-says), and the names of special registers in the first message
 - 29 December 2026, Q155: [the limit of the search for operations](decisions.md#operations-that-one-instruction-can-do)
 - 29 December 2026, Q156 and Q157: [needed rules in a replacement, and searching for instructions](decisions.md#details-of-the-selection-harness)
+- 29 December 2026, Q158 to Q160: [the stack pointer on an ISA whose calls push the return address](decisions.md#the-stack-pointer-inside-a-rule), with an exception to Q138 for functions without a frame
 
 ## 5. Merged pull requests
 

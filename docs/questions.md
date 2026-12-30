@@ -6,30 +6,16 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### The stack pointer on Lanai
+### Q161. How long may one question to the solver take when the compiler is generated?
 
-[Decided](decisions.md#the-stack-pointer-inside-a-rule): the compiler keeps the stack pointer aligned in every function, and the designer decides if a step in between breaks this. On Lanai, every call does. The caller pushes the return address, which has 4 bytes, and the alignment is 8 (isa-lanai's `abi.rs`, from Google's backend). So the stack pointer is 4 bytes below an aligned address from the push until the called function has made its frame, and again at the end until the return. Google's own backend does the same (`st %rca, [--%sp]` in LLVM's test `machine-verifier-regression.ll`). RV32IM, ARM and OpenRISC keep the return address in a register and do not have this.
+[Decided](decisions.md#target-model-): more than 5 seconds for one question is an error, so that the model never depends on the speed of the computer. `vb generate` and `vb work-list` use the same 5 seconds to find out which rules apply for which constants (`TIMEOUT` in `crates/rules/src/paths.rs`).
 
-These three questions block the merge of the stack pointer check.
+The reviewer of #29 saw this test fail once and pass three times with the same input. The probable cause is this limit, because it counts real time: at a load of about 33 on 16 threads, the slowest question took 2.0 seconds, and the load had been about 60 before. The text of the error was not kept, so this is not proved. The answer is never wrong, but a good set of rules can be refused on a busy computer.
 
-#### Q158. What may the simulator accept if calls push the return address?
+- **a. 60 seconds in both places (recommended).** It costs nothing if the answers are quick, and is the same number as for [the search for operations](decisions.md#operations-that-one-instruction-can-do).
+- **b. A limit that counts the solver's steps instead of time.** Then the result is the same on every computer. It needs a change in `isa-spec`, and numbers that must be measured first.
+- **c. As it is,** and a run that fails this way is repeated.
 
-- **a. Aligned, or exactly the pushed bytes below an aligned address, and never a change from one such unaligned value to another (recommended).** This still finds a frame of a wrong size, and a large frame that is made in two parts with a wrong step between them.
-- **b. Both kinds of values everywhere.** Simpler, but it misses frames of a wrong size on Lanai.
-- **c. Not checking Lanai.**
+Does not block #29, if its last tests pass.
 
-#### Q159. What does the proof assume about the first and the last value?
-
-Today, the proof promises something only if both are aligned. When a function on Lanai makes or removes its frame, one of them is not. So the proof says nothing about these moves, if a rule makes them in several steps. This is a gap in the check as it was planned. Wrong code from it was not seen: in the six functions that the agent compiled, every move is one instruction.
-
-- **a. The first value, the last value and every step may be aligned, or the pushed bytes below that (recommended).** Every step still lies between the first and the last value. Nothing changes on the other ISAs.
-- **b. If calls push, only rules that write the stack pointer once may move it.** Stricter and simpler, but another ISA may need such a rule later.
-
-#### Q160. Does a function without a frame align the stack pointer too?
-
-It stores nothing on the stack and calls nothing. On Lanai, the pushed return address leaves the stack pointer 4 bytes below an aligned address there. "In every function" would mean moving it by 4 and back, so two more instructions in each such function. The agent read this in LLVM's `PrologEpilogInserter.cpp`, and has not measured it. The other ISAs are not affected.
-
-- **a. Leave it as the call made it (recommended).** An interrupt sees the same value there as directly after every call, which cannot be avoided anyway.
-- **b. Align it, as decided.** Two more instructions in the smallest functions.
-
-The next one is Q161.
+The next one is Q162.

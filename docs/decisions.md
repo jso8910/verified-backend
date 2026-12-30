@@ -319,6 +319,12 @@ Details, decided later on 29 December 2026:
   - If a step in between breaks this and cannot easily be avoided, the designer decides before the proof changes or gets an exception.
   - The size, the instructions and the additional stack are measured.
   - [What is trusted](trust.md) says that hand-written assembly must keep the stack pointer aligned too.
+  - **One exception** (29 December 2026): a function that has no frame and calls nothing leaves the stack pointer as the call made it. This matters only where a call pushes the return address.
+- **If calls push the return address, as on Lanai,** the stack pointer is off by the pushed bytes until the called function has made its frame, and again before it returns. On Lanai, these are 4 bytes, with an alignment of 8. Google's backend does the same (29 December 2026):
+  - **The simulator** accepts an aligned value, or one that is exactly the pushed bytes below an aligned address. It never accepts a change from one such unaligned value to another, so it still finds a frame of a wrong size.
+  - **The proof** promises as much as before. If the first and the last value are both aligned, every step in between must be aligned too, also on Lanai. A step may be the pushed bytes below an aligned address only if the first or the last value is. Every step still lies between the two.
+  - A test has a wrong rule that goes from one aligned value to another, with an unaligned step.
+  - Nothing changes on the other ISAs.
 - **Until [proofs are stored](#stored-proofs), `vb generate` asks the prover itself,** but only about rules with more than one step that can write the result: 22 of the hand-written rules on ARM, 12 on toymixed and none on the others. Without an answer in time it stops with an error, so the generated code never depends on the speed of the computer.
 - **The random tester checks the stack pointer too.** `vb check-rules` and `vb prove` answer two things: is the rule correct, and may its result be in the stack pointer? If they disagree about either, that is a contradiction, and the work stops.
 - **The simulated interrupt** comes after every instruction that changes the stack pointer, and at random after about every 100 instructions. It overwrites 256 bytes below the stack pointer, or below the area that the ABI protects. The simulator stops if the stack pointer leaves the stack. All C programs run only this way, and one that fails runs again without interrupts, to show the cause. The numbers 100 and 256 are guesses, and the cost is measured.
