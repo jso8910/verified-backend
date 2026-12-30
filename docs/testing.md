@@ -26,28 +26,45 @@ model and machine-code checks leave out marked targets.
 
 The CLI checks the arguments before parsing options or opening files. By default,
 a marked command runs in a child with both output streams connected to the null
-device and core dumps disabled. It prints a fixed result from the
-child's exit status, including when the child crashes. For example, a passed
-work-list command means the list was computed. A successful proof establishes
-that a rule is correct in the model. An argument that names a file in an
-`unseen-isa/` directory requires a marked target. The provisional `--show-unseen-details` option prints
-the warning and explains it on both streams before the command runs.
+device. It prints a fixed result from the child's exit status, including when the
+child crashes. Its exit code is 0 or 1. For example, a passed work-list command
+means the list was computed. A successful proof establishes that a rule is correct
+in the model. The child reads the same standard input, so rules can come from a
+pipe. `--show-unseen-details` prints the warning and explains it on both streams
+before the command runs.
+
+- **Core dumps** are off for a marked command, with and without details. The limit
+  is 1 byte, because with 0 Linux still starts systemd-coredump, which logs the
+  command line.
+- **After Ctrl-C** or another signal that ends the command, Linux ends the child
+  too, so no long proof goes on in the background.
+- **Protected files need a marked target.** Otherwise the command prints only
+  `not passed`. A file is protected if its path leads into an `unseen-isa/`
+  directory, also through a link or from inside it, if its text has the warning, or
+  if its name contains the name of an unseen ISA. A copy without the warning and
+  with another name is not found.
 
 Only the read-only forms of `model`, `check-rules`, `work-list`, and `prove`
 can open a marked target. New commands start in the public dispatcher.
 `generate` refuses a request that includes a marked target before it writes
-any files. The public end-to-end script refuses marked targets before it
-compares models, builds LLVM, or runs tests. Direct machine-code tests also
-refuse them before constructing a model. Generating and running a marked
-target needs an approved location and format for artifacts.
+any files. The public end-to-end script builds `vb` and then refuses marked
+targets before it compares models, builds LLVM, or runs tests. Errors of this
+build and mistyped names of public ISAs stay visible. Direct machine-code tests
+also refuse marked targets before constructing a model.
+
+Generating and running a marked target is not built. Its files will go to
+`target/unseen-isa`, as [decided](decisions.md#the-warning).
 
 Keep private material in `unseen-isa/` directories. Start every file with the
 warning, using a comment prefix where the file format requires one. The header
-check reads the first line and reports only filenames for missing warnings. It
+check reads the first line and reports only filenames for missing warnings. The
+names that a warning may have are in `WARNING_NAMES`, so files can come before the
+specification. It
 checks the fixture directory and checks `docs/unseen-isa` when present.
 
-`.ignore` excludes these directories from ordinary `rg` searches. Git and GNU
-grep need explicit exclusions. From the repository root, use these forms.
+`.ignore` excludes these directories from ordinary `rg` searches. `.gitattributes`
+marks their files as binary, so Git prints no content, but still the names of files
+that match. Git and GNU grep need explicit exclusions. From the repository root, use these forms.
 
 ```sh
 git grep -e PATTERN -- . ':!docs/unseen-isa' ':(exclude,glob)**/unseen-isa/**'
@@ -55,12 +72,11 @@ grep -r --exclude-dir=unseen-isa -- PATTERN .
 ```
 
 Use the same path exclusions for Git history and patch searches. Raw
-`git grep`, raw `grep -r`, explicit file reads, and searches that override
+`grep -r`, Git with `--text`, explicit file reads, and searches that override
 ignore rules can show private contents. These checks prevent accidental
 disclosure through the supported entry points. They rely on the operating
-system and trusted tools, including `prlimit` from util-linux for quiet
-commands. File permissions, links and copies outside the protected directory,
-and process inspection are outside these checks. A caller such as
+system and trusted tools, including `prlimit` and `setpriv` from util-linux for
+marked commands. File permissions and process inspection are outside these checks. A caller such as
 `scripts/quiet.sh` can also display the original command line.
 
 ### Limits for memory and time
@@ -165,8 +181,10 @@ The simulator and the ISA specification, except where QEMU or another assembler 
 The tests of the tests are:
 
 - `cargo test -p cli --test unseen` checks the fixed output and exit status, the
-  detailed warning, failures and crashes, the folder rules, and the public
-  end-to-end script's early refusal with a stub instead of a build. These are
+  detailed warning, failures and crashes, core dumps and signals, the folder rules,
+  links and copies of protected files, and the public end-to-end script's early
+  refusal with a stub instead of a build. With `git check-attr`, it checks that
+  every file below a folder `unseen-isa` has the attribute `binary`. These are
   tests of the output guard. They prove no property of an ISA or backend.
 - `scripts/check-c-tests.sh`, which looks for undefined behavior in the C programs.
 - Rules and ISAs that are wrong on purpose, which must be refused, in `cargo test -p rules` and `cargo test -p model`.

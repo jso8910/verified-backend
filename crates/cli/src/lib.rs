@@ -36,7 +36,13 @@ pub fn with_model_within<T>(
     question_limit: Duration,
     action: impl FnOnce(&TargetModel, u16) -> Result<T>,
 ) -> Result<T> {
-    unseen::require_public(unseen::TARGETS, isa)?;
+    let (index, machine, abi) = find_public(isa)?;
+    use_model(isa, index, machine, abi, question_limit, action)
+}
+
+/// A public target and its position. The error for another name lists the public ones.
+pub fn find_public(isa: &str) -> Result<(usize, Machine, Abi)> {
+    unseen::require_public(isa)?;
     let mut targets = targets();
     let mut names = targets.iter().map(|(machine, _)| machine.name.as_str());
     let Some(index) = names.position(|known| known == isa) else {
@@ -44,7 +50,7 @@ pub fn with_model_within<T>(
         bail!("unknown ISA {isa}, expected one of: {}", names.join(", "));
     };
     let (machine, abi) = targets.swap_remove(index);
-    use_model(isa, index, machine, abi, question_limit, action)
+    Ok((index, machine, abi))
 }
 
 fn use_model<T>(

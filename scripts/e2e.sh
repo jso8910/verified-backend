@@ -23,10 +23,12 @@ usage() {
 
 # Gate every stage before creating paths, logs or starting the heavy build.
 [[ $# -gt 0 ]] || usage
-if ! cargo run --quiet --package cli -- public-target "$@" >/dev/null 2>&1; then
-    echo "not passed"
-    exit 1
-fi
+# This build does not wait for a turn, but each of its processes has the same
+# memory limit as in heavy.sh.
+(ulimit -S -d $((4 * 1024 * 1024)) && cargo build --quiet --package cli)
+vb=${CARGO_TARGET_DIR:-target}/debug/vb
+# For an unseen ISA, vb prints only "not passed".
+"$vb" public-target "$@"
 [[ $# -eq 2 || ($# -eq 3 && $2 == model && $3 == --update) ]] || usage
 isa=$1 stage=$2 update=${3-}
 
@@ -35,7 +37,7 @@ model)
     expected=crates/cli/expected/$isa.model
     actual=$(mktemp)
     trap 'rm -f "$actual"' EXIT
-    cargo run --quiet --package cli -- model "$isa" >"$actual"
+    "$vb" model "$isa" >"$actual"
     if [[ $update ]]; then
         mkdir -p "$(dirname "$expected")"
         cp "$actual" "$expected"
@@ -52,8 +54,6 @@ model)
     ;;
 mc | required)
     [[ ${VB_HEAVY-} ]] || exec scripts/heavy.sh scripts/e2e.sh "$@"
-    cargo build --quiet --package cli
-    vb=${CARGO_TARGET_DIR:-target}/debug/vb
     known=$("$vb" list)
     targets=target/llvm-targets
     build=${VB_BUILD:-$(basename "$PWD")}

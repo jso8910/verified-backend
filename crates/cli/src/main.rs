@@ -12,7 +12,6 @@
 //! `--question-seconds <limit>` works with every command. It bounds each question to
 //! the solver about a target or a work list, and has nothing to do with proofs.
 use std::{
-    fs,
     io::Write,
     path::Path,
     time::{Duration, Instant},
@@ -20,7 +19,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use cli::{
-    targets,
+    find_public, targets,
     unseen::{self, Scope},
     with_model_within,
 };
@@ -64,7 +63,7 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
             Ok(())
         }),
         ["check-rules", isa, file] => scope.with_model(isa, question_limit, |model, _| {
-            check_rules(model, &read(file)?).map_err(|error| anyhow!("{file}: {error}"))
+            check_rules(model, &scope.read(file)?).map_err(|error| anyhow!("{file}: {error}"))
         }),
         ["work-list", isa, file] => {
             print_work_list(
@@ -83,26 +82,23 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
         ["prove", isa, file, "--seconds", limit] => {
             let limit = seconds(limit)?;
             scope.with_model(isa, question_limit, |model, _| {
-                prove(model, &read(file)?, limit).map_err(|error| anyhow!("{file}: {error}"))
+                prove(model, &scope.read(file)?, limit).map_err(|error| anyhow!("{file}: {error}"))
             })
         }
         _ => {
             scope
                 .require_public_arguments()
                 .context("this command has no protected output workflow")?;
-            dispatch_public(&arguments, question_limit)
+            dispatch_public(scope, &arguments, question_limit)
         }
     }
 }
 
-fn dispatch_public(arguments: &[&str], question_limit: Duration) -> Result<()> {
+fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Duration) -> Result<()> {
     match arguments {
         // The script checks all of its arguments before constructing paths.
         ["public-target", isa, ..] => {
-            anyhow::ensure!(
-                targets().iter().any(|(machine, _)| machine.name == *isa),
-                "unknown public ISA"
-            );
+            find_public(isa)?;
             Ok(())
         }
         ["list"] => {
@@ -119,7 +115,9 @@ fn dispatch_public(arguments: &[&str], question_limit: Duration) -> Result<()> {
             "--allow-unproved",
             "--only-required",
             isas @ ..,
-        ] if are_names(isas) => generate(directory, Some((rules, true)), isas, question_limit),
+        ] if are_names(isas) => {
+            generate(scope, directory, Some((rules, true)), isas, question_limit)
+        }
         [
             "generate",
             directory,
@@ -127,12 +125,14 @@ fn dispatch_public(arguments: &[&str], question_limit: Duration) -> Result<()> {
             rules,
             "--allow-unproved",
             isas @ ..,
-        ] if are_names(isas) => generate(directory, Some((rules, false)), isas, question_limit),
+        ] if are_names(isas) => {
+            generate(scope, directory, Some((rules, false)), isas, question_limit)
+        }
         ["generate", _, "--rules", _, isas @ ..] if are_names(isas) => {
             bail!("nothing has proved these rules, so using them needs --allow-unproved")
         }
         ["generate", directory, isas @ ..] if are_names(isas) => {
-            generate(directory, None, isas, question_limit)
+            generate(scope, directory, None, isas, question_limit)
         }
         _ => bail!("{USAGE}"),
     }
@@ -148,10 +148,6 @@ fn are_names(arguments: &[&str]) -> bool {
     !arguments.is_empty() && arguments.iter().all(|a| !a.starts_with('-'))
 }
 
-fn read(file: &str) -> Result<String> {
-    fs::read_to_string(file).with_context(|| format!("cannot read {file}"))
-}
-
 fn print_work_list(
     scope: &Scope<'_>,
     isa: &str,
@@ -160,7 +156,7 @@ fn print_work_list(
     print: impl Fn(&WorkList) -> Result<String>,
 ) -> Result<()> {
     scope.with_model(isa, question_limit, |model, _| {
-        let text = read(file)?;
+        let text = scope.read(file)?;
         let list = RuleSet::parse(model, &text).and_then(|mut rules| {
             prover::mark(model, &mut rules, STACK_POINTER_LIMIT)?;
             let mut list = WorkList::new(model, &rules)?;
@@ -176,6 +172,7 @@ fn print_work_list(
 /// Writes the targets of ISAs. The rules are a directory, and whether to use only
 /// those for required entries.
 fn generate(
+    scope: &Scope<'_>,
     directory: &str,
     rules: Option<(&str, bool)>,
     isas: &[&str],
@@ -183,8 +180,9 @@ fn generate(
 ) -> Result<()> {
     for isa in isas {
         with_model_within(isa, question_limit, |model, machine_number| {
-            let rules = rules
-                .map(|(directory, only_required)| read_rules(model, directory, isa, only_required));
+            let rules = rules.map(|(directory, only_required)| {
+                read_rules(scope, model, directory, isa, only_required)
+            });
             let files = emit::emit(model, machine_number, rules.transpose()?.as_ref());
             let files = files.map_err(|error| anyhow!("{isa}: {error}"))?;
             let directory = Path::new(directory).join(&model.names.id);
@@ -197,6 +195,7 @@ fn generate(
 
 /// Reads an ISA's rules, which must cover every required entry of its work list.
 fn read_rules(
+    scope: &Scope<'_>,
     model: &TargetModel,
     directory: &str,
     isa: &str,
@@ -205,7 +204,7 @@ fn read_rules(
     let path = Path::new(directory).join(format!("{isa}.rules"));
     let file = path.display().to_string();
     let explain = |error| anyhow!("{file}: {error}");
-    let mut rules = RuleSet::parse(model, &read(&file)?).map_err(explain)?;
+    let mut rules = RuleSet::parse(model, &scope.read(&file)?).map_err(explain)?;
     prover::mark(model, &mut rules, STACK_POINTER_LIMIT).map_err(explain)?;
     let mut list = WorkList::new(model, &rules).map_err(explain)?;
     let missing = missing(&list);

@@ -11,8 +11,8 @@ use std::{
     fs,
     os::unix::{ffi::OsStringExt, fs::symlink},
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Output},
-    time::Duration,
+    process::{Command, ExitCode, Output, Stdio},
+    time::{Duration, Instant},
 };
 
 use cli::unseen::{self, Scope};
@@ -20,6 +20,8 @@ use fixture::{ADD, NAME, REGISTER, TARGETS};
 
 const DETAILS: &str = "--show-unseen-details";
 const WORKER: &str = "VB_UNSEEN_WORKER";
+/// Makes the stub of cargo fail.
+const BROKEN_BUILD: &str = "VB_UNSEEN_BROKEN_BUILD";
 const FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/unseen-isa");
 const CORRECT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -34,26 +36,35 @@ const MALFORMED: &str = concat!(
 fn main() -> ExitCode {
     let mut args = std::env::args_os();
     let called_as = args.next().unwrap_or_default();
-    let first = args.next();
-    let first = first.as_deref().and_then(|arg| arg.to_str());
-    if Path::new(&called_as)
-        .file_name()
-        .is_some_and(|name| name == "cargo")
-        && first != Some("run")
-    {
-        return ExitCode::FAILURE;
+    let called_as = Path::new(&called_as).file_name().unwrap_or_default();
+    // The end-to-end script starts these two through links to this program.
+    if called_as == "cargo" {
+        if std::env::var_os(BROKEN_BUILD).is_some() {
+            eprintln!("error: the build is broken");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
     }
-    match first {
-        Some("--fixture-command" | "run") => unseen::run(TARGETS, dispatch),
+    match args.next() {
+        Some(first) if first == "--fixture-command" => unseen::run(TARGETS, dispatch),
+        _ if called_as == "vb" || std::env::var_os(WORKER).is_some() => {
+            unseen::run(TARGETS, vb::dispatch)
+        }
         _ => {
             warning_files();
+            git_attributes();
             normal_searches();
             model_and_list();
             malformed_arguments();
             bad_rules();
+            protected_files();
+            rules_from_stdin();
             crashes();
+            core_dumps_and_signals();
             generated_files();
             e2e();
+            let real = repository().join("docs/unseen-isa");
+            all_have_warnings(&real, unseen::WARNING_NAMES);
             ExitCode::SUCCESS
         }
     }
@@ -61,8 +72,16 @@ fn main() -> ExitCode {
 
 fn dispatch(scope: &Scope<'_>, args: &[&str]) -> anyhow::Result<()> {
     match args {
-        ["run", "--quiet", "--package", "cli", "--", rest @ ..] => vb::dispatch(scope, rest),
-        ["--fixture-command", "test-public-target", isa] => unseen::require_public(TARGETS, isa),
+        // Without the name as an argument, so that only this function can refuse it.
+        ["--fixture-command", "test-public-target"] => cli::with_model(NAME, |_, _| Ok(())),
+        // Stands for a long proof. Says which process to look for, and its limit.
+        ["--fixture-command", "wait", _isa, file] => {
+            let new = format!("{file}.new");
+            fs::write(&new, format!("{}\n{}", std::process::id(), core_limits()))?;
+            fs::rename(new, file)?;
+            std::thread::sleep(Duration::from_secs(60));
+            Ok(())
+        }
         ["--fixture-command", "solve-wrong", isa, file] => {
             scope.with_model(isa, model::QUESTION_LIMIT, |model, _| {
                 let text = fs::read_to_string(file)?;
@@ -140,8 +159,39 @@ fn status(output: Output, passed: bool, check: &str) {
     }
     let expected: &[u8] = if passed { b"passed\n" } else { b"not passed\n" };
     assert!(
-        output.status.success() == passed && output.stdout == expected && output.stderr.is_empty(),
+        output.status.code() == Some(i32::from(!passed))
+            && output.stdout == expected
+            && output.stderr.is_empty(),
         "{check}: expected only the fixed status and matching exit status"
+    );
+}
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// A new folder for one test.
+fn scratch(name: &str) -> PathBuf {
+    let name = format!("unseen-{name}-{}", std::process::id());
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+/// The usual error for a mistyped public name says nothing about unseen ISAs.
+fn mistyped(output: Output, check: &str) {
+    contains_no_details(&output.stdout, check);
+    contains_no_details(&output.stderr, check);
+    let public: Vec<_> = cli::targets().into_iter().map(|(m, _)| m.name).collect();
+    let expected = format!(
+        "Error: unknown ISA toymn, expected one of: {}",
+        public.join(", ")
+    );
+    assert!(
+        output.status.code() == Some(1)
+            && output.stdout.is_empty()
+            && String::from_utf8_lossy(&output.stderr).trim_end() == expected,
+        "{check}: expected the usual error for a mistyped name"
     );
 }
 
@@ -178,22 +228,21 @@ fn detail(args: &[&str], passed: bool, expected: &[&str]) {
     );
 }
 
-fn warning_files() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for (directory, targets) in [
-        (PathBuf::from(FILES), TARGETS),
-        (repository.join("docs/unseen-isa"), unseen::TARGETS),
-    ] {
-        let bad = unseen::files_without_warning(&directory, targets);
-        for path in &bad {
-            let name = path.file_name().unwrap_or(path.as_os_str());
-            eprintln!("{}", name.to_string_lossy());
-        }
-        assert!(bad.is_empty(), "protected files need a warning");
+/// Names the files without a warning, and shows nothing else about them.
+fn all_have_warnings(directory: &Path, names: &[&str]) {
+    let bad = unseen::files_without_warning(directory, names);
+    for path in &bad {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        eprintln!("{}", name.to_string_lossy());
     }
+    assert!(bad.is_empty(), "protected files need a warning");
+}
 
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("unseen-headers-{}", std::process::id()));
+fn warning_files() {
+    let names = [TARGETS[0].warning_name];
+    all_have_warnings(Path::new(FILES), &names);
+
+    let scratch = scratch("headers");
     let nested = scratch.join("nested");
     fs::create_dir_all(&nested).unwrap();
     let bad_header = nested.join("late-warning.rules");
@@ -204,17 +253,42 @@ fn warning_files() {
     let mut text = format!("; {header}\r\n").into_bytes();
     text.extend([0xff, 0xfe]);
     fs::write(&good, text).unwrap();
+    fs::write(scratch.join("quoted.md"), format!("> {header}\n")).unwrap();
     symlink(&good, &link).unwrap();
-    let bad = unseen::files_without_warning(&scratch, TARGETS);
+    let bad = unseen::files_without_warning(&scratch, &names);
     fs::remove_dir_all(&scratch).unwrap();
     assert!(bad == [link, bad_header], "first-line and symlink checks");
 }
 
+/// Git must not print the content of protected files. This prints no paths.
+fn git_attributes() {
+    let git = |arguments: &[&str]| {
+        let mut command = Command::new("git");
+        command.args(arguments).current_dir(repository());
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "git {} failed", arguments[0]);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let pattern = ":(top,glob)**/unseen-isa/**";
+    let files = git(&["ls-files", "-z", "--cached", "--others", "--", pattern]);
+    let mut files: Vec<_> = files.split_terminator('\0').collect();
+    assert!(!files.is_empty(), "git does not list the made-up files");
+    // Files that somebody adds later, in any folder.
+    files.extend(["unseen-isa/new", "new/unseen-isa/deep/new.rs"]);
+    for file in files {
+        let answer = git(&["check-attr", "-z", "binary", "--", file]);
+        let value = answer.split_terminator('\0').nth(2);
+        assert!(
+            value == Some("set"),
+            "a protected file is not binary for Git"
+        );
+    }
+}
+
 fn normal_searches() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = Command::new("rg")
         .args(["--files", "crates/cli/tests"])
-        .current_dir(repository)
+        .current_dir(repository())
         .output()
         .unwrap();
     assert!(output.status.success(), "rg could not list the CLI tests");
@@ -257,13 +331,35 @@ fn model_and_list() {
         "the fixture changed the public list"
     );
 
-    let output = test_command(&model).env(WORKER, "1").output().unwrap();
+    let own = std::process::id().to_string();
+    let worker = || {
+        let mut command = test_command(&["panic", NAME]);
+        command.env(WORKER, &own);
+        command
+    };
+    let output = worker().output().unwrap();
     status(output, false, "direct worker entry with visible output");
-    status(
-        run(&["test-public-target", NAME]),
-        false,
-        "direct public test",
+    let output = worker().stderr(Stdio::null()).output().unwrap();
+    status(output, false, "direct worker entry with visible stdout");
+    let output = worker().stdout(Stdio::null()).output().unwrap();
+    assert!(
+        output.status.code() == Some(1) && output.stderr.is_empty(),
+        "direct worker entry with visible stderr"
     );
+    // With discarded output, only the wrong parent can be the reason.
+    let quiet = |parent: &str| {
+        let mut command = test_command(&model);
+        command.env(WORKER, parent);
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        command.status().unwrap().code()
+    };
+    assert!(quiet(&own) == Some(0), "a worker of this process");
+    assert!(quiet("1") == Some(1), "a worker whose parent has ended");
+
+    status(run(&["test-public-target"]), false, "direct public test");
+    for command in ["model", "public-target"] {
+        mistyped(run(&[command, "toymn"]), command);
+    }
 }
 
 fn malformed_arguments() {
@@ -344,6 +440,178 @@ fn bad_rules() {
     );
 }
 
+/// Commands for a public ISA must not quote protected files, however they get them.
+fn protected_files() {
+    let refused = |arguments: &[&str], directory: &Path, check: &str| {
+        let output = test_command(arguments)
+            .current_dir(directory)
+            .output()
+            .unwrap();
+        status(output, false, check);
+    };
+    let scratch = scratch("files");
+    let path = |name: &str| scratch.join(name).to_str().unwrap().to_owned();
+    let write = |name: &str, text: &str| fs::write(scratch.join(name), text).unwrap();
+    symlink(FILES, scratch.join("folder")).unwrap();
+    symlink(MALFORMED, scratch.join("link.rules")).unwrap();
+    fs::copy(MALFORMED, scratch.join("copy.rules")).unwrap();
+    // Without the warning, only the name can show what they are.
+    let bad_line = "0unseenreg15.UNSEEN_ADD\n";
+    let named = format!("{NAME}.rules");
+    let capitals = format!("old-{}.txt", NAME.to_uppercase());
+    let real_name = format!("{}.rules", unseen::WARNING_NAMES[0].to_lowercase());
+    for name in [&named, &capitals, &real_name] {
+        write(name, bad_line);
+    }
+    symlink(path(&named), scratch.join("renamed.rules")).unwrap();
+
+    for (file, check) in [
+        ("folder/malformed.rules", "link to the folder"),
+        ("folder/missing.rules", "missing file in a linked folder"),
+        ("link.rules", "link to a protected file"),
+        ("copy.rules", "copy with the warning"),
+        (&named, "copy with the name"),
+        (&capitals, "copy with the name in capitals"),
+        (&real_name, "copy with the name of the warning"),
+        ("renamed.rules", "link to a copy with the name"),
+    ] {
+        let file = path(file);
+        refused(&["check-rules", "toymin", &file], &scratch, check);
+        refused(&["work-list", "toymin", &file], &scratch, check);
+        let prove = ["prove", "toymin", &file, "--seconds", "9"];
+        refused(&prove, &scratch, check);
+    }
+    let relative = ["check-rules", "toymin", "malformed.rules"];
+    refused(&relative, Path::new(FILES), "name from inside the folder");
+
+    // `generate` finds the file itself.
+    for source in ["link.rules", "copy.rules", &named] {
+        let rules = scratch.join("rules");
+        fs::create_dir(&rules).unwrap();
+        symlink(path(source), rules.join("toymin.rules")).unwrap();
+        let (output, rules_path) = (path("generated"), path("rules"));
+        let generate = [
+            "generate",
+            &output,
+            "--rules",
+            &rules_path,
+            "--allow-unproved",
+            "toymin",
+        ];
+        refused(&generate, &scratch, "rules of generate");
+        assert!(!Path::new(&output).exists(), "generation wrote files");
+        fs::remove_dir_all(&rules).unwrap();
+    }
+
+    // Public files keep their errors.
+    write("public.rules", bad_line);
+    let output = run(&["check-rules", "toymin", &path("public.rules")]);
+    assert!(
+        output.status.code() == Some(1)
+            && output.stdout.is_empty()
+            && contains(&output.stderr, "public.rules: line 1"),
+        "the error for a public file changed"
+    );
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+fn rules_from_stdin() {
+    let with_file = |arguments: &[&str], file: &str| {
+        let file = fs::File::open(file).unwrap();
+        test_command(arguments).stdin(file).output().unwrap()
+    };
+    let prove = ["prove", NAME, "/dev/stdin", "--seconds", "60"];
+    status(with_file(&prove, CORRECT), true, "correct rules from stdin");
+    status(with_file(&prove, WRONG), false, "wrong rules from stdin");
+    let list = ["work-list", NAME, "/dev/stdin"];
+    status(with_file(&list, MALFORMED), false, "bad rules from stdin");
+    let public = ["check-rules", "toymin", "/dev/stdin"];
+    status(with_file(&public, MALFORMED), false, "protected stdin");
+
+    // A pipe has no name, so only the warning can show what it is.
+    let mut cat = Command::new("cat");
+    let mut cat = cat.arg(MALFORMED).stdout(Stdio::piped()).spawn().unwrap();
+    let mut command = test_command(&public);
+    let output = command.stdin(cat.stdout.take().unwrap()).output().unwrap();
+    cat.wait().unwrap();
+    status(output, false, "protected text from a pipe");
+}
+
+/// The soft and the hard limit of this process.
+fn core_limits() -> String {
+    let limits = fs::read_to_string("/proc/self/limits").unwrap();
+    let line = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max core file size"));
+    let words: Vec<_> = line.unwrap().split_whitespace().take(2).collect();
+    words.join(" ")
+}
+
+/// Core dumps contain the whole memory, so neither way to run a marked command may
+/// leave one. If the command ends, its worker must end too. Otherwise a long proof
+/// goes on where nobody sees it.
+fn core_dumps_and_signals() {
+    // The outer command can have forbidden core dumps completely already.
+    let expected = if core_limits().ends_with(" 0") {
+        "0 0"
+    } else {
+        "1 1"
+    };
+    let scratch = scratch("signals");
+    let file = scratch.join("worker");
+    let is_running = |process: &str| {
+        // The state follows the name in parentheses. Z is a process that has ended.
+        let stat = fs::read_to_string(format!("/proc/{process}/stat"));
+        stat.is_ok_and(|stat| !stat.rsplit(") ").next().unwrap().starts_with('Z'))
+    };
+    let wait_until = |condition: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !condition() && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        condition()
+    };
+    // Ctrl-C is INT. A background shell can ignore it, and children inherit that.
+    for (signal, options) in [
+        ("INT", &[][..]),
+        ("TERM", &[]),
+        ("KILL", &[]),
+        ("INT", &[DETAILS]),
+    ] {
+        let mut command = Command::new("env")
+            .arg("--default-signal=INT")
+            .arg(std::env::current_exe().unwrap())
+            .arg("--fixture-command")
+            .args(options)
+            .args(["wait", NAME, file.to_str().unwrap()])
+            .env_remove(WORKER)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = wait_until(&|| file.exists());
+        // Only the command gets the signal, not the worker.
+        let sent = Command::new("kill")
+            .args(["-s", signal, &command.id().to_string()])
+            .status()
+            .unwrap();
+        command.wait().unwrap();
+        assert!(started && sent.success(), "the command did not start");
+        let text = fs::read_to_string(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        let (worker, limits) = text.split_once('\n').unwrap();
+        let is_own_process = worker == command.id().to_string();
+        assert!(is_own_process == !options.is_empty(), "which process works");
+        let ended = wait_until(&|| !is_running(worker));
+        if !ended {
+            Command::new("kill").arg(worker).status().unwrap();
+        }
+        assert!(ended, "the worker went on after {signal}");
+        assert!(limits == expected, "a crash could leave a core dump");
+    }
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
 fn crashes() {
     for command in ["panic", "abort"] {
         status(run(&[command, NAME]), false, command);
@@ -381,12 +649,11 @@ fn generated_files() {
 }
 
 fn e2e() {
-    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("unseen-script-stub");
-    fs::create_dir_all(&directory).unwrap();
-    let cargo = directory.join("cargo");
-    if !cargo.exists() {
-        symlink(std::env::current_exe().unwrap(), &cargo).unwrap();
-    }
+    let directory = scratch("script-stub");
+    let this = std::env::current_exe().unwrap();
+    fs::create_dir(directory.join("debug")).unwrap();
+    symlink(&this, directory.join("cargo")).unwrap();
+    symlink(&this, directory.join("debug/vb")).unwrap();
     let parent_path = std::env::var_os("PATH").unwrap();
     let path = std::env::join_paths(
         [directory.clone()]
@@ -394,7 +661,20 @@ fn e2e() {
             .chain(std::env::split_paths(&parent_path)),
     )
     .unwrap();
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = |arguments: &[&str]| {
+        let mut command = Command::new("bash");
+        command
+            .arg("scripts/e2e.sh")
+            .args(arguments)
+            .current_dir(repository())
+            .env("PATH", &path)
+            .env("CARGO_TARGET_DIR", &directory)
+            .env("TMPDIR", &directory)
+            // If the gate breaks, the stub still cannot start LLVM or its tests.
+            .env("VB_HEAVY", "1")
+            .env_remove(WORKER);
+        command
+    };
     for args in [
         vec![NAME, "model"],
         vec![NAME, "model", "--update"],
@@ -405,17 +685,20 @@ fn e2e() {
         vec!["toymin", NAME],
         vec!["toymin", MALFORMED],
     ] {
-        let output = Command::new("bash")
-            .arg("scripts/e2e.sh")
-            .args(args)
-            .current_dir(&repository)
-            .env("PATH", &path)
-            .env("TMPDIR", &directory)
-            // If the gate breaks, the stub still cannot start LLVM or its tests.
-            .env("VB_HEAVY", "1")
-            .env_remove(WORKER)
-            .output()
-            .unwrap();
+        let output = script(&args).output().unwrap();
         status(output, false, "public script gate");
     }
+
+    // Mistakes that have nothing to do with an unseen ISA stay visible.
+    let output = script(&["toymn", "model"]).output().unwrap();
+    mistyped(output, "public script with a mistyped name");
+    let mut broken = script(&["toymin", "model"]);
+    let output = broken.env(BROKEN_BUILD, "1").output().unwrap();
+    assert!(
+        !output.status.success()
+            && output.stdout.is_empty()
+            && output.stderr == b"error: the build is broken\n",
+        "the script must show why a build fails"
+    );
+    fs::remove_dir_all(&directory).unwrap();
 }

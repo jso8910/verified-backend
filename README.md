@@ -54,9 +54,10 @@ The OpenRISC compiler needs [a chip with some optional instructions](docs/unsupp
 
 A command that names an unseen ISA prints only `passed` or `not passed` and
 returns the matching exit status. This also applies to `work-list --json`.
-`--show-unseen-details` is the provisional option for authorized readers. It
+`--show-unseen-details` is the option for authorized readers. It
 prints the warning before any details. The public end-to-end script and
-`generate` refuse unseen targets while the protected output workflow is open.
+`generate` refuse unseen targets. Writing their files to `target/unseen-isa` is
+decided, but not built.
 See [unseen ISA tests](docs/testing.md#unseen-isas).
 
 ## What is tested
