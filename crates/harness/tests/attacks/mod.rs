@@ -175,7 +175,8 @@ fn submissions_while_the_run_ends() {
             rules.map(|rule| (rule, submit(&run, "a", &[rule]).is_done))
         });
         // It refuses to end while the rules change.
-        while run.finish(&rules).is_err() {
+        while let Err(error) = run.finish(&rules) {
+            assert_eq!(error, "the rules changed while the run was ending");
             thread::sleep(Duration::from_millis(1));
         }
         submitted.join().unwrap()
@@ -615,7 +616,4 @@ fn no_answer_is_much_longer_than_its_call() {
     let changes = json!({ "changes": vec!["sp"; 5_000] });
     sizes("changes", "b", "find_instructions", changes);
     sizes("instructions", "b", "find_instructions", json!({}));
-    // Naming the right rule twice is the same as naming it once.
-    let old = id("add", &first);
-    assert!(replace(&run, "a", &[&old, &old], &[ADD]).is_done);
 }

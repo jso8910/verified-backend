@@ -812,10 +812,7 @@ impl<'m> Run<'m> {
                 ..Changed::default()
             }))
         };
-        // Each name counts once. Otherwise, a short call could get a very long answer.
-        let mut seen = BTreeSet::new();
-        let removed = replaced.iter().filter(|id| seen.insert(&id.name));
-        let removed: Vec<_> = removed.map(|id| id.name.clone()).collect();
+        let removed: Vec<_> = replaced.iter().map(|id| id.name.clone()).collect();
         let new: Vec<Rule> = added.iter().map(|(_, rule)| rule.clone()).collect();
         // The answers do not depend on the other rules, so they are asked for only once. The
         // work list and the proved rules must have the same marks.
@@ -851,7 +848,7 @@ impl<'m> Run<'m> {
                 let text = || format!("the rule `{}` is for none of your entries", id.name);
                 (!is_own(view.rule)).then(|| (Reason::NotYours, &id.name, text()))
             });
-            // Another number for the same name is wrong too, but says nothing new.
+            // Each name once. Otherwise, a short call could get a very long answer.
             let reasons = reasons.filter(|(_, name, _)| named.insert(*name));
             let reasons: Vec<_> = reasons.map(|(reason, _, text)| (reason, text)).collect();
             if !reasons.is_empty() {

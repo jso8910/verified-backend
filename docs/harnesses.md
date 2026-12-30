@@ -82,7 +82,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 **A submission** goes through these steps, and the first one that fails refuses all of it:
 
 1. Read the rules.
-2. Check that the replaced rules are still the same (a name that is there several times counts once), and that each one is for an entry of this agent. An entry and a rule belong together if they have the same outermost operation.
+2. Check that the replaced rules are still the same, and that each one is for an entry of this agent. An entry and a rule belong together if they have the same outermost operation.
 3. Try each new rule with [random inputs](prover.md#how-it-works). If they show that rules are wrong, the answer has an example for each of them, and nothing is proved. They never accept a rule, and step 7 repeats them.
 4. Ask whether the compiler may put the result of each new rule [in the stack pointer](#the-question-about-the-stack-pointer). No answer in time does not refuse the submission.
 5. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission. A new rule is also refused if [rewrites surely lead back to each other](work-list.md#how-it-is-decided) with it, even if nothing covers their entries yet ([decided](decisions.md#harnesses-for-the-llm)). The answer names them, and those that are in the run already with their numbers.
