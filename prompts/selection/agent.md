@@ -60,6 +60,7 @@ select add_constant
 - `$dst` is the register for the result. `(add sp #c) -> sp` puts the result in a fixed register instead, here the stack pointer.
 - `;` starts a comment.
 - A line has at most 500 words and symbols.
+- A rule has at most 50 instructions and 100 characters in its name.
 
 ## Patterns
 

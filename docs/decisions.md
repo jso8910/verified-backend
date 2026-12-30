@@ -1380,7 +1380,7 @@ Decided on 29 December 2026. The attacks for unproved rules, broken input and ac
 
 **A submission has at most 64 KiB and 50 rules, and a report 10,000 characters. An agent has at most 4 calls at once.** All are settings. The longest hand-written rule has 982 characters, and the largest group of entries 5,827 characters. The limits for reports and calls are not based on a measurement. One more limit exists, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
 
-**One rule has at most 50 instructions and 100 characters in its name,** checked when a rule file is read (30 December 2026, Q249, passed on by vb-advisor). Not built. The time limit of a proof does not cover the work before the solver: 800 instructions took 19 seconds. The numbers are a guess, far above the largest hand-written rule, with 10 instructions and 48 characters.
+**One rule has at most 50 instructions and 100 characters in its name,** checked when a rule file is read (30 December 2026, Q249, passed on by vb-advisor). The time limit of a proof does not cover the work before the solver: 800 instructions took 19 seconds. The numbers are a guess, far above the largest hand-written rule, with 10 instructions and 48 characters.
 
 Three more limits (30 December 2026, Q241 to Q243, passed on by vb-advisor), because the first attacks found gaps:
 

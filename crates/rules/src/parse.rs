@@ -129,6 +129,15 @@ pub type Line = (usize, Vec<Token>);
 /// hand-written rules have less than 50.
 const MAX_TOKENS: usize = 500;
 
+/// The most instructions in a rule. The time limit of a proof does not cover the work
+/// before the solver, which takes seconds for some hundred instructions. The largest
+/// hand-written rule has 10.
+const MAX_STEPS: usize = 50;
+
+/// The most characters in the name of a rule, which answers and errors repeat. The longest
+/// one of the hand-written rules has 48.
+const MAX_NAME: usize = 100;
+
 /// Reads a whole line. An error names it, and `what` it belongs to.
 pub fn read<T>(
     model: &TargetModel,
@@ -163,6 +172,14 @@ fn rule(
     header: usize,
     body: &[Line],
 ) -> Result<Rule, String> {
+    // It has only ASCII characters, see `tokens`.
+    if name.len() > MAX_NAME {
+        return Err(format!(
+            "line {header}: {}...: the name has {} characters, and at most {MAX_NAME} are allowed",
+            &name[..MAX_NAME],
+            name.len()
+        ));
+    }
     let missing = |what| format!("line {header}: {name}: no {what}");
     let (pattern, mut body) = body.split_first().ok_or_else(|| missing("pattern"))?;
     let (pattern, into) = read(model, name, pattern, |parser| {
@@ -181,6 +198,13 @@ fn rule(
     }
     let lines = body.iter();
     let action = if is_select {
+        if body.len() > MAX_STEPS {
+            return Err(format!(
+                "line {header}: {name}: the rule has {} instructions, and at most {MAX_STEPS} are \
+                 allowed",
+                body.len()
+            ));
+        }
         let steps = lines.map(|line| read(model, name, line, |parser| parser.step()));
         Action::Select(steps.collect::<Result<_, _>>()?)
     } else {

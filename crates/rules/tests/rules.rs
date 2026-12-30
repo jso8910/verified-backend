@@ -306,6 +306,49 @@ fn deep_expressions_are_refused() {
     }
 }
 
+/// The time limit of a proof does not cover the work before the solver.
+#[test]
+fn large_rules_are_refused() {
+    let named = |name: &str, copies: usize| {
+        // Each copies the value of the one before it.
+        let value = |index: usize| match index {
+            0 => "$a".into(),
+            _ if index == copies => "$dst".into(),
+            _ => format!("$t{index}"),
+        };
+        let copy = |index| format!("  MOV rd={} ra={}\n", value(index + 1), value(index));
+        let copies: String = (0..copies).map(copy).collect();
+        format!("select {name}\n  (copy $a)\n{copies}")
+    };
+    let long = |length| "n".repeat(length);
+    passes(toymin(), &named("copies", 50));
+    passes(toymin(), &named(&long(100), 1));
+    // A condition, comments and empty lines are no instructions.
+    let most = named("copies", 50).replacen("  MOV", "  if 1\n\n  ; first\n  MOV", 1);
+    assert_eq!(check(toymin(), &most), Ok(()));
+
+    let error = |text: &str| check(toymin(), text).unwrap_err();
+    let too_many = |count| {
+        format!("line 1: copies: the rule has {count} instructions, and at most 50 are allowed")
+    };
+    let too_long = |line, length| {
+        let shown = long(100);
+        format!(
+            "line {line}: {shown}...: the name has {length} characters, and at most 100 are allowed"
+        )
+    };
+    for count in [51, 800] {
+        assert_eq!(error(&named("copies", count)), too_many(count));
+    }
+    for length in [101, 15_000] {
+        assert_eq!(error(&named(&long(length), 1)), too_long(1, length));
+    }
+    // Also in a rule that is not the first one, and in a rewrite.
+    let rewrite = format!("rewrite {}\n  (sub $a 0)\n  $a\n", long(101));
+    let second = format!("{}{rewrite}", named("copies", 1));
+    assert_eq!(error(&second), too_long(4, 101));
+}
+
 /// Also in a comment, because a person who reads the file must see what is proved.
 #[test]
 fn hidden_characters_are_refused() {
