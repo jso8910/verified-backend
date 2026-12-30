@@ -21,6 +21,9 @@ constexpr int64_t PushedBytes = @PUSHED_BYTES@;
 constexpr MCPhysReg ProgramCounter = @PROGRAM_COUNTER@;
 
 constexpr unsigned StackAlignment = @STACK_ALIGNMENT@;
+/// How many new values an access to the stack frame can need at the same time.
+/// The work list uses the same number.
+constexpr unsigned MaxFrameValues = @MAX_FRAME_VALUES@;
 constexpr unsigned MaxStackArgAlignment = @MAX_STACK_ARG_ALIGNMENT@;
 constexpr bool HasDelaySlots = @HAS_DELAY_SLOTS@;
 /// Whether every access must be aligned to its size.

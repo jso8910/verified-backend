@@ -86,7 +86,7 @@ All values have 32 bits. The last column says when an operation is undefined:
 - A register always has the same value only if the first message says so. The prover assumes any value for all others.
 - A rule can read a flag only after one of its own instructions wrote it.
 - Only a rule for `branch` can jump, and only with its last instruction.
-- **Rules for stack frames can need at most three new values at once.** These are the entries of the section `frame`. The compiler often has no free register there, and only three places to save one. A new value is a name such as `$t` that your instructions pass from one to the next, and also a constant that a rule needs in a register. If you give up an entry because of this limit, say so in the report.
+- **Rules for stack frames can need at most {{frame values}} new values at once.** These are the entries of the section `frame`. The compiler often has no free register there, and only {{frame values}} places to save one. A new value is a name such as `$t` that your instructions pass from one to the next, and also a constant that a rule needs in a register. If you give up an entry because of this limit, say so in the report.
 
 # Examples
 

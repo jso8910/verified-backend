@@ -299,10 +299,10 @@ void @ID@FrameLowering::processFunctionBeforeFrameFinalized(
       MF.getInfo<@ID@MachineFunctionInfo>()->JumpSlots.push_back(
           MFI.CreateSpillStackObject(4, Align(4)));
 
-  // With all registers in use, an address takes at most three: the base, the
-  // offset and their sum.
+  // With all registers in use, each new value takes one from the program. The
+  // work list refuses rules that need more of them at the same time.
   if (mayNeedScavenger(MF, MF.front()))
-    for (int I = 0; I < 3; ++I)
+    for (unsigned I = 0; I < MaxFrameValues; ++I)
       RS->addScavengingFrameIndex(MFI.CreateSpillStackObject(4, Align(4)));
 
   // From here on, eliminateFrameIndex may make virtual registers. LLVM's

@@ -16,6 +16,7 @@ use crate::{
     Action, Node, Rule, RuleSet,
     check::{unequal_inputs, unusable},
     compiler::{Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided},
+    frame_values::MAX_FRAME_VALUES,
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
     paths::{Failure, name as constant_name},
@@ -671,10 +672,10 @@ impl Wants<'_> {
         let [special_fp, _] = self.special();
         let with_fp: Vec<_> = any.iter().copied().chain(special_fp).collect();
         let last_saved = 4 * saved + alignment - 8;
-        // LLVM puts the scavenger's three slots at the base of the frame, then a
+        // LLVM puts the scavenger's slots at the base of the frame, then a
         // gap that aligns the frame, then the two for long jumps. The arguments
         // of calls lie below all of them, and are not included here.
-        let last_slot = 3 * 4 + (alignment - 4) + 4;
+        let last_slot = 4 * MAX_FRAME_VALUES as i64 + (alignment - 4) + 4;
         let near_sp = last_saved.max(last_slot);
         let mut entries = vec![];
         for (base, limit) in [(sp, near_sp), (fp, last_slot)] {
@@ -824,6 +825,16 @@ fn general(operation: Operation) -> String {
     format!("({} {registers})", operation.name())
 }
 
+/// What could not be decided.
+#[derive(Default)]
+struct Unknown {
+    /// The last rewrite of a chain, and the chain.
+    undecided: BTreeMap<String, String>,
+    /// Entries whose new values cannot be counted, and why. Usually, something that they
+    /// need is missing, and its own entry is open.
+    uncounted: Vec<(String, String)>,
+}
+
 /// Finds out what a set of rules covers. `is_used` leaves out some of the
 /// compiler's rules.
 struct Review<'a> {
@@ -904,12 +915,12 @@ impl<'a> Review<'a> {
     }
 
     /// The state of an entry and what is wrong with it. Also adds rewrites that
-    /// may never end.
-    fn state(
-        &self,
-        wanted: &Wanted,
-        undecided: &mut BTreeMap<String, String>,
-    ) -> (State, Option<String>) {
+    /// may never end, and accesses to the stack frame whose values cannot be counted.
+    fn state(&self, wanted: &Wanted, unknown: &mut Unknown) -> (State, Option<String>) {
+        let Unknown {
+            undecided,
+            uncounted,
+        } = unknown;
         let bad = match wanted.entry.is_required {
             true => State::Open,
             false => State::Broken,
@@ -956,7 +967,18 @@ impl<'a> Review<'a> {
                     task.result,
                     &task.free,
                 );
-                check(answer, &task.text, &["c".into()])
+                check(answer, &task.text, &["c".into()])?;
+                if !matches!(task.free, Free::New { is_allocated: true }) {
+                    return Ok(());
+                }
+                match self.too_many_values(task) {
+                    Ok(None) => Ok(()),
+                    Ok(Some(problem)) => Err(problem),
+                    Err(why) => {
+                        uncounted.push((wanted.entry.name.clone(), why));
+                        Ok(())
+                    }
+                }
             })
         } else {
             let constants = usize::from(matches!(need, Need::Constant));
@@ -989,6 +1011,43 @@ impl<'a> Review<'a> {
             (None, false) => State::Covered,
         };
         (state, why_undecided)
+    }
+
+    /// Why an access to the stack frame needs too many new values at once, if it does. An
+    /// error says why this is not known.
+    fn too_many_values(&self, task: &Task) -> Result<Option<String>, String> {
+        let constants = ["c".to_owned()];
+        let count = usize::from(task.tree.has_unknown());
+        let tree = task.tree.clone();
+        let answer = (self.compiler).frame_values(self.is_used, tree, count, task.result)?;
+        let place = |example| {
+            let place = [Some(task.text.clone()), values_of(&constants, example)];
+            place.into_iter().flatten().collect::<Vec<_>>().join(", ")
+        };
+        if let Some((most, example)) = &answer.most
+            && most.count > MAX_FRAME_VALUES
+        {
+            let rules: Vec<_> = self.compiler.rules().collect();
+            let names = most.rules.iter().map(|rule| &*rules[*rule].name);
+            let names: Vec<_> = names.map(|name| format!("`{name}`")).collect();
+            let who = match &*names {
+                [name] => format!("the rule {name} needs"),
+                _ => format!("the rules {} together need", names.join(", ")),
+            };
+            return Ok(Some(format!(
+                "{who} {} new values at the same time, and the compiler has places for only \
+                 {MAX_FRAME_VALUES}, for example {}",
+                most.count,
+                place(example)
+            )));
+        }
+        if let Some(case) = answer.undecided.first() {
+            return Err(gave_up(&task.text, &constants, case));
+        }
+        match answer.failed.first() {
+            Some(example) => Err(format!("no rule applies, for example {}", place(example))),
+            None => Ok(None),
+        }
     }
 
     /// Selects the program that a rewrite is for, also with constants as its
@@ -1176,17 +1235,27 @@ impl WorkList {
             compiler,
             is_used: &vec![true; compiler.rules().count()],
         };
-        let mut undecided = BTreeMap::new();
+        let mut unknown = Unknown::default();
         let mut entries = vec![];
         for wanted in Wants::all(compiler) {
-            let (state, problem) = review.state(&wanted, &mut undecided);
+            let (state, problem) = review.state(&wanted, &mut unknown);
             entries.push(Entry {
                 state,
                 problem,
                 ..wanted.entry
             });
         }
-        let undecided = undecided.into_iter().map(|(rule, chain)| Warning {
+        // Nothing else says then that the rules are not complete.
+        if !entries.iter().any(Entry::is_error) {
+            for (name, why) in unknown.uncounted {
+                let mut all = entries.iter_mut();
+                let entry = all.find(|entry| entry.name == name);
+                let entry = entry.expect("it is in the list");
+                entry.state = State::Open;
+                entry.problem = Some(format!("its new values cannot be counted: {why}"));
+            }
+        }
+        let undecided = unknown.undecided.into_iter().map(|(rule, chain)| Warning {
             rule,
             text: format!("the tool {chain}. If no condition ends it, the compiler never finishes"),
         });
@@ -1416,17 +1485,18 @@ impl RuleSet {
 fn needed(compiler: &Compiler) -> Result<Vec<bool>, String> {
     let wanted = Wants::all(compiler);
     let mut is_used = vec![true; compiler.rules().count()];
-    let mut undecided = BTreeMap::new();
-    let mut is_complete = |is_used: &[bool]| {
+    let is_complete = |is_used: &[bool]| {
         let review = Review { compiler, is_used };
+        let mut unknown = Unknown::default();
         let is_complete = wanted.iter().all(|wanted| {
-            let (state, _) = review.state(wanted, &mut undecided);
+            let (state, _) = review.state(wanted, &mut unknown);
             let entry = Entry {
                 state,
                 ..wanted.entry.clone()
             };
             !entry.is_error()
         });
+        let is_complete = is_complete && unknown.uncounted.is_empty();
         let failure = compiler.failure();
         failure.map_or(Ok(is_complete), |failure| Err(failure.error))
     };
@@ -1535,7 +1605,7 @@ mod tests {
             is_used: &vec![true; rules.rules.len()],
         };
         for wanted in Wants::all(&compiler) {
-            review.state(&wanted, &mut BTreeMap::new());
+            review.state(&wanted, &mut Unknown::default());
         }
         assert_eq!(compiler.failure(), None);
         compiler.set_question_limit(Duration::ZERO);
