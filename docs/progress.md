@@ -127,6 +127,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | [Q153](questions.md#q153-how-large-may-a-submission-be), the size of a submission | The end of B4 |
 | [Q154](questions.md#q154-whose-rules-are-the-examples-in-the-prompt), the examples in the prompt | Nothing |
 | [Q155](questions.md#q155-how-long-may-one-proof-take-in-the-search-for-operations), the time limit of the search for operations | The end of 8 |
+| [Q156](questions.md#q156-may-a-submission-that-replaces-a-rule-also-bring-a-rule-that-another-agent-needs), needed rules in a replacement | The end of B2 |
+| [Q157](questions.md#q157-what-can-an-agent-search-for-with-find_instructions), how an agent searches for instructions | Nothing |
 
 ## 3. Instructions
 

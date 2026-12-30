@@ -77,4 +77,18 @@ The times are for the whole search over all single instructions, and a run searc
 
 It is a setting in all three cases, and this is its default.
 
-The next one is Q156.
+### Q156. May a submission that replaces a rule also bring a rule that another agent needs?
+
+[Decided](decisions.md#details-of-the-selection-harness): a submission may contain a rule for another agent's entry, if it would be refused without this rule. "It holds only for adding, never for replacing or removing." This can be read in two ways, and Claude's agent built the first one.
+
+- **a. An agent may do this also while it replaces its own rule (recommended).** The rule for the other entry is only added. No rule of another agent is ever replaced or removed. Example: an agent improves its rule for `sub`, and the new one needs a copy that keeps the flags, which nobody has written yet.
+- **b. Only in a submission that replaces nothing.** Then the agent must first add the needed rule with another submission. But that one is refused, because the rule is for none of its entries and nothing needs it yet.
+
+### Q157. What can an agent search for with `find_instructions`?
+
+The decisions say what the tool shows, but not how an agent searches. Built, and all of it can be combined: a part of the name, an operation that the instruction calculates (such as `+`, `>>` or `load8`), the kinds of all its operands, and registers or flags that it changes.
+
+- **a. Keep these four (recommended).** The first test with a real model shows whether agents use them well.
+- **b. Something else.**
+
+The next one is Q158.
