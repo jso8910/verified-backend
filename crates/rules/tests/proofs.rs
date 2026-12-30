@@ -306,8 +306,13 @@ fn safe_steps() {
                 let may_be_after_push = is_after_push(first) || is_after_push(first + last);
                 for step in distances.iter().copied() {
                     let value = first + step;
+                    let end = first + last;
+                    let is_kept =
+                        |from, to| from == to || !(is_after_push(from) && is_after_push(to));
                     let is_right = (0.min(last)..=0.max(last)).contains(&step)
-                        && (is_aligned(value) || may_be_after_push && is_after_push(value));
+                        && (is_aligned(value) || may_be_after_push && is_after_push(value))
+                        && (is_after_push(first) && is_after_push(end)
+                            || is_kept(first, value) && is_kept(value, end));
                     let expected = !is_known || is_right;
                     assert_eq!(
                         is_safe(first, &[step, last]),
@@ -350,10 +355,17 @@ fn steps_after_a_push() {
     };
     let unsafe_steps = |rule: &str| fails(lanai(), rule, "in unsafe steps");
     for (is_down, sign) in [(true, -1), (false, 1)] {
-        // From the start of a function to an aligned address, or back.
-        for first in [4, 8, 12, 40] {
-            passes(lanai(), &steps(is_down, 4, sign * first));
+        // Between an aligned address and one that is not because of a push. The rule
+        // cannot know which of the two is the first one.
+        // From an aligned value to an unaligned one, and then to another one.
+        for first in [4, 12, 36] {
+            unsafe_steps(&steps(is_down, 4, sign * first));
         }
+        // From an unaligned value to another one, and then to an aligned one.
+        for first in [8, 40] {
+            unsafe_steps(&steps(is_down, 4, sign * first));
+        }
+        // Not aligned at all, too far, and the wrong way.
         for first in [2, 42, 1008, -4, -8] {
             unsafe_steps(&steps(is_down, 4, sign * first));
         }

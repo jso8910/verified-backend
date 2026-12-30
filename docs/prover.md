@@ -62,7 +62,13 @@ An interrupt can come after every instruction, and uses the memory below the sta
 - **The stack pointer is between its first and its last value.** This compares signed distances from the first value, which is exact if the two are less than 2 GB apart.
 - **It is aligned to the one number that the ABI has for this.** For ARM, that is stricter than its ABI, which allows 4 bytes inside a function. The check assumes that the first and the last value are aligned.
 
-On an ISA whose calls push the return address, such as Lanai, every function starts and ends with a stack pointer that is the pushed bytes below an aligned address. There, the first and the last value may be like that, too. Only if one of them is, a step may be. Between two aligned values, every step must be aligned on all ISAs.
+On an ISA whose calls push the return address, such as Lanai, every function starts and ends with a stack pointer that is the pushed bytes below an aligned address. There, the first and the last value may be like that, too:
+
+- Between two aligned values, every step must be aligned, on all ISAs.
+- If one of the two is not aligned, a step may also be the pushed bytes below an aligned address. But no step may go from one such address to another one, as in the [simulator](simulator.md#the-stack-pointer).
+- If both are not aligned, the whole distance is wrong, not a step. Some constants do this in every rule that adds a constant to the stack pointer, also in one with a single step. The compiler never asks for such a distance, and the simulator checks that. Here, the prover allows a step from one such address to another.
+
+So a rule with several steps can only pass on Lanai if its condition limits the constant to multiples of 8, because it cannot know which of the two values is aligned. None of the hand-written rules for Lanai moves the stack pointer in several steps.
 
 There are two questions about a rule, and the random tester and the solver answer both:
 

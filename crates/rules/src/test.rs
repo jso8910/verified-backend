@@ -33,7 +33,7 @@ use crate::{
     operation::Meaning,
     registers::{Assignment, Registers},
     select::{allows, operand_value},
-    stack_pointer::{is_aligned, is_safe},
+    stack_pointer::{can_be_end, is_safe},
     tree::{Access, Side, Source, describe},
 };
 
@@ -261,7 +261,12 @@ impl Case {
             set(&mut before, *register, value);
         }
         let aligned = |value: u32, alignment: u32| value / alignment * alignment;
-        let sp = aligned(rng.random(), model.abi.stack_alignment);
+        let mut sp = aligned(rng.random(), model.abi.stack_alignment);
+        // Where a call pushes the return address, a function starts below that.
+        let pushed = model.abi.registers.return_address.pushed_bytes();
+        if pushed > 0 && rng.random() {
+            sp = sp.wrapping_sub(pushed);
+        }
         set(&mut before, machine.isa.sp.register, sp);
 
         let step = machine.instruction_alignment;
@@ -404,7 +409,7 @@ impl Run<'_> {
                     return Err(Stop::Mistake(format!("{problem}, for {}", self.inputs())));
                 }
                 for value in [values.first(), values.last()].into_iter().flatten() {
-                    if self.calculate(&is_aligned(self.model, value))? == 0 {
+                    if self.calculate(&can_be_end(self.model, value))? == 0 {
                         return Err(Stop::Skip("the stack pointer is not aligned".into()));
                     }
                 }

@@ -9,7 +9,7 @@
 //! result is `$dst`, the rule stays, but [`Rule::moves_sp`] tells the compiler never
 //! to put it there. The random tester and the prover use the same definition from
 //! here.
-use isa_spec::instruction_semantics::{Expr, add, constant, signed_less_than, sub};
+use isa_spec::instruction_semantics::{Expr, add, constant, equal, signed_less_than, sub};
 use model::{
     TargetModel, Write,
     conditions::{all, both, either, negate},
@@ -52,14 +52,9 @@ pub fn is_safe(model: &TargetModel, values: &[Expr]) -> Expr {
             is_aligned_step(model, first, value, last),
         )
     });
-    let is_end = |value| {
-        either(
-            is_aligned(model, value),
-            is_aligned_after_push(model, value),
-        )
-    };
-    let is_usable = both(is_end(first), is_end(last));
-    either(negate(is_usable), all(safe))
+    let safe = both(all(safe), keeps_size_of_push(model, values));
+    let is_usable = both(can_be_end(model, first), can_be_end(model, last));
+    either(negate(is_usable), safe)
 }
 
 /// A step between two aligned values is aligned. Only if one of the two is not,
@@ -75,7 +70,42 @@ fn is_aligned_step(model: &TargetModel, first: &Expr, step: &Expr, last: &Expr) 
     )
 }
 
-pub fn is_aligned(model: &TargetModel, value: &Expr) -> Expr {
+/// Whether no step goes from one value that is only aligned before a push to another
+/// one. The simulator refuses that too.
+///
+/// If the first and the last value are both like that, the whole distance is wrong,
+/// and not a step. Then this says nothing, as for a rule with a single step, because
+/// some constants do that in every rule that adds one. The compiler never asks for it,
+/// and the simulator checks that.
+fn keeps_size_of_push(model: &TargetModel, values: &[Expr]) -> Expr {
+    let are_after_push = |from: &Expr, to: &Expr| {
+        both(
+            is_aligned_after_push(model, from),
+            is_aligned_after_push(model, to),
+        )
+    };
+    let [first, .., last] = values else {
+        return all([]);
+    };
+    let pairs = values.iter().zip(&values[1..]);
+    let is_kept = pairs.map(|(from, to)| {
+        either(
+            equal(from.clone(), to.clone()),
+            negate(are_after_push(from, to)),
+        )
+    });
+    either(are_after_push(first, last), all(is_kept))
+}
+
+/// Whether the stack pointer can have the value before and after a rule.
+pub fn can_be_end(model: &TargetModel, value: &Expr) -> Expr {
+    either(
+        is_aligned(model, value),
+        is_aligned_after_push(model, value),
+    )
+}
+
+fn is_aligned(model: &TargetModel, value: &Expr) -> Expr {
     is_multiple(value.clone(), model.abi.stack_alignment)
 }
 
