@@ -118,6 +118,7 @@ private:
   DenseMap<const MachineBasicBlock *, int64_t> ToGap;
   int64_t Position;
   SmallVector<Word, 16> Waiting;
+  /// With growing positions.
   SmallVector<Word, 32> Placed;
   /// Where the current block is divided when the pass has reached its end.
   SmallVector<Cut, 0> Cuts;
@@ -195,9 +196,12 @@ void @ID@WordPlacement::use(MachineInstr &MI) {
   auto IsSame = [&](const Word &W) {
     return W.Value.isIdenticalTo(*Operand);
   };
-  auto Near = find_if(Placed, [&](const Word &W) {
-    return Position - W.Position <= Reach.Backward && IsSame(W);
+  // The positions in Placed only grow. In a long function, most words are already
+  // out of reach, so going through all of them for each load would be slow.
+  auto InReach = partition_point(Placed, [&](const Word &W) {
+    return Position - W.Position > Reach.Backward;
   });
+  auto Near = std::find_if(InReach, Placed.end(), IsSame);
   MCSymbol *Label;
   if (Near != Placed.end()) {
     Label = Near->Label;
