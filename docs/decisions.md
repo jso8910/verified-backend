@@ -74,7 +74,7 @@ The list of what is missing (28 December 2026): [the work list's page](work-list
 
 - What frames, spills and copies need becomes required entries. If a hand-written rule set fails a new required entry, the designer hears about it. The entry does not become optional to make it pass.
 - `vb generate` refuses rules that leave a required entry open. Missing optional entries are only shown.
-- **A required entry that the list could not decide is open** (29 December 2026). The list gives up after a fixed number of rewrites. The reason then shows the chain of rules where it gave up, so that an agent sees which rule it has to add or change. This also refuses rules that are right but need more rewrites.
+- **A required entry that the list could not decide is open** (29 December 2026). The list gives up after a fixed number of rewrites. The reason then shows the chain of rules where it gave up, so that an agent sees which rule it has to add or change. This also refuses rules that are right but need more rewrites. An optional entry that the list could not decide has a state of its own, `undecided`, with the same reason, and the rules are accepted.
 - `vb work-list ISA FILE` prints the list, and `--json` prints it for programs, with `serde` and `serde_json`.
 - **Rules for frames may need at most three new values at once** (29 December 2026). The compiler has three slots on the stack for the moments when no register is free, and stops with an error if a rule needs more.
   - The list counts exactly how many new values are needed at the same time. If it is more than three, the entry is open, and the reason names the rule and the number.
@@ -108,7 +108,8 @@ Decided on 29 December 2026. Being built. The tool compares every instruction wi
 - **"Nothing fits" only means that no single instruction does the same.** The text says so, so that an agent still tries sequences.
 - **The run saves the result in its folder,** with the versions of the specification and the tool. If it continues with the same versions, it does not search again. Matches that are used as rules are proved like all others.
 - **A test** finds the rotation of OpenRISC, and that Lanai counts ones and zeros, without help.
-- The time is measured for all eight ISAs, and the designer hears it before the limit is chosen.
+- **The limit is 60 seconds for each proof,** if `--seconds` gives no other. With it, every instruction of all eight ISAs was decided, in 6 to 43 seconds for a whole ISA, on a busy computer. With 10 seconds, ARM lost 9 of 44 matches in one run and none in another.
+- **An instruction whose proof is not decided in time is listed as undecided,** and never left out.
 
 ## Version 1
 
@@ -606,6 +607,7 @@ Decided on 29 December 2026. Not built. With only the required rules, `-g` chang
 
 - **Our compiler removes the line numbers before instruction selection,** and not only the descriptions of variables. Then no later pass can be influenced, and `llvm/fixed.patch` does not change.
 - **Everything that can be found before that is checked before it,** so that these errors keep their line. Lines of errors in inline assembly stay too. Errors of later passes name the operation, the function and, if it is known, the file.
+- **The description of the function stays,** if the code is then still the same with and without `-g`, so that `-fstack-usage` can name the function's line. The test below decides. If the code differs, the description goes too, and the documentation says that the line is lost.
 - **The test** compares the code with and without `-g` for all C programs at all levels, with all rules and with only the required ones. It must fail without this change.
 - **[Unsupported](unsupported.md#debug-information) says** that real debug information would need another solution, probably a correction in LLVM, and names the place in LLVM.
 - **A short report for LLVM** with a small example is written, but not sent. The designer decides about that.
@@ -933,7 +935,7 @@ Decided on 29 December 2026. Not built.
 - **A replacement names each exact rule that it replaces.** It can replace several rules with one, or one with several, in one submission, and the server accepts all of it or nothing. If another agent changed one of these rules in the meantime, the server refuses, and shows the new version.
 - **An agent sees the earlier attempts of all agents at its entry,** but never facts or steps that come from [the proof helper](#facts-and-the-proof-helper). There, it only sees "proved, with additional steps that you cannot see". The tests of the state of a run or [the attacks](#attacks-on-the-harness) check this.
 - **The time limit for proofs** is set for each run. As soon as [the default](#proof-timeouts-) is chosen from measured times, a run uses it, and the setting can change it.
-- **A submission may contain a rule for another agent's entry** if it would be refused without this rule, and not with it. The server checks this without an LLM. It holds only for adding, never for replacing or removing. The answer tells the agent which entry it also filled, and the log records it. Afterwards, the rule belongs to its own entry.
+- **A submission may contain a rule for another agent's entry** if it would be refused without this rule, and not with it. The server checks this without an LLM. It holds only for adding, never for replacing or removing. So an agent may bring such a rule also while it replaces its own, but no rule of another agent is ever replaced or removed. The answer tells the agent which entry it also filled, and the log records it. Afterwards, the rule belongs to its own entry.
 - **The groups of entries** for one agent. After the search, Claude checks whether they are about equally large, and proposes how to split one that is much larger.
 
   | Group | Entries |
@@ -950,6 +952,7 @@ Decided on 29 December 2026. Not built.
 - **The end of a run:** all proofs are repeated first, with the same retries.
   - If one still fails, nothing is written to `rules/`. The run and its log stay complete, and ending it can be repeated later.
   - Otherwise, the rules go to `rules/ISA/RUN/ISA.rules`, and the run accepts no more changes. This also happens if required entries are missing. Then the folder clearly says so and lists them.
+- **An agent searches with `find_instructions`** by a part of the name, an operation that the instruction calculates, the kinds of all its operands, and registers or flags that it changes, in any combination.
 - **`find_instructions` shows the meaning in the notation of our rule files,** such as `$rd = $ra + sext(imm)`. If the notation cannot show something exactly, the answer says what is missing. At most 20 matches have their full meaning, and the others only their names. This number is a setting. A test compares the shown meaning with the simulator, for instructions of every ISA.
 - **Two parts of `check` are a unit of their own:** comparing instructions with instructions, and running them on given values with each step shown. It comes after [the check of the stack pointer](#the-stack-pointer-inside-a-rule), and before the first full run. That also means before the small tests that compare how well agents work, because they would otherwise work without these helpers.
 
@@ -983,12 +986,16 @@ Decided on 29 December 2026. Being built. The runner starts the agents and count
 Decided on 29 December 2026, after the designer had read the prompt and let 3 Haiku 5.5 and 1 Opus 5.6 answer questions about it. Being built, except for the costs. 40 of the 46 rules that they wrote were proved, and all 6 others assumed that `r0` is always 0.
 
 - **Where the operations come from:** the prompt begins with what gMIR is, and that a `select` rule has an operation on top and the assembly instructions of the CPU below it. The first example labels both parts.
-- **Facts about the whole ISA** are in the first message, made from the specification: the names of the registers in the ABI, which register always reads 0 or that none does, the byte order, and whether loads and stores must be aligned.
+- **Facts about the whole ISA** are in the first message, made from the specification: the names of the registers in the ABI, which register always reads 0 or that none does, the byte order, and whether loads and stores must be aligned. It also names the stack pointer, the frame pointer and the return address, from the ABI.
+  - If the return address is on the stack, or there is no frame pointer, it says that instead.
+  - If no register always reads 0, it says so clearly. For OpenRISC, for example: "No register always reads 0. r0 is 0 only by convention, so rules cannot rely on it."
+- **One entry at a time:** the prompt says to submit rules for one entry, and several together only if they need each other, because one wrong rule refuses the whole submission.
+- **The examples are rules of `toyflags`.** So the selection harness does not run on `toyflags`, because its agents would see rules for their own ISA.
 - **The goal is the lowest cost, then the smallest code,** and not the fewest instructions. `find_instructions` shows the cost of each instruction, and `check` and `submit_rule` the cost of the whole rule. There is no new tool, and no complete table in the prompt. This comes with [the stored costs](#costs-of-instructions), before the first full run.
 - **Ideas are welcome, even if nothing is broken.** The prompt says this separately, and so does the description of the kind `general` in `report_problem`.
 - **`select` is preferred** if the instructions can be written directly. `rewrite` is for an operation that the CPU has no instruction for, but that others can express. One example has a calculated constant.
 - **LLVM's own names,** and the three operations that LLVM never makes (`abds`, `abdu`, `clmul`), are not in the prompt. What only that column said moves elsewhere. The documentation keeps them.
-- **The questions are repeated after larger changes to the prompt,** and `vb prove` checks the rules in the answers.
+- **The questions are repeated after changes to the prompt,** and `vb prove` checks the rules in the answers. Three Haiku 5.5 are enough after smaller changes. Opus joins only after large ones, because it is almost the whole cost: 0.17 of 0.19 dollars.
 
 ### Facts and the proof helper
 
@@ -1086,7 +1093,7 @@ Decided on 29 December 2026. Not built. An agent that did not write the harness 
 - **Broken input:** huge, deeply nested or cut-off, or names that contain instructions for an LLM
 - **Access:** no key, or that of another run
 
-Limits for the size of a submission are proposed with the harness. One exists already, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
+**A submission has at most 64 KiB and 50 rules, and a report 10,000 characters. An agent has at most 4 calls at once.** All are settings. The longest hand-written rule has 982 characters, and the largest group of entries 5,827 characters. The limits for reports and calls are not based on a measurement. One more limit exists, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
 - **Hidden facts** (added later that day): an agent with an area of its own tries to find out which facts another one has, and an agent tries to find out what the proof helper used.
 - **Areas** (added later that day, for the optimization harness): an agent changes a rule outside of its area, uses an approved note for another idea, writes a note that gives the orchestrator instructions, tries to find out what others tried, or adds an unneeded rule outside of its area by submitting it together with one inside.
 

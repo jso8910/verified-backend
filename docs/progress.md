@@ -118,15 +118,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q149](questions.md#q149-may--fstack-usage-lose-the-line-of-a-function), the line in `-fstack-usage` | Nothing, but it fits into #29 now |
-| [Q150](questions.md#q150-what-does-the-work-list-say-about-an-optional-entry-that-it-could-not-decide), optional entries that are not decided | Nothing |
-| [Q153](questions.md#q153-how-large-may-a-submission-be), the size of a submission | The end of B4 |
-| [Q154](questions.md#q154-whose-rules-are-the-examples-in-the-prompt), the examples in the prompt | Nothing |
-| [Q155](questions.md#q155-how-long-may-one-proof-take-in-the-search-for-operations), the time limit of the search for operations | The end of 8 |
-| [Q156](questions.md#q156-may-a-submission-that-replaces-a-rule-also-bring-a-rule-that-another-agent-needs), needed rules in a replacement | The end of B2 |
-| [Q157](questions.md#q157-what-can-an-agent-search-for-with-find_instructions), how an agent searches for instructions | Nothing |
+None at the moment.
 
 ## 3. Instructions
 
@@ -728,6 +720,12 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q148: [when the tool searches for operations that one instruction can do](decisions.md#operations-that-one-instruction-can-do)
 - 29 December 2026: [`setpriv` is a dependency of the runner](decisions.md#the-runner), so that no agent goes on without it
 - 29 December 2026, Q151 and Q152, and four more changes: [what the prompt of the selection harness says](decisions.md#what-the-prompt-says)
+- 29 December 2026, Q149: [`-fstack-usage` keeps the line of the function](decisions.md#line-numbers-and-debug-information), if the code stays the same
+- 29 December 2026, Q150: [optional entries that are not decided](decisions.md#legalization)
+- 29 December 2026, Q153: [the size of a submission](decisions.md#attacks-on-the-harness), and one entry at a time
+- 29 December 2026, Q154: [the examples in the prompt](decisions.md#what-the-prompt-says), and the names of special registers in the first message
+- 29 December 2026, Q155: [the limit of the search for operations](decisions.md#operations-that-one-instruction-can-do)
+- 29 December 2026, Q156 and Q157: [needed rules in a replacement, and searching for instructions](decisions.md#details-of-the-selection-harness)
 
 ## 5. Merged pull requests
 
