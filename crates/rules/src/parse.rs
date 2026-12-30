@@ -10,7 +10,7 @@ use crate::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Token {
+pub enum Token {
     /// A name after `$`, `#` or `@`, with that character.
     Marked(char, String),
     Name(String),
@@ -25,9 +25,9 @@ const SYMBOLS: [&str; 23] = [
     "~", "(", ")", ",", "=", "#",
 ];
 
-/// Rules with the line where each starts.
-pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, String> {
-    // A line that leaves a parenthesis open continues on the next one.
+/// The lines with words, without comments. A line that leaves a parenthesis open
+/// continues on the next one.
+pub fn lines(text: &str) -> Result<Vec<Line>, String> {
     let mut lines: Vec<Line> = vec![];
     let mut depth = 0;
     for (number, line) in (1..).zip(text.lines()) {
@@ -52,7 +52,12 @@ pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, Stri
         }
         depth += change;
     }
+    Ok(lines)
+}
 
+/// Rules with the line where each starts.
+pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, String> {
+    let lines = lines(text)?;
     let is_header = |line: &[Token]| matches!(line, [Token::Name(kind), Token::Name(_)] if kind == "select" || kind == "rewrite");
     let mut rules = vec![];
     let mut rest = &lines[..];
@@ -106,7 +111,8 @@ fn is_hidden(c: char) -> bool {
     }
 }
 
-type Line = (usize, Vec<Token>);
+/// Its number in the text, and its words.
+pub type Line = (usize, Vec<Token>);
 
 /// The most words and symbols in a line. Expressions are trees that recursive
 /// functions go through, and each level needs at least one word or symbol. So
@@ -114,16 +120,16 @@ type Line = (usize, Vec<Token>);
 /// hand-written rules have less than 50.
 const MAX_TOKENS: usize = 500;
 
-/// Reads a whole line. An error names it.
-fn read<T>(
+/// Reads a whole line. An error names it, and `what` it belongs to.
+pub fn read<T>(
     model: &TargetModel,
-    rule: &str,
+    what: &str,
     (line, tokens): &Line,
     read: impl FnOnce(&mut Parser) -> Result<T, String>,
 ) -> Result<T, String> {
     if tokens.len() > MAX_TOKENS {
         return Err(format!(
-            "line {line}: {rule}: the line has {} words and symbols, and at most {MAX_TOKENS} are allowed",
+            "line {line}: {what}: the line has {} words and symbols, and at most {MAX_TOKENS} are allowed",
             tokens.len()
         ));
     }
@@ -138,7 +144,7 @@ fn read<T>(
         true => "a `(` has no `)`, so the next lines count as a part of this one: ",
         false => "",
     };
-    result.map_err(|e| format!("line {line}: {rule}: {hint}{e}"))
+    result.map_err(|e| format!("line {line}: {what}: {hint}{e}"))
 }
 
 fn rule(
@@ -234,13 +240,13 @@ fn tokens(line: &str) -> Result<Vec<Token>, String> {
     }
 }
 
-struct Parser<'p> {
+pub struct Parser<'p> {
     model: &'p TargetModel<'p>,
-    tokens: &'p [Token],
+    pub tokens: &'p [Token],
 }
 
 impl Parser<'_> {
-    fn next(&mut self) -> Option<&Token> {
+    pub fn next(&mut self) -> Option<&Token> {
         let (first, rest) = self.tokens.split_first()?;
         self.tokens = rest;
         Some(first)
@@ -261,7 +267,7 @@ impl Parser<'_> {
         }
     }
 
-    fn unexpected(&self, wanted: &str) -> String {
+    pub fn unexpected(&self, wanted: &str) -> String {
         let found = match self.tokens.first() {
             None => return format!("expected {wanted}, but the line ends"),
             Some(Token::Marked(mark, name)) => format!("{mark}{name}"),
@@ -292,7 +298,7 @@ impl Parser<'_> {
     }
 
     /// In a pattern, a number is a literal. Elsewhere it can be calculated.
-    fn node(&mut self, is_pattern: bool) -> Result<Node, String> {
+    pub fn node(&mut self, is_pattern: bool) -> Result<Node, String> {
         match self.tokens.first().cloned() {
             Some(Token::Marked(mark, name)) => {
                 self.next();

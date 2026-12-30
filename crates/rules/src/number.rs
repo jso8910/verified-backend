@@ -180,6 +180,13 @@ impl Number {
         Ok(Calculated { is_valid, value })
     }
 
+    /// Its low 32 bits as an operand, for unknown constants, and whether it has a value.
+    pub fn operand(&self, constants: &Unknowns) -> Result<Calculated, String> {
+        let Calculated { is_valid, value } = self.calculated(constants)?;
+        let value = extract(value, 31, 0);
+        Ok(Calculated { is_valid, value })
+    }
+
     /// Whether a condition holds, for unknown constants: it has a value, and that is
     /// not 0. `applies` in Rules.cpp uses a rule only then.
     pub fn holds(&self, constants: &Unknowns) -> Result<Expr, String> {

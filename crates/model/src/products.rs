@@ -25,7 +25,7 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// `None` if the claim has no products. `facts` are true in every state, and say
+    /// `None` if the claim and the facts have no products. `facts` are true in every state, and say
     /// how products of the claim are related, which their names alone do not.
     ///
     /// `are_equal` gets the definitions so far, also those of products, some
@@ -53,11 +53,11 @@ impl Shared {
             sharing.definitions.push(Definition { name, value });
         }
         let conclusion = sharing.share(conclusion.clone());
+        let facts = facts.iter().map(|fact| sharing.share(fact.clone()));
+        let facts = facts.collect();
         if sharing.known.is_empty() {
             return None;
         }
-        let facts = facts.iter().map(|fact| sharing.share(fact.clone()));
-        let facts = facts.collect();
         Some(Self {
             definitions: sharing.definitions,
             conclusion,

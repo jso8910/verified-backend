@@ -15,7 +15,8 @@ use isa_spec::{
 };
 use model::{
     TargetModel,
-    sequence::{RequirementKind, Semantics, Sequence, Verdict},
+    conditions::either,
+    sequence::{Help, RequirementKind, Semantics, Sequence, Verdict},
 };
 use rand::{
     RngExt, SeedableRng,
@@ -558,7 +559,7 @@ fn a_fact_relates_products() {
         semantics.prove_with(
             &[&sequence],
             assumptions,
-            facts,
+            Help { facts, uses: &[] },
             conclusion,
             limit,
             &nothing_more,
@@ -580,9 +581,35 @@ fn a_fact_relates_products() {
     assert_eq!(verdict, Ok(Verdict::Contradiction));
 
     // Like an assumption, a fact cannot be about what an instruction calculates.
-    let error = ask(&[], &[about(quotient)], &is_a(&sum)).unwrap_err();
+    let error = ask(&[], &[about(quotient.clone())], &is_a(&sum)).unwrap_err();
     let error = error.to_string();
     assert!(error.contains("that an instruction calculates"), "{error}");
+
+    // A use can be about it, because it is true for every value. It shows no requirement.
+    let use_fact = |sequences: &[&Sequence], used: &[Expr], conclusion: &Expr| {
+        let help = Help {
+            facts: &[],
+            uses: used,
+        };
+        let limit = Duration::from_secs(5);
+        semantics.prove_with(sequences, &[], help, conclusion, limit, &|_| Ok(None))
+    };
+    let real = unsigned_divide(a.clone(), b.clone());
+    let same = equal(quotient.clone(), quotient.clone());
+    for used in [
+        &[about(real.clone()), same][..],
+        &[either(differ(&quotient, &real), about(quotient.clone()))],
+    ] {
+        let verdict = use_fact(&[&sequence], used, &is_a(&sum));
+        assert_eq!(verdict, Ok(Verdict::Proved));
+        let verdict = use_fact(&[&sequence], used, &is_a(&quotient)).unwrap();
+        assert!(is_refuted(&verdict), "{verdict:?}");
+    }
+    let mut other = semantics.sequence();
+    let elsewhere = value(&mut other, &x(3));
+    let error = use_fact(&[&sequence], &[is_a(&elsewhere)], &is_a(&sum)).unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains("a used fact has a value"), "{error}");
 
     // A contradiction can also be about the register that a quotient is put in: with a
     // divisor of 1, two different values would have to be in one register.
@@ -601,6 +628,25 @@ fn a_fact_relates_products() {
         let actual = prove(&semantics, &[&sequence], assumptions, &conclusion);
         assert_eq!(actual, verdict);
     }
+}
+
+/// Two factors can be equal only where a value is chosen. This says nothing about the same
+/// factors elsewhere in the claim.
+#[test]
+fn factors_that_are_equal_under_a_condition() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut before = semantics.sequence();
+    let [a, b, factor] = [1, 2, 3].map(|number| value(&mut before, &x(number)));
+    let [of_a, of_b] = [&a, &b].map(|value| mul(value.clone(), factor.clone()));
+    let chosen = select(equal(a, b), of_b.clone(), of_a.clone());
+    let right = equal(of_a.clone(), chosen);
+    let wrong = equal(of_a, of_b);
+    let ask = |conclusion: &Expr| prove(&semantics, &[&before], &[], conclusion);
+    assert_eq!(ask(&right), Verdict::Proved);
+    let verdict = ask(&and_expr(right, wrong));
+    assert!(is_refuted(&verdict), "{verdict:?}");
 }
 
 /// Without any time, every question is for the other solver. If that one is Z3 with
@@ -658,7 +704,14 @@ fn another_solver_gets_the_same_questions() {
             };
             let zero = Duration::ZERO;
             let sequences = [sequence];
-            semantics.prove_with(&sequences, assumptions, &[], &conclusion, zero, &answer)
+            semantics.prove_with(
+                &sequences,
+                assumptions,
+                Help::default(),
+                &conclusion,
+                zero,
+                &answer,
+            )
         };
         let verdict = ask(&|claim| Some(claim.check(LIMIT).unwrap())).unwrap();
         // The examples can differ.
