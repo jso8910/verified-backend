@@ -604,8 +604,6 @@ fn changed_rules_of_toyshort() {
         // The comparison is only there to change the flags. Without it, this is
         // the rule `symbol`.
         "symbol_with_flags: 1 CMP: left out",
-        // `$between` has the value of `$a`.
-        "copy_through: 1 MOV: rs Virtual(\"a\")",
         // These commute.
         "add: 0 ADD: rd and rs swapped",
         "and: 0 AND: rd and rs swapped",

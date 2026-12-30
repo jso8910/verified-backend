@@ -22,6 +22,13 @@ select copy
   (copy $a)
   MOV_R rd=$dst rm=$a
 
+; The one above is always better. A test prefers this one. After registers are chosen,
+; there is none for `$between`, so the compiler must go on to the one above.
+select copy_through
+  (copy $a)
+  MOV_R rd=$between rm=$a
+  MOV_R rd=$dst rm=$between
+
 ; The one above is always better. A test prefers each of these, to show that they
 ; are never used where flags are in use. The second one must also be expanded.
 select copy_with_flags
