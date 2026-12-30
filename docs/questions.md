@@ -61,4 +61,64 @@ Nothing waits for this. The first small test uses what is decided now. It should
 
 A related point: at the end of a run, all proofs are repeated, but this question is not asked again. `vb generate` asks it itself, and stops without an answer. I recommend to leave it like that until [proofs are stored](decisions.md#stored-proofs).
 
-The next one is Q200.
+### Questions after the first small test
+
+[Both small tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm). They used the settings in Q200 to Q202 only for these tests. Q200 to Q203 should be decided before the next run with a real LLM, and Q204 to Q206 before the first full run. No run waits for them now, because the next one has not been proposed yet.
+
+### Q200. When does an agent count as stuck, and what happens then?
+
+The small tests used 5 minutes without a message or a running tool, one failure, and 60 seconds to stop. The longest silence was 2 seconds, and stopping took at most 1.4 seconds. But larger models can think much longer before they say something, and nobody has measured that here.
+
+- **a) 5 minutes, two attempts, 60 seconds. Recommended.** If an agent crashes or gets stuck, a new one tries its entries once more. Then they count as unsolved.
+- **b) The same with one attempt,** as in the small tests. A failure is seen at once, but a short problem of the network costs an entry.
+- **c) Other numbers.**
+
+How many entries an agent gets, and how many tokens for each, needs a run with more entries first. An easy entry cost about 15,000 weighted tokens.
+
+### Q201. How exactly must a run keep its budget?
+
+The runner knows the exact tokens of an answer only at its end, and checks the budget then. So each agent can go over it by one answer. For Haiku 5.5, that is at most 128,000 tokens, or about 6 cents by Anthropic's price list. For a more expensive model with several agents, it can be much more.
+
+- **a) Leave it.**
+- **b) Also count the estimate for the answer that is being written, and stop the agent when it reaches the budget. Recommended.** This needs no new number. What the agent was writing is lost.
+- **c) A limit for the length of each answer.** Claude Code has a variable with the name `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. The coordinator found the name in version 2.1.358, but nobody has tried it. It also cuts off long answers when there is enough budget left.
+
+**Related: may a run whose budget is used up go on with a larger one?** Now it cannot. I recommend to allow it before the first full run, because a new run cannot start with the rules of an old one. The report then names both budgets. A larger budget always needs the designer's own message.
+
+### Q202. Do other runs get a limit in dollars too?
+
+`--max-budget-usd` stops a process even if our runner counts wrongly. The small tests used 10 cents. But Claude Code seems to tell the model: 4 of 24 agents thought that they had to save because of the "0.10 dollars". So a low limit can change how well an agent works.
+
+- **a) No limit in dollars.** Only our own count protects the budget.
+- **b) The budget of the whole run in dollars, for each process. Recommended.** A mistake in our count can then cost at most this for each process, and agents have less reason to save.
+- **c) A low limit,** such as the expected cost of a group.
+
+### Q203. What must every run fix and write down?
+
+[Next steps](next-steps.md) says that all models use the same effort level, and that the log has it. Now the runner sets no effort, so Claude Code's default holds, and the log does not say which one. The budget and most other settings are not in the log either.
+
+- **a) The effort becomes a required setting, and the log gets all settings at each start. Recommended.** Without this, two runs cannot be compared. The name `vb run selection` and its required options stay.
+- **b) Only the log, with the default effort.**
+
+### Q204. Does the runner check for paid credits before it starts?
+
+A run stops when a message shows paid usage. That can be late, because nobody knows when Claude Code sends such a message. Before the small tests, the coordinator looked at `/usage` by hand.
+
+- **a) By hand before each run,** as now.
+- **b) The runner asks `/usage` itself, and does not start if credits are on or if it cannot read the answer. Recommended.** The text can change with a new version of Claude Code, but the version is fixed for a run.
+
+### Q205. What does Ctrl-C do in a run?
+
+Now it kills the agents at once, so the tokens of an answer that was being written are only an estimate.
+
+- **a) Leave it.**
+- **b) The runner first asks the agents to stop, like at the end of the budget, and a second Ctrl-C kills them. Recommended.**
+
+### Q206. What else stops a whole run?
+
+A run already stops if random inputs show that a rule is wrong which the solver calls proved. There is a similar case: the solver says that a rule is wrong, but our evaluator finds nothing wrong for the solver's own example (`crates/prover/src/question.rs`). That is a mistake in our tool too. Now the agent only gets an error, and the run goes on.
+
+- **a) Leave it.** No wrong rule is accepted this way.
+- **b) It stops the run too. Recommended.** The mistake is then seen at once, and does not cost tokens for hours.
+
+The next one is Q207.

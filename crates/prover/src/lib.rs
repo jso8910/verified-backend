@@ -46,6 +46,16 @@ pub enum Answer {
 /// The error of [`prove`] if no inputs fit a rule.
 pub const NEVER: &str = "it can never apply";
 
+/// In every error of [`decide`] that says that random inputs and the solver contradict
+/// each other, and in no other one.
+const CONTRADICTION: &str = "so the random tester or the prover has a mistake";
+
+/// Whether an error of [`decide`] is a [`contradiction`]. Then nobody can trust the
+/// prover any more, and all work must stop.
+pub fn is_contradiction(error: &str) -> bool {
+    error.contains(CONTRADICTION)
+}
+
 /// The answer for a rule, and what the random inputs showed before it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
@@ -54,6 +64,10 @@ pub struct Decision {
     /// The answer of [`stack_pointer()`], if the rule is proved.
     pub stack_pointer: Option<Answer>,
 }
+
+/// For each rule, to find out whether its result may be in the stack pointer. The same
+/// everywhere, so that a run of an LLM and `vb generate` get the same answers.
+pub const STACK_POINTER_LIMIT: Duration = Duration::from_secs(60);
 
 /// How many random inputs a rule gets before the solver.
 const RUNS: usize = 1000;
@@ -77,17 +91,29 @@ pub fn decide(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Decis
     })
 }
 
-/// Asks the random tester, and the solver if that shows nothing wrong.
-fn ask(
+/// Asks the random tester, and the solver if that shows nothing wrong. This is one of
+/// the two questions of [`decide`], for whoever asks them at different times. The rule
+/// must have no answer in [`Rule::moves_sp`], because the prover would believe it.
+pub fn ask(
     model: &TargetModel,
     rule: &Rule,
     about: About,
     limit: Duration,
 ) -> Result<(Result<test::Inputs, test::Failure>, Answer), String> {
     check(model, rule)?;
-    let tested = test_within(model, rule, about, RUNS, RANDOM_LIMIT);
+    let tested = random_inputs(model, rule, about);
     let answer = combine(&tested, || solve(model, rule, about, limit))?;
     Ok((tested, answer))
+}
+
+/// The random inputs that [`ask`] tries first, the same ones each time. For whoever
+/// wants to refuse a wrong rule before it asks the solver anything.
+pub fn random_inputs(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+) -> Result<test::Inputs, test::Failure> {
+    test_within(model, rule, about, RUNS, RANDOM_LIMIT)
 }
 
 /// The answer after random inputs. Asks the solver if they show nothing wrong. Both
@@ -110,8 +136,7 @@ fn combine(
             Err(error) => error,
         };
         return Err(format!(
-            "{what}, so the random tester or the prover has a mistake. Random inputs: {shown}. \
-             Solver: {answer}"
+            "{what}, {CONTRADICTION}. Random inputs: {shown}. Solver: {answer}"
         ));
     }
     // The solver may have an answer of its own, however little the inputs show.
@@ -190,6 +215,17 @@ pub fn stack_pointer(
     }
 }
 
+/// What the answer of [`stack_pointer()`] means for [`Rule::moves_sp`]. `None` if the
+/// solver had no answer in time.
+pub fn moves_sp(model: &TargetModel, rule: &Rule, answer: Option<&Answer>) -> Option<bool> {
+    match answer {
+        Some(Answer::Proved) => Some(true),
+        Some(Answer::Wrong(_) | Answer::Unsupported(_)) => Some(false),
+        Some(Answer::Unknown(_)) => None,
+        None => Some(writes(model, rule) <= 1),
+    }
+}
+
 /// Writes [`Rule::moves_sp`] for each rule, which the generator needs. Asks the solver
 /// only about rules with more than one step to the stack pointer, with about `limit`
 /// for each. It is an error if that is too short.
@@ -197,17 +233,13 @@ pub fn mark(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(
     for rule in &mut set.rules {
         let answer = stack_pointer(model, rule, limit);
         let answer = answer.map_err(|error| format!("{}: {error}", rule.name))?;
-        rule.moves_sp = Some(match answer {
-            Some(Answer::Proved) => true,
-            Some(Answer::Wrong(_) | Answer::Unsupported(_)) => false,
-            None => writes(model, rule) <= 1,
-            Some(Answer::Unknown(reason)) => {
-                return Err(format!(
-                    "{}: it is not known whether its result can be in the stack pointer: {reason}",
-                    rule.name
-                ));
-            }
-        });
+        if let Some(Answer::Unknown(reason)) = answer {
+            return Err(format!(
+                "{}: it is not known whether its result can be in the stack pointer: {reason}",
+                rule.name
+            ));
+        }
+        rule.moves_sp = moves_sp(model, rule, answer.as_ref());
     }
     Ok(())
 }
@@ -255,8 +287,10 @@ mod tests {
             assert_eq!(combine(tested, wrong), wrong());
             assert_eq!(combine(tested, unsupported), unsupported());
         }
-        for tested in [&Ok(passed(5)), &late(5), &few, &none] {
-            assert_eq!(combine(tested, failed), failed());
+        for tested in [&Ok(passed(5)), &late(5), &few, &none, &stuck] {
+            let error = combine(tested, failed).unwrap_err();
+            assert_eq!(error == "Z3 failed", tested != &stuck);
+            assert!(!is_contradiction(&error), "{error}");
         }
         for tested in [&late(0), &none] {
             assert_eq!(combine(tested, never), never());
@@ -280,6 +314,8 @@ mod tests {
         ] {
             let error = combine(tested, solve).unwrap_err();
             assert!(parts.iter().all(|part| error.contains(part)), "{error}");
+            let is_expected = contradiction(tested, &solve()).is_some();
+            assert_eq!(is_contradiction(&error), is_expected, "{error}");
         }
     }
 }

@@ -1,0 +1,470 @@
+//! The log of a run: one line of JSON for each event, in one file.
+//!
+//! It is also the only state of a run on disk. A change of the rules is one line,
+//! so it is there completely or not at all, whenever the program is killed.
+use std::{
+    collections::BTreeSet,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    iter::Sum,
+    ops::Add,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    proved::{Change, NotProved},
+    tools::Call,
+};
+
+const FILE: &str = "log.jsonl";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Line {
+    /// Counts from 0. A call is known by the number of its line.
+    pub number: u64,
+    /// Since 1970.
+    pub milliseconds: u64,
+    pub event: Event,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Event {
+    Started {
+        isa: String,
+        proof_seconds: f64,
+        /// For each question to the solver about the work list.
+        question_seconds: f64,
+    },
+    /// The program started again, and proved all rules again.
+    Continued {
+        proof_seconds: f64,
+        question_seconds: f64,
+    },
+    /// From now on, the agent works on exactly these entries of the work list.
+    Assigned {
+        agent: String,
+        entries: Vec<String>,
+    },
+    Called {
+        agent: String,
+        call: Call,
+    },
+    /// A call that is not one of a tool.
+    Malformed {
+        agent: String,
+        tool: String,
+        /// JSON as text, because an agent can nest it deeper than a line may be nested.
+        arguments: String,
+        /// What the agent got.
+        error: String,
+        refused: BTreeSet<Reason>,
+    },
+    /// A call that is over one of the limits of the run. Its text is not here, because it
+    /// could be huge.
+    Refused {
+        agent: String,
+        tool: String,
+        /// What the agent got.
+        error: String,
+        refused: BTreeSet<Reason>,
+        limit: Limit,
+    },
+    /// The rules changed. Only [`crate::proved`] writes this.
+    Changed(Change),
+    /// The prover or the random tester has a mistake: they contradict each other, or a
+    /// proved rule turned out to be wrong. The run never continues after this.
+    Contradicted(Contradiction),
+    /// All rules are proved again, and are about to be written to the folder of finished
+    /// runs. From here on, they do not change any more, even if the program is killed
+    /// before the next line. Only if they cannot be written, another change can follow.
+    Ending,
+    /// The rules are in the folder of finished runs, and do not change any more.
+    Finished,
+    Answered {
+        /// The line of the call.
+        call: u64,
+        /// What the agent got.
+        answer: Result<Value, String>,
+        milliseconds: u64,
+        proofs: Vec<Proof>,
+        /// Why the rules did not change. Empty if they did, and for a tool that never
+        /// changes them.
+        refused: BTreeSet<Reason>,
+        /// If the call is over a limit that only its rules show, also of `check`.
+        limit: Option<Limit>,
+    },
+    /// Only the program that starts the agents writes and reads this. No tool shows it.
+    Runner(RunnerEvent),
+}
+
+/// Two answers about a rule that cannot both be right.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contradiction {
+    /// For the designer, with both answers.
+    pub reason: String,
+    /// The text of the rule.
+    pub rule: String,
+}
+
+/// What the program that starts the agents has done. It continues from these lines.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunnerEvent {
+    /// It started or continued. All of this stays the same during a run.
+    Began {
+        /// Of Claude Code.
+        version: String,
+        model: String,
+        /// How long the cache of an agent lasts: `5m` or `1h`.
+        cache: String,
+        /// The names of the environment variables that agents get, without their values.
+        variables: Vec<String>,
+    },
+    /// Each group of entries goes to one agent. The second round has what the first one
+    /// did not solve.
+    Round {
+        round: usize,
+        groups: Vec<Vec<String>>,
+    },
+    /// A new agent for a group, and everything that it gets to read at the start.
+    Agent {
+        agent: String,
+        round: usize,
+        group: usize,
+        system: String,
+        first_message: String,
+        tools: String,
+    },
+    /// A process of Claude Code started for this agent. A session that continues can get
+    /// a new ID.
+    Session { agent: String, session: String },
+    /// A message of Claude Code, word for word. It is JSON as text, because the calls in it
+    /// can be nested as deeply as an agent likes. Partial ones are left out, and so are
+    /// the results of tools, because the log has the answers already.
+    Message { agent: String, message: String },
+    /// The tokens of an agent until now.
+    Tokens { agent: String, count: Count },
+    /// At the end of a process: its tokens according to its answers, and according to its
+    /// last message, which includes helper requests.
+    Compared {
+        agent: String,
+        counted: Tokens,
+        reported: Tokens,
+        /// Otherwise, the last message has less than its answers. It never reduces the
+        /// count.
+        is_possible: bool,
+    },
+    /// The agent sent nothing to the LLM for more than 5 minutes.
+    Wait {
+        agent: String,
+        milliseconds: u64,
+        /// The tokens that were written to the cache again after that, and that a cache
+        /// of 1 hour would still have had.
+        again: u64,
+    },
+    /// The agent gets no more calls, because its conversation is too long. The next agent
+    /// for the group gets the note.
+    Replaced { agent: String, note: Option<String> },
+    /// The process of this agent crashed or was stuck.
+    Failed { agent: String, reason: String },
+    /// The session of this agent cannot be continued.
+    Lost { agent: String, reason: String },
+    /// No agent works on this group in this round any more.
+    GroupEnded {
+        round: usize,
+        group: usize,
+        reason: String,
+    },
+    /// All agents wait for a rate limit until then, in milliseconds since 1970.
+    Paused {
+        until: u64,
+        /// Nobody said when the limit ends. One agent tries again first.
+        is_guess: bool,
+    },
+    /// The wait is over.
+    Unpaused,
+    /// All agents were stopped before their work was done.
+    Stopped { reason: String },
+    /// No agent starts any more. What remains is to end the run.
+    Finishing {
+        /// Otherwise, agents worked on all groups.
+        is_budget_used: bool,
+    },
+}
+
+/// What is known about the tokens of an agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Count {
+    pub total: Tokens,
+    /// What Claude Code said about the whole session when a process last ended.
+    pub reported: Tokens,
+    /// When the last answer began, in milliseconds since 1970.
+    pub answered_at: u64,
+    /// What the cache had after that answer.
+    pub cached: u64,
+}
+
+/// Numbers of tokens, by what they cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    /// New input that is not written to the cache.
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    /// Written to the cache, which keeps it for 5 minutes.
+    pub cache_write_5_minutes: u64,
+    pub cache_write_1_hour: u64,
+}
+
+impl Tokens {
+    pub fn cache_write(&self) -> u64 {
+        self.cache_write_5_minutes + self.cache_write_1_hour
+    }
+
+    /// Combines each number with the same one of `other`.
+    pub fn zip(self, other: Self, combine: impl Fn(u64, u64) -> u64) -> Self {
+        Self {
+            input: combine(self.input, other.input),
+            output: combine(self.output, other.output),
+            cache_read: combine(self.cache_read, other.cache_read),
+            cache_write_5_minutes: combine(self.cache_write_5_minutes, other.cache_write_5_minutes),
+            cache_write_1_hour: combine(self.cache_write_1_hour, other.cache_write_1_hour),
+        }
+    }
+}
+
+impl Add for Tokens {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        self.zip(other, u64::saturating_add)
+    }
+}
+
+impl Sum for Tokens {
+    fn sum<I: Iterator<Item = Self>>(all: I) -> Self {
+        all.fold(Self::default(), Add::add)
+    }
+}
+
+/// Why `submit_rule` or `remove_rule` changed nothing. The answer says it in words, and
+/// this is for counting. One call can have several reasons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Nobody can read the arguments of the call.
+    Arguments,
+    /// The call is over one of the limits of the run.
+    Limit,
+    /// Nobody can read the rules, one of them does not fit the ISA, or there is none.
+    Format,
+    /// [`NotProved::Wrong`].
+    Wrong,
+    /// [`NotProved::Unknown`]: usually, the time was not enough.
+    Unknown,
+    /// [`NotProved::Unsupported`].
+    Unsupported,
+    /// [`NotProved::Error`], or [`NotProved::Contradicted`], which also stops the run.
+    ProofError,
+    /// A rule needs a copy of a register, and no rule makes one that fits.
+    MissingCopy,
+    /// `vb generate` refuses the rules together for another reason.
+    RuleSet,
+    /// The solver did not say in time what the rules cover together. This says nothing
+    /// about them.
+    NoAnswer,
+    /// An entry would break, or rewrites would surely lead back to each other.
+    Breaks,
+    /// A covered entry would be open or undecided.
+    Uncovers,
+    /// The name of a new rule is taken, or a rule is replaced twice.
+    Names,
+    /// The rule is for none of the entries of the agent.
+    NotYours,
+    /// There is no rule with the name of a replaced or removed one.
+    NoSuchRule,
+    /// The replaced or removed rule has changed.
+    Outdated,
+    /// The run has ended.
+    Ended,
+    /// The tool failed or crashed.
+    ToolFailed,
+    /// The program was stopped in the middle of the call.
+    Stopped,
+}
+
+impl From<&NotProved> for Reason {
+    fn from(why: &NotProved) -> Self {
+        match why {
+            NotProved::Wrong(_) => Self::Wrong,
+            NotProved::Unknown(_) => Self::Unknown,
+            NotProved::Unsupported(_) => Self::Unsupported,
+            NotProved::Error(_) | NotProved::Contradicted(_) => Self::ProofError,
+        }
+    }
+}
+
+/// A limit of the run, with the name that it has in [`crate::Settings`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Limit {
+    SubmissionBytes,
+    SubmissionRules,
+    ReportCharacters,
+    CallsAtOnce,
+}
+
+/// What only the log says about a call.
+#[derive(Default)]
+pub struct Notes {
+    pub proofs: Vec<Proof>,
+    pub refused: BTreeSet<Reason>,
+    pub limit: Option<Limit>,
+}
+
+/// What only the log says about a proof. An agent must not see the time, because it
+/// would show whether an answer was stored.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Proof {
+    pub rule: String,
+    pub milliseconds: u64,
+    /// What the random inputs showed.
+    pub tested: String,
+    /// The steps and facts of the proof helper (B11). No agent may ever see them, so
+    /// they must not go anywhere else. An answer only says that there are some.
+    #[serde(default)]
+    pub hidden_steps: Vec<String>,
+}
+
+/// Milliseconds since 1970.
+pub fn now() -> u64 {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    time.map_or(0, |time| time.as_millis() as u64)
+}
+
+pub struct Log {
+    file: File,
+    next: u64,
+    /// Nobody knows what is in the file after an error.
+    is_broken: bool,
+}
+
+impl Log {
+    /// Opens the log of a run, or creates an empty one, and returns its lines. Only one
+    /// program at a time can have it open.
+    ///
+    /// The last line can be incomplete if the program was killed. Nobody got an answer
+    /// that depends on it, so it is removed.
+    pub fn open(folder: &Path) -> Result<(Self, Vec<Line>), String> {
+        let path = folder.join(FILE);
+        let explain = |error| format!("{}: {error}", path.display());
+        fs::create_dir_all(folder).map_err(explain)?;
+        let options = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(&path);
+        let mut file = options.map_err(explain)?;
+        file.try_lock().map_err(|error| {
+            format!("{}: another program uses this run: {error}", path.display())
+        })?;
+        let mut bytes = vec![];
+        file.read_to_end(&mut bytes).map_err(explain)?;
+        let complete = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |i| i + 1);
+        if complete < bytes.len() {
+            file.set_len(complete as u64).map_err(explain)?;
+        }
+        let mut lines: Vec<Line> = vec![];
+        for (number, line) in (0..).zip(bytes[..complete].split_inclusive(|byte| *byte == b'\n')) {
+            let damaged = |what: String| format!("{}: line {}: {what}", path.display(), number + 1);
+            let line: Line = serde_json::from_slice(line).map_err(|e| damaged(e.to_string()))?;
+            if line.number != number {
+                return Err(damaged("a line is missing or was added".into()));
+            }
+            lines.push(line);
+        }
+        // The name of a new file must be on the disk too.
+        File::open(folder)
+            .and_then(|folder| folder.sync_all())
+            .map_err(explain)?;
+        let log = Self {
+            file,
+            next: lines.len() as u64,
+            is_broken: false,
+        };
+        Ok((log, lines))
+    }
+
+    /// A log that cannot be written any more.
+    #[cfg(test)]
+    pub(crate) fn broken(folder: &Path) -> Self {
+        let (mut log, _) = Self::open(folder).unwrap();
+        log.is_broken = true;
+        log
+    }
+
+    /// Adds a line, and returns its number when it is on the disk.
+    pub fn append(&mut self, event: Event) -> Result<u64, String> {
+        if self.is_broken {
+            return Err(
+                "the log could not be written before, so the run must be continued again".into(),
+            );
+        }
+        let line = Line {
+            number: self.next,
+            milliseconds: now(),
+            event,
+        };
+        let text = serde_json::to_string(&line).map_err(|e| e.to_string())? + "\n";
+        // Otherwise, nobody could continue the run. `serde_json` writes more than it reads.
+        serde_json::from_str::<Line>(&text)
+            .map_err(|error| format!("a line of the log could not be read again: {error}"))?;
+        let written = self.file.write_all(text.as_bytes());
+        written
+            .and_then(|()| self.file.sync_data())
+            .map_err(|error| {
+                self.is_broken = true;
+                format!("cannot write the log: {error}")
+            })?;
+        self.next += 1;
+        Ok(line.number)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::folder;
+
+    /// The other lines stay as they are, and more can follow.
+    #[test]
+    fn no_line_is_written_that_nobody_can_read() {
+        let folder = folder("unreadable");
+        let (mut log, _) = Log::open(&folder).unwrap();
+        let answered = |depth| {
+            let answer = (0..depth).fold(Value::Null, |inner, _| Value::Array(vec![inner]));
+            Event::Answered {
+                call: 0,
+                answer: Ok(answer),
+                milliseconds: 0,
+                proofs: vec![],
+                refused: BTreeSet::new(),
+                limit: None,
+            }
+        };
+        assert_eq!(log.append(answered(1)), Ok(0));
+        let error = log.append(answered(500)).unwrap_err();
+        assert!(error.contains("could not be read again"), "{error}");
+        assert_eq!(log.append(answered(1)), Ok(1));
+        drop(log);
+        assert_eq!(Log::open(&folder).unwrap().1.len(), 2);
+    }
+}
