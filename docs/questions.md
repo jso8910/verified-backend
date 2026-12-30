@@ -249,4 +249,17 @@ If nothing changed that a proof depends on, a rule can't be `wrong` once and `pr
 
 `error` or `unknown` and then `proved` is no contradiction in any of them, because these are missing answers.
 
-The next one is Q215.
+### Q215. Who sees which way proved a rule, and how long it took?
+
+**1. In the harness.** This is needed before the next run with a real LLM. [#49](https://github.com/jso8910/verified-backend/pull/49) lets the prover try whole numbers after bits. You decided that [the answer says which way worked, and how long each took](decisions.md#proof-timeouts-). `vb prove` does. The harness doesn't yet: its log has only one time for each proof, and no method. But a comment in the log's code says that an agent must not see the time, because it would show whether an answer was already stored. So both can't hold for agents. The review found this, and the coordinator read the code.
+
+- **a) The method and both times go only into the log. Recommended.** The analysis of a run needs them. An agent can do nothing with them, because it can't choose the method until [intermediate steps](harnesses.md#intermediate-steps) are built.
+- **b) Also the method without times in the agent's answer.**
+- **c) Neither for now.** It stays in the documents as not built.
+
+**2. A higher limit in one test.** `prints_an_answer_for_every_rule` gives 1 second to a rule that bits can't prove, and then 1 second to whole numbers. It failed once on a busy computer, and passed alone. Both proofs that must succeed need less than 0.1 s.
+
+- **a) 5 seconds. Recommended.** The test takes 4 seconds longer. The first way must run out of time in this test, so the time is always used up.
+- **b) Keep 1 second,** and repeat the test when it fails.
+
+The next one is Q216.
