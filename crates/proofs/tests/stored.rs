@@ -333,6 +333,26 @@ fn only_a_proof_is_stored_as_one() {
         assert_eq!(Answer::new(&answer), stored);
     }
 
+    let about_sp = |stack_pointer| {
+        let decision = prover::Decision {
+            tested: tested(),
+            answer: prover::Answer::Proved,
+            stack_pointer: Some(stack_pointer),
+        };
+        match Answer::new(&Ok(decision)) {
+            Answer::Proved { stack_pointer, .. } => stack_pointer,
+            answer => panic!("{answer:?}"),
+        }
+    };
+    for (answer, stored) in [
+        (prover::Answer::Proved, StackPointer::May),
+        (prover::Answer::Wrong(text()), StackPointer::MustNot),
+        (prover::Answer::Unsupported(text()), StackPointer::MustNot),
+        (prover::Answer::Unknown(text()), StackPointer::Unknown),
+    ] {
+        assert_eq!(about_sp(answer), Some(stored));
+    }
+
     with(&toymin(), |model, versions| {
         let add = "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
         let wrong = "select wrong\n (sub $a $b)\n ADD rd=$dst ra=$a rb=$b\n";

@@ -69,6 +69,24 @@ fn hash_of(parts: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Also in what `vb` uses, and not only in the build script.
+    #[test]
+    fn the_source_code_counts() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let versions = Versions::new(&model, "toy-isas").unwrap();
+        let hash = hash_of(&[env!("VB_PROVER"), "with debug assertions"]);
+        assert_eq!(versions.prover, hash);
+        assert_ne!(versions.prover, hash_of(&["", "with debug assertions"]));
+        assert!(
+            versions
+                .z3
+                .starts_with(|first: char| first.is_ascii_digit())
+        );
+    }
+
     /// `docs/prover.md` says why each of them counts, or does not.
     #[test]
     fn the_right_crates_count() {
