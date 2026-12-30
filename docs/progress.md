@@ -1152,6 +1152,7 @@ Committed directly to main:
   - **Tests:** the complete `cargo test` of the joined version (553). One prover test got no answer in 60 seconds on the busy computer, and passed alone. Two reviews, all points corrected.
   - **Not tested:** a real limit in dollars, and `/usage` with paid credits on. **Not built:** Q240.
 - 30 December 2026: [#66](https://github.com/jso8910/verified-backend/pull/66), `b2bc263`: the joint version of phase A. It contains #38, #51, #52, #55, #57 and #62, the stored proofs, the clear errors and the corrections of the mixes. [The tests](#phase-a-steps-1-to-3).
+- 30 December 2026: [#69](https://github.com/jso8910/verified-backend/pull/69), `fbd4860`, contains #59 and #63. [Whole numbers](prover.md#whole-numbers) know shifts, masks, bit ranges, choices and signs. [Attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken or very large input, and access to entries of others. Two reviews found no wrong proof and no way around the check. The complete `cargo test` passed, and all proofs were made again.
 
 ## 6. Problems
 
