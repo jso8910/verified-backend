@@ -44,7 +44,7 @@ The most important rules in short. Each link has the designer's own words.
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** `mc` passes on all eight ISAs | – |
 | 11 | GCC's tests and TACLeBench | **Built and reviewed.** The last step is being done: joining main, and [the large programs](decisions.md#test-programs) | – |
 | 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | **Being built** on top of 11. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10, and a clear error for [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | 11 for its merge |
-| 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | A free place for a writer |
+| 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | **Being tried** (branch `trial-marks`) | – |
 | 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
 
 13 and 16 moved [beside phase B](#beside-phase-b) on the same day. Then all tests on all ISAs run once, and the phase gets its summary.
@@ -53,6 +53,7 @@ The most important rules in short. Each link has the designer's own words.
 
 | Work | Must be finished | State |
 |---|---|---|
+| [Three missing tests](#checked-findings-of-other-models): calculations with all operators in generated C++, opposite branches with a condition, conditions that are neither 0 nor 1 | The first one before the first run with a real LLM, also a small one | Waits for the merges of 4 and 5 |
 | [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is merged. Another model compared the other 154 forms with the manual, and found no new mistake. **Done.** |
@@ -648,6 +649,25 @@ Given on 29 December 2026 at about 19:15, word for word:
 > 3. Large conversations are now the largest avoidable cost (about 230,000 tokens for each request of an agent). If an agent has more than about 200,000 tokens and starts a new piece of work, such as the corrections after a review, give it to a fresh agent with a short handover: branch, what is done, what is next, open points, and where the logs are. Do not do this for a few last steps, or in the middle of a difficult error.
 > 4. At the top of docs/progress.md, say that section 1 is enough to go on, and that the rest is only for looking things up. A task for an agent names the sections of decisions.md that it needs, not the whole file. The rules at the top of AGENTS.md still hold for everybody.
 
+### Checked findings of other models
+
+Given on 29 December 2026 at about 19:55, word for word:
+
+> Other models checked our work. I checked their points against the code. Nothing in the code is wrong, but tests are missing, and two small things in the workflow can be better. None of this is urgent, and nobody is interrupted for it.
+>
+> MISSING TESTS. Number 1 comes before the first run with a real LLM.
+>
+> 1. evaluate() in Rules.cpp is compared with crates/rules only for the calculations in our hand-written rules. By our count, |, ^, * and << do not occur in them, but an LLM may use them. Send random calculations with all operators, conditions included, through generated C++ too. random_number in crates/cli/tests/fits.rs already makes them. One small ISA is enough, because the code is the same for all. Deliberate mistake: replace ^ by | in evaluate(). The test must fail.
+> 2. RuleSelector::oppositeBranch: no pair of opposite branch rules has a condition. Add a test where the opposite rule has `if c == 0` and does not apply to the constant. It must not be used. Deliberate mistake: applies(R, Constants) instead of applies(Other, Constants).
+> 3. A condition whose value is neither 0 nor 1, such as `if 1 + (c == 5)`, with a rule that is wrong only where the value is 2. The proof must say that it is wrong, with this constant.
+>
+> WORKFLOW
+>
+> 4. The rule "first one ISA, the others only if nothing fails" was not followed for the clear errors: five more ISAs ran with the same four failures, about 20 minutes. Build it into before-merge.sh: after a failure on the first ISA, start no other. All tests on the first ISA still finish, so that one failure does not hide others.
+> 5. scripts/heavy.sh prints when a command starts to wait, but not when it gets its place. Print the time for both. Then we can see how long merges really wait in the queue.
+>
+> Three more reviews by Gemini are running: whether the compiler calculates what was proved, whether code and documents agree, and what would break for a new ISA. Do not start such reviews yourself. You get only the findings that we have checked.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -956,6 +976,7 @@ Committed directly to main:
 - 29 December 2026: a general rule for multiplications by all sums of two powers of two is not decided in 20 seconds, while the one for the constant 10 takes 0.03 seconds. [What this means for step 6](next-steps.md#6-optimization-harness).
 - 29 December 2026: Gemini compared 154 forms of Lanai with the manual, in a folder of its own. It found all five mistakes that the coordinator had hidden in its copy, and nothing new. The report is not in git: `target/agent-tasks/lanai-manual/report.md`.
 - 29 December 2026: **the test of long calls passes with a real model** (Claude Code 2.1.358, Haiku 5.5, one run, 0.05 cents by its own `total_cost_usd`). A tool that sends nothing for 70 seconds and one that works for 6 minutes with progress messages both give the agent their answer, with the settings of the runner. All writes to the cache were for 5 minutes. **The call of 6 minutes outlasted the cache,** so the next request read nothing from it and wrote all 1,660 tokens again. A long proof does the same in a real run. The model did not think, so the test says nothing about summaries of its thinking.
+- 29 December 2026: after #36 and #37, `mc` on Lanai failed in `installed_clang`. The new check for undefined values also read the output of Google's compiler, which has no such output, because it selects instructions in LLVM's older way. The check is only for our own compiler now. #36 was tested on Lanai only with its own test, and this ISA is one of the five that run after the merge.
 
 ## 7. Summaries
 
