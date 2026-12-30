@@ -94,7 +94,9 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 Steps 5 and 6 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
-**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): a submission or a `check` has at most 64 KiB and 50 rules, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `submission_bytes`, `submission_rules`, `report_characters` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
+**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): all arguments of a call have at most 128 KiB together, with the name of the tool, a submission or a `check` has at most 64 KiB, with the names of the rules that it replaces, and 50 rules, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `call_bytes`, `submission_bytes`, `submission_rules`, `report_characters` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
+
+For one entry, `work_list` shows the newest submissions that have at most 100,000 characters together, and `attempts_left_out` says how many are missing. One that is longer alone is skipped. The same limit holds for the new versions of outdated rules in a refusal, which only names the others.
 
 A rule is named by its name and a number, which is the line of the call that added it. So an old number never names a newer rule with the same name.
 
@@ -120,7 +122,7 @@ If a rule was proved again with more time, only the last attempt is there.
 - A run does not [search](#the-search-runs-first) yet. So the field `search` of each entry in `work_list` always says `not_searched`, or `null` for the section `frame`.
 - `check` only proves rules. Comparing instructions with instructions, and running them on given values, come later, and the answer says so.
 - The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
-- A limit for the size of an answer.
+- A limit for the size of an answer, except for the earlier submissions in `work_list`.
 
 #### The question about the stack pointer
 
@@ -528,6 +530,7 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
+  `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input and access. They say what each attack tries. The other kinds are not written yet.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
   **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
