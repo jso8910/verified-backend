@@ -887,6 +887,9 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 Decided on 29 December 2026, with approval of [the design of both harnesses](harnesses.md):
 
 - **One server for all agents of a run.** The runner starts it, and agents connect over HTTP on this computer only, with a random key for each run. It uses `rmcp`, the official Rust library for MCP.
+  - **`hyper` and `hyper-util` accept the connections** (29 December 2026), with a few lines of our own. If these grow to more than about 60 lines, the designer hears about it, and we look at `axum` again. `crates/server` also names `tokio`, `tokio-util`, `http` and `http-body-util`, which rmcp needs anyway. `schemars` in `crates/harness` describes the arguments of the tools from the comments in the code.
+  - The server listens only on 127.0.0.1, on a free port that the system chooses. It refuses requests without the right key, and those with a foreign `Host` or `Origin` header. Tests cover all three.
+  - All new libraries are in [the attribution](attribution.md), with exact versions in `Cargo.lock`.
 - **The search adds proved rules at once**, the cheapest for each entry. LLMs work only on what is left. The optimization harness can still change these rules, but its agents are told that they are probably good already. The search tries every single instruction and every sequence of two, then three while time is left. The time for each entry is proposed after measuring. It may find the same rules in every run.
 - **All eight tools** are built with the selection harness.
 - **Dividing the work of the selection harness**, all as settings: four agents at once, and a limit on tokens for each entry. If budget is left at the end, a new agent tries each unsolved entry once more and sees the earlier attempts. Required entries come first. Agents get an optional entry only if the search finds a related instruction. For the others, LLVM's expansion stays.

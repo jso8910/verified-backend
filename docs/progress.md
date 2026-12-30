@@ -120,7 +120,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q142](questions.md#q142-which-library-accepts-the-connections-of-the-server), the library for connections | A part of B4 |
 | [Q143](questions.md#q143-does-the-runner-ask-for-partial-messages-to-count-tokens), counting output tokens | A part of B5 |
 | [Q144](questions.md#q144-what-does-the-second-attempt-at-unsolved-entries-look-like), the second attempt | A part of B5 |
 | [Q145](questions.md#q145-when-does-the-runner-try-again-after-a-rate-limit-without-a-time), a rate limit without a time | A part of B5 |
@@ -714,6 +713,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q138: [the stack pointer stays aligned in every function](decisions.md#the-stack-pointer-inside-a-rule)
 - 29 December 2026, Q139 and Q140: [when unwinding is an error, and `-fdenormal-fp-math`](decisions.md#c-features-that-have-no-effect)
 - 29 December 2026, Q141: [line numbers are removed before instruction selection](decisions.md#line-numbers-and-debug-information)
+- 29 December 2026, Q142: [the libraries of the server](decisions.md#harnesses-for-the-llm), and which requests it refuses
 
 ## 5. Merged pull requests
 
