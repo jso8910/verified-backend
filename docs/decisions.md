@@ -101,7 +101,7 @@ Approved on 29 December 2026:
 
 ### Operations that one instruction can do
 
-Decided on 29 December 2026. Being built. The tool compares every instruction with every operation, and proves the matches.
+Decided on 29 December 2026. [Built](search.md), except that a run does not use the saved result yet. The tool compares every instruction with every operation, and proves the matches.
 
 - **It searches only when asked,** because this takes time. `vb find-operations ISA --seconds LIMIT` prints the matches as rules, and `vb work-list ISA FILE --seconds LIMIT` searches first. `LIMIT` is the time for each proof. A run of the harness searches once at its start, and uses the result for every list.
 - **The work list tells four cases apart:** found, compared and nothing fits, out of time (with the instructions concerned), and not searched. An agent sees this at its entry.
