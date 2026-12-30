@@ -118,7 +118,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None now.
+| Question | Blocks |
+|---|---|
+| [Q142](questions.md#q142-which-library-accepts-the-connections-of-the-server), the library for connections | A part of B4 |
 
 ## 3. Instructions
 

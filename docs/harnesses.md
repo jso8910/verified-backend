@@ -268,7 +268,7 @@ claude -p "PROMPT" --mcp-config vb.json --strict-mcp-config \
 
 - These options limit what the LLM can reach. They do not make a rule correct, so the server refuses unproved rules, whoever calls it.
 - They do not limit the server itself. Its tools must not accept paths of files.
-- By default, Claude Code stops a call after 30 minutes without an answer or a progress message, according to its documentation. The server must report progress during long proofs.
+- According to its documentation, Claude Code stops a call to a server over HTTP after 5 minutes without an answer or a progress message, and expects that the answer begins within 60 seconds. The server must begin at once, and report progress during long proofs.
 
 Claude Code also runs the measurements (decided on 28 December 2026). Our own loop that calls an LLM's API would give full control of budget and logs, but is more code and paid API use. It can be considered later. The tools have one implementation without any LLM in it, so a script that submits rules can test them at no cost.
 
