@@ -1,6 +1,6 @@
 # Architecture
 
-**State: the deterministic parts are built, and so is most of the harness in which an LLM writes rules. All rules that the tests use are hand-written. `vb generate` refuses a rule without a stored proof, except with an option for tests.** LLMs have written rules only in [two small tests](harnesses.md#the-first-runs-with-a-real-llm) on a toy ISA. The optimization harness is not built.
+**State: the deterministic parts are built, and so is most of the harness in which an LLM writes rules. All rules that the tests use are hand-written. `vb generate` refuses a rule without a stored proof, except with an option for tests.** The only complete rule set by an LLM is from [a practice run](harnesses.md#the-practice-run) on a toy ISA. The optimization harness is not built.
 
 ## What it does
 
@@ -33,7 +33,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Which registers the compiler may choose | `crates/rules/src/choices.rs` | [Register choices](register-choices.md) | Built. The random tester and a test of the prover follow it. |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules |
 | Stored proofs | `crates/proofs`, `crates/source-hash` | [Stored proofs](prover.md#stored-proofs) | Built. No file is in the repository yet. |
-| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The selection harness: the state of a run, most tools, the MCP server, the prompts and the runner. [Two small runs](harnesses.md#the-first-runs-with-a-real-llm) with Haiku 5.5 on a toy ISA covered `add` and `sub`. Tools to run or compare instructions, and steps in proofs, are missing. The optimization harness is not built. |
+| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The selection harness: the state of a run, most tools, the MCP server, the prompts and the runner. In [a practice run](harnesses.md#the-practice-run), Haiku 5.5 covered all required entries of a toy ISA. Tools to run or compare instructions, and steps in proofs, are missing. The optimization harness is not built. |
 | Instruction costs | `isa-spec`, `crates/sim`, `crates/rules` | [Instruction costs](instruction-costs.md) | Tables, simulator, the cost of a rule and [the order of the rules](instruction-selection.md) built. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
