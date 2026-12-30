@@ -136,6 +136,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Question | Blocks |
 |---|---|
 | [Q178](questions.md#waiting-for-an-answer), calls of `setjmp`, which are silently wrong today | The merge of #38 with the clear errors, from about 23:00 on 29 December |
+| [Q180](questions.md#waiting-for-an-answer), an instruction that reads the same value twice, in the prover | The merge of the prover's corrections and of 5, in the night to 30 December |
+| [Q181](questions.md#waiting-for-an-answer), details of the file with stored proofs | 7, before its first file goes into git, probably at midnight |
 | [Q179](questions.md#waiting-for-an-answer), two fixed registers for operands that must differ | Nothing |
 
 ## 3. Instructions
