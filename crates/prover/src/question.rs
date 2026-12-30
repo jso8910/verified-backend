@@ -21,9 +21,8 @@ use model::{
 };
 use rules::{
     Action, Node, Rule,
-    fits::applies,
     number::{Number, Unknowns},
-    test::{About, Case},
+    test::{About, Case, Chosen},
     tree::{Access, Side, Source, Tree, describe},
 };
 
@@ -168,7 +167,7 @@ impl<'q> Question<'q> {
         Ok(Case {
             about: About::Rule,
             placements: vec![],
-            is_split: false,
+            registers: Chosen::ForEachValue(Default::default()),
             values: named(&self.values)?,
             constants: constants.collect::<Result<_, String>>()?,
             addresses: named(&self.addresses)?,
@@ -276,7 +275,7 @@ impl<'q> Question<'q> {
             for (what, distance) in [("+ 1", 1), ("- 1", -1)] {
                 let mut constants = self.constants.clone();
                 constants.insert(name.clone(), offset(value.clone(), distance));
-                let applies = applies(self.model, self.rule, &constants)?;
+                let applies = self.rule.applicability(self.model, &constants)?;
                 let at_edge = both(wanted.clone(), negate(applies));
                 all.push((format!("not for {name} {what}"), at_edge));
             }

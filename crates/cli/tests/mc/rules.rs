@@ -1,14 +1,15 @@
 //! Compares how `Rules.cpp` treats constants with `crates/rules`
 //! for every rule of the target on border and random constants.
-use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 use isa_spec::syntax::AsmInstruction;
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
-use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants, select::operand_value};
+use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants};
 
 use crate::{
-    calculations,
+    rule_queries::{Queries, expected_line},
+    test_rules,
     tools::{Tools, decode},
 };
 
@@ -20,7 +21,18 @@ pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
         .join(format!("../../tests/unproved-rules/{isa}.rules"));
     let text =
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-    RuleSet::parse(model, &text).expect("valid rule file")
+    let mut set = RuleSet::parse(model, &text).expect("valid rule file");
+    prover::mark(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
+    match only_required() {
+        true => set.only_required(model).expect("complete rules"),
+        false => set,
+    }
+}
+
+/// Whether the compiler has only the rules for required entries of the work list.
+/// `scripts/e2e.sh ISA required` says so.
+pub fn only_required() -> bool {
+    std::env::var_os("VB_ONLY_REQUIRED").is_some()
 }
 
 /// The rules that change flags and have a better one for the same pattern, each
@@ -73,102 +85,54 @@ pub fn count_uses(
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
-    compare(&read(isa, model), model, tools);
-    if isa == calculations::ISA {
-        // The hand-written rules use only some of the operators, and an LLM can use
-        // all of them. e2e.sh generates the target with these rules too.
-        let text = calculations::random_rules(model);
-        for (symbol, _) in rules::number::PRECEDENCE.iter().copied().flatten() {
-            assert!(
-                text.contains(&format!(" {symbol} ")),
-                "no rule has {symbol}"
-            );
-        }
-        compare(&RuleSet::parse(model, &text).unwrap(), model, tools);
-    }
+    compare(&read(isa, model), model, tools, "eval-rules.txt");
 }
 
-fn compare(set: &RuleSet, model: &TargetModel, tools: &Tools) {
-    let unreachable_ll =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codegen/unreachable.ll");
+/// Whether the compiler has the rules of [`test_rules`] too.
+pub fn has_test_rules(isa: &str) -> bool {
+    isa == test_rules::ISA && !only_required()
+}
 
+/// Compares calculations with every operator, for constants whose result is known
+/// without the rule, and for others.
+pub fn check_calculations(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !has_test_rules(isa) {
+        println!("only {} has rules for this", test_rules::ISA);
+        return;
+    }
+    let (mut set, known) = test_rules::all_rules(model);
+    set.rules
+        .retain(|rule| known.iter().any(|query| query.rule == rule.name));
+    let mut queries = Queries::default();
+    for (rule, query) in set.rules.iter().zip(&known) {
+        assert_eq!(rule.name, query.rule);
+        let constants = pattern_constants(rule).into_iter().zip(query.values);
+        let expected = expected_line(model, rule, &constants.collect());
+        assert_eq!(expected, query.expected, "{rule:?} {:?}", query.values);
+        queries.add(&rule.name, &query.values, expected);
+    }
+    queries.check(model, tools, "eval-calculations.txt");
+    compare(&set, model, tools, "eval-more-calculations.txt");
+}
+
+fn compare(set: &RuleSet, model: &TargetModel, tools: &Tools, name: &str) {
     let borders = border_constants();
     let mut rng = StdRng::seed_from_u64(15);
-    let mut queries = String::new();
-    let mut expected = vec![];
-    let mut applied_count = 0usize;
+    let mut queries = Queries::default();
 
     for rule in &set.rules {
         let const_names = pattern_constants(rule);
         let tuples = constant_tuples(const_names.len(), &borders, &mut rng);
         for values in tuples {
-            write!(queries, "{}", rule.name).unwrap();
-            for &v in &values {
-                write!(queries, " {v}").unwrap();
-            }
-            queries.push('\n');
-
             let constants: Constants = const_names
                 .iter()
                 .cloned()
                 .zip(values.iter().copied())
                 .collect();
-            let applies = rule
-                .applies(model, &constants)
-                .unwrap_or_else(|e| panic!("{}: {e}", rule.name));
-            if !applies {
-                expected.push("0".to_string());
-                continue;
-            }
-            applied_count += 1;
-            let mut line = String::from("1");
-            for step in rule.steps() {
-                for (op_idx, operand) in step.operands.iter().enumerate() {
-                    if !matches!(operand, Operand::Number(_) | Operand::Named(_)) {
-                        continue;
-                    }
-                    let val = operand_value(model, step.form, op_idx, operand, &constants)
-                        .unwrap_or_else(|e| panic!("{}: {e}", rule.name))
-                        .unwrap_or_else(|| {
-                            panic!("{}: applied rule missing operand value", rule.name)
-                        });
-                    write!(line, " {val}").unwrap();
-                }
-            }
-            expected.push(line);
+            queries.add(&rule.name, &values, expected_line(model, rule, &constants));
         }
     }
-
-    let query_file = tools.write("eval-rules.txt", &queries);
-    let flag = format!(
-        "-{}-test-rules={}",
-        model.names.triple,
-        query_file.display()
-    );
-    assert!(applied_count > 0 && applied_count < expected.len());
-    let run = tools.llc(&[&flag, "-o", "-"], &unreachable_ll);
-    run.succeeded();
-
-    let actual: Vec<&str> = run.output.lines().collect();
-    assert_eq!(
-        actual.len(),
-        expected.len(),
-        "line count mismatch between Rules.cpp and crates/rules"
-    );
-    let query_lines: Vec<&str> = queries.lines().collect();
-    for (idx, (&got, want)) in actual.iter().zip(&expected).enumerate() {
-        assert_eq!(
-            got,
-            want,
-            "mismatch on query {}: `{}`",
-            idx + 1,
-            query_lines[idx]
-        );
-    }
-    println!(
-        "{} rule evaluations matched crates/rules ({applied_count} applied)",
-        expected.len()
-    );
+    queries.check(model, tools, name);
 }
 
 /// Pattern constant names in `Node::visit` pre-order.
@@ -184,7 +148,7 @@ fn pattern_constants(rule: &Rule) -> Vec<String> {
 
 /// Sign-extended 32-bit border constants (powers of two, mask edges, signed
 /// limits, alignment edges).
-fn border_constants() -> Vec<i64> {
+pub fn border_constants() -> Vec<i64> {
     let mut set = BTreeSet::new();
     let fixed: &[i64] = &[
         0, 1, -1, 2, -2, 3, -3, 4, -4, 7, -7, 8, -8, 15, 16, -16, 31, 32, 33, -32, 127, 128, -128,
@@ -212,7 +176,7 @@ fn border_constants() -> Vec<i64> {
     set.into_iter().collect()
 }
 
-fn random_const(rng: &mut StdRng) -> i64 {
+pub fn random_constant(rng: &mut StdRng) -> i64 {
     let w: u32 = rng.random();
     let word = match rng.random_range(0..6) {
         0 => (w as i32 >> rng.random_range(0..32)) as u32,
@@ -229,7 +193,7 @@ fn constant_tuples(arity: usize, borders: &[i64], rng: &mut StdRng) -> Vec<Vec<i
         1 => borders
             .iter()
             .copied()
-            .chain((0..RANDOM_PER_RULE).map(|_| random_const(rng)))
+            .chain((0..RANDOM_PER_RULE).map(|_| random_constant(rng)))
             .map(|v| vec![v])
             .collect(),
         n => (0..RANDOM_PER_RULE)
@@ -239,7 +203,7 @@ fn constant_tuples(arity: usize, borders: &[i64], rng: &mut StdRng) -> Vec<Vec<i
                         if i < 32 {
                             borders[(i + j * 7) % borders.len()]
                         } else {
-                            random_const(rng)
+                            random_constant(rng)
                         }
                     })
                     .collect()

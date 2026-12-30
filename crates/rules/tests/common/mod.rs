@@ -216,6 +216,14 @@ fn both_about(
     })
 }
 
+/// Reads rules and asks which may move the stack pointer, as `vb generate` does.
+#[track_caller]
+pub fn marked(model: &TargetModel, text: &str) -> RuleSet {
+    let mut rules = RuleSet::parse(model, text).unwrap();
+    prover::mark(model, &mut rules, LIMIT).unwrap();
+    rules
+}
+
 /// Reads rules, and tests and proves each one. The error is the tester's.
 #[track_caller]
 pub fn check(target: impl Target, text: &str) -> Result<(), String> {

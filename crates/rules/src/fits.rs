@@ -14,6 +14,7 @@ use isa_spec::{
 use model::{
     TargetModel,
     conditions::{all, any, both, either, negate},
+    encodable,
 };
 
 use crate::{
@@ -81,21 +82,30 @@ pub fn fitted(
     Ok(first(is_valid, options.into(), width))
 }
 
-/// [`Rule::applies`] for unknown constants, but without asking whether the ISA allows
-/// the numbers of an instruction together.
-pub fn applies(model: &TargetModel, rule: &Rule, constants: &Unknowns) -> Result<Expr, String> {
-    let condition = rule.condition.iter();
-    let mut parts = condition
-        .map(|condition| condition.holds(constants))
-        .collect::<Result<Vec<_>, _>>()?;
-    for step in rule.steps() {
-        for (index, operand) in step.operands.iter().enumerate() {
-            if let Operand::Number(_) | Operand::Named(_) = operand {
-                parts.push(fitted(model, step.form, index, operand, constants)?.fits);
-            }
+impl Rule {
+    /// [`Self::applies`] for unknown constants. Like in the compiler, a rule does
+    /// not apply if one of its calculations fails.
+    pub fn applicability(&self, model: &TargetModel, constants: &Unknowns) -> Result<Expr, String> {
+        let mut conditions = vec![];
+        if let Some(condition) = &self.condition {
+            conditions.push(condition.holds(constants)?);
         }
+        for step in self.steps() {
+            let mut known = vec![];
+            for (index, operand) in step.operands.iter().enumerate() {
+                let is_number = matches!(operand, Operand::Number(_) | Operand::Named(_));
+                known.push(if is_number {
+                    let fitted = fitted(model, step.form, index, operand, constants)?;
+                    conditions.push(fitted.fits);
+                    Some(fitted.bits)
+                } else {
+                    None
+                });
+            }
+            conditions.push(encodable(&model.syntax.forms[step.form], &known));
+        }
+        Ok(all(conditions))
     }
-    Ok(all(parts))
 }
 
 /// The first one that fits, if the condition holds.

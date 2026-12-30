@@ -49,7 +49,7 @@ pub enum NumberOperator {
 
 /// Operators by precedence, from the loosest. Unlike in C, `&`, `|` and `^` bind
 /// more tightly than comparisons.
-pub const PRECEDENCE: [&[(&str, NumberOperator)]; 8] = {
+pub(crate) const PRECEDENCE: [&[(&str, NumberOperator)]; 8] = {
     use NumberOperator::*;
     [
         &[("||", Either)],
@@ -151,6 +151,28 @@ impl Number {
         }
     }
 
+    /// Puts a number in the place of each constant. Each must be the value of a
+    /// signed 32-bit number, like the constants of a program.
+    pub(crate) fn substitute(&self, numbers: &BTreeMap<String, Number>) -> Self {
+        let inside = |number: &Self| Box::new(number.substitute(numbers));
+        match self {
+            Self::Literal(_) => self.clone(),
+            Self::Constant(name) => numbers[name].clone(),
+            Self::Negate(number) => Self::Negate(inside(number)),
+            Self::Not(number) => Self::Not(inside(number)),
+            Self::Extend {
+                signed,
+                bits,
+                number,
+            } => Self::Extend {
+                signed: *signed,
+                bits: *bits,
+                number: inside(number),
+            },
+            Self::Binary(operator, a, b) => Self::Binary(*operator, inside(a), inside(b)),
+        }
+    }
+
     /// [`Self::evaluate`] for unknown constants.
     pub fn calculated(&self, constants: &Unknowns) -> Result<Calculated, String> {
         let mut is_valid = bool_const(true);
@@ -201,7 +223,10 @@ impl Number {
                     operator,
                     NumberOperator::ShiftLeft | NumberOperator::ShiftRight
                 ) {
-                    let is_distance = unsigned_less_than(b.clone(), literal(64));
+                    let is_distance = match b {
+                        Expr::Const { value, .. } => bool_const(value < 64),
+                        _ => unsigned_less_than(b.clone(), literal(64)),
+                    };
                     *is_valid = both(is_valid.clone(), is_distance);
                 }
                 operator.expression(a, b)

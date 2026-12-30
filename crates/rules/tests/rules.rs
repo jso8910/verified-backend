@@ -2,12 +2,13 @@
 //! and the prover must agree about all of them.
 mod common;
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
+use isa_abi::{Abi, registers::Preservation};
 use isa_spec::{
     bit::Bit,
     evaluator::State,
-    isa_specification::fields_differ,
+    isa_specification::{ArchitecturalRegister, fields_differ},
     machine::Machine,
     semantic_matching::{BitWord, MachineState},
     syntax::OperandKind,
@@ -17,12 +18,17 @@ use prover::Answer;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
     RuleSet,
+    compiler::{Compiler, Free, Register, Stage, Tree},
+    number::Number,
+    operation::{Binary, Comparison, Operation},
     registers::{Assignment, Registers},
-    test::{About, Case, Failure, Placement, test},
+    test::{About, Case, Chosen, Failure, Placement, test},
+    work_list::{Entry, State as Coverage, Warning, WorkList},
 };
 
 use common::{
-    LIMIT, RUNS, Target, Toy, both, check, fails, instruction, passes, toyflags, toymin, toyshort,
+    LIMIT, RUNS, Target, Toy, both, check, fails, instruction, marked, passes, toyflags, toymin,
+    toyshort,
 };
 
 /// Shared, because deriving this model takes seconds.
@@ -33,37 +39,59 @@ fn arm() -> &'static TargetModel<'static> {
     &MODEL
 }
 
+/// The entries of the work list for which the compiler would fail, by name.
+fn errors(model: &TargetModel, text: &str) -> Vec<Entry> {
+    let rules = marked(model, text);
+    let list = WorkList::new(model, &rules).unwrap();
+    list.errors().cloned().collect()
+}
+
+fn warnings(model: &TargetModel, text: &str) -> Vec<Warning> {
+    let rules = marked(model, text);
+    WorkList::new(model, &rules).unwrap().warnings
+}
+
+fn missing(model: &TargetModel, text: &str) -> Vec<String> {
+    let errors = errors(model, text).into_iter();
+    errors.map(|entry| entry.name).collect()
+}
+
 #[test]
 fn toymin_is_complete() {
     let text = include_str!("../../../tests/unproved-rules/toymin.rules");
     passes(toymin(), text);
     let (machine, abi) = toymin();
     let model = TargetModel::derive(&machine, &abi).unwrap();
-    let missing = |text: &str| {
-        RuleSet::parse(&model, text)
-            .unwrap()
-            .missing(&model)
-            .unwrap()
-    };
-    assert_eq!(missing(text), [""; 0]);
+    assert_eq!(missing(&model, text), [""; 0]);
 
     let without = |name: &str| {
         let rules = text.split("\n\n");
         let others = rules.filter(|rule| rule.lines().next() != Some(name));
         let others: Vec<_> = others.collect();
         assert!(others.join("\n\n").len() < text.len(), "{name}");
-        missing(&others.join("\n\n"))
+        errors(&model, &others.join("\n\n"))
+    };
+    let names = |name: &str| -> Vec<_> {
+        let errors = without(name).into_iter();
+        errors.map(|entry| entry.name).collect()
     };
     // `select_by_parts` writes a select with subtractions.
-    assert_eq!(without("select sub"), ["`sub`", "`select`"]);
+    assert_eq!(names("select sub"), ["`sub`", "`select` on `lts`"]);
     // The rewrites of `sext8` and `sext16` need shifts by constants, which
     // the general shift also covers.
-    assert_eq!(without("select shl_constant"), [""; 0]);
-    assert_eq!(without("rewrite sext8"), ["`sext8`", "`load8s`"]);
-    assert_eq!(without("select symbol"), ["the address of a symbol"]);
-    assert!(without("select constant")[0].starts_with("the constant 0x"));
+    assert_eq!(names("select shl_constant"), [""; 0]);
+    assert_eq!(names("rewrite sext8"), ["`sext8`", "`load8s`"]);
+    assert_eq!(
+        names("select symbol"),
+        ["the address of a symbol", "the address of a far jump"]
+    );
+    // Rules that make constants for other operations need it too.
+    let constant = &without("select constant")[0];
+    assert_eq!(constant.name, "a constant");
+    let problem = constant.problem.as_ref().unwrap();
+    assert!(problem.contains("#c = 0x"), "{problem}");
     // `ges` is the opposite, and `gts` the opposite with swapped operands.
-    assert_eq!(without("select branch_lts"), [""; 0]);
+    assert_eq!(names("select branch_lts"), [""; 0]);
 }
 
 #[test]
@@ -127,7 +155,7 @@ fn flags_and_delay_slots() {
           (branch (eq $a $b) @l)
           BEQ target=@l
         ",
-        "it reads `flag_z`, which has no known value",
+        "it reads `flag_z` by itself: `flag_z` has no known value",
     );
 }
 
@@ -265,8 +293,9 @@ fn deep_expressions_are_refused() {
         result.is_err_and(|error| error.contains("at most 500 are allowed"))
     };
     assert!(is_too_long(check(&nested(200_000), "1")));
-    // The deepest ones that are allowed.
-    assert!(!is_too_long(check(&nested(124), "1")));
+    // The deepest ones that are allowed. A pattern has another limit.
+    let text = format!("rewrite deep\n (xor $a $b)\n {}", nested(124));
+    fails(toymin(), &text, "for ");
     for (condition, most) in conditions.iter().zip([249, 498, 249, 99]) {
         assert!(is_too_long(check("(xor $a $b)", &condition(200_000))));
         assert!(!is_too_long(check("(xor $a $b)", &condition(most))));
@@ -357,6 +386,122 @@ fn refused_before_any_test() {
             reason,
         );
     }
+}
+
+/// The compiler has a bit for each node of a pattern.
+#[test]
+fn patterns_have_a_limited_size() {
+    // `xor` has two operands, so this has an odd number of nodes.
+    let pattern = |xors: usize| format!("{}$a{}", "(xor ".repeat(xors), " $b)".repeat(xors));
+    let steps = |xors: usize, abs: bool| {
+        let from = |index: usize| match index {
+            0 => "$a".to_owned(),
+            _ => format!("$t{index}"),
+        };
+        let step = |index| format!(" XOR rd=$t{} ra={} rb=$b\n", index + 1, from(index));
+        let all: String = (0..xors).map(step).collect();
+        // 1 if the number is negative, for the lowest bit of the absolute value.
+        let last = from(xors);
+        match abs {
+            false => format!("{all} MOV rd=$dst ra={last}"),
+            true => format!(
+                "{all} SRAI rd=$s ra={last} shamt=31\n XOR rd=$x ra={last} rb=$s\n SUB rd=$dst ra=$x rb=$s"
+            ),
+        }
+    };
+    let select = |pattern: &str, steps: &str| format!("select large\n {pattern}\n{steps}");
+    let largest = format!("(abs {})", pattern(15));
+    passes(toymin(), &select(&largest, &steps(15, true)));
+    let reason = "the pattern has 33 parts, and at most 32 are allowed";
+    fails(toymin(), &select(&pattern(16), &steps(16, false)), reason);
+    let rewrite = |pattern: &str| format!("rewrite large\n {pattern}\n (copy $a)");
+    fails(toymin(), &rewrite(&pattern(16)), reason);
+    fails(toymin(), &rewrite(&pattern(17)), "the pattern has 35 parts");
+}
+
+/// Branches become instructions only after the words near the code have got their
+/// places.
+#[test]
+fn branches_have_no_words_near_the_code() {
+    for (pattern, word) in [
+        ("(eq $a #c)", "c"),
+        ("(eq $a (value @s))", "@s"),
+        ("(eq $a 5)", "5"),
+    ] {
+        let rule = |load: &str, branch: &str| {
+            format!(
+                "select wrong\n (branch {pattern} @l)\n {load}=pool({word})\n {branch} target=@l"
+            )
+        };
+        let reason = "cannot be `pool(...)` in a rule for `branch`";
+        let short = rule("LDPC rd=$t target", "CMP rs=$a rb=$t\n BEQ");
+        fails(
+            toyshort(),
+            &short,
+            &format!("`LDPC`: operand `target` {reason}"),
+        );
+        let arm_rule = rule("LDR_I_PCREL rd=$t offset", "CMP_R rn=$a rm=$t\n BEQ");
+        fails(
+            arm(),
+            &arm_rule,
+            &format!("`LDR_I_PCREL`: operand `offset` {reason}"),
+        );
+    }
+    // What the error says to do instead.
+    passes(
+        toyshort(),
+        "
+        select branch
+          (branch (eq $a $b) @l)
+          CMP rs=$a rb=$b
+          BEQ target=@l
+
+        select constant
+          (value #c)
+          LDPC rd=$dst target=pool(c)
+        ",
+    );
+}
+
+/// Other code can change a register between the operations of a replacement, unless
+/// the pattern reads it, or nothing ever changes it. The same holds between the
+/// instructions of a rule.
+#[test]
+fn fixed_registers_must_keep_their_value() {
+    let fails_with = |target: &dyn Fn() -> Toy, replacement: &str, reason: &str| {
+        let rule = format!("rewrite wrong\n (copy $a)\n {replacement}");
+        fails(target(), &rule, reason);
+    };
+    let unknown = "`r5` has no known value";
+    fails_with(&toyshort, "(sub (add r5 $a) r5)", unknown);
+    fails_with(&toymin, "(sub (add $a (xor r5 1)) (xor r5 1))", unknown);
+    fails(
+        toymin(),
+        "select wrong\n (copy $a)\n XOR rd=$t ra=$a rb=r5\n XOR rd=$dst ra=$t rb=r5",
+        unknown,
+    );
+    // Not even if the pattern reads the PC: it is different for each instruction.
+    let changes = "has another value at each instruction";
+    for rule in [
+        "rewrite wrong\n (copy $a)\n (sub (add pc $a) pc)",
+        "rewrite wrong\n (add pc $a)\n (sub pc (sub 0 $a))",
+        "select wrong\n (add pc $a)\n ADD_R rd=$dst rn=pc rm=$a",
+        "select wrong\n (copy $a)\n ADD_R rd=$t rn=pc rm=$a\n SUB_R rd=$dst rn=$t rm=pc",
+    ] {
+        fails(arm(), rule, changes);
+    }
+
+    // The stack pointer, a register of the pattern, and one that never changes.
+    let sum = "(sub (add {} $a) {})";
+    passes(
+        toymin(),
+        &format!("rewrite sp\n (copy $a)\n {}", sum.replace("{}", "sp")),
+    );
+    let r5 = "rewrite pattern\n (add r5 $a)\n (sub $a (sub 0 r5))";
+    passes(toymin(), r5);
+    let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let zero = format!("rewrite zero\n (copy $a)\n {}", sum.replace("{}", "zero"));
+    passes(riscv(), &zero);
 }
 
 #[test]
@@ -458,10 +603,7 @@ fn coverage_needs_general_rules_that_end() {
           (branch (eq $a 0) @l)
           BEQ ra=$a rb=$a target=@l
         ";
-    let missing = RuleSet::parse(&model, text)
-        .unwrap()
-        .missing(&model)
-        .unwrap();
+    let missing = missing(&model, text);
     for name in ["`add`", "`xor`", "a branch on `eq`"] {
         assert!(missing.contains(&name.into()), "{name}: {missing:?}");
     }
@@ -475,10 +617,7 @@ fn rewrites_of_optional_operations_need_rules() {
     let (machine, abi) = toymin();
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let basic = include_str!("../../../tests/unproved-rules/toymin.rules");
-    let missing = |rule: &str| {
-        let set = RuleSet::parse(&model, &format!("{basic}\n{rule}\n")).unwrap();
-        set.missing(&model).unwrap()
-    };
+    let missing = |rule: &str| missing(&model, &format!("{basic}\n{rule}\n"));
     let general = "rewrite rotr\n (rotr $a $b)\n \
         (or (shru $a (and $b 31)) (shl $a (and (sub 0 $b) 31)))\n";
     let constant = "rewrite rotr_constant\n (rotr $a #c)\n \
@@ -537,10 +676,85 @@ fn rewrites_of_optional_operations_need_rules() {
     assert_eq!(missing(&[rotl_a, rotl_b].join("\n")), ["`rotl`"]);
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n (sub (rotl $a 0) #(-c))\n";
     assert!(missing(add).contains(&"`add`".into()));
-    // This one would end, but nothing checks that.
+    // These go around forever only if the operand is 7. The list does not look at
+    // what they calculate.
+    let mins = "rewrite mins\n (mins $a $b)\n (add $a $b)\n\n\
+                rewrite mins_7\n (mins $a #c)\n if c == 7\n (mins #c $a)\n";
+    let abs = "rewrite abs\n (abs $a)\n (mins $a 1)\n";
+    assert_eq!(missing(&[mins, abs].join("\n")), ["`mins`", "`abs`"]);
+    // A calculation that fails stops the compiler. The random tester can miss it.
+    let shift = |limit: &str| {
+        format!(
+            "rewrite rotl_c\n (rotl $a #c)\n if {limit}\n (shl $a #((1 << c) & 31))\n\n{rotl_b}"
+        )
+    };
+    assert_eq!(missing(&shift("c >= 0 && c < 64")), [""; 0]);
+    let wrong = errors(
+        &model,
+        &format!("{basic}\n{}\n", shift("c >= 0 && c <= 64")),
+    );
+    let [rotl] = &wrong[..] else {
+        panic!("{wrong:?}");
+    };
+    assert_eq!(rotl.name, "`rotl`");
+    let problem = rotl.problem.as_deref().unwrap();
+    assert!(problem.contains("shifts a number by"), "{problem}");
+    // These end, but only after more steps than the list follows. A required entry is
+    // open then, and an optional one is undecided. Both show where it gave up.
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n \
         (add (add $a 100000) #(c - 100000))\n";
-    assert!(missing(add).contains(&"`add`".into()));
+    let open = errors(&model, &format!("{basic}\n{add}"));
+    let add = open.iter().find(|entry| entry.name == "`add`").unwrap();
+    assert_eq!(add.state, Coverage::Open);
+    let gave_up = "gave up at this chain of rewrites:";
+    let problem = add.problem.as_deref().unwrap();
+    let start = "the result of the rewrite `add_big`: not decided, for example for ";
+    assert!(problem.starts_with(start), "{problem}");
+    let end = format!("The tool {gave_up} `add_big` 21 times");
+    assert!(problem.ends_with(&end), "{problem}");
+
+    let rotl_c = "rewrite rotl_c\n (rotl $a #c)\n if c > 0\n (rotl $a #(c - 1))\n";
+    let all = format!("{basic}\n{rotl_b}\n{rotl_c}");
+    assert_eq!(errors(&model, &all).len(), 0);
+    let chain = format!("the tool {gave_up} `rotl_c` 21 times");
+    let warnings = warnings(&model, &all);
+    let is_undecided = |w: &Warning| w.rule == "rotl_c" && w.text.contains(&chain);
+    assert!(warnings.iter().any(is_undecided), "{warnings:?}");
+    let list = WorkList::new(&model, &marked(&model, &all)).unwrap();
+    let rotl = list.entries.iter().find(|entry| entry.name == "`rotl`");
+    let rotl = rotl.unwrap();
+    assert_eq!(rotl.state, Coverage::Undecided);
+    let problem = rotl.problem.as_deref().unwrap();
+    let start = "not decided";
+    assert!(
+        problem.starts_with(start) && problem.contains("`rotl_c` 21 times"),
+        "{problem}"
+    );
+    let text = list.to_string();
+    let covered = text.lines().find(|line| line.starts_with("Covered: "));
+    assert!(!covered.unwrap().contains("`rotl`"), "{text}");
+    assert!(text.contains(&format!("  `rotl`: {problem}.")), "{text}");
+    // Something that surely fails is an error all the same.
+    let broken = format!("{all}\nrewrite rotl_7\n (rotl $a 7)\n (mul $a 128)\n");
+    let broken = errors(&model, &broken);
+    assert!(
+        broken.iter().any(|entry| entry.state == Coverage::Broken),
+        "{broken:?}"
+    );
+}
+
+/// The error says what the question was.
+#[test]
+fn a_question_without_an_answer_is_an_error() {
+    let (machine, abi) = toymin();
+    let mut model = TargetModel::derive(&machine, &abi).unwrap();
+    model.question_limit = Duration::ZERO;
+    let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+    let list = WorkList::new(&model, &marked(&model, text));
+    let error = list.err().unwrap();
+    let start = "toymin: the solver has no answer, because the time for one question ran out \
+         after 0 seconds. The question was for which constants the rule `constant` applies: ";
+    assert!(error.starts_with(start), "{error}");
 }
 
 /// The same for constants, symbols, comparisons and branches.
@@ -549,61 +763,66 @@ fn other_rewrites_need_rules() {
     let (machine, abi) = toymin();
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let basic = include_str!("../../../tests/unproved-rules/toymin.rules");
-    let missing = |rule: &str| {
-        let set = RuleSet::parse(&model, &format!("{basic}\n{rule}\n")).unwrap();
-        set.missing(&model).unwrap()
+    // The compiler prefers a rule for the same operation that is no rewrite, so
+    // this one is left out.
+    let instead_of = |other: &str, rule: &str| {
+        let all = basic.split("\n\n").chain([rule]);
+        let left = all.filter(|text| other.is_empty() || text.lines().next() != Some(other));
+        left.collect::<Vec<_>>().join("\n\n")
     };
-    let contains = |rule: &str, name: &str| {
-        let found = missing(rule);
-        assert!(
-            found.iter().any(|n| n.starts_with(name)),
-            "{rule}: {found:?}"
-        );
+    let is_open = |other: &str, rule: &str, name: &str, problem: &str| {
+        let found = errors(&model, &instead_of(other, rule));
+        let is_this = |entry: &Entry| {
+            let text = entry.problem.as_deref().unwrap_or_default();
+            entry.name.starts_with(name) && text.contains(problem)
+        };
+        assert!(found.iter().any(is_this), "{rule}: {found:?}");
     };
     // A constant from two others. Only one of them has a rule for its operation.
-    let halves = "rewrite halves\n (value #c)\n if (c & 0xffff) != 0 && c > 0xffff\n ";
+    let halves = "rewrite halves\n (value #c)\n if (c & 0xffff) != 0\n ";
     let good = format!("{halves}(or #(c & 0xffff0000) #(c & 0xffff))\n");
-    assert_eq!(missing(&good), [""; 0]);
-    contains(
-        &format!("{halves}(rotl #(c & 0xffff0000) #(c & 0xffff))\n"),
-        "a constant",
-    );
-    // Into itself, and into one that leads back.
-    contains(
-        "rewrite same\n (value #c)\n if c > 0xffff\n (or #c 0)\n",
-        "the constant",
-    );
-    contains(
-        "rewrite pair\n (value #c)\n if c > 0xffff\n (xor #(c ^ 1) 1)\n",
-        "the constant",
-    );
-
-    contains(
-        "rewrite bad_symbol\n (value @s)\n (rotl @s 0)\n",
-        "the address of a symbol",
-    );
-    contains(
-        "rewrite bad_ltu\n (ltu $a $b)\n (ltu (rotl $a 0) $b)\n",
-        "`ltu`",
-    );
-    contains(
-        "rewrite bad_select\n (select (ltu $a $b) $c $d)\n (select (ltu $a $b) (rotl $c 0) $d)\n",
-        "`select`",
-    );
-    let branch = "rewrite other_branch\n (branch (ltu $a #c) @l)\n ";
+    let bad = format!("{halves}(rotl #(c & 0xffff0000) #(c & 0xffff))\n");
+    let constant = "select constant";
+    let low = "select low\n (value #c)\n if c > 0 && c <= 0xffff\n ORI rd=$dst ra=$zero imm=c\n";
+    let low = low.replace(" ORI", " LUI rd=$zero imm=0\n ORI");
+    let with_low = |rule: &str| format!("{low}\n{rule}");
     assert_eq!(
-        missing(&format!("{branch}(branch (ne (ltu $a #c) 0) @l)\n")),
+        missing(&model, &instead_of(constant, &with_low(&good))),
         [""; 0]
     );
-    contains(
-        &format!("{branch}(branch (ne (rotl $a #c) 0) @l)\n"),
-        "a branch on `ltu`",
+    is_open(constant, &with_low(&bad), "a constant", "#c = 0x");
+    // The compiler never uses the bad one if a rule for all constants is there.
+    let unused = format!("{basic}\n{bad}");
+    assert_eq!(missing(&model, &unused), [""; 0]);
+    let warnings = warnings(&model, &unused);
+    let is_unused = |w: &Warning| w.rule == "halves" && w.text.contains("never used");
+    assert!(warnings.iter().any(is_unused), "{warnings:?}");
+    // Into itself, and into one that leads back.
+    for replacement in ["(or #c 0)", "(xor #(c ^ 1) 1)"] {
+        let rule = format!("rewrite same\n (value #c)\n if (c & 0xffff) != 0\n {replacement}\n");
+        is_open(constant, &rule, "a constant", "`same` leads back to itself");
+    }
+
+    let bad = "rewrite bad_symbol\n (value @s)\n (rotl @s 0)\n";
+    is_open(
+        "select symbol",
+        bad,
+        "the address of a symbol",
+        "no rule applies",
     );
+    let bad = "rewrite bad_ltu\n (ltu $a $b)\n (ltu (rotl $a 0) $b)\n";
+    is_open("select ltu", bad, "`ltu`", "");
+    let bad =
+        "rewrite bad_select\n (select (ltu $a $b) $c $d)\n (select (ltu $a $b) (rotl $c 0) $d)\n";
+    is_open("", bad, "`select`", "");
+    let branch = "rewrite other_branch\n (branch (ltu $a #c) @l)\n ";
+    let good = format!("{branch}(branch (ne (ltu $a #c) 0) @l)\n");
+    assert_eq!(missing(&model, &instead_of("", &good)), [""; 0]);
+    let bad = format!("{branch}(branch (ne (rotl $a #c) 0) @l)\n");
+    is_open("", &bad, "a branch on `ltu`", "`other_branch`");
     // The compiler can swap the operands, so this never ends.
-    contains(
-        &format!("{branch}(branch (gtu #c $a) @l)\n"),
-        "a branch on `ltu`",
-    );
+    let endless = format!("{branch}(branch (gtu #c $a) @l)\n");
+    is_open("", &endless, "a branch on `ltu`", "leads back to itself");
 }
 
 #[test]
@@ -876,15 +1095,387 @@ fn registers_that_must_differ() {
         test(model, rule, RUNS).unwrap();
     }
 
-    // Nothing can keep two operands apart that are only read.
+    // Nothing can keep two operands apart that are only read, unless both are fixed.
     let (mut machine, abi) = toymin();
     require_different(&mut machine, "add", ["ra", "rb"]);
-    fails(
-        (machine, abi),
-        "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b",
-        "`ADD`: it needs two different registers for `ra` and `rb`, which it only reads. LLVM \
-         cannot guarantee this, because both can be the same value",
+    // The work list says so before anyone writes a rule with it.
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let list = WorkList::new(&model, &RuleSet::parse(&model, "").unwrap()).unwrap();
+    let [add] = &list.instructions[..] else {
+        panic!("{:?}", list.instructions);
+    };
+    assert_eq!((add.name.as_str(), add.is_usable), ("ADD", true));
+    let reason = "it needs two different registers for `ra` and `rb`, which it only reads. A rule \
+                  can use it only with two fixed registers. LLVM cannot keep two values apart, \
+                  because both can be the same one";
+    assert_eq!(add.reason, reason);
+    let rule = |pattern: &str, a: &str, b: &str| {
+        format!("select add\n (add {pattern})\n ADD rd=$dst ra={a} rb={b}")
+    };
+    passes(&model, &rule("sp r5", "sp", "r5"));
+    let same = same("`ra` and `rb`", "`r5`");
+    fails(&model, &rule("r5 r5", "r5", "r5"), &same);
+    let reason = format!("`ADD`: {reason}");
+    for (pattern, a, b) in [
+        ("$a $b", "$a", "$b"),
+        ("sp $b", "sp", "$b"),
+        ("$a sp", "$a", "sp"),
+    ] {
+        fails(&model, &rule(pattern, a, b), &reason);
+    }
+}
+
+/// A form can lose its access to memory whatever a rule writes, if the register that
+/// never changes is part of its encoding.
+#[test]
+fn the_work_list_names_lost_accesses() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let mut model = TargetModel::derive(&machine, &abi).unwrap();
+    let reason = |model: &TargetModel| {
+        let list = WorkList::new(model, &RuleSet::parse(model, "").unwrap()).unwrap();
+        let mut instructions = list.instructions.into_iter();
+        let load = instructions.find(|instruction| instruction.name == "LW")?;
+        assert!(!load.is_usable);
+        Some(load.reason)
+    };
+    assert_eq!(reason(&model), None);
+    let mut forms = model.syntax.forms.iter_mut();
+    let load = forms.find(|form| form.form.name == "LW").unwrap();
+    let mut operands = load.operands.iter();
+    let rd = operands.position(|o| o.operand.name == "rd").unwrap();
+    let last = load.pattern.len() - 1;
+    for bit in load.operands.remove(rd).bits {
+        load.pattern.bits[last - bit] = Bit::Low;
+    }
+    let expected = model::lost_access(load);
+    assert_eq!(reason(&model), Some(expected));
+}
+
+/// What the compiler can use after LLVM has expanded pseudo-instructions depends on
+/// the roles of registers.
+#[test]
+fn rules_after_expansion() {
+    let text = include_str!("../../../tests/unproved-rules/toyshort.rules");
+    let instead_of = |names: &[&str], rules: &str| {
+        let is_named = |rule: &&str| rule.lines().any(|line| names.contains(&line));
+        let others = text.split("\n\n").filter(|rule| !is_named(rule));
+        format!("{}\n\n{rules}\n", others.collect::<Vec<_>>().join("\n\n"))
+    };
+    let (machine, abi) = toyshort();
+    let list = |abi: &Abi, text: &str| {
+        let model = TargetModel::derive(&machine, abi).unwrap();
+        (missing(&model, text), warnings(&model, text))
+    };
+
+    // LLVM does not know when a reserved flag is in use.
+    let with_flags = "select copy_with_flags\n (copy $a)\n MOV rd=$dst rs=$a\n CMP rs=$a rb=$a\n\n";
+    let copy = instead_of(&["select copy"], with_flags);
+    let mut reserved = abi.clone();
+    let flags = reserved.registers.roles.iter_mut();
+    for role in flags.filter(|role| role.register.width == 1) {
+        role.preservation = Preservation::Reserved;
+    }
+    assert_eq!(list(&abi, &copy).0, [""; 0]);
+    assert_eq!(list(&reserved, &copy).0, ["a copy of a register"]);
+
+    // A rule that always comes later is needed all the same if the first one
+    // cannot be used everywhere.
+    let clean = "select copy_twice\n (copy $a)\n MOV rd=$t rs=$a\n MOV rd=$dst rs=$t\n\n";
+    let is_unused = |rules: [&str; 2], name: &str| {
+        let (_, warnings) = list(&abi, &instead_of(&["select copy"], &rules.concat()));
+        warnings.iter().any(|warning| warning.rule == name)
+    };
+    assert!(!is_unused([with_flags, clean], "copy_twice"));
+    assert!(is_unused([clean, with_flags], "copy_with_flags"));
+
+    // A far jump borrows the first two registers. The first gets the address. In
+    // a function with a frame pointer, that one is not borrowed.
+    let one = |register: &str| {
+        format!(
+            "select symbol_{register}\n (value @s) -> {register}\n \
+             LDPC rd={register} target=pool(@s)\n\n"
+        )
+    };
+    let any = "select symbol\n (value @s)\n LDPC rd=$t target=pool(@s)\n \
+         MOV rd=$u rs=$t\n MOV rd=$dst rs=$u\n\n";
+    let symbols = |rules: &str| {
+        let rules = [any, rules].concat();
+        instead_of(&["select symbol", "select symbol_with_flags"], &rules)
+    };
+    let mut fp_first = abi.clone();
+    fp_first.registers.roles[..8].rotate_right(1);
+    let far_jump = "the address of a far jump";
+    assert_eq!(list(&abi, &symbols(&one("r0"))).0, [""; 0]);
+    assert_eq!(list(&abi, &symbols(&one("r7"))).0, [far_jump]);
+    assert_eq!(list(&fp_first, &symbols(&one("r0"))).0, [far_jump]);
+    assert_eq!(list(&fp_first, &symbols(&one("r7"))).0, [far_jump]);
+    let both = [one("r0"), one("r7")].concat();
+    assert_eq!(list(&fp_first, &symbols(&both)).0, [""; 0]);
+}
+
+/// A copy inside a pseudo-instruction has no free register. What comes after it has
+/// them again.
+#[test]
+fn copies_inside_a_rule_keep_free_registers() {
+    let model = arm();
+    // `$t` is needed again after the third instruction has changed it.
+    let text = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n\n\
+         select add\n (add $a #c)\n LDR_I_PCREL rd=$t offset=pool(c)\n CMP_R rn=$t rm=$t\n \
+         ADD_R_COND rd=$t -> $sum rn=$t rm=$a cond=eq\n ADD_R rd=$dst rn=$sum rm=$t\n\n\
+         select load\n (load32 $a)\n LDR_I rd=$t rn=$a offset=0\n MOV_R rd=$dst rm=$t\n";
+    let set = marked(model, text);
+    let compiler = Compiler::new(model, &set).unwrap();
+    let registers = model.abi.registers.roles.iter().map(|role| role.register);
+    let registers: Vec<_> = registers.filter(|r| model.is_allocatable(*r)).collect();
+    let [base, result, free @ ..] = &*registers else {
+        panic!("too few registers");
+    };
+    let load = Operation::Load {
+        bits: 32,
+        signed: false,
+    };
+    let base = Tree::Value(Register::Physical(*base));
+    let address = Tree::operation(
+        Operation::Binary(Binary::Add),
+        [base, Tree::Constant(Number::Literal(70000))],
     );
+    let compiles = |count: usize| {
+        let free = Free::Only(free[..count].to_vec(), Stage::BeforeExpansion);
+        let tree = Tree::operation(load, [address.clone()]);
+        let answer = compiler.select(&[true; 3], tree, 0, None, Some(*result), &free);
+        answer.unwrap().failed.is_empty()
+    };
+    // The address, two values of the addition, and one of the load.
+    assert!(!compiles(3));
+    assert!(compiles(4));
+}
+
+/// Whether these rules can do an operation with two registers after register
+/// allocation. Everything is the index of a register of the ABI.
+fn compiles_late(
+    model: &TargetModel,
+    rules: &[&str],
+    operation: impl Fn([Tree; 2]) -> Tree,
+    result: Option<usize>,
+    free: &[usize],
+) -> bool {
+    let result = result.map(|index| allocatable(model)[index]);
+    compiles_late_to(model, rules, operation, result, free)
+}
+
+fn allocatable(model: &TargetModel) -> Vec<ArchitecturalRegister> {
+    let registers = model.abi.registers.roles.iter().map(|role| role.register);
+    registers.filter(|r| model.is_allocatable(*r)).collect()
+}
+
+/// The same for any register as the result.
+fn compiles_late_to(
+    model: &TargetModel,
+    rules: &[&str],
+    operation: impl Fn([Tree; 2]) -> Tree,
+    result: Option<ArchitecturalRegister>,
+    free: &[usize],
+) -> bool {
+    let set = marked(model, &rules.join("\n\n"));
+    let compiler = Compiler::new(model, &set).unwrap();
+    let registers = allocatable(model);
+    let values = [0, 1].map(|index| Tree::Value(Register::Physical(registers[index])));
+    let free = free.iter().map(|index| registers[*index]).collect();
+    let free = Free::Only(free, Stage::BeforeExpansion);
+    let used = vec![true; set.rules.len()];
+    let answer = compiler.select(&used, operation(values), 0, None, result, &free);
+    answer.unwrap().failed.is_empty()
+}
+
+fn subtraction(values: [Tree; 2]) -> Tree {
+    Tree::operation(Operation::Binary(Binary::Sub), values)
+}
+
+/// A rule also serves the comparison that is the same with swapped operands, and
+/// no other one.
+#[test]
+fn rules_serve_swapped_comparisons() {
+    let lts = "select lts\n (lts $a $b)\n MOV_I rd=$zero imm=0\n CMP_R rn=$a rm=$b\n \
+         MOV_I_COND rd=$zero -> $dst imm=1 cond=lt";
+    let compiles = |comparison| {
+        let compare = |values| Tree::operation(Operation::Compare(comparison), values);
+        compiles_late(arm(), &[lts], compare, Some(2), &[3])
+    };
+    assert!(compiles(Comparison::LessSigned));
+    assert!(compiles(Comparison::GreaterSigned));
+    assert!(!compiles(Comparison::GreaterEqualSigned));
+    assert!(!compiles(Comparison::GreaterUnsigned));
+}
+
+/// A value that a replacement uses twice is calculated once, in a register. So no
+/// rule can take it into its own instructions.
+#[test]
+fn rewrites_share_values() {
+    // It is not right, but only the registers matter here.
+    let rewrite = "rewrite sub\n (sub $a $b)\n (xor (and $a $b) (and $a $b))";
+    let and = "select and\n (and $a $b)\n AND_R rd=$dst rn=$a rm=$b";
+    let xor = "select xor\n (xor $a $b)\n EOR_R rd=$dst rn=$a rm=$b";
+    let not = "select not\n (xor $a -1)\n MVN_R rd=$dst rm=$a";
+    let and_not = "select and_not\n (and (xor $a -1) $b)\n BIC_R rd=$dst rn=$b rm=$a";
+    let difference = |[a, b]: [Tree; 2]| {
+        let ones = Tree::constant(Number::Literal(-1)).unwrap();
+        subtraction([
+            Tree::operation(Operation::Binary(Binary::Xor), [a, ones]),
+            b,
+        ])
+    };
+    let compiles =
+        |rules: &[&str], free: &[usize]| compiles_late(arm(), rules, difference, Some(2), free);
+    let without = [rewrite, and_not, not, xor];
+    let all = [rewrite, and_not, not, xor, and];
+    // `and_not` does not fit any more, because its operand is in a register.
+    assert!(!compiles(&without, &[3, 4, 5]));
+    // One for the shared value, and two for the operands of `xor`.
+    assert!(compiles(&all, &[3, 4, 5]));
+    assert!(!compiles(&all, &[3, 4]));
+}
+
+/// A `select` can have a defined result although the value that it does not choose
+/// is undefined. So a rewrite of it calculates every value first, also one that it
+/// uses once. No other operation has this property.
+#[test]
+fn rewrites_of_a_select_calculate_all_values() {
+    // They are not right, but only the registers matter here.
+    let select = "rewrite select\n (select (eq $a $b) $c $b)\n (xor $c $b)";
+    let sub = "rewrite sub\n (sub $c $b)\n (xor $c $b)";
+    let and = "select and\n (and $a $b)\n AND_R rd=$dst rn=$a rm=$b";
+    let xor = "select xor\n (xor $a $b)\n EOR_R rd=$dst rn=$a rm=$b";
+    let both = "select both\n (xor (and $a $b) $c)\n AND_R rd=$t rn=$a rm=$b\n \
+         EOR_R rd=$dst rn=$t rm=$c";
+    let conjunction = |values: [Tree; 2]| Tree::operation(Operation::Binary(Binary::And), values);
+    let choice = |[a, b]: [Tree; 2]| {
+        let equal = Tree::operation(Operation::Compare(Comparison::Eq), [a.clone(), b.clone()]);
+        let chosen = conjunction([a, b.clone()]);
+        Tree::operation(Operation::Select, [equal, chosen, b])
+    };
+    let difference = |[a, b]: [Tree; 2]| subtraction([conjunction([a, b.clone()]), b]);
+    let free = &[3, 4];
+    assert!(!compiles_late(
+        arm(),
+        &[select, both, xor],
+        choice,
+        Some(2),
+        free
+    ));
+    assert!(compiles_late(
+        arm(),
+        &[select, both, xor, and],
+        choice,
+        Some(2),
+        free
+    ));
+    assert!(compiles_late(
+        arm(),
+        &[sub, both, xor],
+        difference,
+        Some(2),
+        free
+    ));
+}
+
+/// Before a pseudo-instruction, LLVM copies a register of the pattern that it
+/// changes. Its own instructions then need no other copy.
+#[test]
+fn a_changed_register_is_copied_once() {
+    let sub = "select sub\n (sub $a $b)\n CMP_R rn=$a rm=$b\n \
+         SUB_R_COND rd=$a -> $dst rn=$a rm=$b cond=eq";
+    // Between the instructions of the other rule, this one would destroy flags.
+    let copy = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n CMP_R rn=$a rm=$a";
+    let compiles =
+        |rules: &[&str], result| compiles_late(arm(), rules, subtraction, Some(result), &[]);
+    assert!(compiles(&[sub], 0));
+    assert!(!compiles(&[sub], 2));
+    assert!(compiles(&[sub, copy], 2));
+    // The copy would destroy `$b`.
+    assert!(!compiles(&[sub, copy], 1));
+}
+
+/// LLVM keeps more registers of a pseudo-instruction apart than its instructions
+/// need.
+#[test]
+fn a_pseudo_instruction_keeps_registers_apart() {
+    // `$dst` must not be `$b`, so LLVM does not let it be `$a` either.
+    let sub = "select sub\n (sub $a $b)\n MOV_R rd=$t rm=$a\n CMP_R rn=$t rm=$t\n \
+         SUB_R_COND rd=$t -> $dst rn=$t rm=$b cond=eq";
+    let compiles = |result| compiles_late(arm(), &[sub], subtraction, Some(result), &[3]);
+    assert!(!compiles(0));
+    assert!(!compiles(1));
+    assert!(compiles(2));
+}
+
+/// Registers of a rule that share an operand of the pseudo-instruction are one
+/// register. If it is the stack pointer, it must keep its value while the rule
+/// needs it, and each instruction must be able to name it.
+#[test]
+fn registers_of_one_operand_are_the_same() {
+    let model = arm();
+    let sp = model.abi.registers.stack_pointer;
+    let compiles = |instructions: &str, result, free: &[usize]| {
+        let rule = format!(
+            "select add\n (add sp #c)\n {instructions}\n \
+             ADD_I_COND rd=$t -> $dst rn=$t imm=c cond=eq"
+        );
+        let sum = |_| {
+            let number = Tree::constant(Number::Literal(8)).unwrap();
+            Tree::operation(
+                Operation::Binary(Binary::Add),
+                [Tree::Value(Register::Physical(sp)), number],
+            )
+        };
+        compiles_late_to(model, &[&rule], sum, result, free)
+    };
+    let other = Some(model.abi.registers.roles[2].register);
+    let copied = "MOV_R rd=$t rm=sp\n CMP_R rn=$t rm=$t";
+    assert!(compiles(copied, Some(sp), &[]));
+    assert!(compiles(copied, other, &[]));
+    let overwritten = "MOV_I rd=$t imm=0\n CMP_R rn=sp rm=sp";
+    assert!(!compiles(overwritten, Some(sp), &[3]));
+    assert!(compiles(overwritten, other, &[]));
+    let multiplied = "MOV_I rd=$one imm=1\n MUL rd=$t rm=sp rs=$one\n CMP_R rn=$one rm=$one";
+    assert!(!compiles(multiplied, Some(sp), &[3, 4]));
+    assert!(compiles(multiplied, other, &[3]));
+}
+
+/// Before the first instruction of a rule, none of its values is in flags yet.
+#[test]
+fn the_first_copy_can_change_flags() {
+    let (machine, abi) = toyshort();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    // `$a` is needed again, so LLVM does not copy it before the pseudo-instruction.
+    let first = "select branch\n (branch (eq $a $b) @l)\n SUB rd=$a -> $t rs=$b\n \
+         CMP rs=$a rb=$b\n BEQ target=@l";
+    let second = "select branch\n (branch (eq $a $b) @l)\n CMP rs=$a rb=$b\n \
+         SUB rd=$a -> $t rs=$b\n MOV rd=$u rs=$a\n BEQ target=@l";
+    let copy = "select copy\n (copy $a)\n MOV rd=$dst rs=$a\n CMP rs=$a rb=$a";
+    let branch = |values| {
+        let equal = Tree::operation(Operation::Compare(Comparison::Eq), values);
+        Tree::operation(Operation::Branch, [equal, Tree::Label])
+    };
+    let compiles = |rules: &[&str]| compiles_late(&model, rules, branch, None, &[2, 3]);
+    assert!(!compiles(&[first]));
+    assert!(compiles(&[first, copy]));
+    assert!(!compiles(&[second, copy]));
+}
+
+/// The result of a rule is not something that it changes besides its result.
+#[test]
+fn changes_leave_out_the_result() {
+    let text = include_str!("../../../tests/unproved-rules/toyshort.rules");
+    let (machine, abi) = toyshort();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let set = RuleSet::parse(&model, text).unwrap();
+    let changes = |name: &str| {
+        let rule = set.rules.iter().find(|rule| rule.name == name);
+        rule.unwrap().changes(&model)
+    };
+    assert_eq!(changes("copy_to_sp"), []);
+    assert_eq!(changes("add_sp_to_sp"), []);
+    assert_ne!(changes("symbol_with_flags"), []);
 }
 
 /// Changes an instruction so that two of its fields must differ.
@@ -1035,19 +1626,15 @@ fn words_near_the_code_are_apart() {
         }
         // `$a` is the only one that is read before it is written.
         let names = ["x", "y", "a", "dst"].map(str::to_owned);
+        let assignment = names.into_iter().zip(registers.iter().copied());
         let placements = (0..3).map(|index| Placement {
             address: 0x1000 + 4 * index,
-            registers: names
-                .iter()
-                .cloned()
-                .zip(registers.iter().copied())
-                .collect(),
             pool: (index == 0).then_some(word),
         });
         let case = Case {
             about: About::Rule,
             placements: placements.collect(),
-            is_split: false,
+            registers: Chosen::ForEachValue(assignment.collect()),
             values: [("a".to_owned(), 0x1010)].into(),
             constants: [("c".to_owned(), 5)].into(),
             addresses: BTreeMap::new(),
@@ -1108,4 +1695,52 @@ fn few_inputs_are_no_pass() {
     // An example is an example, however rare the inputs are.
     let wrong = rule("c - 20 == 30", "XORI");
     assert!(matches!(wrong.tested, Err(Failure::Example(_))));
+}
+
+/// The list shares values exactly like `shareValues` in Rules.cpp: only what is used
+/// at least twice and is no constant. If that fails, no other rule is tried.
+#[test]
+fn shares_only_what_is_used_twice() {
+    let and = "select and\n (and $a $b)\n AND_R rd=$dst rn=$a rm=$b";
+    let not = "select not\n (xor $a -1)\n MVN_R rd=$dst rm=$a";
+    let and_not = "select and_not\n (and (xor $a -1) $b)\n BIC_R rd=$dst rn=$b rm=$a";
+    let sub = "select sub_too\n (sub $a $b)\n SUB_R rd=$dst rn=$a rm=$b";
+    let once = "rewrite sub\n (sub $a $b)\n (and $a $b)";
+    let twice = "rewrite sub\n (sub $a $b)\n (and $a $a)";
+    let unused = "rewrite sub\n (sub $a $b)\n (and $b $b)";
+    let constant = "rewrite sub\n (sub $a $b)\n (xor (xor $a $b) $b)";
+    let ones = || Tree::constant(Number::Literal(-1)).unwrap();
+    let inverted = |a| Tree::operation(Operation::Binary(Binary::Xor), [a, ones()]);
+    let from_inverted = |[a, b]: [Tree; 2]| subtraction([inverted(a), b]);
+    let minus_ones = |[a, _]: [Tree; 2]| subtraction([a, ones()]);
+    let check =
+        |what: &str, rules: &[&str], tree: &dyn Fn([Tree; 2]) -> Tree, free: &[usize], expected| {
+            let compiles = compiles_late(arm(), rules, tree, Some(2), free);
+            assert_eq!(compiles, expected, "{what}");
+        };
+    check("used once", &[once, and_not], &from_inverted, &[], true);
+    check("not used", &[unused, and], &from_inverted, &[3, 4], true);
+    check("a constant", &[constant, not], &minus_ones, &[3], true);
+    check("no rule", &[twice, and], &from_inverted, &[3, 4], false);
+    check(
+        "no register",
+        &[twice, and, not],
+        &from_inverted,
+        &[],
+        false,
+    );
+    check(
+        "one register",
+        &[twice, and, not],
+        &from_inverted,
+        &[3],
+        true,
+    );
+    check(
+        "another rule",
+        &[twice, sub, and],
+        &from_inverted,
+        &[3, 4],
+        false,
+    );
 }

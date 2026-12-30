@@ -2,8 +2,6 @@
 //! built from it. `scripts/e2e.sh ISA mc` builds them and runs this.
 mod assembler;
 mod branches;
-#[path = "../common/calculations.rs"]
-mod calculations;
 mod calls;
 mod clang;
 mod codegen;
@@ -11,11 +9,18 @@ mod copies;
 mod forms;
 mod frames;
 mod operations;
+#[path = "../common/random_number.rs"]
+mod random_number;
 mod relocations;
+#[path = "../common/rule_queries.rs"]
+mod rule_queries;
 mod rules;
 mod run;
 mod select;
+#[path = "../common/test_rules.rs"]
+mod test_rules;
 mod tools;
+mod work_list;
 
 use anyhow::Result;
 use cli::with_model;
@@ -27,7 +32,7 @@ struct Target<'a> {
     isa: &'a str,
     model: &'a TargetModel<'a>,
     machine_number: u16,
-    tools: &'a Tools,
+    tools: &'a Tools<'a>,
 }
 
 fn with_target(check: impl FnOnce(&Target)) -> Result<()> {
@@ -61,12 +66,16 @@ checks! {
     unsupported_features: |t| codegen::check_unsupported(t.model, t.tools);
     combining: |t| codegen::check_combining(t.model, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
+    rule_calculations: |t| rules::check_calculations(t.isa, t.model, t.tools);
     single_function: |t| _ = run::check_return(t.model, t.tools);
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, Tools::new(t.model, t.machine_number));
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.model, t.tools);
+    opposite_branches: |t| branches::check_opposites(t.isa, t.model, t.tools);
+    opposite_branch_condition: |t| branches::check_opposite_condition(t.isa, t.model, t.tools);
+    work_list: |t| work_list::check(t.isa, t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.model, t.tools);
     undefined_values: |t| select::check_undefined(t.model, t.tools);

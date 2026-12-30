@@ -53,7 +53,7 @@ On a busy computer, the second can be over before all 1000 inputs. Then the same
 5. The instructions load and store exactly what the pattern does, each access once and with the same size. This is a [known limit](#known-limits).
 6. The pattern has a result for some input. Otherwise the rule can never apply.
 
-If a register operand and an instruction's implicit write can be the same register, the rule is unsupported. This is a [known limit](#known-limits) too.
+If an instruction writes a register without an operand for it, and LLVM can have another value there, the rule is unsupported. This is a [known limit](#known-limits) too. It is allowed if that register is the result of the rule. Then LLVM keeps the other results of the instruction out of it. If the rule itself names the register as another result, as in `rd=r5`, the rule is wrong, because the register is written twice.
 
 ### The stack pointer between two instructions
 
@@ -73,16 +73,38 @@ So a rule with several steps can only pass on Lanai if its condition limits the 
 There are two questions about a rule, and the random tester and the solver answer both:
 
 1. **Is it correct?** A rule that names `sp` as its result must also meet the two points above. Otherwise it is wrong.
-2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. `vb generate` asks this itself, and writes the answer into the table of rules (`MovesSP`) and into the register classes. It stops with an error if there is no answer within 60 seconds. If the prover cannot describe the rule, the answer is no.
+2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. `vb generate` asks this itself, and writes the answer into the table of rules (`MovesSP`), which `applyRules` checks wherever it chooses a rule for the stack pointer. A rule with a pseudo-instruction also gets it in its register classes. For the others, LLVM could still put a result there when it removes a copy to the stack pointer. It does that only for a value with one definition (`canJoinPhys`), and then the stack pointer changes in one step. A value in between is never joined with the stack pointer this way: `RuleSelector::newRegister` gives it the class `GPR`, which has no stack pointer, so LLVM's coalescer refuses. `selectCopy` limits a value that is copied there to the same class. It stops with an error if there is no answer within 60 seconds. If the prover cannot describe the rule, the answer is no.
 
 The second question is only asked about rules that write the stack pointer more than once if their result is there. With one write, it never has another value than its first and its last one. `rules::stack_pointer` counts the writes, and has the only definition of the two points. Of the hand-written rules, 13 on ARM and 12 on toymixed must never move the stack pointer. One of the 13, `add_too_high_first`, exists only to test this. A test has the list.
 
 ### Which registers a proof is about
 
-Every rule with more than one instruction is proved twice:
+Every `select` rule is proved twice:
 
 - **One register for each value.** This is what a pseudo-instruction gets. The registers are unknown numbers of the classes in `registers.rs`, and differ only where `Registers::conditions` says so. Its reasons are `@earlyclobber`, tied operands and, after register allocation, `keepsApart` in `Rules.cpp`.
 - **New registers for each instruction.** Without a pseudo-instruction, LLVM can move a value between two instructions, use an equal value that exists already, or put two equal values into one register. So each instruction gets new unknown registers. The compiler puts the right values there, and nothing else is known. An instruction may do something else if two of its operands are the same register, and not just equal. The rule must be correct for that too.
+- **An operand that is only read has a register of its own there,** also if the instruction reads the same value twice, as in `ra=$a rb=$a`. LLVM's `MachineCopyPropagation` could replace each operand by itself, and then the two are in two registers. It does so only if a target sets `AllowRegisterRenaming`. Ours do not, and `mc` tests that. The proof does not depend on it: the two can be in one register or in two ([decision](decisions.md#an-instruction-that-reads-the-same-value-twice)). A register that the rule names itself, such as `sp`, stays that one, because the pass replaces only operands with the mark `renamable`. The register allocator can give this mark only to operands that were virtual registers, and generated C++ never sets it.
+
+Both proofs are needed for a rule with a single instruction, too. Only the second one has two registers for one value, or an operand in a fixed register that the instruction overwrites. Only the first one shows that `Registers::conditions` names every pair of registers that must differ, and the generator gives the same pairs to LLVM.
+
+The table of overlaps in `Rules.cpp` has the same pairs. They must include every register whose value from before the rule an instruction still reads, also one that the pattern does not name, such as `sp` in `rd=$a -> $dst rm=sp`. Until 30 December 2026 that one was missing, so a rule could pass both proofs and still be wrong: the first proof had `$dst` in `sp`, the second had two other operands in one register, and neither had both.
+
+**What is in the registers directly before an instruction.** A proof may take two values as equal if both are in the same register then. So it may count only values that the generated code really has there:
+
+| Operand | Without a pseudo-instruction | Inside a pseudo-instruction |
+|---|---|---|
+| `ra=$a` | `$a` is in the register of this operand | `$a` is in its one register |
+| `ra=r5` | `r5` holds the value that the rule means | The same |
+| `ra=$a rb=$a` | `$a` is in the register of each operand. These can be one or two | `$a` is in its one register |
+| `rd=$a -> $x` | `$a` is in the register of `$x`, because LLVM copies it there before. Where it came from can hold something else already | `$a` is in the register of `$x`, copied directly before if that is another one |
+| `rd=$a -> r5` | `$a` is in `r5`, no longer the old value | The same |
+| `rd=r5 -> $x` | The old value of `r5` is in the register of `$x`. After the copy, `r5` is free, and another operand can be there | The old value is in the register of `$x`. No other value of the pattern is in `r5`, unless it is equal, because all of them are in their registers when the rule starts |
+| None, but the instruction reads `r5` by itself, or may leave it as it is | `r5` holds the value that the rule means | The same |
+| None, and only another instruction of the rule reads `r5` | Nothing is known about `r5`. LLVM can move that instruction, or copy its value earlier, and use `r5` for something else | `r5` holds the value that the rule means |
+
+Two results of one instruction are never in the same register, also if it writes one of them by itself.
+
+`Run::run` in `select.rs` places exactly these. To leave out a value is safe: it only adds cases that a rule must be correct for. To count one too many is not: it hides cases, and wrong rules were proved because of that until 29 December 2026.
 
 A value can be in every register that LLVM allocates, and in the stack pointer, the frame pointer and the return address, because generated C++ applies rules to these.
 
@@ -100,7 +122,7 @@ A value can be in every register that LLVM allocates, and in the stack pointer, 
 | The label of a branch is aligned like an instruction | An instruction follows it, or the end of the function |
 | The address of a symbol fits its relocation | The linker reports an error otherwise |
 | A word near the code is aligned, in reach, and holds the value | `WordPlacement.cpp` |
-| If two values are in one register before an instruction, they are equal | One register holds one value. This is used only after all requirements are shown. For LLVM's undefined values, this holds because [selection replaces them by 0](instruction-selection.md#undefined-values). |
+| If two values are in one register before an instruction, they are equal | One register holds one value. [The table above](#which-registers-a-proof-is-about) says which values are there. This is used only after all requirements are shown. For LLVM's undefined values, this holds because [selection replaces them by 0](instruction-selection.md#undefined-values). |
 
 Nothing is assumed about the values in registers. Even the alignment of the stack pointer is not used.
 
@@ -110,7 +132,7 @@ Two rules that are each proved can still give a wrong program together. For exam
 
 These facts about LLVM's order of passes matter here:
 
-1. If an instruction of a rule reads a flag or a fixed register that an earlier one wrote, the rule is one pseudo-instruction at first. `Sequence::passes_value` in `crates/emit/src/sequence.rs` is the only place that decides this. A rule can read flags in no other way, because `check.rs` refuses it. So for all other rules, LLVM may put copies, spills and other instructions in between. They change flags at most, and the prover gives [every instruction new registers](#which-registers-a-proof-is-about).
+1. If an instruction of a rule reads a flag or a fixed register that an earlier one wrote, the rule is one pseudo-instruction at first. `Sequence::passes_value` in `crates/rules/src/sequence.rs` is the only place that decides this. A rule can read flags in no other way, because `check.rs` refuses it. So for all other rules, LLVM may put copies, spills and other instructions in between. They change flags at most, and the prover gives [every instruction new registers](#which-registers-a-proof-is-about).
 2. Until the pass "Post-RA pseudo instruction expansion", no flag is in use between two instructions. Register allocation and "Prologue/Epilogue Insertion" run before it. The latter checks this in every function, in `processFunctionBeforeFrameFinalized`.
 3. After it, flags can be in use between any two instructions, also at the end of a block, because "Branch Probability Basic Block Placement" can split blocks. "Branch relaxation" comes later, then our pass that expands conditional branches, and then the one for delay slots.
 
@@ -134,7 +156,7 @@ We made this list by looking for every use of `RuleSelector` and `BuildMI` in th
 
 ### Undefined results
 
-[How they spread](decisions.md#prover) is defined exactly, and `tree.rs` is the only code for it. If the operand of a division is undefined, the pattern counts as defined whenever some value would make it so, and the replacement only if all values do ([decision](decisions.md#details-of-proofs)).
+[How they spread](decisions.md#prover) is defined in `tree.rs`. If either operand of a division or remainder is undefined, the pattern treats only its result as undefined. This includes `x / 0` when `x` is undefined. The replacement must have defined behavior for every possible value of an undefined operand ([decision](decisions.md#details-of-proofs)). This can refuse a correct rule.
 
 ### Symbols and jumps
 
@@ -175,9 +197,10 @@ A rule that can never apply, because its condition is never true or no operand c
 The prover refuses these rules although they can be correct:
 
 - **A rule cannot split a memory access,** or join two. It must make exactly the accesses of its pattern, each once and with the same size. Two loads of a byte instead of one load of 16 bits would be wrong for `volatile`, and a rule cannot tell whether an access is `volatile`. An ISA without an instruction for some size needs the legalizer to split the access before rules apply.
+- **An instruction that needs two values in one register is unsupported.** The rule check refuses it first, and [names the way out](rules.md#what-the-tool-works-out-itself). The prover has a check of its own, because it would otherwise take both values as equal.
 - **An instruction that also writes a fixed register which LLVM uses for values is unsupported,** unless the rule names that register with `-> register`. An example is `mul` of x86, which always writes the upper half of the product to `edx`. `Rules.cpp` does not check whether such a register is in use. It affects no hand-written rule. When an ISA needs such an instruction, `Rules.cpp` has to learn this check first.
 
-Both are [decided](decisions.md#details-of-proofs).
+The first and the third are [decided](decisions.md#details-of-proofs), and the second [on its own](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it).
 
 ### Stored proofs
 
@@ -222,7 +245,7 @@ If a rule applied to none or nearly none of the inputs, that is an answer of its
 2. It finds up to 10 more at each edge of what the rule applies to: the rule applies to a constant `c`, but not to `c + 1`, or not to `c - 1`. Both the condition and what the operands can hold count.
 3. The evaluator runs each input. If it says that the rule does not apply, that the result is not defined, or that the rule is wrong, then that is a contradiction too.
 
-If the solver shows that there are no more inputs, or gives no answer in time, the list says so. This is only for tests: `vb prove` never does it. `find_inputs` in `crates/prover` asks the solver.
+For a rule with instructions, it does this for both ways in which [LLVM chooses registers](#which-registers-a-proof-is-about), and for both questions if the result may be in the stack pointer. If the solver shows that there are no more inputs, or gives no answer in time, the list says so. This is only for tests: `vb prove` never does it. `find_inputs` in `crates/prover` asks the solver.
 
 **Then stop all other work and tell the designer.** Either the prover or the tester has a mistake. Find out which one, but [change neither before the designer answers](decisions.md#random-inputs-and-the-prover).
 
@@ -261,22 +284,24 @@ These parts exist twice, so the comparison tests them:
 
 Some mistakes only the solver can see. The random tester keeps each value in one register, so it never tries [new registers for each instruction](#which-registers-a-proof-is-about). Its stack pointer is always aligned. It also rarely finds a mistake for a few inputs among billions, unless they are next to a number of the rule. The rules marked `(only the solver)` in `crates/rules/tests/narrow` are examples.
 
+**What is in the registers before an instruction** is in both, too. The random tester runs the counterexamples of the solver, so `execute` in `test.rs` has the same [table](#which-registers-a-proof-is-about) as `Run::run` in `select.rs`. So it does not notice if the prover assumes too much there: that only hides counterexamples. A test that [tries every choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers) covers this, and is not built yet.
+
 The evaluator also confirms each counterexample of the solver. So if the evaluator is wrong, a wrong counterexample can look right. This never makes a rule count as proved.
 
 ### Results
 
-On 29 December 2026, 578 of the 581 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.4 seconds, and the slowest took 4.3, on a computer with other work. With a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
+On 29 December 2026, 619 of the 622 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.5 seconds, and the slowest took 9.7, on a computer with much other work. That every rule is proved twice, and each operand has a register of its own, costs about 10% more processor time than before for the rules that are proved. In an earlier version with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 
 | ISA | Proved | Unknown |
 |---|---|---|
-| ARM7TDMI | 90 | 0 |
-| Lanai | 89 | 0 |
-| OpenRISC | 110 | 3 |
-| RV32IM | 65 | 0 |
-| toyflags | 50 | 0 |
-| toymin | 46 | 0 |
-| toymixed | 71 | 0 |
-| toyshort | 57 | 0 |
+| ARM7TDMI | 96 | 0 |
+| Lanai | 94 | 0 |
+| OpenRISC | 115 | 3 |
+| RV32IM | 70 | 0 |
+| toyflags | 55 | 0 |
+| toymin | 51 | 0 |
+| toymixed | 76 | 0 |
+| toyshort | 62 | 0 |
 
 The same day, all 14402 changed rules of the eight ISAs were tried on the final code, with 5 seconds for the solver and each rule. The random inputs and the solver never disagreed:
 

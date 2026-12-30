@@ -9,7 +9,7 @@ use model::TargetModel;
 use prover::{End, Search, find_inputs};
 use rules::{
     Rule, RuleSet,
-    test::{About, Failure, test},
+    test::{About, Chosen, Failure, test},
 };
 
 use common::{Both, LIMIT, RUNS, Target, both, judge, listed::check};
@@ -41,6 +41,9 @@ fn with_rule_of(target: impl Target, text: &str, work: impl FnOnce(&TargetModel,
     });
 }
 
+/// What the solver was asked for, if each operand can have a register of its own.
+const FOR_EACH_OPERAND: &str = "with registers for each operand";
+
 /// The solver finds every input if there are few, and those at the edges of what the
 /// rule applies to.
 #[test]
@@ -68,15 +71,24 @@ fn all_inputs_of_the_solver() {
             ("not for c - 1".into(), below.to_vec()),
         ]
     };
+    // LLVM chooses the registers of a rule with instructions in two ways.
+    let twice = |all: &[i64], above: &[i64], below: &[i64]| {
+        let mut both = expected(all, above, below);
+        both.extend(both.clone().into_iter().map(|(what, constants)| {
+            let what = format!("{what} {FOR_EACH_OPERAND}");
+            (what.trim_start().to_owned(), constants)
+        }));
+        both
+    };
     let condition = "select five_to_seven\n (value #c)\n if c >= 5 && c < 8\n \
                      LUI rd=$zero imm=0\n ADDI rd=$dst ra=$zero imm=c";
-    assert_eq!(found(condition), expected(&[5, 6, 7], &[7], &[5]));
+    assert_eq!(found(condition), twice(&[5, 6, 7], &[7], &[5]));
     // What the instruction holds is an edge too.
     let operand = "select fits\n (value #c)\n if c > 0x7ffc\n \
                    LUI rd=$zero imm=0\n ADDI rd=$dst ra=$zero imm=c";
     assert_eq!(
         found(operand),
-        expected(&[0x7ffd, 0x7ffe, 0x7fff], &[0x7fff], &[0x7ffd])
+        twice(&[0x7ffd, 0x7ffe, 0x7fff], &[0x7fff], &[0x7ffd])
     );
     // The rule applies to 32, but the result is not defined there.
     let undefined = "rewrite defined\n (shl 1 #c)\n if c >= 30 && c <= 32\n (value #(1 << c))";
@@ -104,11 +116,11 @@ fn a_search_can_end_without_an_answer() {
     let text = "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
     with_rule(text, |model, rule| {
         let searches = find_inputs(model, rule, About::Rule, 5, Duration::ZERO).unwrap();
-        let [(_, Search { found, end })] = &searches[..] else {
-            panic!("{searches:?}");
-        };
-        assert!(found.is_empty());
-        assert!(matches!(end, Some(End::Unknown(_))), "{end:?}");
+        assert_eq!(searches.len(), 2, "one for each way to choose registers");
+        for (_, Search { found, end }) in searches {
+            assert!(found.is_empty());
+            assert!(matches!(end, Some(End::Unknown(_))), "{end:?}");
+        }
     });
 }
 
@@ -144,6 +156,44 @@ fn inputs_for_the_stack_pointer() {
             }
         },
     );
+}
+
+/// The inputs have both kinds of registers that LLVM can choose, also for a rule with
+/// one instruction and for a result in the stack pointer.
+#[test]
+fn inputs_for_each_choice_of_registers() {
+    let one = "select one\n (add $a #c)\n if c - 20 == 30\n ADDI rd=$dst rs1=$a imm=c";
+    let steps = in_two_steps("c - 1000 == 232");
+    for (text, about) in [
+        (one, About::Rule),
+        (&steps, About::Rule),
+        (&steps, About::StackPointer),
+    ] {
+        with_rule_of(toymixed(), text, |model, rule| {
+            let sp = model.abi.registers.stack_pointer;
+            let searches = find_inputs(model, rule, about, 2, LIMIT).unwrap();
+            judge(model, rule, &searches).unwrap();
+            for (what, Search { found, .. }) in &searches {
+                assert!(!found.is_empty(), "{what}");
+                for case in found {
+                    let result = match &case.registers {
+                        Chosen::ForEachValue(registers) => {
+                            assert!(!what.contains(FOR_EACH_OPERAND), "{what}");
+                            registers["dst"]
+                        }
+                        Chosen::ForEachOperand(registers) => {
+                            assert!(what.contains(FOR_EACH_OPERAND), "{what}");
+                            registers.last().unwrap()[0].unwrap()
+                        }
+                    };
+                    assert_eq!(result == sp, about == About::StackPointer, "{what}");
+                }
+            }
+            let of_operands = searches.iter();
+            let of_operands = of_operands.filter(|(what, _)| what.contains(FOR_EACH_OPERAND));
+            assert_eq!(of_operands.count() * 2, searches.len());
+        });
+    }
 }
 
 /// The evaluator decides about each input of the solver.

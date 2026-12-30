@@ -1,17 +1,32 @@
 # Progress
 
-The log of building everything in [next steps](next-steps.md), coordinated by Claude. Someone with no other context can continue from here: read [the prompt](#the-prompt) first, then the current state.
+The log of building everything in [next steps](next-steps.md), coordinated by Claude. **[Section 1](#1-current-state) is enough to go on.** Everything after it is only for looking things up.
 
 Each fact has one home, and this page links to it. Sections 1 and 2 are rewritten to stay current. The others only grow: nothing in them is deleted or reworded, and a mistake gets a correction with its date. Only the coordinator edits this page.
 
 ## 1. Current state
 
-*29 December 2026*
+*30 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
-- **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). So B2, B4 and B5 are paused, and phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). The longest chain is 5, 7, so that work goes first.
+- **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). Phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). **What [the first small test with a real LLM](decisions.md#order-of-the-work-and-long-tests) needs goes first:** 5 with the prover's corrections, the mistakes of main that can give a wrong program, B2, B4 and B5.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
+- **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
+- **Waiting for a merge:** #41 (B2), #43 (B4, on top of B2), #39 (operations that one instruction can do; its review found right candidates that the search loses), #38 with the clear errors (its review found two mistakes from merging main), #35, and the stack pointer check with the corrections of the prover.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
+
+### How the work goes on
+
+The most important rules in short. Each link has the designer's own words.
+
+- **[The task](#the-prompt):** build everything in [next steps](next-steps.md). After phase A, write a summary, and go straight on with phase B (changed on 29 December 2026, before: stop). No full run of an LLM harness without the designer's order for that run, and [no small one before the review of B2](#start-of-b4-and-b5).
+- **The designer decides.** New questions go in [questions](questions.md), with checked facts, options and a recommendation. An answer goes in [decisions](decisions.md) at once, and to the agents word for word. The chat "vb-advisor" [may pass on answers](decisions.md#the-chat-that-may-pass-on-decisions), with four exceptions.
+- **Agents:** Opus 5.6 with medium effort, and high effort for the prover, its review, and what decides whether a rule is accepted. Each has a worktree of its own. A task names the sections of decisions.md that it needs, not the whole file. The rules at the top of `AGENTS.md` hold for everybody.
+- **[Large conversations](#four-changes-to-the-workflow) are expensive:** an agent with more than about 200,000 tokens gets no new piece of work. A fresh one gets a short handover.
+- **A merge** needs a review by another agent, and [the short tests](decisions.md#order-of-the-work-and-long-tests). Prover, wrong programs and merges are also checked by the coordinator.
+- **Nothing runs twice:** [one ISA first](#no-runs-that-show-nothing-new), and no test again that passed on the same code (`passed.sh`). It also says [which `mc` tests a change needs](decisions.md#order-of-the-work-and-long-tests). Finished branches are tested together. [Long tests](#long-tests-run-day-and-night) are on one list that runs day and night. Before that, check whether a merge waits for them.
+- **[Usage](#the-usage-limit):** checked about once an hour. For the night of 29 to 30 December, [other limits hold](#the-night-of-29-to-30-december), and `night-plan.md` in `target/agent-tasks` says what starts next. Once a day, the designer gets one short message.
+- **What waits for something else** is in `target/agent-tasks/waiting-messages.md`, and the rules for all agents are in `common.md` and `review-common.md` beside it.
 
 ### Before phase B
 
@@ -22,29 +37,31 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
 | 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** `mc` passes on all eight ISAs, together with 10 and #34 | – |
 | 3 | [Undefined values](decisions.md#undefined-values), [#36](https://github.com/jso8910/verified-backend/pull/36) | **Merged,** with the fixes for [values that are used twice](decisions.md#one-value-one-calculation) and for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector). `mc` passes on OpenRISC, ARM and toyshort, and runs on main for the other five ISAs | – |
-| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built and reviewed twice.** The second review found no wrong program and no wrong answer. Its points are corrected, and #36 is being joined. Then the last tests run once | – |
-| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | Its tests. Its part for the work list waits for 4 |
-| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | Not started | A free place for a writer |
-| 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
-| 8 | Finding operations | Being built on the branch of 4 (`find-operations`). [B3a](#plan-for-phase-b) continues it | 4 for its merge |
-| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | **The specifications are done,** [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20). **The simulator counts cycles,** [#37](https://github.com/jso8910/verified-backend/pull/37) is merged. Later the second part: the choice of rules uses the costs, ARM's typical sizes are measured, [the tools show costs](decisions.md#what-the-prompt-says), and the numbers are compared with published ones | 4, only for its second part |
+| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Merged.** `mc` passed on OpenRISC, ARM, toyshort and Lanai. On main, it passed on the other four too, and so did the other 16 random sets of rules | – |
+| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Built, and joined with 4** (`stack-pointer`). It also corrects three [mistakes of the prover](trust.md#5-known-gaps-today). All 619 hand-written rules that were proved before still are. A review of the corrections is running. A new test with every choice of registers found a fourth mistake | The corrections, their review, and the final tests |
+| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | **Built** on an older state of 5 (`narrow-conditions`). It has to be joined with 5 | 5 |
+| 7 | [Stored proofs](decisions.md#stored-proofs), then a proposal for the default time limit | **Being built** (`stored-proofs`), on top of 5 and 8 | 5 and 8 for its merge |
+| 8 | Finding operations, [#39](https://github.com/jso8910/verified-backend/pull/39) | **Built,** and its full tests pass. It is being reviewed. [B3a](#plan-for-phase-b) continues it already (`pair-search`) | The review |
+| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | **The specifications and the simulator are done,** [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20) and [#37](https://github.com/jso8910/verified-backend/pull/37). The cost of a rule (`costs-in-rules`), the marks for [registers that nobody reads](decisions.md#registers-that-nobody-reads) (`dead-registers`) and the new order (`rule-order`) are written, and get their last tests. All three are reviewed and merged together | Measurements, a review |
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** `mc` passes on all eight ISAs | – |
-| 11 | GCC's tests and TACLeBench | **Built and reviewed.** The last step is being done: joining main, and [the large programs](decisions.md#test-programs) | – |
-| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | **Being built** on top of 11. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10, and a clear error for [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | 11 for its merge |
-| 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | Not started | A free place for a writer |
+| 11 | GCC's tests and TACLeBench, [#38](https://github.com/jso8910/verified-backend/pull/38) | **Built,** and joined with 3, 4 and 9. Its last step is being reviewed. It is merged together with 12 | The review |
+| 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | **Built** (`clear-errors`), joined with 11, and being reviewed. The review found that [calls of `setjmp`](decisions.md#calls-of-setjmp) can be silently wrong, also on main. The correction is decided | The review, then the final tests with 11 |
+| 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | **Done** (branch `trial-marks`): the marks survive | – |
 | 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
 
-13 and 16 moved [beside phase B](#beside-phase-b) on the same day. Then all tests on all ISAs run once, and the phase gets its summary.
+13 and 16 moved [beside phase B](#beside-phase-b) on the same day. Then all tests on all ISAs run once, and the phase gets its summary. Phase B goes on without a stop.
 
 ### Beside phase B
 
 | Work | Must be finished | State |
 |---|---|---|
-| [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | Waits for 14 |
+| **[Mistakes found by a review of main](#a-review-of-main):** five cases in which proved rules give wrong programs, and perhaps a sixth, two for new ISAs, six that stop with an error | The wrong programs: before the first run with a real LLM, also a small one | **Being corrected** (`review-of-main`): opposite branches, a rewritten `select`, and registers that share an operand. The rest follows on top of 5. The documents (points 11 to 15) are corrected on main |
+| [Missing tests](#checked-findings-of-other-models): calculations with all operators and opposite branches with a condition in generated C++, and conditions that are neither 0 nor 1 | The first one before the first run with a real LLM, also a small one | **The first two are merged,** [#40](https://github.com/jso8910/verified-backend/pull/40). The third is built on the branch of 6. That branch has the first one too, and keeps only one version |
+| [Check at the end of each compilation](decisions.md#the-check-at-the-end-of-each-compilation) | Before the first full run | [All details are decided](decisions.md#details-of-the-marks) |
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is merged. Another model compared the other 154 forms with the manual, and found no new mistake. **Done.** |
-| [The fact about division](decisions.md#a-fact-about-division), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | The fact is built, [#35](https://github.com/jso8910/verified-backend/pull/35), and waits for its last tests and a review. `remu` and `rems` are proved. |
-| [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Not started |
+| [The fact about division](decisions.md#a-fact-about-division), [#35](https://github.com/jso8910/verified-backend/pull/35), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | **The fact is built and reviewed.** `remu` and `rems` are proved. It waits for deliberate mistakes and for 5. **Whole numbers are being finished** (`whole-numbers`) |
+| [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Measured, and tried on the branch `sim-trial`. Decided. Part A is [merged](https://github.com/jso8910/verified-backend/pull/42), part B comes after everything for the first small test |
 | [Calculating constants again](decisions.md#undefined-values) instead of storing them on the stack: measure with a small trial, then tell the designer | Any time, not urgent | Not started, waits for a free place |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
@@ -87,18 +104,18 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 | Wave | Unit | Content | Needs |
 |---|---|---|---|
 | 1 | B1. Rules from a file | One pseudo-instruction for each description, and `llc` reads the rules for a trial from a file. A test compares its output with that of the final compiler. | 3, 4 |
-| 1 | B2. State of a run. **Built, not finished:** B4 and B5 can start | Submitting one or more rules, with [the check of `vb generate`](decisions.md#harnesses-for-the-llm), checking and removing them, the log, stopping and continuing, `rules/ISA/RUN/`. All tools as plain functions, and the scripted client that plays an agent in `cargo test`. | 4. The part with stored proofs waits for 7, and the one with costs for 9 |
+| 1 | B2. State of a run. **Built** (`run-state`), and joined with 4. It gets its last tests, then a review | Submitting one or more rules, with [the check of `vb generate`](decisions.md#harnesses-for-the-llm), checking and removing them, the log, stopping and continuing, `rules/ISA/RUN/`. All tools as plain functions, and the scripted client that plays an agent in `cargo test`. | 4. The part with stored proofs waits for 7, and the one with costs for 9 |
 | 1 | B3a. First part of the search | All single instructions and sequences of two, with the constants in them, and instructions read as larger patterns. It extends 8 instead of repeating it, so 8 comes directly before it (29 December 2026). | 4, 8. It starts after B4 and B5 |
 | 1 | B3b. Rest of the search | Sequences of three, a time limit for each entry, `search_sequence`, and the connection to costs, stored proofs and the state of a run. High effort, but it is not trusted. | B3a, B2, 7, 9 |
 | 2 | B4. Server and prompts. **Being built** (branch `mcp-server`) | The MCP server over HTTP with a key for each run, progress messages, limits for the size of a submission, `vb prompt` and `prompts/selection/agent.md`, which also names [the limit for frames](decisions.md#legalization). It also shows [the built-in facts](decisions.md#facts-and-the-proof-helper). | B2 |
 | 2 | B5. Runner. **Being built** (branch `runner`) | Starts the agents, counts weighted tokens, pauses at a rate limit, continues, gives an entry to a second agent, and stops at the budget. Small tests with Haiku 5.5 on toymin. | B2 |
 | 2 | B6. `compile` and the benchmark | The tool `compile`, the file that lists the benchmark programs and their kinds, and the hidden half, with a proposal for its two limits | B1, B2, 11 |
 | 3 | B7. Attacks | [The attacks on the harness](decisions.md#attacks-on-the-harness), by an agent that wrote none of it. Also: [what the proof helper added](decisions.md#details-of-the-selection-harness) must not show in earlier attempts | B4, B5, B6 |
-| 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client. It also groups [proofs that stayed unknown or needed the helper](decisions.md#facts-and-the-proof-helper), and entries that were given up because of [the limit for frames](decisions.md#legalization). | B2, B5 |
+| 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client. It also groups [proofs that stayed unknown or needed the helper](decisions.md#facts-and-the-proof-helper), and entries that were given up because of [the limit for frames](decisions.md#legalization). It counts [refused submissions by reason](decisions.md#refused-submissions-in-the-reports), and accepted rules for each million tokens. | B2, B5 |
 | 3 | B9. Intermediate steps | [Five kinds of steps](harnesses.md#intermediate-steps) that an agent can use, each proved separately, and `prompts/proofs.md`. High effort. Must be finished before the first full run with an LLM (decided). | B2, and the translation to whole numbers |
 | After B9 | B11. Proof helper | [A second agent for slow proofs](decisions.md#facts-and-the-proof-helper), tested with the scripted client and an attack. The first full run does not wait for it. | B5, B9 |
 | 3 | B12. The rest of `check` | [Comparing instructions with instructions, and running them on given values](decisions.md#details-of-the-selection-harness). Must be finished before the first full run, and before the small tests that compare how well agents work. | B2, 5 |
-| Before the specification of MicroBlaze | B10. Protection of the unseen ISA | [What the tool prints about it, its folders, and the test for the warning](decisions.md#the-warning), tested with a toy ISA that is marked as unseen | – |
+| Before the specification of MicroBlaze | B10. Protection of the unseen ISA. **The first part is written** (`unseen-protection`) by a Codex agent, and waits for its review. The rest is [decided](decisions.md#the-warning), and not built | [What the tool prints about it, its folders, and the test for the warning](decisions.md#the-warning), tested with a toy ISA that is marked as unseen | – |
 
 The numbers without a B are the pieces in [the list for phase A](#before-phase-b).
 
@@ -120,7 +137,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q162](questions.md#q162-may-a-step-go-from-one-unaligned-value-to-another-in-the-proof), one step of the stack pointer on Lanai | The merge of 5 |
 
 ## 3. Instructions
 
@@ -626,6 +642,215 @@ Given on 29 December 2026 at about 19:10, word for word. It corrects "Long tests
 > - The TACLeBench measurement that runs in the background place now may finish if it needs less than about 30 minutes more. Otherwise stop it, and put it at the end of the list.
 > - If a job finds a mistake in something that is merged, tell me at once. All other results come in the one daily summary, so that nobody is woken up for them.
 
+### Four changes to the workflow
+
+Given on 29 December 2026 at about 19:15, word for word:
+
+> Codex reviewed the workflow, and we checked its points. Please change these four things. None is urgent, so do them between other work, and do not interrupt an agent for them.
+>
+> 1. before-merge.sh and after-merge.sh always end with exit code 0, also if a test failed, because the last command is tee. They must end with an error if any part failed. Try it once with a command that fails.
+> 2. Before a long test starts, check in the saved results whether the same test already passed on the same commit, or on one that differs only in documentation. If so, do not repeat it.
+> 3. Large conversations are now the largest avoidable cost (about 230,000 tokens for each request of an agent). If an agent has more than about 200,000 tokens and starts a new piece of work, such as the corrections after a review, give it to a fresh agent with a short handover: branch, what is done, what is next, open points, and where the logs are. Do not do this for a few last steps, or in the middle of a difficult error.
+> 4. At the top of docs/progress.md, say that section 1 is enough to go on, and that the rest is only for looking things up. A task for an agent names the sections of decisions.md that it needs, not the whole file. The rules at the top of AGENTS.md still hold for everybody.
+
+### Checked findings of other models
+
+Given on 29 December 2026 at about 19:55, word for word:
+
+> Other models checked our work. I checked their points against the code. Nothing in the code is wrong, but tests are missing, and two small things in the workflow can be better. None of this is urgent, and nobody is interrupted for it.
+>
+> MISSING TESTS. Number 1 comes before the first run with a real LLM.
+>
+> 1. evaluate() in Rules.cpp is compared with crates/rules only for the calculations in our hand-written rules. By our count, |, ^, * and << do not occur in them, but an LLM may use them. Send random calculations with all operators, conditions included, through generated C++ too. random_number in crates/cli/tests/fits.rs already makes them. One small ISA is enough, because the code is the same for all. Deliberate mistake: replace ^ by | in evaluate(). The test must fail.
+> 2. RuleSelector::oppositeBranch: no pair of opposite branch rules has a condition. Add a test where the opposite rule has `if c == 0` and does not apply to the constant. It must not be used. Deliberate mistake: applies(R, Constants) instead of applies(Other, Constants).
+> 3. A condition whose value is neither 0 nor 1, such as `if 1 + (c == 5)`, with a rule that is wrong only where the value is 2. The proof must say that it is wrong, with this constant.
+>
+> WORKFLOW
+>
+> 4. The rule "first one ISA, the others only if nothing fails" was not followed for the clear errors: five more ISAs ran with the same four failures, about 20 minutes. Build it into before-merge.sh: after a failure on the first ISA, start no other. All tests on the first ISA still finish, so that one failure does not hide others.
+> 5. scripts/heavy.sh prints when a command starts to wait, but not when it gets its place. Print the time for both. Then we can see how long merges really wait in the queue.
+>
+> Three more reviews by Gemini are running: whether the compiler calculates what was proved, whether code and documents agree, and what would break for a new ISA. Do not start such reviews yourself. You get only the findings that we have checked.
+
+### Free places for writers
+
+Given on 29 December 2026 at about 20:05, word for word:
+
+> As far as I can see, only one agent is writing at the moment, and three are allowed. If that is right, use the free places now: first "Inputs for narrow conditions" (point 6), because it only waits for a place. Then B2 with a fresh agent and the handover. The three missing tests can go to the agent of point 6, if they fit there. Agents that only wait for tests still do not count. Check each time an agent begins to wait whether a place is free.
+
+### A review of main
+
+Given on 29 December 2026 at about 20:12, word for word. It corrects "Nothing in the code is wrong" in [the message before](#checked-findings-of-other-models).
+
+> Another model reviewed main (b9fe9d6). I checked its points by reading the code. Nothing was run, so first write a test that fails for each point in A and B. If one can't fail, tell me why. This corrects my last message: there are mistakes in the code.
+>
+> Make this one unit with a fresh agent, after #29 and the stack pointer check, because they change the same files. A must be merged before the first run with a real LLM. Interrupt nobody.
+>
+> A. WRONG PROGRAMS FROM PROVED RULES, ON THE ISAS WE HAVE
+> 1. pool(...) in a branch rule. WordPlacement runs in addPreEmitPass, but conditional branches are expanded in addPreEmitPass2. So nobody replaces the value by its place, and the constant itself becomes the distance from the PC. Example for toyshort, for x == 16:
+>
+>        select branch_eq_pool
+>          (branch (eq $a #c) @l)
+>          LDPC rd=$t target=pool(c)
+>          CMP rs=$a rb=$t
+>          BEQ target=@l
+>
+>    ARM can have the same. Decision: refuse pool in branch rules, with a clear error that says what to do instead (a rule of its own loads the constant).
+> 2. RuleSelector::oppositeBranch flips every comparison in the pattern, not only the condition of the branch. These two rules are true in the same cases, but count as opposites:
+>
+>        (branch (eq (lts $a $b) 0) @l)
+>        (branch (ne (ges $a $b) 0) @l)
+>
+>    Flip only the condition itself. The same function reads Operands[0], also if the pattern has no register and no constant, as in (branch (eq sp 0) @l). Check that too. The missing test for oppositeBranch from my last message belongs here.
+> 3. Rules.cpp keeps the swapped operations in 32 bits (1u << I, M.Swaps >> Index), but nothing limits the size of a pattern. Decision: at most 32 nodes in a pattern, refused with a clear error when the rule is checked, and documented in rules.md. Also look at the time: it tries all subsets of the operations that commute, so 15 of them give 32,768 tries.
+>
+> B. WRONG RESULTS ONLY FOR NEW ISAS
+> 4. ReturnAddress::Stack with a negative offset: the generator only uses pushed_bytes(), which is 0 there. So local variables can overwrite the return address. Decision: the generator refuses it with a clear error for now, and unsupported.md lists it.
+> 5. Register lists: Form::named_by assumes that bit N is register N. In a list where bit 8 is lr, the assembler would write r8. Find the register from the effects, or refuse a list where they do not match.
+>
+> C. STOPS WITH AN ERROR, NO WRONG PROGRAM. After A and B.
+> 6. The pseudo-instructions of conditional branches have 0 delay slots (emit_rule_pseudo passes 0 to let_in). Distances come out too small, and a branch near its limit fails in the assembler.
+> 7. Jumps through a register: InstructionSelector and insertIndirectBranch use all of GPR, also if the instruction can name only some of these registers.
+> 8. Flags that the ABI marks as Reserved: keepsOthers then refuses every rule that changes flags.
+> 9. adjustStack without a free register: steps go down only to the stack alignment. If a call pushes 4 bytes and the alignment is 8, 4 bytes are left over. Check also in outerSize whether SP is aligned after the first step in that case. Lanai has these numbers.
+> 10. check_copies is skipped for rules without a pseudo-instruction, although rules.md promises the check for all of them.
+>
+> D. DOCUMENTS
+> 11. trust.md says 21,600 calls with 57 rules, progress.md says 2,160 and 7,680. Find out which numbers belong to which run, and correct what is wrong.
+> 12. prover.md: a division with an undefined operand "counts as defined whenever some value would make it so". The code follows decisions.md instead, and also counts x / 0 as defined if x is undefined. That only refuses correct rules. Correct prover.md, not the code.
+> 13. rules.md: a shift outside 0 to 63 makes a rule "not apply". For pool(...) and #(...), the rule is wrong instead.
+> 14. work-list.md: G_UBFX, G_SBFX and G_CLMUL are missing among the operations that LLVM does not extend.
+> 15. Outdated: "How an undefined result spreads ... not built" in decisions.md, "the designer has not confirmed yet" for bfxu and bfxs in rules.md, and "Every function sets up a frame pointer" in next-steps.md.
+>
+> If a correction needs another decision, ask me.
+
+Four more points, at about 20:35, word for word:
+
+> Four more points for the unit with the 15 points from the review. They come from a second review of main (b9fe9d6), and I checked them by reading the code. Nothing was run. The same rules apply: first a test that fails for each, and tell me why if one can't fail. That review also found points 1 and 2 by itself.
+>
+> 16 and 17 belong to part A: wrong programs from proved rules, so merge them before the first run with a real LLM. 18 too, if its test shows a wrong program. trust.md lists them until they are corrected.
+>
+> 16. An unchosen value of a select. shareValues puts a value into a register only if the replacement uses it at least twice. If the pattern has a select, one use is enough for a wrong result:
+>
+>         rewrite select_branchless
+>           (select (eq $a $b) $c $d)
+>           (or (and $c (sub 0 (eq $a $b))) (and $d (sub 0 (ne $a $b))))
+>         select and_shl_odd                        ; RV32IM
+>           (and (shl $p $n) $m)
+>           SLL rd=$t1 rs1=$p rs2=$n
+>           AND rd=$t2 rs1=$t1 rs2=$m
+>           SLTIU rd=$t3 rs1=$n imm=32
+>           XORI rd=$t4 rs1=$t3 imm=1
+>           OR rd=$dst rs1=$t2 rs2=$t4
+>
+>     For a != b, n = 40 and d = 0, the right result is 0, and I expect 1. The mask is 0 at run time, so select did not choose the shift. But the second rule covers the shift and the "and" together, and may give any number, because the shift is undefined. Neither rule is wrong alone, so the prover refuses nothing here.
+>
+>     Decision: if the pattern of a rewrite has a select, every value that is not a constant is calculated into a register first, also with one use. Then the rule for "and" sees only a register, and is proved for every number in it. This extends "One value, one calculation" in decisions.md. It must hold for combine rules in step 6 too.
+>
+>     Check whether another operation can also have a defined result with an undefined operand. By our decisions, only select can.
+> 17. Fixed registers in the replacement of a rewrite. check_rewrite accepts every Node::Fixed, but the proof takes it as one value that never changes. This can be proved:
+>
+>         rewrite copy_via_r0
+>           (copy $a)
+>           (sub (add r0 $a) r0)
+>
+>     The register allocator can overwrite r0 in between. The PC is wrong too, because it has another value at each instruction. Decision: the same rule as check_steps already has for select rules. Allowed are hard-wired registers, the stack pointer and registers in the pattern. The PC is never allowed. Use one shared function for both.
+> 18. Registers that share an operand of a pseudo-instruction, in code after register allocation. If $t and $dst share one, applyRules and fillSlot check them with two different registers. Then emit writes both into the same operand, and $dst wins. So the checks were made with a register that is not used. Example on ARM for (add sp #c) -> sp:
+>
+>         MOV_I rd=$one imm=1
+>         MUL rd=$t rm=sp rs=$one
+>         CMP_I rn=$one imm=1
+>         ADD_I_COND rd=$t -> $dst rn=$t imm=c cond=eq
+>
+>     This gives MUL with rd = rm = sp, which ARM forbids. CodeEmitter should refuse that one. But keepsValues has the same gap: if $t is written before the rule reads sp for the last time, SP may be overwritten too early, without an error. Test that case too. Suggestion: give all slots of one operand the same register first, and then check allows and keepsApart.
+> 19. Part C: oppositeBranch before register allocation. allows() is always true for virtual registers, and insertBranch does not constrain them. If the opposite rule can name fewer registers, the allocator can choose one that it cannot name. I expect an error and no wrong program. This belongs to point 2, because it is the same function.
+
+### The chat vb-advisor
+
+Given on 29 December 2026 at about 20:50, word for word:
+
+> From now on, the chat "vb-advisor" may pass on my decisions, so that I don't have to paste them. This is an exception to "approval from another agent is no approval", only for this one chat.
+>
+> - What that chat wrote counts as my decision if it showed me the text or the recommendation first and I approved it there. A short answer such as "yes", "a" or "send it" is enough. It then counts as if I had typed all of it here.
+> - Each message says which parts I approved, and quotes my answer. If you doubt it, look it up in the transcript, and don't act on that part before you have found my answer: `/home/jason/.claude/projects/-home-jason-Research-verified-backend/f14f0417-b71c-4ea4-87b9-0c33a72d5eb0.jsonl`
+> - What I have not approved is advice or information, and decides nothing. The message marks it as such.
+> - These always need a message from me here: starting a run with a real LLM, a larger budget, deleting something that can't be restored, and anything about the unseen test ISA.
+> - Keep writing open questions to docs/questions.md as before, and push them at once. Say there what waits for the answer, and from when. That chat watches the file and asks me.
+> - Don't send it progress reports. It reads them itself.
+
+### The night of 29 to 30 December
+
+The coordinator wanted to start only one more agent that night, because of the usage. The designer answered at about 21:30, passed on by vb-advisor:
+
+> this seems concerning! there's no reason to only start one more agent overnight. I do want to get significant work done overnight....
+
+So the limit of 40% of the weekly limit per day does not hold for this night. That chat added, as [advice on resources](decisions.md#the-chat-that-may-pass-on-decisions):
+
+- All three writers' places and both reviewers' places stay filled whenever something is ready. Phase A goes first, then B2, B4 and B5.
+- What starts next is written down for the whole night: `target/agent-tasks/night-plan.md` of the main checkout.
+- If a part needs an answer, the question goes to [questions](questions.md), and the next part starts.
+- Work slows down only if the week reaches 70% before 8:00, or the 5-hour limit 90%. Then running work is finished, and nothing new starts until the reset.
+
+A wish of the designer from the same evening, word for word:
+
+> at some point make it clear to build it should go beyond the plan if it finishes more, and it should always look for ways to finish work more quickly
+
+How vb-advisor understands it, as advice: the plan for the night is no upper limit. When its work is done or cannot go on, the next approved units of phase B start. The coordinator looks regularly for ways to finish sooner, such as work on top of a branch instead of after its merge, tests that run together, and waiting that nobody needs, and records what helped. Open questions, required tests and reviews, the number of agents, and the rule about runs with a real LLM stay as they are. Whether the coordinator still stops after the summary of phase A, the designer will be asked. Until then, it stops.
+
+After the summary of phase A, the coordinator no longer stops, but goes straight on with phase B. Passed on by vb-advisor on 29 December 2026, with the words of the designer:
+
+> and tell it to continue after phase A. again not urgent. just hand me the summary and anything important in it which I don't know
+
+The summary still goes into the chat and into this file. No run with a real LLM starts without the designer's own message in the coordinator's chat.
+
+Codex agents, until 30 December 2026, 17:00 Central time. Passed on by vb-advisor, and checked in its transcript (29 December, 22:08):
+
+> can you tell build that it can use 1 or at most 2 codex subagents in addition to what it has? they can modify files, run commands, etc. this authorization expires at 5 PM Central time tomorrow. usage should also not be massive -- never fully run out of 5h quota. choose models accordingly
+
+- At most two at once, beside the three writers and two reviewers. None runs after 17:00 on 30 December.
+- Advice of vb-advisor, which the coordinator follows: nothing new starts above 60% of Codex's 5-hour limit, and running work stops at 85%. Small parts with a clear end, that need little computing. Not the prover, not what decides whether a rule is accepted, and no merges. Each gets its own worktree, its sandbox stays on, it has no GitHub credentials, and a Claude agent reviews its work.
+
+A server for long tests. Passed on by vb-advisor, and checked in its transcript (29 December, 22:49). The start of the first message ("yes do that.") is left out:
+
+> have it make a folder for verified-backend, install tools, etc. just make sure we dont use too much disc space if there's a limit
+>
+> then work towards moving tasks from here to the server and let me know when there's progress
+
+> have it use a low effort agent to set up the server and manage it
+
+- The designer also agreed to these limits: at most 32 of its 128 threads for all jobs together, always with `nice -n 19`, and less or nothing if others need it. Only tests and the builds that they need run there, and all agents stay on this computer. Only the public repositories go there, and no credentials or keys. Only our own files are deleted. No admin rights, and no login to other machines.
+- The agent that manages it comes in addition to the three writers and two reviewers. It writes no code of the tool.
+- The name of the server and of the account never go into git, because this repository is public. They are in `target/agent-tasks/server/login`.
+
+Storage. Passed on by vb-advisor (30 December 2026, about 1:25):
+
+> get build do make the script and do everything. allow it to temporarily add an extra agent to make it quickly
+
+- A script deletes old builds of agents about once an hour, without an LLM. It deletes only what a compiler can make again. Its first list is checked before it deletes anything.
+- Builds get smaller: only line numbers for our own code, and no debug information for libraries.
+- One agent more than usual, only for this and only until it is done.
+- The script may also delete builds without cargo's marker file `CACHEDIR.TAG`, if two other files of cargo show what they are. The designer's own message in this chat, 30 December 2026, about 1:50: "yep let hte cleanup script go"
+
+The first small test with a real LLM. The designer's own message in this chat, 30 December 2026, 0:53:
+
+> You may start the first small test with a real LLM without asking me again, if it is ready before 9:00 on 30 December. Conditions: only Haiku 5.5, only toymin, at most 1 dollar at API prices for everything together, and only after the review of B2, the corrections of the prover and those for wrong programs are merged. This includes the two small tests of B5. For settings that I haven't decided, use your recommendations for this test only, and list them for me afterwards. If it isn't ready by 9:00, ask me first. Full runs and other models are not included.
+
+### Cheaper agents
+
+Passed on by vb-advisor (30 December 2026, about 2:02), after the designer had seen the five points and their numbers:
+
+> send vb build the 5 points
+
+They hold for new agents. Nobody is interrupted for them.
+
+1. **Read only what is needed.** Each task names the exact sections, functions and files. The goal is at most about 50,000 tokens before an agent starts to work.
+2. **Large tasks are split into pieces,** for one agent after the other on the same branch, each with a short handover. Only large tasks, and never in the middle of a difficult error.
+3. **Complete tests and the review come once, at the end of the whole task.** While working, a piece runs only the tests of what it changes. What must pass before a merge stays the same.
+4. **Reports have at most about 150 words.** Details go into a file, and the report names it.
+5. **After phase A,** conversations are summarized at 200,000 tokens instead of about 366,000 (the setting `autoCompactWindow`). Not before, and not in the middle of a merge.
+
+**Used since 02:05 on 30 December 2026.** vb-advisor compares agents that start after this with earlier ones. Not in git, in `target/agent-tasks`: `rules/all.md` for everybody, `rules/writing.md`, `rules/tests.md` and `rules/review.md` for those who need them, and `section.py`, which prints single sections of a long document.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -757,6 +982,32 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q156 and Q157: [needed rules in a replacement, and searching for instructions](decisions.md#details-of-the-selection-harness)
 - 29 December 2026, Q158 to Q160: [the stack pointer on an ISA whose calls push the return address](decisions.md#the-stack-pointer-inside-a-rule), with an exception to Q138 for functions without a frame
 - 29 December 2026, Q161: [the solver's limit when the compiler is generated](decisions.md#target-model-)
+- 29 December 2026, Q162: [no step from one unaligned stack pointer to another, also in the proof](decisions.md#the-stack-pointer-inside-a-rule)
+- 29 December 2026, without a question: [refused submissions by reason, and accepted rules for each million tokens](decisions.md#refused-submissions-in-the-reports). Whether entries for frames and addresses get an example is [decided after the first small test](decisions.md#what-the-prompt-says).
+- 29 December 2026, Q163: [the proof allows a rule whose first and last stack pointer are both unaligned](decisions.md#the-stack-pointer-inside-a-rule), and trust.md says so
+- 29 December 2026, without a question: [what is refused after a review of main](decisions.md#mistakes-found-by-a-review-of-main), `pool` in branch rules, patterns with more than 32 nodes, and a return address with a negative offset
+- 29 December 2026, without a question: [values of a pattern with a `select` are calculated first](decisions.md#one-value-one-calculation), and [fixed registers in a `rewrite`](decisions.md#mistakes-found-by-a-review-of-main) follow the same rule as in a `select` rule
+- 29 December 2026, without a question: [the chat "vb-advisor" may pass on decisions](decisions.md#the-chat-that-may-pass-on-decisions)
+- 29 December 2026, Q164 to Q168, passed on by vb-advisor: [the order of rules that fit](decisions.md#rules-that-change-less)
+- 29 December 2026, Q169, passed on by vb-advisor: [registers that nobody reads are marked as dead](decisions.md#registers-that-nobody-reads)
+- 29 December 2026, passed on by vb-advisor: [finished branches are tested together, and `mc` runs only as far as a change can affect it](decisions.md#order-of-the-work-and-long-tests). [That chat may correct the coordinator on resources](decisions.md#the-chat-that-may-pass-on-decisions). The unit with the [mistakes from the review of main](decisions.md#mistakes-found-by-a-review-of-main) starts before the merge of the stack pointer check.
+- 29 December 2026, Q170, passed on by vb-advisor: [an instruction that overwrites a fixed register and reads it](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it) is refused
+- 29 December 2026, Q171 to Q173, passed on by vb-advisor: [the random tester and the choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers), [entries that can no longer be decided](decisions.md#harnesses-for-the-llm), and [when the tool asks about the stack pointer](decisions.md#costs-before-the-proof)
+- 29 December 2026, Q174, passed on by vb-advisor: [registers inside a pseudo-instruction](decisions.md#rules-that-change-less)
+- 29 December 2026, Q175, passed on by vb-advisor: [a register that is 0 only by convention](decisions.md#what-the-prompt-says)
+- 29 December 2026, Q176 and Q177, passed on by vb-advisor: [averages of ARM's factors](decisions.md#costs-of-instructions)
+- 29 December 2026, Q178 and Q179, passed on by vb-advisor: [calls of `setjmp`](decisions.md#calls-of-setjmp), and [two fixed registers for operands that must differ](decisions.md#rule-files-)
+- 29 December 2026, Q180, Q181 and three more, passed on by vb-advisor: [an instruction that reads the same value twice](decisions.md#an-instruction-that-reads-the-same-value-twice), [the file with stored proofs](decisions.md#stored-proofs), and [lighter tests for phase B, `mc` once for each batch of merges, and what goes first](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026, Q182, passed on by vb-advisor: [a faster simulator](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026, Q183: [builds and tests of the unseen ISA](decisions.md#the-warning)
+- 30 December 2026, Q184: [no answer about the stack pointer when a run continues](decisions.md#details-of-the-selection-harness), passed on by vb-advisor
+- 30 December 2026, Q185: [the version of Z3 in a saved search result](decisions.md#operations-that-one-instruction-can-do), passed on by vb-advisor
+- 30 December 2026, Q186 and Q187: [calls over a limit in the log, and rewrites that lead back to themselves](decisions.md#harnesses-for-the-llm), passed on by vb-advisor
+- 30 December 2026, Q188: [the time limit of one test of whole numbers](decisions.md#proof-timeouts-), passed on by vb-advisor
+- 30 December 2026: [the complete test with every choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers) asks about every tenth right rule, passed on by vb-advisor
+- 30 December 2026, Q189 to Q192: [details of the marks](decisions.md#details-of-the-marks), passed on by vb-advisor
+- 30 December 2026, Q193 and Q194: [hints for loops, and options after `-Xclang`](decisions.md#c-features-that-have-no-effect), passed on by vb-advisor
+- 30 December 2026, Q195: [Git treats the files of the unseen ISA as binary files](decisions.md#the-warning), the designer's own message
 
 ## 5. Merged pull requests
 
@@ -796,6 +1047,18 @@ Committed directly to main:
 - 29 December 2026: [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20), `04ac3ec`. Each instruction of the eight ISAs has a cost in clock cycles.
   - **Review:** by an agent that wrote none of it. All 1,276 costs are right, and two small points were corrected.
   - **Tests:** 311 pass and 2 are ignored. The tests noticed all 19 deliberate mistakes.
+- 29 December 2026: [#29](https://github.com/jso8910/verified-backend/pull/29), `aaf2f9f`. `vb work-list` says exactly which operations and constants the rules of an ISA still lack, and `vb generate` refuses rules with a gap. The compiler also selects copies of the stack pointer with the rules, and `-g` no longer changes the code.
+  - **Review:** two, by agents that wrote none of it. The first one's points were corrected. The second one found no wrong list and no wrong code, but a limit of the solver could be hidden in the list. This is corrected.
+  - **Tests:** `cargo test` passes on the merged code (258). `mc` passes on OpenRISC, ARM and toyshort. The list and the compiler agree for 8 random sets of rules. Tests notice 7 of 7 deliberate mistakes.
+  - **Still running on main:** `mc` on the other five ISAs, and 16 more random sets.
+  - **Finished on main on 30 December 2026:** `mc` passed on the other five ISAs, and the list and the compiler agree for the 16 other random sets. On toyflags, Clang first needed more than 120 seconds for one file while the computer was very busy (`long_branch.c` at `-O0`). The test passed when it ran again.
+- 29 December 2026: [#40](https://github.com/jso8910/verified-backend/pull/40), `933f0d8`. Tests for calculations and opposite branches in the generated C++, written by a Codex agent. They change no code of the tool.
+  - **Tests:** the new stage `scripts/e2e.sh toyshort rules` passes, and fails with each of the two deliberate mistakes. The check whose code moved passes on OpenRISC, ARM and toyshort.
+- 30 December 2026: [#42](https://github.com/jso8910/verified-backend/pull/42), `b90a433`. Part A of the faster simulator: the machine is checked once, and a program keeps its first state. Loading and running 15 programs on ARM needs 13 times fewer instructions of the computer, with the same results, steps and cycles.
+  - **Tests:** `cargo test` (285), and `mc` on ARM, toyshort and Lanai, all on the server.
+- 30 December 2026: [#44](https://github.com/jso8910/verified-backend/pull/44), `bbf1e0a`. The check of the stack pointer, and the corrections of the prover. A rule that moves the stack pointer in several steps is checked after each step, also if only its result can be there. Six ways to prove a wrong rule are closed. All of them were about which registers LLVM can choose.
+  - **Tests:** `cargo test` (288). 349,361 short rules of a small toy ISA with every choice of registers, and 9,000 random rules: none is proved although it is wrong. 619 of 622 hand-written rules are proved, as before. `mc` on OpenRISC, ARM and toyshort. Two reviews.
+  - **Left:** cargo-mutants on the changed lines goes on in the background. After the first 50 mistakes, one needs a test before the end of phase A. All changed rules run again too.
 
 ## 6. Problems
 
@@ -931,6 +1194,18 @@ Committed directly to main:
 - 29 December 2026: a general rule for multiplications by all sums of two powers of two is not decided in 20 seconds, while the one for the constant 10 takes 0.03 seconds. [What this means for step 6](next-steps.md#6-optimization-harness).
 - 29 December 2026: Gemini compared 154 forms of Lanai with the manual, in a folder of its own. It found all five mistakes that the coordinator had hidden in its copy, and nothing new. The report is not in git: `target/agent-tasks/lanai-manual/report.md`.
 - 29 December 2026: **the test of long calls passes with a real model** (Claude Code 2.1.358, Haiku 5.5, one run, 0.05 cents by its own `total_cost_usd`). A tool that sends nothing for 70 seconds and one that works for 6 minutes with progress messages both give the agent their answer, with the settings of the runner. All writes to the cache were for 5 minutes. **The call of 6 minutes outlasted the cache,** so the next request read nothing from it and wrote all 1,660 tokens again. A long proof does the same in a real run. The model did not think, so the test says nothing about summaries of its thinking.
+- 29 December 2026: after #36 and #37, `mc` on Lanai failed in `installed_clang`. The new check for undefined values also read the output of Google's compiler, which has no such output, because it selects instructions in LLVM's older way. The check is only for our own compiler now. #36 was tested on Lanai only with its own test, and this ISA is one of the five that run after the merge.
+- 29 December 2026: **another model found [mistakes in merged code](#a-review-of-main),** by reading it. In three cases, proved rules give wrong programs on ISAs that we have. No test had found them, because none of the hand-written rules has such a form. Our reviews of the pull requests had missed them too.
+- 29 December 2026: a second review of main found two more such cases, a `rewrite` of a `select` and fixed registers in a `rewrite`, and perhaps a third. The first is a gap in [the correction of #36](decisions.md#one-value-one-calculation), which looked only at values with two uses.
+- 29 December 2026, about 20:50: **the review of the stack pointer check found that the prover can prove a wrong rule,** also on main ([known gaps](trust.md#5-known-gaps-today)). `Run::is_needed` in `crates/prover/src/select.rs` says that the old value of the register that a rule writes is needed before every step, also the one that overwrites it. If that step changes a value in place, two values are placed in one register, and the proof then assumes that they are equal. So it covers too few cases. The same mistake makes the prover stop at some correct ARM rules that move `sp` in steps. The coordinator confirmed it by reading the code. Until it is corrected, no other change of the prover is merged.
+- 29 December 2026, about 21:20: **a second way to prove a wrong rule,** found by the agent that corrects the first one. One instruction overwrites a fixed register with another value and also reads it. The prover, the random tester and LLVM treat this differently. The coordinator confirmed it by reading the code, and asked Q170. [Such rules will be refused](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it). The prover on main says "proved" for three rules of this form. None of the 621 hand-written rules on main has it, checked with the model.
+- 29 December 2026, about 21:35: **a third way to prove a wrong rule,** found by the reviewer of the first correction, also on main ([known gaps](trust.md#5-known-gaps-today)). The prover takes a fixed register as still in use after the compiler has copied it. The coordinator confirmed it by reading the code. No hand-written rule has this form. All three mistakes come from the same part of the prover, which says where values are before an instruction. So that part is now described completely first, and then compared with the code.
+- 29 December 2026: the numbers of random calls for undefined values belong to three different runs of the review of #36, all on RV32IM and without a wrong result: 2,160 calls with vector indexes, 7,680 calls of functions with many other operations, and 21,600 calls of functions without vectors, with a set of 57 rules. [What is trusted](trust.md#3-what-a-proof-assumes-about-the-compiler) has the last one.
+- 29 December 2026: **what made the evening slow, and what helped.** From about 22:00, the 16 processors were the limit, with a load of 50 to 60 and up to 14 agents.
+  - One new test program took 4.7 GB with 16 solvers at once. Everything beside the queue has a common limit now (6 processors, 8 GB), and the two normal places of the queue get four times as much weight.
+  - Every new worktree compiled the same libraries again. A finished copy brings the first build of `cli` from 156 to 35 seconds.
+  - Deliberate mistakes that need only the tests of one crate no longer use the queue.
+  - Units start on top of a finished branch instead of after its merge. This holds for the stored proofs, the search for rules, the new order of rules, whole numbers, and the join of the server.
 
 ## 7. Summaries
 

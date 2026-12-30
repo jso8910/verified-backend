@@ -4,7 +4,7 @@
 
 ## What it does
 
-It checks that a generated target makes correct programs. Tests are the only evidence for this until rules can be proved, and they stay the only evidence for everything that is not a rule.
+It checks that a generated target makes correct programs. `vb prove` can prove single rules. For everything that is not a rule, tests stay the only evidence.
 
 ## How it works
 
@@ -13,6 +13,7 @@ It checks that a generated target makes correct programs. Tests are the only evi
 | `cargo test` | Tests of each crate. Those that need LLVM are skipped and shown as ignored. | |
 | `scripts/e2e.sh ISA model` | Compares the [target model](target-model.md) with the expected one | |
 | `scripts/e2e.sh ISA mc` | Generates all targets, builds LLVM with them, and runs all tests of one ISA | A long LLVM build the first time |
+| `scripts/e2e.sh ISA required` | The same with only the rules for [required entries](work-list.md#entries) of the work list | Another LLVM build. Not at the same time as `mc` for one ISA. |
 | `vb check-rules ISA FILE` | Runs each [rule](rules.md) on random inputs | |
 | `scripts/check-llvm-patch.sh NAME` | Tests [the LLVM patch](../llvm/README.md) alone | An LLVM build |
 | `scripts/check-c-tests.sh` | Checks the C test programs themselves, on the host with Clang's sanitizers | Clang |
@@ -24,9 +25,10 @@ A compiler with a mistake can need all memory of the computer, and then Linux ma
 - **Each program that a test starts** gets at most 4 GB of data and a time limit: 120 seconds for a compiler or linker, and 60 seconds for a compiled program. If it needs more, the test fails and names the program and its files. `run_limited` in `crates/cli/tests/mc/tools.rs` does this. Our simulator is part of the test and has a limit of 500 million instructions instead.
 - **`scripts/heavy.sh COMMAND`** runs a heavy command. Two of them run at once, for all worktrees together, and the others wait. Each has 8 GB for all its processes, and 4 GB for each of them. If it needs more, Linux ends a process of this command and nothing else.
 - `scripts/e2e.sh ISA mc`, `scripts/build-llvm.sh` and `scripts/check-c-tests.sh` use it themselves. Start other long commands with it by hand, such as all of `cargo test`, or `vb prove` for all rules, because the solver runs inside those programs.
-- **With `VB_FIRST=1`,** a command that a merge waits for goes before all others that wait. It does not stop one that already runs.
+- **With `VB_FIRST=1`,** a command that a merge waits for goes before all others that wait for a normal place, also if it has `VB_SMALL=1` too. It does not stop one that already runs.
+- **`heavy.sh` prints the time twice:** when a command begins to wait, and when it starts.
 - **`scripts/quiet.sh LOG scripts/heavy.sh COMMAND`** writes all output to the file `LOG`, and prints one line with the number of tests if all is well. Otherwise, it also prints the errors.
-- **With `VB_BACKGROUND=1`,** `heavy.sh` runs a command of many hours beside the two others, one at a time. It gets at most 4 processors with the lowest priority, and 6 GB.
+- **With `VB_BACKGROUND=1`,** `heavy.sh` runs a command of many hours in a separate place, one at a time. With systemd, it gets at most four processors' worth of CPU time and 6 GB by default. It runs at low priority.
 - **With `VB_SMALL=1`,** a command has a third place of its own, one at a time. It also takes one of the two others if nobody waits for it. It is only for commands that build no part of LLVM and need at most 4 GB for all their processes, such as `cargo test`. It starts only if 4 GB stay available even when it uses all of its memory. If it needs more, it fails and says so, and then has to run in a normal place.
 
 The limit for a whole command needs systemd. Without it, only the limits for single processes hold, and the script says so.
@@ -40,6 +42,7 @@ A test is only useful if the expected result does not come from the code that it
 | Encodings and assembly text | The syntax table, and an independent assembler where there is one |
 | Relocations and calls | `isa-abi` |
 | Random functions | The same calculations in Rust |
+| Calculations in rule operands and conditions | `Number::evaluate` in `crates/rules` |
 | Meanings of special integer operations | LLVM's own code for them, on ISAs without a rule. [Seven](work-list.md#the-catalogue) have none, and are compared with a separate calculation in Rust. |
 | C programs | The same program on the host |
 | Embench | Each program checks its own result |
@@ -54,15 +57,24 @@ The hand-written rules for OpenRISC cover all special integer operations, and th
 
 They run in the [simulator](simulator.md), always [with interrupts](simulator.md#interrupts). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
 
+### Rules in generated C++
+
+`rule_constants` checks how the generated compiler applies the hand-written rules. For two more tests, `scripts/e2e.sh ISA mc` adds rules to the compiler of toyshort, from `crates/cli/tests/common/test_rules.rs`. This ISA has short conditional branches, and immediate operands that can show the result of a calculation.
+
+- `rule_calculations` checks all operators with a fixed seed: 517 calculations with two constants, each in four rules. Three have it in their condition: compared with the right result, compared with everything else, and as the condition itself. These check all 64 bits. The fourth has pieces of the result in its operands. The calculations include negative results, wraparound and invalid shifts. An invalid shift must reject the rule in either place. Each rule is then also compared for the same constants as the hand-written rules.
+- `opposite_branch_condition` checks which pseudo-instruction the branch relaxation pass chooses. The restricted opposite rule applies at zero. At one, the pass must use the unrestricted opposite rule.
+
+These rules are not proved, and exist only for these tests. No program uses those with calculations, because LLVM never makes their pattern. The one for branches has the same instructions as the rule that it stands before. Run `scripts/e2e.sh toyshort mc` after a change to `Rules.cpp`, `crates/rules/src/number.rs`, or how branches are turned around.
+
 ### Lanai programs from another backend
 
 QEMU does not know Lanai. Clang has a backend for it by Google, which does not use our specification. The check `installed_clang` of `scripts/e2e.sh lanai mc` compiles the same programs with it, and runs them in our simulator. If one goes wrong, the specification, the simulator or Google's backend has a mistake. It needs a Clang with the target `lanai` in the `PATH`, such as the one of Arch Linux.
 
-- **It is no check of single instructions.** It prints the forms that ran, 89 of 243, and those that did not.
-- **Undefined shifts.** For shifts of 64 bits, Google's backend also shifts by amounts that the manual leaves undefined, and then does not use the result. The simulator stops at such a shift, as everywhere. Then only this check runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this: 36 of 176.
+- **It is no check of single instructions.** It prints the forms that ran and those that did not. In the original run, 89 of 243 forms ran.
+- **Undefined shifts.** When compiling 64-bit shifts, Google's backend can emit shifts by amounts that the manual leaves undefined, and then leave the result unused. The simulator stops at such a shift. This check then runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this. In the original run, 36 of 176 needed it.
 - **Twelve programs fail because of mistakes in Clang,** and the check names them. It fails if one of them works, so that the list stays right.
   - `varargs` at all four levels: a function with variable arguments gets a small `struct` itself, but `va_arg` expects a pointer to it. `LanaiABIInfo` in Clang classifies the argument, but inherits `EmitVAArg` from `DefaultABIInfo`.
-  - `long_branch` at `-O0` and `debug_info` at all four levels: with more than 32 KiB of local variables, `LanaiRegisterInfo::eliminateFrameIndex` puts the address of a variable in the register that holds the value to store.
+  - `long_branch` at `-O0` and `-O1`, and `debug_info` at all four levels: with more than 32 KiB of local variables, `LanaiRegisterInfo::eliminateFrameIndex` puts the address of a variable in the register that holds the value to store.
   - `volatile_structs` at `-O1`, `-O2` and `-Os`: Clang aligns a vector on the stack to 16 bytes, but Lanai's stack is only aligned to 8. LLVM then calculates the address of an element with `or`, which is wrong if the stack pointer is not a multiple of 16.
 - **`vector_layout` is left out,** because it checks how our own compilers align vectors. The test that `-g` changes nothing is also only for them, because Clang writes debug information for Lanai.
 
@@ -97,7 +109,7 @@ Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are le
 
 ### Speed and size
 
-These tests also write the number of executed instructions and the size of each program to `*.quality` files. `scripts/compare-quality.sh BEFORE AFTER` compares two runs. Executed instructions are not time.
+For each successful simulator run, the tests write the number of executed instructions and the size of the ELF `.text` section in bytes to `*.quality` files. `scripts/compare-quality.sh BEFORE AFTER` compares two runs. Executed instructions are not time.
 
 ## What is trusted
 

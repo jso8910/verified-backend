@@ -29,17 +29,19 @@ Loads and stores that are too large or not aligned enough are split by our own c
 
 **Alignment on the stack.** LLVM often chooses the alignment of a local variable itself, and it must not choose more than the stack has. So the data layout says that a vector is aligned like its elements. If the stack is aligned to less than 8 bytes, as on OpenRISC, it also says that LLVM should prefer that alignment for structures. [Both are decisions](decisions.md#applying-rules-). If the program itself asks for more than the stack has, it is an error.
 
-**Hints and debug information.** A prefetch disappears, but its operands are still calculated. With `-g`, the compiler gives a warning and [writes no debug information](unsupported.md#debug-information). The descriptions of variables disappear before the first pass, so the code is the same as without `-g`. Support for debug information has to change this.
+**Hints and debug information.** A prefetch disappears, but its operands are still calculated. With `-g`, the compiler gives a warning and [writes no debug information](unsupported.md#debug-information). The descriptions of variables and the lines of the instructions disappear before instruction selection, so [the code is the same](unsupported.md#debug-information) as without `-g`. Errors that are found later cannot name the line of the operation. Some name that of the function, and so does `-fstack-usage` with `-g`. The warning about a call to a function with the attribute `warning` still does, because Clang writes the line at the call. Support for debug information has to change this.
 
 ### Applying rules
 
 `InstructionSelector.cpp` builds a small tree for each operation, with the operations that calculate its operands. `Rules.cpp` compares it with the patterns in `Rules.inc`, and inserts the instructions of the first rule that fits.
 
 - **Order.** The generator sorts the rules: the largest pattern first, then the most specific, then `select` before `rewrite`, then the fewest bytes, then the order in the file. Choosing by cost will [replace this](harnesses.md#costs).
-- **What fits.** The condition must hold, every number must fit its operand, and the ISA must allow the instruction with these numbers. If registers are already known, as after register allocation, those that must differ must do so, and no instruction of the rule may overwrite a value that it still needs. Otherwise the next rule is tried. For example, a rule that writes its result before it last reads the operand cannot move the stack pointer directly. The matcher also tries both orders of operands that commute, and swapped comparisons.
+- **What fits.** The condition must hold, every number must fit its operand, and the ISA must allow the instruction with these numbers. If registers are already known, as after register allocation, those that must differ must do so, and no instruction of the rule may overwrite a value that it still needs. Otherwise the next rule is tried. For example, a rule that writes its result before it last reads the operand cannot move the stack pointer directly. Values that share an operand of a pseudo-instruction are one register from the beginning, so all of these checks see the register that is used. The matcher also tries both orders of operands that commute, and swapped comparisons.
 - **What has no register yet.** A constant that fits no rule is first put into a register. Values between the instructions of a rule get new virtual registers.
-- **What must stay together.** A branch, or a rule that passes a value in flags or a fixed register, becomes one pseudo-instruction. It is expanded after register allocation. From then on, only rules are used that [change nothing else that is in use](prover.md#what-the-compiler-relies-on-besides-the-proofs), such as flags.
+- **What must stay together.** A branch, or a rule that passes a value in flags or a fixed register, becomes one pseudo-instruction. It is expanded after register allocation. LLVM can turn a branch around. Then it becomes that of a rule with the opposite condition and otherwise the same pattern, if this rule applies to the constants, can name the registers, and changes no other ones. From then on, only rules are used that [change nothing else that is in use](prover.md#what-the-compiler-relies-on-besides-the-proofs), such as flags.
 - **What no rule covers.** A comparison or `select` without a rule becomes a branch. Otherwise the compiler reports an error. It never falls back to another way of selecting.
+
+- **Copies of the stack pointer** are selected with rules too ([decision](decisions.md#applying-rules-)). LLVM's own `COPY` can get any register, but perhaps no instruction can copy the stack pointer to or from each of them. The instruction of a rule limits the choice. All other copies stay LLVM's until registers are allocated.
 
 Stack frames, spills and copies use the same class, `RuleSelector`, later in the compiler. See [calls and frames](calls-and-frames.md).
 
@@ -93,6 +95,8 @@ The tests do not rely on this list. They look for undefined values in the machin
 
 If the replacement of a `rewrite` uses a value more than once, `RuleSelector::shareValues` puts it into a register first, and all uses read this register ([decision](decisions.md#one-value-one-calculation)). Otherwise each use could be calculated by another rule. Two proved rules can give different numbers where the result is undefined, as for a shift by 32 or more. This matters also in ordinary code: LLVM writes a 64-bit shift with a `select`, and the side that is not chosen contains such a shift.
 
+If the pattern has a `select`, one use is enough. A `select` can have a defined result although the value that it does not choose is undefined, and the replacement then relies on something like `x & 0`. Another rule that takes `x` into its instructions together with the `&` may give any number there. With `x` in a register, it cannot. No other operation has this property: in `crates/rules/src/tree.rs`, the result of all others is undefined if an operand is.
+
 A constant is not put into a register, because all uses see the same number anyway, and can have it in their instruction.
 
 A `select` rule needs nothing here: each of its operands has one register for the whole rule.
@@ -122,7 +126,11 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `special_operations` | [Special integer operations](work-list.md#the-catalogue), such as counting zeros, with special and random operands. The meanings in `crates/rules` give the expected results. An operation must stay after the legalizer exactly if there is a rule. For OpenRISC and Lanai, C code must use the instructions of the rules. |
 | `fixed_point` | Fixed-point operations, which have no rules: [two give the right results, and the others are errors](work-list.md#the-catalogue) |
 | `wide_copies` | `volatile` loads and stores of vectors with every type of element, 2 to 5 elements, and more or less alignment than an element needs. Each byte must arrive, no other may change, and each must be accessed once, in the largest pieces that are allowed. Also the other operations on vectors that work, and integers of 5 to 16 bytes, with extensions and truncations. |
-| `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get. On toymin also for 200 rules with random conditions and numbers, because the hand-written rules use only some of the operators. `e2e.sh` adds these when it generates toymin. LLVM never makes their pattern, so no program uses them. |
+| `work_list` | For random operations and constants, that the compiler uses the instructions of the same rules as [the work list's copy of it](work-list.md#how-it-is-decided), or fails if that does |
+| `opposite_branches` | That LLVM turns a branch around only into its opposite, also if a comparison compares the result of another one, and if the opposite rule has a condition |
+| `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
+| `rule_calculations` | The same for more than 2000 rules with random conditions and numbers, because the hand-written rules use only some of the operators. Only toyshort has them. See [testing](testing.md#rules-in-generated-c). |
+| `opposite_branch_condition` | That a branch is turned around only with a rule whose condition holds for its constant. This needs the extra rules of toyshort too. |
 | `combining` | Operations that LLVM's combining rules should replace |
 | `unsupported_features` | That unsupported code is an error, and that LLVM never chooses more alignment for a local variable than the stack has |
 | `c_programs`, `embench` | Whole programs. See [testing](testing.md). |

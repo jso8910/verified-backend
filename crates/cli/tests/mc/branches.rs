@@ -2,10 +2,15 @@
 //! limit. The assembler reports those that cannot reach their target.
 use std::fmt::Write;
 
+use emit::names;
 use model::{Destination, TargetModel};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
-use crate::{run, tools::Tools};
+use crate::{
+    rules, run,
+    test_rules::{self, CONDITIONAL, FORWARD, OPPOSITE, base_rules},
+    tools::Tools,
+};
 
 /// No test needs more code than this between two places.
 const MAX_REACH: i64 = 1 << 21;
@@ -41,6 +46,104 @@ fn function(name: &str, constants: &[u32], stores: usize) -> String {
     writeln!(text, "link{}:", constants.len()).unwrap();
     text += &"  store volatile i32 %x, ptr @memory\n".repeat(stores);
     text + "  ret i32 2\nfar:\n  ret i32 1\n}\n"
+}
+
+/// LLVM turns a branch around if its target is too far away, or if this saves a
+/// jump. `-O0` leaves the first comparison of two alone.
+pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
+    let store = "  store volatile i32 %x, ptr @memory\n";
+    let function = |name: &str, condition: &str| {
+        let stores = store.repeat(200);
+        format!(
+            "define i32 @{name}(i32 %x, i32 %y) {{\n{condition}\
+             \x20 br i1 %c, label %yes, label %no\n\
+             no:\n{stores}  ret i32 0\nyes:\n  ret i32 1\n}}\n"
+        )
+    };
+    let nested = |inner: &str, outer: &str| {
+        format!(
+            "  %i = icmp {inner} i32 %x, %y\n  %w = zext i1 %i to i32\n  \
+             %c = icmp {outer} i32 %w, 0\n"
+        )
+    };
+    let moved = |comparison: &str, constant: i32| {
+        format!("  %m = add i32 %x, 85\n  %c = icmp {comparison} i32 %m, {constant}\n")
+    };
+    type Expected = fn(i32, i32) -> bool;
+    let cases: [(&str, String, Expected); 10] = [
+        ("lts_is_0", nested("slt", "eq"), |x, y| x >= y),
+        ("ges_is_not_0", nested("sge", "ne"), |x, y| x >= y),
+        ("ges_is_0", nested("sge", "eq"), |x, y| x < y),
+        ("lts_is_not_0", nested("slt", "ne"), |x, y| x < y),
+        ("ne_is_0", nested("ne", "eq"), |x, y| x == y),
+        ("ne_is_not_0", nested("ne", "ne"), |x, y| x != y),
+        ("moved_eq_7", moved("eq", 7), |x, _| x + 85 == 7),
+        ("moved_ne_7", moved("ne", 7), |x, _| x + 85 != 7),
+        ("moved_eq_0", moved("eq", 0), |x, _| x + 85 == 0),
+        ("moved_ne_0", moved("ne", 0), |x, _| x + 85 != 0),
+    ];
+    let functions = cases.iter().map(|(name, text, _)| function(name, text));
+    let functions: String = functions.collect();
+    let ir = format!("@memory = global i32 0\n{functions}");
+    let mut failures = vec![];
+    for level in ["-O0", "-O2"] {
+        let arguments = [level, "-verify-machineinstrs"];
+        let name = format!("opposites{level}.ll");
+        let program = run::compile(model, tools, &name, &ir, &arguments, &[]);
+        let mut caller = program.caller();
+        for (name, _, expected) in &cases {
+            for [x, y] in [[1, 2], [2, 1], [3, 3], [-1, 1], [-78, 0], [-85, 0]] {
+                let found = run::call(&program, &mut caller, name, &[x as u32, y as u32])[0];
+                if found != u32::from(expected(x, y)) {
+                    failures.push(format!("{level}: {name}({x}, {y}) = {found}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    if isa == "toyshort" {
+        let input = tools.path("opposites-O0.ll");
+        let run = tools.llc(&["-O0", "-stop-after=branch-relaxation", "-o", "-"], &input);
+        run.succeeded();
+        let functions: Vec<_> = run.output.split("\nname:").skip(1).collect();
+        for (name, rule) in [
+            ("lts_is_0", "branch_lts_is_0"),
+            ("ges_is_not_0", "branch_ges_is_not_0"),
+            ("ne_is_0", "branch_ne_is_0"),
+            ("moved_eq_7", "branch_moved_eq"),
+            ("moved_eq_0", "branch_moved_ne"),
+            ("moved_ne_0", "branch_moved_eq"),
+        ] {
+            let function = functions.iter().find(|f| {
+                let first = f.lines().next().unwrap();
+                first.trim() == name
+            });
+            let opcode = names::pseudo(rule) + " ";
+            assert!(
+                function.unwrap().contains(&opcode),
+                "{name}: {}",
+                run.output
+            );
+        }
+    }
+    // No program has a branch without any operand besides the label.
+    if isa == "rv32im" {
+        let [zero, not_zero] = ["branch_sp_is_0", "branch_sp_is_not_0"].map(names::pseudo);
+        let mir = format!(
+            "---\nname: f\nbody: |\n  bb.0:\n    successors: %bb.1, %bb.2\n    \
+             {zero} %bb.1, implicit $r_sp\n    JUMP %bb.2\n  bb.1:\n    successors: %bb.2\n    \
+             $r_a0 = COPY $r_a1\n  bb.2:\n    KILL $r_a0\n...\n"
+        );
+        let input = tools.write("opposite.mir", &mir);
+        let run = tools.llc(&["-run-pass=branch-folder", "-o", "-"], &input);
+        run.succeeded();
+        assert!(
+            run.output.contains(&format!("{not_zero} %bb.2")),
+            "{}",
+            run.output
+        );
+    }
 }
 
 pub fn check(model: &TargetModel, tools: &Tools) {
@@ -94,5 +197,58 @@ pub fn check(model: &TargetModel, tools: &Tools) {
             "{} functions near the reaches {reaches:?} {level}",
             shapes.len()
         );
+    }
+}
+
+/// LLVM turns a branch around only with a rule that applies to its constant. The rule
+/// that applies only to 0 comes first.
+pub fn check_opposite_condition(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !rules::has_test_rules(isa) {
+        println!("only {} has a rule for this", test_rules::ISA);
+        return;
+    }
+    let [forward, fallback, restricted] = [FORWARD, OPPOSITE, CONDITIONAL].map(emit::names::pseudo);
+    let argument = model
+        .abi
+        .registers
+        .roles
+        .iter()
+        .find(|role| model.is_allocatable(role.register))
+        .unwrap();
+    let argument = emit::names::register(argument).to_lowercase();
+    let base = base_rules(model);
+    let rule = base.rules.iter().find(|rule| rule.name == FORWARD).unwrap();
+    // CMPI writes flags. MIR needs the pseudo's implicit definitions too.
+    let defs: String = rule
+        .sequence(model)
+        .defs
+        .into_iter()
+        .map(|reg| {
+            let reg = emit::names::register_of(model, reg).unwrap().to_lowercase();
+            format!(", implicit-def ${reg}")
+        })
+        .collect();
+    for (c, expected) in [(0, &restricted), (1, &fallback)] {
+        // 512 bytes is outside the conditional branch's reach but inside
+        // the jump's reach. The pass must reverse EQ to branch to bb.1.
+        let mir = format!(
+            "---\nname: branch\ntracksRegLiveness: true\nselected: true\nbody: |\n\
+             \x20 bb.0:\n    successors: %bb.1, %bb.2\n    liveins: ${argument}\n\
+             \x20   {forward} ${argument}, {c}, %bb.2{defs}\n    JUMP %bb.1\n\
+             \x20 bb.1:\n    RETURN\n\
+             \x20 bb.2 (align 512):\n    RETURN\n...\n"
+        );
+        let input = tools.write(&format!("opposite-branch-{c}.mir"), &mir);
+        let run = tools.llc(&["-run-pass=branch-relaxation", "-o", "-"], &input);
+        run.succeeded();
+        let found: Vec<_> = run
+            .output
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|opcode| {
+                [forward.as_str(), fallback.as_str(), restricted.as_str()].contains(opcode)
+            })
+            .collect();
+        assert_eq!(found, [expected.as_str()], "c={c}\n{}", run.output);
     }
 }

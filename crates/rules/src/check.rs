@@ -10,10 +10,22 @@ use crate::{
     operation::Operation, select::holds_numbers,
 };
 
+/// The most nodes that a pattern can have. `Match::Swaps` in `Rules.cpp` has a bit
+/// for each.
+const MAX_NODES: usize = 32;
+
 pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
     let Node::Operation(operation, _) = rule.pattern else {
         return Err("a pattern must be an operation".into());
     };
+    let mut nodes = 0;
+    rule.pattern.visit(&mut |_| nodes += 1);
+    if nodes > MAX_NODES {
+        return Err(format!(
+            "the pattern has {nodes} parts, and at most {MAX_NODES} are allowed. Every operation, \
+             value, constant, symbol and label is a part"
+        ));
+    }
     let bound = Names::of(&rule.pattern)?;
     if bound.registers.contains(RESULT) {
         return Err(format!("`${RESULT}` is the result, not an operand"));
@@ -29,7 +41,7 @@ pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
                 return Err("a rewrite cannot choose a register".into());
             }
             check_nesting(node, true)?;
-            bound.check_rewrite(node)?;
+            bound.check_rewrite(node, &Kept::of(model, &rule.pattern))?;
             let kept = matches!(node, Node::Operation(o, _) if !o.has_value());
             if kept == operation.has_value() {
                 return Err("only one side has a value".into());
@@ -153,15 +165,55 @@ impl Names {
         }
     }
 
-    fn check_rewrite(&self, node: &Node) -> Result<(), String> {
+    fn check_rewrite(&self, node: &Node, kept: &Kept) -> Result<(), String> {
         match node {
-            Node::Operation(_, operands) => operands.iter().try_for_each(|o| self.check_rewrite(o)),
+            Node::Operation(_, operands) => {
+                let mut operands = operands.iter();
+                operands.try_for_each(|operand| self.check_rewrite(operand, kept))
+            }
             Node::Register(name) => bound(&self.registers, "register", name),
             Node::Constant(name) => bound(&self.constants, "constant", name),
             Node::Symbol(name) => bound(&self.symbols, "symbol", name),
             Node::Label(name) => bound(&self.labels, "label", name),
             Node::Number(number) => self.check_number(number),
-            Node::Fixed(_) => Ok(()),
+            Node::Fixed(register) => kept.check(*register),
+        }
+    }
+}
+
+/// The fixed registers that a rule can read, in its instructions or in a
+/// replacement. A proof takes each as one value. Other code can change the others
+/// in between, because the compiler does not know that the rule needs them.
+struct Kept<'a> {
+    model: &'a TargetModel<'a>,
+    registers: HashSet<ArchitecturalRegister>,
+}
+
+impl<'a> Kept<'a> {
+    /// Before the first instruction.
+    fn of(model: &'a TargetModel<'a>, pattern: &Node) -> Self {
+        let mut registers = HashSet::from([model.abi.registers.stack_pointer]);
+        pattern.visit(&mut |node| {
+            if let Node::Fixed(register) = node {
+                registers.insert(*register);
+            }
+        });
+        Self { model, registers }
+    }
+
+    fn check(&self, register: ArchitecturalRegister) -> Result<(), String> {
+        let name = name(self.model, register);
+        // Also if the pattern names it.
+        if register == self.model.machine.isa.pc {
+            return Err(format!("{name} has another value at each instruction"));
+        }
+        let is_constant = self.model.abi.registers.constant(register).is_some();
+        match is_constant || self.registers.contains(&register) {
+            true => Ok(()),
+            false => Err(format!(
+                "{name} has no known value, because other code can change it. A rule can read the \
+                 stack pointer, registers in its pattern, and those that never change"
+            )),
         }
     }
 }
@@ -180,18 +232,8 @@ fn check_steps(
     bound: &Names,
     steps: &[Step],
 ) -> Result<(), String> {
-    let sp = model.abi.registers.stack_pointer;
     let mut values = bound.registers.clone();
-    // Fixed registers that hold a value of the rule.
-    let mut fixed: HashSet<ArchitecturalRegister> = HashSet::from([sp]);
-    let readable = |fixed: &HashSet<_>, register: ArchitecturalRegister| {
-        fixed.contains(&register) || model.abi.registers.constant(register).is_some()
-    };
-    rule.pattern.visit(&mut |node| {
-        if let Node::Fixed(register) = node {
-            fixed.insert(*register);
-        }
-    });
+    let mut kept = Kept::of(model, &rule.pattern);
     let name = |register| name(model, register);
     let mut has_result = false;
     for (index, step) in steps.iter().enumerate() {
@@ -221,9 +263,7 @@ fn check_steps(
                 Some(Place::Virtual(value)) if !values.contains(value) => {
                     return error(format!("`${value}` has no value yet"));
                 }
-                Some(Place::Fixed(register)) if !readable(&fixed, *register) => {
-                    return error(format!("{} has no known value", name(*register)));
-                }
+                Some(Place::Fixed(register)) => kept.check(*register).or_else(error)?,
                 _ => {}
             }
         }
@@ -236,15 +276,27 @@ fn check_steps(
             Err(reason) => return error(reason),
         }
         for (register, access) in &facts.implicit {
-            if access.read && !readable(&fixed, *register) {
-                return error(format!(
-                    "it reads {}, which has no known value",
-                    name(*register)
-                ));
+            if access.read {
+                let register = *register;
+                let explain =
+                    |reason| error(format!("it reads {} by itself: {reason}", name(register)));
+                kept.check(register).or_else(explain)?;
             }
         }
+        check_replaced(model, step).or_else(error)?;
         for (index, operand) in step.operands.iter().enumerate() {
             check_address(model, step.form, index, operand).or_else(error)?;
+            // `WordPlacement` runs before `ExpandBranches`, so nothing would replace
+            // the value by the place of its word.
+            if operation == Operation::Branch && matches!(operand, Operand::Pool(_)) {
+                return error(format!(
+                    "operand `{}` cannot be `pool(...)` in a rule for `branch`, because branches \
+                     become instructions after the words near the code have got their places. Use \
+                     a register in the pattern, as in `(branch (eq $a $b) @l)`, and load the \
+                     constant or address in a rule of its own, for `(value #c)` or `(value @s)`",
+                    form.operands[index].operand.name
+                ));
+            }
             match operand {
                 Operand::Number(number)
                 | Operand::Named(number)
@@ -299,7 +351,9 @@ fn check_steps(
             } else if !is_free {
                 return error(format!("it changes {}", name(*register)));
             }
-            fixed.insert(*register);
+            // Nothing comes between two instructions if one needs what another one
+            // leaves there.
+            kept.registers.insert(*register);
         }
     }
     if has_result != operation.has_value() {
@@ -307,6 +361,64 @@ fn check_steps(
             true => format!("`{}` has no value to store", operation.name()),
             false => "no instruction writes the result".into(),
         });
+    }
+    Ok(())
+}
+
+/// Refuses to replace the value of a fixed register before an instruction that
+/// also needs the old one there. The register would need two values at once.
+/// Without this, the prover would take the two as equal.
+fn check_replaced(model: &TargetModel, step: &Step) -> Result<(), String> {
+    let facts = &model.instructions[step.form];
+    let operand_name = |index: usize| &model.syntax.forms[step.form].operands[index].operand.name;
+    for (index, operand) in step.operands.iter().enumerate() {
+        let Operand::Register {
+            input: Some(value),
+            output: Some(place @ Place::Fixed(register)),
+        } = operand
+        else {
+            continue;
+        };
+        if value == place {
+            continue;
+        }
+        let ours = operand_name(index);
+        let fixed = name(model, *register);
+        let mut implicit = facts.implicit.iter();
+        // An instruction that writes the register only sometimes needs its old
+        // value too.
+        if implicit.any(|(known, access)| known == register && access.needs_old_value()) {
+            return Err(format!(
+                "`{ours}` replaces the value of {fixed}, which the instruction needs without \
+                 an operand for it. \
+                 Write a new value instead, as in `{ours}=$a -> $new`, and copy `$new` to \
+                 {fixed} in an instruction after it"
+            ));
+        }
+        for (other, operand) in step.operands.iter().enumerate() {
+            let Operand::Register {
+                input: Some(read), ..
+            } = operand
+            else {
+                continue;
+            };
+            let theirs = operand_name(other);
+            // Even if the value then goes to another register: LLVM makes one
+            // copy after the other, so it can be replaced before it is copied.
+            if read == place {
+                return Err(format!(
+                    "`{ours}` replaces the value of {fixed}, which `{theirs}` reads. Copy the \
+                     old value in an instruction before, as in `$old`, and read `$old` instead \
+                     of {fixed}"
+                ));
+            }
+            if operand.register() == Some(place) && read != value {
+                return Err(format!(
+                    "`{ours}` and `{theirs}` put different values in {fixed}. Write one of the \
+                     results to a new value instead"
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -342,9 +454,20 @@ fn check_distinct(model: &TargetModel, step: &Step) -> Result<(), String> {
     Ok(())
 }
 
-/// Why no rule can use a form with this pair of operands that must differ, if
-/// the instruction only reads both. LLVM can keep a result apart from an operand,
-/// but two operands can be the same value, as in `x * x`.
+/// Why no rule can use a form at all, if there is a reason.
+pub fn unusable(model: &TargetModel, form: usize) -> Option<String> {
+    let resolved = &model.syntax.forms[form];
+    let effect = model::undescribed_effect(resolved.form).map(|effect| format!("it has {effect}"));
+    // Without any register that the rule chooses.
+    let nothing = vec![None; resolved.operands.len()];
+    effect.or_else(|| model::refuse_lost_access(model, form, &nothing).err())
+}
+
+/// What a rule must take care of if this pair of operands must differ, and the
+/// instruction only reads both. LLVM can keep a result apart from an operand, but two
+/// operands can be the same value, as in `x * x`. Two fixed registers always differ,
+/// also later: LLVM could only replace operands that are marked `renamable`, and these
+/// never are.
 pub fn unequal_inputs(model: &TargetModel, form: usize, pair: [usize; 2]) -> Option<String> {
     let operands = &model.instructions[form].operands;
     let is_written = |operand: usize| operands[operand].access.write != Write::Never;
@@ -354,8 +477,9 @@ pub fn unequal_inputs(model: &TargetModel, form: usize, pair: [usize; 2]) -> Opt
     let form = &model.syntax.forms[form];
     let [a, b] = pair.map(|operand| &form.operands[operand].operand.name);
     Some(format!(
-        "it needs two different registers for `{a}` and `{b}`, which it only reads. LLVM cannot \
-         guarantee this, because both can be the same value"
+        "it needs two different registers for `{a}` and `{b}`, which it only reads. A rule can \
+         use it only with two fixed registers. LLVM cannot keep two values apart, because both \
+         can be the same one"
     ))
 }
 

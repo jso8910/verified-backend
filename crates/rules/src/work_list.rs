@@ -1,0 +1,1223 @@
+//! What the rules of an ISA must cover, what they could cover, and what they do.
+//!
+//! `docs/work-list.md` describes the list, also as JSON.
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fmt,
+};
+
+use isa_abi::registers::{Preservation, ReturnAddress};
+use isa_spec::isa_specification::ArchitecturalRegister;
+use model::TargetModel;
+use serde::Serialize;
+
+use crate::{
+    Action, Node, Rule, RuleSet,
+    check::{unequal_inputs, unusable},
+    compiler::{Answer, Compiler, Free, Register, Stage, Tree, Undecided},
+    number::{Constants, Number, NumberOperator},
+    operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
+    paths::name as constant_name,
+    registers::Registers,
+};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkList {
+    pub isa: String,
+    pub entries: Vec<Entry>,
+    /// Rules without any effect, and what could not be decided.
+    pub warnings: Vec<Warning>,
+    /// Instructions with something to know before writing a rule with them.
+    pub instructions: Vec<Instruction>,
+    /// Why the generator refuses the rules even if they cover every entry. `vb`
+    /// fills this in, because the generator is another crate.
+    pub refused: Option<String>,
+}
+
+/// Something that programs can need rules for.
+#[derive(Clone, Debug, Serialize)]
+pub struct Entry {
+    pub name: String,
+    pub section: Section,
+    /// Whether some programs do not compile without it.
+    pub is_required: bool,
+    pub state: State,
+    /// What a rule's pattern can look like. An entry can need several rules, for
+    /// example for small and large constants.
+    pub pattern: String,
+    /// What a rule must do, or what the compiler does without one.
+    pub comment: String,
+    /// Why it is not covered, if rules for it exist, or an example.
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Section {
+    /// Operations that LLVM cannot replace by others.
+    Core,
+    /// What stack frames, spills, copies and long jumps need.
+    Frame,
+    /// Operations that LLVM can replace.
+    Optional,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Covered,
+    Open,
+    /// The list gave up on an optional entry. The compiler may work or never finish.
+    Undecided,
+    /// The compiler uses rules for it, and these do not always work. This is an
+    /// error, also for an optional entry.
+    Broken,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Warning {
+    pub rule: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Instruction {
+    pub name: String,
+    /// Whether rules can use it. If not, `reason` says why. Otherwise it says
+    /// what a rule must take care of.
+    pub is_usable: bool,
+    pub reason: String,
+}
+
+impl Entry {
+    /// Whether the compiler would fail for some program.
+    pub fn is_error(&self) -> bool {
+        match self.state {
+            State::Covered | State::Undecided => false,
+            State::Open => self.is_required,
+            State::Broken => true,
+        }
+    }
+}
+
+/// What an entry is about.
+#[derive(Clone, Debug)]
+enum Need {
+    Constant,
+    Symbol,
+    Operation(Operation),
+    /// With this comparison as the condition, or one that is the same with
+    /// swapped operands or the opposite.
+    Select(Comparison),
+    Branch(Comparison),
+    /// The compiler must be able to do each of these.
+    Frame(Vec<Task>),
+}
+
+/// Something that the compiler does after register allocation.
+#[derive(Clone, Debug)]
+struct Task {
+    /// Which registers it is about.
+    text: String,
+    tree: Tree,
+    /// A condition on its only constant.
+    limits: Option<Number>,
+    result: Option<ArchitecturalRegister>,
+    free: Free,
+}
+
+/// An entry before anything is known about the rules.
+struct Wanted {
+    need: Need,
+    entry: Entry,
+}
+
+/// One for each kind that is not the same with swapped operands or opposite.
+const COMPARISONS: [Comparison; 3] = [
+    Comparison::Eq,
+    Comparison::LessUnsigned,
+    Comparison::LessSigned,
+];
+
+/// The comparison, and those that a rule for it also serves.
+fn related(comparison: Comparison) -> [Comparison; 4] {
+    let opposite = comparison.opposite();
+    [
+        comparison,
+        comparison.swapped(),
+        opposite,
+        opposite.swapped(),
+    ]
+}
+
+/// Whether the legalizer replaces this operation if there is no rule for it.
+fn is_replaced(operation: Operation) -> bool {
+    match operation {
+        Operation::Binary(binary) => !matches!(
+            binary,
+            Binary::Add
+                | Binary::Sub
+                | Binary::And
+                | Binary::Or
+                | Binary::Xor
+                | Binary::ShiftLeft
+                | Binary::ShiftRightLogical
+                | Binary::ShiftRightArithmetic
+        ),
+        Operation::Unary(_) | Operation::Ternary(_) => true,
+        _ => false,
+    }
+}
+
+/// Whether LLVM makes this operation only if there is a rule for it.
+fn needs_rule_to_exist(operation: Operation) -> bool {
+    matches!(
+        operation,
+        Operation::Binary(
+            Binary::AverageFloorUnsigned
+                | Binary::AverageFloorSigned
+                | Binary::AverageCeilUnsigned
+                | Binary::AverageCeilSigned
+        ) | Operation::Ternary(Ternary::ExtractUnsigned | Ternary::ExtractSigned)
+    )
+}
+
+impl Need {
+    /// Whether a rule with this pattern is about it.
+    fn is_about(&self, pattern: &Node) -> bool {
+        let Node::Operation(found, operands) = pattern else {
+            return false;
+        };
+        let compares = |wanted: &Comparison| {
+            matches!(&operands[0], Node::Operation(Operation::Compare(c), _)
+                if related(*wanted).contains(c))
+        };
+        match self {
+            Self::Constant => {
+                *found == Operation::Value
+                    && matches!(operands[0], Node::Constant(_) | Node::Number(_))
+            }
+            Self::Symbol => *found == Operation::Value && matches!(operands[0], Node::Symbol(_)),
+            Self::Operation(wanted) => wanted == found,
+            Self::Select(wanted) => *found == Operation::Select && compares(wanted),
+            Self::Branch(wanted) => *found == Operation::Branch && compares(wanted),
+            Self::Frame(_) => false,
+        }
+    }
+
+    /// The program that needs it, with any registers.
+    fn programs(&self) -> Vec<Tree> {
+        let register = |index| Tree::Value(Register::Virtual(index));
+        let registers = |count: usize| (0..count as u32).map(register);
+        let compared = |wanted: &Comparison| {
+            let all = related(*wanted).into_iter().collect::<BTreeSet<_>>();
+            let all = all.into_iter().map(Operation::Compare);
+            all.map(|comparison| Tree::operation(comparison, [register(8), register(9)]))
+        };
+        match self {
+            Self::Constant => vec![Tree::unknown(0)],
+            Self::Symbol => vec![Tree::Symbol],
+            Self::Operation(operation) => {
+                vec![Tree::operation(*operation, registers(operation.operands()))]
+            }
+            Self::Select(wanted) => {
+                let all = compared(wanted);
+                let choose = |c| Tree::operation(Operation::Select, [c, register(0), register(1)]);
+                all.map(choose).collect()
+            }
+            Self::Branch(wanted) => {
+                let all = compared(wanted);
+                all.map(|c| Tree::operation(Operation::Branch, [c, Tree::Label]))
+                    .collect()
+            }
+            Self::Frame(_) => vec![],
+        }
+    }
+}
+
+/// Constants from 0 to a limit that are a multiple of 4.
+fn slots_up_to(limit: i64) -> Number {
+    let constant = || Box::new(Number::Constant(constant_name(0)));
+    let is = |operator, a, b| Box::new(Number::Binary(operator, a, b));
+    let literal = |number| Box::new(Number::Literal(number));
+    let low = is(NumberOperator::And, constant(), literal(3));
+    let is_aligned = is(NumberOperator::Equal, low, literal(0));
+    let is_positive = is(NumberOperator::GreaterEqual, constant(), literal(0));
+    let is_small = is(NumberOperator::LessEqual, constant(), literal(limit));
+    let is_near = is(NumberOperator::Both, is_positive, is_small);
+    Number::Binary(NumberOperator::Both, is_aligned, is_near)
+}
+
+/// Everything that an ISA can have rules for. Some entries depend on its
+/// registers.
+struct Wants<'a> {
+    model: &'a TargetModel<'a>,
+    /// Allocatable registers, one or two for each kind that the rules treat
+    /// alike.
+    any: Vec<ArchitecturalRegister>,
+    wanted: Vec<Wanted>,
+}
+
+impl Wants<'_> {
+    fn all(compiler: &Compiler) -> Vec<Wanted> {
+        let mut wants = Wants {
+            model: compiler.model,
+            any: compiler.representatives(),
+            wanted: vec![],
+        };
+        wants.core();
+        wants.copies();
+        wants.frames();
+        wants.optional();
+        wants.wanted
+    }
+
+    fn add(&mut self, section: Section, need: Need, name: &str, pattern: &str, comment: &str) {
+        self.wanted.push(Wanted {
+            need,
+            entry: Entry {
+                name: name.into(),
+                section,
+                is_required: section != Section::Optional,
+                state: State::Open,
+                pattern: pattern.into(),
+                comment: comment.into(),
+                problem: None,
+            },
+        });
+    }
+
+    fn core(&mut self) {
+        let always = "Every program can need it.";
+        let constants = "Rules must cover every 32-bit constant. A rule applies only to those that \
+                         its instructions can hold.";
+        self.add(
+            Section::Core,
+            Need::Constant,
+            "a constant",
+            "(value #c)",
+            constants,
+        );
+        let symbol = "the address of a symbol";
+        self.add(Section::Core, Need::Symbol, symbol, "(value @s)", always);
+        for (name, operation, _) in OPERATIONS {
+            let is_other = matches!(
+                operation,
+                Operation::Value | Operation::Branch | Operation::Select | Operation::Compare(_)
+            );
+            if !is_other && !is_replaced(operation) {
+                let need = Need::Operation(operation);
+                self.add(
+                    Section::Core,
+                    need,
+                    &format!("`{name}`"),
+                    &general(operation),
+                    always,
+                );
+            }
+        }
+        for comparison in COMPARISONS {
+            let compare = Operation::Compare(comparison);
+            let name = format!("a branch on `{}`", compare.name());
+            let pattern = format!("(branch {} @l)", general(compare));
+            let comment =
+                "A rule for the opposite comparison is enough, also with swapped operands.";
+            self.add(
+                Section::Core,
+                Need::Branch(comparison),
+                &name,
+                &pattern,
+                comment,
+            );
+        }
+    }
+
+    fn optional(&mut self) {
+        let has_branch = "Without a rule, the compiler branches around a copy.";
+        for (name, operation, _) in OPERATIONS {
+            let comment = match operation {
+                Operation::Compare(_) => has_branch,
+                _ if !is_replaced(operation) || !operation.is_made_by_llvm() => continue,
+                _ if needs_rule_to_exist(operation) => {
+                    "LLVM uses this operation only if there is a rule for any registers."
+                }
+                _ => {
+                    "Without a rule for any registers, LLVM uses other operations or calls a \
+                     library function."
+                }
+            };
+            let need = Need::Operation(operation);
+            let pattern = general(operation);
+            self.add(
+                Section::Optional,
+                need,
+                &format!("`{name}`"),
+                &pattern,
+                comment,
+            );
+        }
+        for comparison in COMPARISONS {
+            let compare = Operation::Compare(comparison);
+            let name = format!("`select` on `{}`", compare.name());
+            let pattern = format!("(select {} $c $d)", general(compare));
+            self.add(
+                Section::Optional,
+                Need::Select(comparison),
+                &name,
+                &pattern,
+                has_branch,
+            );
+        }
+    }
+
+    /// The register as rule files write it.
+    fn name(&self, register: ArchitecturalRegister) -> String {
+        let role = self.model.abi.registers.get(register);
+        role.expect("the ABI names it").name.clone()
+    }
+
+    fn return_address(&self) -> Option<ArchitecturalRegister> {
+        match self.model.abi.registers.return_address {
+            ReturnAddress::Register(register) => Some(register),
+            ReturnAddress::Stack { .. } => None,
+        }
+    }
+
+    /// The frame pointer and the return address, if they are not allocated.
+    fn special(&self) -> [Option<ArchitecturalRegister>; 2] {
+        let special = [
+            Some(self.model.abi.registers.frame_pointer),
+            self.return_address(),
+        ];
+        special.map(|register| register.filter(|register| !self.model.is_allocatable(*register)))
+    }
+
+    /// The two registers that a far jump borrows: the first that are not reserved.
+    /// The frame pointer is, in functions that need one, so there can be two
+    /// choices.
+    fn borrowed(&self) -> Vec<Vec<ArchitecturalRegister>> {
+        let registers = &self.model.abi.registers;
+        let choices = [false, true].map(|has_frame_pointer| {
+            let roles = registers.roles.iter().map(|role| role.register);
+            let free = roles.filter(|register| {
+                let is_reserved = has_frame_pointer && *register == registers.frame_pointer;
+                self.model.is_allocatable(*register) && !is_reserved
+            });
+            free.take(2).collect()
+        });
+        let mut choices = choices.to_vec();
+        choices.dedup();
+        choices
+    }
+
+    fn frame(&mut self, name: &str, pattern: &str, comment: &str, tasks: Vec<Task>) {
+        self.add(Section::Frame, Need::Frame(tasks), name, pattern, comment);
+    }
+
+    /// `copyRegister` in `FrameLowering.cpp` needs instructions that use no other
+    /// register. LLVM makes most of these copies while it expands
+    /// pseudo-instructions. `selectCopy` in `InstructionSelector.cpp` still can
+    /// choose registers for copies of the stack pointer, so those only copy it to
+    /// and from the frame pointer later, in the prologue and epilogue.
+    fn copies(&mut self) {
+        let registers = &self.model.abi.registers;
+        let (sp, fp) = (registers.stack_pointer, registers.frame_pointer);
+        let alone = |from, to, stage| Task {
+            text: format!("from `{}` to `{}`", self.name(from), self.name(to)),
+            tree: Tree::Value(Register::Physical(from)),
+            limits: None,
+            result: Some(to),
+            free: Free::Only(vec![], stage),
+        };
+        let chosen = |tree, result| Task {
+            text: "with a register that LLVM chooses".into(),
+            tree,
+            limits: None,
+            result,
+            free: Free::New {
+                is_allocated: false,
+            },
+        };
+        let between = |from: &[_], to: &[_]| -> Vec<_> {
+            let pairs = from.iter().flat_map(|a| to.iter().map(move |b| (*a, *b)));
+            let pairs = pairs.filter(|(from, to)| from != to);
+            pairs
+                .map(|(from, to)| alone(from, to, Stage::DuringExpansion))
+                .collect()
+        };
+        let any = &self.any;
+        let stack = self.name(sp);
+        let mut copies = vec![
+            (
+                "a copy of a register".to_owned(),
+                "(copy $a)".to_owned(),
+                between(any, any),
+            ),
+            (
+                format!("a copy of `{stack}`"),
+                format!("(copy {stack})"),
+                vec![
+                    chosen(Tree::Value(Register::Physical(sp)), None),
+                    alone(sp, fp, Stage::BeforeExpansion),
+                ],
+            ),
+            (
+                format!("a copy to `{stack}`"),
+                format!("(copy $a) -> {stack}"),
+                vec![
+                    chosen(Tree::Value(Register::Virtual(0)), Some(sp)),
+                    alone(fp, sp, Stage::BeforeExpansion),
+                ],
+            ),
+        ];
+        for register in self.special().into_iter().flatten() {
+            let name = self.name(register);
+            copies.push((
+                format!("a copy of `{name}`"),
+                format!("(copy {name})"),
+                between(&[register], any),
+            ));
+        }
+        for (name, pattern, tasks) in copies {
+            let has_choice = tasks.iter().any(|t| matches!(t.free, Free::New { .. }));
+            let comment = match has_choice {
+                true => "The copy between it and the frame pointer must not need another register.",
+                false => ALONE,
+            };
+            self.frame(&name, &pattern, comment, tasks);
+        }
+    }
+
+    /// What `FrameLowering.cpp` does besides copies, and `insertIndirectBranch`
+    /// in `Branches.cpp`.
+    fn frames(&mut self) {
+        let abi = &self.model.abi;
+        let sp = abi.registers.stack_pointer;
+        let fp = abi.registers.frame_pointer;
+        let any = self.any.clone();
+        let stack = self.name(sp);
+        let at =
+            |base, offset| Tree::operation(ADD, [Tree::Value(Register::Physical(base)), offset]);
+
+        // `adjustStack` takes several steps if there is no other way.
+        let alignment = i64::from(abi.stack_alignment);
+        for step in [-alignment, alignment] {
+            let task = Task {
+                text: format!("by {step}"),
+                tree: at(sp, Tree::Constant(Number::Literal(step))),
+                limits: None,
+                result: Some(sp),
+                free: Free::Only(vec![], Stage::BeforeExpansion),
+            };
+            let name = format!("adding {step} to `{stack}`");
+            let comment = "The compiler moves the stack pointer by other distances in several \
+                           steps if it must. The instructions must not need another register.";
+            self.frame(
+                &name,
+                &format!("(add {stack} #c) -> {stack}"),
+                comment,
+                vec![task],
+            );
+        }
+
+        // The return address is saved last and restored first, so that a rule can
+        // use a register that the function saves too.
+        let return_address = self.return_address();
+
+        // The prologue saves registers right above the stack pointer. A stack
+        // that is aligned can have a gap below them.
+        let is_saved = |register: &ArchitecturalRegister| {
+            let role = abi.registers.get(*register);
+            role.is_some_and(|role| role.preservation == Preservation::Callee)
+                || return_address == Some(*register)
+        };
+        let roles = abi.registers.roles.iter().map(|role| role.register);
+        let saved = roles.filter(is_saved).count() as i64;
+        let [special_fp, _] = self.special();
+        let with_fp: Vec<_> = any.iter().copied().chain(special_fp).collect();
+        let last_saved = 4 * saved + alignment - 8;
+        // LLVM puts the scavenger's three slots at the base of the frame, then a
+        // gap that aligns the frame, then the two for long jumps. The arguments
+        // of calls lie below all of them, and are not included here.
+        let last_slot = 3 * 4 + (alignment - 4) + 4;
+        let near_sp = last_saved.max(last_slot);
+        let mut entries = vec![];
+        for (base, limit) in [(sp, near_sp), (fp, last_slot)] {
+            let is_known = |register: &ArchitecturalRegister| {
+                *register != base && return_address != Some(*register)
+            };
+            let registers: Vec<_> = with_fp.iter().copied().filter(is_known).collect();
+            entries.push((base, limit, "a register", registers, vec![vec![]]));
+        }
+        if let Some(ra) = return_address {
+            let free = any.iter().filter(|register| **register != ra);
+            let free = free.map(|register| vec![*register]).collect();
+            entries.push((sp, near_sp, "the return address", vec![ra], free));
+        }
+        for (base, limit, what, registers, free) in entries {
+            let slot = format!("(add {} #c)", self.name(base));
+            let register = match *registers {
+                [register] if Some(register) == return_address => self.name(register),
+                _ => "$a".into(),
+            };
+            let into = if register == "$a" {
+                String::new()
+            } else {
+                format!(" -> {register}")
+            };
+            // A far jump saves and restores registers here too, and flags can be in
+            // use then.
+            let mut borrowed = vec![];
+            if register == "$a" {
+                borrowed = self.borrowed().concat();
+                let mut seen = HashSet::from([base]);
+                borrowed.retain(|register| seen.insert(*register));
+            }
+            for (is_load, verb, pattern) in [
+                (false, "storing", format!("(store32 {slot} {register})")),
+                (true, "loading", format!("(load32 {slot}){into}")),
+            ] {
+                let task = |register, free: &Vec<_>, stage, reason| Task {
+                    text: format!("with `{}`{reason}", self.name(register)),
+                    tree: access(is_load, at(base, Tree::unknown(0)), register),
+                    limits: Some(slots_up_to(limit)),
+                    result: is_load.then_some(register),
+                    free: Free::Only(free.clone(), stage),
+                };
+                let choices = registers
+                    .iter()
+                    .flat_map(|r| free.iter().map(move |f| (*r, f)));
+                let tasks = choices.map(|(r, free)| task(r, free, Stage::BeforeExpansion, ""));
+                let far = borrowed.iter();
+                let far = far.map(|r| task(*r, &vec![], Stage::AfterExpansion, FAR_JUMP));
+                let tasks = tasks.chain(far).collect();
+                let name = format!("{verb} {what} near `{}`", self.name(base));
+                let comment = format!(
+                    "For every multiple of 4 from 0 to {limit}. {}",
+                    if borrowed.is_empty() {
+                        "The instructions may need one other register."
+                    } else {
+                        "The instructions must not need another register. For a far jump, there \
+                         must be some that change nothing that can be in use, such as flags \
+                         between the instructions of another rule."
+                    }
+                );
+                self.frame(&name, &pattern, &comment, tasks);
+            }
+        }
+
+        for (name, operation, _) in OPERATIONS {
+            let is_store = matches!(operation, Operation::Store(_));
+            if !is_store && operation != ADD && !matches!(operation, Operation::Load { .. }) {
+                continue;
+            }
+            for base in [sp, fp] {
+                let registers = any.iter().filter(|register| **register != base);
+                let tasks = registers.map(|register| {
+                    let address = at(base, Tree::unknown(0));
+                    let tree = match operation {
+                        ADD => address,
+                        Operation::Store(_) => {
+                            let value = Tree::Value(Register::Physical(*register));
+                            Tree::operation(operation, [address, value])
+                        }
+                        _ => Tree::operation(operation, [address]),
+                    };
+                    Task {
+                        text: format!("with `{}`", self.name(*register)),
+                        tree,
+                        limits: None,
+                        result: (!is_store).then_some(*register),
+                        free: Free::New { is_allocated: true },
+                    }
+                });
+                let tasks = tasks.collect();
+                let address = format!("(add {} #c)", self.name(base));
+                let pattern = match operation {
+                    ADD => address,
+                    Operation::Store(_) => format!("({name} {address} $a)"),
+                    _ => format!("({name} {address})"),
+                };
+                let entry = format!("`{name}` at any distance from `{}`", self.name(base));
+                let comment = "The instructions may need other registers. Rules for any registers \
+                               are enough if a rule copies this one.";
+                self.frame(&entry, &pattern, comment, tasks);
+            }
+        }
+
+        // It jumps through the first of the registers that it borrows.
+        let choices = self.borrowed();
+        let choices = choices
+            .iter()
+            .filter_map(|registers| registers.split_first());
+        let tasks = choices.map(|(first, others)| Task {
+            text: format!("in `{}`{FAR_JUMP}", self.name(*first)),
+            tree: Tree::Symbol,
+            limits: None,
+            result: Some(*first),
+            free: Free::Only(others.to_vec(), Stage::AfterExpansion),
+        });
+        let comment = "A jump that is too far for one instruction needs it. The instructions may \
+                       need one other register. They must not change what can be in use, such as \
+                       flags between the instructions of another rule.";
+        let tasks = tasks.collect();
+        self.frame("the address of a far jump", "(value @s)", comment, tasks);
+    }
+}
+
+const ALONE: &str = "The instructions must not need another register.";
+const FAR_JUMP: &str = " for a far jump, where nothing that is in use may change";
+const ADD: Operation = Operation::Binary(Binary::Add);
+
+/// Loads or stores a register.
+fn access(is_load: bool, address: Tree, register: ArchitecturalRegister) -> Tree {
+    if is_load {
+        let load = Operation::Load {
+            bits: 32,
+            signed: false,
+        };
+        return Tree::operation(load, [address]);
+    }
+    let value = Tree::Value(Register::Physical(register));
+    Tree::operation(Operation::Store(32), [address, value])
+}
+
+/// The pattern for any registers.
+fn general(operation: Operation) -> String {
+    let registers = ["$a", "$b", "$c"][..operation.operands()].join(" ");
+    format!("({} {registers})", operation.name())
+}
+
+/// Finds out what a set of rules covers. `is_used` leaves out some of the
+/// compiler's rules.
+struct Review<'a> {
+    compiler: &'a Compiler<'a>,
+    is_used: &'a [bool],
+}
+
+impl<'a> Review<'a> {
+    fn rules(&self) -> impl Iterator<Item = (usize, &'a Rule)> {
+        let rules = self.compiler.rules().enumerate();
+        rules.filter(|(index, _)| self.is_used[*index])
+    }
+
+    /// Whether the legalizer leaves this operation to the rules.
+    fn is_legal(&self, operation: Operation) -> bool {
+        let is_for =
+            |rule: &Rule| matches!(&rule.pattern, Node::Operation(o, _) if *o == operation);
+        !is_replaced(operation)
+            || self
+                .rules()
+                .any(|(_, rule)| rule.is_general() && is_for(rule))
+    }
+
+    /// Whether a replacement has this operation.
+    fn is_made_by_rewrite(&self, wanted: Operation) -> bool {
+        self.rules().any(|(_, rule)| {
+            let mut found = false;
+            if let Action::Rewrite(node) = &rule.action {
+                node.visit(&mut |n| found |= matches!(n, Node::Operation(o, _) if *o == wanted));
+            }
+            found
+        })
+    }
+
+    /// Why no program has what this pattern describes, if that is so.
+    fn why_never_made(&self, pattern: &Node, is_root: bool) -> Option<String> {
+        let Node::Operation(operation, operands) = pattern else {
+            let is_symbol = matches!(pattern, Node::Symbol(_));
+            return is_symbol
+                .then(|| "the compiler puts the address of a symbol into a register first".into());
+        };
+        let name = operation.name();
+        // `InstructionSelector.cpp` looks into operands only for operations that
+        // calculate something.
+        let stays_apart = matches!(
+            operation,
+            Operation::Value | Operation::Copy | Operation::Load { .. }
+        );
+        let own = if !operation.is_made_by_llvm() {
+            Some(format!("LLVM never makes `{name}`"))
+        } else if is_root {
+            None
+        } else if stays_apart {
+            Some(format!(
+                "the compiler never offers `{name}` as a part of another operation"
+            ))
+        } else if !self.is_legal(*operation) {
+            Some(format!(
+                "LLVM replaces `{name}`, because no rule covers it for any registers"
+            ))
+        } else {
+            None
+        };
+        let own = own.filter(|_| !self.is_made_by_rewrite(*operation));
+        let mut operands = operands.iter();
+        own.or_else(|| match operation {
+            Operation::Value if is_root => None,
+            _ => operands.find_map(|operand| self.why_never_made(operand, false)),
+        })
+    }
+
+    fn select(&self, tree: Tree, constants: usize) -> Result<Answer, String> {
+        let free = Free::New {
+            is_allocated: false,
+        };
+        self.compiler
+            .select(self.is_used, tree, constants, None, None, &free)
+    }
+
+    /// The state of an entry and what is wrong with it. Also adds rewrites that
+    /// may never end.
+    fn state(
+        &self,
+        wanted: &Wanted,
+        undecided: &mut BTreeMap<String, String>,
+    ) -> (State, Option<String>) {
+        let bad = match wanted.entry.is_required {
+            true => State::Open,
+            false => State::Broken,
+        };
+        let need = &wanted.need;
+        if let Need::Operation(operation) = need
+            && !self.is_legal(*operation)
+        {
+            return (State::Open, self.only_some(*operation));
+        }
+        let mut uses_branch = false;
+        // A required entry that is not decided counts as open. For an optional one,
+        // something else can still be an error.
+        let mut why_undecided = None;
+        let mut is_decided = |answer: &Answer, text: &str, constants: &[String]| {
+            for case in &answer.undecided {
+                let last = case.chain.last().expect("one was not followed").clone();
+                undecided.entry(last).or_insert_with(|| chain_of(case));
+            }
+            if let Some(example) = answer.failed.first() {
+                return Err(example_of(text, constants, example));
+            }
+            match answer.undecided.first() {
+                Some(case) if wanted.entry.is_required => Err(gave_up(text, constants, case)),
+                Some(case) => {
+                    why_undecided.get_or_insert_with(|| gave_up(text, constants, case));
+                    Ok(())
+                }
+                None => Ok(()),
+            }
+        };
+        let mut check = |answer: Result<Answer, String>, text: &str, constants: &[String]| {
+            let answer = answer?;
+            uses_branch |= answer.uses_branch;
+            is_decided(&answer, text, constants)
+        };
+        let result = if let Need::Frame(tasks) = need {
+            tasks.iter().try_for_each(|task| {
+                let answer = self.compiler.select(
+                    self.is_used,
+                    task.tree.clone(),
+                    usize::from(task.tree.has_unknown()),
+                    task.limits.as_ref(),
+                    task.result,
+                    &task.free,
+                );
+                check(answer, &task.text, &["c".into()])
+            })
+        } else {
+            let constants = usize::from(matches!(need, Need::Constant));
+            let mut programs = need.programs().into_iter();
+            programs.try_for_each(|tree| check(self.select(tree, constants), "", &["c".into()]))
+        };
+        if let Err(problem) = result {
+            return (bad, Some(problem));
+        }
+        // The compiler tries no other rule after a rewrite.
+        let rewrites = self.rules().filter(|(_, rule)| {
+            matches!(rule.action, Action::Rewrite(_))
+                && need.is_about(&rule.pattern)
+                && self.why_never_made(&rule.pattern, true).is_none()
+        });
+        for (index, rule) in rewrites {
+            if let Err(problem) = self.check_rewrite(index, &mut is_decided) {
+                return (
+                    bad,
+                    Some(format!(
+                        "the result of the rewrite `{}`: {problem}",
+                        rule.name
+                    )),
+                );
+            }
+        }
+        let state = match (&why_undecided, uses_branch) {
+            (Some(_), _) => State::Undecided,
+            (None, true) => State::Open,
+            (None, false) => State::Covered,
+        };
+        (state, why_undecided)
+    }
+
+    /// Selects the program that a rewrite is for, also with constants as its
+    /// operands.
+    fn check_rewrite(
+        &self,
+        index: usize,
+        mut is_decided: impl FnMut(&Answer, &str, &[String]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let rule = self.compiler.rules().nth(index).expect("it is in the list");
+        let mut registers = vec![];
+        rule.pattern.visit(&mut |node| {
+            if let Node::Register(name) = node {
+                let name = format!("${name}");
+                if !registers.contains(&name) {
+                    registers.push(name);
+                }
+            }
+        });
+        let mut choices = vec![vec![]];
+        choices.extend(registers.iter().map(|name| vec![name.clone()]));
+        if registers.len() > 1 {
+            choices.push(registers);
+        }
+        for known in choices {
+            let (tree, constants) = self.compiler.program(index, &known)?;
+            let answer = self.select(tree, constants.len())?;
+            is_decided(&answer, "", &constants)?;
+        }
+        Ok(())
+    }
+
+    /// Rules without any effect.
+    fn warnings(&self) -> Result<Vec<Warning>, String> {
+        // The registers that all of a rule's values can be in, and those that at
+        // least one can.
+        let registers = |rule: &Rule| -> Result<_, String> {
+            let registers = Registers::new(self.compiler.model, rule)?;
+            let classes = registers.classes().map(|(_, class)| class.to_vec());
+            let classes: Vec<_> = classes.collect();
+            let some: HashSet<_> = classes.iter().flatten().copied().collect();
+            let all = move |register: &_| classes.iter().all(|class| class.contains(register));
+            Ok((all, some))
+        };
+        let mut warnings = vec![];
+        for (index, rule) in self.rules() {
+            let (_, own) = registers(rule)?;
+            let is_wide =
+                |other: &Rule| registers(other).is_ok_and(|(in_all, _)| own.iter().all(in_all));
+            let hidden = self.compiler.why_hidden(index, is_wide)?;
+            let Some(text) = hidden.or_else(|| self.why_never_made(&rule.pattern, true)) else {
+                continue;
+            };
+            warnings.push(Warning {
+                rule: rule.name.clone(),
+                text: format!("it is never used: {text}"),
+            });
+        }
+        Ok(warnings)
+    }
+
+    /// Says that rules only for some operands do nothing.
+    fn only_some(&self, operation: Operation) -> Option<String> {
+        let is_for =
+            |rule: &Rule| matches!(&rule.pattern, Node::Operation(o, _) if *o == operation);
+        let rules = self.rules().filter(|(_, rule)| is_for(rule));
+        let names: Vec<_> = rules.map(|(_, rule)| format!("`{}`", rule.name)).collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "only for some operands, and so without effect until a rule covers any registers: {}",
+                names.join(", ")
+            )
+        })
+    }
+}
+
+impl WorkList {
+    pub fn new(model: &TargetModel, rules: &RuleSet) -> Result<Self, String> {
+        let compiler = Compiler::new(model, rules)?;
+        let review = Review {
+            compiler: &compiler,
+            is_used: &vec![true; rules.rules.len()],
+        };
+        let mut undecided = BTreeMap::new();
+        let mut entries = vec![];
+        for wanted in Wants::all(&compiler) {
+            let (state, problem) = review.state(&wanted, &mut undecided);
+            entries.push(Entry {
+                state,
+                problem,
+                ..wanted.entry
+            });
+        }
+        let undecided = undecided.into_iter().map(|(rule, chain)| Warning {
+            rule,
+            text: format!("the tool {chain}. If no condition ends it, the compiler never finishes"),
+        });
+        let mut warnings = review.warnings()?;
+        warnings.extend(undecided);
+        let forms = model.syntax.forms.iter().enumerate();
+        let instructions = forms.filter_map(|(index, form)| {
+            let reason = unusable(model, index);
+            let pairs = form.distinct.iter();
+            let mut care = pairs.filter_map(|pair| unequal_inputs(model, index, *pair));
+            let mut care = Vec::from_iter(care.next());
+            let cases = form.encoding.undefined.iter().map(|case| &*case.reason);
+            let cases: Vec<_> = cases.collect();
+            if !cases.is_empty() {
+                care.push(format!(
+                    "the manual does not define it if {}",
+                    cases.join(", or if ")
+                ));
+            }
+            Some(Instruction {
+                name: form.form.name.clone(),
+                is_usable: reason.is_none(),
+                reason: reason.or((!care.is_empty()).then(|| care.join(". Also, ")))?,
+            })
+        });
+        Ok(Self {
+            isa: model.machine.name.clone(),
+            entries,
+            warnings,
+            instructions: instructions.collect(),
+            refused: None,
+        })
+    }
+
+    /// Entries for which the compiler would fail.
+    pub fn errors(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(|entry| entry.is_error())
+    }
+}
+
+impl fmt::Display for WorkList {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let count = |is_required: bool| {
+            let entries = self.entries.iter();
+            let entries = entries.filter(move |entry| entry.is_required == is_required);
+            let covered = entries.clone().filter(|e| e.state == State::Covered);
+            (covered.count(), entries.count())
+        };
+        let ((required, all_required), (optional, all_optional)) = (count(true), count(false));
+        writeln!(
+            f,
+            "{}: rules cover {required} of {all_required} required entries and {optional} of \
+             {all_optional} optional ones.",
+            self.isa
+        )?;
+        let errors: Vec<_> = self.errors().collect();
+        if !errors.is_empty() {
+            writeln!(f, "\nMissing:")?;
+        }
+        for entry in errors {
+            writeln!(f, "  {}, such as {}", entry.name, entry.pattern)?;
+            writeln!(f, "    {}", entry.comment)?;
+            if let Some(problem) = &entry.problem {
+                writeln!(f, "    Now: {problem}.")?;
+            }
+        }
+        let is_open = |entry: &&Entry| !entry.is_error() && entry.state == State::Open;
+        let open = self.entries.iter().filter(is_open);
+        let names = open.clone().map(|entry| (&entry.comment, &*entry.name));
+        for (comment, names) in grouped(names) {
+            writeln!(
+                f,
+                "\nMissing, but not required: {}. {comment}",
+                names.join(", ")
+            )?;
+        }
+        for entry in open {
+            if let Some(problem) = &entry.problem {
+                writeln!(f, "  {}: {problem}.", entry.name)?;
+            }
+        }
+        let undecided = self.entries.iter().filter(|e| e.state == State::Undecided);
+        for (index, entry) in undecided.enumerate() {
+            if index == 0 {
+                writeln!(f, "\nNot decided, and not required:")?;
+            }
+            if let Some(problem) = &entry.problem {
+                writeln!(f, "  {}: {problem}.", entry.name)?;
+            }
+        }
+        let is_covered = |entry: &&Entry| entry.state == State::Covered;
+        let covered = self.entries.iter().filter(is_covered);
+        let covered: Vec<_> = covered.map(|entry| &*entry.name).collect();
+        writeln!(f, "\nCovered: {}.", covered.join(", "))?;
+        if !self.warnings.is_empty() {
+            writeln!(f, "\nWarnings:")?;
+        }
+        for warning in &self.warnings {
+            writeln!(f, "  {warning}")?;
+        }
+        let instructions = self.instructions.iter();
+        let reasons = instructions.map(|i| ((i.is_usable, &i.reason), &*i.name));
+        for ((is_usable, reason), names) in grouped(reasons) {
+            let title = match is_usable {
+                true => "Instructions that rules can only use with care",
+                false => "Instructions that no rule can use",
+            };
+            writeln!(
+                f,
+                "\n{title}: {}.\n  Reason: {}.",
+                names.join(", "),
+                reason.trim_end_matches('.')
+            )?;
+        }
+        if let Some(reason) = &self.refused {
+            writeln!(f, "\n`vb generate` refuses these rules: {reason}.")?;
+        }
+        Ok(())
+    }
+}
+
+/// Collects the names that have the same key, in the order of the first ones.
+fn grouped<'a, K: PartialEq>(names: impl Iterator<Item = (K, &'a str)>) -> Vec<(K, Vec<&'a str>)> {
+    let mut groups: Vec<(K, Vec<&str>)> = vec![];
+    for (key, name) in names {
+        match groups.iter_mut().find(|(other, _)| *other == key) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((key, vec![name])),
+        }
+    }
+    groups
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "the rule `{}`: {}", self.rule, self.text)
+    }
+}
+
+impl RuleSet {
+    /// Leaves out every rule without which no required entry is open. What is
+    /// left still compiles all programs, if the list is right.
+    pub fn only_required(&self, model: &TargetModel) -> Result<Self, String> {
+        let compiler = Compiler::new(model, self)?;
+        let is_used = needed(&compiler)?;
+        let rules = compiler.rules().zip(is_used);
+        let left: Vec<_> = rules.filter(|(_, is_used)| *is_used).collect();
+        let is_left = |rule: &&Rule| left.iter().any(|(other, _)| other.name == rule.name);
+        Ok(Self {
+            rules: self.rules.iter().filter(is_left).cloned().collect(),
+        })
+    }
+}
+
+/// Which rules [`RuleSet::only_required`] keeps. A question to the solver without an
+/// answer is an error. If it only counted as "this rule is needed", the result would
+/// depend on how busy the computer is.
+fn needed(compiler: &Compiler) -> Result<Vec<bool>, String> {
+    let wanted = Wants::all(compiler);
+    let mut is_used = vec![true; compiler.rules().count()];
+    let mut undecided = BTreeMap::new();
+    let mut is_complete = |is_used: &[bool]| {
+        let review = Review { compiler, is_used };
+        let is_complete = wanted.iter().all(|wanted| {
+            let (state, _) = review.state(wanted, &mut undecided);
+            let entry = Entry {
+                state,
+                ..wanted.entry.clone()
+            };
+            !entry.is_error()
+        });
+        compiler.failure().map_or(Ok(is_complete), Err)
+    };
+    if !is_complete(&is_used)? {
+        return Err("the rules do not cover every required entry".into());
+    }
+    // A rule can be needed only for another one that is left out later.
+    loop {
+        let mut has_changed = false;
+        for index in (0..is_used.len()).rev() {
+            if std::mem::replace(&mut is_used[index], false) {
+                let is_enough = is_complete(&is_used)?;
+                is_used[index] = !is_enough;
+                has_changed |= is_enough;
+            }
+        }
+        if !has_changed {
+            return Ok(is_used);
+        }
+    }
+}
+
+/// An example for a case that no rule covers.
+fn example_of(text: &str, constants: &[String], example: &Constants) -> String {
+    match (text, values_of(constants, example)) {
+        ("", None) => "no rule applies".into(),
+        ("", Some(values)) => format!("for example, no rule applies {values}"),
+        (_, None) => format!("for example {text}"),
+        (_, Some(values)) => format!("for example {text}, {values}"),
+    }
+}
+
+/// Why it is not known whether the rules cover a case.
+fn gave_up(text: &str, constants: &[String], case: &Undecided) -> String {
+    let values = values_of(constants, &case.example);
+    let place = [Some(text.to_owned()), values].into_iter().flatten();
+    let place: Vec<_> = place.filter(|part| !part.is_empty()).collect();
+    let place = match place.is_empty() {
+        true => String::new(),
+        false => format!(", for example {}", place.join(", ")),
+    };
+    format!("not decided{place}. The tool {}", chain_of(case))
+}
+
+fn chain_of(case: &Undecided) -> String {
+    let chain = case.chain.chunk_by(|a, b| a == b).map(|same| match same {
+        [name] => format!("`{name}`"),
+        _ => format!("`{}` {} times", same[0], same.len()),
+    });
+    let chain: Vec<_> = chain.collect();
+    format!("gave up at this chain of rewrites: {}", chain.join(", "))
+}
+
+/// Such as `for #c = 0x1`.
+fn values_of(constants: &[String], example: &Constants) -> Option<String> {
+    let values = constants.iter().enumerate().filter_map(|(index, name)| {
+        let value = *example.get(&constant_name(index))? as u32;
+        let sigil = if name.starts_with('$') { "" } else { "#" };
+        Some(format!("{sigil}{name} = {value:#x}"))
+    });
+    let values: Vec<_> = values.collect();
+    (!values.is_empty()).then(|| format!("for {}", values.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A question that runs out of time must not look like a missing rule, neither
+    /// for all rules together nor while they are left out one by one.
+    #[test]
+    fn needed_rules_do_not_depend_on_time() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+        let mut rules = RuleSet::parse(&model, text).unwrap();
+        for rule in &mut rules.rules {
+            // All of them write it once, if at all.
+            rule.moves_sp = Some(true);
+        }
+        let start = "toymin: the solver has no answer, because the time for one question ran out";
+
+        let mut compiler = Compiler::new(&model, &rules).unwrap();
+        compiler.set_question_limit(Duration::ZERO);
+        let error = needed(&compiler).unwrap_err();
+        assert!(error.starts_with(start), "{error}");
+
+        // The solver keeps the answers for all rules, so only the later questions fail.
+        let mut compiler = Compiler::new(&model, &rules).unwrap();
+        let review = Review {
+            compiler: &compiler,
+            is_used: &vec![true; rules.rules.len()],
+        };
+        for wanted in Wants::all(&compiler) {
+            review.state(&wanted, &mut BTreeMap::new());
+        }
+        assert_eq!(compiler.failure(), None);
+        compiler.set_question_limit(Duration::ZERO);
+        let error = needed(&compiler).unwrap_err();
+        assert!(error.starts_with(start), "{error}");
+    }
+}

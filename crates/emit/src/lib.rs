@@ -13,7 +13,6 @@ pub mod names;
 pub mod operands;
 mod relocations;
 mod rules;
-mod sequence;
 mod template;
 
 use std::{

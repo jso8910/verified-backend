@@ -11,28 +11,30 @@ use std::{
 use isa_abi::Abi;
 use isa_spec::{
     bit::BitPattern,
-    machine::{Machine, word_to_bits},
+    machine::word_to_bits,
     syntax::{AsmInstruction, OperandNames, Token},
 };
-use model::TargetModel;
+use model::{IdiomOperand, TargetModel};
 use object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile32};
+use sim::Simulator;
 
 /// This computer's Clang, with a backend of its own for the ISA.
-pub struct InstalledClang {
+pub struct InstalledClang<'a> {
     pub target: &'static str,
-    /// The ISA with a meaning for undefined cases that its programs rely on.
-    pub machine: Machine,
+    /// Its ISA has a meaning for undefined cases that the programs rely on.
+    pub simulator: Simulator<'a>,
     /// How many programs needed it.
     pub undefined: AtomicUsize,
     /// Programs that it compiles wrongly.
     pub mistakes: &'static [&'static str],
 }
 
-pub struct Tools {
+pub struct Tools<'a> {
     /// Where the tools are.
     bin: PathBuf,
     /// If it compiles the C programs, instead of the Clang in `bin`.
-    pub installed_clang: Option<InstalledClang>,
+    pub installed_clang: Option<InstalledClang<'a>>,
+    pub simulator: Simulator<'a>,
     /// For temporary files.
     directory: PathBuf,
     triple: String,
@@ -112,8 +114,8 @@ fn programs_have_limits() {
     assert_eq!(killed.status.code(), None);
 }
 
-impl Tools {
-    pub fn new(model: &TargetModel, machine_number: u16) -> Self {
+impl<'a> Tools<'a> {
+    pub fn new(model: &'a TargetModel, machine_number: u16) -> Self {
         let mut abi = model.abi.clone();
         abi.elf.machine = machine_number;
         let path = |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("no {name}")));
@@ -124,12 +126,15 @@ impl Tools {
             bin: path("VB_BIN"),
             directory,
             triple: format!("{}-unknown-elf", model.names.triple),
+            simulator: Simulator::new(model.machine, &abi)
+                .unwrap()
+                .with_syntax(&model.syntax),
             abi,
         }
     }
 
     /// The same tools, but with another Clang.
-    pub fn with_installed_clang(self, clang: InstalledClang) -> Self {
+    pub fn with_installed_clang(self, clang: InstalledClang<'a>) -> Self {
         let directory = self.directory.join("installed-clang");
         fs::create_dir_all(&directory).unwrap();
         Self {
@@ -264,6 +269,19 @@ impl ElfFile {
             big_endian,
             symbols,
         }
+    }
+}
+
+/// The instruction that does nothing.
+pub fn nop(model: &TargetModel) -> AsmInstruction {
+    let nop = &model.idioms.nop;
+    let values = nop.operands.iter().map(|operand| match operand {
+        IdiomOperand::Value(value) => *value,
+        IdiomOperand::Argument => panic!("it has no arguments"),
+    });
+    AsmInstruction {
+        form: nop.form,
+        operands: values.collect(),
     }
 }
 

@@ -1,0 +1,252 @@
+//! Rules that `scripts/e2e.sh ISA mc` adds to one compiler, for tests that the
+//! hand-written rules are not enough for.
+use std::time::Duration;
+
+use model::TargetModel;
+use rand::{RngExt, SeedableRng, rngs::StdRng};
+use rules::{
+    Action, Operand, Rule, RuleSet,
+    number::{Constants, Number, NumberOperator::*},
+};
+
+use crate::random_number::{OPERATORS, binary, random_number};
+
+/// The ISA of this compiler. One is enough, because `Rules.cpp` calculates in the same
+/// way for all. This one has short branches, and immediate operands that can show a part
+/// of a result.
+pub const ISA: &str = "toyshort";
+pub const FORWARD: &str = "branch_eq_constant";
+pub const OPPOSITE: &str = "branch_ne_constant";
+/// Like [`OPPOSITE`], but only for 0.
+pub const CONDITIONAL: &str = "test_branch_ne_zero";
+
+/// The constants of every calculation.
+const NAMES: [&str; 2] = ["c", "d"];
+
+/// What the compiler must say about a rule for some constants, see
+/// [`rule_queries`](crate::rule_queries).
+#[allow(dead_code)] // Writing the target needs only the rules.
+pub struct Query {
+    pub rule: String,
+    pub values: [i64; 2],
+    pub expected: String,
+}
+
+fn constant(name: &str) -> Number {
+    Number::Constant(name.into())
+}
+
+/// Count operators in calculations that actually finish.
+fn count(number: &Number, binary: &mut [usize; OPERATORS.len()], unary: &mut [usize; 4]) {
+    match number {
+        Number::Binary(op, left, right) => {
+            binary[OPERATORS.iter().position(|other| other == op).unwrap()] += 1;
+            count(left, binary, unary);
+            count(right, binary, unary);
+        }
+        Number::Negate(inner) | Number::Not(inner) | Number::Extend { number: inner, .. } => {
+            let index = match number {
+                Number::Negate(_) => 0,
+                Number::Not(_) => 1,
+                Number::Extend { signed: true, .. } => 2,
+                Number::Extend { signed: false, .. } => 3,
+                _ => unreachable!(),
+            };
+            unary[index] += 1;
+            count(inner, binary, unary);
+        }
+        Number::Constant(_) | Number::Literal(_) => {}
+    }
+}
+
+/// Rules with calculations that use every operator, and what is right for them.
+///
+/// The rules calculate nonsense, so nothing may use them. LLVM never makes their pattern.
+fn calculation_rules(model: &TargetModel) -> (Vec<Rule>, Vec<Query>) {
+    let templates = RuleSet::parse(
+        model,
+        "select test_condition\n  (abds (abds $a #c) #d)\n  MOV rd=$dst rs=$a\n\
+         select test_operand\n  (abds (abds $a #c) #d)\n  \
+         MOVI rd=$part imm=c\n  ADDI rd=$part -> $dst imm=0\n",
+    )
+    .unwrap();
+    let [condition, operand] = &templates.rules[..] else {
+        unreachable!()
+    };
+    let literal = Number::Literal;
+    let cases = [
+        // XOR and OR differ here, including in the low byte.
+        (binary(Xor, constant("c"), constant("c")), Ok(0)),
+        (
+            binary(
+                Subtract,
+                binary(Add, literal(i64::MAX), literal(2)),
+                literal(1),
+            ),
+            Ok(i64::MIN),
+        ),
+        (binary(ShiftRight, literal(-8), literal(2)), Ok(-2)),
+        (binary(ShiftLeft, literal(1), literal(64)), Err(())),
+        (binary(ShiftRight, literal(1), literal(-1)), Err(())),
+    ];
+    let with = |values: [i64; 2]| -> Constants {
+        let names = NAMES.map(String::from).into_iter();
+        names.zip(values).collect()
+    };
+    for (number, expected) in &cases {
+        let result = number.evaluate(&with([3, 0]));
+        assert_eq!(result.map_err(|_| ()), *expected);
+    }
+    let mut rng = StdRng::seed_from_u64(37);
+    let random = (0..512).map(|_| {
+        let depth = rng.random_range(1..=4);
+        let number = random_number(&mut rng, depth, &NAMES);
+        // Many shifts only have a result for small numbers.
+        let values = [(); 2].map(|()| match rng.random_range(0..4) {
+            0 => rng.random::<i32>().into(),
+            _ => rng.random_range(0..128),
+        });
+        (number, values)
+    });
+    let mut rules = vec![];
+    let mut queries = vec![];
+    let mut binary_counts = [0; OPERATORS.len()];
+    let mut unary_counts = [0; 4];
+    let mut no_value = 0;
+    let fixed = cases.into_iter().map(|(number, _)| (number, [3, 0]));
+    for (index, (number, values)) in fixed.chain(random).enumerate() {
+        let result = number.evaluate(&with(values)).ok();
+        if result.is_some() {
+            count(&number, &mut binary_counts, &mut unary_counts);
+        } else {
+            no_value += 1;
+        }
+        let mut add = |rule: Rule, expected: String| {
+            queries.push(Query {
+                rule: rule.name.clone(),
+                values,
+                expected,
+            });
+            rules.push(rule);
+        };
+        let answer = |applies| if applies { "1" } else { "0" }.to_owned();
+
+        // Test all 64 bits in the condition. With an invalid shift, both comparisons must
+        // fail. Any numerical result would pass one of them. Then the calculation is the
+        // condition itself, whose value can be more than 1.
+        let wanted = || literal(result.unwrap_or(0));
+        for (suffix, condition_of_rule, applies) in [
+            (
+                "equal",
+                binary(Equal, number.clone(), wanted()),
+                result.is_some(),
+            ),
+            (
+                "different",
+                binary(NotEqual, number.clone(), wanted()),
+                false,
+            ),
+            (
+                "itself",
+                number.clone(),
+                result.is_some_and(|result| result != 0),
+            ),
+        ] {
+            let mut rule = condition.clone();
+            rule.name = format!("test_calculation_{index}_{suffix}");
+            rule.condition = Some(condition_of_rule);
+            add(rule, answer(applies));
+        }
+
+        // Put seven bits of the result into an immediate, and what is left to 127 into
+        // the next one. The c-c term keeps even a constant invalid shift dependent on c.
+        let bits = (index % 64) as i64;
+        let nothing = binary(Subtract, constant("c"), constant("c"));
+        let part = Number::Extend {
+            signed: false,
+            bits: 7,
+            number: binary(
+                ShiftRight,
+                binary(Add, number.clone(), nothing),
+                literal(bits),
+            )
+            .into(),
+        };
+        let mut rule = operand.clone();
+        rule.name = format!("test_calculation_{index}_operand");
+        let Action::Select(steps) = &mut rule.action else {
+            unreachable!()
+        };
+        let numbers = [part.clone(), binary(Subtract, literal(127), part)];
+        for (step, number) in steps.iter_mut().zip(numbers) {
+            *step
+                .operands
+                .iter_mut()
+                .find(|op| matches!(op, Operand::Number(_)))
+                .unwrap() = Operand::Number(number);
+        }
+        let expected = result.map_or_else(
+            || "0".into(),
+            |result| {
+                let part = (result >> bits) & 127;
+                format!("1 {part} {}", 127 - part)
+            },
+        );
+        add(rule, expected);
+    }
+    for (op, count) in OPERATORS.into_iter().zip(binary_counts) {
+        assert!(count >= 20, "{op:?} only finished {count} times");
+    }
+    for (op, count) in ["negate", "not", "sext", "zext"]
+        .into_iter()
+        .zip(unary_counts)
+    {
+        assert!(count >= 20, "{op} only finished {count} times");
+    }
+    assert!(no_value >= 20, "only {no_value} calculations had no result");
+    (rules, queries)
+}
+
+/// The hand-written rules.
+pub fn base_rules(model: &TargetModel) -> RuleSet {
+    RuleSet::parse(
+        model,
+        include_str!("../../../../tests/unproved-rules/toyshort.rules"),
+    )
+    .unwrap()
+}
+
+/// All rules of this compiler, and queries for the calculations.
+pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
+    let mut set = base_rules(model);
+    let index = set
+        .rules
+        .iter()
+        .position(|rule| rule.name == OPPOSITE)
+        .unwrap();
+    let mut restricted = set.rules[index].clone();
+    restricted.name = CONDITIONAL.into();
+    restricted.condition = Some(binary(Equal, constant("c"), Number::Literal(0)));
+    // With equal patterns and sizes, the candidate with the condition comes first.
+    set.rules.insert(index, restricted);
+    let ordered = set.by_priority(model);
+    let position = |name| ordered.iter().position(|rule| rule.name == name).unwrap();
+    assert!(position(CONDITIONAL) < position(OPPOSITE));
+    for (c, applies) in [(0, true), (1, false)] {
+        let constants = Constants::from([("c".into(), c)]);
+        for (name, expected) in [(FORWARD, true), (OPPOSITE, true), (CONDITIONAL, applies)] {
+            assert_eq!(
+                ordered[position(name)].applies(model, &constants),
+                Ok(expected)
+            );
+        }
+    }
+
+    let (calculations, queries) = calculation_rules(model);
+    set.rules.extend(calculations);
+    for rule in &set.rules {
+        rules::check(model, rule).unwrap_or_else(|error| panic!("{}: {error}", rule.name));
+    }
+    prover::mark(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
+    (set, queries)
+}

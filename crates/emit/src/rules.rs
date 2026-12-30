@@ -2,15 +2,13 @@
 //! pseudo-instruction for each rule whose instructions must stay together.
 //!
 //! Without rules the tables are empty, and selecting an instruction fails.
-use std::{
-    cmp::Reverse,
-    collections::{BTreeMap, HashSet},
-};
+use std::collections::HashSet;
 
 use ::rules::{
-    Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet,
+    Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, Slots,
     number::{Constants, Number, NumberOperator},
     operation::{Binary, OPERATIONS, Operation},
+    pseudo::Pseudo,
     register_name,
     registers::{Overlap, Registers},
 };
@@ -22,7 +20,6 @@ use crate::{
     arrays::Arrays,
     description::{Classes, constraint_list, early_clobber, let_in},
     forms, names,
-    sequence::Sequence,
     template::template,
 };
 
@@ -44,16 +41,17 @@ pub(crate) fn emit_td(
     for rule in rule_set.iter().flat_map(|set| &set.rules) {
         let in_rule = |error| format!("rule `{}`: {error}", rule.name);
         let layout = RuleLayout::analyze(model, rule).map_err(in_rule)?;
-        if !layout.needs_pseudo {
+        let Some(pseudo) = &layout.pseudo else {
             continue;
-        }
-        check_copies(model, &copying, rule, &layout).map_err(in_rule)?;
+        };
+        check_copies(model, &copying, rule, &layout.slots, pseudo).map_err(in_rule)?;
         let opcode = names::pseudo(&rule.name);
         if !seen.insert(opcode.clone()) {
             return Err(in_rule(format!("another rule is also named {opcode}")));
         }
         text.push('\n');
-        text += &emit_rule_pseudo(model, rule, &layout, &opcode, classes).map_err(in_rule)?;
+        text +=
+            &emit_rule_pseudo(model, rule, &layout, pseudo, &opcode, classes).map_err(in_rule)?;
     }
     files.insert("Rules.td".into(), text);
     Ok(())
@@ -73,29 +71,14 @@ pub fn emit(
     Ok(())
 }
 
-/// Slot assignments, lifetimes, and pseudo coalescing shared by `Rules.td` and
-/// `Rules.inc`.
+/// How `Rules.td` and `Rules.inc` number the parts of a rule.
 struct RuleLayout {
-    pattern_regs: Vec<String>,
     constants: Vec<String>,
     symbols: Vec<String>,
     labels: Vec<String>,
-    /// Virtual slot for `$dst`, or `None` when the rule writes a fixed register
-    /// or has no value.
-    result_slot: Option<usize>,
-    /// Virtual slot names in order: pattern regs, optional `$dst`, temporaries.
-    slots: Vec<String>,
-    /// True if steps pass a value in a fixed register or flags between steps, or
-    /// if the rule is a branch. Later passes reverse and move whole branches.
-    needs_pseudo: bool,
-    /// For pseudo rules: maps each slot in `slots` to its operand index on the
-    /// pseudo-instruction (outs first, then ins).
-    slot_to_pseudo_op: Vec<u8>,
-    /// For pseudo rules: details of each output operand (`$dst` if present,
-    /// followed by un-coalesced temporaries).
-    pseudo_outs: Vec<PseudoOut>,
-    /// Candidate registers for each pattern register, in ABI order.
-    pattern_reg_classes: Vec<Vec<ArchitecturalRegister>>,
+    slots: Slots,
+    /// If its instructions must stay together.
+    pseudo: Option<Pseudo>,
     /// What must not share a register: what the instructions need, and what LLVM
     /// is told about the pseudo-instruction.
     overlaps: Vec<Overlap>,
@@ -103,318 +86,41 @@ struct RuleLayout {
     moves_sp: bool,
 }
 
-struct PseudoOut {
-    name: String,
-    candidates: Vec<ArchitecturalRegister>,
-    /// The pattern register whose register the output takes over.
-    tied_to: Option<usize>,
-    /// Whether it needs another register than all other pattern registers.
-    is_early_clobber: bool,
-}
-
 impl RuleLayout {
     fn analyze(model: &TargetModel, rule: &Rule) -> Result<Self, String> {
-        let mut pattern_regs = vec![];
         let mut constants = vec![];
         let mut symbols = vec![];
         let mut labels = vec![];
         rule.pattern.visit(&mut |node| match node {
-            Node::Register(name) => {
-                if !pattern_regs.contains(name) {
-                    pattern_regs.push(name.clone());
-                }
-            }
             Node::Constant(name) => constants.push(name.clone()),
             Node::Symbol(name) => symbols.push(name.clone()),
             Node::Label(name) => labels.push(name.clone()),
-            Node::Operation(..) | Node::Fixed(_) | Node::Number(_) => {}
+            Node::Operation(..) | Node::Register(_) | Node::Fixed(_) | Node::Number(_) => {}
         });
 
-        let Node::Operation(root_op, _) = rule.pattern else {
-            return Err("a pattern must be an operation".into());
-        };
-        let mut slots = pattern_regs.clone();
-        let result_slot = if root_op.has_value() && rule.into.is_none() {
-            let idx = slots.len();
-            slots.push(RESULT.into());
-            Some(idx)
-        } else {
-            None
-        };
-        let first_temp_slot = slots.len();
-        for step in rule.steps() {
-            for operand in &step.operands {
-                if let Operand::Register {
-                    output: Some(Place::Virtual(name)),
-                    ..
-                } = operand
-                    && !slots.contains(name)
-                {
-                    slots.push(name.clone());
-                }
-            }
-        }
-        if slots.len() >= usize::from(NO_SLOT) {
+        let slots = rule.slots();
+        if slots.names.len() >= usize::from(NO_SLOT) {
             return Err("rule uses too many virtual register slots".into());
         }
-
-        let needs_pseudo = root_op == Operation::Branch || sequence(model, rule).passes_value;
-        let mut slot_to_pseudo_op = vec![];
-        let mut pseudo_outs = vec![];
-        let mut pattern_reg_classes = vec![];
-        let missing = "the prover has not said whether its result can be the stack pointer";
-        let moves_sp = rule.moves_sp.ok_or(missing)?;
+        let moves_sp = rule.may_move_sp()?;
         let regs = Registers::new(model, rule)?;
-        let mut overlaps = regs.overlaps().to_vec();
-
-        if needs_pseudo {
-            let class_map: BTreeMap<&str, Vec<ArchitecturalRegister>> = regs
-                .classes()
-                .map(|(name, cands)| (name, cands.to_vec()))
-                .collect();
-            for name in &pattern_regs {
-                pattern_reg_classes.push(class_map[name.as_str()].clone());
-            }
-
-            let slot = |name: &String| slot_index(&slots, name);
-            let distinct = regs.distinct().iter().map(|pair| pair.each_ref().map(slot));
-            let distinct: Vec<[usize; 2]> = distinct.collect();
-
-            let num_steps = rule.steps().len() as isize;
-            let mut def_step = vec![-1isize; slots.len()];
-            let mut last_use = vec![-1isize; slots.len()];
-            let mut tied_from: Vec<Option<usize>> = vec![None; slots.len()];
-
-            for (step_idx, step) in rule.steps().iter().enumerate() {
-                let s = step_idx as isize;
-                for operand in &step.operands {
-                    let Operand::Register { input, output } = operand else {
-                        continue;
-                    };
-                    if let Some(Place::Virtual(name)) = input {
-                        let idx = slot_index(&slots, name);
-                        last_use[idx] = s;
-                    }
-                    if let Some(Place::Virtual(name)) = output {
-                        let idx = slot_index(&slots, name);
-                        def_step[idx] = s;
-                        if last_use[idx] < s {
-                            last_use[idx] = s;
-                        }
-                        if let Some(Place::Virtual(old)) = input {
-                            tied_from[idx] = Some(slot_index(&slots, old));
-                        }
-                    }
-                }
-            }
-            if let Some(res) = result_slot {
-                last_use[res] = num_steps;
-            }
-
-            // Group non-input slots (`$dst` and temporaries) so a temporary
-            // tied to an output (`$t -> $out`) whose last use is that step
-            // shares the output's physical register, avoiding an extra copy.
-            let num_non_inputs = slots.len() - pattern_regs.len();
-            let mut group_of: Vec<usize> = (0..slots.len()).collect();
-            let mut group_cands: Vec<Vec<ArchitecturalRegister>> = slots
-                .iter()
-                .map(|name| class_map[name.as_str()].clone())
-                .collect();
-            let mut group_first_def = def_step.clone();
-            let mut group_replaces_input: Vec<Option<usize>> = vec![None; slots.len()];
-            for idx in pattern_regs.len()..slots.len() {
-                if let Some(old) = tied_from[idx]
-                    && old < pattern_regs.len()
-                {
-                    group_replaces_input[idx] = Some(old);
-                }
-            }
-
-            // Process definitions in step order so multi-hop chains merge cleanly.
-            let mut order: Vec<usize> = (pattern_regs.len()..slots.len()).collect();
-            order.sort_by_key(|&idx| (def_step[idx], idx));
-            for idx in order {
-                let Some(old) = tied_from[idx] else {
-                    continue;
-                };
-                if old < pattern_regs.len() || last_use[old] != def_step[idx] {
-                    continue;
-                }
-                let old_rep = group_of[old];
-                // Another result of this instruction may have replaced `old`, or
-                // a value of the group must differ from this one.
-                let mut others = (0..slots.len()).filter(|&other| group_of[other] == old_rep);
-                let conflicts = others.any(|other| {
-                    def_step[other] == def_step[idx]
-                        || distinct.contains(&[idx, other])
-                        || distinct.contains(&[other, idx])
-                });
-                if conflicts {
-                    continue;
-                }
-                let merged: Vec<ArchitecturalRegister> = group_cands[old_rep]
-                    .iter()
-                    .copied()
-                    .filter(|r| group_cands[idx].contains(r))
-                    .collect();
-                if merged.is_empty() {
-                    continue;
-                }
-                // Keep `$dst` as representative if either side is `$dst`.
-                let keep = if Some(idx) == result_slot {
-                    idx
-                } else {
-                    old_rep
-                };
-                let drop = if keep == idx { old_rep } else { idx };
-                for rep in &mut group_of {
-                    if *rep == drop {
-                        *rep = keep;
-                    }
-                }
-                group_cands[keep] = merged;
-                group_first_def[keep] = group_first_def[keep].min(group_first_def[drop]);
-                if group_replaces_input[keep].is_none() {
-                    group_replaces_input[keep] = group_replaces_input[drop];
-                }
-            }
-
-            // Assign pseudo output operand indices: `$dst` first (if any), then
-            // remaining distinct temporary groups in slot order.
-            let mut out_reps = vec![];
-            if let Some(res) = result_slot {
-                out_reps.push(group_of[res]);
-            }
-            for &rep in &group_of[first_temp_slot..] {
-                if !out_reps.contains(&rep) {
-                    out_reps.push(rep);
-                }
-            }
-            debug_assert!(out_reps.len() <= num_non_inputs);
-
-            let slot_of = |place: &Place| match place {
-                Place::Virtual(name) => Some(slot_index(&slots, name)),
-                Place::Fixed(_) => None,
-            };
-            let mut temp_num = 0usize;
-            let mut tied_inputs = vec![false; pattern_regs.len()];
-            for &rep in &out_reps {
-                let is_result = Some(rep) == result_slot;
-                let name = if is_result {
-                    "dst".into()
-                } else {
-                    let n = format!("t{temp_num}");
-                    temp_num += 1;
-                    n
-                };
-                let is_ours = |slot: usize| group_of[slot] == rep;
-                let must_differ = |input: usize| {
-                    distinct
-                        .iter()
-                        .any(|pair| pair.contains(&input) && pair.iter().any(|s| is_ours(*s)))
-                };
-                let tied_to = group_replaces_input[rep].filter(|&k| {
-                    last_use[k] <= group_first_def[rep] && !tied_inputs[k] && !must_differ(k)
-                });
-                if let Some(k) = tied_to {
-                    tied_inputs[k] = true;
-                }
-                // LLVM gives tied operands one register, and other operands of
-                // the instruction another one. So a copy does no harm then.
-                let is_overwritten = |overlap: &Overlap| {
-                    let is_read = match &overlap.other {
-                        Place::Virtual(_) => slot_of(&overlap.other) < Some(pattern_regs.len()),
-                        Place::Fixed(register) => model.is_allocatable(*register),
-                    };
-                    slot_of(&overlap.written).is_some_and(is_ours)
-                        && is_read
-                        && (overlap.copied.is_none() || tied_to.is_none())
-                };
-                let is_early_clobber = !is_result
-                    || (0..pattern_regs.len()).any(must_differ)
-                    || regs.overlaps().iter().any(is_overwritten);
-
-                // Code that inserts the pseudo-instruction after register
-                // allocation must keep what LLVM's allocator would. Outputs have
-                // a register each, and a tied operand is copied to its output
-                // before the first instruction.
-                let place = |slot: usize| Place::Virtual(slots[slot].clone());
-                let copied = tied_to.filter(|_| !is_early_clobber).map(place);
-                let mut keep_apart = |other: Place, copied: &Option<Place>| {
-                    overlaps.push(Overlap {
-                        written: place(rep),
-                        other,
-                        copied: copied.clone(),
-                        is_replaced: false,
-                    });
-                };
-                for slot in (0..slots.len()).filter(|&slot| !is_ours(slot)) {
-                    if slot >= pattern_regs.len() {
-                        keep_apart(place(slot), &None);
-                    } else if Some(slot) != tied_to && (is_early_clobber || tied_to.is_some()) {
-                        keep_apart(place(slot), &copied);
-                    }
-                }
-                let tied_place = tied_to.map(place);
-                rule.pattern.visit(&mut |node| {
-                    if let Node::Fixed(register) = node
-                        && tied_place.is_some()
-                    {
-                        keep_apart(Place::Fixed(*register), &tied_place);
-                    }
-                });
-                pseudo_outs.push(PseudoOut {
-                    name,
-                    candidates: group_cands[rep].clone(),
-                    tied_to,
-                    is_early_clobber,
-                });
-            }
-            // A shared operand keeps every value that it has.
-            debug_assert!(overlaps.iter().all(|overlap| {
-                let [written, other] = [&overlap.written, &overlap.other].map(slot_of);
-                written.is_none() || other.is_none() || {
-                    let [written, other] = [written, other].map(|slot| group_of[slot.unwrap()]);
-                    written != other
-                }
-            }));
-
-            let num_outs = pseudo_outs.len();
-            slot_to_pseudo_op = vec![NO_SLOT; slots.len()];
-            for (i, operand) in slot_to_pseudo_op[..pattern_regs.len()]
-                .iter_mut()
-                .enumerate()
-            {
-                *operand = u8::try_from(num_outs + i).expect("checked slot count");
-            }
-            for idx in pattern_regs.len()..slots.len() {
-                let rep = group_of[idx];
-                let out_idx = out_reps
-                    .iter()
-                    .position(|&r| r == rep)
-                    .expect("every non-input belongs to an output group");
-                slot_to_pseudo_op[idx] = u8::try_from(out_idx).expect("checked slot count");
-            }
-        }
+        let pseudo = Pseudo::new(model, rule, &slots, &regs);
+        let told = pseudo.iter().flat_map(|pseudo| &pseudo.overlaps);
+        let overlaps = regs.overlaps().iter().chain(told).cloned().collect();
 
         Ok(Self {
-            pattern_regs,
             constants,
             symbols,
             labels,
-            result_slot,
             slots,
-            needs_pseudo,
-            slot_to_pseudo_op,
-            pseudo_outs,
-            pattern_reg_classes,
+            pseudo,
             overlaps,
             moves_sp,
         })
     }
 
     fn slot(&self, name: &str) -> usize {
-        slot_index(&self.slots, name)
+        self.slots.index(name)
     }
 
     fn const_slot(&self, name: &str) -> usize {
@@ -476,13 +182,12 @@ impl Copying {
             }
             _ => return Ok(None),
         };
-        let sequence = sequence(model, rule);
         // An operand that is changed in another register needs a copy itself.
         let mut operands = rule.steps().iter().flat_map(|step| &step.operands);
         let needs_copy = operands.any(|operand| {
             matches!(operand, Operand::Register { input: Some(a), output: Some(b) } if a != b)
         });
-        if matches!(rule.action, Action::Rewrite(_)) || sequence.passes_value || needs_copy {
+        if matches!(rule.action, Action::Rewrite(_)) || rule.is_pseudo(model) || needs_copy {
             return Ok(None);
         }
         let registers = Registers::new(model, rule)?;
@@ -506,20 +211,11 @@ impl Copying {
             (Some(from), Some(to)) if is_alone => Some(Self {
                 from,
                 to,
-                keeps_others: changes(&sequence, rule).next().is_none(),
+                keeps_others: rule.changes(model).is_empty(),
             }),
             _ => None,
         })
     }
-}
-
-/// The fixed registers that a rule changes besides its result, such as flags.
-fn changes<'r>(
-    sequence: &'r Sequence,
-    rule: &'r Rule,
-) -> impl Iterator<Item = ArchitecturalRegister> + 'r {
-    let defs = sequence.defs.iter().copied();
-    defs.filter(|register| rule.into != Some(*register))
 }
 
 /// `RuleSelector::expand` copies the old value of an operand to its new register
@@ -530,16 +226,17 @@ fn check_copies(
     model: &TargetModel,
     copying: &[Copying],
     rule: &Rule,
-    layout: &RuleLayout,
+    slots: &Slots,
+    pseudo: &Pseudo,
 ) -> Result<(), String> {
     let operand = |place: &Place| match place {
-        Place::Virtual(name) => Some(usize::from(layout.slot_to_pseudo_op[layout.slot(name)])),
+        Place::Virtual(name) => Some(pseudo.operands[slots.index(name)]),
         Place::Fixed(_) => None,
     };
-    let outs = layout.pseudo_outs.len();
+    let outs = pseudo.outs.len();
     let class = |place: &Place| match (operand(place), place) {
-        (Some(index), _) if index < outs => layout.pseudo_outs[index].candidates.clone(),
-        (Some(index), _) => layout.pattern_reg_classes[index - outs].clone(),
+        (Some(index), _) if index < outs => pseudo.outs[index].candidates.clone(),
+        (Some(index), _) => pseudo.classes[index - outs].clone(),
         (None, Place::Fixed(register)) => vec![*register],
         (None, Place::Virtual(_)) => unreachable!("every value is an operand"),
     };
@@ -554,7 +251,7 @@ fn check_copies(
             };
             // LLVM puts operands in one register if they are the same or tied.
             let is_tied = operand(new).is_some_and(|new| {
-                let tied = layout.pseudo_outs[new].tied_to;
+                let tied = pseudo.outs[new].tied_to;
                 operand(old) == Some(new) || tied.is_some_and(|k| operand(old) == Some(outs + k))
             });
             if is_tied {
@@ -599,43 +296,18 @@ pub fn check(model: &TargetModel, set: &RuleSet) -> Result<(), String> {
     )
 }
 
-fn slot_index(slots: &[String], name: &str) -> usize {
-    slots
-        .iter()
-        .position(|s| s == name)
-        .expect("rule registers are checked")
-}
-
-/// What the rule's instructions do with the registers that it fixes.
-fn sequence(model: &TargetModel, rule: &Rule) -> Sequence {
-    let mut sequence = Sequence::default();
-    for step in rule.steps() {
-        let (mut reads, mut writes) = (vec![], vec![]);
-        for operand in &step.operands {
-            if let Operand::Register { input, output } = operand {
-                for (place, registers) in [(input, &mut reads), (output, &mut writes)] {
-                    if let Some(Place::Fixed(register)) = place {
-                        registers.push(*register);
-                    }
-                }
-            }
-        }
-        sequence.add(model, step.form, reads, writes);
-    }
-    sequence
-}
-
 fn emit_rule_pseudo(
     model: &TargetModel,
     rule: &Rule,
     layout: &RuleLayout,
+    pseudo: &Pseudo,
     opcode: &str,
     classes: &mut Classes,
 ) -> Result<String, String> {
     let mut outs = vec![];
     let mut constraints = vec![];
 
-    for out in &layout.pseudo_outs {
+    for out in &pseudo.outs {
         let class = classes.name(out.candidates.clone());
         outs.push(format!("{class}:${}", out.name));
 
@@ -648,7 +320,7 @@ fn emit_rule_pseudo(
     }
 
     let mut ins = vec![];
-    for (i, cands) in layout.pattern_reg_classes.iter().enumerate() {
+    for (i, cands) in pseudo.classes.iter().enumerate() {
         let class = classes.name(cands.clone());
         ins.push(format!("{class}:$r{i}"));
     }
@@ -692,12 +364,7 @@ fn emit_rule_pseudo(
         ("isBarrier", is_barrier),
     ];
     let flags = flags.into_iter().filter(|(_, value)| *value);
-    let properties = let_in(
-        model,
-        &sequence(model, rule),
-        0,
-        flags.map(|(name, _)| name),
-    )?;
+    let properties = let_in(model, &rule.sequence(model), 0, flags.map(|(name, _)| name))?;
 
     let list = |marker: &str, items: &[String]| {
         format!("({marker} {})", items.join(", ")).replace(" )", ")")
@@ -711,86 +378,9 @@ fn emit_rule_pseudo(
     ))
 }
 
-/// Priority key: smaller sorts first (higher priority).
-///
-/// Orders by consumed IR nodes (operations plus matched constant, literal, and
-/// symbol leaves outside `value`), then specificity (literals, fixed registers,
-/// fixed result register, repeated registers), then `select` before `rewrite`,
-/// then fewest bytes, then file order.
-fn priority_key(model: &TargetModel, rule: &Rule) -> (Reverse<usize>, Reverse<usize>, bool, usize) {
-    let mut pattern_size = 0usize;
-    let mut specificity = usize::from(rule.into.is_some());
-    let mut total_regs = 0usize;
-    let mut unique_regs = HashSet::new();
-
-    fn walk(
-        node: &Node,
-        under_value: bool,
-        pattern_size: &mut usize,
-        specificity: &mut usize,
-        total_regs: &mut usize,
-        unique_regs: &mut HashSet<String>,
-    ) {
-        match node {
-            Node::Operation(op, children) => {
-                *pattern_size += 1;
-                let child_under_value = *op == Operation::Value;
-                for child in children {
-                    walk(
-                        child,
-                        child_under_value,
-                        pattern_size,
-                        specificity,
-                        total_regs,
-                        unique_regs,
-                    );
-                }
-            }
-            Node::Register(name) => {
-                *total_regs += 1;
-                unique_regs.insert(name.clone());
-            }
-            Node::Fixed(_) => {
-                *specificity += 1;
-            }
-            Node::Constant(_) | Node::Symbol(_) => {
-                if !under_value {
-                    *pattern_size += 1;
-                }
-            }
-            Node::Number(_) => {
-                if !under_value {
-                    *pattern_size += 1;
-                }
-                *specificity += 1;
-            }
-            Node::Label(_) => {}
-        }
-    }
-
-    walk(
-        &rule.pattern,
-        false,
-        &mut pattern_size,
-        &mut specificity,
-        &mut total_regs,
-        &mut unique_regs,
-    );
-    specificity += total_regs - unique_regs.len();
-
-    let is_rewrite = matches!(rule.action, Action::Rewrite(_));
-    (
-        Reverse(pattern_size),
-        Reverse(specificity),
-        is_rewrite,
-        rule.bytes(model),
-    )
-}
-
 fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, String> {
     let mut arrays = Arrays::default();
-    let mut rules: Vec<&Rule> = rule_set.iter().flat_map(|set| &set.rules).collect();
-    rules.sort_by_cached_key(|rule| priority_key(model, rule));
+    let rules = rule_set.map_or(vec![], |set| set.by_priority(model));
     let mut rows = vec![];
     for rule in &rules {
         let row = emit_rule(model, rule, &mut arrays);
@@ -802,11 +392,6 @@ fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, S
         None => "",
     };
 
-    // A rule for a comparison also serves the one with swapped operands.
-    let swapped = |operation| match operation {
-        Operation::Compare(comparison) => Operation::Compare(comparison.swapped()),
-        _ => operation,
-    };
     let (mut info, mut by_operation) = (vec![], vec![]);
     for (_, operation, _) in OPERATIONS {
         let opposite = match operation {
@@ -817,14 +402,10 @@ fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, S
             "{{{}, {}, RuleOp::{}, RuleOp::{}}}",
             operation.commutes(),
             matches!(operation, Operation::Load { .. } | Operation::Store(_)),
-            operation_name(swapped(operation)),
+            operation_name(operation.swapped()),
             operation_name(opposite),
         ));
-        let serves = |rule: &Rule| match rule.pattern {
-            Node::Operation(root, _) => root == operation || root == swapped(operation),
-            _ => false,
-        };
-        let indexes = (0..rules.len()).filter(|&index| serves(rules[index]));
+        let indexes = (0..rules.len()).filter(|&index| rules[index].serves(operation));
         by_operation.push(arrays.add("uint16_t", indexes.map(|index| index.to_string())));
     }
     let opcodes = OPERATIONS.iter().filter_map(|(_, operation, opcode)| {
@@ -870,20 +451,22 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
         Action::Rewrite(node) => emit_tree(model, node, &layout, arrays)?,
         Action::Select(_) => "{}".into(),
     };
-    let pseudo = match layout.needs_pseudo {
-        true => names::pseudo(&rule.name),
-        false => "0".into(),
+    let opcode = match layout.pseudo {
+        Some(_) => names::pseudo(&rule.name),
+        None => "0".into(),
     };
     let into = match rule.into {
         Some(register) => names::register_of(model, register)?,
         None => "0".into(),
     };
     let moves_sp = layout.moves_sp;
-    let sequence = sequence(model, rule);
-    let changed = changes(&sequence, rule).map(|register| names::register_of(model, register));
+    let changed = rule
+        .changes(model)
+        .into_iter()
+        .map(|register| names::register_of(model, register));
     let changed = arrays.add("MCPhysReg", changed.collect::<Result<Vec<_>, _>>()?);
-    let pseudo_operands = layout.slot_to_pseudo_op.iter().map(ToString::to_string);
-    let pseudo_operands = arrays.add("uint8_t", pseudo_operands);
+    let operands = layout.pseudo.iter().flat_map(|pseudo| &pseudo.operands);
+    let pseudo_operands = arrays.add("uint8_t", operands.map(ToString::to_string));
     let mut overlaps = vec![];
     for overlap in &layout.overlaps {
         let places = [
@@ -897,16 +480,16 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
     }
     let overlaps = arrays.add("RuleOverlap", overlaps);
     Ok(format!(
-        "{{{}, {pseudo}, {}, {moves_sp}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
+        "{{{}, {opcode}, {}, {moves_sp}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
          {pseudo_operands}, {overlaps}, {pattern}, {condition}, {steps}, {replacement}}}",
         names::string(&rule.name),
         matches!(rule.action, Action::Rewrite(_)),
-        layout.pattern_regs.len(),
+        layout.slots.inputs,
         layout.constants.len(),
         layout.symbols.len(),
         layout.labels.len(),
-        layout.result_slot.unwrap_or(usize::from(NO_SLOT)),
-        layout.slots.len(),
+        layout.slots.result.unwrap_or(usize::from(NO_SLOT)),
+        layout.slots.names.len(),
     ))
 }
 
@@ -1459,7 +1042,8 @@ mod tests {
         assert!(
             !RuleLayout::analyze(&model, &rules.rules[0])
                 .unwrap()
-                .needs_pseudo
+                .pseudo
+                .is_some()
         );
         let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
         let text = files.remove("Rules.inc").unwrap();
@@ -1467,6 +1051,34 @@ mod tests {
         for (written, other) in [(2, 0), (2, 1), (3, 2)] {
             let row = format!("{{{{false, {written}}}, {{false, {other}}}, {{false, 255}}}}");
             assert!(text.contains(&row), "no {row} in {text}");
+        }
+    }
+
+    /// The stack pointer keeps its value for every instruction that reads it, also if the
+    /// pattern does not name it.
+    #[test]
+    fn a_stack_pointer_that_an_operand_reads_is_in_the_table() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        // The result ($dst, slot 1) replaces `$a` (slot 0).
+        let cases = [
+            "CMP_R rn=$a rm=$a\n MOV_R_COND rd=$a -> $dst rm=sp cond=ne",
+            // This one needs no pseudo-instruction.
+            "UMLAL rdlo=$a -> $dst rdhi=$a -> $high rm=sp rs=$a",
+            // LLVM copies `$a` before the first instruction of a pseudo-instruction.
+            "CMP_R rn=sp rm=sp\n MOV_R_COND rd=$a -> $dst rm=$a cond=ne",
+        ];
+        for steps in cases {
+            let copy = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n";
+            let rules = marked(
+                &model,
+                &format!("select replaced\n (copy $a)\n {steps}\n{copy}"),
+            );
+            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+            let text = files.remove("Rules.inc").unwrap();
+            let sp = names::register_of(&model, model.abi.registers.stack_pointer).unwrap();
+            let row = format!("{{{{false, 1}}, {{true, {sp}}}, {{false, 0}}}}");
+            assert!(text.contains(&row), "{steps}: no {row} in {text}");
         }
     }
 }
