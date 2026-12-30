@@ -10,7 +10,7 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 None is urgent.
 
-### Q272: four details of the changes from the practice run
+### Q272: four details of the changes from the practice run, and the words "nothing fits"
 
 **Waits for it:** the merge of [#70](https://github.com/jso8910/verified-backend/pull/70), which is needed before the next run with an LLM, from about 31 December. The run with only the search does not wait for it. The corrections that need no answer are made in the meantime.
 
@@ -32,5 +32,9 @@ The facts are from the code of #70. A reviewer ran the example of point 1.
    - **a) An error.** Otherwise it would not be clear whether a named optional entry is given out.
    - b) Only the required ones of the named entries are given out.
    - **Recommendation:** a.
+5. **What does "nothing fits" mean, now that the search also tries pairs?** This one blocks the merge of the search, so the run with only the search. You decided that it "only means that no single instruction does the same", and that the text says so, so that an agent still tries sequences. Later you decided that the search tries sequences of one and two instructions.
+   - **a) The text says what was really tried:** no sequence of one or two instructions, of those that the search compared, does the same. A longer one, or one with other constants, can still exist.
+   - b) The old text stays, and pairs are mentioned separately.
+   - **Recommendation:** a. The purpose is the same: an agent knows that it is worth trying more.
 
 The next one is Q273.

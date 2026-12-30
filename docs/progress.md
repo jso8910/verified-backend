@@ -142,7 +142,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q272](questions.md#q272-four-details-of-the-changes-from-the-practice-run) | The merge of #70, so the next run with an LLM. Not the run with only the search |
+| [Q272](questions.md#q272-four-details-of-the-changes-from-the-practice-run-and-the-words-nothing-fits) | Points 1 to 4: the merge of #70, so the next run with an LLM. Point 5: the merge of the search, so the run with only the search |
 
 ## 3. Instructions
 
