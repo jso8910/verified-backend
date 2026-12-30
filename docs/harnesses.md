@@ -571,6 +571,8 @@ On 30 December 2026, with the designer's permission (Q224). Haiku 5.5 with mediu
 | Wrong rules, proofs without an answer | None |
 | Reports, wishes for a missing helper, use of induction | None |
 
+**The code is almost as good as with the hand-written rules.** Both compilers are from the same version of the tool. The programs execute 3.9% more instructions (144 C programs) and 4.9% more (38 Embench programs), and are 4.1% and 5.0% larger. The worst one needs 15% more. Two limits: `toymin` has few instructions to choose from, and [the benchmarks do not support general claims yet](testing.md#benchmark-programs).
+
 **What the log shows:**
 
 - **42% of the tokens were not needed.** One agent wrote general rules for loads and stores, and they covered the frame entries of two other agents too. Both still wrote their own rules.
