@@ -118,7 +118,10 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None now.
+| Question | Blocks |
+|---|---|
+| [Q149](questions.md#q149-may--fstack-usage-lose-the-line-of-a-function), the line in `-fstack-usage` | Nothing, but it fits into #29 now |
+| [Q150](questions.md#q150-what-does-the-work-list-say-about-an-optional-entry-that-it-could-not-decide), optional entries that are not decided | Nothing |
 
 ## 3. Instructions
 
