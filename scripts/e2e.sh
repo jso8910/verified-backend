@@ -66,7 +66,7 @@ mc | required)
         export VB_ONLY_REQUIRED=1
     fi
     # shellcheck disable=SC2086 # one argument for each ISA
-    "$vb" generate "$targets" --rules tests/unproved-rules --allow-hand-written --allow-unproved "${only[@]}" $known
+    cargo run --quiet --package cli --example test-targets "$targets" "${only[@]}" $known
     scripts/build-llvm.sh --targets "$targets" "$build" \
         llvm-mc lld yaml2obj llvm-objdump clang llc
     scripts/fetch-embench.sh

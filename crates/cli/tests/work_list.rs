@@ -17,9 +17,7 @@ fn text(isa: &str) -> String {
 
 fn marked(model: &TargetModel, text: &str) -> RuleSet {
     let mut rules = RuleSet::parse(model, text).unwrap();
-    prover::mark(model, &mut rules, Duration::from_secs(60)).unwrap();
-    let is_late = |rule: &rules::Rule| rule.moves_sp == Some(StackPointer::Unknown);
-    assert!(!rules.rules.iter().any(is_late), "a mark took too long");
+    prover::mark_all(model, &mut rules, Duration::from_secs(60)).unwrap();
     rules
 }
 

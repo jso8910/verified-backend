@@ -1005,6 +1005,24 @@ fn a_mark_needs_an_answer() {
     let late = [StackPointer::May, StackPointer::Unknown].map(Some);
     assert_eq!(mark(&both, Duration::ZERO), Ok(late.to_vec()));
 
+    // `mark_all` does not accept that. It asks again, but only about what is missing.
+    let mark_all = |marks: [Option<StackPointer>; 2], limit| {
+        let mut set = RuleSet::parse(&model, &both).unwrap();
+        for (rule, mark) in set.rules.iter_mut().zip(marks) {
+            rule.moves_sp = mark;
+        }
+        prover::mark_all(&model, &mut set, limit)?;
+        Ok::<_, String>([0, 1].map(|index: usize| set.rules[index].moves_sp))
+    };
+    let may = [Some(StackPointer::May); 2];
+    let known = [StackPointer::MustNot, StackPointer::May].map(Some);
+    for missing in [late, [None; 2]] {
+        assert_eq!(mark_all(missing, LIMIT), Ok(may));
+        let error = mark_all(missing, Duration::ZERO).unwrap_err();
+        assert!(error.ends_with("within 0ns: is_equal"), "{error}");
+    }
+    assert_eq!(mark_all(known, Duration::ZERO), Ok(known));
+
     // If the prover cannot describe the rule, its result is never there.
     let (mut machine, abi) = toymin();
     let [old, a, b] = ["rd", "ra", "rb"].map(|field| read_register_field(field, 32));

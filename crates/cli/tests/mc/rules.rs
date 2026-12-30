@@ -1,11 +1,10 @@
 //! Compares how `Rules.cpp` treats constants with `crates/rules`
 //! for every rule of the target on border and random constants.
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, path::Path, sync::OnceLock};
 
 use cli::{rule_files::RuleSource, unseen::PUBLIC};
 use isa_spec::syntax::AsmInstruction;
 use model::TargetModel;
-use proofs::Allowed;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants};
 
@@ -16,17 +15,16 @@ use crate::{
 
 const RANDOM_PER_RULE: usize = 200;
 
-/// The rules that the target was generated with.
+/// The rules that the target was generated with. Asks the prover for missing answers only
+/// once, because all tests of this program are about one ISA.
 pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
-    let source = RuleSource {
-        directory: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/unproved-rules"),
-        // As in scripts/e2e.sh.
-        allowed: Allowed {
-            hand_written: true,
-            unproved: true,
-        },
-        only_required: only_required(),
-    };
+    static RULES: OnceLock<RuleSet> = OnceLock::new();
+    RULES.get_or_init(|| read_once(isa, model)).clone()
+}
+
+fn read_once(isa: &str, model: &TargetModel) -> RuleSet {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/unproved-rules");
+    let source = RuleSource::for_tests(&directory, only_required());
     let (set, _) = source
         .read(&PUBLIC, model)
         .unwrap_or_else(|error| panic!("{isa}: {error:#}"));

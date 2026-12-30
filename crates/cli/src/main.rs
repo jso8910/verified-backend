@@ -205,6 +205,7 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                     unproved,
                 },
                 only_required,
+                ask: None,
             };
             generate(scope, directory, Some(source), isas, question_limit)
         }

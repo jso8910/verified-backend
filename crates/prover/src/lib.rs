@@ -299,12 +299,39 @@ pub fn moves_sp(model: &TargetModel, rule: &Rule, answer: Option<&Answer>) -> St
 /// tried too. An answer that takes longer is [`StackPointer::Unknown`].
 pub fn mark(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(), String> {
     for rule in &mut set.rules {
-        let answer = stack_pointer(model, rule, None, limit);
-        let answer = answer.map_err(|error| format!("{}: {error}", rule.name))?;
-        let answer = answer.map(|(answer, _)| answer);
-        rule.moves_sp = Some(moves_sp(model, rule, answer.as_ref()));
+        mark_rule(model, rule, limit)?;
     }
     Ok(())
+}
+
+fn mark_rule(model: &TargetModel, rule: &mut Rule, limit: Duration) -> Result<(), String> {
+    // The prover would believe it, also that there is no answer.
+    rule.moves_sp = None;
+    let answer = stack_pointer(model, rule, None, limit);
+    let answer = answer.map_err(|error| format!("{}: {error}", rule.name))?;
+    let answer = answer.map(|(answer, _)| answer);
+    rule.moves_sp = Some(moves_sp(model, rule, answer.as_ref()));
+    Ok(())
+}
+
+/// For tests. Like [`mark`], but asks only about rules without an answer, and names those
+/// that still have none in an error. Otherwise the compiler would never put their results
+/// in the stack pointer, and the tests would check less without saying so.
+pub fn mark_all(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(), String> {
+    let has_none = |rule: &Rule| matches!(rule.moves_sp, None | Some(StackPointer::Unknown));
+    for rule in set.rules.iter_mut().filter(|rule| has_none(rule)) {
+        mark_rule(model, rule, limit)?;
+    }
+    let missing = set.rules.iter().filter(|rule| has_none(rule));
+    let missing: Vec<_> = missing.map(|rule| &*rule.name).collect();
+    match missing[..] {
+        [] => Ok(()),
+        _ => Err(format!(
+            "it is not known whether these results may be in the stack pointer, because the \
+             solver had no answer within {limit:?}: {}",
+            missing.join(", ")
+        )),
+    }
 }
 
 #[cfg(test)]

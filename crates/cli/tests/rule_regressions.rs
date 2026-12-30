@@ -15,7 +15,6 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rules::{
     Action, Operand, RuleSet,
     number::{Constants, Number, NumberOperator::*},
-    stack_pointer::StackPointer,
 };
 
 use random_number::{OPERATORS, binary, random_number};
@@ -242,9 +241,7 @@ fn fixture(model: &TargetModel) -> (RuleSet, Queries) {
 fn generate_rule_regression_target() -> anyhow::Result<()> {
     with_model(ISA, |model, machine_number| {
         let (mut set, _) = fixture(model);
-        prover::mark(model, &mut set, Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
-        let is_late = |rule: &rules::Rule| rule.moves_sp == Some(StackPointer::Unknown);
-        assert!(!set.rules.iter().any(is_late), "a mark took too long");
+        prover::mark_all(model, &mut set, Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
         let note = "UNPROVED: nothing has proved these rules. Use them only in tests.";
         let files = emit::emit(model, machine_number, Some(&set), note);
         let files = files.map_err(anyhow::Error::msg)?;

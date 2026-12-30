@@ -3,7 +3,15 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    time::Duration,
 };
+
+use cli::{
+    rule_files::{RuleSource, proofs_of, read_proofs},
+    unseen::PUBLIC,
+    with_model,
+};
+use rules::stack_pointer::StackPointer;
 
 const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
 
@@ -46,11 +54,59 @@ fn generate_all(name: &str, options: &[&str]) -> (Option<PathBuf>, String) {
 
 /// A new directory with these rules for toymin.
 fn write_rules(name: &str, text: &str) -> PathBuf {
+    write_rules_of("toymin", name, text)
+}
+
+fn write_rules_of(isa: &str, name: &str, text: &str) -> PathBuf {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
-    fs::write(directory.join("toymin.rules"), text).unwrap();
+    fs::write(directory.join(format!("{isa}.rules")), text).unwrap();
     directory
+}
+
+/// A generated compiler is tested with every permission for the stack pointer, also if
+/// the proofs are out of date. If the prover has no answer, the tests fail.
+#[test]
+fn tests_never_miss_an_answer() {
+    use StackPointer::{May, Unknown};
+    let isa = "arm7tdmi";
+    let rules = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n\n\
+                 select is_equal\n (eq $a $b)\n CMP_R rn=$a rm=$b\n \
+                 MOV_I rd=$zero imm=0\n MOV_I_COND rd=$zero -> $dst imm=1 cond=eq\n";
+    let directory = write_rules_of(isa, "missing-answers", rules);
+    let file = directory.join(isa).with_extension("rules");
+    let tests = RuleSource::for_tests(&directory, false);
+    with_model(isa, |model, _| {
+        let marks = |ask| {
+            let source = RuleSource { ask, ..tests };
+            let (set, _) = source.read(&PUBLIC, model)?;
+            let marks = set.rules.iter().map(|rule| rule.moves_sp.unwrap());
+            Ok::<_, anyhow::Error>(marks.collect::<Vec<_>>())
+        };
+        let check_missing = || {
+            // Like `vb generate`, which asks nobody.
+            assert_eq!(marks(None).unwrap(), [May, Unknown]);
+            assert_eq!(marks(tests.ask).unwrap(), [May, May]);
+            let error = marks(Some(Duration::ZERO)).unwrap_err().to_string();
+            assert!(error.ends_with(": is_equal"), "{error}");
+        };
+        assert!(tests.ask.is_some());
+        check_missing();
+
+        let file_name = file.to_str().unwrap();
+        run(&["prove", isa, file_name, "--seconds", "60"]).unwrap();
+        // Now nobody has to ask.
+        assert_eq!(marks(None).unwrap(), [May, May]);
+        assert_eq!(marks(Some(Duration::ZERO)).unwrap(), [May, May]);
+
+        let mut proofs = read_proofs(&PUBLIC, &file).unwrap().unwrap();
+        proofs.versions.prover = "0".repeat(64);
+        proofs.save(&proofs_of(&file)).unwrap();
+        check_missing();
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// From `vb prove` to the generated code. The tests of `crates/proofs` change
