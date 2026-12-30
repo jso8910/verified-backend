@@ -43,12 +43,38 @@ isa-testing = { git = "https://github.com/jso8910/isa-spec", rev = "04ac3ec66939
 unsafe_code = "forbid"
 
 # Z3 checks and program simulation are too slow without optimization.
+#
+# Debug information made up most of target/. A backtrace needs only file and line, and only of
+# our own code: this workspace and isa-spec. The names of functions are always there.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 # Tests run whole programs in the simulator, which is too slow without this.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
+
+[profile.dev.package.isa-abi]
+debug = "line-tables-only"
+
+[profile.dev.package.isa-arm]
+debug = "line-tables-only"
+
+[profile.dev.package.isa-lanai]
+debug = "line-tables-only"
+
+[profile.dev.package.isa-or1k]
+debug = "line-tables-only"
+
+[profile.dev.package.isa-riscv]
+debug = "line-tables-only"
+
+[profile.dev.package.isa-spec]
+debug = "line-tables-only"
+
+[profile.dev.package.isa-testing]
+debug = "line-tables-only"
 
 [profile.dev.package.sim]
 opt-level = 2
