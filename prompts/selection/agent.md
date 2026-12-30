@@ -67,6 +67,7 @@ All values have 32 bits. The last column says when an operation is undefined:
 - **Order of operands.** The compiler also tries `(add $b $a)` for `(add $a $b)`, and `a > b` for `b < a`. One rule is enough for both.
 - **Changed flags.** If an instruction also changes flags or other registers, the tool knows it, and you do not have to write it. A rule can read a flag only after one of its own instructions wrote it.
 - **Copies.** If an instruction overwrites a value that is still needed, the compiler copies the value first. For this, some rule must copy the register without changing anything else, not even flags. If it is missing, the submission is refused and says so. You can add that rule in the same submission.
+- **Warnings.** An answer can warn that a rule is never used, because another one always comes first. That is no error, but the rule is useless. Remove it.
 - **Comparisons.** A comparison or a `select` without a rule becomes a branch. That is correct, but slower.
 
 ## Limits
@@ -102,14 +103,10 @@ select symbol
   ORI rd=$dst ra=$high imm=reloc("%lo", @s)
 ```
 
-A load, and the same with an offset:
+A load with an offset. `(add $a #c)` also matches an address without an addition, with `c` = 0. So this one rule is enough, if the operand can be 0:
 
 ```
 select load32
-  (load32 $a)
-  LW rd=$dst imm=0 ra=$a
-
-select load32_offset
   (load32 (add $a #c))
   LW rd=$dst imm=c ra=$a
 ```

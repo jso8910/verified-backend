@@ -160,6 +160,8 @@ The compiler also makes some of these operations itself. For example, stack fram
 
 Numbers are 64 bits wide while they are calculated. Constants start sign-extended. An operand receives the result modulo 2^32.
 
+Calculations and conditions can use `+`, `-`, `*`, `&`, `|`, `^`, `~`, `<<`, `>>`, which keeps the sign, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||` and parentheses. Numbers can be decimal or hexadecimal, such as `-0x8000`. Comparisons are signed, and give 1 or 0. `&`, `|` and `^` bind more tightly than comparisons. `zext(c, 16)` and `sext(c, 16)` extend the lowest 16 bits of `c` with zeros or with copies of the highest one.
+
 ### What the tool works out itself
 
 - **Ranges.** A rule applies only if every number fits its operand and the ISA allows the instruction. No condition is needed for that. Nor does it apply where the condition or a number of an operand shifts by less than 0 or more than 63.

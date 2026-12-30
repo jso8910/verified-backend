@@ -83,28 +83,32 @@ pub fn prompt_for(
     })
 }
 
-/// The instructions, with the tables of `docs/rules.md`, so that agents and people read
+/// The instructions, with parts of `docs/rules.md`, so that agents and people read
 /// the same.
 fn system() -> Result<String, String> {
     fill(
         include_str!("../../../prompts/selection/agent.md"),
         &[
-            ("patterns", table("Patterns")?),
-            ("operations", table("Operations")?),
-            ("instructions", table("Instructions")?),
+            ("patterns", section("Patterns")?),
+            ("operations", operations()?),
+            ("instructions", section("Instructions")?),
         ],
     )
 }
 
-/// The table below this heading of `docs/rules.md`.
-fn table(heading: &str) -> Result<&'static str, String> {
-    let find = || {
-        let (_, section) = RULES.split_once(&format!("\n### {heading}\n"))?;
-        let section = section.split("\n### ").next()?;
-        let table = &section[section.find("\n|")? + 1..];
-        Some(table.split("\n\n").next()?.trim_end())
-    };
-    find().ok_or_else(|| format!("docs/rules.md has no table below {heading}"))
+/// What `docs/rules.md` says below this heading.
+fn section(heading: &str) -> Result<&'static str, String> {
+    let section = RULES.split_once(&format!("\n### {heading}\n"));
+    let section = section.and_then(|(_, rest)| rest.split("\n### ").next());
+    let section = section.ok_or_else(|| format!("docs/rules.md has no heading {heading}"))?;
+    Ok(section.trim())
+}
+
+/// Only the table of the operations. The text around it is about LLVM.
+fn operations() -> Result<&'static str, String> {
+    let section = section("Operations")?;
+    let table = section.split("\n\n").find(|part| part.starts_with('|'));
+    table.ok_or_else(|| "docs/rules.md has no table of operations".into())
 }
 
 fn tools() -> Result<String, String> {
@@ -171,6 +175,8 @@ mod tests {
             "| `(value #c)` |",
             "| `(branch $c @l)` |",
             "| `pool(c)`",
+            "#(c + 1)",
+            "zext(c, 16)",
         ] {
             assert!(system.contains(part), "{part}");
         }
