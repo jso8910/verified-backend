@@ -81,7 +81,7 @@ All values have 32 bits. The last column says when an operation is undefined:
 
 ## What the tool does by itself
 
-- **Ranges.** A rule applies only if every number fits its operand. So you need no condition for the range of a constant. Several rules for the same operation are normal. Of those that apply, the compiler takes the one with the largest pattern, then the most specific one, then `select` before `rewrite`, then the shortest code, then the oldest.
+- **Ranges.** A rule applies only if every number fits its operand. So you need no condition for the range of a constant. Several rules for the same operation are normal. Of those that apply, the compiler takes the one with the largest pattern, then the most specific one, then `select` before `rewrite`. After that, it takes the one with the fewest cycles, then the fewest additional registers, then the fewest bytes, then the fewest changed flags, then the oldest.
 - **Order of operands.** The compiler also tries `(add $b $a)` for `(add $a $b)`, and `a > b` for `b < a`. One rule is enough for both.
 - **Changed flags.** If an instruction also changes flags or other registers, the tool knows it, and you do not have to write it.
 - **Copies.** If an instruction overwrites a value that is still needed, the compiler copies the value first. For this, some rule must copy the register without changing anything else, not even flags. If it is missing, the submission is refused and says so. You can add that rule in the same submission.
