@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence`, `compile` and the search that runs first are not. No LLM has used it yet. The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence`, `compile` and the search that runs first are not. An LLM has used it once, in [the practice run](#the-practice-run). The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -382,7 +382,8 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 
 - **Where:** in a second argument of `submit_rule`, as `proof RULE` blocks. The format of rule files stays as it is. Expressions are written as in [rules](rules.md).
 - **The words** are `fact`, `if`, `use`, `unknown`, `case`, `then` for a step in between, and `with` for bits or whole numbers.
-- **What a step can name:** the operands of the pattern, values between two instructions such as `$t`, and the result `$dst`. Flags, memory between two instructions, and numbers without 32 bits are not possible at first. The answer then names what is missing.
+- **What a step can name:** the operands of the pattern, values between two instructions such as `$t`, the result `$dst`, and also `sp` before the rule and registers that never change, such as RISC-V's `x0` (30 December 2026, Q264, passed on by vb-advisor). Flags, memory, and numbers without 32 bits are not possible at first. That includes memory from before the rule (Q261). The answer then names what is missing.
+- **The built-in facts about division** have the fixed names `divide-unsigned` and `divide-signed`, so that `use` can name them for other values (30 December 2026, Q260, passed on by vb-advisor). An agent's own fact cannot have such a name. The prompt lists them with their text.
 - **A division by 0 or a shift by 32** means the value that the evaluator calculates. So every expression has a value, and a step can never prove too much. The instructions tell agents about it.
 - **An unknown value** replaces a part of an expression wherever the solver shows that it is equal.
 - **Cases** must cover everything, and the tool proves that. `case else` stands for all others.
