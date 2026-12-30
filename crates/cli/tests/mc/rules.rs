@@ -7,7 +7,10 @@ use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants, select::operand_value};
 
-use crate::tools::{Tools, decode};
+use crate::{
+    calculations,
+    tools::{Tools, decode},
+};
 
 const RANDOM_PER_RULE: usize = 200;
 
@@ -70,9 +73,24 @@ pub fn count_uses(
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
+    compare(&read(isa, model), model, tools);
+    if isa == calculations::ISA {
+        // The hand-written rules use only some of the operators, and an LLM can use
+        // all of them. e2e.sh generates the target with these rules too.
+        let text = calculations::random_rules(model);
+        for (symbol, _) in rules::number::PRECEDENCE.iter().copied().flatten() {
+            assert!(
+                text.contains(&format!(" {symbol} ")),
+                "no rule has {symbol}"
+            );
+        }
+        compare(&RuleSet::parse(model, &text).unwrap(), model, tools);
+    }
+}
+
+fn compare(set: &RuleSet, model: &TargetModel, tools: &Tools) {
     let unreachable_ll =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codegen/unreachable.ll");
-    let set = read(isa, model);
 
     let borders = border_constants();
     let mut rng = StdRng::seed_from_u64(15);
@@ -127,6 +145,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         model.names.triple,
         query_file.display()
     );
+    assert!(applied_count > 0 && applied_count < expected.len());
     let run = tools.llc(&[&flag, "-o", "-"], &unreachable_ll);
     run.succeeded();
 

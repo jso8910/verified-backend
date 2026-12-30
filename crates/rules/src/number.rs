@@ -49,7 +49,7 @@ pub enum NumberOperator {
 
 /// Operators by precedence, from the loosest. Unlike in C, `&`, `|` and `^` bind
 /// more tightly than comparisons.
-pub(crate) const PRECEDENCE: [&[(&str, NumberOperator)]; 8] = {
+pub const PRECEDENCE: [&[(&str, NumberOperator)]; 8] = {
     use NumberOperator::*;
     [
         &[("||", Either)],

@@ -52,8 +52,13 @@ mc)
         exit 1
     }
     targets=target/llvm-targets
+    # Rules that only the test of Rules.cpp uses, with random calculations.
+    rules=target/llvm-rules
+    rm -rf "$rules"
+    cp -r tests/unproved-rules "$rules"
+    cargo run --quiet --package cli --example random-rules >>"$rules/toymin.rules"
     # shellcheck disable=SC2086 # one argument for each ISA
-    "$vb" generate "$targets" --rules tests/unproved-rules --allow-unproved $known
+    "$vb" generate "$targets" --rules "$rules" --allow-unproved $known
     build=${VB_BUILD:-$(basename "$PWD")}
     scripts/build-llvm.sh --targets "$targets" "$build" \
         llvm-mc lld yaml2obj llvm-objdump clang llc

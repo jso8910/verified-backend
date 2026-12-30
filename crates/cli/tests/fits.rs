@@ -1,5 +1,8 @@
 //! What an operand can hold must be the same for known constants, which the
 //! compiler and the tester use, and for unknown ones, which the solver sees.
+#[path = "common/calculations.rs"]
+mod calculations;
+
 use std::{collections::HashMap, time::Duration};
 
 use cli::{targets, with_model};
@@ -25,7 +28,7 @@ use rules::{
     select::operand_value,
 };
 
-const NAMES: [&str; 2] = ["high", "low"];
+use calculations::{NAMES, random_number};
 
 /// The values of the constants, as expressions and in a state.
 fn unknowns() -> Unknowns {
@@ -165,50 +168,6 @@ fn known_and_unknown_constants_agree() {
         "Names by name",
     ] {
         assert!(counts[kind].iter().all(|count| *count > 20), "{kind}");
-    }
-}
-
-const OPERATORS: [NumberOperator; 16] = {
-    use NumberOperator::*;
-    [
-        Add,
-        Subtract,
-        Multiply,
-        And,
-        Or,
-        Xor,
-        ShiftLeft,
-        ShiftRight,
-        Equal,
-        NotEqual,
-        Less,
-        LessEqual,
-        Greater,
-        GreaterEqual,
-        Both,
-        Either,
-    ]
-};
-
-fn random_number(rng: &mut StdRng, depth: usize) -> Number {
-    let small = [0, 1, -1, 3, 31, 63, 64, 1 << 40];
-    let number = |rng: &mut _| Box::new(random_number(rng, depth - 1));
-    match rng.random_range(0..8) {
-        _ if depth == 0 => match rng.random_range(0..3) {
-            2 => Number::Literal(small[rng.random_range(0..small.len())]),
-            index => Number::Constant(NAMES[index].into()),
-        },
-        0 => Number::Negate(number(rng)),
-        1 => Number::Not(number(rng)),
-        2 => Number::Extend {
-            signed: rng.random(),
-            bits: rng.random_range(1..=64),
-            number: number(rng),
-        },
-        _ => {
-            let operator = OPERATORS[rng.random_range(0..OPERATORS.len())];
-            Number::Binary(operator, number(rng), number(rng))
-        }
     }
 }
 

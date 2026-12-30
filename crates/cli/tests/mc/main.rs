@@ -2,6 +2,8 @@
 //! built from it. `scripts/e2e.sh ISA mc` builds them and runs this.
 mod assembler;
 mod branches;
+#[path = "../common/calculations.rs"]
+mod calculations;
 mod calls;
 mod clang;
 mod codegen;
