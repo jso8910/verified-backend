@@ -157,10 +157,30 @@ An idea of the designer from 29 December 2026, for the plan of this step. Not de
 | Filling in constants | None beyond the search for instructions, which needs it too |
 | Testing and proving | None, if the prover takes `combine` rules, which this step needs anyway |
 | Comparing costs | None beyond [the costs of `combine` rules](decisions.md#costs-before-the-proof) |
-| Constants that depend on each other, such as all `2^a + 2^b` | Medium: the search finds single examples, and the agent or the tool must find the general condition |
+| A general condition, such as all `2^a + 2^b` | Small if the agent writes it, large if the search does: see below |
 | Tests and the tool's description | Small |
 
-**Recommendation:** build it as a second kind of candidate in `search_sequence`, without a tool of its own, after a measurement shows that the visible programs have enough such places. First only fixed patterns with open constants, and up to three operations.
+**Who finds the general condition?** The search finds single examples, such as `x * 10` and `x * 12`. The rule should hold for all constants of this kind.
+
+| | The agent generalizes (the designer's idea) | The search generalizes by itself |
+|---|---|---|
+| New work in the tool | Hardly any: the answer lists examples, and constants for which the search found nothing | A second search, over conditions and formulas for the constants |
+| Which conditions are possible | Whatever [the rule format](rules.md) can say | Only the forms that somebody built in |
+| Cost for each rule | Tokens, and an attempt or more | Time of the processor, no tokens |
+| A condition that allows too much | The proof fails, with a counterexample | The same |
+| A condition that allows too little | Right, but nobody notices, unless the tool checks which of its examples the rule covers | The same check decides it |
+| Without an LLM | Nothing general is found | Works, so it would also show what the LLM adds |
+
+**The proof is the difficult part in both cases.** Tried on 29 December 2026 on RV32IM, with a `rewrite` rule for all sums of two powers of two, and 20 seconds for the solver:
+- The rule for the single constant 10 is proved in 0.03 seconds.
+- A general rule with a condition that allows too much is refused at once, with a counterexample.
+- **The right general rule is not decided in 20 seconds.** A multiplication by an unknown constant is hard for the solver.
+- There are only 496 such constants. So the tool could prove a rule for each constant that its condition allows, if these are few. At 0.03 seconds each, this would take about 15 seconds. [Intermediate steps](harnesses.md#intermediate-steps) may help too. Neither has been tried, and proving each constant would be a new decision about the prover.
+- The rule format has no way to say "the position of the highest bit". The tried rule calculates it from comparisons, which is hard to read.
+
+**Recommendation:** build it as a second kind of candidate in `search_sequence`, without a tool of its own. First only fixed patterns with open constants, and up to three operations. The agent generalizes, and the tool shows which of its examples a rule covers. A search that generalizes is only worth it if agents often fail at this.
+
+**First, a measurement** (agreed on 29 December 2026): how often the visible programs have such places, with a few hand-written rules. This stays a proposal until the designer has seen the numbers.
 
 **Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
 
