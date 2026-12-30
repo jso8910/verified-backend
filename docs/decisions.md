@@ -872,6 +872,8 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 29 December 2026, 14:50 to 15:00 | The first reviewer, and perhaps every agent that was active | The designer's report of the row above, with the feature, was among the messages that are copied to agents when they start or continue. The reviewer also found a detail in this log with a search for something else. It read nothing further, and told the coordinator at once. The details moved to [the page behind the warning](unseen-isa/exceptions.md). | No |
 | 29 December 2026, reported at 17:46 | The agent for the work list | It confirms the row about 14:50 to 15:00: a copied message showed it one detail. It says that it ignored it and used it nowhere. | No |
 | 30 December 2026, 5:53 | The coordinator | Searched the protected folder for the text of the warning, against the rule for searches. The output was discarded, so it saw no line, no file name and no detail. | No |
+| 30 December 2026, reported at 11:18 | The agent for the attacks on the harness | A search for unusual characters left out only the protected folder in docs/, and printed three file names from the folder with the tests of the protection. It opened none of them, and saw no contents. | No |
+| 30 December 2026, 11:20 | The coordinator | A list of all rule files printed the names of three files from the same folder with the tests of the protection, against the rule for searches. It opened none of them. | No |
 
 ## Stand-in rules †
 

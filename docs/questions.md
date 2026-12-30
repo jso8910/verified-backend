@@ -8,6 +8,14 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-None at the moment.
+### Q249: how large may one rule be?
 
-The next one is Q249.
+**Waits for it:** nothing now. It is needed before the first full run with an LLM.
+
+A submission may have 64 KiB in one single rule. The time limit of a proof only counts from the first question to the solver on. The work before that has no limit: a rule with 800 instructions took 19 seconds, and one with 1,800 more than 60, with a limit of 5 seconds. So one agent can keep a processor busy for a long time. The name of a rule can have about 60,000 characters. Source: measured by the author of the attacks on `toymin`. The largest hand-written rule has 10 instructions, and the longest name 48 characters.
+
+**Options:** (a) at most 50 instructions in one rule, and at most 100 characters in its name, checked when a rule file is read. (b) The time limit also covers the work before the solver, and names stay as they are. (c) Both.
+
+**Recommendation:** a. It is simple, and gives an agent a clear error. The numbers are a guess, far above every hand-written rule.
+
+The next one is Q250.
