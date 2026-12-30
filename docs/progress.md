@@ -37,7 +37,7 @@ The most important rules in short. Each link has the designer's own words.
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
 | 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** `mc` passes on all eight ISAs, together with 10 and #34 | – |
 | 3 | [Undefined values](decisions.md#undefined-values), [#36](https://github.com/jso8910/verified-backend/pull/36) | **Merged,** with the fixes for [values that are used twice](decisions.md#one-value-one-calculation) and for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector). `mc` passes on OpenRISC, ARM and toyshort, and runs on main for the other five ISAs | – |
-| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Merged.** `mc` passed on OpenRISC, ARM, toyshort and Lanai. On main, it still runs for RV32IM and the other three toy ISAs, and then the other 16 random sets of rules | – |
+| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Merged.** `mc` passed on OpenRISC, ARM, toyshort and Lanai. On main, it passed on the other four too, and so did the other 16 random sets of rules | – |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Built, and joined with 4** (`stack-pointer`). It also corrects three [mistakes of the prover](trust.md#5-known-gaps-today). All 619 hand-written rules that were proved before still are. A review of the corrections is running. A new test with every choice of registers found a fourth mistake | The corrections, their review, and the final tests |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | **Built** on an older state of 5 (`narrow-conditions`). It has to be joined with 5 | 5 |
 | 7 | [Stored proofs](decisions.md#stored-proofs), then a proposal for the default time limit | **Being built** (`stored-proofs`), on top of 5 and 8 | 5 and 8 for its merge |
@@ -1018,6 +1018,7 @@ Committed directly to main:
   - **Review:** two, by agents that wrote none of it. The first one's points were corrected. The second one found no wrong list and no wrong code, but a limit of the solver could be hidden in the list. This is corrected.
   - **Tests:** `cargo test` passes on the merged code (258). `mc` passes on OpenRISC, ARM and toyshort. The list and the compiler agree for 8 random sets of rules. Tests notice 7 of 7 deliberate mistakes.
   - **Still running on main:** `mc` on the other five ISAs, and 16 more random sets.
+  - **Finished on main on 30 December 2026:** `mc` passed on the other five ISAs, and the list and the compiler agree for the 16 other random sets. On toyflags, Clang first needed more than 120 seconds for one file while the computer was very busy (`long_branch.c` at `-O0`). The test passed when it ran again.
 - 29 December 2026: [#40](https://github.com/jso8910/verified-backend/pull/40), `933f0d8`. Tests for calculations and opposite branches in the generated C++, written by a Codex agent. They change no code of the tool.
   - **Tests:** the new stage `scripts/e2e.sh toyshort rules` passes, and fails with each of the two deliberate mistakes. The check whose code moved passes on OpenRISC, ARM and toyshort.
 
