@@ -578,8 +578,12 @@ impl Wants<'_> {
             |base, offset| Tree::operation(ADD, [Tree::Value(Register::Physical(base)), offset]);
 
         // `adjustStack` takes several steps if there is no other way.
+        // If a call pushes less than the alignment, one step makes up for it.
         let alignment = i64::from(abi.stack_alignment);
-        for step in [-alignment, alignment] {
+        let pushed = i64::from(abi.registers.return_address.pushed_bytes());
+        let rest = (-pushed).rem_euclid(alignment);
+        let steps = [alignment, rest].into_iter().filter(|step| *step != 0);
+        for step in steps.flat_map(|step| [-step, step]) {
             let task = Task {
                 text: format!("by {step}"),
                 tree: at(sp, Tree::Constant(Number::Literal(step))),

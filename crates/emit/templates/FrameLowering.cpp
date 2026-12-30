@@ -59,10 +59,18 @@ void adjustStack(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
   MBB.erase(IsFirst ? MBB.begin() : std::next(Before), I);
   int64_t Sign = Amount < 0 ? -1 : 1;
   int64_t Rest = Sign * Amount;
+  // After a call that pushed something, the first step of the prologue aligns SP,
+  // and the last step of the epilogue undoes this. In between, SP stays aligned.
+  int64_t Unaligned = Rest % StackAlignment;
+  Rest -= Unaligned;
+  auto IsAligning = [&] {
+    return Unaligned == 0 || Adjust(Sign * Unaligned, {});
+  };
+  bool Fits = Sign > 0 || IsAligning();
   for (int64_t Step = PowerOf2Ceil(Rest); Step >= StackAlignment; Step /= 2)
     while (Rest >= Step && Adjust(Sign * Step, {}))
       Rest -= Step;
-  if (Rest != 0)
+  if (!Fits || Rest != 0 || (Sign > 0 && !IsAligning()))
     fail("no rule can move the stack pointer without another register",
          *MBB.getParent());
 }

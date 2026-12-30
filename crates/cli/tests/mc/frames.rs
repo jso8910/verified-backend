@@ -946,8 +946,8 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
 /// Frames from LLVM IR, with each register allocator. Rules for large constants
 /// must work for the stack pointer, which is the operand and the result. ARM has
 /// two for the smaller ones that must not be used there.
-fn check_large_frames(tester: &Tester, tools: &Tools) {
-    for words in [6_001, 10_001, 25_001] {
+fn check_large_frames(tools: &Tools) {
+    for words in [6_000, 6_001, 10_001, 25_001] {
         let ir = format!(
             "
             define i32 @large(i32 %a, i32 %b) {{
@@ -972,6 +972,34 @@ fn check_large_frames(tester: &Tester, tools: &Tools) {
             assert_eq!(results[0], 42, "{words} words, {allocator:?}");
         }
     }
+}
+
+/// A large frame while every register is in use, so that only rules without another
+/// register can move the stack pointer. On Lanai, a call pushes 4 bytes, and the stack
+/// is aligned to 8. The simulator checks the alignment after each instruction.
+fn check_steps_without_registers(tester: &Tester, tools: &Tools) {
+    let registers = &tester.allocatable;
+    let used = registers
+        .iter()
+        .map(|register| format!("implicit {register}"));
+    let used = used.collect::<Vec<_>>().join(", ");
+    let text = return_mir(tester.model);
+    let separator = if text.contains(' ') { "," } else { "" };
+    let sizes = [100_000, 100_004, 100_008, 100_012];
+    let mut source = String::new();
+    for size in sizes {
+        let body = format!("    {text}{separator} {used}\n");
+        let mir = tester.text(&format!("full{size}"), &[(size, 4)], 0, false, false, &body);
+        let live = tester.arguments.join(", ");
+        source += &mir.replacen(&live, &registers.join(", "), 1);
+    }
+    let program = compile(tools, "no-registers.mir", &source, &FROM_FRAMES, &[]);
+    for size in sizes {
+        // This also checks that the function restores the stack pointer.
+        let mut caller = program.caller().with_interrupts();
+        call(&program, &mut caller, &format!("full{size}"), &[7]);
+    }
+    println!("large frames work without a free register");
 }
 
 /// The simulator finds a stack pointer that is not aligned. Here it runs functions
@@ -1684,7 +1712,8 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_distinct(isa, model, tools);
     check_small_frames(&tester, tools);
     check_stack_pointer(isa, &tester, tools);
-    check_large_frames(&tester, tools);
+    check_large_frames(tools);
+    check_steps_without_registers(&tester, tools);
     check_no_renaming(tools);
     check_steps(isa, model, tools);
 }
