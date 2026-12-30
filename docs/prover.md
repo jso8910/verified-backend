@@ -217,8 +217,9 @@ The solver gets every question with bits first. If their time is over, it gets t
 - **[Both questions about a rule](#the-stack-pointer-between-two-instructions) get the second attempt,** each with a limit of its own. An open claim is about the same registers, conditions and undefined values as with bits. A test lets bits run again in place of whole numbers, and gets the same answers. On 30 December 2026, the same was tried once on all 636 hand-written rules, for both questions and with 20 seconds: 656 of 673 answers were the same. The other 17 are multiplications and divisions, which stay unknown without names for products.
 - A caller of `solve_with` or `decide` can choose one method. Then only that one is used. `vb prove` never does this.
 - The evaluator replays an example from whole numbers like every other one.
+- If it finds nothing wrong for the solver's own example, in the claim or in the rule, that is [a contradiction](#comparing-random-inputs-with-the-solver).
 
-The harness does not keep this yet. Its log has one time for each proof, and neither the log nor an answer names the method. Whether agents may see it is an open question (Q215).
+**An agent never sees the method or a time** ([decided](decisions.md#details-of-the-selection-harness)). Only [the log of a run](harnesses.md#the-state-of-a-run) has the method and both times. So `Unknown` has two texts: `reason` for people, with the limit and the operation that whole numbers do not know, and `for_agents`, which only says that the time was not enough or that the solver gave up.
 
 `vb prove` shows which method worked, and how long each took:
 
@@ -290,6 +291,7 @@ A prover that accepts a wrong rule is worse than none, so most tests use wrong r
 | Test | What it checks |
 |---|---|
 | `cargo test -p rules --test proofs` | At least one wrong rule for each row of [the table above](#what-needs-care), for each way in which an undefined result spreads, and for each kind of thing that a rule may not change. The random tester and the prover must agree about each. Also the facts that `Rules.cpp` uses and no rule mentions. |
+| `cargo test -p rules --test choices` | [Every choice of registers](register-choices.md#every-choice-of-registers) for short rules of a tiny ISA. What the prover calls proved must be right for all of them. |
 | `cargo test -p prover` | [The fact about division](#the-fact-about-division) is proved, and the same proofs find an example for each of nine wrong ones. [Whole numbers](#whole-numbers) give the value of the evaluator for every operation: all pairs of values up to 5 bits, and random and extreme ones with 32, 64, 127 and 128. The same holds for the lowest bits and zeros in front. AND, OR and NOT get all values of one bit. 1000 random claims with 2 bits get the answer that trying all states gives. Claims that are only true without wrapping around, such as `a < a + 1`, have an example. For each operation, a claim is proved exactly up to the last number for which it holds, for example `a < a + 2^31` for every `a` below 2^31, and `a / b <= a` for every `b` but 0. With one number more, there is an example. Every other operation is refused, also the smallest number divided by -1 and shifts by the width or more. If a claim is too hard for both, bits and whole numbers each get their own limit. |
 | `cargo test -p rules --test proofs remainders` | Rules like `remu` and `rems` are proved, and 46 wrong ones are not: another operand, another division, the other sign, a remainder with the sign of the divisor, a sum instead of a difference, and a divisor that can be 0. 8 of them are wrong for a single number, and there "unknown" is right too. |
 | `cargo test -p rules --test proofs whole_numbers` | A rule that bits cannot prove in time is proved with whole numbers. A chosen method is the only one. Whole numbers find an example for each of three wrong rules, two of which are only wrong if a product wraps around. Four rules, with numbers and with the result of a comparison, are proved, and a wrong version of each is not. |
@@ -310,6 +312,8 @@ In these tests, the random tester and the solver always both run, and `both` in 
 - the tester cannot run a rule that the solver calls proved.
 
 If a rule applied to none or nearly none of the inputs, that is an answer of its own, and agrees with everything else that the solver says.
+
+The same holds outside of these tests if the solver calls a rule wrong and the evaluator finds nothing wrong for the solver's own example. The answer is then an error with the example, which `is_contradiction` recognizes, and [a run stops](harnesses.md#the-state-of-a-run).
 
 **Then stop all other work and tell the designer.** Either the prover or the tester has a mistake. Find out which one, but [change neither before the designer answers](decisions.md#random-inputs-and-the-prover).
 

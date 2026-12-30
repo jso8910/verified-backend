@@ -12,12 +12,12 @@
 //! way to prove anything about sequences.
 use std::{
     collections::{BTreeMap, HashMap},
-    ptr, slice,
+    fmt, ptr, slice,
     time::{Duration, Instant},
 };
 
 use isa_spec::{
-    claim::{Answer, Claim, Defined, Definition, Example, Reason, Unknown},
+    claim::{Answer, Claim, ClaimError, Defined, Definition, Example, Reason, Unknown},
     evaluator::{EvalError, ReadState},
     instruction_semantics::{
         Effect, Expr, bool_const, concat, constant, equal, extract, read_memory, read_register,
@@ -155,6 +155,7 @@ impl<'a> Semantics<'a> {
             limit,
             &nothing_more,
         )
+        .map_err(|error| error.to_string())
     }
 
     /// Like [`Self::prove`], with help for the solver.
@@ -175,8 +176,8 @@ impl<'a> Semantics<'a> {
         facts: &[Expr],
         conclusion: &Expr,
         limit: Duration,
-        otherwise: &dyn Fn(&Claim) -> Result<Option<Answer>, String>,
-    ) -> Result<Verdict, String> {
+        otherwise: &dyn Fn(&Claim) -> Result<Option<Answer>, NoVerdict>,
+    ) -> Result<Verdict, NoVerdict> {
         let deadline = Instant::now().checked_add(limit);
         let mut sources = sequences.iter();
         if !sources.all(|s| ptr::eq(s.semantics.model, self.model)) {
@@ -244,7 +245,9 @@ impl<'a> Semantics<'a> {
                         conclusion,
                         data_endianness: self.model.machine.data_endianness,
                     };
-                    claim.check(limit).map_err(|error| error.to_string())
+                    claim
+                        .check(limit)
+                        .map_err(|error| NoVerdict::new(&claim, error))
                 };
             let check = |definitions: &[Definition], conclusion: &Expr, limit| {
                 ask(definitions, assumptions, conclusion, limit)
@@ -953,6 +956,50 @@ impl Sequence<'_> {
     }
 }
 
+/// Why [`Semantics::prove_with`] has no verdict, not even that the solver does not know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoVerdict {
+    /// The solver has an example against the claim, and the evaluator says that the claim
+    /// holds for it. So one of them has a mistake.
+    NothingWrong(String),
+    Error(String),
+}
+
+impl NoVerdict {
+    /// What an error of [`Claim::check`] means for this claim.
+    ///
+    /// `Disagreement` also stands for an example that has no value for a register, and for
+    /// one that the evaluator cannot calculate. Only its text tells them apart: `isa-spec`
+    /// writes the condition, its value and the example. A new version can change this, and
+    /// the first case would then be a normal error.
+    fn new(claim: &Claim, error: ClaimError) -> Self {
+        let text = error.to_string();
+        let ClaimError::Disagreement(what) = error else {
+            return Self::Error(text);
+        };
+        // The claim also holds where an assumption is false.
+        let assumptions = claim.assumptions.iter().map(|expr| (expr, 0));
+        let mut holds = assumptions.chain([(claim.conclusion, 1)]);
+        match holds.any(|(expr, value)| what.starts_with(&format!("{expr:?} is {value} in "))) {
+            true => Self::NothingWrong(text),
+            false => Self::Error(text),
+        }
+    }
+}
+
+impl From<&str> for NoVerdict {
+    fn from(error: &str) -> Self {
+        Self::Error(error.into())
+    }
+}
+
+impl fmt::Display for NoVerdict {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (Self::NothingWrong(text) | Self::Error(text)) = self;
+        f.write_str(text)
+    }
+}
+
 /// The reason with the whole limit, and not only what one question got of it.
 pub fn with_limit(reason: Unknown, limit: Duration) -> Unknown {
     let whole = |reason| match reason {
@@ -1058,6 +1105,34 @@ mod tests {
 
     use super::*;
     use crate::context::visit;
+
+    /// The texts are those of `replay` and `add_inputs` in `isa-spec`.
+    #[test]
+    fn only_a_claim_that_holds_has_nothing_wrong() {
+        let [a, b] = [1, 2].map(|number| read_register(constant(number, 5), 32));
+        let (assumption, conclusion) = (equal(a.clone(), b.clone()), equal(a.clone(), b));
+        let claim = Claim {
+            definitions: &[],
+            assumptions: &[negate(assumption.clone())],
+            conclusion: &conclusion,
+            data_endianness: isa_spec::machine::Endianness::Little,
+        };
+        let example = Example::default();
+        let assumption = &claim.assumptions[0];
+        for (what, holds) in [
+            (format!("{conclusion:?} is 1 in {example:?}"), true),
+            (format!("{assumption:?} is 0 in {example:?}"), true),
+            (format!("{conclusion:?} is 0 in {example:?}"), false),
+            (format!("Z3 has no value for {a:?}"), false),
+            (format!("a register is not there in {example:?}"), false),
+        ] {
+            let error = NoVerdict::new(&claim, ClaimError::Disagreement(what.clone()));
+            assert_eq!(matches!(error, NoVerdict::NothingWrong(_)), holds, "{what}");
+            assert!(error.to_string().contains(&what), "{error}");
+        }
+        let error = NoVerdict::new(&claim, ClaimError::Ambiguous("text".into()));
+        assert_eq!(error, NoVerdict::Error("text".into()));
+    }
 
     /// RV32IM has no such instruction, so the effects are made up. The flag is
     /// numbered like the general registers, and the operand cannot name it.

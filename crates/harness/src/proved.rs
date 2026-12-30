@@ -14,14 +14,15 @@
 //!
 //! Whether a change is allowed or useful is decided elsewhere.
 use std::{
+    collections::BTreeSet,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use model::TargetModel;
-use prover::Answer;
+use prover::{Answer, Open, Times};
 use rules::{
     Rule, RuleSet,
     test::{About, Failure, Inputs},
@@ -30,7 +31,7 @@ use rules::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    log::{Contradiction, Event, Line, Log},
+    log::{Contradiction, Event, Line, Log, MovesSp, Proof, Questions, Solver, StackPointer},
     review::{no_list, waiting},
     run::Settings,
 };
@@ -44,7 +45,7 @@ pub struct Marked<'m> {
     /// With [`Rule::moves_sp`].
     rule: Rule,
     /// `None` if there was nothing to ask.
-    stack_pointer: Option<Answer>,
+    stack_pointer: Option<(Answer, Times)>,
 }
 
 impl<'m> Marked<'m> {
@@ -52,22 +53,22 @@ impl<'m> Marked<'m> {
     /// in time, the rule counts as one that may not move it.
     pub fn new(model: &'m TargetModel<'m>, text: &str, limit: Duration) -> Result<Self, NotProved> {
         Self::with(model, text, |rule| {
-            let answer = prover::stack_pointer(model, rule, None, limit)?;
-            Ok(answer.map(|(answer, _)| answer))
+            prover::stack_pointer(model, rule, None, limit)
         })
     }
 
     fn with(
         model: &'m TargetModel<'m>,
         text: &str,
-        ask: impl FnOnce(&Rule) -> Result<Option<Answer>, String>,
+        ask: impl FnOnce(&Rule) -> Result<Option<(Answer, Times)>, String>,
     ) -> Result<Self, NotProved> {
         let rules = RuleSet::parse(model, text).map_err(NotProved::Error)?.rules;
         let count = rules.len();
         let [mut rule] = <[Rule; 1]>::try_from(rules)
             .map_err(|_| NotProved::Error(format!("expected one rule, not {count}")))?;
         let stack_pointer = no_crash(|| ask(&rule)).map_err(not_proved)?;
-        let moves_sp = prover::moves_sp(model, &rule, stack_pointer.as_ref());
+        let answer = stack_pointer.as_ref().map(|(answer, _)| answer);
+        let moves_sp = prover::moves_sp(model, &rule, answer);
         rule.moves_sp = Some(moves_sp.unwrap_or(false));
         Ok(Self {
             model,
@@ -83,14 +84,30 @@ impl<'m> Marked<'m> {
 
     /// Whether the solver had no answer in time.
     pub fn is_late(&self) -> bool {
-        matches!(self.stack_pointer, Some(Answer::Unknown(_)))
+        matches!(self.stack_pointer, Some((Answer::Unknown(_), _)))
+    }
+
+    /// What only the log says about the question, if there was one.
+    pub fn question(&self) -> Option<StackPointer> {
+        let (answer, times) = self.stack_pointer.as_ref()?;
+        Some(StackPointer {
+            rule: self.rule.name.clone(),
+            // Every answer is listed, so that a lack of time cannot count as a proved "no".
+            answer: match answer {
+                Answer::Proved => MovesSp::Yes,
+                Answer::Wrong(_) | Answer::Unsupported(_) => MovesSp::No,
+                Answer::Unknown(_) => MovesSp::TimedOut,
+            },
+            solver: Solver::new(times, answer),
+        })
     }
 
     /// What an agent hears about the stack pointer, if the compiler never puts the result
     /// there. It must see whether that is known, or only follows from a lack of time.
     pub fn stack_pointer(&self) -> Option<String> {
         const NEVER: &str = "the compiler never puts the result of this rule in the stack pointer";
-        match self.stack_pointer.as_ref()? {
+        let (answer, _) = self.stack_pointer.as_ref()?;
+        match answer {
             Answer::Proved => None,
             Answer::Wrong(example) => Some(format!(
                 "no: {NEVER}, because the rule would be wrong there: {example}"
@@ -98,9 +115,9 @@ impl<'m> Marked<'m> {
             Answer::Unsupported(reason) => Some(format!(
                 "no: {NEVER}, because the rule cannot be used or proved there: {reason}"
             )),
-            Answer::Unknown(reason) => Some(format!(
+            Answer::Unknown(Open { for_agents, .. }) => Some(format!(
                 "no answer in time: the solver did not find out whether the result of this rule \
-                 may be in the stack pointer ({reason}). It is not known to be wrong there, but \
+                 may be in the stack pointer ({for_agents}). It is not known to be wrong there, but \
                  {NEVER}. {}You can help the proof to make it faster, or leave the rule as it is",
                 // Otherwise, the rule names the stack pointer, and there is nothing else.
                 match self.rule.into {
@@ -215,9 +232,13 @@ fn prove_again<'m>(
     limit: Duration,
     name: &str,
     text: &str,
-    prove: impl Fn(Duration) -> Result<ProvedRule<'m>, NotProved>,
-) -> Result<ProvedRule<'m>, NotAgain> {
+    prove: impl Fn(Duration) -> (Result<ProvedRule<'m>, NotProved>, Proof),
+) -> Result<(ProvedRule<'m>, Proof), NotAgain> {
     let is_late = |answer: &Result<_, _>| matches!(answer, Err(NotProved::Unknown(_)));
+    let prove = |limit| {
+        let (result, proof) = prove(limit);
+        Ok((result?, proof))
+    };
     with_more_time(limit, prove, is_late).map_err(|why| not_again(name, text, why))
 }
 
@@ -240,28 +261,27 @@ fn not_again(name: &str, text: &str, why: NotProved) -> NotAgain {
 }
 
 /// Why a run does not continue if the solver still has no answer about the stack pointer
-/// for some rules (Q184). An entry that was covered could be open otherwise, only because
-/// the computer is busy.
+/// for some rules, and an entry depends on it (Q184 and Q198). An entry that was covered
+/// could be open otherwise, only because the computer is busy.
 fn no_answer_again(rules: &[Marked]) -> Option<String> {
     let late = rules.iter().filter(|marked| marked.is_late());
-    let late: Vec<_> = late
-        .map(|marked| format!("`{}`", marked.rule.name))
-        .collect();
+    let mut late: BTreeSet<_> = late.map(|marked| marked.rule.name.clone()).collect();
     let model = rules.first().filter(|_| !late.is_empty())?.model;
-    let entries = WorkList::decided(model, &set_of(rules)).map_err(no_list);
+    let entries = WorkList::decided(model, &set_of(rules)).map_err(|why| no_list(model, why));
     let entries = entries.and_then(|list| {
-        let waiting = waiting(model, rules, &list)?.into_iter();
-        Ok(waiting
-            .map(|(index, _)| list.entries[index].name.clone())
-            .collect::<Vec<_>>())
+        let (indices, names): (Vec<_>, Vec<_>) = waiting(model, rules, &list)?.into_iter().unzip();
+        let entries = indices.into_iter().map(|index| &*list.entries[index].name);
+        Ok((Vec::from_iter(entries).join(", "), names.concat()))
     });
     let entries = match entries {
         Err((_, error)) => format!("The tool cannot say which entries depend on this: {error}"),
-        Ok(entries) if entries.is_empty() => "No entry depends on this".into(),
-        Ok(entries) => {
-            format!("These entries depend on it: {}", entries.join(", "))
+        Ok((_, names)) if names.is_empty() => return None,
+        Ok((entries, names)) => {
+            late.retain(|name| names.contains(name));
+            format!("These entries depend on it: {entries}")
         }
     };
+    let late: Vec<_> = late.iter().map(|name| format!("`{name}`")).collect();
     Some(format!(
         "the solver has no answer in time whether the results of these rules may be in the stack \
          pointer, also with four times the limit: {}. {entries}. So the run does not continue. \
@@ -271,45 +291,50 @@ fn no_answer_again(rules: &[Marked]) -> Option<String> {
     ))
 }
 
-/// Proves a rule. Also returns what random inputs showed.
+/// Proves a rule. Also returns what only the log may say about it.
 ///
 /// Stored proofs (unit 7 of phase A) belong here: a stored one can replace the call of
 /// the prover if nothing changed that it depends on.
 pub fn prove<'m>(
     marked: &Marked<'m>,
     limit: Duration,
-) -> (Result<ProvedRule<'m>, NotProved>, String) {
+) -> (Result<ProvedRule<'m>, NotProved>, Proof) {
     prove_with(marked, |rule| {
-        let (tested, answer, _) = prover::ask(marked.model, rule, About::Rule, None, limit)?;
-        Ok((tested, answer))
+        prover::ask(marked.model, rule, About::Rule, None, limit)
     })
 }
 
 fn prove_with<'m>(
     marked: &Marked<'m>,
-    ask: impl FnOnce(&Rule) -> Result<(Result<Inputs, Failure>, Answer), String>,
-) -> (Result<ProvedRule<'m>, NotProved>, String) {
+    ask: impl FnOnce(&Rule) -> Result<(Result<Inputs, Failure>, Answer, Times), String>,
+) -> (Result<ProvedRule<'m>, NotProved>, Proof) {
+    let start = Instant::now();
     // With the mark, the proof would leave out the stack pointer where it is `no`.
     let rule = Rule {
         moves_sp: None,
         ..marked.rule.clone()
     };
-    let (answer, tested) = match no_crash(|| ask(&rule)) {
-        Ok((tested, answer)) => {
+    let (answer, tested, solver) = match no_crash(|| ask(&rule)) {
+        Ok((tested, answer, times)) => {
             let tested = tested.map_or_else(|failure| failure.to_string(), |i| i.to_string());
-            (Ok(answer), tested)
+            let solver = Solver::new(&times, &answer);
+            (Ok(answer), tested, solver)
         }
-        Err(error) => (Err(error), String::new()),
+        Err(error) => (Err(error), String::new(), Solver::default()),
+    };
+    let proof = Proof {
+        solver,
+        ..Proof::since(start, &rule, tested)
     };
     // Every other answer is listed, so that a new one cannot count as a proof.
     let result = match answer {
         Ok(Answer::Proved) => Ok(ProvedRule(marked.clone())),
         Ok(Answer::Wrong(example)) => Err(NotProved::Wrong(example)),
-        Ok(Answer::Unknown(reason)) => Err(NotProved::Unknown(reason)),
+        Ok(Answer::Unknown(open)) => Err(NotProved::Unknown(open.for_agents)),
         Ok(Answer::Unsupported(reason)) => Err(NotProved::Unsupported(reason)),
         Err(error) => Err(not_proved(error)),
     };
-    (result, tested)
+    (result, proof)
 }
 
 /// A change as the log has it: only texts, without a proof.
@@ -369,12 +394,12 @@ impl<'m> Rules<'m> {
     }
 
     /// The rules after the changes in a log. For each one that is left, both questions
-    /// are asked again.
+    /// are asked again, and the log gets the answers.
     pub fn restore(
         model: &'m TargetModel<'m>,
         lines: &[Line],
         settings: &Settings,
-    ) -> Result<Self, NotAgain> {
+    ) -> Result<(Self, Questions), NotAgain> {
         Self::restore_with(model, lines, settings, |text, limit| {
             Marked::new(model, text, limit)
         })
@@ -385,7 +410,7 @@ impl<'m> Rules<'m> {
         lines: &[Line],
         settings: &Settings,
         mark: impl Fn(&str, Duration) -> Result<Marked<'m>, NotProved>,
-    ) -> Result<Self, NotAgain> {
+    ) -> Result<(Self, Questions), NotAgain> {
         // Name, text and number.
         let mut texts: Vec<(String, String, u64)> = vec![];
         let mut version = 0;
@@ -406,6 +431,7 @@ impl<'m> Rules<'m> {
             version += 1;
         }
         let mut rules = Self::new(model);
+        let mut questions = Questions::default();
         for (name, text, number) in texts {
             let marked = with_more_time(
                 settings.stack_pointer_limit,
@@ -413,8 +439,10 @@ impl<'m> Rules<'m> {
                 |marked| marked.as_ref().is_ok_and(Marked::is_late),
             );
             let marked = marked.map_err(|why| not_again(&name, &text, why))?;
-            let prove = |limit| prove(&marked, limit).0;
-            let rule = prove_again(settings.proof_limit, &name, &text, prove)?;
+            questions.stack_pointer.extend(marked.question());
+            let prove = |limit| prove(&marked, limit);
+            let (rule, proof) = prove_again(settings.proof_limit, &name, &text, prove)?;
+            questions.proofs.push(proof);
             let added = rules.replace(number, &[], vec![rule]);
             added.map_err(NotAgain::Unproved)?;
         }
@@ -422,19 +450,22 @@ impl<'m> Rules<'m> {
             return Err(NotAgain::Unproved(reason));
         }
         rules.version = version;
-        Ok(rules)
+        Ok((rules, questions))
     }
 
-    /// Proves all rules again, and returns them as the text of a rule file.
-    pub fn prove_again(&self, limit: Duration) -> Result<String, NotAgain> {
+    /// Proves all rules again, and returns them as the text of a rule file, and what the
+    /// log says about the proofs.
+    pub fn prove_again(&self, limit: Duration) -> Result<(String, Questions), NotAgain> {
         let mut texts = vec![];
+        let mut questions = Questions::default();
         for Accepted { rule, .. } in &self.rules {
             let marked = rule.marked();
-            let prove = |limit| prove(marked, limit).0;
-            let proved = prove_again(limit, &marked.rule.name, &marked.text, prove)?;
-            texts.push(proved.0.text);
+            let prove = |limit| prove(marked, limit);
+            let (rule, proof) = prove_again(limit, &marked.rule.name, &marked.text, prove)?;
+            texts.push(rule.0.text);
+            questions.proofs.push(proof);
         }
-        Ok(texts.join("\n\n") + "\n")
+        Ok((texts.join("\n\n") + "\n", questions))
     }
 
     pub fn version(&self) -> u64 {
@@ -543,6 +574,7 @@ fn exchange<T>(
 mod tests {
     use std::cell::RefCell;
 
+    use prover::Method;
     use rules::test::{Failure, Inputs};
 
     use super::*;
@@ -575,7 +607,7 @@ mod tests {
     fn only_a_proof_is_a_proof() {
         let marked = marked(model("toymin"), ADD);
         let answer = |answer: Result<Answer, String>| {
-            let decision = answer.map(|answer| (Ok(Inputs::default()), answer));
+            let decision = answer.map(|answer| (Ok(Inputs::default()), answer, Times::default()));
             prove_with(&marked, |_| decision).0.err()
         };
         let text = || "text".to_owned();
@@ -583,7 +615,7 @@ mod tests {
         let wrong = Some(NotProved::Wrong(text()));
         assert_eq!(answer(Ok(Answer::Wrong(text()))), wrong);
         let unknown = Some(NotProved::Unknown(text()));
-        assert_eq!(answer(Ok(Answer::Unknown(text()))), unknown);
+        assert_eq!(answer(Ok(Answer::Unknown("text".into()))), unknown);
         let unsupported = Some(NotProved::Unsupported(text()));
         assert_eq!(answer(Ok(Answer::Unsupported(text()))), unsupported);
         assert_eq!(answer(Err(text())), Some(NotProved::Error(text())));
@@ -606,8 +638,32 @@ mod tests {
         assert_eq!(crashed, Some(NotProved::Error("the prover crashed".into())));
         // What random inputs show is only for the log.
         let tested = Err(Failure::Error("stuck".into()));
-        let (result, shown) = prove_with(&marked, |_| Ok((tested, Answer::Proved)));
-        assert!(result.is_ok() && shown.contains("stuck"), "{shown}");
+        let times = Times {
+            bits: Some(Duration::from_millis(1500)),
+            whole_numbers: Some(Duration::from_millis(20)),
+        };
+        let (result, proof) = prove_with(&marked, |_| Ok((tested, Answer::Proved, times)));
+        assert!(
+            result.is_ok() && proof.tested.contains("stuck"),
+            "{proof:?}"
+        );
+        // So are the method and both times, and why there is no answer.
+        let mut solver = Solver {
+            method: Some(Method::WholeNumbers),
+            bits_milliseconds: Some(1500),
+            whole_numbers_milliseconds: Some(20),
+            open: None,
+        };
+        assert_eq!((&*proof.rule, &proof.solver), ("add", &solver));
+        let open = Open {
+            reason: "after 60s with bits".into(),
+            for_agents: "late".into(),
+        };
+        let answer = Answer::Unknown(open.clone());
+        let (result, proof) = prove_with(&marked, |_| Ok((Ok(Inputs::default()), answer, times)));
+        assert_eq!(result.err(), Some(NotProved::Unknown(open.for_agents)));
+        solver.open = Some(open.reason);
+        assert_eq!(proof.solver, solver);
     }
 
     /// Only `Unknown` is a lack of time, and a rule without an answer never counts as one
@@ -618,37 +674,66 @@ mod tests {
         const TWICE: &str = "select twice\n  (add sp #c) -> sp\n  ADDI rd=sp ra=sp imm=c\n  \
                              ADDI rd=sp ra=sp imm=0";
         let model = model("toymin");
-        let mark = |answer: Result<Option<Answer>, String>| Marked::with(model, TWICE, |_| answer);
+        let times = Times {
+            bits: Some(Duration::from_millis(7)),
+            whole_numbers: None,
+        };
+        let mark = |answer: Result<Option<Answer>, String>| {
+            Marked::with(model, TWICE, |_| Ok(answer?.map(|answer| (answer, times))))
+        };
+        let open = Open {
+            reason: "after 60s with bits".into(),
+            for_agents: "text".into(),
+        };
         let text = || "text".to_owned();
-        for (answer, may_move, is_late, start) in [
-            (None, false, false, None),
-            (Some(Answer::Proved), true, false, None),
-            (Some(Answer::Wrong(text())), false, false, Some("no: ")),
+        for (answer, may_move, logged, start) in [
+            (None, false, None, None),
+            (Some(Answer::Proved), true, Some(MovesSp::Yes), None),
             (
-                Some(Answer::Unsupported(text())),
+                Some(Answer::Wrong(text())),
                 false,
-                false,
+                Some(MovesSp::No),
                 Some("no: "),
             ),
             (
-                Some(Answer::Unknown(text())),
+                Some(Answer::Unsupported(text())),
                 false,
-                true,
+                Some(MovesSp::No),
+                Some("no: "),
+            ),
+            (
+                Some(Answer::Unknown(open.clone())),
+                false,
+                Some(MovesSp::TimedOut),
                 Some("no answer in time: "),
             ),
         ] {
+            let is_late = logged == Some(MovesSp::TimedOut);
             let marked = mark(Ok(answer)).ok().unwrap();
+            // The log has more than the agent gets.
+            let expected = logged.map(|answer| StackPointer {
+                rule: "twice".into(),
+                answer,
+                solver: Solver {
+                    method: Some(Method::Bits),
+                    bits_milliseconds: Some(7),
+                    whole_numbers_milliseconds: None,
+                    open: is_late.then(|| open.reason.clone()),
+                },
+            });
+            assert_eq!(marked.question(), expected);
             assert_eq!(marked.rule().moves_sp, Some(may_move));
             assert_eq!(marked.is_late(), is_late);
             let shown = marked.stack_pointer();
             assert_eq!(shown.is_some(), start.is_some(), "{shown:?}");
             if let Some(shown) = shown {
                 assert!(shown.starts_with(start.unwrap()) && shown.contains("text"));
+                assert!(!shown.contains("60s"), "{shown}");
             }
             // The proof does not depend on any of these answers.
             let (proved, _) = prove_with(&marked, |rule| {
                 assert_eq!(rule, &RuleSet::parse(model, TWICE).unwrap().rules[0]);
-                Ok((Ok(Inputs::default()), Answer::Unknown(text())))
+                Ok((Ok(Inputs::default()), Answer::Unknown("text".into()), times))
             });
             assert_eq!(proved.err(), Some(NotProved::Unknown(text())));
         }
@@ -681,9 +766,13 @@ mod tests {
         };
         let mut settings = settings(LIMIT);
         settings.stack_pointer_limit = Duration::from_secs(1);
-        let try_until = |enough: u64, why: Option<fn(String) -> NotProved>| {
+        let try_with = |sub: &str, enough: u64, why: Option<fn(String) -> NotProved>| {
             let limits = RefCell::new(vec![]);
-            let rules = Rules::restore_with(model, &[line.clone()], &settings, |text, limit| {
+            let mut line = line.clone();
+            if let Event::Changed(change) = &mut line.event {
+                change.added[1] = sub.into();
+            }
+            let rules = Rules::restore_with(model, &[line], &settings, |text, limit| {
                 if text == ADD {
                     return Marked::new(model, text, limit);
                 }
@@ -692,31 +781,54 @@ mod tests {
                     return Err(why("text".into()));
                 }
                 Marked::with(model, text, |_| {
-                    Ok(Some(match limit.as_secs() >= enough {
+                    let answer = match limit.as_secs() >= enough {
                         true => Answer::Proved,
                         false => Answer::Unknown("late".into()),
-                    }))
+                    };
+                    Ok(Some((answer, Times::default())))
                 })
             });
             (rules, limits.into_inner())
         };
+        let try_until = |enough, why| try_with(SUB, enough, why);
+        // The answers in the log, by rule.
+        let logged = |questions: Questions| {
+            let proofs = questions.proofs.into_iter();
+            assert_eq!(
+                Vec::from_iter(proofs.map(|proof| (proof.rule, proof.solver.method))),
+                ["add", "sub"].map(|name| (name.to_owned(), Some(Method::Bits)))
+            );
+            let answers = questions.stack_pointer.into_iter();
+            Vec::from_iter(answers.map(|question| (question.rule, question.answer)))
+        };
         for (enough, expected) in [(1, vec![1]), (2, vec![1, 2]), (4, vec![1, 2, 4])] {
             let (rules, limits) = try_until(enough, None);
             assert_eq!(limits, expected);
-            let marked = rules.unwrap_or_else(|why| panic!("{why:?}")).marked();
+            let (rules, questions) = rules.unwrap_or_else(|why| panic!("{why:?}"));
+            assert_eq!(logged(questions), [("sub".into(), MovesSp::Yes)]);
+            let marked = rules.marked();
             assert!(
                 marked
                     .iter()
                     .all(|marked| marked.rule().moves_sp == Some(true))
             );
         }
+        // Q198: no entry depends on this rule, so the run continues. It still counts as one
+        // that may not move the stack pointer.
         let (rules, limits) = try_until(5, None);
+        assert_eq!(limits, [1, 2, 4]);
+        let (rules, questions) = rules.unwrap_or_else(|why| panic!("{why:?}"));
+        assert_eq!(logged(questions), [("sub".into(), MovesSp::TimedOut)]);
+        assert_eq!(rules.marked()[1].rule().moves_sp, Some(false));
+        // An entry depends on this one.
+        const LOWER: &str = "select sub\n  (add $a #c)\n  ADDI rd=$dst ra=$a imm=c";
+        let (rules, limits) = try_with(LOWER, 5, None);
         let Err(NotAgain::Unproved(error)) = rules else {
             panic!("the run must not continue");
         };
         assert_eq!(limits, [1, 2, 4]);
         assert!(
-            error.contains("four times the limit: `sub`. No entry depends"),
+            error.contains("four times the limit: `sub`. These entries depend"),
             "{error}"
         );
         let (rules, limits) = try_until(5, Some(NotProved::Contradicted));
@@ -783,7 +895,7 @@ mod tests {
         drop(log);
         let (_, lines) = Log::open(&folder).unwrap();
         assert_eq!(lines.len(), 2);
-        let restored = Rules::restore(model, &lines, &settings(LIMIT)).unwrap();
+        let (restored, _) = Rules::restore(model, &lines, &settings(LIMIT)).unwrap();
         assert_eq!(
             (texts(&restored), restored.version()),
             (vec![SUB.to_owned()], 2)
@@ -836,11 +948,16 @@ mod tests {
         );
 
         let mut rules = Rules::new(model);
-        assert_eq!(rules.prove_again(LIMIT), Ok("\n".into()));
+        let prove_again = |rules: &Rules, limit| {
+            let proved = rules.prove_again(limit);
+            proved.map(|(text, questions)| (text, questions.proofs.len()))
+        };
+        assert_eq!(prove_again(&rules, LIMIT), Ok(("\n".into(), 0)));
         let added = vec![proved(model, ADD), proved(model, SUB)];
         rules.replace(0, &[], added).unwrap();
-        assert_eq!(rules.prove_again(LIMIT), Ok(format!("{ADD}\n\n{SUB}\n")));
-        let late = rules.prove_again(Duration::ZERO);
+        let both = format!("{ADD}\n\n{SUB}\n");
+        assert_eq!(prove_again(&rules, LIMIT), Ok((both, 2)));
+        let late = prove_again(&rules, Duration::ZERO);
         assert!(matches!(late, Err(NotAgain::Unproved(_))), "{late:?}");
     }
 
@@ -853,8 +970,8 @@ mod tests {
             let rule = prove_again(second, "add", ADD, |limit| {
                 limits.borrow_mut().push(limit.as_secs());
                 match limit.as_secs() >= enough {
-                    true => Ok(proved(model, ADD)),
-                    false => Err(why("text".into())),
+                    true => prove(&marked(model, ADD), LIMIT),
+                    false => (Err(why("text".into())), Proof::default()),
                 }
             });
             (rule.err(), limits.into_inner())

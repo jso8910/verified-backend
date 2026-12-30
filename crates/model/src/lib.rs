@@ -42,7 +42,7 @@ use isa_spec::{
 };
 
 pub use accesses::{find_lost_access, refusal as lost_access};
-pub use context::{QUESTION_LIMIT, no_answer};
+pub use context::{QUESTION_LIMIT, hide_limit, no_answer};
 pub use form::encodable;
 pub use relocation::Relocated;
 
