@@ -33,22 +33,35 @@ pub enum Refusal {
     /// The translation does not know this operation. With bits, there can be an
     /// answer.
     Operation(String),
-    /// The claim makes no sense, or Z3 and the evaluator disagree about it.
+    /// Z3 has this example against the claim, and the evaluator says that the claim holds
+    /// for it. So one of them has a mistake, or the translation.
+    NothingWrong(String),
+    /// The claim makes no sense, or Z3's example has no value.
     Error(ClaimError),
 }
 
 /// Answers the same question as [`Claim::check`], with whole numbers.
 pub fn check(claim: &Claim, limit: Duration) -> Result<Answer, Refusal> {
+    check_translated(claim, claim, limit)
+}
+
+/// The solver gets `translated`, and the evaluator checks its example with `claim`. They are
+/// only different in a test, which makes a mistake in the translation on purpose.
+pub fn check_translated(
+    claim: &Claim,
+    translated: &Claim,
+    limit: Duration,
+) -> Result<Answer, Refusal> {
     let deadline = Instant::now().checked_add(limit);
     with_z3_config(&Config::new(), || {
         let mut numbers = Numbers::default();
-        for definition in claim.definitions {
+        for definition in translated.definitions {
             numbers.define(definition)?;
         }
-        let assumptions = claim.assumptions.iter();
+        let assumptions = translated.assumptions.iter();
         let assumptions = assumptions.map(|assumption| numbers.condition(assumption));
         let assumptions: Vec<_> = assumptions.collect::<Result<_, _>>()?;
-        let is_wrong = numbers.condition(claim.conclusion)?.not();
+        let is_wrong = numbers.condition(translated.conclusion)?.not();
         let query = Query {
             claim,
             numbers: &numbers,
@@ -378,9 +391,12 @@ impl Query<'_> {
         let assumptions = self.claim.assumptions.iter().map(|expr| (expr, true));
         for (expr, expected) in assumptions.chain(conclusion) {
             let value = evaluate_with_endianness(expr, &defined, order);
-            if value != Ok(BitWord::bool(expected)) {
-                return Err(disagreement(format!(
-                    "{expr:?} is {value:?} in {example:?}"
+            let value = value.map_err(|error| disagreement(format!("{error} in {example:?}")))?;
+            // The claim also holds where an assumption is false.
+            if value != BitWord::bool(expected) {
+                let value = value.value;
+                return Err(Refusal::NothingWrong(format!(
+                    "{expr:?} is {value} in {example:?}"
                 )));
             }
         }

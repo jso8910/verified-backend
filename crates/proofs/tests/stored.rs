@@ -391,7 +391,7 @@ fn only_a_proof_is_stored_as_one() {
             Answer::Wrong,
         ),
         (
-            Ok(decision(prover::Answer::Unknown(text()), both)),
+            Ok(decision(prover::Answer::Unknown("".into()), both)),
             Answer::Unknown,
         ),
         (
@@ -418,7 +418,7 @@ fn only_a_proof_is_stored_as_one() {
         (prover::Answer::Proved, StackPointer::May),
         (prover::Answer::Wrong(text()), StackPointer::MustNot),
         (prover::Answer::Unsupported(text()), StackPointer::MustNot),
-        (prover::Answer::Unknown(text()), StackPointer::Unknown),
+        (prover::Answer::Unknown("".into()), StackPointer::Unknown),
     ] {
         let expected = Ok(proved(Method::Bits, Some(stored)));
         assert_eq!(about_sp(bits, answer.clone(), bits), expected);

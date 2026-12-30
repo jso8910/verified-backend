@@ -2186,8 +2186,12 @@ fn whole_numbers_come_after_bits() {
 
     // The answer names an operation that is missing, and bits do not step in.
     let (answer, times) = ask("rewrite and\n (and $a $b)\n (and $b $a)", whole);
-    let reason = "whole numbers do not know `And`";
-    assert_eq!(answer, Answer::Unknown(reason.into()));
+    let Answer::Unknown(open) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(open.reason, "whole numbers do not know `And`");
+    // An agent must not hear which method was used.
+    assert!(!open.for_agents.contains("numbers"), "{open:?}");
     assert_eq!(times, Default::default());
 }
 

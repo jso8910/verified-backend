@@ -1,7 +1,7 @@
 //! The same check of a whole rule set as in `vb generate`, and what a change of the
 //! rules does to the work list.
 use emit::Refusal;
-use model::TargetModel;
+use model::{TargetModel, hide_limit};
 use rules::{
     Action, Rule, RuleSet,
     stack_pointer::StackPointer,
@@ -29,8 +29,10 @@ pub fn review(
     rules: &[Marked],
 ) -> Result<(WorkList, Option<Reason>), (Reason, String)> {
     let set = set_of(rules);
-    let mut list = WorkList::decided(model, &set).map_err(no_list)?;
+    let mut list = WorkList::decided(model, &set).map_err(|why| no_list(model, why))?;
     let reason = ask_generator(model, &set, &mut list);
+    let refused = list.refused.take();
+    list.refused = refused.map(|error| hide_limit(&error, model.question_limit));
     // This only explains why an entry is open. So a submission is not refused if this has
     // no answer: the answer about the rule itself says the same.
     for (index, names) in waiting(model, rules, &list).unwrap_or_default() {
@@ -67,7 +69,7 @@ pub fn waiting(
             rule.moves_sp = Some(StackPointer::May);
         }
     }
-    let best = WorkList::decided(model, &set).map_err(no_list)?;
+    let best = WorkList::decided(model, &set).map_err(|why| no_list(model, why))?;
     let entries = pairs(list, &best)
         .enumerate()
         .filter(|(_, (now, best))| now.state != State::Covered && best.state == State::Covered);
@@ -83,9 +85,10 @@ pub fn waiting(
     Ok(entries.collect())
 }
 
-pub fn no_list(why: NoList) -> (Reason, String) {
+/// Why there is no work list, in words for an agent. So it has no time.
+pub fn no_list(model: &TargetModel, why: NoList) -> (Reason, String) {
     match why {
-        NoList::NoAnswer(error) => (Reason::NoAnswer, error),
+        NoList::NoAnswer(error) => (Reason::NoAnswer, hide_limit(&error, model.question_limit)),
         NoList::Failed(error) => {
             let error = format!("the tool failed, which is not your mistake: {error}");
             (Reason::ToolFailed, error)
@@ -111,7 +114,7 @@ pub fn endless(
         return Ok(vec![]);
     }
     let is_new = |name: &String| new.iter().any(|rule| rule.name == *name);
-    let cycles = cycles(model, rules).map_err(no_list)?;
+    let cycles = cycles(model, rules).map_err(|why| no_list(model, why))?;
     let cycles = cycles
         .into_iter()
         .filter(|cycle| cycle.rules.iter().any(is_new));
@@ -228,15 +231,17 @@ fn pairs<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::model;
 
     #[test]
     fn a_failure_of_the_tool_is_not_called_late() {
+        let model = model("toymin");
         for (why, expected) in [
             (NoList::NoAnswer("text".into()), Reason::NoAnswer),
             (NoList::Failed("text".into()), Reason::ToolFailed),
             (NoList::Refused("text".into()), Reason::RuleSet),
         ] {
-            let (reason, error) = no_list(why);
+            let (reason, error) = no_list(model, why);
             assert_eq!(reason, expected);
             assert!(error.ends_with("text"), "{error}");
         }

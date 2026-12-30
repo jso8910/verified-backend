@@ -5,26 +5,28 @@ use harness::default_folder;
 use model::TargetModel;
 use runner::{Job, Open, Settings};
 
-/// The name is a proposal, and only here.
+/// The command that starts or continues a run.
 pub const COMMAND: &str = "run";
 
 pub fn usage() -> String {
     format!(
-        "       vb {COMMAND} selection <isa> <run> [--continue]\n           \
-         --claude <program> --claude-version <version> --model <name>\n           \
+        "       vb {COMMAND} selection <isa> <run> [--continue [--raise-budget-to N]]\n           \
+         --claude <program> --claude-version <version> --model <name> --effort <{efforts}>\n           \
          --budget <weighted tokens> --entry-limit <weighted tokens> --agents <number>\n           \
          --group-size <entries> --attempts <number>\n           \
          --stuck-seconds <time> --stop-seconds <time> --seconds <limit for each way to prove a rule>\n           \
-         [--entries <entry>...]"
+         [--entries <entry>...]\n           Only the designer may use --raise-budget-to.",
+        efforts = runner::Effort::NAMES.join("|"),
     )
 }
 
-/// The options after the name of the run. Each one is needed, except `--continue` and
+/// The options after the name of the run. Each one is needed, except `--continue`, `--raise-budget-to` and
 /// `--entries`: the designer has not decided some of the values, and nobody should
 /// start an LLM with a value that they did not see. Everything after `--entries` is an
 /// entry.
 pub struct Options {
     is_continued: bool,
+    raise_budget_to: Option<f64>,
     settings: Settings,
     proof_limit: Duration,
     entries: Option<Vec<String>>,
@@ -52,21 +54,29 @@ impl Options {
             }
         }
         let is_continued = values.remove("--continue").is_some();
+        let raise_budget_to = values
+            .remove("--raise-budget-to")
+            .map(|value| positive::<u64>("--raise-budget-to", value).map(|n| n as f64))
+            .transpose()?;
+        if raise_budget_to.is_some() && !is_continued {
+            return Err("--raise-budget-to requires --continue".into());
+        }
         let mut take = |name| values.remove(name).ok_or(format!("{name} is missing"));
         let open = Open {
             group_size: positive("--group-size", take("--group-size")?)?,
-            stuck_after: seconds("--stuck-seconds", take("--stuck-seconds")?)?,
-            attempts: positive("--attempts", take("--attempts")?)?,
-            stop_time: seconds("--stop-seconds", take("--stop-seconds")?)?,
         };
         let mut settings = Settings::new(
             take("--claude")?.into(),
             take("--claude-version")?,
             take("--model")?,
+            take("--effort")?.parse()?,
             positive::<u64>("--budget", take("--budget")?)? as f64,
             positive::<u64>("--entry-limit", take("--entry-limit")?)? as f64,
             open,
         )?;
+        settings.stuck_after = seconds("--stuck-seconds", take("--stuck-seconds")?)?;
+        settings.attempts = positive("--attempts", take("--attempts")?)?;
+        settings.stop_time = seconds("--stop-seconds", take("--stop-seconds")?)?;
         settings.agents = positive("--agents", take("--agents")?)?;
         let proof_limit = seconds("--seconds", take("--seconds")?)?;
         if let Some(name) = values.keys().next() {
@@ -74,6 +84,7 @@ impl Options {
         }
         Ok(Self {
             is_continued,
+            raise_budget_to,
             settings,
             proof_limit,
             entries,
@@ -94,7 +105,7 @@ impl Options {
             entries: self.entries,
         };
         let outcome = match self.is_continued {
-            true => job.resume(),
+            true => job.resume_with_budget(self.raise_budget_to),
             false => job.start(),
         };
         outcome.map(|outcome| outcome.to_string())
@@ -120,23 +131,25 @@ mod tests {
     /// Every value is another one, so none can be in the wrong place.
     #[test]
     fn each_option_becomes_its_setting() {
-        let text = "--claude c --claude-version 1.2 --model claude-haiku-5-5 --budget 11 \
+        let text = "--claude c --claude-version 1.2 --model claude-haiku-5-5 --effort xhigh --budget 11 \
                     --entry-limit 12 --agents 13 --group-size 14 --attempts 15 \
-                    --stuck-seconds 16 --stop-seconds 17 --seconds 18 --continue --entries a --budget";
+                    --stuck-seconds 16 --stop-seconds 17 --seconds 18 --continue --raise-budget-to 19 --entries a --budget";
         let options = Options::parse(&text.split_whitespace().collect::<Vec<_>>()).unwrap();
         let settings = options.settings;
         assert_eq!((settings.budget, settings.entry_limit), (11.0, 12.0));
         assert_eq!((settings.agents, settings.open.group_size), (13, 14));
-        assert_eq!(settings.open.attempts, 15);
+        assert_eq!(settings.attempts, 15);
         let times = [
-            settings.open.stuck_after,
-            settings.open.stop_time,
+            settings.stuck_after,
+            settings.stop_time,
             options.proof_limit,
         ];
         assert_eq!(times.map(|time| time.as_secs()), [16, 17, 18]);
         assert_eq!((settings.program, &*settings.version), ("c".into(), "1.2"));
+        assert_eq!(settings.effort, runner::Effort::Xhigh);
         assert_eq!(settings.model, "claude-haiku-5-5");
         assert!(options.is_continued);
+        assert_eq!(options.raise_budget_to, Some(19.0));
         // Everything at the end is an entry.
         assert_eq!(options.entries.unwrap(), ["a", "--budget"]);
     }

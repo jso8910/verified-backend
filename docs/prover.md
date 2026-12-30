@@ -231,8 +231,9 @@ The solver gets every question with bits first. If their time is over, it gets t
 - **[Both questions about a rule](#the-stack-pointer-between-two-instructions) get the second attempt,** each with a limit of its own. An open claim is about the same registers, conditions and undefined values as with bits. A test lets bits run again in place of whole numbers, and gets the same answers. On 30 December 2026, the same was tried once on all 636 hand-written rules, for both questions and with 20 seconds: 656 of 673 answers were the same. The other 17 are multiplications and divisions, which stay unknown without names for products.
 - A caller of `solve_with` or `decide` can choose one method. Then only that one is used. `vb prove` never does this.
 - The evaluator replays an example from whole numbers like every other one.
+- If it finds nothing wrong for the solver's own example, in the claim or in the rule, that is [a contradiction](#comparing-random-inputs-with-the-solver).
 
-The harness does not keep this yet. Its log has one time for each proof, and neither the log nor an answer names the method. [Decided](decisions.md#details-of-the-selection-harness): only the log will have the method and both times, and an agent never sees them.
+**An agent never sees the method or a time** ([decided](decisions.md#details-of-the-selection-harness)). Only [the log of a run](harnesses.md#the-state-of-a-run) has the method and both times. So `Unknown` has two texts: `reason` for people, with the limit and the operation that whole numbers do not know, and `for_agents`, which only says that the time was not enough or that the solver gave up.
 
 `vb prove` shows which method worked, and how long each took:
 
@@ -405,6 +406,8 @@ If a rule applied to none or nearly none of the inputs, that is an answer of its
 3. The evaluator runs each input. If it says that the rule does not apply, that the result is not defined, or that the rule is wrong, then that is a contradiction too.
 
 For a rule with instructions, it does this for both ways in which [LLVM chooses registers](#which-registers-a-proof-is-about), and for both questions if the result may be in the stack pointer. If the solver shows that there are no more inputs, or gives no answer in time, the list says so. This is only for tests: `vb prove` never does it. `find_inputs` in `crates/prover` asks the solver.
+
+The same holds outside of these tests if the solver calls a rule wrong and the evaluator finds nothing wrong for the solver's own example. The answer is then an error with the example, which `is_contradiction` recognizes, and [a run stops](harnesses.md#the-state-of-a-run).
 
 **Then stop all other work and tell the designer.** Either the prover or the tester has a mistake. Find out which one, but [change neither before the designer answers](decisions.md#random-inputs-and-the-prover).
 

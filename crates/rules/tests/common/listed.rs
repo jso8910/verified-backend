@@ -66,7 +66,7 @@ fn answer(model: &TargetModel, text: &str) -> Listed {
     let (answer, reason) = match both.proved {
         Ok(Answer::Proved) => ("proved", String::new()),
         Ok(Answer::Wrong(example)) => ("wrong", example),
-        Ok(Answer::Unknown(reason)) => ("unknown", reason),
+        Ok(Answer::Unknown(open)) => ("unknown", open.reason),
         Ok(Answer::Unsupported(reason)) => ("unsupported", reason),
         Err(error) if error == NEVER => ("never applies", error),
         Err(error) => ("error", error),
