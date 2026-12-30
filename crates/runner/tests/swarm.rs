@@ -626,10 +626,14 @@ fn a_lower_final_count_does_not_continue_a_stopped_run() {
 #[test]
 fn the_last_answer_of_the_last_group_can_reach_the_budget() {
     let mut test = Test::new("last_answer", 1);
-    test.settings.budget = 150.0;
-    test.step(FIRST, 0, &[submit("add"), finished("done")].concat());
+    test.settings.budget = 155.0;
+    // Only the count at the end reaches it: 100 + 5 * 11, and not 100 + 5 * 10.
+    let mut messages = vec![begun("session")];
+    messages.extend(answer("a", 100, 10));
+    messages.extend([result("a"), ended("done", 100, 11)]);
+    test.step(FIRST, 0, &[submit("add"), print(&messages)].concat());
     let outcome = test.start().unwrap();
-    assert_eq!(outcome.spent, 150.0);
+    assert_eq!(outcome.spent, 155.0);
     assert!(outcome.is_budget_used);
     assert_eq!(test.agents(), [FIRST]);
 }
