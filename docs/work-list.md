@@ -188,7 +188,7 @@ Instructions for the stack frame get their registers last. If the program uses a
 - **All rules for the access count together**, also copies, constants and rewrites. A copy of the stack pointer and a constant with three values make four.
 - **What counts** is a value in a register that the instructions write, from there until its last use. The next value can take over its register. Constants inside an instruction and registers of the program do not count.
 - **A pseudo-instruction** needs all of its registers at once, because LLVM sees only one instruction.
-- **The result's own register** does not make the number smaller, although LLVM can use it before the result is written. RESULT_NOTE
+- **The result's own register** does not make the number smaller, although LLVM can use it before the result is written. In a test, loads with four new values always compiled and stores did not (30 December 2026). The limit is still about new values, so both are open.
 - **If the values cannot be counted**, for example because no rule copies the stack pointer, the entry for what is missing is open. If there is no such entry, the access itself is open.
 
 ### What it does not decide
@@ -207,7 +207,7 @@ The list decides only whether something is missing, not whether a rule is correc
 
 - `cargo test -p rules` has rule sets with gaps and with rewrites that never end, and compares the meanings of special operations with results from LLVM's documentation.
 - `cargo test -p cli --test work_list` leaves out rules for each kind of entry and expects exactly the right entries. It also checks the warnings, the JSON, and that the hand-written rules of all ISAs are complete.
-- `values_at_the_same_time` in the same file has rules that need exactly three and exactly four new values, in one rule and in a chain. COMPILER_NOTE
+- `values_at_the_same_time` in the same file has rules that need exactly three and exactly four new values, in one rule and in a chain. A one-off test compiled 120 functions for toyshort with each: every one with three, but with four most of those with stores failed (30 December 2026). The compiler also compiled all of them with ARM's hand-written rules, which need up to three.
 - `cargo test -p cli --test fits` compares which rules apply for unknown constants with the same for random ones, for all hand-written rules.
 - `scripts/e2e.sh ISA required` runs all machine tests with a compiler that has only the rules for required entries. `RuleSet::only_required` leaves out all others, so the compiler must then not use the instructions of optional rules either. If the list forgets something that programs need, a test program does not compile.
 - `work_list` in both stages gives the compiler random operations and constants, right before it selects instructions. It must use the instructions of the same rules as `compiler.rs`, or fail if that fails. This compares only what happens before register allocation, and only with complete rules.

@@ -167,12 +167,18 @@ mod tests {
 
     #[test]
     fn registers_of_the_program_do_not_count() {
-        let mut only = instruction(0, &[], &[(1, false)]);
-        only.reads.push(Register::Physical(ArchitecturalRegister {
+        let register = Register::Physical(ArchitecturalRegister {
             identifier: 3,
             identifier_width: 4,
             width: 32,
-        }));
-        check(&[only], 1, &[0]);
+        });
+        let mut both = [
+            instruction(0, &[], &[(1, false)]),
+            instruction(0, &[1], &[]),
+        ];
+        for instruction in &mut both {
+            instruction.reads.push(register);
+        }
+        check(&both, 1, &[0]);
     }
 }

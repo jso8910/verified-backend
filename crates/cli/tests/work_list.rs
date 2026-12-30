@@ -275,6 +275,10 @@ const TWO_VALUES: &str = "select two\n (value #c)\n LDPC rd=$a target=pool(c - 1
 const THREE_VALUES: &str = "select three\n (value #c)\n LDPC rd=$a target=pool(c - 3)\n \
      MOVI rd=$b imm=1\n MOVI rd=$d imm=2\n ADD rd=$a -> $e rs=$b\n ADD rd=$e -> $dst rs=$d";
 
+/// Three values are in registers when the fourth instruction adds a number, which needs none.
+const WITH_NUMBER: &str = "select number\n (value #c)\n LDPC rd=$a target=pool(c - 2)\n \
+     MOVI rd=$b imm=1\n ADDI rd=$a -> $d imm=1\n ADD rd=$d -> $dst rs=$b";
+
 /// The values of all rules for an access count together: the copy of the stack pointer
 /// and the values of the constant. With real compilers, the first set of rules always
 /// worked, and the second one failed in functions that need all registers.
@@ -299,10 +303,38 @@ fn values_at_the_same_time() {
         "toyshort",
         &[
             (CONSTANTS, TWO_VALUES, &[]),
+            (CONSTANTS, WITH_NUMBER, &[]),
             (CONSTANTS, THREE_VALUES, &near_sp),
             (&["select constant"], chain, &near_sp),
         ],
     );
+}
+
+/// Counting keeps the cases of the first constant apart, and follows the rewrites of the
+/// second one again for each. No other entry needs so many. If counting gives up, the list
+/// must not say that the rules are complete.
+#[test]
+fn values_that_cannot_be_counted() {
+    let mut rules = without(&text("toyshort"), &["select constant"]);
+    rules += "\n\nrewrite step\n (value #c)\n if c >= -133 && c <= -129\n (sub #(c + 1) 1)\n\n\
+              rewrite far\n (load8u (add sp #c))\n (load8u (add (sub #(c - 133) -133) sp))\n";
+    for rest in 0..8 {
+        rules += &format!(
+            "\nselect pool{rest}\n (value #c)\n if (c & 7) == {rest} && (c < -133 || c > -129)\n \
+             LDPC rd=$dst target=pool(c)\n"
+        );
+    }
+    with_model("toyshort", |model, _| {
+        let list = list(model, &rules);
+        let entry = list.errors().next().expect("one is open");
+        assert_eq!(errors(&list), ["`load8u` at any distance from `sp`"]);
+        let problem = entry.problem.as_ref().unwrap();
+        let start = "its new values cannot be counted: not decided";
+        assert!(problem.starts_with(start), "{problem}");
+        assert!(marked(model, &rules).only_required(model).is_err());
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// The reason names all rules that need the values, and the number.
