@@ -40,6 +40,14 @@ fn emit_types(files: &mut Files, id: &str, triple: &str, data: &DataModel) -> Re
         if !sizes.contains(&size) {
             return Err(format!("Clang cannot represent a {name} of {size} bytes"));
         }
+        // Clang calculates the alignment of a vector from the size of an element,
+        // and LLVM takes that of an element.
+        let clang = size.min(data.max_align);
+        if align != clang {
+            return Err(format!(
+                "vectors of {name} would be aligned to {clang} bytes in Clang, and to {align} in LLVM"
+            ));
+        }
         marks.push((mark, format!("{}, {}", 8 * size, 8 * align)));
     }
     // Clang stores alignments in bits in one byte.
@@ -116,7 +124,7 @@ mod tests {
             emit_types(&mut Files::new(), "VBTest", "vbtest", &good),
             Ok(())
         );
-        let cases: [(&str, Change); 9] = [
+        let cases: [(&str, Change); 10] = [
             ("a short", |d| d.short = Layout::natural(1)),
             ("an int", |d| d.int = Layout::natural(2)),
             ("a long of 16", |d| d.long = Layout::natural(16)),
@@ -128,6 +136,7 @@ mod tests {
             }),
             ("wchar_t", |d| d.wchar = Layout { size: 4, align: 2 }),
             ("a max_align", |d| d.max_align = 32),
+            ("vectors of long long", |d| d.long_long.align = 4),
         ];
         for (name, change) in cases {
             let mut data = good.clone();

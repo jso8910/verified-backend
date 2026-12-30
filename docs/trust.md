@@ -16,7 +16,7 @@ They say what "correct" means. If one is wrong, the prover can prove a wrong rul
 
 | Input | If it is wrong | How it is checked today | What is missing |
 |---|---|---|---|
-| **What each instruction does**, in `isa-spec` | The rule is right for a processor that does not exist | See [below](#how-well-each-isa-is-checked) | An independent check of each instruction on ARM and Lanai |
+| **What each instruction does**, in `isa-spec` | The rule is right for a processor that does not exist | See [below](#how-well-each-isa-is-checked) | An independent check of each instruction on Lanai |
 | **When an instruction is undefined**, and what the manuals leave open | A rule relies on something that a real processor does differently | Read from the manuals, with [decisions](decisions.md#what-the-manuals-leave-open) where they are unclear | No emulator can confirm this. It shows only what one implementation does. |
 | **Encodings and assembly syntax** | The right rule becomes the wrong instruction | Compared with LLVM's assembler, for OpenRISC with GNU's | |
 | **The ABI**: register roles, relocations, registers that never change | A rule uses a register that is not free, or a symbol gets a wrong address | Compared with Clang and LLD for RV32IM and ARM, partly for Lanai | An independent check for OpenRISC |
@@ -27,11 +27,13 @@ They say what "correct" means. If one is wrong, the prover can prove a wrong rul
 
 | ISA | Effects of single instructions | Whole programs |
 |---|---|---|
-| RV32IM | A second description, written from the manual inside the tests | Simulator and QEMU |
+| RV32IM | QEMU, all 47 instructions, no difference. Also a second description, written from the manual inside the tests. | Simulator and QEMU |
 | OpenRISC | QEMU, 1,387 cases, every instruction. Two flags differ, and there the manual counts. | Simulator and QEMU |
-| ARM7TDMI | **No permanent check.** A [trial with QEMU](decisions.md#independent-checks-of-the-isa-specifications) found no mistake, but did not cover jumps. | Simulator and QEMU, but only the instructions that programs contain |
-| Lanai | A second description, written from the manual inside the tests. Both could share a misunderstanding. **No independent check of single instructions exists.** [A comparison with an interpreter by other people](decisions.md#independent-checks-of-the-isa-specifications) is decided and not built. | Simulator only, which uses the same specification |
+| ARM7TDMI | QEMU, 889 of 915 forms, with all jumps, no difference. But for 100 of them, only the address of the jump was compared. The other 26 are listed below. | Simulator and QEMU |
+| Lanai | A second description, written from the manual inside the tests. Both could share a misunderstanding. **No test compares single instructions with an independent program.** [That was done once](#lanai-forms-that-are-not-checked-independently). | Simulator, which uses the same specification. It also runs [programs from Google's backend](testing.md#lanai-programs-from-another-backend), which does not use it. They contain 89 of the 243 forms. |
 | Toy ISAs | They are defined by their specification, so it cannot be wrong | Simulator |
+
+The [comparison with QEMU](https://github.com/jso8910/isa-spec/blob/main/docs/evaluator.md#comparison-with-qemu) runs each form up to 200 times with random values. Its page also lists what it cannot show.
 
 **ARM forms that are not checked independently.** These 13 forms, each also with a condition, so 26 in all, return from an exception. They write the PC and copy the saved status register (SPSR). ARM's manual calls them unpredictable in user mode (DDI 0100I, A2.5), and QEMU 11.2 refuses them there as illegal instructions:
 
@@ -39,7 +41,39 @@ They say what "correct" means. If one is wrong, the prover can prove a wrong rul
 - `MOVS_I_PC`, `MOVS_IR_PC`, `MOVS_R_PC`, `RRXS_PC`
 - `LSLS_I_PC`, `LSRS_I_PC`, `ASRS_I_PC`, `RORS_I_PC`
 
-**No rule can use them.** The specification marks them with an effect that it does not describe, so the rule check refuses them with this reason. On 29 December 2026, a rule with each of these forms was tried, and each was refused. The compiler does not use them outside of rules either. For 100 other forms that copy the SPSR, only the address of the jump was compared with QEMU, and not the flags. They have the same mark, and rules with them were tried and refused too.
+**No rule can use them.** The specification marks them with an effect that it does not describe, so the rule check refuses them with this reason. The compiler does not use them outside of rules either. For 100 other forms that copy the SPSR, only the address of the jump was compared with QEMU, and not the flags. They have the same mark. A test tries a rule with each of the 126 forms, and each must be refused with this reason.
+
+#### Lanai forms that are not checked independently
+
+The programs from Google's backend never run these 154 of the 243 forms. On 29 December 2026, a model that did not write the specification compared them with the manual again (Gemini, through `agy`). It got only the manual and the definitions, without their comments, and **found no new mistake.**
+
+- Five mistakes were hidden in its copy as a test. It found all five, and named the right forms.
+- Three more differences are choices that are documented: unaligned addresses are not masked, because the ISA has strict alignment, and two kinds of loads and stores that update their base are forbidden, because the manual leaves open which value counts.
+- It is still a reader and not a test, and it did not see the shared code that evaluates the definitions.
+
+**The other 89 are not all checked in full.** A form that ran is only checked as far as the program uses its results. For example, a wrong carry flag of `SHS_RI` or `SHAS_RI` is not noticed.
+
+| Kind | Number | Forms |
+|---|---|---|
+| Calculations | 31 | `ADDC_RI_LO` `ADDC_RI_HI` `ADDCS_RI_LO` `ADDCS_RI_HI` `SUB_RI_HI` `SUBB_RI_LO` `SUBB_RI_HI` `SUBBS_RI_LO` `SUBBS_RI_HI` `ANDS_RI_LO` `ORS_RI_LO` `ORS_RI_HI` `XORS_RI_HI` `ADDS_R_COND` `ADDC_R` `ADDC_R_COND` `ADDCS_R` `ADDCS_R_COND` `SUBS_R_COND` `SUBB_R` `SUBB_R_COND` `SUBBS_R` `SUBBS_R_COND` `ANDS_R_COND` `ORS_R_COND` `XORS_R_COND` `SHS_R` `SHS_R_COND` `SHA_R_COND` `SHAS_R` `SHAS_R_COND` |
+| Calculations that jump | 17 | `ADDS_R_PC` `ADDC_R_PC` `ADDCS_R_PC` `SUB_R_PC` `SUBS_R_PC` `SUBB_R_PC` `SUBBS_R_PC` `AND_R_PC` `ANDS_R_PC` `OR_R_PC` `ORS_R_PC` `XOR_R_PC` `XORS_R_PC` `SH_R_PC` `SHS_R_PC` `SHA_R_PC` `SHAS_R_PC` |
+| Branches | 3 | `BF` `BVC` `BVS` |
+| Loads and stores with a constant in the address | 11 | `LD_RM_PRE` `LDH_SPLS_POST` `LDH_SPLS_PRE` `ULDH_SPLS_PRE` `LDB_SPLS_POST` `LDB_SPLS_PRE` `ULDB_SPLS_PRE` `STH_SPLS_PRE` `STB_SPLS_PRE` `LD_SLS` `ST_SLS` |
+| Loads and stores with two registers in the address | 28 | `LD_RRM_ZERO` `LD_RRM_POST` `LD_RRM_PRE` `ULD_RRM_ZERO` `ULD_RRM` `ULD_RRM_POST` `ULD_RRM_PRE` `ST_RRM_ZERO` `ST_RRM_POST` `ST_RRM_PRE` `LDH_RRM_ZERO` `LDH_RRM_POST` `LDH_RRM_PRE` `ULDH_RRM_ZERO` `ULDH_RRM_POST` `ULDH_RRM_PRE` `LDB_RRM_ZERO` `LDB_RRM_POST` `LDB_RRM_PRE` `ULDB_RRM_ZERO` `ULDB_RRM_POST` `ULDB_RRM_PRE` `STH_RRM_ZERO` `STH_RRM_POST` `STH_RRM_PRE` `STB_RRM_ZERO` `STB_RRM_POST` `STB_RRM_PRE` |
+| The same, with a shift | 12 | `LD_RRM_SH_ZERO` `LD_RRM_SH` `LD_RRM_SH_POST` `LD_RRM_SH_PRE` `ULD_RRM_SH_ZERO` `ULD_RRM_SH` `ULD_RRM_SH_POST` `ULD_RRM_SH_PRE` `ST_RRM_SH_ZERO` `ST_RRM_SH` `ST_RRM_SH_POST` `ST_RRM_SH_PRE` |
+| Loads that jump | 52 | `LD_RM_ZERO_PC` `LD_RM_POST_PC` `LD_RM_PRE_PC` `LDH_SPLS_ZERO_PC` `LDH_SPLS_PC` `LDH_SPLS_POST_PC` `LDH_SPLS_PRE_PC` `ULDH_SPLS_ZERO_PC` `ULDH_SPLS_PC` `ULDH_SPLS_POST_PC` `ULDH_SPLS_PRE_PC` `LDB_SPLS_ZERO_PC` `LDB_SPLS_PC` `LDB_SPLS_POST_PC` `LDB_SPLS_PRE_PC` `ULDB_SPLS_ZERO_PC` `ULDB_SPLS_PC` `ULDB_SPLS_POST_PC` `ULDB_SPLS_PRE_PC` `LD_RRM_SH_ZERO_PC` `LD_RRM_SH_PC` `LD_RRM_SH_POST_PC` `LD_RRM_SH_PRE_PC` `ULD_RRM_SH_ZERO_PC` `ULD_RRM_SH_PC` `ULD_RRM_SH_POST_PC` `ULD_RRM_SH_PRE_PC` `LD_RRM_ZERO_PC` `LD_RRM_PC` `LD_RRM_POST_PC` `LD_RRM_PRE_PC` `ULD_RRM_ZERO_PC` `ULD_RRM_PC` `ULD_RRM_POST_PC` `ULD_RRM_PRE_PC` `LDH_RRM_ZERO_PC` `LDH_RRM_PC` `LDH_RRM_POST_PC` `LDH_RRM_PRE_PC` `ULDH_RRM_ZERO_PC` `ULDH_RRM_PC` `ULDH_RRM_POST_PC` `ULDH_RRM_PRE_PC` `LDB_RRM_ZERO_PC` `LDB_RRM_PC` `LDB_RRM_POST_PC` `LDB_RRM_PRE_PC` `ULDB_RRM_ZERO_PC` `ULDB_RRM_PC` `ULDB_RRM_POST_PC` `ULDB_RRM_PRE_PC` `LD_SLS_PC` |
+
+**A comparison that was done once.** No test can repeat it, so it does not make the list above shorter. On 29 December 2026, [TrueBit's interpreter](attribution.md) ran 30,990 random cases for 178 forms, and refused each case of 43 of them. 2,267 results differed. By the manual, the interpreter was wrong in all of them but two groups:
+
+- `subb`, where the manual contradicts itself. [The designer decided](decisions.md#independent-checks-of-the-isa-specifications) for our version.
+- A load that updates its base and loads its index, which the manual leaves open. The specification now forbids it.
+
+The other 65 forms, almost all jumps, had no case. Two kinds of cases were left out:
+
+- Loads into `r0` and `r1`. Our specification reads no memory there, so the test cannot know which address must exist.
+- `subb` as the address of a load or store, because the interpreter is wrong there.
+
+The safety check of Claude Code blocked a second run, so the interpreter was given up and removed.
 
 ## 2. The prover
 
@@ -56,6 +90,7 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 | [The translation to whole numbers](prover.md#whole-numbers), `crates/prover/src/whole.rs` | Exactly the same value as with bits, also when a result wraps around. It is right because [SMT-LIB](https://smt-lib.org/theories-FixedSizeBitVectors.shtml) defines these operations on bits by whole numbers: a sum, for example, is the sum of both numbers modulo 2^32. Only the proof of the next row uses it so far. |
 | [The fact about division](prover.md#the-fact-about-division), `crates/prover/src/division.rs` | That it is true. It is proved in the tests for all 32-bit numbers, and `vb prove` does not repeat that. So it holds for a version of the code whose tests pass. |
 | [Intermediate steps](harnesses.md#intermediate-steps) (decided, not built) | That the steps together prove exactly the claim of the rule |
+| [The file with stored proofs](decisions.md#stored-proofs) (decided, not built) | That nobody wrote "proved" into it by hand. Only a repetition of all proofs finds that. |
 | Z3 | That "no counterexample exists" is true. Z3 gives no proof that another program checks. |
 | Rust's compiler, its libraries and the computer | |
 
@@ -70,8 +105,6 @@ The random tester and the evaluator of `isa-spec` are not on this list. A mistak
 - It says nothing about sections 1 and 3.
 
 So even after a run without a missed mistake, the prover is well tested, and not certain to be right.
-
-**Known gap: undefined values.** A proof assumes that a value of the pattern is the same in every instruction of the rule. LLVM's `undef` can differ at each use, so a proved rule that uses such a value twice can give a wrong program. `freeze` is wrong for the same reason. Six cases are known, and all start as the operation `G_IMPLICIT_DEF`. No C program with a wrong result is known, but nobody has searched for one. LLVM has [the same bug](https://github.com/llvm/llvm-project/issues/60429). [The fix](decisions.md#undefined-values) is decided and not built.
 
 ## 3. What a proof assumes about the compiler
 
@@ -93,13 +126,26 @@ The prover assumes these facts. Generated C++, LLVM or the linker must make them
 
 **The world of a proof is simple.** It has one processor core, and memory that only the program changes. There are no interrupts, no other threads, no memory protection and no code that changes itself. Time, energy and what an attacker could learn from them play no role.
 
+**The check of the stack pointer** (decided, not built) will assume that the first and the last value of a rule are less than 2 GB apart. [Why](decisions.md#the-stack-pointer-inside-a-rule).
+
 ### Why proved rules also work together
 
 Each proof is about one rule alone. Why is a whole function right then?
 
 **The argument.** A proof covers every state before the rule in which the behavior of the pattern is defined: all values in registers and flags, and all memory. A correct program never reaches another state. The proof shows that the rule gives the right result, and that nothing else changes that LLVM may rely on. So the state after one rule is always a state that the proof of the next one covers. Step by step, the instructions do what LLVM's operations do. This holds for any number of rules in any order, and no proof about pairs of rules is needed.
 
-**The argument has one hole today:** it needs that a value stays the same until its last use. LLVM does not promise this for [undefined values](#2-the-prover), so it does not hold for a rule that uses such a value twice. [The fix](decisions.md#undefined-values) is decided and not built.
+**It also needs that every use of one value in a rule sees the same number.** The compiler must guarantee this, also where LLVM does not:
+
+- *Undefined values:* LLVM lets each use read something else, and has [a bug](https://github.com/llvm/llvm-project/issues/60429) because of that. So [selection replaces them by 0](instruction-selection.md#undefined-values). That no later pass of LLVM makes new ones is only tested, and read in its code.
+- *Undefined operations,* such as a shift by 40: two rules can calculate different numbers for the same one. So a value that the replacement of a `rewrite` uses more than once [is calculated once](instruction-selection.md#one-value-one-calculation).
+- *LLVM's own steps:* LLVM may calculate an undefined operation again for each of its uses. This is right as long as everything that is calculated from it counts as undefined too, except in a `select` that does not choose it, in a PHI, and after `freeze`. So LLVM must put a `freeze` before it turns a `select` into `and` and `or`, and may move a `freeze` only over operations that cannot make an undefined value.
+
+**And a limit must hold for undefined operands too.** LLVM can access an element of a vector early whose index is undefined, such as `v[x << n]` for n = 40, and then not use it. It keeps the address inside the vector with `index & 3`, for example. A proof promises less: if an operand is undefined, a proved rule may give any number, also a large one. So [the index gets a `freeze`](instruction-selection.md#indexes-of-vectors).
+
+**Nobody has read all of LLVM's code for this,** so other places could rely on more than our proofs promise:
+
+- *Read:* the files for combining and legalizing in LLVM 23.1.7 have about 28,000 lines. We only searched them for `select`, `freeze`, shifts by a variable amount and calculated addresses, and read what we found. Nobody read the passes that change LLVM's IR before that with `-O2`.
+- *Tested:* 21,600 calls of random functions with 57 rules that give odd numbers for undefined operations had no wrong result. This ran only on RV32IM. The functions had no vectors, division, floating point, fixed point, saturating shifts, or unusual widths such as 24 and 48 bits, except stores of 24 bits.
 
 **It needs one thing:** each rule must run as it was proved. Four causes can break that:
 
@@ -110,7 +156,7 @@ Each proof is about one rule alone. Why is a whole function right then?
 | **c. LLVM is told the wrong side effects** | They come from the ISA specification, through the target model. The proof shows that no instruction writes another register than those in the model. | The Rust code that writes them down for LLVM. The placeholders for stack accesses and for moving SP in `Target.td` are written by hand. | Yes, for flags and registers after registers are allocated, because the check does not use what LLVM was told. No before that. |
 | **d. A mistake in the C++ code that applies the rules** | Tests, and the random mixes that are planned | `Rules.cpp`: matching, conditions, and calculated numbers | Only if it leads to a wrong register. A rule used in the wrong place, or with a wrong constant, looks fine to it. |
 
-**For rules that do not stay together, we trust LLVM's register allocation.** Between their instructions, LLVM can put others, also from other rules. Their values are in virtual registers, and LLVM tracks each one until it has a real register, except undefined ones. They cannot pass flags or fixed registers from one instruction to the next: `check.rs` refuses a rule that reads a register without a known value, and `Sequence::passes_value` turns every rule that does pass one into a single instruction. LLVM also keeps the order of loads and stores that could touch the same memory. It knows from the ISA specification which instructions access memory. Which memory it is comes from its own description of the access, and `Rules.cpp` passes that on. No rule can take a load into a calculation: the compiler uses rules for loads and stores only for the access itself.
+**For rules that do not stay together, we trust LLVM's register allocation.** Between their instructions, LLVM can put others, also from other rules. Their values are in virtual registers, and LLVM tracks each one until it has a real register. They cannot pass flags or fixed registers from one instruction to the next: `check.rs` refuses a rule that reads a register without a known value, and `Sequence::passes_value` turns every rule that does pass one into a single instruction. LLVM also keeps the order of loads and stores that could touch the same memory. It knows from the ISA specification which instructions access memory. Which memory it is comes from its own description of the access, and `Rules.cpp` passes that on. No rule can take a load into a calculation: the compiler uses rules for loads and stores only for the access itself.
 
 **LLVM can also run an instruction where the program would not,** for example before a loop that never runs. Then the behavior of the pattern may be undefined, and the proof says nothing. This concerns only divisions and addresses that are not aligned. If just the *result* of the pattern is undefined, as for a shift by 32, the proof still shows that nothing else changes. This is about undefined results that the rule itself makes, and not about inputs that are undefined already. Of a `select`, only the condition and the chosen value must be defined. Two things make undefined behavior harmless there. If the manual leaves a case of an instruction undefined, LLVM is told that the instruction has side effects, and leaves it in its place. All other instructions only write registers that LLVM knows about, whatever the values are, and nobody uses their result. LLVM itself decides when it may move a load. Tests in `crates/emit` check that LLVM gets these marks.
 
@@ -127,6 +173,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
+- LLVM's combining and legalizing could rely on more than a proof promises for undefined operands. [Only a search](#3-what-a-proof-assumes-about-the-compiler) looked for such places.
 - A rule can move the stack pointer in several steps if the compiler puts its result `$dst` there. In between, it can be above data that is still in use, and an interrupt could overwrite this data. The prover refuses such steps only if the rule names the stack pointer. [An exact check](decisions.md#the-stack-pointer-inside-a-rule) is decided and not built.
 - Generated targets still accept rules without a proof, with an option for tests.
 - Proofs are not stored yet. Later, each has a hash of what it depends on, and runs again if that changes.

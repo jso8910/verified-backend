@@ -19,7 +19,7 @@ Every rule goes through the [prover](prover.md) first, and [a run uses only its 
 
 #### Structure
 
-A swarm. Rust code starts one LLM process for each entry of the work list, several at once, and no LLM coordinates them. Entries that depend on each other go to the same worker, such as all loads.
+A swarm. Rust code starts one LLM process for each entry of the work list, several at once, and no LLM coordinates them. Entries that depend on each other go to the same worker, such as all loads. [A fixed table](decisions.md#harnesses-for-the-llm) says which these are, and a setting limits the size of a group.
 
 None of the tools below has to be trusted, except the prover. A search with a mistake or a confused worker wastes time, but cannot make a wrong rule acceptable.
 
@@ -35,11 +35,11 @@ These are all that a worker has: no shell, no files, no network, no direct acces
 
 | Tool | What it does |
 |---|---|
-| `work_list` | Shows what is missing, optionally only one phase. For one entry, also earlier attempts, counterexamples and the current rules for it. |
+| `work_list` | Shows what is missing, optionally only one phase. For one entry, also earlier attempts, counterexamples and the current rules for it. Can also list [the facts that the agent may see](decisions.md#facts-and-the-proof-helper). |
 | `find_instructions` | Finds instructions by operation, operands, or registers and flags that they change, and shows their exact meaning. ARM has 915 forms, too many for a prompt. |
 | `check` | Compares a pattern or instructions with other instructions, without submitting. Can also run them on given values and show each step. |
-| `submit_rule` | Runs all checks and the proof, then adds the rule. Can replace a rule of the LLM in one step. Can take [intermediate steps](#intermediate-steps). |
-| `remove_rule` | Removes a rule that an LLM added |
+| `submit_rule` | Takes one or more rules that belong together. Runs all checks, compares [costs](decisions.md#costs-before-the-proof), and proves the rules, then adds them. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
+| `remove_rule` | Removes a rule for one of the agent's own entries, if no entry gets worse |
 | `search_sequence` | The superoptimizer. Searches for a cheaper sequence, or fills the gaps in one, such as "`LUI`, then `ADDI`: find the constants". |
 | `compile` | Compiles sample programs with the current rules. Shows the assembly, the size, the number of executed instructions, and which rules were used. |
 | `report_problem` | [Reports](#reports-from-agents) anything that gets in the way: the specification, the rule format, the harness itself, or a general complaint. Also gives up on an entry, with a reason. |
@@ -48,7 +48,7 @@ These are all that a worker has: no shell, no files, no network, no direct acces
 
 - The prompt has the [rule format](rules.md), with examples from another ISA.
 - `check` is the prover, called without submitting. A second checker would drift away from the first.
-- Every submission also analyses all rules together, for rules that hide one another or rewrite forever. The LLM cannot skip this.
+- Every submission also analyses all rules together, for rules that hide one another or rewrite forever. The LLM cannot skip this. It is refused if `vb generate` would refuse the rules with it, [with the reason](decisions.md#harnesses-for-the-llm).
 - `search_sequence` uses the same [costs](#costs) of instructions as the optimization harness, then their size.
 - Left out on purpose: a tool that finds the missing condition of a rule, because counterexamples usually show it, and one that suggests intermediate steps, because the LLM can do that.
 
@@ -72,7 +72,7 @@ An orchestrator and subagents, both LLMs (decided on 28 December 2026). There is
 Submitting and accepting are separate (decided on 28 December 2026):
 
 1. A subagent submits a change: one or more rules to add, replace or remove together, and the name of the [note](#notes) that explains the idea. It gets a number.
-2. The prover checks the rules, and the tool compares the [costs](#costs) of both sides.
+2. The tool tests the rules with random inputs and compares the [costs](#costs) of both sides. If the change is worthwhile, the prover checks the rules. Otherwise it [waits without a proof](decisions.md#costs-before-the-proof).
 3. The tool compiles and runs many programs with and without the change, and reports executed instructions and size for each program. No LLM can forget this, and it costs no tokens.
 4. The subagent submits other versions, then accepts the best one by its number. Only this changes the rules.
 
@@ -82,7 +82,7 @@ Subagents do not start subagents (decided on 28 December 2026). If an area is to
 
 **Several rounds** (decided on 28 December 2026). When all agents of a round are finished, new ones start, with new areas. They know the rules that exist, but neither [notes](#notes) nor experiments of earlier rounds, so they look at the rules with fresh eyes. It ends after a number of rounds that can be set, when the [budget](#budget-rate-limits-and-context) is used up, or when a round improves the programs by less than a limit. Several agents in the same area at once are possible as a setting, but they get in each other's way, and all start from the same rules. A later round starts from better ones.
 
-New agents will repeat old attempts. The server remembers every proof and measurement. If the rules and their basis are the same, it does not calculate again. It [does not say](decisions.md#a-run-uses-only-its-own-rules) that the answer was stored (decided on 29 December 2026). Only proofs may be kept for other runs.
+New agents will repeat old attempts. The server remembers every proof and measurement. If the rules and their basis are the same, it does not calculate again. It [does not say](decisions.md#a-run-uses-only-its-own-rules) that the answer was stored (decided on 29 December 2026). Facts are the exception: [they are proved again](decisions.md#facts-and-the-proof-helper). Only proofs may be kept for other runs.
 
 **The orchestrator does not pass on experiments.** Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write the final report. That includes a summary of the [reports from agents](#reports-from-agents). Accepted rules are visible to everybody, because all measurements start from them.
 
@@ -106,15 +106,15 @@ The server keeps a copy of the note as it was when the idea was submitted, so th
 
 #### Costs
 
-A `combine` rule must make the program cheaper (decided on 28 December 2026):
+A `combine` rule must make the program cheaper (decided on 28 December 2026), or [smaller at the same cost](decisions.md#costs-before-the-proof):
 
 - **The cost of an expression** is that of the cheapest instructions with which the current selection rules can write all of it, not the sum of its operations.
 - **Instructions have different costs.** A multiplication, load or store can cost more than an addition. The ISA specification gives the costs, and an instruction without one costs 1.
 
 So the answer depends on the selection rules, and changes with them. A proof does not, so it is never repeated for this reason:
 
-- **A proved rule that costs too much is kept, not thrown away.** It waits.
-- **When selection rules change,** the server computes the costs of all `combine` rules again. If a waiting rule became good, the orchestrator and its author hear about it, and it can be measured and accepted. If the author is gone, the agent that now has the area gets the idea with its [note](#notes). If an accepted rule is no longer cheaper, the server switches it off and says so. That happens too when nothing is removed, because a new selection rule can make the left side cheaper.
+- **A rule that costs too much is kept, not thrown away.** It waits, and [is only proved when it becomes worthwhile](decisions.md#costs-before-the-proof) (changed on 29 December 2026).
+- **When selection rules change,** the server computes the costs of all `combine` rules again. If a waiting rule became good, it is proved if it was not yet. The orchestrator and its author hear about it, and it can be measured and accepted. If the author is gone, the agent that now has the area gets the idea with its [note](#notes). If an accepted rule is no longer cheaper, the server switches it off and says so. That happens too when nothing is removed, because a new selection rule can make the left side cheaper.
 - **Agents must not guess.** Their instructions say: submit every rule that could be cheaper with some set of selection rules, even if it is not with the current ones. Only then does the server know it. Agents use their own idea of costs only to choose what to try.
 
 **This no longer guarantees that combining ends.** Take an ISA where a shift costs 2, an addition 1, and an instruction that shifts and adds 1. Both rules make their left side cheaper:
@@ -126,7 +126,7 @@ So the answer depends on the selection rules, and changes with them. A proof doe
 
 In `a + (b << 1)`, A applies to the part in parentheses, then B turns it back, then A applies again, without end. A looks only at the shift, and does not see that it breaks a larger pattern.
 
-So before the compiler applies a rule of the LLM, it compares the cost of the whole expression around it, not only of the part that changes (decided on 28 December 2026). Here A would raise the cost from 1 to 2, so it is not applied. Each step then makes the program cheaper again, so the LLM's rules must end. LLVM's own rules do not follow our costs, so a limit on the number of steps stays as a safety net, and our tests fail if it is reached.
+So before the compiler applies a rule of the LLM, it compares the cost of the whole expression around it, not only of the part that changes (decided on 28 December 2026). Here A would raise the cost from 1 to 2, so it is not applied. Each step then makes the program cheaper again, or smaller at the same cost, so the LLM's rules must end. LLVM's own rules do not follow our costs, so a limit on the number of steps stays as a safety net, and our tests fail if it is reached.
 
 This is in our own fixed C++ templates, which are the same for every ISA, not in LLVM's code. Our pass that applies `combine` rules is not built yet, so it can have this from the start. `llvm/fixed.patch` does not change, and LLVM's own combining rules run as before, without this comparison.
 
@@ -153,7 +153,7 @@ Two problems need different solutions.
 
 **Agents repeat work or miss ideas of others.** Both of these are built, as options (decided on 28 December 2026):
 
-- **Areas**, the default. Each agent may change only the rules of its own area. The orchestrator gives out the areas, and moves a rule to another agent if needed. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else.
+- **Areas**, the default. Each agent may change only the rules of its own area, and [this is checked](decisions.md#areas-of-the-optimization-harness). The orchestrator gives out the areas, and moves a rule to another agent if needed. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else, unless [the rules belong together](decisions.md#areas-of-the-optimization-harness).
 - **Message board.** Agents post what they try and find, and read what others posted. This allows the most exchange, and uses the most tokens.
 
 A third option, that agents hear about conflicts and send each other messages, is not planned.
@@ -164,10 +164,10 @@ Those of the selection harness, with these differences:
 
 - `work_list` shows accepted rules, and the subagent's own area and results.
 - `submit_change` replaces `submit_rule` and `remove_rule`, so that removing a rule is measured too.
-- `list_rules` shows the rules in the agent's area, with their costs and how often the benchmark uses them. It can also show the other rules, which the agent cannot change.
+- `list_rules` shows the rules in the agent's area, with their costs and how often the benchmark uses them. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). The agent cannot change these.
 - `accept` applies one submission to the rules, by its number.
 - `write_notes` and `read_notes` keep [notes](#notes) about experiments and ideas.
-- `ask_orchestrator` asks for a smaller area.
+- `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused.
 - `post` and `read_board` exist only with the message board.
 
 Claude Code can do this with `--tools "Agent"` and a definition of the subagent in `--agents` that lists only the tools of our server. Tested with a dummy server: the subagent had only its tool.
@@ -220,6 +220,7 @@ Decided on 29 December 2026. An agent can prove a rule in steps, from its first 
 - **Tests without an LLM:**
   - The scripted client proves `remu` and `rems` with the built-in fact about division switched off, and the upper half of a 32-bit multiplication from four 16-bit ones.
   - Attacks: a wrong fact, facts that use each other in a circle, a fact whose condition is false, cases with a gap, an induction with a wrong start or step, steps that prove another rule, and an unknown value that hides a real mistake.
+- **Which facts an agent sees,** and [a helper for slow proofs](decisions.md#facts-and-the-proof-helper): an agent sees the built-in facts and its own.
 - **Afterwards,** Claude proposes a small run with a cheap model and a fixed budget: does an agent find the proof of `remu` without the built-in fact, and without the tool trying whole numbers?
 
 #### Rules for the tool
@@ -248,7 +249,7 @@ Measured on 28 December 2026, on a computer with 16 threads that was also runnin
 - The model of an ISA does not depend on the rules, so a server derives it once.
 - Clang's own output does not depend on the rules either. A trial needs only `llc`, on saved bitcode.
 
-**`llc` reads the rules from a file for trials** (decided on 28 December 2026). One build then serves all workers at once, which matters more than the seconds. It should cost little speed, because the fixed C++ code already searches a table of rules at run time, and only reading the file is new. The final backend keeps compiled tables, and a test compares the output of both.
+**`llc` reads the rules from a file for trials** (decided on 28 December 2026). One build then serves all workers at once, which matters more than the seconds. It should cost little speed, because the fixed C++ code already searches a table of rules at run time, and only reading the file is new. The final backend keeps compiled tables, and a test compares the output of both. Only [a separate trial build](decisions.md#harnesses-for-the-llm) can read rules from a file.
 
 Pseudo-instructions need a change first. LLVM needs a description of each one, with its operands and the flags that it changes, and TableGen compiles these into LLVM. Today every such rule has a pseudo-instruction of its own, but most have the same description: ARM's 40 have 4 different ones, and RV32IM's 6 have one. So there will be one pseudo-instruction for each description, with the number of the rule as an operand. The tool computes a rule's description from its pattern and the ISA specification: results, inputs with the registers that each allows, constants, changed flags, and which registers must be equal or different. If LLVM was built with the same description, the rule uses that pseudo-instruction. Otherwise the tool adds one and builds LLVM again. The size of a pseudo-instruction then comes from the rule, not from LLVM's table.
 
@@ -267,7 +268,7 @@ claude -p "PROMPT" --mcp-config vb.json --strict-mcp-config \
 
 - These options limit what the LLM can reach. They do not make a rule correct, so the server refuses unproved rules, whoever calls it.
 - They do not limit the server itself. Its tools must not accept paths of files.
-- By default, Claude Code stops a call after 30 minutes without an answer or a progress message, according to its documentation. The server must report progress during long proofs.
+- According to its documentation, Claude Code stops a call to a server over HTTP after 5 minutes without an answer or a progress message, and expects that the answer begins within 60 seconds. The server must begin at once, and report progress during long proofs.
 
 Claude Code also runs the measurements (decided on 28 December 2026). Our own loop that calls an LLM's API would give full control of budget and logs, but is more code and paid API use. It can be considered later. The tools have one implementation without any LLM in it, so a script that submits rules can test them at no cost.
 
@@ -290,7 +291,7 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 
 **The budget is a number of tokens** (decided on 28 December 2026). Claude Code has no such limit, only one in dollars, so the runner counts.
 
-- The final `result` message has the exact numbers in `modelUsage`, including subagents (tested). Messages during a run have usage too, but their output tokens are incomplete, and a message can appear twice (tested). So the count during a run is an estimate, and the runner corrects it at the end.
+- The final `result` message has the exact numbers in `modelUsage`, including subagents (tested). Messages during a run have usage too, but their output tokens are incomplete, and a message can appear twice (tested). So the runner asks for [partial messages](decisions.md#the-runner), which have the real number at the end of each answer, and compares its count with the final result.
 - The tokens are weighted (decided on 28 December 2026). With each call, the model reads the whole conversation again from a cache, at a tenth of the price of new input or less, depending on the model. Output costs several times as much as input. A plain sum would mostly count cache reads. The weights are settings, [with a value for each model](next-steps.md#costs-of-the-models), and the log has all four numbers.
 
 **A rate limit only pauses a run** (decided on 28 December 2026). The runner saves its state, waits until the limit resets, and continues every agent.
@@ -306,6 +307,8 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 - Little is lost. The rules, results, counterexamples and notes are on the server, and an agent can ask for them again.
 
 So the agents start with `--autocompact 150000`. The minimum is 100,000. For subagents, the definition in `--agents` has a setting of its own, `autoCompactWindow`, according to the documentation. A test then compares 100,000, 150,000, 250,000 and the default with the same token budget, and the best one stays. The instructions tell agents to write notes after each experiment, because they do not know when compaction comes.
+
+**Haiku** costs five times more above 100,000 tokens, which is also the minimum of `--autocompact`. So [the runner replaces the agent](decisions.md#harnesses-for-the-llm) before that, after it has asked for a short note.
 
 ## What is trusted
 
