@@ -170,7 +170,7 @@ fn pattern_constants(rule: &Rule) -> Vec<String> {
 
 /// Sign-extended 32-bit border constants (powers of two, mask edges, signed
 /// limits, alignment edges).
-fn border_constants() -> Vec<i64> {
+pub fn border_constants() -> Vec<i64> {
     let mut set = BTreeSet::new();
     let fixed: &[i64] = &[
         0, 1, -1, 2, -2, 3, -3, 4, -4, 7, -7, 8, -8, 15, 16, -16, 31, 32, 33, -32, 127, 128, -128,

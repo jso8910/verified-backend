@@ -20,6 +20,8 @@ const TREES: usize = 400;
 const REGISTERS: u32 = 3;
 /// How often each tree gets random constants.
 const CONSTANTS: usize = 3;
+/// How often one is a border of common conditions. Few others are near one.
+const BORDERS: f64 = 0.7;
 
 /// Makes trees with unknown constants.
 struct Trees {
@@ -27,9 +29,17 @@ struct Trees {
     /// Operations that can be a part of others.
     inside: Vec<Operation>,
     constants: usize,
+    borders: Vec<i64>,
 }
 
 impl Trees {
+    fn number(&mut self) -> i64 {
+        match self.rng.random_bool(BORDERS) {
+            true => *self.borders.iter().choose(&mut self.rng).unwrap(),
+            false => rules::random_constant(&mut self.rng),
+        }
+    }
+
     fn constant(&mut self) -> Tree {
         self.constants += 1;
         Tree::unknown(self.constants - 1)
@@ -304,6 +314,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         rng: StdRng::seed_from_u64(29),
         inside: roots.clone().filter(can_be_inside).collect(),
         constants: 0,
+        borders: rules::border_constants(),
     };
     // An answer for all constants must also hold for each of them.
     let mut cases = vec![];
@@ -321,7 +332,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
                 let Tree::Constant(Number::Constant(name)) = Tree::unknown(index) else {
                     unreachable!("it is a constant");
                 };
-                (name, rules::random_constant(&mut trees.rng))
+                (name, trees.number())
             });
             examples.push((numbers.collect(), false));
         }
