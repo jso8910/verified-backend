@@ -207,8 +207,23 @@ impl Registers {
 
     /// Only the choices with `$dst` in this register, if the rule has a `$dst`.
     pub fn with_result_in(mut self, register: ArchitecturalRegister) -> Self {
-        for value in self.values.iter_mut().filter(|v| v.name == RESULT) {
-            value.candidates.retain(|r| *r == register);
+        // If an instruction replaces a value in this register while another place still
+        // needs it, that is only possible for the same value. So the old value must be
+        // here too. [`Self::assign`] would find that only by chance.
+        let mut here = vec![Place::Fixed(register), Place::Virtual(RESULT.into())];
+        while let Some(old) = self.conditions().find_map(|apart| {
+            let is_shared = here.contains(&apart.written) && here.contains(&apart.other);
+            apart.copied.filter(|old| is_shared && !here.contains(old))
+        }) {
+            here.push(old);
+        }
+        for value in &mut self.values {
+            // If the old value cannot be here, no choice is left, and the conditions
+            // say so.
+            let is_possible = value.candidates.contains(&register);
+            if is_possible && here.contains(&Place::Virtual(value.name.clone())) {
+                value.candidates = vec![register];
+            }
         }
         self
     }

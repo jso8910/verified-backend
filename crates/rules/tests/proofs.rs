@@ -786,6 +786,36 @@ fn the_question_puts_the_result_in_the_stack_pointer() {
     assert_eq!(sizes(About::StackPointer, "a"), sizes(About::Rule, "a"));
 }
 
+/// With `$dst` in the stack pointer, `$a` must be there too, because the instruction also
+/// reads the stack pointer. The random tester must not leave that to chance.
+#[test]
+fn the_result_decides_where_another_value_is() {
+    let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let decision = |text: &str| {
+        let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
+        let decision = decide(&model, rule, LIMIT).unwrap();
+        assert_eq!(decision.answer, Answer::Proved, "{text}");
+        decision.stack_pointer
+    };
+    let replaced = |old: &str, sum: &str| {
+        format!(
+            "select sum\n {sum}\n CMP_R rn={old} rm={old}\n \
+             ADD_R_COND rd={old} -> $dst rn={old} rm=sp cond=eq"
+        )
+    };
+    let safe = decision(&replaced("$a", "(add $a sp)"));
+    assert_eq!(safe, Some(Answer::Proved));
+    // The same through a value in between.
+    let twice = "select sum\n (add (add $a sp) sp)\n CMP_R rn=$a rm=$a\n \
+                 ADD_R_COND rd=$a -> $t rn=$a rm=sp cond=eq\n \
+                 ADD_R_COND rd=$t -> $dst rn=$t rm=sp cond=eq";
+    decision(twice);
+    // The old value can never be there.
+    let never = decision(&replaced("r5", "(add r5 sp)"));
+    assert!(!matches!(never, Some(Answer::Proved)), "{never:?}");
+}
+
 /// Whether a result may be in the stack pointer is never a guess.
 #[test]
 fn a_mark_needs_an_answer() {
