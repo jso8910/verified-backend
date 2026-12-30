@@ -7,7 +7,8 @@
 #
 # A heading can start with conditions in parentheses: levels such as -O0, `big-endian`,
 # `128-bit long double`, `structures passed directly` for an ABI that never passes them by
-# reference, or the name of an ISA. Without them, a group is for all levels and ISAs.
+# reference, `vectors passed directly`, `stack aligned to less than 16 bytes`, or the name
+# of an ISA. Without them, a group is for all levels and ISAs.
 # `slow to compile` means that the compiler needs far too much time or memory, so it gets
 # less time than usual.
 
@@ -78,7 +79,11 @@ It needs an operating system, for `mmap`
 => 'sys/types.h' file not found
   loop-2f loop-2g
 
-Undefined behavior, 2^31 as a floating-point number does not fit `int`
+(-O0) Undefined behavior, 2^31 as a floating-point number does not fit `int`
+=> exit status 134
+  20031003-1
+
+(-O1, -O2, -Os) Undefined behavior, 2^31 as a floating-point number does not fit `int`. Clang then leaves the function `main` empty, so what follows it in memory runs
 => exit status 1
   20031003-1
 
@@ -104,7 +109,7 @@ The type of a bit-field with more bits than `int` has exactly these bits in GCC,
   bitfld-3 pr32244-1 pr34971
 
 The type of a bit-field with more bits than `int` has exactly these bits in GCC, but the declared type in Clang. It also needs empty inline assembly
-=> unable to translate instruction: call (
+=> inline assembly is not supported
   bitfld-5
 
 The start-up code must set all variables again, except those with the attribute `noinit`, which Clang ignores (LLVM issue 44156)
@@ -125,13 +130,13 @@ The start-up code must set all variables again, except those with the attribute 
 
 (-O1, -O2, -Os) GCC must replace calls of `memcpy` and similar functions with a `_chk` name by simpler ones. It also needs `__builtin_setjmp` or empty inline assembly
 => __builtin_setjmp is not supported for the current target
-=> unable to translate instruction: call (
+=> inline assembly is not supported
   builtins-mempcpy-chk builtins-pr23484-chk builtins-sprintf-chk builtins-stpcpy-chk
   builtins-strcat-chk builtins-strncat-chk builtins-vsprintf-chk
 
 (-O1, -O2, -Os) The compiler must replace calls of `memcpy` and similar functions with a `_chk` name by simpler ones. GCC 16 also fails at some of these levels without `-fno-tree-dse -fno-tree-loop-distribute-patterns`. It also needs `__builtin_setjmp` or empty inline assembly
 => __builtin_setjmp is not supported for the current target
-=> unable to translate instruction: call (
+=> inline assembly is not supported
   builtins-memcpy-chk builtins-memmove-chk builtins-memset-chk builtins-stpncpy-chk
   builtins-strcpy-chk builtins-strncpy-chk
 
@@ -148,7 +153,7 @@ The start-up code must set all variables again, except those with the attribute 
   pr64242
 
 (-O1, -O2, -Os) It reads the return address of its caller, which works only with frame pointers and without tail calls. Clang leaves both to an option
-=> intrinsic(@llvm.returnaddress)
+=> __builtin_return_address is not supported
   20010122-1
 
 (-O1, -O2, -Os) GCC must replace or calculate all calls of the tested function. Clang leaves some

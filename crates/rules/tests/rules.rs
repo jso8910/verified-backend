@@ -54,7 +54,8 @@ fn toymin_is_complete() {
         assert!(others.join("\n\n").len() < text.len(), "{name}");
         missing(&others.join("\n\n"))
     };
-    assert_eq!(without("select sub"), ["`sub`"]);
+    // `select_by_parts` writes a select with subtractions.
+    assert_eq!(without("select sub"), ["`sub`", "`select`"]);
     // The rewrites of `sext8` and `sext16` need shifts by constants, which
     // the general shift also covers.
     assert_eq!(without("select shl_constant"), [""; 0]);
