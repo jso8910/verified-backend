@@ -134,6 +134,9 @@ struct History {
     /// The entry that an agent gave up, with the reason, by the line of the call.
     given_up: BTreeMap<u64, (String, String)>,
     end: Option<End>,
+    /// See [`Event::Writing`]. The last one can be only in the log, if the program was
+    /// killed before it had written them.
+    written: Vec<Files>,
     /// No tool may show this.
     runner: Vec<RunnerEvent>,
 }
@@ -509,6 +512,16 @@ impl<'m> Run<'m> {
     ///
     /// If a rule is not proved again, nothing is written, and this can be repeated.
     pub fn finish(&self, folder: &Path) -> Result<Vec<String>, String> {
+        self.write(folder, true)
+    }
+
+    /// The same for a run that stops before its work is done. It does not end, and the
+    /// next call of this or of [`Self::finish`] replaces the files.
+    pub fn write_unfinished(&self, folder: &Path) -> Result<Vec<String>, String> {
+        self.write(folder, false)
+    }
+
+    fn write(&self, folder: &Path, is_last: bool) -> Result<Vec<String>, String> {
         let isa = &self.model.machine.name;
         let rules = self.state()?.rules.clone();
         let text = rules.prove_again(self.settings.proof_limit);
@@ -535,18 +548,23 @@ impl<'m> Run<'m> {
             let text = format!("{title}\n\n{}\n", missing.join("\n"));
             files.insert("INCOMPLETE.txt".into(), text);
         }
-        let is_new = state.history.end.is_none();
+        let is_new = is_last && state.history.end.is_none();
         if is_new {
             state.record(self.model, Event::Ending)?;
         }
-        if let Err(error) = write_once(&folder.join(isa).join(&self.name), &files) {
+        if !is_last && state.history.written.last() != Some(&files) {
+            let files = files.clone();
+            state.record(self.model, Event::Writing { files })?;
+        }
+        let folder = folder.join(isa).join(&self.name);
+        if let Err(error) = write_whole(&folder, &files, &state.history.written) {
             // Nothing is written, so the run can go on.
             if is_new {
                 state.history.end = None;
             }
             return Err(error);
         }
-        if !matches!(state.history.end, Some(End::Finished)) {
+        if is_last && !matches!(state.history.end, Some(End::Finished)) {
             state.record(self.model, Event::Finished)?;
         }
         Ok(missing)
@@ -1065,23 +1083,43 @@ fn not_again(log: &mut Log, why: NotAgain) -> String {
 }
 
 /// Writes a folder completely or not at all. It may exist already with the same files,
-/// if the program was killed right after it had written them.
-fn write_once(folder: &Path, files: &Files) -> Result<(), String> {
+/// if the program was killed right after it had written them, or with those of `earlier`,
+/// which this replaces.
+///
+/// If the program is killed in between, the folder has all old files, all new files, or
+/// does not exist. Then the old ones are beside it, and writing again repairs it.
+fn write_whole(folder: &Path, files: &Files, earlier: &[Files]) -> Result<(), String> {
     let explain = |error| format!("cannot write {}: {error}", folder.display());
-    if folder.exists() {
-        let is_same = |(name, text): (&String, &String)| {
-            fs::read_to_string(folder.join(name)).is_ok_and(|old| old == *text)
-        };
-        let count = fs::read_dir(folder).map_err(explain)?.count();
-        return match count == files.len() && files.iter().all(is_same) {
-            true => Ok(()),
-            false => Err(format!("{} has other files already", folder.display())),
-        };
-    }
     let name = folder.file_name().expect("it is the name of the run");
-    let new = folder.with_file_name(format!(".{}.new", name.display()));
+    let beside = |what: &str| folder.with_file_name(format!(".{}.{what}", name.display()));
+    let (new, old) = (beside("new"), beside("old"));
+    let remove_old = || match old.exists() {
+        true => fs::remove_dir_all(&old).map_err(explain),
+        false => Ok(()),
+    };
+    if folder.exists() {
+        // They were replaced, or are from a time when the folder was written again.
+        remove_old()?;
+        let count = fs::read_dir(folder).map_err(explain)?.count();
+        let has = |files: &Files| {
+            let is_same = |(name, text): (&String, &String)| {
+                fs::read_to_string(folder.join(name)).is_ok_and(|old| old == *text)
+            };
+            count == files.len() && files.iter().all(is_same)
+        };
+        if has(files) {
+            return Ok(());
+        }
+        if !earlier.iter().any(has) {
+            return Err(format!("{} has other files already", folder.display()));
+        }
+    }
     emit::write(&new, files).map_err(explain)?;
-    fs::rename(&new, folder).map_err(explain)
+    if folder.exists() {
+        fs::rename(folder, &old).map_err(explain)?;
+    }
+    fs::rename(&new, folder).map_err(explain)?;
+    remove_old()
 }
 
 /// A run is a folder inside of the folder of all runs, and nothing else.
@@ -1160,6 +1198,7 @@ impl History {
                 }
                 _ => {}
             },
+            Event::Writing { files } => self.written.push(files.clone()),
             Event::Ending => self.end = Some(End::Ending),
             // The rules could not be written then, and the run went on.
             Event::Changed(_) => self.end = None,

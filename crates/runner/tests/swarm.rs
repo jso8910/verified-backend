@@ -434,15 +434,11 @@ fn the_dollar_limit_of_claude_code_stops_everybody() {
         "our count and Claude Code's differ",
         "the limit of 10.0000 dollars",
         "reports 12.3456 dollars",
+        // How much the second agent has used until then differs.
         "of 1000 weighted tokens",
     ] {
         assert!(error.contains(part), "{part}: {error}");
     }
-    // The second agent may have used its tokens already.
-    assert!(
-        error.contains("only 1.5000 dollars") || error.contains("only 3.0000 dollars"),
-        "{error}"
-    );
     let started = |test: &Test| {
         let mut agents = test.agents();
         agents.sort();
@@ -468,13 +464,15 @@ fn the_dollar_limit_counts_after_another_stop_but_not_after_our_budget() {
     // The limit of the entries stops only one group, but a wrong count concerns everybody.
     let mut test = Test::new("dollar_limit_late", 1);
     test.settings.entry_limit = 100.0;
+    test.settings.dollars_for_a_million = 10_000.0;
     let last = ended("interrupted", 100, 10).to_string();
     let limit = ended_as("error_max_budget_usd", 100, 10).to_string();
     let script = working(100, 10).replace(&last, &limit);
     assert!(script.contains("error_max_budget_usd"));
     test.step(FIRST, 0, &script);
     let error = test.start().unwrap_err();
-    assert!(error.contains("differ"), "{error}");
+    assert!(error.contains("only 1.5000 dollars"), "{error}");
+    assert!(error.contains("150 of 1000000000 weighted"), "{error}");
     assert_eq!(test.agents(), [FIRST]);
 
     // Here both counts agree.
@@ -606,7 +604,8 @@ fn only_an_explicit_larger_budget_continues_work() {
     test.step(FIRST, 0, &working(100, 10));
     let stopped = test.start().unwrap();
     assert!(stopped.is_budget_used);
-    assert!(!test.folder.join("rules").exists());
+    let notice = test.folder.join("rules/toymin/run/INCOMPLETE.txt");
+    assert!(notice.exists());
     assert_eq!(test.resume().unwrap(), stopped);
     for value in [50.0, 100.0] {
         assert!(
@@ -654,6 +653,20 @@ fn only_an_explicit_larger_budget_continues_work() {
             .unwrap_err()
             .contains("only a run stopped")
     );
+}
+
+#[test]
+fn a_larger_budget_replaces_the_rules_of_the_stopped_run() {
+    let mut test = Test::new("replaced_rules", 2);
+    test.settings.budget = 100.0;
+    test.step(FIRST, 0, &[submit("add"), working(100, 10)].concat());
+    assert!(test.start().unwrap().is_budget_used);
+    let rules = || fs::read_to_string(test.folder.join("rules/toymin/run/toymin.rules")).unwrap();
+    assert!(rules().contains("ADD") && !rules().contains("SUB"));
+    test.step(FIRST, 1, &[submit("sub"), finished("done")].concat());
+    let outcome = test.resume_with_budget(Some(1000.0)).unwrap();
+    assert!(!outcome.is_budget_used);
+    assert!(rules().contains("ADD") && rules().contains("SUB"));
 }
 
 /// The first round costs 150, and nothing in the second one is as expensive as the budget.
@@ -881,7 +894,6 @@ fn an_agent_that_goes_on_after_the_stop_is_killed() {
         outcome.spent
     );
     assert!(!is_running(&test.seen(FIRST, 0, "id").unwrap()));
-    assert!(!test.folder.join("rules").exists());
     assert!(
         !test
             .resume_with_budget(Some(10_000.0))
@@ -1197,6 +1209,16 @@ fn another_version_or_model_cannot_continue_a_run() {
     test.settings = settings();
     test.settings.cache = CacheTime::OneHour;
     assert!(test.resume().unwrap_err().contains("cannot continue"));
+    test.settings = settings();
+    test.settings.effort = Effort::Low;
+    let error = test.resume().unwrap_err();
+    assert!(error.contains("cannot continue"), "{error}");
+    assert!(error.contains("xhigh") && error.contains("low"), "{error}");
+    // None of these started an agent.
+    assert!(test.seen(FIRST, 1, "id").is_none());
+    test.settings = settings();
+    test.default_step(&finished("done"));
+    test.resume().unwrap();
 }
 
 /// An answer that makes the conversation so long, whose tool then answers.
@@ -1411,6 +1433,9 @@ fn runner_in_another_process() {
             if program.exists() {
                 test.settings.program = program;
             }
+            if name.starts_with(LONG_PROOF) {
+                test.harness = harness::Settings::new(10 * LONG);
+            }
             drop(test.start().unwrap());
         }
         Err(_) => {}
@@ -1449,7 +1474,8 @@ fn no_secret_reaches_an_agent_or_the_log() {
     assert!(log.contains("HTTPS_PROXY") && !log.contains("secret-"));
 }
 
-const FREE_USAGE: &str = "echo 'You are currently using your subscription to power your Claude Code usage'\n        echo 'Current session: 3% used'\n";
+const FREE_USAGE: &str = "echo 'You are currently using your subscription to power your Claude Code usage'\n        echo 'Current session: 3% used'\n        echo 'Current week (all models): 56% used'\n";
+
 #[test]
 fn unreadable_or_paid_usage_prevents_start() {
     let mut test = Test::new("usage", 1);
@@ -1468,7 +1494,7 @@ fn unreadable_or_paid_usage_prevents_start() {
         ),
         (
             format!("{FREE_USAGE}echo 'An unknown status'\n"),
-            "An unknown status",
+            "this line is not known: \"An unknown status\"",
         ),
         (
             "echo 'You are currently using your subscription to power your Claude Code usage'\n"
@@ -1562,6 +1588,68 @@ wait_for heard release
         assert!(test.log().contains("stopped by Ctrl-C"));
         let outcome = test.resume().unwrap();
         assert_eq!(outcome.tokens.output, if force { 20 } else { 27 });
+    }
+}
+
+/// Tests whose names begin with this have a proof that nobody waits for.
+const LONG_PROOF: &str = "long_proof";
+
+/// The second Ctrl-C comes while the agent still works, or when only the proof is left.
+#[test]
+fn a_second_ctrl_c_ends_the_runner_during_a_proof() {
+    for agent_has_ended in [false, true] {
+        let name = format!("{LONG_PROOF}_{agent_has_ended}");
+        let test = Test::new(&name, 1);
+        let mut messages = vec![begun("session")];
+        messages.extend(answer("a", 100, 10));
+        let call = submit_text(SLOW);
+        // The shell waits for no other program, so it hears the signal at once.
+        let script = format!("{}{{ {call}}} &\nhang\n", print(&messages));
+        let script = match agent_has_ended {
+            true => script,
+            false => ["trap '' INT\n", &*script].concat(),
+        };
+        test.step(FIRST, 0, &script);
+        let mut runner = in_another_process(&name);
+        // Otherwise, the test program keeps the message and never prints it.
+        runner.arg("--nocapture");
+        let runner = runner.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut runner = runner.spawn().unwrap();
+        let is_called = || {
+            let lines = test.lines();
+            let mut events = lines.iter().map(|line| &line.event);
+            events.any(|event| matches!(event, Event::Called { .. }))
+        };
+        wait_until(|| is_called() && outputs(&test).last() == Some(&10));
+        let agent = test.seen(FIRST, 0, "id").unwrap();
+        let pid = nix::unistd::Pid::from_raw(runner.id() as i32);
+        let interrupt = || nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
+        interrupt();
+        if agent_has_ended {
+            wait_until(|| !is_running(&agent) && test.log().contains("stopped by Ctrl-C"));
+        }
+        // Two signals at the same time would count as one.
+        thread::sleep(Duration::from_millis(500));
+        let waits = runner.try_wait().unwrap().is_none();
+        assert!(waits, "it waits for the agent or the proof");
+        assert_eq!(is_running(&agent), !agent_has_ended);
+        let start = Instant::now();
+        interrupt();
+        let output = runner.wait_with_output().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(20));
+        assert_eq!(output.status.code(), Some(130), "{output:?}");
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains("second Ctrl-C"), "{text}");
+        assert!(!is_running(&agent));
+        assert!(!test.folder.join(RUN).join("agents").exists());
+        let answered = |line: &Line| matches!(line.event, Event::Answered { .. });
+        assert!(!test.lines().iter().any(answered));
+        assert!(test.log().contains("stopped by Ctrl-C"));
+        assert_eq!(outputs(&test).last(), Some(&10));
+
+        // The proof is lost, and the run goes on: the session, and the second round.
+        assert_eq!(test.resume().unwrap().spent, 3.0 * 150.0);
+        assert!(test.arguments(FIRST, 1).contains(&"--resume".into()));
     }
 }
 
@@ -1829,7 +1917,12 @@ fn a_whole_run() {
             "{report}"
         );
     }
-    assert!(!test.folder.join("rules").exists());
+    // What is proved is written, and also says what is missing.
+    let rules = test.folder.join("rules/toymin/run");
+    let notice = fs::read_to_string(rules.join("INCOMPLETE.txt")).unwrap();
+    assert!(notice.contains("no rule covers `and`"), "{notice}");
+    let text = fs::read_to_string(rules.join("toymin.rules")).unwrap();
+    assert_eq!(text.matches("select ").count(), 2, "{text}");
 
     // The agents continued as they should.
     assert!(test.failures().iter().eq(["exit code 1"]));
@@ -1882,7 +1975,6 @@ fn a_whole_run() {
     assert!(test.seen(THIRD, 2, "id").is_none());
     let finished = test.resume_with_budget(Some(1e9)).unwrap();
     assert!(!finished.is_budget_used);
-    let rules = test.folder.join("rules/toymin/run");
     assert!(rules.join("INCOMPLETE.txt").exists());
     let rules = fs::read_to_string(rules.join("toymin.rules")).unwrap();
     assert_eq!(rules.matches("select ").count(), 2, "{rules}");

@@ -33,6 +33,8 @@ pub struct Began {
     pub version: String,
     pub model: String,
     pub cache: String,
+    /// Old logs do not have it.
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -89,7 +91,9 @@ impl Progress {
                 settings,
                 ..
             } => {
+                let mut effort = None;
                 if let Some(settings) = settings {
+                    effort = settings.options["effort"].as_str().map(str::to_owned);
                     self.budget = Some(settings.budget);
                     if let Some(previous) = settings.previous_budget {
                         self.budget_raises.push((previous, settings.budget));
@@ -100,6 +104,7 @@ impl Progress {
                     version,
                     model,
                     cache,
+                    effort,
                 });
             }
             RunnerEvent::Round { groups, .. } => self.rounds.push(groups),

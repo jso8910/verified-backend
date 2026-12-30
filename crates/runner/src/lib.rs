@@ -4,6 +4,7 @@
 //! - [`Job`] starts or continues a run, until its work is done or its budget is used up.
 //! - `swarm` decides what each agent does next.
 //! - `process` starts and stops one process, and [`messages`] reads what it prints.
+//! - `usage` knows the answer of Claude Code about the limits of the account.
 //! - [`tokens`] counts, and `progress` is everything that the log says about the agents.
 //!
 //! `docs/harnesses.md` describes the design.
@@ -11,7 +12,11 @@ use std::{
     collections::BTreeSet,
     io::{PipeReader, Read, pipe},
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
     time::Duration,
 };
 
@@ -28,6 +33,7 @@ pub mod models;
 mod progress;
 mod report;
 mod swarm;
+mod usage;
 
 pub mod messages;
 pub mod process;
@@ -165,11 +171,16 @@ pub struct Conversation {
     pub end_at: u64,
 }
 
+/// What a shell reports for a program that SIGINT ended.
+const INTERRUPTED: i32 = 130;
+
 /// A nonblocking pipe counts each SIGINT the system delivers, including two between polls.
 #[derive(Default)]
 struct Interrupts {
     received: Option<Mutex<(PipeReader, usize)>>,
     handler: Option<signal_hook::SigId>,
+    /// Then the log does not have all of their tokens yet.
+    agents_work: AtomicBool,
 }
 
 impl Interrupts {
@@ -181,9 +192,35 @@ impl Interrupts {
         fcntl(&reader, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).map_err(|why| error(why.into()))?;
         let handler = signal_hook::low_level::pipe::register(signal_hook::consts::SIGINT, writer)
             .map_err(error)?;
+        prover::leave_interrupts_to_the_program();
         Ok(Self {
             received: Some(Mutex::new((reader, 0))),
             handler: Some(handler),
+            agents_work: AtomicBool::new(false),
+        })
+    }
+
+    /// On the second Ctrl-C, ends this program in the middle of `act`, for example during a
+    /// proof. If agents work, they are killed first, and their tokens go into the log. The
+    /// solver is a library, so it ends with the program.
+    ///
+    /// The run can go on, as after SIGKILL: the log is complete after each line.
+    fn end_at_second<T>(&self, act: impl FnOnce() -> T) -> T {
+        let is_done = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                while !is_done.load(Ordering::SeqCst) {
+                    // In this order, because no agent starts after the first Ctrl-C.
+                    if self.count() >= 2 && !self.agents_work.load(Ordering::SeqCst) {
+                        eprintln!("stopped by a second Ctrl-C. Use --continue to resume the run");
+                        // Destructors would wait for the proof.
+                        signal_hook::low_level::exit(INTERRUPTED);
+                    }
+                    thread::sleep(swarm::TICK);
+                }
+            });
+            let _done = SetAtEnd(&is_done, true);
+            act()
         })
     }
 
@@ -200,6 +237,15 @@ impl Interrupts {
             *count += read;
         }
         *count
+    }
+}
+
+/// Sets this value at the end of its scope, also after a panic.
+struct SetAtEnd<'a>(&'a AtomicBool, bool);
+
+impl Drop for SetAtEnd<'_> {
+    fn drop(&mut self) {
+        self.0.store(self.1, Ordering::SeqCst);
     }
 }
 
@@ -267,10 +313,12 @@ impl<'a> Job<'a> {
     /// Starts a run, and returns when it is finished or its budget is used up.
     pub fn start(&self) -> Result<Outcome, String> {
         let interrupts = Interrupts::listen()?;
-        self.check_client()?;
-        self.check_usage(&interrupts)?;
-        let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
-        self.finish(run, self.settings.budget, None, &interrupts)
+        interrupts.end_at_second(|| {
+            self.check_client()?;
+            self.check_usage(&interrupts)?;
+            let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
+            self.finish(run, self.settings.budget, None, &interrupts)
+        })
     }
 
     /// Continues a run that was stopped or killed.
@@ -281,13 +329,15 @@ impl<'a> Job<'a> {
     /// A larger budget must be given explicitly by the designer.
     pub fn resume_with_budget(&self, raise_to: Option<f64>) -> Result<Outcome, String> {
         let interrupts = Interrupts::listen()?;
-        self.check_client()?;
-        self.check_usage(&interrupts)?;
-        let run = self.resume_run()?;
-        let progress = Progress::new(&run.runner_events()?);
-        self.check_compatibility(progress.began.as_ref())?;
-        let (budget, previous) = progress.budget_for_resume(self.settings.budget, raise_to)?;
-        self.finish(run, budget, previous, &interrupts)
+        interrupts.end_at_second(|| {
+            self.check_client()?;
+            self.check_usage(&interrupts)?;
+            let run = self.resume_run()?;
+            let progress = Progress::new(&run.runner_events()?);
+            self.check_compatibility(progress.began.as_ref())?;
+            let (budget, previous) = progress.budget_for_resume(self.settings.budget, raise_to)?;
+            self.finish(run, budget, previous, &interrupts)
+        })
     }
 
     fn check_usage(&self, interrupts: &Interrupts) -> Result<(), String> {
@@ -319,18 +369,21 @@ impl<'a> Job<'a> {
         Ok(())
     }
 
-    /// Results of different versions or models cannot be compared.
+    /// Results of different versions, models or effort levels cannot be compared. An old log
+    /// without the effort could have any.
     fn check_compatibility(&self, before: Option<&Began>) -> Result<(), String> {
         let Settings {
             version,
             model,
             cache,
+            effort,
             ..
         } = &self.settings;
         let now = Began {
             version: version.clone(),
             model: model.clone(),
             cache: cache.name().into(),
+            effort: Some(effort.name().into()),
         };
         match before {
             Some(before) if before != &now => Err(format!(
@@ -381,7 +434,7 @@ impl<'a> Job<'a> {
                 break (is_budget_used, run.finish(self.rules)?);
             }
             if progress.budget_stopped {
-                break (true, harness::missing(&*run.work_list()?));
+                break (true, run.write_unfinished(self.rules)?);
             }
             match work(&run, is_retry)? {
                 Ok(()) => {
@@ -391,7 +444,7 @@ impl<'a> Job<'a> {
                     break (false, run.finish(self.rules)?);
                 }
                 Err(Stop::BudgetUsed) => {
-                    break (true, harness::missing(&*run.work_list()?));
+                    break (true, run.write_unfinished(self.rules)?);
                 }
                 Err(Stop::Interrupted) => {
                     return Err("stopped by Ctrl-C. Use --continue to resume the run".into());
@@ -465,7 +518,12 @@ impl<'a> Job<'a> {
         let folder = folder.map_err(|error| format!("{}: {error}", self.logs.display()))?;
         let files = Files::new(&folder)?;
         serve(run, |server| {
-            Ok(Swarm::new(run, server, &self.settings, budget, interrupts, &files)?.work(entries))
+            let swarm = Swarm::new(run, server, &self.settings, budget, interrupts, &files)?;
+            interrupts.agents_work.store(true, Ordering::SeqCst);
+            let _done = SetAtEnd(&interrupts.agents_work, false);
+            let result = swarm.work(entries);
+            files.remove();
+            Ok(result)
         })?
     }
 }

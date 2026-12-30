@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// How often a waiting thread looks whether something else changed.
-const TICK: Duration = Duration::from_millis(50);
+pub const TICK: Duration = Duration::from_millis(50);
 
 /// How often the estimates of answers that are being written go into the log. Each line in
 /// it waits for the disk, and an answer can come in thousands of parts.

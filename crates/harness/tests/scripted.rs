@@ -917,6 +917,63 @@ fn ends_a_run_that_was_killed_while_it_ended() {
     assert_eq!(fs::read_to_string(file).unwrap(), WRONG);
 }
 
+/// Wherever the program is killed while it replaces the files, they are the old ones or
+/// the new ones together, or are written again.
+#[test]
+fn files_of_an_unfinished_run_are_replaced_as_a_whole() {
+    let model = model("toymin");
+    let folder = folder("unfinished");
+    let rules = folder.join("rules");
+    let written = rules.join("toymin").join(RUN);
+    let beside = |what: &str| written.with_file_name(format!(".{RUN}.{what}"));
+    let text = || fs::read_to_string(written.join("toymin.rules")).unwrap();
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[ADD]);
+    let missing = run.write_unfinished(&rules).unwrap();
+    assert!(!missing.is_empty() && written.join("INCOMPLETE.txt").exists());
+    assert!(text().contains("select add") && !text().contains("select sub"));
+    // Nothing is new, so the log does not get the files again.
+    let before = fs::read(log(&folder)).unwrap();
+    assert_eq!(run.write_unfinished(&rules).unwrap(), missing);
+    assert_eq!(fs::read(log(&folder)).unwrap(), before);
+
+    // The run goes on.
+    add(&run, "a", &[SUB]);
+    drop(run);
+    let is_replaced = || {
+        let run = resume(model, &folder);
+        run.write_unfinished(&rules).unwrap();
+        assert!(text().contains("select add") && text().contains("select sub"));
+        assert_eq!(fs::read_dir(&written).unwrap().count(), 2);
+        assert!(!beside("new").exists() && !beside("old").exists());
+    };
+    // It was killed while it wrote the new files, which has not changed the old ones.
+    fs::create_dir(beside("new")).unwrap();
+    fs::write(beside("new").join("toymin.rules"), "half").unwrap();
+    fs::write(beside("new").join("another"), "").unwrap();
+    assert!(!text().contains("select sub"));
+    is_replaced();
+    // Between the two steps of the exchange.
+    fs::rename(&written, beside("old")).unwrap();
+    is_replaced();
+    // Before it had deleted the old ones.
+    fs::create_dir(beside("old")).unwrap();
+    is_replaced();
+
+    // Files that this run did not write stay, also at its end.
+    let ours = text();
+    fs::write(written.join("toymin.rules"), WRONG).unwrap();
+    let run = resume(model, &folder);
+    for result in [run.write_unfinished(&rules), run.finish(&rules)] {
+        assert!(result.unwrap_err().contains("has other files already"));
+        assert_eq!(text(), WRONG);
+    }
+    fs::write(written.join("toymin.rules"), ours).unwrap();
+    add(&run, "a", &[XOR]);
+    run.finish(&rules).unwrap();
+    assert!(text().contains("select xor"));
+}
+
 /// Otherwise, a change could follow after the restart, and the run could never end,
 /// because the folder has other rules.
 #[test]

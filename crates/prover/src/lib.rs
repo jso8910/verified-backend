@@ -79,6 +79,13 @@ pub fn solver_version() -> &'static str {
     z3::full_version()
 }
 
+/// Lets the program hear Ctrl-C itself during a proof. Otherwise, Z3 replaces its handler
+/// for SIGINT during each question: the program misses the signal, and the question ends
+/// without an answer. This holds for every solver in this program, and changes no answer.
+pub fn leave_interrupts_to_the_program() {
+    z3::set_global_param("ctrl_c", "false");
+}
+
 /// For each rule, to find out whether its result may be in the stack pointer. The same
 /// everywhere, so that a run of an LLM and `vb generate` get the same answers.
 /// Whole numbers get it again after bits.

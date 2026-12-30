@@ -13,6 +13,7 @@ workspace = true
 harness.workspace = true
 model.workspace = true
 nix = { workspace = true, features = ["fs"] }
+prover.workspace = true
 rules.workspace = true
 rustix.workspace = true
 server.workspace = true

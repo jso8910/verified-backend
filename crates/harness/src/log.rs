@@ -79,6 +79,12 @@ pub enum Event {
     /// The prover or the random tester has a mistake: they contradict each other, or a
     /// proved rule turned out to be wrong. The run never continues after this.
     Contradicted(Contradiction),
+    /// All rules are proved again, and these files are about to be written to the folder of
+    /// finished runs, but the run can go on. Then later files replace them. Only files
+    /// that such a line names are ever replaced, and no others.
+    Writing {
+        files: emit::Files,
+    },
     /// All rules are proved again, and are about to be written to the folder of finished
     /// runs. From here on, they do not change any more, even if the program is killed
     /// before the next line. Only if they cannot be written, another change can follow.
@@ -193,7 +199,7 @@ pub enum RunnerEvent {
     Unpaused,
     /// The longest silence of this agent through the end of this process.
     Silence { agent: String, milliseconds: u64 },
-    /// The budget stopped the run. The rules stay in the log so work can continue.
+    /// The budget stopped the run, which can go on with a larger one.
     BudgetStopped,
     /// All agents were stopped before their work was done.
     Stopped { reason: String },

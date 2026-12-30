@@ -17,6 +17,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::usage;
+
 use nix::sys::signal::{SigSet, SigmaskHow, Signal as Blockable};
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
@@ -216,62 +218,30 @@ pub(crate) fn check_usage(
             };
             let (status, errors) = process.finish(Duration::ZERO);
             let text = lines.join("\n");
-            if is_in_time
-                && status.is_some_and(|status| status.success())
-                && errors.as_deref() == Some("")
+            let problem = if !is_in_time {
+                format!("no complete answer in {} seconds", limit.as_secs_f64())
+            } else if !status.is_some_and(|status| status.success()) {
+                describe_end(status)
+            } else if errors.as_deref() != Some("") {
+                "it printed errors".into()
+            } else if text.contains(char::REPLACEMENT_CHARACTER) {
                 // This stands for bytes that are not text.
-                && !text.contains(char::REPLACEMENT_CHARACTER)
-                && subscription_only(&text)
-            {
+                "the answer is not UTF-8".into()
+            } else if let Err(problem) = usage::check(&text) {
+                problem
+            } else {
                 return Ok(());
-            }
-            let how = match is_in_time {
-                true => describe_end(status),
-                false => format!("no complete answer in {} seconds", limit.as_secs_f64()),
             };
             let errors = errors.unwrap_or_default();
-            format!("{how}; stdout {text:?}; stderr {errors:?}")
+            format!("{problem}; stdout {text:?}; stderr {errors:?}")
         }
         Err(error) => error,
     };
     Err(format!(
-        "Claude Code /usage could not confirm that paid credits are off. It returned {problem}. \
+        "Claude Code /usage could not confirm that paid credits are off. The problem: {problem}. \
          Switch off extra usage in Claude Code and check that /usage shows your subscription \
          and current session before trying again"
     ))
-}
-
-fn subscription_only(text: &str) -> bool {
-    const SUBSCRIPTION: &str =
-        "You are currently using your subscription to power your Claude Code usage";
-    let lower = text.to_ascii_lowercase();
-    let words: Vec<_> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    if words
-        .iter()
-        .any(|word| matches!(*word, "credit" | "credits" | "overage"))
-        || words.windows(2).any(|pair| pair == ["extra", "usage"])
-    {
-        return false;
-    }
-    let mut lines = text
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.is_empty());
-    if lines.next() != Some(SUBSCRIPTION) {
-        return false;
-    }
-    let mut session = false;
-    for line in lines {
-        if line.starts_with("Current session:") && !session {
-            session = true;
-        } else if !line.starts_with("Current week (all models):") {
-            return false;
-        }
-    }
-    session
 }
 
 /// Makes sure that no agent can go on without its runner.
@@ -514,7 +484,8 @@ impl Files {
         let _ = fs::remove_file(self.configuration(agent));
     }
 
-    fn remove(&self) {
+    /// No agent needs them any more.
+    pub fn remove(&self) {
         let _ = fs::remove_dir_all(&self.folder);
     }
 }
@@ -651,6 +622,7 @@ mod tests {
         let script = "echo $$ >\"$(dirname \"$0\")/id\"
             echo 'You are currently using your subscription to power your Claude Code usage'
             echo 'Current session: 3% used'
+            echo 'Current week (all models): 56% used'
             sleep 1000";
         fs::write(folder.join("usage.sh"), script).unwrap();
         let start = Instant::now();

@@ -926,6 +926,7 @@ dependencies = [
  "harness",
  "model",
  "nix",
+ "prover",
  "rules",
  "rustix",
  "serde",
