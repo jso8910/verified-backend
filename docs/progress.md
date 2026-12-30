@@ -16,7 +16,6 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **Waiting for a merge:**
   - #38 with the clear errors gets its last step (Q197 and Q199 are answered).
   - #51 and #52, the leftovers of the review of main, have their last corrections and wait for tests.
-  - #53, the test with every choice of registers, waits for tests with the new prover.
   - #54 corrects [slots of the stack that need another register](trust.md#5-known-gaps-today), and waits for `mc`.
   - The stored proofs get corrections after their review, and need Q214.
 - **`mc` passed on main** for Lanai, RV32IM, toymin, toymixed and toyflags, with everything merged until #49 (30 December 2026).
@@ -1099,6 +1098,10 @@ Committed directly to main:
   - **Review:** no wrong proof. The translation gave the evaluator's value for all pairs of numbers with 4 to 6 bits, and for 49,040 random expressions.
   - **cargo-mutants:** 47 deliberate mistakes that compile, 5 not noticed. Four of these can only change the time or make a proof harder. The fifth is a check of examples that never fails while the translation is right, and gets a test.
   - **Left:** the long test with changed rules runs on main. Three small tests are missing.
+- 30 December 2026: [#53](https://github.com/jso8910/verified-backend/pull/53), `deb2adf`. [The test with every choice of registers](register-choices.md#every-choice-of-registers) asks the prover about short rules of a tiny ISA, and compares each answer with every choice that the compiler could make.
+  - **Result:** 363,185 rules, and none is proved although it is wrong. Of the 86,653 right ones, it asked about 8,657: 8,023 are proved, 610 are refused, and 24 got no answer in time.
+  - **Tests:** `cargo test` (521). One review, whose points are corrected. 8 deliberate mistakes and the five old ones of the prover are all found.
+  - **Left:** the complete list runs once more with the prover of #49.
 
 ## 6. Problems
 
