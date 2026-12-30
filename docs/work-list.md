@@ -106,7 +106,7 @@ An entry has one of four states:
 
 ### How it is decided
 
-`compiler.rs` follows the generated compiler, `RuleSelector` in `Rules.cpp`, step by step: the order of the rules, swapped operands, rewrites, registers, and what happens if no rule applies. A constant is not a number there but [any number](rules.md). Where a rule applies only to some, both cases are followed, and Z3 says whether there are any numbers of each kind. So a covered entry is covered for every constant and offset. If Z3 has no answer [in time](target-model.md#how-it-works), this is an error for the entry or for the whole list, and never an answer.
+`compiler.rs` follows the generated compiler, `RuleSelector` in `Rules.cpp`, step by step: the order of the rules, swapped operands, rewrites, registers, and what happens if no rule applies. A constant is not a number there but [any number](rules.md). Where a rule applies only to some, both cases are followed, and Z3 says whether there are any numbers of each kind. So a covered entry is covered for every constant and offset. If Z3 has no answer [in time](target-model.md#how-it-works), this is an error for the entry or for the whole list, and never an answer. While one list is made, each condition is built once and each question is asked once. A question without an answer is asked again.
 
 For every rewrite that LLVM can lead to, the list also checks the program that the rewrite is for, also with constants as operands. The matcher stops trying rules once it takes a rewrite. The list rejects a broken rewrite even if the compiler can still find another way.
 

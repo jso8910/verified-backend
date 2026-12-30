@@ -10,12 +10,13 @@
 //! with the operations of a rule's pattern stands for every program that has
 //! them.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
 use isa_spec::{
-    instruction_semantics::{Expr, bool_const, constant, equal as same, extract},
+    instruction_semantics::{constant, equal as same, extract},
     isa_specification::ArchitecturalRegister,
 };
 use model::{
@@ -28,7 +29,7 @@ use crate::{
     frame_values::{self, AtOnce, Inserted, Written},
     number::{Calculated, Constants, Number, NumberOperator, Unknowns},
     operation::{Binary, Operation},
-    paths::{Failure, Path, Solver, everything, name, unknowns},
+    paths::{Condition, Failure, Path, Solver, everything, name, unknowns},
     pseudo::Pseudo,
     registers::{Overlap, Registers},
     stack_pointer::StackPointer,
@@ -215,6 +216,20 @@ pub struct Compiler<'a> {
     pub model: &'a TargetModel<'a>,
     rules: Vec<Prepared<'a>>,
     solver: Solver,
+    /// The conditions that [`Compiler::split`] has built.
+    conditions: RefCell<HashMap<Asked, Condition>>,
+}
+
+/// Everything that a condition on constants depends on.
+#[derive(PartialEq, Eq, Hash)]
+struct Asked {
+    /// The rule that must apply, if it is about one.
+    rule: Option<usize>,
+    /// From the [`Match`].
+    constants: BTreeMap<String, Number>,
+    conditions: Vec<Number>,
+    /// How many unknown constants there are.
+    unknowns: usize,
 }
 
 /// A case that needs more rewrites than this follows.
@@ -646,6 +661,7 @@ impl<'a> Compiler<'a> {
             model,
             rules: prepared.collect::<Result<_, _>>()?,
             solver: Solver::new(model),
+            conditions: RefCell::default(),
         })
     }
 
@@ -807,7 +823,7 @@ impl<'a> Compiler<'a> {
         let Some(mut path) = path else {
             return Ok(Some("no constants meet its conditions".into()));
         };
-        for other in &self.rules[..index] {
+        for (number, other) in self.rules[..index].iter().enumerate() {
             // Later, when that one cannot apply any more, this one still can.
             let is_earlier = other.latest < prepared.latest;
             if !other.rule.serves(*root)
@@ -818,7 +834,7 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             for found in other.matches(&tree)? {
-                match self.split_by_rule(path, other, &found)? {
+                match self.split_by_rule(path, number, &found)? {
                     [_, Some(rest)] => path = rest,
                     [_, None] if self.can_reverse(index)? => return Ok(None),
                     [_, None] => return Ok(Some("another rule always comes first".into())),
@@ -852,7 +868,7 @@ impl<'a> Compiler<'a> {
             constants: constants.collect(),
             ..Match::default()
         };
-        self.split_by_rule(path, &self.rules[index], &own)
+        self.split_by_rule(path, index, &own)
     }
 
     /// Whether `RuleSelector::oppositeBranch` can take the rule. It does when LLVM
@@ -886,30 +902,29 @@ impl<'a> Compiler<'a> {
     fn split_by_rule(
         &self,
         path: Path,
-        prepared: &Prepared,
+        index: usize,
         found: &Match,
     ) -> Result<[Option<Path>; 2], String> {
-        let rule = prepared.rule;
-        self.split(
-            path,
-            found,
-            |constants| rule.applicability(self.model, constants),
-            |constants| rule.applies(self.model, constants).unwrap_or(false),
-            &format!("for which constants the rule `{}` applies", rule.name),
-        )
+        let name = &self.rules[index].rule.name;
+        let question = format!("for which constants the rule `{name}` applies");
+        self.split(path, found, Some(index), &question)
     }
 
-    /// The part of the path that meets the conditions of a match, and one on the
-    /// constants that it found, and the rest. The last condition is given as an
-    /// expression and for known constants.
+    /// The part of the path that meets the conditions of a match, and where a rule, if
+    /// there is one, applies to the constants that it found, and the rest.
     fn split(
         &self,
         path: Path,
         found: &Match,
-        condition: impl FnOnce(&Unknowns) -> Result<Expr, String>,
-        holds: impl Fn(&Constants) -> bool,
+        rule: Option<usize>,
         question: &str,
     ) -> Result<[Option<Path>; 2], String> {
+        let applies = |constants: &Constants| {
+            rule.is_none_or(|index| {
+                let rule = self.rules[index].rule;
+                rule.applies(self.model, constants).unwrap_or(false)
+            })
+        };
         // For known values of the program's constants.
         let holds = |example: &Constants| {
             let is_met = |c: &Number| c.evaluate(example).is_ok_and(|value| value != 0);
@@ -918,7 +933,7 @@ impl<'a> Compiler<'a> {
                 Some((name.clone(), value))
             });
             let constants: Option<Constants> = constants.collect();
-            found.conditions.iter().all(is_met) && constants.as_ref().is_some_and(&holds)
+            found.conditions.iter().all(is_met) && constants.as_ref().is_some_and(applies)
         };
         let is_known = !found.constants.values().any(Number::has_constants);
         if is_known && found.conditions.is_empty() {
@@ -927,7 +942,28 @@ impl<'a> Compiler<'a> {
                 false => [None, Some(path)],
             });
         }
-        let unknowns = unknowns(path.example().len());
+        let condition = self.condition(found, rule, path.example().len())?;
+        self.solver.split(path, &condition, holds, question)
+    }
+
+    /// What [`Self::split`] asks for this many unknown constants. It is large for some
+    /// rules, and many questions have the same.
+    fn condition(
+        &self,
+        found: &Match,
+        rule: Option<usize>,
+        count: usize,
+    ) -> Result<Condition, String> {
+        let asked = Asked {
+            rule,
+            constants: found.constants.clone(),
+            conditions: found.conditions.clone(),
+            unknowns: count,
+        };
+        if let Some(known) = self.conditions.borrow().get(&asked) {
+            return Ok(known.clone());
+        }
+        let unknowns = unknowns(count);
         let mut conditions = vec![];
         for condition in &found.conditions {
             let Calculated { is_valid, value } = condition.calculated(&unknowns)?;
@@ -939,8 +975,13 @@ impl<'a> Compiler<'a> {
             conditions.push(is_valid);
             constants.insert(name.clone(), extract(value, 31, 0));
         }
-        conditions.push(condition(&constants)?);
-        self.solver.split(path, &all(conditions), holds, question)
+        if let Some(index) = rule {
+            let rule = self.rules[index].rule;
+            conditions.push(rule.applicability(self.model, &constants)?);
+        }
+        let condition = self.solver.condition(all(conditions));
+        let mut known = self.conditions.borrow_mut();
+        Ok(known.entry(asked).or_insert(condition).clone())
     }
 }
 
@@ -1116,7 +1157,7 @@ impl Selector<'_> {
         };
         let compiler = self.compiler;
         let question = "for which constants the tree meets a condition of the compiler";
-        compiler.split(path, &found, |_| Ok(bool_const(true)), |_| true, question)
+        compiler.split(path, &found, None, question)
     }
 
     fn fail(&mut self, cases: Vec<State>) {
@@ -1382,7 +1423,7 @@ impl Selector<'_> {
                 if !is_rewrite && !self.is_usable(prepared, &slots, &free) {
                     continue;
                 }
-                let [yes, no] = compiler.split_by_rule(path, prepared, &found)?;
+                let [yes, no] = compiler.split_by_rule(path, index, &found)?;
                 if let Some(path) = yes {
                     let state = State {
                         path,
@@ -1682,6 +1723,7 @@ impl Selector<'_> {
             let is_valid = number
                 .calculated(&unknowns(state.path.example().len()))?
                 .is_valid;
+            let is_valid = compiler.solver.condition(is_valid);
             let holds = |example: &Constants| number.evaluate(example).is_ok();
             let question = format!("for which constants the rewrite `{name}` can be calculated");
             let [_, invalid] =
