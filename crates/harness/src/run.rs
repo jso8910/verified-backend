@@ -121,7 +121,7 @@ pub struct Run<'m> {
     searches: OnceLock<Usable>,
 }
 
-/// A place in a call, or in [`Run::finish`].
+/// A place in a call, in [`Run::finish`] or in [`Run::search`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Called,
@@ -132,6 +132,8 @@ enum Step {
     Locked,
     /// The run ends, and all of its rules are proved again.
     ProvedAgain,
+    /// The rules of the search are proved, and they change the run next.
+    SearchProved,
 }
 
 /// Everything here follows from the lines of the log.
@@ -838,6 +840,10 @@ impl<'m> Run<'m> {
     fn stop(&self, why: Contradiction) -> String {
         match self.locked() {
             Ok(mut state) => {
+                // Two threads can find one at the same time. Only the first counts.
+                if let Some(End::Contradicted(first)) = &state.history.end {
+                    return first.clone();
+                }
                 state.history.end = Some(End::Contradicted(why.reason.clone()));
                 not_again(&mut state.log, NotAgain::Wrong(why))
             }
@@ -1474,7 +1480,7 @@ mod tests {
     pub type Hook<'m> = Box<dyn FnOnce(&Run<'m>) + Send + 'm>;
 
     /// Does something as soon as a call, or the end of the run, reaches this place.
-    fn at<'m>(run: &Run<'m>, step: Step, act: impl FnOnce(&Run<'m>) + Send + 'm) {
+    pub fn at<'m>(run: &Run<'m>, step: Step, act: impl FnOnce(&Run<'m>) + Send + 'm) {
         *run.hook.lock().unwrap() = Some((step, Box::new(act)));
     }
 
@@ -1482,12 +1488,12 @@ mod tests {
         at(run, step, move |_| panic!("a crash for a test: {step:?}"));
     }
 
-    fn submit(run: &Run, name: &str, form: &str) -> Result<Answer, String> {
+    pub fn submit(run: &Run, name: &str, form: &str) -> Result<Answer, String> {
         let rule = format!("select {name}\n  ({name} $a $b)\n  {form} rd=$dst ra=$a rb=$b");
         run.call_json("a", "submit_rule", &json!({ "rules": rule }))
     }
 
-    fn names(run: &Run) -> Vec<String> {
+    pub fn names(run: &Run) -> Vec<String> {
         let state = run.state().unwrap();
         state
             .rules

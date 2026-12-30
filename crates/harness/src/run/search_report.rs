@@ -50,7 +50,8 @@ impl Run<'_> {
         ));
         let time = |milliseconds: u64| format!("{:.1} s", milliseconds as f64 / 1000.0);
         say(&format!(
-            "Times: {} for the search, {} for the proofs and the choice of its rules.",
+            "Times: {} for the search, {} for the proofs and the choice of its rules. If the run \
+             was stopped, only the last attempt of each counts.",
             searched.milliseconds.map_or("unknown".into(), time),
             time(checked.milliseconds)
         ));
@@ -112,7 +113,7 @@ impl Run<'_> {
                 say(&larger(found));
             }
             None => say(
-                "\nThe saved result of the search is missing, damaged or of another version. So \
+                "\nThe saved result of the search is missing, damaged, changed or of another version. So \
                  this report cannot say what it found for the open entries, which candidates were \
                  not decided or not compared, and which larger patterns there are.",
             ),

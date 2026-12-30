@@ -125,6 +125,10 @@ pub enum Event {
 /// The numbers of a search. The saved file has the rest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Searched {
+    /// A hash of the saved file, so that a changed one is noticed. `None` in an old log,
+    /// which fits no file.
+    #[serde(default)]
+    pub file: Option<String>,
     pub versions: Versions,
     /// For the solver and one candidate.
     pub limit_seconds: u64,
@@ -139,9 +143,10 @@ pub struct Searched {
 }
 
 impl Searched {
-    pub fn new(found: &Found, milliseconds: Option<u64>) -> Self {
+    pub fn new(found: &Found, file: &str, milliseconds: Option<u64>) -> Self {
         let compared = found.compared.iter();
         Self {
+            file: Some(file.into()),
             versions: found.versions.clone(),
             limit_seconds: found.limit_seconds,
             patterns: found.compared.len(),

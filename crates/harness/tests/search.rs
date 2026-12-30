@@ -530,6 +530,98 @@ fn the_report_says_what_was_not_tried() {
     assert!(!report.contains("Not compared:"), "{report}");
 }
 
+/// Between the search and its proofs. The log must say which file the rules come from.
+#[test]
+fn a_changed_file_gets_a_new_line() {
+    let model = model("toymin");
+    let folder = folder("search-changed");
+    let add = found(model, RULES.split("\n\n").next().unwrap());
+    save(&folder, &add);
+    let run = start(model, &folder);
+    run.search(LIMIT).unwrap();
+    drop(run);
+    let all = fs::read_to_string(log(&folder)).unwrap();
+    let until_searched: String = all.split_inclusive('\n').take(2).collect();
+    let mut value: serde_json::Value =
+        serde_json::from_str(until_searched.lines().last().unwrap()).unwrap();
+    let sub = found(model, RULES.split("\n\n").nth(1).unwrap());
+    let same_numbers = Searched::new(&sub, "", None);
+    let first = searched(&folder).remove(0);
+    assert_eq!(
+        (same_numbers.proved, same_numbers.patterns),
+        (first.proved, first.patterns)
+    );
+    // An old log has no hash.
+    let old = {
+        value["event"]["searched"]
+            .as_object_mut()
+            .unwrap()
+            .remove("file")
+            .unwrap();
+        let start = until_searched.lines().next().unwrap();
+        format!("{start}\n{value}\n")
+    };
+    for (log_before, file, lines_after, expected) in [
+        (&until_searched, &add, 1, "add"),
+        (&until_searched, &sub, 2, "sub"),
+        (&old, &add, 2, "add"),
+    ] {
+        fs::write(log(&folder), log_before).unwrap();
+        save(&folder, file);
+        let run = resume(model, &folder);
+        run.search(LIMIT).unwrap();
+        assert_eq!(names(&run), [expected]);
+        assert_eq!(searched(&folder).len(), lines_after);
+        let lines = lines(&folder);
+        let last = |is: fn(&Event) -> bool| lines.iter().rfind(|line| is(&line.event)).unwrap();
+        let line = last(|event| matches!(event, Event::Searched(_))).number;
+        let changed = last(|event| matches!(event, Event::Changed(_)));
+        assert!(matches!(&changed.event, Event::Changed(c) if c.call() == line));
+    }
+
+    // After the change, nothing reads a changed file any more.
+    let state = |run: &Run| {
+        let list = run.work_list().unwrap();
+        let entry = list.entries.iter().find(|entry| entry.name == "`add`");
+        entry.unwrap().search.clone().unwrap().state
+    };
+    assert_eq!(state(&resume(model, &folder)), SearchState::Found);
+    save(&folder, &sub);
+    let run = resume(model, &folder);
+    assert_eq!(state(&run), SearchState::NotSearched);
+    assert_eq!(names(&run), ["add"]);
+    assert!(run.search_report().unwrap().contains("damaged, changed or"));
+}
+
+/// All get the answer that the search is done, and it happens once.
+#[test]
+fn several_threads_search_once() {
+    let model = model("toymin");
+    let folder = folder("search-threads");
+    save(&folder, &found(model, RULES));
+    let run = start(model, &folder);
+    thread::scope(|scope| {
+        let all = [(); 3].map(|()| scope.spawn(|| run.search(LIMIT)));
+        for one in all {
+            assert_eq!(one.join().unwrap(), Ok(()));
+        }
+    });
+    assert_eq!(names(&run), NAMES);
+    let lines = lines(&folder);
+    assert!(
+        matches!(
+            lines.iter().map(|line| &line.event).collect::<Vec<_>>()[..],
+            [
+                Event::Started { .. },
+                Event::Searched(_),
+                Event::SearchChecked(_),
+                Event::Changed(_)
+            ]
+        ),
+        "{lines:?}"
+    );
+}
+
 #[test]
 fn the_search_comes_before_agents() {
     let model = model("toymin");
@@ -542,6 +634,12 @@ fn the_search_comes_before_agents() {
     let or = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
     let rules = serde_json::json!({ "rules": or });
     run.call_json("a", "submit_rule", &rules).unwrap();
+    let error = run.search(LIMIT).unwrap_err();
+    assert!(error.contains("before all other changes"), "{error}");
+    assert_eq!(names(&run), ["or"]);
+    drop(run);
+    // Their change is not that of the search.
+    let run = resume(model, &folder);
     let error = run.search(LIMIT).unwrap_err();
     assert!(error.contains("before all other changes"), "{error}");
     assert_eq!(names(&run), ["or"]);

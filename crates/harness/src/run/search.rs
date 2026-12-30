@@ -26,8 +26,9 @@ use rules::{
     work_list::{Search, WorkList},
 };
 use search::{Found, Progress as Saying, try_in_parallel};
+use source_hash::Hash;
 
-use super::{Run, State};
+use super::{Run, State, Step};
 use crate::{
     log::{
         Contradiction, Event, LeftOut, Proof, Questions, Reason, SearchChecked, Searched,
@@ -69,18 +70,29 @@ impl Progress {
 /// A result that fits the work list of this run.
 pub(super) struct Usable {
     pub found: Found,
+    /// Of the saved file.
+    hash: String,
     /// What it says at each entry of the work list, in the order of its entries. They are
     /// the same for all lists of an ISA, so this is calculated only once.
     searches: Vec<Option<Search>>,
 }
 
 impl Usable {
-    fn new(model: &TargetModel, list: &WorkList, found: Found) -> Result<Self, String> {
+    /// `file` is the content of the saved file.
+    fn new(
+        model: &TargetModel,
+        list: &WorkList,
+        found: Found,
+        file: &[u8],
+    ) -> Result<Self, String> {
         let mut list = list.clone();
         found.add_to(model, &mut list)?;
         let searches = list.entries.into_iter().map(|entry| entry.search);
+        let mut hash = Hash::default();
+        hash.add(file);
         Ok(Self {
             found,
+            hash: hash.text(),
             searches: searches.collect(),
         })
     }
@@ -100,7 +112,7 @@ impl Usable {
         let found = Found::read(&String::from_utf8_lossy(&bytes), &model.machine.name);
         let found = found.ok().flatten();
         let found = found.filter(|found| found.limit_seconds == limit_seconds);
-        Ok(found.and_then(|found| Self::new(model, list, found).ok()))
+        Ok(found.and_then(|found| Self::new(model, list, found, &bytes).ok()))
     }
 }
 
@@ -152,6 +164,7 @@ impl<'m> Run<'m> {
         // Whoever makes a list after the change must find this. The proofs cannot change it.
         let _ = self.searches.set(usable);
         let after = self.with_searches(after);
+        self.reach(Step::SearchProved);
 
         let mut state = self.state()?;
         self.is_early(&state)?;
@@ -215,20 +228,21 @@ impl<'m> Run<'m> {
             None => {
                 let found = search::find(model, limit, &Saying::quiet());
                 let found = found.map_err(|error| self.not_found(error))?;
-                let usable = Usable::new(model, list, found)?;
-                write_file(&path, &usable.found.save())?;
+                let text = found.save();
+                let usable = Usable::new(model, list, found, text.as_bytes())?;
+                write_file(&path, &text)?;
                 usable
             }
         };
         let time = (!is_saved).then(|| milliseconds(start.elapsed()));
         let mut state = self.state()?;
-        // The last line can be about another version or another limit.
+        // The last line can be about another version, another limit or another file.
         if let Some((line, old)) = state.history.search.searched.as_ref().filter(|_| is_saved)
-            && *old == Searched::new(&usable.found, old.milliseconds)
+            && *old == Searched::new(&usable.found, &usable.hash, old.milliseconds)
         {
             return Ok((*line, usable));
         }
-        let searched = Searched::new(&usable.found, time);
+        let searched = Searched::new(&usable.found, &usable.hash, time);
         let line = state.record(model, Event::Searched(searched))?;
         Ok((line, usable))
     }
@@ -330,7 +344,7 @@ impl<'m> Run<'m> {
     }
 
     /// Reads what the search says at each entry, if its rules are in the run. **Known gap:**
-    /// if the saved file is missing or of another version, the work list says
+    /// if the saved file is missing, changed or of another version, the work list says
     /// `not_searched`.
     pub(super) fn restore_searches(&self) -> Result<(), String> {
         let mut state = self.locked()?;
@@ -339,7 +353,8 @@ impl<'m> Run<'m> {
             let path = self.folder.join(FILE);
             let limit = searched.limit_seconds;
             let usable = Usable::read(self.model, &state.list, &path, limit)?;
-            if let Some(usable) = usable {
+            let is_same = |usable: &Usable| searched.file.as_ref() == Some(&usable.hash);
+            if let Some(usable) = usable.filter(is_same) {
                 let _ = self.searches.set(usable);
                 state.list = self.with_searches(WorkList::clone(&state.list)).into();
             }
@@ -443,6 +458,7 @@ mod tests {
     use crate::{
         Settings,
         common::{LIMIT, folder, model},
+        run::tests::{at, names, submit},
     };
 
     /// A result with this rule for the first pattern.
@@ -583,6 +599,52 @@ mod tests {
             assert_eq!(outcome.proved[0].marked().is_late(), is_late);
             assert_eq!(outcome.questions.stack_pointer.len(), 1);
         }
+    }
+
+    /// The search looks at the run once more after its proofs.
+    #[test]
+    fn nothing_is_added_if_the_run_changed_during_the_proofs() {
+        let model = model("toymin");
+        for ends in [false, true] {
+            let folder = folder(&format!("search-overtaken-{ends}"));
+            let run = Run::start(model, &folder, "run", Settings::new(LIMIT)).unwrap();
+            write_file(&run.folder.join(FILE), &with_rule(model, ADD).save()).unwrap();
+            run.assign("a", &["`sub`".into()]).unwrap();
+            let rules = folder.join("rules");
+            at(&run, Step::SearchProved, move |run| match ends {
+                true => _ = run.finish(&rules).unwrap(),
+                false => _ = submit(run, "sub", "SUB").unwrap(),
+            });
+            let error = run.search(LIMIT).unwrap_err();
+            let expected = match ends {
+                true => run.state().unwrap().why_ended().unwrap(),
+                false => "the search must come before all other changes of the rules".into(),
+            };
+            assert_eq!(error, expected);
+            assert_eq!(names(&run), if ends { &[][..] } else { &["sub"] });
+            let text = fs::read_to_string(run.folder.join("log.jsonl")).unwrap();
+            assert!(!text.contains("search_checked"), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_the_first_contradiction_counts() {
+        let folder = folder("search-two-contradictions");
+        let settings = Settings::new(LIMIT);
+        let run = Run::start(model("toymin"), &folder, "run", settings.clone()).unwrap();
+        for reason in ["first", "second"] {
+            let why = Contradiction {
+                reason: reason.into(),
+                rule: ADD.into(),
+            };
+            assert_eq!(run.stop(why), "first");
+        }
+        assert_eq!(run.rules().unwrap_err(), "first");
+        let text = fs::read_to_string(run.folder.join("log.jsonl")).unwrap();
+        assert!(!text.contains("\"second\""), "{text}");
+        drop(run);
+        let again = Run::resume(model("toymin"), &folder, "run", settings);
+        assert_eq!(again.err(), Some("first".into()));
     }
 
     /// In the search, and in the proofs after it.
