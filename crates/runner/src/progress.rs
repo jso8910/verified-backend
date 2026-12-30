@@ -1,6 +1,6 @@
 //! What the runner has done until now. Everything here follows from its events in the log
 //! of the run, so a run continues in the same way as it would have gone on.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use harness::log::{Count, RunnerEvent, Tokens};
 
@@ -13,6 +13,8 @@ pub struct Progress {
     pub budget: Option<f64>,
     pub budget_raises: Vec<(f64, f64)>,
     pub budget_stopped: bool,
+    /// The entries that somebody chose for the run, instead of those that are errors.
+    pub named: BTreeSet<String>,
     /// The entries of each group of each round.
     pub rounds: Vec<Vec<Vec<String>>>,
     groups: BTreeMap<Place, Group>,
@@ -35,6 +37,8 @@ pub struct Began {
     pub cache: String,
     /// Old logs do not have it.
     pub effort: Option<String>,
+    /// See [`crate::Settings::only_required`]. Before it existed, nothing was left out.
+    pub only_required: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -92,8 +96,13 @@ impl Progress {
                 ..
             } => {
                 let mut effort = None;
+                let mut only_required = false;
                 if let Some(settings) = settings {
                     effort = settings.options["effort"].as_str().map(str::to_owned);
+                    only_required = settings.options["only_required"] == true;
+                    let named = settings.options["entries"].as_array();
+                    let named = named.into_iter().flatten().filter_map(|name| name.as_str());
+                    self.named.extend(named.map(str::to_owned));
                     self.budget = Some(settings.budget);
                     if let Some(previous) = settings.previous_budget {
                         self.budget_raises.push((previous, settings.budget));
@@ -105,6 +114,7 @@ impl Progress {
                     model,
                     cache,
                     effort,
+                    only_required,
                 });
             }
             RunnerEvent::Round { groups, .. } => self.rounds.push(groups),

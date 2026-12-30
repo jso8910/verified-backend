@@ -79,6 +79,10 @@ pub struct Settings {
     pub attempts: usize,
     /// How long an interrupted process has to stop by itself.
     pub stop_time: Duration,
+    /// Agents do not get the optional entries that the search can solve. The runner does not
+    /// use the search yet, so it changes nothing until then. An optional entry that is an
+    /// error is given out all the same, because the compiler would fail.
+    pub only_required: bool,
     pub open: Open,
 }
 
@@ -119,6 +123,7 @@ impl Settings {
             stuck_after: Duration::from_secs(5 * 60),
             attempts: 2,
             stop_time: Duration::from_secs(60),
+            only_required: false,
             open,
         })
     }
@@ -154,6 +159,7 @@ impl Settings {
                     "stuck_after": self.stuck_after,
                     "attempts": self.attempts,
                     "stop_time": self.stop_time,
+                    "only_required": self.only_required,
                     "harness": harness,
                     "entries": entries,
                 }),
@@ -267,14 +273,15 @@ pub struct Job<'a> {
     pub rules: &'a Path,
     pub harness: harness::Settings,
     pub settings: Settings,
-    /// Which entries agents work on. Without them, all that are required and open. An
-    /// optional entry needs an instruction that the search found, and there is no search
-    /// yet.
+    /// Which entries agents work on. Without them, all for which the compiler would fail.
+    /// Another optional entry needs an instruction that the search found, and the runner
+    /// does not use the search yet.
     pub entries: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
+    pub only_required: bool,
     /// Otherwise, agents worked on all groups.
     pub is_budget_used: bool,
     pub budget_raises: Vec<(f64, f64)>,
@@ -377,6 +384,7 @@ impl<'a> Job<'a> {
             model,
             cache,
             effort,
+            only_required,
             ..
         } = &self.settings;
         let now = Began {
@@ -384,7 +392,9 @@ impl<'a> Job<'a> {
             model: model.clone(),
             cache: cache.name().into(),
             effort: Some(effort.name().into()),
+            only_required: *only_required,
         };
+        // The report says which value the run had, so it must be the same for all of it.
         match before {
             Some(before) if before != &now => Err(format!(
                 "the run started with {before:?}, and cannot continue with {now:?}"
@@ -473,6 +483,7 @@ impl<'a> Job<'a> {
         given_up.retain(|(name, _)| !covered.contains(&**name));
         let tokens = progress.tokens(|_| true);
         Ok(Outcome {
+            only_required: self.settings.only_required,
             is_budget_used,
             budget_raises: progress.budget_raises.clone(),
             missing,
@@ -601,6 +612,7 @@ mod tests {
                 stuck_after: LONG,
                 attempts: 2,
                 stop_time: LONG,
+                only_required: false,
                 open: Open { group_size: 1 },
             },
             entries: None,

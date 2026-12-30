@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 mod client;
 #[path = "../../harness/tests/common/mod.rs"]
 mod common;
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
 use client::Client;
 use common::{LIMIT, folder, model, path};
 
@@ -58,6 +60,7 @@ fn settings() -> Settings {
         stuck_after: LONG,
         attempts: 2,
         stop_time: LONG,
+        only_required: false,
         open: Open { group_size: 10 },
     }
 }
@@ -67,6 +70,7 @@ struct Test {
     folder: PathBuf,
     harness: harness::Settings,
     settings: Settings,
+    /// If there is none, the runner chooses.
     entries: Vec<String>,
 }
 
@@ -141,7 +145,7 @@ impl Test {
             rules: &self.folder.join("rules"),
             harness: self.harness.clone(),
             settings: self.settings.clone(),
-            entries: Some(self.entries.clone()),
+            entries: (!self.entries.is_empty()).then(|| self.entries.clone()),
         })
     }
 
@@ -212,6 +216,11 @@ impl Test {
             RunnerEvent::Agent { agent, .. } => Some(agent),
             _ => None,
         })
+    }
+
+    /// The first event like this, by its place among all of them.
+    fn place(&self, is_it: impl Fn(&RunnerEvent) -> bool) -> Option<usize> {
+        self.events().iter().position(is_it)
     }
 
     fn pick<T>(&self, pick: impl FnMut(RunnerEvent) -> Option<T>) -> Vec<T> {
@@ -1419,6 +1428,203 @@ fn optional_entries_get_what_is_left() {
     fs::remove_dir_all(test.folder.join(RUN)).unwrap();
     assert!(test.start().unwrap().is_budget_used);
     assert!(!test.agents().contains(&"round1-group3-agent1".into()));
+}
+
+/// The general loads and stores, one of a stack frame, and something else, with one group
+/// for each and two agents.
+fn with_frames(name: &str) -> Test {
+    let mut test = Test::new(name, 1);
+    let frame = "loading a register near `r13`".to_owned();
+    test.entries.insert(0, frame);
+    test.entries.push("`load32`".into());
+    test.settings.agents = 2;
+    test
+}
+
+const LOAD: &str = "select load\n  (load32 (add $a #c))\n  LW rd=$dst imm=c ra=$a";
+
+/// In the practice run, two agents wrote rules for stack frames that the general rules of
+/// another one covered at the same time.
+#[test]
+fn stack_frames_wait_for_the_general_loads_and_stores() {
+    let test = with_frames("frames_wait");
+    // The first agent goes on only when the second one has taken another group.
+    let general = ["wait_for round1-group3-agent1.0\n", &submit_text(LOAD)].concat();
+    test.step(FIRST, 0, &[general, finished("done")].concat());
+    test.step(
+        "round1-group3-agent1",
+        0,
+        &[submit("add"), finished("done")].concat(),
+    );
+    let outcome = test.start().unwrap();
+    let mut agents = test.agents();
+    agents.sort();
+    assert_eq!(agents, [FIRST, "round1-group3-agent1"]);
+    let mut ends = test.ends();
+    ends.sort();
+    let done = "the agent has nothing more to do";
+    assert_eq!(ends, ["all entries are covered", done, done]);
+    assert_eq!(outcome.second.entries, 0);
+}
+
+/// However the general group ends, the others do not wait for ever.
+#[test]
+fn stack_frames_go_on_without_the_general_loads_and_stores() {
+    for (name, script) in [
+        ("frames_nothing", finished("done")),
+        (
+            "frames_crash",
+            format!("{}exit 1\n", print(&[begun("session")])),
+        ),
+    ] {
+        let test = with_frames(name);
+        test.step(FIRST, 0, &script);
+        test.step("round1-group1-agent2", 0, &script);
+        test.start().unwrap();
+        let end = test.place(|event| {
+            matches!(
+                event,
+                RunnerEvent::GroupEnded {
+                    round: 0,
+                    group: 0,
+                    ..
+                }
+            )
+        });
+        let start = test.place(|event| {
+            matches!(
+                event,
+                RunnerEvent::Agent {
+                    round: 0,
+                    group: 1,
+                    ..
+                }
+            )
+        });
+        assert!(end.unwrap() < start.unwrap(), "{name}");
+        // The same in the second round.
+        let start = test.place(|event| {
+            matches!(
+                event,
+                RunnerEvent::Agent {
+                    round: 1,
+                    group: 1,
+                    ..
+                }
+            )
+        });
+        assert!(start.is_some(), "{name}");
+    }
+    // An agent that waits also stops, and the run goes on later.
+    let mut test = with_frames("frames_budget");
+    test.settings.budget = 1000.0;
+    let expensive = ["wait_for round1-group3-agent1.0\n", &*working(100, 200)].concat();
+    test.step(FIRST, 0, &expensive);
+    let start = Instant::now();
+    assert!(test.start().unwrap().is_budget_used);
+    assert!(start.elapsed() < LONG);
+    assert!(!test.agents().contains(&"round1-group2-agent1".into()));
+    test.default_step(&finished("done"));
+    let raised = test.resume_with_budget(Some(1e9)).unwrap();
+    assert!(!raised.is_budget_used);
+    assert!(test.agents().contains(&"round1-group2-agent1".into()));
+}
+
+/// The groups of the first round with an optional entry that got an agent, and why all of
+/// them ended.
+fn optional_groups(test: &Test) -> (Vec<usize>, Vec<String>) {
+    let list = work_list();
+    let rounds = test.pick(|event| match event {
+        RunnerEvent::Round { round: 0, groups } => Some(groups),
+        _ => None,
+    });
+    let is_optional = |group: &usize| {
+        let mut entries = list.entries.iter().filter(|entry| !entry.is_required);
+        entries.any(|entry| rounds[0][*group].contains(&entry.name))
+    };
+    let agents = test.pick(|event| match event {
+        RunnerEvent::Agent {
+            round: 0, group, ..
+        } => Some(group),
+        _ => None,
+    });
+    let ends = test.pick(|event| match event {
+        RunnerEvent::GroupEnded {
+            round: 0,
+            group,
+            reason,
+        } => is_optional(&group).then_some(reason),
+        _ => None,
+    });
+    (agents.into_iter().filter(is_optional).collect(), ends)
+}
+
+/// Without rules, the comparisons of toymin are errors, because the branches that they
+/// become have none. When the branches are covered, nobody needs to work on them.
+#[test]
+fn optional_entries_need_an_agent_only_while_they_are_errors() {
+    let model = model("toymin");
+    let list = harness::work_list(model, &rules::RuleSet::parse(model, "").unwrap()).unwrap();
+    let errors: Vec<_> = list.errors().collect();
+    let (required, broken): (Vec<_>, Vec<_>) =
+        errors.into_iter().partition(|entry| entry.is_required);
+    assert_eq!(broken.len(), 10);
+    let test = Test::new("no_errors", 0);
+    let file = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    let known = rules::RuleSet::split(model, &file).unwrap();
+    let groups = harness::groups(required, test.settings.open.group_size);
+    for (index, group) in groups.iter().enumerate() {
+        let is_own = |rule: &rules::Rule| {
+            // These two need rules of a later group.
+            let mut entries = list.entries.iter().filter(|entry| entry.is_for(rule));
+            !["load8s", "load16s"].contains(&&*rule.name)
+                && entries.any(|entry| group.contains(&entry.name))
+        };
+        let own = known.iter().filter(|(_, rule)| is_own(rule));
+        let own: Vec<_> = own.map(|(text, _)| &**text).collect();
+        let script = [submit_text(&own.join("\n\n")), finished("done")].concat();
+        test.step(&format!("round1-group{}-agent1", index + 1), 0, &script);
+    }
+    test.start().unwrap();
+    let why = "all entries are covered, or optional and no error any more";
+    assert_eq!(optional_groups(&test), (vec![], vec![why.to_owned()]));
+    let second = test.pick(|event| match event {
+        RunnerEvent::Round { round: 1, groups } => Some(groups.concat()),
+        _ => None,
+    });
+    let is_broken = |name: &String| broken.iter().any(|entry| entry.name == *name);
+    assert!(!second.concat().iter().any(is_broken), "{second:?}");
+
+    // If they are still errors, an agent must repair them, also with the setting.
+    for only_required in [false, true] {
+        let mut test = Test::new("still_errors", 0);
+        test.settings.only_required = only_required;
+        test.start().unwrap();
+        let why = "the agent has nothing more to do";
+        assert_eq!(
+            optional_groups(&test),
+            (vec![groups.len()], vec![why.to_owned()])
+        );
+    }
+}
+
+#[test]
+fn the_setting_only_required_is_in_the_log_and_the_report() {
+    let mut test = Test::new("only_required", 1);
+    let report = "Setting: only required entries.";
+    assert!(!test.start().unwrap().to_string().contains(report));
+    // The report is about the whole run, so the setting stays the same.
+    test.settings.only_required = true;
+    let error = test.resume().unwrap_err();
+    assert!(error.contains("cannot continue"), "{error}");
+    fs::remove_dir_all(test.folder.join(RUN)).unwrap();
+    assert!(test.start().unwrap().to_string().contains(report));
+    let logged = test.pick(|event| match event {
+        RunnerEvent::Began { settings, .. } => settings,
+        _ => None,
+    });
+    assert_eq!(logged[0].options["only_required"], true);
+    assert!(test.resume().unwrap().to_string().contains(report));
 }
 
 /// What `in_another_process` starts.

@@ -15,13 +15,13 @@ pub fn usage() -> String {
          --budget <weighted tokens> --entry-limit <weighted tokens> --agents <number>\n           \
          --group-size <entries> --attempts <number>\n           \
          --stuck-seconds <time> --stop-seconds <time> --seconds <limit for each way to prove a rule>\n           \
-         [--entries <entry>...]\n           Only the designer may use --raise-budget-to.",
+         [--only-required | --entries <entry>...]\n           Only the designer may use --raise-budget-to.",
         efforts = runner::Effort::NAMES.join("|"),
     )
 }
 
-/// The options after the name of the run. Each one is needed, except `--continue`, `--raise-budget-to` and
-/// `--entries`: the designer has not decided some of the values, and nobody should
+/// The options after the name of the run. Each one is needed, except `--continue`,
+/// `--raise-budget-to`, `--only-required` and `--entries`: the designer has not decided some of the values, and nobody should
 /// start an LLM with a value that they did not see. Everything after `--entries` is an
 /// entry.
 pub struct Options {
@@ -46,7 +46,7 @@ impl Options {
         let mut values = BTreeMap::new();
         while let Some(name) = rest.next() {
             let value = match *name {
-                "--continue" => "",
+                "--continue" | "--only-required" => "",
                 _ => rest.next().ok_or(format!("{name} needs a value"))?,
             };
             if values.insert(*name, value).is_some() {
@@ -54,6 +54,10 @@ impl Options {
             }
         }
         let is_continued = values.remove("--continue").is_some();
+        let only_required = values.remove("--only-required").is_some();
+        if only_required && entries.is_some() {
+            return Err("--only-required and --entries exclude each other".into());
+        }
         let raise_budget_to = values
             .remove("--raise-budget-to")
             .map(|value| positive::<u64>("--raise-budget-to", value).map(|n| n as f64))
@@ -77,6 +81,7 @@ impl Options {
         settings.stuck_after = seconds("--stuck-seconds", take("--stuck-seconds")?)?;
         settings.attempts = positive("--attempts", take("--attempts")?)?;
         settings.stop_time = seconds("--stop-seconds", take("--stop-seconds")?)?;
+        settings.only_required = only_required;
         settings.agents = positive("--agents", take("--agents")?)?;
         let proof_limit = seconds("--seconds", take("--seconds")?)?;
         if let Some(name) = values.keys().next() {
@@ -128,6 +133,11 @@ fn seconds(name: &str, value: &str) -> Result<Duration, String> {
 mod tests {
     use super::*;
 
+    fn settings_of(text: &str) -> Settings {
+        let options = Options::parse(&text.split_whitespace().collect::<Vec<_>>());
+        options.unwrap().settings
+    }
+
     /// Every value is another one, so none can be in the wrong place.
     #[test]
     fn each_option_becomes_its_setting() {
@@ -152,5 +162,12 @@ mod tests {
         assert_eq!(options.raise_budget_to, Some(19.0));
         // Everything at the end is an entry.
         assert_eq!(options.entries.unwrap(), ["a", "--budget"]);
+        assert!(!settings_of(text).only_required);
+        let (before, _) = text.split_once(" --entries").unwrap();
+        let only_required = format!("{before} --only-required");
+        assert!(settings_of(&only_required).only_required);
+        let both = format!("{only_required} --entries a");
+        let both = Options::parse(&both.split_whitespace().collect::<Vec<_>>());
+        assert!(both.err().unwrap().contains("exclude each other"));
     }
 }
