@@ -105,7 +105,7 @@ bool @ID@InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
                                           int64_t BrOffset) const {
   ArrayRef<IdiomStep> Idiom = idiomOf(BranchOpc);
   if (Idiom.empty())
-    return RuleSelector::reaches(BranchOpc, BrOffset);
+    return RuleSelector::reaches(get(BranchOpc), BrOffset);
   for (const IdiomStep &Step : Idiom) {
     for (const FormOperand &Operand : formOf(Step.Opcode)->Operands)
       if (Step.Operands[Operand.position()].Kind == IdiomOperand::Argument)

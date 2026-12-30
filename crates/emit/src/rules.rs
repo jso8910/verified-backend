@@ -63,7 +63,7 @@ pub(crate) fn emit_td(
     for rule in rule_set.iter().flat_map(|set| &set.rules) {
         let in_rule = |error| format!("rule `{}`: {error}", rule.name);
         let layout = RuleLayout::analyze(model, rule).map_err(in_rule)?;
-        check_copies(model, &copying, rule, &layout)
+        let copied = check_copies(model, &copying, rule, &layout)
             .map_err(|error| Refusal::MissingCopy(in_rule(error)))?;
         let Some(pseudo) = &layout.pseudo else {
             continue;
@@ -73,8 +73,11 @@ pub(crate) fn emit_td(
             return Err(in_rule(format!("another rule is also named {opcode}")).into());
         }
         text.push('\n');
-        text +=
-            &emit_rule_pseudo(model, rule, &layout, pseudo, &opcode, classes).map_err(in_rule)?;
+        // Only branches are still there when LLVM measures distances.
+        let is_branch = matches!(rule.pattern, Node::Operation(Operation::Branch, _));
+        let bytes = rule.bytes(model) + if is_branch { copied } else { 0 };
+        text += &emit_rule_pseudo(model, rule, &layout, pseudo, &opcode, bytes, classes)
+            .map_err(in_rule)?;
     }
     files.insert("Rules.td".into(), text);
     Ok(())
@@ -177,6 +180,7 @@ struct Copying {
     to: Vec<ArchitecturalRegister>,
     /// Whether it changes nothing else.
     keeps_others: bool,
+    bytes: usize,
 }
 
 impl Copying {
@@ -238,6 +242,7 @@ impl Copying {
                 from,
                 to,
                 keeps_others: rule.changes(model).is_empty(),
+                bytes: rule.bytes(model),
             }),
             _ => None,
         })
@@ -250,12 +255,16 @@ impl Copying {
 /// takes another one. Flags are never in use between the instructions of any other rule,
 /// or it would have a pseudo-instruction. No proved copy changes anything else: the prover
 /// refuses each instruction that writes a register of LLVM's without an operand for it.
+///
+/// Returns how many bytes all copies of the rule can have. LLVM measures the distances of
+/// branches before the copies are there. A copy that needs a rewrite is not counted. If it
+/// is longer than the others, the assembler can report a branch that is out of range.
 fn check_copies(
     model: &TargetModel,
     copying: &[Copying],
     rule: &Rule,
     layout: &RuleLayout,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let RuleLayout {
         slots,
         registers,
@@ -278,6 +287,7 @@ fn check_copies(
             class.expect("every value has a class").1.to_vec()
         }
     };
+    let mut bytes = 0;
     for (index, step) in rule.steps().iter().enumerate() {
         for changed in &step.operands {
             let Operand::Register {
@@ -296,16 +306,18 @@ fn check_copies(
                 continue;
             }
             let can_change_flags = index == 0 || pseudo.is_none();
+            let mut longest = 0;
             for from in class(old) {
-                let missing = class(new).into_iter().find(|to| {
-                    from != *to
-                        && !copying.iter().any(|copy| {
-                            (can_change_flags || copy.keeps_others)
-                                && copy.from.contains(&from)
-                                && copy.to.contains(to)
-                        })
-                });
-                if let Some(to) = missing {
+                for to in class(new).into_iter().filter(|to| *to != from) {
+                    let possible = copying.iter().filter(|copy| {
+                        (can_change_flags || copy.keeps_others)
+                            && copy.from.contains(&from)
+                            && copy.to.contains(&to)
+                    });
+                    if let Some(copy) = possible.map(|copy| copy.bytes).max() {
+                        longest = longest.max(copy);
+                        continue;
+                    }
                     let name = |register| register_name(model, register);
                     let without = match can_change_flags {
                         true => "without another register",
@@ -320,9 +332,10 @@ fn check_copies(
                     ));
                 }
             }
+            bytes += longest;
         }
     }
-    Ok(())
+    Ok(bytes)
 }
 
 /// Refuses rules that need others which are not there, for `vb check-rules`.
@@ -341,6 +354,7 @@ fn emit_rule_pseudo(
     layout: &RuleLayout,
     pseudo: &Pseudo,
     opcode: &str,
+    bytes: usize,
     classes: &mut Classes,
 ) -> Result<String, String> {
     let mut outs = vec![];
@@ -415,8 +429,7 @@ fn emit_rule_pseudo(
     };
     let constraints = constraint_list(&constraints);
     Ok(format!(
-        "{properties}def {opcode} : VBPseudo<{}, {}, {}{constraints}>;\n",
-        rule.bytes(model),
+        "{properties}def {opcode} : VBPseudo<{bytes}, {}, {}{constraints}>;\n",
         list("outs", &outs),
         list("ins", &ins),
     ))
@@ -891,17 +904,20 @@ mod tests {
         let cases = [
             (
                 "$c",
+                6,
                 "(ins C:$r0, C:$r1, C:$r2, Label:$l0), \"@earlyclobber $t0,$r0 = $t0\">;",
             ),
             (
                 "$a",
+                // With the copy of `$a`.
+                8,
                 "(ins C:$r0, C:$r1, Label:$l0), \"@earlyclobber $t0\">;",
             ),
         ];
-        for (c, expected) in cases {
+        for (c, bytes, expected) in cases {
             // C is the class of registers that these instructions can name.
             let text = pseudos("toyshort", &rules(c)).replace("Registers2", "C");
-            let expected = format!("def P_BRANCH_SUM : VBPseudo<6, (outs C:$t0), {expected}");
+            let expected = format!("def P_BRANCH_SUM : VBPseudo<{bytes}, (outs C:$t0), {expected}");
             assert!(text.contains(&expected), "{text}");
         }
     }
@@ -968,6 +984,25 @@ mod tests {
         );
         let constraints = "\"@earlyclobber $t0,$r0 = $t0,@earlyclobber $t1\"";
         assert!(text.contains(constraints), "{text}");
+    }
+
+    /// `ADD` and `SUB` both replace `$a`, but only one of them can do so in its register.
+    #[test]
+    fn a_branch_has_the_bytes_of_its_copies() {
+        let copied = "select branch_copied\n  (branch (eq (add $a $b) (sub $a $b)) @l)\n  \
+                      ADD rd=$a -> $t rs=$b\n  SUB rd=$a -> $u rs=$b\n  \
+                      CMP rs=$t rb=$u\n  BEQ target=@l\n";
+        let bytes = |copies: &str| {
+            let text = pseudos("toyshort", &[copied, copies].concat());
+            let size = text.split("VBPseudo<").nth(1).unwrap();
+            size.split(',').next().unwrap().parse::<usize>().unwrap()
+        };
+        assert_eq!(bytes(COPY_ON_TOYSHORT), 8 + 2);
+        // The copy comes before the first instruction, so it can also be one that changes
+        // flags. The longest one counts.
+        let longer = "select copy_with_flags\n  (copy $a)\n  MOV rd=$dst rs=$a\n  \
+                      CMP rs=$dst rb=$dst\n";
+        assert_eq!(bytes(&[COPY_ON_TOYSHORT, longer].concat()), 8 + 4);
     }
 
     /// The old value is copied to the fixed register before the addition reads `$a` and

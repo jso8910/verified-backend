@@ -31,7 +31,7 @@ The order of these passes matters:
 
 Inserted code must not change registers or flags that are in use. [The prover's document](prover.md#what-the-compiler-relies-on-besides-the-proofs) lists each place that inserts code, and what guarantees this.
 
-An instruction's size includes its free delay slots from the start, so distances stay correct.
+An instruction's size includes its free delay slots from the start, so distances stay correct. The size of a branch also includes the [copies inside its rule](rules.md#what-the-tool-works-out-itself), which are only inserted later. It is the most that they can need, so a branch can become a longer one a little early.
 
 Decisions about [C calls](decisions.md#c-calls-), [frames and delay slots](decisions.md#code-generation-), and [branches and words near the code](decisions.md#branches-and-words-near-the-code-) have the details.
 

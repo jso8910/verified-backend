@@ -852,8 +852,14 @@ unsigned RuleSelector::oppositeBranch(const TargetInstrInfo &TII,
   return 0;
 }
 
-bool RuleSelector::reaches(unsigned Opcode, int64_t Distance) {
-  for (const RuleStep &Step : ruleOf(Opcode)->Steps) {
+bool RuleSelector::reaches(const MCInstrDesc &Branch, int64_t Distance) {
+  ArrayRef<RuleStep> Steps = ruleOf(Branch.getOpcode())->Steps;
+  // The size also has the copies that `insert` may add. They all come before the
+  // instruction with the label.
+  Distance -= Branch.getSize();
+  for (const RuleStep &Step : Steps)
+    Distance += forms()[Step.Form].Size;
+  for (const RuleStep &Step : Steps) {
     const Form &F = forms()[Step.Form];
     for (auto [Operand, S] : zip_equal(F.Operands, Step.Operands))
       if (S.Kind == StepOperand::Label)
