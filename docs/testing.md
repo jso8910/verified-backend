@@ -55,7 +55,7 @@ A test is only useful if the expected result does not come from the code that it
 
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 
-They run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
+They run in the [simulator](simulator.md), always [with interrupts](simulator.md#interrupts). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
 
 ### Rules in generated C++
 

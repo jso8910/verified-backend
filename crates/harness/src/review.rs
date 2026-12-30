@@ -7,7 +7,11 @@ use rules::{
     work_list::{Cycle, Entry, NoList, State, WorkList, cycles},
 };
 
-use crate::{log::Reason, tools::EntryChange};
+use crate::{
+    log::Reason,
+    proved::{Marked, set_of},
+    tools::EntryChange,
+};
 
 /// The work list, and why the generator refuses the rules, if it does.
 pub fn work_list(model: &TargetModel, rules: &RuleSet) -> Result<WorkList, String> {
@@ -21,14 +25,64 @@ pub fn work_list(model: &TargetModel, rules: &RuleSet) -> Result<WorkList, Strin
 /// so this is an error with a kind of its own.
 pub fn review(
     model: &TargetModel,
-    rules: &RuleSet,
+    rules: &[Marked],
 ) -> Result<(WorkList, Option<Reason>), (Reason, String)> {
-    let mut list = WorkList::decided(model, rules).map_err(no_list)?;
-    let reason = ask_generator(model, rules, &mut list);
+    let set = set_of(rules);
+    let mut list = WorkList::decided(model, &set).map_err(no_list)?;
+    let reason = ask_generator(model, &set, &mut list);
+    // This only explains why an entry is open. So a submission is not refused if this has
+    // no answer: the answer about the rule itself says the same.
+    for (index, names) in waiting(model, rules, &list).unwrap_or_default() {
+        let entry = &mut list.entries[index];
+        let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
+        let problem = entry.problem.take();
+        let problem = problem.map(|problem| format!(". Without this: {problem}"));
+        entry.problem = Some(format!(
+            "it would be covered if the result of {} could be in the stack pointer. The solver \
+             had no answer in time whether that is right, so the compiler never does it. Help \
+             the proof to make it faster, or submit another rule{}",
+            names.join(", "),
+            problem.unwrap_or_default()
+        ));
+    }
     Ok((list, reason))
 }
 
-fn no_list(why: NoList) -> (Reason, String) {
+/// The entries of the list of these rules that would be covered if every rule without an
+/// answer about the stack pointer could move it, with the names of these rules.
+pub fn waiting(
+    model: &TargetModel,
+    rules: &[Marked],
+    list: &WorkList,
+) -> Result<Vec<(usize, Vec<String>)>, (Reason, String)> {
+    let late = rules.iter().filter(|marked| marked.is_late());
+    let late: Vec<_> = late.map(Marked::rule).collect();
+    if late.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut set = set_of(rules);
+    for (rule, marked) in set.rules.iter_mut().zip(rules) {
+        if marked.is_late() {
+            rule.moves_sp = Some(true);
+        }
+    }
+    let best = WorkList::decided(model, &set).map_err(no_list)?;
+    let entries = pairs(list, &best)
+        .enumerate()
+        .filter(|(_, (now, best))| now.state != State::Covered && best.state == State::Covered);
+    let entries = entries.map(|(index, (entry, _))| {
+        let own = late.iter().filter(|rule| entry.is_for(rule));
+        let mut names: Vec<_> = own.map(|rule| rule.name.clone()).collect();
+        // Only through a rewrite of another entry.
+        if names.is_empty() {
+            names = late.iter().map(|rule| rule.name.clone()).collect();
+        }
+        (index, names)
+    });
+    Ok(entries.collect())
+}
+
+pub fn no_list(why: NoList) -> (Reason, String) {
     match why {
         NoList::NoAnswer(error) => (Reason::NoAnswer, error),
         NoList::Failed(error) => {

@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 use isa_abi::Abi;
 use isa_spec::{isa_specification::Instruction, machine::Machine};
 use model::TargetModel;
-use prover::{Answer, NEVER, contradiction, prove};
+use prover::{Answer, NEVER, contradiction, solve};
 use rules::{
     Rule, RuleSet,
-    test::{Failure, Inputs, test},
+    stack_pointer::is_open,
+    test::{About, Failure, Inputs, test_within},
 };
 
 pub const RUNS: usize = 1000;
@@ -52,32 +53,64 @@ pub struct Both {
     pub tested: Result<Inputs, Failure>,
     pub proved: Result<Answer, String>,
     pub times: [Duration; 2],
+    /// Whether the result may be in the stack pointer, if the rule is proved and
+    /// that is a question.
+    pub stack_pointer: Option<Answer>,
 }
 
 /// Asks the random tester and the solver about a rule. Both always run, so
 /// that each shows mistakes of the other. The error says how they contradict each
 /// other. Then one of them is wrong, and `docs/prover.md` says what to do.
+///
+/// Asks both about the stack pointer too, if the rule is proved.
 pub fn both(
     model: &TargetModel,
     rule: &Rule,
     runs: usize,
     limit: Duration,
 ) -> Result<Both, String> {
+    let mut both = both_about(model, rule, About::Rule, runs, limit)?;
+    if both.proved == Ok(Answer::Proved) && is_open(model, rule)? {
+        let there = both_about(model, rule, About::StackPointer, runs, limit)?;
+        both.stack_pointer = Some(there.proved?);
+        for (time, more) in both.times.iter_mut().zip(there.times) {
+            *time += more;
+        }
+    }
+    Ok(both)
+}
+
+fn both_about(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    runs: usize,
+    limit: Duration,
+) -> Result<Both, String> {
     let start = Instant::now();
-    let tested = test(model, rule, runs);
+    let tested = test_within(model, rule, about, runs, Duration::MAX);
     let middle = Instant::now();
-    let proved = prove(model, rule, limit);
+    let proved = solve(model, rule, about, limit);
     let times = [middle - start, middle.elapsed()];
     match contradiction(&tested, &proved) {
         Some(what) => Err(format!(
-            "{what}: tested {tested:?}, proved {proved:?}, {rule:?}"
+            "{what} ({about:?}): tested {tested:?}, proved {proved:?}, {rule:?}"
         )),
         None => Ok(Both {
             tested,
             proved,
             times,
+            stack_pointer: None,
         }),
     }
+}
+
+/// Reads rules and asks which may move the stack pointer, as `vb generate` does.
+#[track_caller]
+pub fn marked(model: &TargetModel, text: &str) -> RuleSet {
+    let mut rules = RuleSet::parse(model, text).unwrap();
+    prover::mark(model, &mut rules, LIMIT).unwrap();
+    rules
 }
 
 /// Reads rules, and tests and proves each one. The error is the tester's.

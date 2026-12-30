@@ -21,8 +21,9 @@ use std::time::Duration;
 
 use model::TargetModel;
 use rules::{
-    Action, Rule, check,
-    test::{self, test_within},
+    Action, Rule, RuleSet, check,
+    stack_pointer::{is_open, writes},
+    test::{self, About, test_within},
 };
 
 use question::Failure;
@@ -58,7 +59,13 @@ pub fn is_contradiction(error: &str) -> bool {
 pub struct Decision {
     pub tested: Result<test::Inputs, test::Failure>,
     pub answer: Answer,
+    /// The answer of [`stack_pointer()`], if the rule is proved.
+    pub stack_pointer: Option<Answer>,
 }
+
+/// For each rule, to find out whether its result may be in the stack pointer. The same
+/// everywhere, so that a run of an LLM and `vb generate` get the same answers.
+pub const STACK_POINTER_LIMIT: Duration = Duration::from_secs(60);
 
 /// How many random inputs a rule gets before the solver.
 const RUNS: usize = 1000;
@@ -70,16 +77,41 @@ const RANDOM_LIMIT: Duration = Duration::from_secs(1);
 ///
 /// Random inputs never make a rule count as proved.
 pub fn decide(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Decision, String> {
-    check(model, rule)?;
-    let tested = random_inputs(model, rule);
-    let answer = combine(&tested, || prove(model, rule, limit))?;
-    Ok(Decision { tested, answer })
+    let (tested, answer) = ask(model, rule, About::Rule, limit)?;
+    let stack_pointer = match answer {
+        Answer::Proved => stack_pointer(model, rule, limit)?,
+        _ => None,
+    };
+    Ok(Decision {
+        tested,
+        answer,
+        stack_pointer,
+    })
 }
 
-/// The random inputs that [`decide`] tries first, the same ones each time. For whoever
+/// Asks the random tester, and the solver if that shows nothing wrong. This is one of
+/// the two questions of [`decide`], for whoever asks them at different times. The rule
+/// must have no answer in [`Rule::moves_sp`], because the prover would believe it.
+pub fn ask(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    limit: Duration,
+) -> Result<(Result<test::Inputs, test::Failure>, Answer), String> {
+    check(model, rule)?;
+    let tested = random_inputs(model, rule, about);
+    let answer = combine(&tested, || solve(model, rule, about, limit))?;
+    Ok((tested, answer))
+}
+
+/// The random inputs that [`ask`] tries first, the same ones each time. For whoever
 /// wants to refuse a wrong rule before it asks the solver anything.
-pub fn random_inputs(model: &TargetModel, rule: &Rule) -> Result<test::Inputs, test::Failure> {
-    test_within(model, rule, RUNS, RANDOM_LIMIT)
+pub fn random_inputs(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+) -> Result<test::Inputs, test::Failure> {
+    test_within(model, rule, about, RUNS, RANDOM_LIMIT)
 }
 
 /// The answer after random inputs. Asks the solver if they show nothing wrong. Both
@@ -138,9 +170,19 @@ pub fn contradiction(
 /// An error means that there is no answer: the rule can never apply, it is not a
 /// rule at all, or the prover itself has a mistake.
 pub fn prove(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Answer, String> {
+    solve(model, rule, About::Rule, limit)
+}
+
+/// Like [`prove`], for either question.
+pub fn solve(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    limit: Duration,
+) -> Result<Answer, String> {
     check(model, rule)?;
     let answer = match &rule.action {
-        Action::Select(steps) => select::prove(model, rule, steps, limit),
+        Action::Select(steps) => select::prove(model, rule, steps, about, limit),
         Action::Rewrite(replacement) => rewrite::prove(model, rule, replacement, limit),
     };
     match answer {
@@ -150,6 +192,54 @@ pub fn prove(model: &TargetModel, rule: &Rule, limit: Duration) -> Result<Answer
         Err(Failure::Unsupported(reason)) => Ok(Answer::Unsupported(reason)),
         Err(Failure::Error(error)) => Err(error),
     }
+}
+
+/// Whether the compiler may put the result of a rule in the stack pointer, which is
+/// so if this is proved. See [`rules::stack_pointer`]. `None` if there is nothing to
+/// ask: the result cannot be there, or it gets there in one step.
+pub fn stack_pointer(
+    model: &TargetModel,
+    rule: &Rule,
+    limit: Duration,
+) -> Result<Option<Answer>, String> {
+    if !is_open(model, rule)? {
+        return Ok(None);
+    }
+    match ask(model, rule, About::StackPointer, limit) {
+        Ok((_, answer)) => Ok(Some(answer)),
+        // The rule applies only to other registers.
+        Err(error) if error.starts_with(NEVER) => Ok(Some(Answer::Unsupported(error))),
+        Err(error) => Err(error),
+    }
+}
+
+/// What the answer of [`stack_pointer()`] means for [`Rule::moves_sp`]. `None` if the
+/// solver had no answer in time.
+pub fn moves_sp(model: &TargetModel, rule: &Rule, answer: Option<&Answer>) -> Option<bool> {
+    match answer {
+        Some(Answer::Proved) => Some(true),
+        Some(Answer::Wrong(_) | Answer::Unsupported(_)) => Some(false),
+        Some(Answer::Unknown(_)) => None,
+        None => Some(writes(model, rule) <= 1),
+    }
+}
+
+/// Writes [`Rule::moves_sp`] for each rule, which the generator needs. Asks the solver
+/// only about rules with more than one step to the stack pointer, with about `limit`
+/// for each. It is an error if that is too short.
+pub fn mark(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(), String> {
+    for rule in &mut set.rules {
+        let answer = stack_pointer(model, rule, limit);
+        let answer = answer.map_err(|error| format!("{}: {error}", rule.name))?;
+        if let Some(Answer::Unknown(reason)) = answer {
+            return Err(format!(
+                "{}: it is not known whether its result can be in the stack pointer: {reason}",
+                rule.name
+            ));
+        }
+        rule.moves_sp = moves_sp(model, rule, answer.as_ref());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

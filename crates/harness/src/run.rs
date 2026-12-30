@@ -10,9 +10,10 @@ use std::{
 
 use emit::Files;
 use model::TargetModel;
+use prover::STACK_POINTER_LIMIT;
 use rules::{
     Rule, RuleSet,
-    test::Failure,
+    test::{About, Failure},
     work_list::{State as EntryState, WorkList},
 };
 use serde_json::Value;
@@ -21,7 +22,8 @@ use crate::{
     instructions::Catalog,
     log::{Contradiction, Event, Limit, Line, Log, Notes, Proof, Reason, RunnerEvent},
     proved::{
-        NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview, prove,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview,
+        prove, set_of,
     },
     review::{differences, endless, missing, objections, review},
     tools::{
@@ -45,6 +47,9 @@ pub struct Settings {
     /// The time of the solver for each rule. It gets a default as soon as one is chosen
     /// from measured times.
     pub proof_limit: Duration,
+    /// The time of the solver for the question whether a rule may move the stack pointer.
+    /// Only tests change it.
+    pub stack_pointer_limit: Duration,
     /// How many instructions `find_instructions` shows with their full meaning.
     pub full_matches: usize,
     /// How long the text of the rules in one submission can be.
@@ -60,6 +65,7 @@ impl Settings {
     pub fn new(proof_limit: Duration) -> Self {
         Self {
             proof_limit,
+            stack_pointer_limit: STACK_POINTER_LIMIT,
             full_matches: 20,
             submission_bytes: 64 << 10,
             submission_rules: 50,
@@ -80,9 +86,10 @@ pub struct Run<'m> {
     /// What a test does when a call reaches this place, once.
     #[cfg(test)]
     hook: Mutex<Option<(Step, tests::Hook<'m>)>>,
-    /// The name of a rule about which a test lets two answers contradict each other.
+    /// The question and the name of a rule about which a test lets two answers contradict
+    /// each other.
     #[cfg(test)]
-    contradicts: Mutex<Option<String>>,
+    contradicts: Mutex<Option<(About, String)>>,
     state: Mutex<State<'m>>,
 }
 
@@ -186,7 +193,7 @@ impl<'m> Run<'m> {
                 return Err(why.reason.clone());
             }
         }
-        let rules = Rules::restore(model, &lines, settings.proof_limit);
+        let rules = Rules::restore(model, &lines, &settings);
         let rules = rules.map_err(|why| not_again(&mut log, why))?;
         log.append(Event::Continued {
             proof_seconds: settings.proof_limit.as_secs_f64(),
@@ -218,7 +225,7 @@ impl<'m> Run<'m> {
         rules: Rules<'m>,
         lines: Vec<Line>,
     ) -> Result<Self, String> {
-        let (list, _) = review(model, &rules.set()).map_err(|(_, error)| error)?;
+        let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
         // Only another version of the tool can say something else than before.
         if let Some(reason) = &list.refused {
             return Err(format!(
@@ -577,47 +584,80 @@ impl<'m> Run<'m> {
 
     fn check(&self, text: &str, notes: &mut Notes) -> Result<Answer, String> {
         let rules = self.read(text, notes).map_err(|(_, error)| error)?;
-        let results = self.prove_all(&rules, &mut notes.proofs)?;
-        let problems = results.into_iter().map(Result::err);
+        let results = self.prove_all(&rules, &mut notes.proofs, |index| {
+            Ok(match self.mark(&rules[index])? {
+                Ok(marked) => prove(&marked, self.settings.proof_limit),
+                Err(why) => (Err(why), String::new()),
+            })
+        })?;
         Ok(Answer::Check(Checked {
-            rules: results_of(&notes.proofs, problems),
+            rules: results_of(&notes.proofs, &results),
             not_checked: "This tool cannot yet compare instructions with other instructions, or \
                           run them on given values and show each step.",
         }))
     }
 
-    /// Proves each rule, also after one that is not proved, so that the agent hears
+    /// Asks whether a rule may move the stack pointer. Stops the run as [`Self::prove_all`]
+    /// does.
+    fn mark(&self, (text, rule): &(String, Rule)) -> Result<Result<Marked<'m>, NotProved>, String> {
+        let marked = Marked::new(self.model, text, self.settings.stack_pointer_limit);
+        #[cfg(test)]
+        let marked = self.contradict(About::StackPointer, rule, marked);
+        self.stop_if_contradicted(text, rule, marked)
+    }
+
+    /// Proves each rule with `prove`, which gets its index, also after one that is not proved, so that the agent hears
     /// about all of them. If two answers contradict each other, the whole run stops, and
     /// nobody uses any of these rules.
     fn prove_all(
         &self,
         rules: &[(String, Rule)],
         proofs: &mut Vec<Proof>,
+        prove: impl Fn(usize) -> Result<(Result<ProvedRule<'m>, NotProved>, String), String>,
     ) -> Result<Vec<Result<ProvedRule<'m>, NotProved>>, String> {
-        let results = rules.iter().map(|(text, rule)| {
+        let results = rules.iter().enumerate().map(|(index, (text, rule))| {
             let start = Instant::now();
-            let (result, tested) = prove(self.model, text, self.settings.proof_limit);
+            let (result, tested) = prove(index)?;
             #[cfg(test)]
-            let result = match self.contradicts.lock().unwrap().as_deref() {
-                Some(name) if name == rule.name => {
-                    Err(NotProved::Contradicted("both answers".into()))
-                }
-                _ => result,
-            };
+            let result = self.contradict(About::Rule, rule, result);
             proofs.push(Proof {
                 rule: rule.name.clone(),
                 milliseconds: start.elapsed().as_millis() as u64,
                 tested,
                 hidden_steps: vec![],
             });
-            match result {
-                Err(NotProved::Contradicted(both)) => {
-                    Err(self.stop(contradiction(&rule.name, text, &both)))
-                }
-                result => Ok(result),
-            }
+            self.stop_if_contradicted(text, rule, result)
         });
         results.collect()
+    }
+
+    fn stop_if_contradicted<T>(
+        &self,
+        text: &str,
+        rule: &Rule,
+        result: Result<T, NotProved>,
+    ) -> Result<Result<T, NotProved>, String> {
+        match result {
+            Err(NotProved::Contradicted(both)) => {
+                Err(self.stop(contradiction(&rule.name, text, &both)))
+            }
+            result => Ok(result),
+        }
+    }
+
+    #[cfg(test)]
+    fn contradict<T>(
+        &self,
+        about: About,
+        rule: &Rule,
+        result: Result<T, NotProved>,
+    ) -> Result<T, NotProved> {
+        match &*self.contradicts.lock().unwrap() {
+            Some((wanted, name)) if (*wanted, name) == (about, &rule.name) => {
+                Err(NotProved::Contradicted("both answers".into()))
+            }
+            _ => result,
+        }
     }
 
     /// Ends the run without its result, because the prover may have a mistake. Returns
@@ -639,7 +679,9 @@ impl<'m> Run<'m> {
         for rule in rules {
             let start = Instant::now();
             // Every other result leaves the answer to the solver.
-            if let Err(Failure::Example(example)) = prover::random_inputs(self.model, rule) {
+            if let Err(Failure::Example(example)) =
+                prover::random_inputs(self.model, rule, About::Rule)
+            {
                 proofs.push(Proof {
                     rule: rule.name.clone(),
                     milliseconds: start.elapsed().as_millis() as u64,
@@ -650,6 +692,36 @@ impl<'m> Run<'m> {
             }
         }
         problems
+    }
+
+    /// Asks about the stack pointer for each rule. If there is no answer for a reason that
+    /// is not the time, returns that, with a line for the log for each.
+    fn mark_all(
+        &self,
+        rules: &[(String, Rule)],
+        proofs: &mut Vec<Proof>,
+    ) -> Result<Result<Vec<Marked<'m>>, Vec<NotProved>>, String> {
+        let mut marked = vec![];
+        let mut problems = vec![];
+        for rule in rules {
+            let start = Instant::now();
+            match self.mark(rule)? {
+                Ok(rule) => marked.push(rule),
+                Err(problem) => {
+                    proofs.push(Proof {
+                        rule: rule.1.name.clone(),
+                        milliseconds: start.elapsed().as_millis() as u64,
+                        tested: String::new(),
+                        hidden_steps: vec![],
+                    });
+                    problems.push(problem);
+                }
+            }
+        }
+        Ok(match problems.is_empty() {
+            true => Ok(marked),
+            false => Err(problems),
+        })
     }
 
     /// Makes a change of the rules, if everything about it is right. Nobody waits for
@@ -673,8 +745,10 @@ impl<'m> Run<'m> {
         };
         let removed: Vec<_> = replaced.iter().map(|id| id.name.clone()).collect();
         let new: Vec<Rule> = added.iter().map(|(_, rule)| rule.clone()).collect();
+        // The answers do not depend on the other rules, so they are asked for only once. The
+        // work list and the proved rules must have the same marks.
+        let mut marked: Option<Vec<Marked>> = None;
         let mut proved: Option<Vec<ProvedRule>> = None;
-        let mut is_tested = false;
         loop {
             let (rules, before, own) = {
                 let state = self.locked()?;
@@ -708,34 +782,48 @@ impl<'m> Run<'m> {
             if !reasons.is_empty() {
                 return refuse(notes, reasons);
             }
-            // Before the solver hears about them. They can only refuse a rule: `prove` tries
-            // the same inputs again, so that no rule is proved without them.
-            if !is_tested {
-                let problems = self.test_all(&new, &mut notes.proofs);
-                if !problems.is_empty() {
-                    notes.refused.extend(problems.iter().map(Reason::from));
-                    return Ok(Answer::Change(Changed {
-                        refused: vec!["random inputs show that not every rule is right".into()],
-                        rules: results_of(&notes.proofs, problems.into_iter().map(Some)),
-                        ..Changed::default()
-                    }));
+            // The order is in "Costs before the proof" in docs/decisions.md.
+            let marked = match &marked {
+                Some(marked) => marked.clone(),
+                None => {
+                    // Before the solver hears about them. They can only refuse a rule: `prove`
+                    // tries the same inputs again, so that no rule is proved without them.
+                    let problems = self.test_all(&new, &mut notes.proofs);
+                    if !problems.is_empty() {
+                        return Ok(not_every_rule(
+                            "random inputs show that not every rule is right",
+                            &problems.into_iter().map(Err).collect::<Vec<_>>(),
+                            notes,
+                        ));
+                    }
+                    // The work list needs the answers. "No answer in time" is one, too.
+                    let results = self.mark_all(&added, &mut notes.proofs);
+                    let results = results.inspect_err(|_| {
+                        notes.refused.insert(Reason::ProofError);
+                    })?;
+                    match results {
+                        Ok(rules) => marked.insert(rules).clone(),
+                        Err(problems) => {
+                            return Ok(not_every_rule(
+                                "the tool cannot say whether every rule may move the stack pointer",
+                                &problems.into_iter().map(Err).collect::<Vec<_>>(),
+                                notes,
+                            ));
+                        }
+                    }
                 }
-                is_tested = true;
-            }
-            // The question whether a rule may move the stack pointer belongs here, before
-            // the work list, which needs the answer. "Costs before the proof" in
-            // docs/decisions.md has the order.
+            };
             let number_of = |name: &str| {
                 let mut views = rules.views();
                 views
                     .find(|view| view.rule.name == name)
                     .map(|view| view.number)
             };
-            let mut try_with = |new: Vec<Rule>| -> Result<_, String> {
-                let set = match preview(rules.set(), &removed, new.clone()) {
-                    Ok(set) => set,
+            let mut try_with = |new: Vec<Marked<'m>>| -> Result<_, String> {
+                let all = match preview(rules.marked(), &removed, new.clone()) {
+                    Ok(all) => all,
                     Err(text) => {
-                        let mut names = new.iter().map(|rule| &rule.name);
+                        let mut names = new.iter().map(|marked| &marked.rule().name);
                         let taken = names.find_map(|name| {
                             let number = number_of(name).filter(|_| !removed.contains(name))?;
                             Some(format!(
@@ -751,8 +839,9 @@ impl<'m> Run<'m> {
                     notes.refused.insert(reason);
                     format!("{error}. Nothing was changed")
                 };
-                let (after, reason) = review(self.model, &set).map_err(&mut no_list)?;
-                let endless = endless(self.model, &set, &new, number_of);
+                let (after, reason) = review(self.model, &all).map_err(&mut no_list)?;
+                let new = set_of(&new).rules;
+                let endless = endless(self.model, &set_of(&all), &new, number_of);
                 let mut reasons = endless.map_err(&mut no_list)?;
                 reasons.extend(objections(&before, (&after, reason)));
                 Ok(match reasons.is_empty() {
@@ -760,14 +849,14 @@ impl<'m> Run<'m> {
                     false => Err(reasons),
                 })
             };
-            let after = match try_with(new.clone())? {
+            let after = match try_with(marked.clone())? {
                 Ok(after) => after,
                 Err(reasons) => return refuse(notes, reasons),
             };
             let mut reasons = vec![];
             let mut for_others = vec![];
             for (index, rule) in new.iter().enumerate().filter(|(_, rule)| !is_own(rule)) {
-                let mut without = new.clone();
+                let mut without = marked.clone();
                 without.remove(index);
                 if try_with(without)?.is_ok() {
                     let text = format!(
@@ -797,19 +886,14 @@ impl<'m> Run<'m> {
             let ready = match &proved {
                 Some(rules) => rules.clone(),
                 None => {
-                    let results = self.prove_all(&added, &mut notes.proofs);
+                    let limit = self.settings.proof_limit;
+                    let prove = |index: usize| Ok(prove(&marked[index], limit));
+                    let results = self.prove_all(&added, &mut notes.proofs, prove);
                     let results = results.inspect_err(|_| {
                         notes.refused.insert(Reason::ProofError);
                     })?;
                     if results.iter().any(Result::is_err) {
-                        let problems = results.iter().filter_map(|result| result.as_ref().err());
-                        notes.refused.extend(problems.map(Reason::from));
-                        let problems = results.into_iter().map(Result::err);
-                        return Ok(Answer::Change(Changed {
-                            refused: vec!["not every rule is proved".into()],
-                            rules: results_of(&notes.proofs, problems),
-                            ..Changed::default()
-                        }));
+                        return Ok(not_every_rule("not every rule is proved", &results, notes));
                     }
                     let rules: Vec<_> = results.into_iter().flatten().collect();
                     proved.insert(rules).clone()
@@ -825,7 +909,10 @@ impl<'m> Run<'m> {
             let answer = Answer::Change(Changed {
                 is_done: true,
                 refused: vec![],
-                rules: results_of(&notes.proofs, new.iter().map(|_| None)),
+                rules: results_of(
+                    &notes.proofs,
+                    &ready.iter().cloned().map(Ok).collect::<Vec<_>>(),
+                ),
                 number: (!new.is_empty()).then_some(call),
                 entries,
                 for_others,
@@ -914,22 +1001,37 @@ impl Drop for Running<'_> {
 }
 
 /// What an agent may know about these proofs, in the same order.
-fn results_of(
-    proofs: &[Proof],
-    problems: impl Iterator<Item = Option<NotProved>>,
-) -> Vec<RuleResult> {
+fn results_of(proofs: &[Proof], results: &[Result<ProvedRule, NotProved>]) -> Vec<RuleResult> {
     let results = proofs
         .iter()
-        .zip(problems)
-        .map(|(proof, problem)| (proof, problem.is_none(), problem))
-        .map(|(proof, is_proved, problem)| RuleResult {
+        .zip(results)
+        .map(|(proof, result)| RuleResult {
             name: proof.rule.clone(),
-            is_proved,
-            problem,
-            note: (is_proved && !proof.hidden_steps.is_empty())
+            is_proved: result.is_ok(),
+            problem: result.as_ref().err().cloned(),
+            note: (result.is_ok() && !proof.hidden_steps.is_empty())
                 .then_some("proved, with additional steps that you cannot see"),
+            stack_pointer: result
+                .as_ref()
+                .ok()
+                .and_then(|rule| rule.marked().stack_pointer()),
         });
     results.collect()
+}
+
+/// The answer to a submission that changes nothing because of these results.
+fn not_every_rule(
+    refused: &str,
+    results: &[Result<ProvedRule, NotProved>],
+    notes: &mut Notes,
+) -> Answer {
+    let problems = results.iter().filter_map(|result| result.as_ref().err());
+    notes.refused.extend(problems.map(Reason::from));
+    Answer::Change(Changed {
+        refused: vec![refused.into()],
+        rules: results_of(&notes.proofs, results),
+        ..Changed::default()
+    })
 }
 
 fn current(view: View) -> CurrentRule {
@@ -1268,15 +1370,17 @@ mod tests {
     #[test]
     fn a_contradiction_stops_the_run() {
         let model = model("toymin");
-        for tool in ["submit_rule", "check"] {
-            let folder = folder(&format!("contradiction-{tool}"));
+        let questions = [About::Rule, About::StackPointer];
+        let cases = ["submit_rule", "check"].map(|tool| questions.map(|about| (tool, about)));
+        for (tool, about) in cases.into_iter().flatten() {
+            let folder = folder(&format!("contradiction-{tool}-{about:?}"));
             let rules = folder.join("rules");
             let settings = Settings::new(LIMIT);
             let run = Run::start(model, &folder, RUN, settings.clone()).unwrap();
             run.assign("a", &["`add`", "`sub`", "`or`"].map(String::from))
                 .unwrap();
             submit(&run, "add", "ADD").unwrap();
-            *run.contradicts.lock().unwrap() = Some("or".into());
+            *run.contradicts.lock().unwrap() = Some((about, "or".into()));
             let own = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
             let sub = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
             let both = json!({ "rules": format!("{sub}\n{own}") });
@@ -1369,7 +1473,10 @@ mod tests {
         // The helper can also try steps that do not help.
         let proofs = [proof(&["SECRET"]), proof(&[]), proof(&["SECRET"])];
         let late = NotProved::Unknown("late".into());
-        let results = results_of(&proofs, [None, None, Some(late)].into_iter());
+        let add = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+        let add = Marked::new(model("toymin"), add, LIMIT).ok().unwrap();
+        let proved = || prove(&add, LIMIT).0;
+        let results = results_of(&proofs, &[proved(), proved(), Err(late)]);
         let note = "proved, with additional steps that you cannot see";
         let notes: Vec<_> = results.iter().map(|result| result.note).collect();
         assert_eq!(notes, [Some(note), None, None]);

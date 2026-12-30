@@ -461,6 +461,214 @@ fn a_timeout_is_not_a_proof() {
     );
 }
 
+fn arm() -> Target {
+    let machine = Box::leak(Box::new(isa_arm::machine()));
+    let abi = Box::leak(Box::new(isa_arm::abi::aapcs32()));
+    Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
+}
+
+fn state(run: &Run, name: &str) -> State {
+    entry(run, name).entry.state
+}
+
+const LOWER: &str = "adding -8 to `sp`";
+
+/// A rule that is right, but would expose the stack for a moment if its result was the
+/// stack pointer, is accepted. It does not count where the stack pointer moves.
+#[test]
+fn a_rule_that_may_not_move_the_stack_pointer() {
+    const COPY: &str = "select copy\n  (copy $a)\n  MOV_R rd=$dst rm=$a";
+    // The compiler copies `$a` to the result first.
+    const COPIED: &str = "select lower\n  (add $a #c)\n  if c < 0\n  CMP_R rn=$a rm=$a\n  \
+                          SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=eq";
+    const DIRECT: &str = "select direct\n  (add $a #c)\n  if c < 0\n  SUB_I rd=$dst rn=$a imm=-c";
+    let model = arm();
+    let folder = folder("stack-pointer");
+    let run = start_alone(model, &folder);
+    let check = json!({ "rules": format!("{COPY}\n{COPIED}") });
+    let Ok(Answer::Check(checked)) = run.call_json("a", "check", &check) else {
+        panic!("the rules can be checked");
+    };
+    let changed = add(&run, "a", &[COPY, COPIED]);
+    for results in [&checked.rules, &changed.rules] {
+        let [copy, lower] = &results[..] else {
+            panic!("{results:?}");
+        };
+        assert!(copy.is_proved && lower.is_proved);
+        assert_eq!(copy.stack_pointer, None);
+        let reason = lower.stack_pointer.as_ref().unwrap();
+        assert!(
+            reason.starts_with("no: the compiler never puts"),
+            "{reason}"
+        );
+        assert!(!reason.contains("in time"), "{reason}");
+    }
+    assert_eq!(state(&run, "a copy to `sp`"), State::Covered);
+    let is_open = |run: &Run| {
+        let entry = entry(run, LOWER).entry;
+        assert_eq!(entry.state, State::Open);
+        // Nobody may think that more time would help.
+        let problem = entry.problem.unwrap_or_default();
+        assert!(!problem.contains("in time"), "{problem}");
+    };
+    is_open(&run);
+    drop(run);
+    let run = resume(model, &folder);
+    is_open(&run);
+    add(&run, "a", &[DIRECT]);
+    assert_eq!(state(&run, LOWER), State::Covered);
+}
+
+/// Q181 and Q184: without an answer, a rule is accepted and counts as one that may not
+/// move the stack pointer, and everybody hears why. A run does not continue without one.
+#[test]
+fn no_answer_about_the_stack_pointer() {
+    // Both write their result twice, and the second time without a change.
+    const ANY: &str = "select any\n  (add $a #c)\n  ADDI rd=$t rs1=$a imm=c\n  \
+                       CADD rd=$t -> $dst rs1=r0";
+    const NAMED: &str = "select named\n  (add sp #c) -> sp\n  ADDI rd=sp rs1=sp imm=c\n  \
+                         ADDI rd=sp rs1=sp imm=0";
+    const LOWER: &str = "adding -16 to `r2`";
+    let model = model("toymixed");
+    let folder = folder("stack-pointer-late");
+    let mut late = settings();
+    late.stack_pointer_limit = Duration::ZERO;
+    let start_late = || {
+        let run = Run::start(model, &folder, RUN, late.clone()).unwrap();
+        assign_all(&run, "a");
+        run
+    };
+    let check = |changed: &Changed, can_be_elsewhere: bool| {
+        assert!(changed.rules[0].is_proved);
+        let reason = changed.rules[0].stack_pointer.as_ref().unwrap();
+        assert!(reason.starts_with("no answer in time: "), "{reason}");
+        for part in ["help the proof", "leave the rule as it is"] {
+            assert!(reason.contains(part), "{reason}");
+        }
+        assert_eq!(reason.contains("everywhere else"), can_be_elsewhere);
+    };
+    let run = start_late();
+    check(&add(&run, "a", &[ANY]), true);
+    drop(run);
+    let resume_late = || {
+        let before = fs::read(log(&folder)).unwrap();
+        let error = Run::resume(model, &folder, RUN, late.clone())
+            .err()
+            .unwrap();
+        assert_eq!(fs::read(log(&folder)).unwrap(), before);
+        for part in ["Nothing is lost", "less busy"] {
+            assert!(error.contains(part), "{error}");
+        }
+        error
+    };
+    let error = resume_late();
+    assert!(error.contains("`any`. No entry depends on this"), "{error}");
+
+    let run = resume(model, &folder);
+    assert_eq!(
+        entry(&run, LOWER).entry.problem.as_deref(),
+        Some("for example by -16")
+    );
+    drop(run);
+
+    fs::remove_dir_all(&folder).unwrap();
+    let run = start_late();
+    let changed = add(&run, "a", &[NAMED]);
+    check(&changed, false);
+    let is_explained = |state: State, problem: &Option<String>| {
+        let problem = problem.as_ref().unwrap();
+        assert_eq!(state, State::Open);
+        for part in ["the result of `named`", "no answer in time", "by -16"] {
+            assert!(problem.contains(part), "{problem}");
+        }
+    };
+    let mut entries = changed.entries.iter();
+    let lower = entries.find(|entry| entry.name == LOWER).unwrap();
+    is_explained(lower.state, &lower.problem);
+    // Also after another change.
+    add(
+        &run,
+        "a",
+        &["select add\n  (add $a $b)\n  ADD rd=$dst rs1=$a rs2=$b"],
+    );
+    let lower = entry(&run, LOWER).entry;
+    is_explained(lower.state, &lower.problem);
+    drop(run);
+    let error = resume_late();
+    for part in [
+        "`named`. These entries depend on it: ",
+        LOWER,
+        "adding 16 to `r2`",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+
+    let run = resume(model, &folder);
+    let lower = entry(&run, LOWER).entry;
+    assert_eq!((lower.state, lower.problem), (State::Covered, None));
+}
+
+/// A rule that names the stack pointer needs an answer, because it is part of the proof.
+#[test]
+fn a_rule_for_the_stack_pointer_needs_its_full_proof() {
+    let steps = |first: &str, second: &str| {
+        format!(
+            "select steps\n  (add sp #c) -> sp\n  if c >= -1000 && c <= 1000\n  \
+             ADDI rd=sp ra=sp imm={first}\n  ADDI rd=sp ra=sp imm={second}"
+        )
+    };
+    let folder = folder("stack-pointer-named");
+    let mut settings = settings();
+    settings.stack_pointer_limit = Duration::ZERO;
+    let run = Run::start(model("toymin"), &folder, RUN, settings.clone()).unwrap();
+    assign_all(&run, "a");
+    let wrong = submit(&run, "a", &[&steps("1024", "c - 1024")]);
+    assert!(
+        !wrong.is_done && reasons(&folder) == [Reason::Wrong],
+        "{wrong:?}"
+    );
+    drop(run);
+    settings.proof_limit = Duration::ZERO;
+    let run = Run::resume(model("toymin"), &folder, RUN, settings).unwrap();
+    let unknown = submit(&run, "a", &[&steps("c", "0")]);
+    assert!(
+        !unknown.is_done && reasons(&folder) == [Reason::Unknown],
+        "{unknown:?}"
+    );
+    assert_eq!(names(&run), [""; 0]);
+}
+
+/// `tests/logs` has logs that the version before the question about the stack pointer
+/// wrote (commit 638c15f). Everything in them is checked as in a new run.
+#[test]
+fn reads_or_refuses_the_log_of_an_older_version() {
+    let folder = folder("older-version");
+    let write = |text: &str| {
+        fs::create_dir_all(folder.join(RUN)).unwrap();
+        fs::write(log(&folder), text).unwrap();
+    };
+    let old = include_str!("logs/unsafe-stack-pointer.jsonl");
+    assert!(old.contains(r#"{"name":"adding -8 to `sp`","problem":null,"state":"covered"}"#));
+    write(old);
+    let run = resume(arm(), &folder);
+    assert_eq!(names(&run), ["copy", "lower"]);
+    assert_eq!(state(&run, "a copy to `sp`"), State::Covered);
+    assert_eq!(state(&run, LOWER), State::Open);
+    drop(run);
+
+    // Other code can change `r5` between the instructions.
+    let old = include_str!("logs/changed-register.jsonl");
+    assert!(old.contains(r#""is_done":true"#));
+    write(old);
+    let error = Run::resume(model("toymin"), &folder, RUN, settings()).err();
+    let error = error.expect("the rule is refused today");
+    assert!(
+        error.contains("line 4 of the log") && error.contains("`r5`"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(log(&folder)).unwrap(), old);
+}
+
 /// Random inputs refuse a wrong rule before anything asks the solver, also about the work
 /// list. They never accept one: what they cannot test still needs a proof.
 #[test]
