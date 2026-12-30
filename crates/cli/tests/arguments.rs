@@ -1,8 +1,14 @@
 use std::{
     fs,
+    io::{BufRead, BufReader},
+    os::unix::fs::PermissionsExt,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
+
+#[allow(dead_code, reason = "the tests of the server need more of it")]
+#[path = "../../server/tests/common/mod.rs"]
+mod client;
 
 fn vb(arguments: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
@@ -158,4 +164,41 @@ fn stand_in_rules_are_complete() {
             });
         }
     });
+}
+
+#[test]
+fn prints_what_an_agent_gets() {
+    let output = vb(&["prompt", "rv32im", "`add`", "`mul`"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    for part in ["(mul $a $b)", "submit_rule", "`rv32im`", "# Rule format"] {
+        assert!(text.contains(part), "{part}");
+    }
+    assert!(!vb(&["prompt", "rv32im", "nothing"]).status.success());
+    assert!(!vb(&["prompt", "rv32im"]).status.success());
+}
+
+#[test]
+fn answers_a_client_until_the_input_ends() {
+    let runs = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runs");
+    let _ = fs::remove_dir_all(&runs);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+    command.args(["mcp", "selection", "toymin", "test", "--seconds", "10"]);
+    command
+        .env("VB_RUNS", &runs)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut server = command.spawn().unwrap();
+    let mut file = String::new();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    output.read_line(&mut file).unwrap();
+    let file = Path::new(file.trim_end());
+    let mode = fs::metadata(file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "nobody else may read the key");
+    let client = client::Client::new(&fs::read_to_string(file).unwrap());
+    let list = client.call("work_list", serde_json::json!({})).unwrap();
+    assert_eq!(list["yours"].as_array().unwrap().len() as u64, list["all"]);
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
+    assert!(!file.exists() && runs.join("test/log.jsonl").exists());
 }

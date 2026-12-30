@@ -5,6 +5,10 @@
 //! not.
 //! `vb prove <isa> <file> --seconds <limit>` decides for each rule whether it is
 //! correct for all inputs. The limit is for one rule.
+//! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
+//! the work list at the start of a run.
+//! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
+//! answers the tools for a client. It ends when its input ends.
 //! `vb generate <directory> [--rules <directory> --allow-unproved] <isa>...` writes
 //! LLVM targets. Only with rules can they compile programs. `--only-required`
 //! leaves out rules that programs can do without, to test the work list.
@@ -15,9 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Error, Result, anyhow, bail};
 use cli::{targets, with_model};
-use harness::{missing, work_list};
+use harness::{Run, Settings, default_folder, missing, work_list};
 use model::TargetModel;
 use prover::{Answer, Decision};
 use rules::{
@@ -31,6 +35,8 @@ const USAGE: &str = "usage: vb list\n       \
     vb check-rules <isa> <file>\n       \
     vb work-list <isa> <file> [--json]\n       \
     vb prove <isa> <file> --seconds <limit>\n       \
+    vb prompt <isa> <entry>...\n       \
+    vb mcp selection <isa> <run> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> --allow-unproved [--only-required]] <isa>...";
 
 fn main() -> Result<()> {
@@ -59,6 +65,20 @@ fn main() -> Result<()> {
             with_model(isa, |model, _| {
                 prove(model, &read(file)?, Duration::from_secs(limit))
                     .map_err(|error| anyhow!("{file}: {error}"))
+            })
+        }
+        ["prompt", isa, ref entries @ ..] if !entries.is_empty() => with_model(isa, |model, _| {
+            let list = RuleSet::parse(model, "").and_then(|rules| work_list(model, &rules));
+            let list = list.map_err(Error::msg)?;
+            let entries: Vec<_> = entries.iter().map(|&entry| entry.to_owned()).collect();
+            let prompt = server::prompt_for(&list, &entries, None).map_err(Error::msg)?;
+            write!(std::io::stdout(), "{prompt}")?;
+            Ok(())
+        }),
+        ["mcp", "selection", isa, run, "--seconds", limit] => {
+            let limit = limit.parse().context("the limit must be whole seconds")?;
+            with_model(isa, |model, _| {
+                serve(model, run, Duration::from_secs(limit)).map_err(Error::msg)
             })
         }
         [
@@ -109,6 +129,27 @@ fn print_work_list(
         std::io::stdout().write_all(print(&list)?.as_bytes())?;
         Ok(())
     })
+}
+
+/// Answers the tools of a new run until the input ends. One agent has all entries.
+fn serve(model: &TargetModel, name: &str, limit: Duration) -> Result<(), String> {
+    const AGENT: &str = "client";
+    let folder = default_folder()?;
+    let run = Run::start(model, &folder, name, Settings::new(limit))?;
+    let list = run.work_list()?;
+    let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
+    run.assign(AGENT, &entries)?;
+    // It has the key, so it is deleted at the end.
+    let file = folder.join(name).join("client.json");
+    let served = server::serve(&run, |server| {
+        server.register(AGENT)?;
+        server.write_configuration(AGENT, &file)?;
+        println!("{}", file.display());
+        let ended = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        ended.map(|_| ()).map_err(|error| error.to_string())
+    });
+    let _ = fs::remove_file(&file);
+    served?
 }
 
 /// Writes the targets of ISAs. The rules are a directory, and whether to use only

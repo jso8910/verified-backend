@@ -9,6 +9,7 @@ use std::{
 use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -62,7 +63,7 @@ struct Root {
     comparison: Option<Comparison>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Section {
     /// Operations that LLVM cannot replace by others.

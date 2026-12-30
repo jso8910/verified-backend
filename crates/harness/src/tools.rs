@@ -4,6 +4,7 @@
 //! Everything in an answer is for the agent. So the times of proofs are only in the
 //! log, see [`crate::log::Proof`].
 use rules::work_list::{Entry, Section, State, Warning};
+use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -29,7 +30,79 @@ impl Call {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What an LLM gets to know about a tool. The comments of its arguments are for the LLM,
+/// too.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Description {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// A JSON schema.
+    pub arguments: Value,
+}
+
+/// The tools that an agent has, in the order in which it needs them.
+pub fn descriptions() -> Vec<Description> {
+    fn tool<Arguments: JsonSchema>(name: &'static str, description: &'static str) -> Description {
+        let mut settings = SchemaSettings::draft2020_12();
+        settings.inline_subschemas = true;
+        settings.meta_schema = None;
+        let schema = settings
+            .into_generator()
+            .into_root_schema_for::<Arguments>();
+        let mut arguments = Value::from(schema);
+        if let Some(arguments) = arguments.as_object_mut() {
+            // The name and the comment of the type are for people who read the code.
+            arguments.remove("title");
+            arguments.remove("description");
+        }
+        Description {
+            name,
+            description,
+            arguments,
+        }
+    }
+    vec![
+        tool::<WorkListArguments>(
+            "work_list",
+            "Shows your entries, and everything that no rule covers yet. With `entry`, shows \
+             that entry instead, with its current rules and all earlier submissions for it, also \
+             those of other agents, with their answers.",
+        ),
+        tool::<FindInstructionsArguments>(
+            "find_instructions",
+            "Finds instructions of the ISA, and shows exactly what they do. An instruction must \
+             fit everything that you give. Shows the first ones with their meaning, and only the \
+             names of the others: give a name to see its meaning.",
+        ),
+        tool::<CheckArguments>(
+            "check",
+            "Proves rules, or shows why they are wrong, without adding them. For a wrong rule, \
+             you get values for which it fails. It does not look at the other rules of the run. \
+             A proof can take minutes.",
+        ),
+        tool::<SubmitRuleArguments>(
+            "submit_rule",
+            "Checks and proves rules, and then adds all of them, or none. The answer says which \
+             entries changed. Refuses rules that are for none of your entries, unless one of your \
+             rules needs them, and every change after which a covered entry would no longer be \
+             covered. There is no need to call `check` with the same rules before. A proof can \
+             take minutes.",
+        ),
+        tool::<RemoveRuleArguments>(
+            "remove_rule",
+            "Removes a rule for one of your entries. Refused if an entry would no longer be \
+             covered. To exchange a rule, use `replaces` of `submit_rule` instead.",
+        ),
+        tool::<ReportProblemArguments>(
+            "report_problem",
+            "Tells the people who develop this tool about anything that gets in your way, also \
+             small things, or gives up an entry. A report changes nothing by itself, and nobody \
+             answers it. So go on with your work, except for an entry that you gave up.",
+        ),
+    ]
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkListArguments {
     /// Only this part of the list.
@@ -41,7 +114,7 @@ pub struct WorkListArguments {
 }
 
 /// An instruction must fit everything that is given.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindInstructionsArguments {
     /// A part of the name, in upper or lower case.
@@ -59,7 +132,9 @@ pub struct FindInstructionsArguments {
     pub changes: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum OperandType {
     Register,
@@ -72,14 +147,14 @@ pub enum OperandType {
     Choice,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CheckArguments {
     /// One or more rules, as in a rule file.
     pub rules: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitRuleArguments {
     /// One or more rules that belong together, as in a rule file. All of them are
@@ -90,14 +165,15 @@ pub struct SubmitRuleArguments {
     pub replaces: Vec<RuleId>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveRuleArguments {
+    /// The rule to remove.
     pub rule: RuleId,
 }
 
 /// Exactly one rule of the run. If somebody changes it, the new one has another number.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuleId {
     pub name: String,
@@ -105,17 +181,20 @@ pub struct RuleId {
     pub number: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReportProblemArguments {
+    /// What the report is about.
     pub kind: ProblemKind,
     /// The entry that it is about. Giving up needs one.
     #[serde(default)]
     pub entry: Option<String>,
+    /// What is wrong, and what would help. For giving up, what you tried and why it
+    /// cannot work.
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProblemKind {
     /// The meaning of an instruction looks wrong.
@@ -258,4 +337,39 @@ pub struct ForOthers {
 pub struct Reported {
     /// The number of the report in the log.
     pub number: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Claude Code cuts longer descriptions.
+    const MOST_CHARACTERS: usize = 4096;
+
+    #[test]
+    fn describes_every_tool() {
+        let error = Call::read("nothing", &json!({})).unwrap_err();
+        let (_, known) = error
+            .split_once("expected one of ")
+            .expect("lists all tools");
+        let described = descriptions();
+        let names: Vec<_> = described
+            .iter()
+            .map(|tool| format!("`{}`", tool.name))
+            .collect();
+        assert!(known.starts_with(&names.join(", ")), "{known}");
+        for tool in &described {
+            assert!(tool.description.len() < MOST_CHARACTERS, "{}", tool.name);
+            assert_eq!(tool.arguments["type"], "object", "{}", tool.name);
+            assert_eq!(
+                tool.arguments["additionalProperties"], false,
+                "{}",
+                tool.name
+            );
+            for (name, argument) in tool.arguments["properties"].as_object().unwrap() {
+                let is_clear = argument.get("description").is_some();
+                assert!(is_clear, "{}: {name} has no description", tool.name);
+            }
+        }
+    }
 }
