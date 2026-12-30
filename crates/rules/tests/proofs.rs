@@ -136,9 +136,9 @@ fn one_value_in_two_registers() {
         answer(only_same(), two_steps),
         &["gives 0x0 instead of", "(`ra`), $t in", "(`rb`)"],
     );
-    // A register that the rule names itself stays that one. LLVM replaces only operands
-    // with the mark `renamable`, which those from a virtual register get, and generated
-    // C++ never sets.
+    // A register that the rule names itself stays that one. If a target allows LLVM to
+    // replace operands, which ours do not, only those from a virtual register can get the
+    // mark `renamable` that this needs. Generated C++ never sets it.
     passes(
         only_same(),
         "select one_step\n (shl sp 1)\n ADD rd=$dst ra=sp rb=sp\n

@@ -466,8 +466,8 @@ pub fn unusable(model: &TargetModel, form: usize) -> Option<String> {
 /// What a rule must take care of if this pair of operands must differ, and the
 /// instruction only reads both. LLVM can keep a result apart from an operand, but two
 /// operands can be the same value, as in `x * x`. Two fixed registers always differ,
-/// also later: LLVM only replaces operands that are marked `renamable`, and these never
-/// are.
+/// also later: LLVM could only replace operands that are marked `renamable`, and these
+/// never are.
 pub fn unequal_inputs(model: &TargetModel, form: usize, pair: [usize; 2]) -> Option<String> {
     let operands = &model.instructions[form].operands;
     let is_written = |operand: usize| operands[operand].access.write != Write::Never;

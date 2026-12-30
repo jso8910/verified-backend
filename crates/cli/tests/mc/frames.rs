@@ -1210,48 +1210,37 @@ fn check_stack_pointer(isa: &str, tester: &Tester, tools: &Tools) {
     }
 }
 
-/// LLVM replaces only operands that are marked `renamable` by other registers with the
-/// same value. So a register that a rule names stays the one that the rule names, and
-/// two different ones stay different. The other registers here never change.
-fn check_fixed_registers(tester: &Tester, tools: &Tools) {
+/// Once registers are chosen, LLVM replaces only operands that it marks `renamable`. It
+/// marks none for our targets, because they do not set `AllowRegisterRenaming`. So a
+/// register that a rule names stays that register, and two different ones stay different.
+fn check_no_renaming(tools: &Tools) {
     let ir = "
         declare void @use(ptr)
         define i32 @near(i32 %a) {
           %x = alloca i32
-          %y = alloca i32
           store volatile i32 %a, ptr %x
-          store volatile i32 0, ptr %y
           call void @use(ptr %x)
-          call void @use(ptr %y)
           %b = load volatile i32, ptr %x
           %c = icmp eq i32 %b, 0
           %d = zext i1 %c to i32
           ret i32 %d
         }
         ";
-    let input = tools.write("fixed.ll", ir);
-    let registers = &tester.model.abi.registers;
-    let constants = registers.constants.iter().map(|(register, _)| *register);
-    let fixed = constants.chain([registers.stack_pointer]);
-    let fixed: Vec<_> = fixed.map(|r| mir_reg_of(tester.model, r)).collect();
-    let sp = fixed.last().unwrap();
+    let input = tools.write("renaming.ll", ir);
     for allocator in ALLOCATORS {
         let arguments = [allocator, &["-print-after-all", "-o", "/dev/null"]].concat();
         let run = tools.llc(&arguments, &input);
         assert!(run.success, "{}", run.errors);
-        let names = run
-            .errors
-            .split(|c: char| !(c.is_alphanumeric() || "$_ ".contains(c)));
-        let words: Vec<_> = names.flat_map(str::split_whitespace).collect();
-        let is_marked = |pair: &[&str]| pair[0] == "renamable";
-        let marked = words.windows(2).filter(|pair| is_marked(pair));
-        let marked: HashSet<_> = marked.map(|pair| pair[1]).collect();
-        // The registers of values are marked, so this looks for the right word.
-        assert!(!marked.is_empty(), "{allocator:?}");
-        assert!(words.contains(&&**sp), "{allocator:?}");
-        for register in &fixed {
-            assert!(!marked.contains(&**register), "{allocator:?}: {register}");
-        }
+        // This pass gives the marks, or the fast allocator, which has no such pass.
+        let is_allocated = ["(virtregrewriter)", "(regallocfast)"];
+        assert!(is_allocated.iter().any(|pass| run.errors.contains(pass)));
+        let marked = run.errors.lines().find(|line| line.contains("renamable "));
+        assert_eq!(
+            marked, None,
+            "{allocator:?}: LLVM can replace registers now. Check that it never does so for \
+             those that a rule names (Q179), and that the prover still covers two operands \
+             with the same value (Q180, docs/prover.md)"
+        );
     }
 }
 
@@ -1708,6 +1697,6 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_small_frames(&tester, tools);
     check_stack_pointer(isa, &tester, tools);
     check_large_frames(&tester, tools);
-    check_fixed_registers(&tester, tools);
+    check_no_renaming(tools);
     check_steps(isa, model, tools);
 }
