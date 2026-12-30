@@ -86,7 +86,7 @@ No LLM can remember a backend for the toy ISAs, because they were invented for t
 
 ### What to evaluate
 
-The tasks are evaluated separately, not only as one total:
+[`vb breakdown`](harnesses.md#the-breakdown-of-a-run) prints what the log of a run has of this. The tasks are evaluated separately, not only as one total:
 
 - by kind: constants, loads and stores, comparisons and branches, frames and copies, arithmetic, and operations that the ISA has no instruction for
 - required and optional entries

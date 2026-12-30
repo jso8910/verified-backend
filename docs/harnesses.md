@@ -213,6 +213,21 @@ The log also has every message of Claude Code, except partial ones and the resul
 
 **What Claude Code prints goes into the log,** also its errors. The runner writes no secret itself, but it does not search these texts for one.
 
+#### The breakdown of a run
+
+Built in `crates/runner/src/breakdown.rs`, for [the evaluation](next-steps.md#what-to-evaluate). `vb breakdown RUN` prints what a run did, as Markdown for a file in `docs/runs/`. It works for each run in `$VB_RUNS`, also for one that was stopped. It calls no LLM and proves nothing. The name of the command is only a proposal.
+
+- **It has** the versions, the settings, the budget and what was used, the time, and the state of each entry with its submissions. It counts entries by kind, by required and optional, and by the shortest known rule. It groups refused changes by reason, proofs without an answer by entry, entries that were given up, and the reports from agents.
+- **Every number comes from the log.** What the log does not have is named, for example the tokens for one entry, because an agent gets several. Only the entries themselves, their kinds, and which of them a rule is for come from the tool that prints it. If the program was killed right after a change, nobody knows what the change did. Then the state of the open entries is "not known".
+- **A damaged log gives an error** with the number of the line. Only an incomplete last line is left out, as when a run continues, and the breakdown says so.
+- **`--hand-written FILE`** also shows the lengths of the rules in this file. This is no comparison of their quality: the log has no costs and no results of programs.
+- **Nothing about hidden programs or [the unseen ISA](decisions.md#the-isa-that-nobody-used) gets in.** The command refuses the log of an unseen ISA. It has no results of programs. It withholds each text from the log that names an unseen ISA, a suite or any program of the benchmark, or that has a path in the home folder, and gives the line in the log instead. No agent may know which programs are hidden, so all count. Some of them have normal words as names, such as `cover`, so harmless texts are withheld too.
+- **It quotes agents,** so somebody must look through it before it goes into git.
+
+Since this was built, the log has the versions of the specification, of Z3 and of the tool. The last one is [the hash that the search uses](search.md). It does not cover the harness and the prompts.
+
+`crates/runner/tests/swarm/breakdown.rs` tests it with the scripted client, also for runs that were stopped, continued or ended at the budget, for old logs and for damaged ones. `crates/cli/tests/breakdown.rs` and `unseen.rs` test what it may not show.
+
 ### Optimization harness
 
 This harness writes two kinds of rules (decided on 28 December 2026). They differ in their right side:

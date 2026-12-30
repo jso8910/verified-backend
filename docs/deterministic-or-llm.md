@@ -44,6 +44,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | Which agent makes a call, and who may call at all | Deterministic, from the connection. Nothing that an LLM writes counts. | Yes, for the selection harness | 4 |
 | How long a submission or a report can be, and how many calls an agent can make at once | Deterministic, settings of a run | Yes, for the selection harness | 4 |
 | Budget, rate limits, restarts and logs | Deterministic. [The runner](harnesses.md#the-runner) counts tokens and starts, stops and replaces agents. | Yes, for the selection harness | 4 |
+| [The breakdown of a run](harnesses.md#the-breakdown-of-a-run) | Deterministic, from the log | Yes, for the selection harness | 4 |
 | Larger patterns that the search does not find | **LLM** | No | 6 |
 | `combine` rules for one ISA | **LLM** | No | 6 |
 | Areas for the agents, and when to stop early | **LLM**, the orchestrator | No | 6 |

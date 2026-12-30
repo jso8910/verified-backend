@@ -1275,7 +1275,7 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 
 ### Refused submissions in the reports
 
-Decided on 29 December 2026. Not built. The reports of the selection harness count:
+Decided on 29 December 2026. Built in [`vb breakdown`](harnesses.md#the-breakdown-of-a-run). The reports of the selection harness count:
 
 - the refused submissions by reason, for example a format error, a wrong rule, a missing copy or a time limit
 - the accepted rules for each million tokens
