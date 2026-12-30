@@ -176,4 +176,18 @@ These answers accept nothing: only `submit_rule` can add a rule, after its own p
    - **a) More than 50 instructions on one side, and jumps in `compare`. Recommended.** For a jump, the answer says to check a `branch` rule instead. `run` shows where a jump at the end goes. A comparison has the time limit of one proof. The 50 is a guess, and not measured.
    - b) Another number, or jumps too.
 
-The next one is Q209.
+### Q209. Does a rule's number of additional registers follow the ISA or LLVM?
+
+Nothing waits for this now. The branch `rule-order` can be merged with a), and b) is a small change afterwards.
+
+If two rules cover the same and cost the same, [the one with fewer additional registers wins](decisions.md#rules-that-change-less). For some rules, LLVM needs one more than the ISA does. Example: ARM's `MUL` cannot have its result in the same register as `rm`, but `rs` is fine. LLVM can only say that the result must be apart from all operands (`@earlyclobber`). So for this rule, the ISA needs no additional register, but the generated compiler needs one:
+
+    ADD_R rd=$t rn=$a rm=$b
+    MUL rd=$dst rm=$b rs=$t
+
+An agent measured this with LLVM's own allocators, and tried b) with all hand-written rules of the 8 ISAs. One number changes (ARM's `add_inverted`, from 1 to 2), and the order of the rules stays the same everywhere. The coordinator did not repeat this.
+
+- **a) Count what the ISA needs,** as the branch does now. The number is one too low for such rules.
+- **b) Count what LLVM needs. Recommended.** The number then says what programs really pay. For rules that become a pseudo-instruction, this is decided already (Q174).
+
+The next one is Q210.
