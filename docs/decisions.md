@@ -99,6 +99,17 @@ Approved on 29 December 2026:
 - **`G_CLMUL`, `G_ABDS` and `G_ABDU` stay,** although LLVM's own code never makes them from a program. The documentation says so, and a work list never asks for them. A `rewrite` or `combine` rule could make them later.
 - **`bfxu` and `bfxs` outside their range have an undefined result,** not undefined behavior.
 
+### Operations that one instruction can do
+
+Decided on 29 December 2026. Being built. The tool compares every instruction with every operation, and proves the matches.
+
+- **It searches only when asked,** because this takes time. `vb find-operations ISA --seconds LIMIT` prints the matches as rules, and `vb work-list ISA FILE --seconds LIMIT` searches first. `LIMIT` is the time for each proof. A run of the harness searches once at its start, and uses the result for every list.
+- **The work list tells four cases apart:** found, compared and nothing fits, out of time (with the instructions concerned), and not searched. An agent sees this at its entry.
+- **"Nothing fits" only means that no single instruction does the same.** The text says so, so that an agent still tries sequences.
+- **The run saves the result in its folder,** with the versions of the specification and the tool. If it continues with the same versions, it does not search again. Matches that are used as rules are proved like all others.
+- **A test** finds the rotation of OpenRISC, and that Lanai counts ones and zeros, without help.
+- The time is measured for all eight ISAs, and the designer hears it before the limit is chosen.
+
 ## Version 1
 
 32-bit integer code. No floating-point instructions, vectors, exceptions or position-independent code. Relocatable object files are required and are a separate matter from position-independent code.

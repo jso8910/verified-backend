@@ -118,9 +118,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q148](questions.md#q148-how-does-the-work-list-learn-what-an-isa-can-do-in-one-instruction), when the tool searches | A part of 8 |
+None now.
 
 ## 3. Instructions
 
@@ -711,6 +709,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q141: [line numbers are removed before instruction selection](decisions.md#line-numbers-and-debug-information)
 - 29 December 2026, Q142: [the libraries of the server](decisions.md#harnesses-for-the-llm), and which requests it refuses
 - 29 December 2026, Q143 to Q147: [the runner](decisions.md#the-runner): counting tokens, the time of the cache, the second attempt, rate limits, the log and the environment of an agent. Also one small test with a real model for long calls
+- 29 December 2026, Q148: [when the tool searches for operations that one instruction can do](decisions.md#operations-that-one-instruction-can-do)
 
 ## 5. Merged pull requests
 
