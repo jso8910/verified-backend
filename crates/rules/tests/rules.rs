@@ -338,6 +338,11 @@ fn a_rule_has_few_instructions_and_a_short_name() {
     // The second rule has the mistake.
     let second = format!("{}\n\n{}", rule(1, 1), rule(2, 51));
     has(read(&second), "line 5: nn: the rule has 51");
+    let second = format!("{}\n\n{}", rule(1, 1), rule(101, 1));
+    has(
+        read(&second),
+        "line 5: the name of the rule has 101 characters",
+    );
 }
 
 /// Also in a comment, because a person who reads the file must see what is proved.
@@ -1949,6 +1954,8 @@ fn few_inputs_are_no_pass() {
         inputs.passed > 0 && inputs.skipped() > 1000 * inputs.passed,
         "{inputs}"
     );
+    // The few near its numbers were not enough, so the others did not stop early.
+    assert!(inputs.skipped() > 2 * 1000 * RUNS, "{inputs}");
     assert_eq!(rare.proved, Ok(Answer::Proved));
     let rarer = rule("c - 1000 == 777", "ADDI");
     let Err(Failure::NeverApplied(inputs)) = rarer.tested else {
