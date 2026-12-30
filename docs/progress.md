@@ -118,9 +118,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q162](questions.md#q162-may-a-step-go-from-one-unaligned-value-to-another-in-the-proof), one step of the stack pointer on Lanai | The merge of 5 |
+None at the moment.
 
 ## 3. Instructions
 
@@ -757,6 +755,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q156 and Q157: [needed rules in a replacement, and searching for instructions](decisions.md#details-of-the-selection-harness)
 - 29 December 2026, Q158 to Q160: [the stack pointer on an ISA whose calls push the return address](decisions.md#the-stack-pointer-inside-a-rule), with an exception to Q138 for functions without a frame
 - 29 December 2026, Q161: [the solver's limit when the compiler is generated](decisions.md#target-model-)
+- 29 December 2026, Q162: [no step from one unaligned stack pointer to another, also in the proof](decisions.md#the-stack-pointer-inside-a-rule)
 
 ## 5. Merged pull requests
 
