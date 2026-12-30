@@ -40,4 +40,19 @@ Q210 says that the prover tries registers such as RISC-V's `x0` "for each operan
 
 **Recommendation:** a for all three. Nothing is accepted because of an answer of `run`, so 3 (a) lets nothing wrong through.
 
-The next one is Q253.
+### Q253: very many far jumps to one place
+
+**Waits for it:** one of the random mixes, and so the joint version, from about 12:45 on 30 December.
+
+If a jump does not reach its target and no register is free, LLVM saves a register before the jump and restores it in an extra block directly before the target. Each jump gets a block of its own. With enough of them, a jump cannot reach over these blocks, needs a register again, and gets one more block. **The compiler then never ends, and uses all memory.** It gives no wrong program. Main has the same code, but no test there shows it.
+
+On toyshort, whose jumps reach 2 KiB, a function of 20 KB with 300 to 400 `goto` to one label is enough (measured). All other ISAs would need far more, by calculation: RISC-V about 130,000 far jumps to one place, in a function of at least 3 MB, and ARM and OpenRISC millions. LLVM's own backend for RISC-V has the same limit by reading. We found no issue about it at LLVM.
+
+**Options,** all without a change to LLVM. None changes a function without far jumps.
+- (a) All far jumps to one target share one restore block. This removes the cause, and makes the code smaller. It is not tried yet.
+- (b) Large functions keep a register free, as LLVM's AMDGPU backend does. That costs speed, and the loop stays possible.
+- (c) The compiler counts these blocks, and stops with a clear error. Correct programs are refused, but it is small.
+
+**Recommendation:** (c) now, so that the joint version does not wait, and (a) afterwards as a small change of its own. (c) then stays as a safety net. The random mixes count a program with this error as skipped, as they do for "ran out of registers".
+
+The next one is Q254.
