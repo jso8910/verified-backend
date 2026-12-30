@@ -421,11 +421,11 @@ Measured on 28 December 2026, on a computer with 16 threads that was also runnin
 
 - A rebuild with a pseudo-instruction takes about 70 s of processor time. In the hand-written rules, 6 of 65 need one on RV32IM, and 40 of 82 on ARM, where comparisons pass a value in flags.
 - The model of an ISA does not depend on the rules, so a server derives it once.
-- Clang's own output does not depend on the rules either. A trial needs only `llc`, on saved bitcode.
+- Clang's own output does not depend on the rules either. A trial needs only `llc`, on saved bitcode. If the Clang of a build for trials writes the bitcode, it needs a library of rules too, because its target asks at the start which operations have a rule.
 
 **`llc` reads the rules from a file for trials** (decided on 28 December 2026). One build then serves all workers at once, which matters more than the seconds. It should cost little speed, because the fixed C++ code already searches a table of rules at run time, and only reading the file is new. The final backend keeps compiled tables, and a test compares the output of both. Only [a separate trial build](decisions.md#harnesses-for-the-llm) can read rules from a file.
 
-Rules with the same description [share one pseudo-instruction](instruction-selection.md#applying-rules), and each instruction has the number of its rule. This is built. All eight ISAs together have 180 rules with a pseudo-instruction, and 34 descriptions: ARM 46 and 10, RV32IM 8 and 2 (counted on 30 December 2026 in the generated files). For a trial, a rule with a description that LLVM was built with needs no new build. Otherwise the tool adds one and builds LLVM again (not built yet).
+Rules with the same description [share one pseudo-instruction](instruction-selection.md#applying-rules), and each instruction has the number of its rule. This is built. All eight ISAs together have 180 rules with a pseudo-instruction, and 34 descriptions: ARM 46 and 10, RV32IM 8 and 2 (counted on 30 December 2026 in the generated files). For a trial, a rule with a description that LLVM was built with needs no new build. Otherwise LLVM must be built again, and `vb trial-rules` says so. `compile` will call the same function (not built yet). [The generator](generator.md#a-compiler-for-trials) explains the commands.
 
 A rule with several instructions needs no pseudo-instruction, unless they pass a value in flags or a fixed register. The code makes a new virtual register for each value in between.
 

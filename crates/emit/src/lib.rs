@@ -14,6 +14,7 @@ pub mod operands;
 mod relocations;
 mod rules;
 mod template;
+pub mod trial;
 
 use std::{
     collections::BTreeMap,
@@ -24,7 +25,7 @@ use std::{
 use ::rules::RuleSet;
 use model::TargetModel;
 
-use crate::template::template;
+use crate::{description::Described, template::template};
 
 pub use crate::rules::{Refusal, RulePseudo, RulePseudos, check as check_rules, pseudos};
 
@@ -43,12 +44,35 @@ pub fn emit(
     rule_set: Option<&RuleSet>,
     note: &str,
 ) -> Result<Files, String> {
+    let table = ("", "Rules.inc");
+    let (mut files, rules, _) = emit_with(
+        model,
+        machine_number,
+        rule_set,
+        note,
+        table,
+        &mut Described::default(),
+    )?;
+    files.insert(table.1.into(), rules);
+    Ok(files)
+}
+
+/// Like [`emit`], but the table of the rules is not among the files. `Rules.cpp` gets it
+/// from the file `table`, and has these further includes.
+fn emit_with(
+    model: &TargetModel,
+    machine_number: u16,
+    rule_set: Option<&RuleSet>,
+    note: &str,
+    table: (&str, &str),
+    described: &mut Described,
+) -> Result<(Files, String, RulePseudos), String> {
     names::check(model)?;
     let mut files = Files::new();
     forms::emit(model, &mut files)?;
     relocations::emit(model, &mut files)?;
-    let pseudos = description::emit(model, rule_set, &mut files)?;
-    rules::emit(model, rule_set, &pseudos, note, &mut files)?;
+    let pseudos = description::emit(model, rule_set, described, &mut files)?;
+    let rules = rules::emit(model, rule_set, &pseudos, note, table, &mut files)?;
     clang::emit(model, &mut files)?;
     codegen::emit(model, &mut files)?;
     idioms::emit(model, &mut files)?;
@@ -66,7 +90,7 @@ pub fn emit(
             ("SUBDIRECTORIES", &directories.join("\n")),
         ],
     );
-    Ok(files)
+    Ok((files, rules, pseudos))
 }
 
 /// Makes `directory` contain exactly `files`. Unchanged files keep their time,

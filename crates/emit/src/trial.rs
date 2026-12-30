@@ -1,0 +1,442 @@
+//! A compiler for trials, which loads its rules, and the small libraries that it loads.
+//!
+//! Everything about a rule is in the table that the final compiler has too, except the
+//! description of its pseudo-instruction, which LLVM must be built with. So a trial needs
+//! a new build only if a description is new.
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process::{self, Command},
+};
+
+use ::rules::RuleSet;
+use model::TargetModel;
+use serde::Deserialize;
+use source_hash::Hash;
+
+use crate::{Files, description::Described, emit_with, rules::shared_opcode, template::template};
+
+/// What [`Described`] a target was written with, inside its directory.
+const DESCRIBED: &str = "Trial/Described.json";
+
+/// The target of a compiler for trials, and the table for one set of rules.
+pub struct Target {
+    /// Without the rules.
+    pub files: Files,
+    /// `Rules.inc`, as in the final compiler, except for the numbers in the names of
+    /// pseudo-instructions.
+    table: String,
+    fingerprint: String,
+    /// The rules that need a pseudo-instruction which was not described before.
+    new: Vec<String>,
+}
+
+impl Target {
+    /// `directory` is the target's own. If it has a compiler for trials already, all of
+    /// its pseudo-instructions stay, with their numbers, and new ones come after them.
+    pub fn new(
+        model: &TargetModel,
+        machine_number: u16,
+        rules: &RuleSet,
+        note: &str,
+        directory: &Path,
+    ) -> Result<Self, String> {
+        let path = directory.join(DESCRIBED);
+        let mut described = match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|error| format!("{} is damaged: {error}", path.display()))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Described::default(),
+            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+        };
+        Self::with(model, machine_number, rules, note, &mut described)
+    }
+
+    fn with(
+        model: &TargetModel,
+        machine_number: u16,
+        rules: &RuleSet,
+        note: &str,
+        described: &mut Described,
+    ) -> Result<Self, String> {
+        let includes = "#include \"Trial/RuleTable.h\"\n\
+                        #include \"llvm/Support/DynamicLibrary.h\"\n\
+                        #include \"llvm/Support/Path.h\"\n";
+        let table = (includes, "Trial/LoadedRules.inc");
+        let before = described.clone();
+        let (mut files, table, pseudos) =
+            emit_with(model, machine_number, Some(rules), note, table, described)?;
+        // If the old ones could not be kept, all are new.
+        let is_kept = described.classes.starts_with(&before.classes);
+        let kept = if is_kept {
+            before.descriptions.len()
+        } else {
+            0
+        };
+        let kept: Vec<_> = (0..kept).map(shared_opcode).collect();
+        let new = pseudos
+            .into_iter()
+            .filter(|(_, p)| !kept.contains(&p.opcode));
+        let new = new.map(|(rule, _)| rule).collect();
+
+        let id = ("ID", &*model.names.id);
+        let text = serde_json::to_string_pretty(described).map_err(|error| error.to_string())?;
+        files.insert(DESCRIBED.into(), text + "\n");
+        template!("Trial/Library.cpp").fill(&mut files, &[id]);
+        let name = ("NAME", &*model.names.triple);
+        template!("Trial/LoadedRules.inc").fill(&mut files, &[name]);
+        let header = template!("Trial/RuleTable.h");
+        let fingerprint = fingerprint(&files, header.text);
+        header.fill(&mut files, &[id, ("FINGERPRINT", &fingerprint)]);
+        Ok(Self {
+            files,
+            table,
+            fingerprint,
+            new,
+        })
+    }
+}
+
+/// Of everything that a library and its compiler must have in common: the target without
+/// the rules, LLVM's source and how it is built. `header` has the place for the result.
+fn fingerprint(files: &Files, header: &str) -> String {
+    let mut hash = Hash::default();
+    for (path, contents) in files {
+        hash.add(path.as_bytes());
+        hash.add(contents.as_bytes());
+    }
+    for part in [
+        header,
+        include_str!("../../../llvm/revision"),
+        include_str!("../../../llvm/fixed.patch"),
+        include_str!("../../../scripts/build-llvm.sh"),
+    ] {
+        hash.add(part.as_bytes());
+    }
+    hash.text()
+}
+
+/// A library that this program has just written. It is code, and the compiler runs with it,
+/// so nothing but [`build`] can make one of these.
+#[derive(Debug)]
+pub struct Library(PathBuf);
+
+impl Library {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    Library(Library),
+    /// LLVM must be built again before it can try these rules. Says why.
+    BuildAgain(String),
+}
+
+/// Compiles the rules of `target` for the compiler in LLVM's build directory `build`,
+/// which was built from the target in `directory`. Writes the library to `to`, or nothing
+/// if this compiler could not use it.
+pub fn build(
+    target: &Target,
+    directory: &Path,
+    build: &Path,
+    to: &Path,
+) -> Result<Outcome, String> {
+    let again = |why: String| Ok(Outcome::BuildAgain(why));
+    if !directory.join(DESCRIBED).exists() {
+        return again(format!("{} is no target for trials", directory.display()));
+    }
+    if !target.new.is_empty() {
+        return again(format!(
+            "it does not know the pseudo-instructions of these rules yet: {}",
+            target.new.join(", ")
+        ));
+    }
+    for (path, contents) in &target.files {
+        let path = directory.join(path);
+        if !fs::read(&path).is_ok_and(|old| old == contents.as_bytes()) {
+            return again(format!(
+                "this version of vb writes another {}",
+                path.display()
+            ));
+        }
+    }
+    let Some(compile) = Compile::of_build(directory, build)? else {
+        return again(format!(
+            "{} was not built from {}",
+            build.display(),
+            directory.display()
+        ));
+    };
+    // An interrupted or forgotten build has old headers.
+    let fingerprint = target.fingerprint.as_bytes();
+    let is_built = fs::read(&compile.object).is_ok_and(|object| {
+        let mut parts = object.windows(fingerprint.len());
+        parts.any(|part| part == fingerprint)
+    });
+    if !is_built {
+        return again(format!(
+            "{} is older than {}",
+            build.display(),
+            directory.display()
+        ));
+    }
+    compile.library(&target.table, directory, to)?;
+    let to = to.canonicalize();
+    let to = to.map_err(|error| format!("cannot find the new library: {error}"))?;
+    Ok(Outcome::Library(Library(to)))
+}
+
+/// How the build compiles `Rules.cpp`.
+struct Compile {
+    directory: PathBuf,
+    /// The compiler and its options, without the names of files.
+    command: Vec<String>,
+    object: PathBuf,
+}
+
+impl Compile {
+    /// None if the build does not have this target.
+    fn of_build(directory: &Path, build: &Path) -> Result<Option<Self>, String> {
+        let path = build.join("compile_commands.json");
+        let explain = |error: String| format!("{}: {error}", path.display());
+        let text = fs::read(&path).map_err(|error| explain(error.to_string()))?;
+        let entries: Vec<Entry> =
+            serde_json::from_slice(&text).map_err(|error| explain(error.to_string()))?;
+        let source = directory.join("Rules.cpp").canonicalize();
+        let source = source.map_err(|error| format!("{}: {error}", directory.display()))?;
+        let mut entries = entries.into_iter();
+        let Some(entry) = entries.find(|entry| entry.file == source) else {
+            return Ok(None);
+        };
+        // CMake writes a line for a shell. Ours needs no quotes.
+        if entry.command.contains(['"', '\'', '\\', '$', '`']) {
+            return Err(explain(format!("cannot read `{}`", entry.command)));
+        }
+        let mut words = entry.command.split_whitespace().peekable();
+        words.next_if(|word| word.ends_with("ccache"));
+        let mut command = vec![];
+        while let Some(word) = words.next() {
+            match word {
+                "-o" | "-c" => drop(words.next()),
+                _ => command.push(word.to_owned()),
+            }
+        }
+        Ok(Some(Self {
+            object: entry.directory.join(entry.output),
+            directory: entry.directory,
+            command,
+        }))
+    }
+
+    /// With the options of the build, so that both agree on the form of the table.
+    fn library(&self, table: &str, directory: &Path, to: &Path) -> Result<(), String> {
+        let explain = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
+        let to = std::path::absolute(to).map_err(|error| explain(to, error))?;
+        // Beside the result, so that it appears there at once and complete. A compiler
+        // may still use an old one.
+        let folder = to.with_added_extension(format!("{}.tmp", process::id()));
+        fs::create_dir_all(&folder).map_err(|error| explain(&folder, error))?;
+        let result = (|| {
+            let rules = folder.join("Rules.inc");
+            fs::write(&rules, table).map_err(|error| explain(&rules, error))?;
+            let new = folder.join("rules.so");
+            let [program, options @ ..] = &self.command[..] else {
+                return Err("the build has an empty command".into());
+            };
+            let output = Command::new(program)
+                .args(options)
+                .args(["-shared", "-fuse-ld=lld", "-I"])
+                .arg(&folder)
+                .arg("-o")
+                .arg(&new)
+                .arg(directory.join("Trial/Library.cpp"))
+                .current_dir(&self.directory)
+                .output()
+                .map_err(|error| format!("cannot start {program}: {error}"))?;
+            if !output.status.success() {
+                let text = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("cannot compile the rules:\n{text}"));
+            }
+            fs::rename(&new, &to).map_err(|error| explain(&to, error))
+        })();
+        // What is left does no harm.
+        let _ = fs::remove_dir_all(&folder);
+        result
+    }
+}
+
+/// An entry of `compile_commands.json`.
+#[derive(Deserialize)]
+struct Entry {
+    directory: PathBuf,
+    command: String,
+    file: PathBuf,
+    output: PathBuf,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    /// Calls `check` with an ISA that has rules with shared pseudo-instructions, its machine
+    /// number and its hand-written rules.
+    fn with_rules(check: impl FnOnce(&TargetModel, u16, &RuleSet)) {
+        let mut toys = toy_isas::all().into_iter();
+        let (machine, abi) = toys.find(|(m, _)| m.name == "toyflags").unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = include_str!("../../../tests/unproved-rules/toyflags.rules");
+        let mut rules = RuleSet::parse(&model, text).unwrap();
+        for rule in &mut rules.rules {
+            rule.moves_sp = Some(rules::stack_pointer::StackPointer::May);
+        }
+        check(&model, abi.elf.machine, &rules);
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("vb-trial-{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        folder
+    }
+
+    /// Without the rules whose names begin with `prefix`.
+    fn without(set: &RuleSet, prefix: &str) -> RuleSet {
+        let rules = set.rules.iter().filter(|r| !r.name.starts_with(prefix));
+        let rules: Vec<_> = rules.cloned().collect();
+        assert!(rules.len() < set.rules.len());
+        RuleSet { rules }
+    }
+
+    #[test]
+    fn the_final_compiler_cannot_load_rules() {
+        with_rules(|model, number, rules| {
+            let mut last = crate::emit(model, number, Some(rules), "").unwrap();
+            for (path, text) in &last {
+                assert!(!path.contains("Trial"), "{path}");
+                for part in [
+                    "Trial/",
+                    "vbTrial",
+                    "for trials",
+                    "DynamicLibrary",
+                    "dlopen",
+                ] {
+                    assert!(!text.contains(part), "{path}: {part}");
+                }
+            }
+
+            // Everything else is the same in both, so a trial shows what the final one does.
+            let trial = Target::new(model, number, rules, "", &folder("none")).unwrap();
+            assert_eq!(last.remove("Rules.inc").as_ref(), Some(&trial.table));
+            let mut files = trial.files;
+            files.retain(|path, _| !path.starts_with("Trial/"));
+            let start = "#include \"Rules.inc\"";
+            let [last_code, code] = [&mut last, &mut files].map(|f| f.remove("Rules.cpp").unwrap());
+            assert_eq!(last, files);
+            let code = code
+                .replace("#include \"Trial/LoadedRules.inc\"", start)
+                .replace("#include \"Trial/RuleTable.h\"\n", "")
+                .replace("#include \"llvm/Support/DynamicLibrary.h\"\n", "")
+                .replace("#include \"llvm/Support/Path.h\"\n", "");
+            assert_eq!(code, last_code);
+        });
+    }
+
+    #[test]
+    fn llvm_keeps_what_it_knows() {
+        with_rules(|model, number, rules| {
+            let folder = folder("known");
+            let target = |set: &RuleSet| Target::new(model, number, set, "", &folder).unwrap();
+            // A comparison with a constant has a pseudo-instruction of its own.
+            let is_constant = |rule: &&rules::Rule| rule.name.ends_with("_constant");
+            let branches = rules.rules.iter().filter(|r| r.name.starts_with("branch_"));
+            let names: BTreeSet<_> = branches.filter(is_constant).map(|r| &*r.name).collect();
+            let few = names
+                .iter()
+                .fold(rules.clone(), |set, name| without(&set, name));
+
+            let first = target(&few);
+            assert!(!first.new.is_empty());
+            assert!(matches!(
+                build(&first, &folder, &folder, &folder.join("a.so")),
+                Ok(Outcome::BuildAgain(why)) if why.contains("no target for trials")
+            ));
+            crate::write(&folder, &first.files).unwrap();
+
+            // Another order, fewer rules, or another one that LLVM knows as much about.
+            let mut turned = few.clone();
+            turned.rules.reverse();
+            for set in [
+                &few,
+                &turned,
+                &without(&few, "branch_eq"),
+                &without(&few, "branch_"),
+            ] {
+                let trial = target(set);
+                assert!(trial.new.is_empty(), "{:?}", trial.new);
+                assert_eq!(trial.files, first.files);
+            }
+            assert_ne!(target(&turned).table, first.table);
+
+            let more = target(rules);
+            let new: BTreeSet<_> = more.new.iter().map(|name| &**name).collect();
+            assert_eq!(new, names);
+            assert_ne!(more.fingerprint, first.fingerprint);
+            assert!(more.files["Rules.td"].starts_with(&first.files["Rules.td"]));
+            assert!(matches!(
+                build(&more, &folder, &folder, &folder.join("a.so")),
+                Ok(Outcome::BuildAgain(why)) if new.iter().all(|name| why.contains(name))
+            ));
+
+            // After LLVM is built with it, the first rules still work, with the old numbers.
+            crate::write(&folder, &more.files).unwrap();
+            let again = target(&few);
+            assert!(again.new.is_empty());
+            assert_eq!(again.files, more.files);
+            assert_eq!(again.table, first.table);
+
+            // An older version of a file, or somebody's own change.
+            let changed = folder.join("Rules.h");
+            fs::write(&changed, "").unwrap();
+            assert!(matches!(
+                build(&again, &folder, &folder, &folder.join("a.so")),
+                Ok(Outcome::BuildAgain(why)) if why.contains("Rules.h")
+            ));
+            assert!(!folder.join("a.so").exists());
+            fs::write(folder.join(DESCRIBED), "{").unwrap();
+            let damaged = Target::new(model, number, &few, "", &folder);
+            assert!(damaged.err().unwrap().contains("is damaged"));
+            fs::remove_dir_all(&folder).unwrap();
+        });
+    }
+
+    /// The names of classes in old descriptions then stand for other registers.
+    #[test]
+    fn other_instructions_start_again() {
+        with_rules(|model, number, rules| {
+            let mut described = Described::default();
+            let with = |described: &mut _| Target::with(model, number, rules, "", described);
+            let first = with(&mut described).unwrap();
+            assert!(with(&mut described).unwrap().new.is_empty());
+            let mut other = serde_json::to_value(&described).unwrap();
+            other["classes"][0][0] = "R_OTHER".into();
+            let mut other = serde_json::from_value(other).unwrap();
+            let again = with(&mut other).unwrap();
+            assert_eq!(again.new, first.new);
+            assert_eq!(again.files, first.files);
+        });
+    }
+
+    #[test]
+    fn everything_in_common_counts() {
+        let files = |rules: &str| Files::from([("Rules.td".into(), rules.into())]);
+        let all = [
+            fingerprint(&files("a"), "b"),
+            fingerprint(&files("b"), "b"),
+            fingerprint(&files("a"), "a"),
+            fingerprint(&Files::from([("Rules.h".into(), "a".into())]), "b"),
+        ];
+        assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len());
+    }
+}

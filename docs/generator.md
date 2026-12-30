@@ -36,6 +36,22 @@ The header next to each table describes its format: `Forms.h`, `Relocations.h`, 
 - **Names** get prefixes (`names.rs`), because TableGen has one namespace for all records, with many of LLVM's own.
 - **A file is written only if it changed,** and files that are no longer generated are deleted. A change of a rule therefore compiles very little again.
 
+### A compiler for trials
+
+A trial shall show what the final compiler does with other rules, without building LLVM each time. So `vb generate --for-trials` writes a target that has no rules, and loads them from a small library:
+
+```sh
+vb generate TARGETS --rules RULES --for-trials ISA
+scripts/build-llvm.sh --targets TARGETS NAME clang llc
+vb trial-rules TARGETS $VB_ROOT/build/NAME rules.so --rules OTHER-RULES ISA
+llc -TRIPLE-rules=rules.so program.bc
+```
+
+- **The library is the same `Rules.inc`** as in the final compiler, compiled alone with the options of the build. In `Rules.cpp`, only the line that includes the table differs. Without `--for-trials`, the target has none of this code.
+- **LLVM must know the pseudo-instructions.** `Trial/Described.json` in the target lists those that it was built with. The library uses their numbers, so the order and the choice of rules can change. If a rule needs a new one, `vb trial-rules` fails and names the rule. Then the first two commands add it at the end, and the old ones stay.
+- **A fingerprint** is in the compiler and in the library: a hash of all files of the target, of `llvm/revision`, `llvm/fixed.patch` and `scripts/build-llvm.sh`. The compiler stops if they differ, and also if it gets no library. `vb trial-rules` compares the files and the build too, so it finds an unfinished build before it compiles anything.
+- **The library is code.** [What that means](trust.md#rules-of-a-trial).
+
 What the C++ does is on three pages: [machine code](machine-code.md), [instruction selection](instruction-selection.md), and [calls and frames](calls-and-frames.md).
 
 ## What is trusted
@@ -48,4 +64,5 @@ All of the generator and its templates. They are tested, not proved. An error wh
 |---|---|
 | `cargo test -p emit` | The contents of the tables and descriptions, and errors for what cannot be generated |
 | `cargo test -p cli` | That generating twice changes no file, and how rule files are treated |
+| `scripts/compare-trial.sh OUT` | A compiler for trials gives byte for byte the same assembly as the final one, for sets of rules in another order, with fewer and with more rules, also with a new pseudo-instruction. It refuses wrong libraries. |
 | `scripts/e2e.sh ISA mc` | The built target. See [testing](testing.md). |

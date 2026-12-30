@@ -1,7 +1,8 @@
 //! Writes the targets of ISAs, with the rules of a folder.
 use std::{path::Path, time::Duration};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Error, Result, anyhow, bail};
+use emit::trial;
 use harness::missing;
 use model::TargetModel;
 use rules::{
@@ -36,6 +37,46 @@ pub fn generate(
         })?;
     }
     Ok(())
+}
+
+/// Writes the targets of compilers for trials, which load their rules. If such a target is
+/// there already, it still knows the pseudo-instructions that it had.
+pub fn generate_for_trials(
+    scope: &Scope<'_>,
+    directory: &str,
+    rules: &RuleSource,
+    isas: &[&str],
+    question_limit: Duration,
+) -> Result<()> {
+    for isa in isas {
+        with_model_within(isa, question_limit, |model, machine_number| {
+            let (rules, note) = read_rules(scope, model, rules, isa)?;
+            let directory = Path::new(directory).join(&model.names.id);
+            let target = trial::Target::new(model, machine_number, &rules, &note, &directory);
+            let target = target.map_err(|error| anyhow!("{isa}: {error}"))?;
+            emit::write(&directory, &target.files)
+                .with_context(|| format!("cannot write {}", directory.display()))
+        })?;
+    }
+    Ok(())
+}
+
+/// Compiles the rules of an ISA as a library for the compiler for trials in LLVM's build
+/// directory `build`, which was built from the targets in `directory`.
+pub fn trial_rules(
+    scope: &Scope<'_>,
+    [directory, build, library]: [&str; 3],
+    rules: &RuleSource,
+    isa: &str,
+    question_limit: Duration,
+) -> Result<trial::Outcome> {
+    with_model_within(isa, question_limit, |model, machine_number| {
+        let (rules, note) = read_rules(scope, model, rules, isa)?;
+        let directory = Path::new(directory).join(&model.names.id);
+        let target = trial::Target::new(model, machine_number, &rules, &note, &directory);
+        let target = target.map_err(Error::msg)?;
+        trial::build(&target, &directory, Path::new(build), Path::new(library)).map_err(Error::msg)
+    })
 }
 
 /// Reads an ISA's rules, which must cover every required entry of its work list. Also

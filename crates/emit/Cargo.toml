@@ -9,6 +9,9 @@ isa-abi.workspace = true
 isa-spec.workspace = true
 model.workspace = true
 rules.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+source-hash.workspace = true
 
 [dev-dependencies]
 isa-arm.workspace = true

@@ -552,3 +552,72 @@ fn every_command_refuses_rules_that_give_wrong_programs() {
         }
     }
 }
+
+/// Only `scripts/compare-trial.sh` has a real build of LLVM. Here, a script takes the
+/// place of the C++ compiler.
+#[test]
+fn a_trial_needs_a_build_that_fits() {
+    let rules = hand_written::rule_file("toymin");
+    let rules = rules.parent().unwrap().to_str().unwrap();
+    let from = [&["--rules", rules], &ALLOW[..]].concat();
+    let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trial");
+    let _ = fs::remove_dir_all(&place);
+    let build = place.join("build");
+    fs::create_dir_all(&build).unwrap();
+    let library = place.join("rules.so");
+    let last = generate("trial/final", &from).unwrap();
+    let directory = place.join("target");
+    let trial = || {
+        let places = [&directory, &build, &library].map(|path| path.to_str().unwrap());
+        run(&[&["trial-rules"], &places[..], &from, &["toymin"]].concat())
+    };
+    let refused = |reason: &str| {
+        let error = trial().unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert!(!library.exists());
+    };
+    refused("is no target for trials");
+
+    let target = generate("trial/target", &[&from[..], &["--for-trials"]].concat()).unwrap();
+    assert!(last.join("Rules.inc").exists() && !last.join("Trial").exists());
+    assert!(!target.join("Rules.inc").exists() && target.join("Trial").exists());
+    refused("compile_commands.json");
+
+    let [compiler, object] = ["compiler", "Rules.o"].map(|name| build.join(name));
+    // It gets the options of the build, without the names of its files.
+    let script = "#!/bin/sh\ncase \"$*\" in *old.*) exit 1;; esac\n\
+                  [ \"$1 $2\" = '-DA=1 -O3' ] || exit 2\n\
+                  while [ \"$1\" != -I ]; do shift; done\ncp \"$2/Rules.inc\" \"$4\"\n";
+    let describe = |target: &Path| {
+        let file = target.join("Rules.cpp").canonicalize().unwrap();
+        let entry = serde_json::json!([{
+            "directory": build,
+            "file": file,
+            "command": format!("ccache {} -DA=1 -o old.o -O3 -c old.cpp", compiler.display()),
+            "output": "Rules.o",
+        }]);
+        fs::write(build.join("compile_commands.json"), entry.to_string()).unwrap();
+    };
+    describe(&last);
+    refused("was not built from");
+    describe(&target);
+    refused("is older than");
+    fs::write(&object, "vb-trial-").unwrap();
+    refused("is older than");
+    let header = fs::read_to_string(target.join("Trial/RuleTable.h")).unwrap();
+    fs::write(&object, header).unwrap();
+    refused("cannot start");
+    fs::write(&compiler, "#!/bin/sh\necho wrong >&2\nexit 1\n").unwrap();
+    let mut mode = fs::metadata(&compiler).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o700);
+    fs::set_permissions(&compiler, mode).unwrap();
+    refused("cannot compile the rules:\nwrong");
+
+    fs::write(&compiler, script).unwrap();
+    trial().unwrap();
+    // The same table as in the final compiler.
+    let read = |path: &Path| fs::read_to_string(path).unwrap();
+    assert_eq!(read(&library), read(&last.join("Rules.inc")));
+    let left = fs::read_dir(&place).unwrap().count();
+    assert_eq!(left, 4, "the build, both targets and the library");
+}

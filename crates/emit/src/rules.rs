@@ -2,7 +2,7 @@
 //! pseudo-instruction for each rule whose instructions must stay together.
 //!
 //! Without rules the tables are empty, and selecting an instruction fails.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, Slots,
@@ -14,6 +14,7 @@ use ::rules::{
 };
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Files,
@@ -61,8 +62,9 @@ pub struct RulePseudo {
 /// The pseudo-instruction of each rule that has one, by the rule's name.
 pub type RulePseudos = BTreeMap<String, RulePseudo>;
 
-/// Returns the text of `Rules.td` and the pseudo-instructions, and adds the register
-/// classes that they need to `classes`.
+/// Returns the pseudo-instructions, and adds what they need to `classes` and
+/// `descriptions`. The place in `descriptions` is the number of a pseudo-instruction, so
+/// those that are there already keep theirs.
 ///
 /// Rules share a pseudo-instruction if everything that LLVM is told about it is the same,
 /// so that LLVM knows as much about each rule as if it had its own. Only the size differs,
@@ -71,12 +73,9 @@ pub(crate) fn describe(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
     classes: &mut Classes,
-) -> Result<(String, RulePseudos), Refusal> {
-    let mut text = String::from(
-        "// For rules whose instructions pass a value in a fixed register or in flags.\n",
-    );
+    descriptions: &mut Vec<Description>,
+) -> Result<RulePseudos, Refusal> {
     let mut seen = HashSet::new();
-    let mut opcodes: HashMap<Description, String> = HashMap::new();
     let mut pseudos = RulePseudos::new();
     let rules = rule_set.map_or(&[][..], |set| &set.rules);
     let copying = Copying::all(model, rules)?;
@@ -96,40 +95,60 @@ pub(crate) fn describe(
         let is_branch = matches!(rule.pattern, Node::Operation(Operation::Branch, _));
         let bytes = rule.bytes(model) + if is_branch { copied } else { 0 };
         let description = describe_rule(model, rule, &layout, pseudo, classes).map_err(in_rule)?;
-        let next = format!("P_RULE{}", opcodes.len());
-        let opcode = opcodes
-            .entry(description)
-            .or_insert_with_key(|description| {
-                let Description {
-                    properties,
-                    operands,
-                } = description;
-                text += &format!("\n{properties}def {next} : VBPseudo<0, {operands}>;\n");
-                next
-            });
-        let opcode = opcode.clone();
+        let known = descriptions.iter().position(|known| *known == description);
+        let number = known.unwrap_or(descriptions.len());
+        if known.is_none() {
+            descriptions.push(description);
+        }
+        let opcode = shared_opcode(number);
         pseudos.insert(rule.name.clone(), RulePseudo { opcode, bytes });
     }
-    Ok((text, pseudos))
+    Ok(pseudos)
 }
 
-/// Writes `Rules.h`, `Rules.cpp` and `Rules.inc`.
+pub(crate) fn shared_opcode(number: usize) -> String {
+    format!("P_RULE{number}")
+}
+
+/// The text of `Rules.td`.
+pub(crate) fn definitions(descriptions: &[Description]) -> String {
+    let mut text = String::from(
+        "// For rules whose instructions pass a value in a fixed register or in flags.\n",
+    );
+    for (number, description) in descriptions.iter().enumerate() {
+        let Description {
+            properties,
+            operands,
+        } = description;
+        let opcode = shared_opcode(number);
+        text += &format!("\n{properties}def {opcode} : VBPseudo<0, {operands}>;\n");
+    }
+    text
+}
+
+/// Writes `Rules.h` and `Rules.cpp`, which gets its table from the file `table`, and
+/// returns the table of these rules.
 pub fn emit(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
     pseudos: &RulePseudos,
     note: &str,
+    (includes, table): (&str, &str),
     files: &mut Files,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let id = ("ID", &*model.names.id);
     let operations = OPERATIONS.map(|(_, operation, _)| operation_name(operation));
     template!("Rules.h").fill(files, &[id, ("OPERATIONS", &operations.join(", "))]);
-    template!("Rules.cpp").fill(files, &[id, ("NAME", &model.names.triple)]);
-    files.insert(
-        "Rules.inc".into(),
-        emit_inc(model, rule_set, pseudos, note)?,
+    template!("Rules.cpp").fill(
+        files,
+        &[
+            id,
+            ("NAME", &model.names.triple),
+            ("INCLUDES", includes),
+            ("TABLE", table),
+        ],
     );
-    Ok(())
+    emit_inc(model, rule_set, pseudos, note)
 }
 
 /// How `Rules.td` and `Rules.inc` number the parts of a rule.
@@ -380,13 +399,12 @@ pub fn check(model: &TargetModel, set: &RuleSet) -> Result<(), Refusal> {
 
 /// The pseudo-instructions that the target has for these rules.
 pub fn pseudos(model: &TargetModel, set: &RuleSet) -> Result<RulePseudos, Refusal> {
-    let (_, pseudos) = describe(model, Some(set), &mut Classes::new(model))?;
-    Ok(pseudos)
+    describe(model, Some(set), &mut Classes::new(model), &mut vec![])
 }
 
 /// What LLVM is told about a pseudo-instruction, as TableGen text.
-#[derive(PartialEq, Eq, Hash)]
-struct Description {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Description {
     /// `let ... in`, with the fixed registers, delay slots and flags.
     properties: String,
     /// The operands with their classes, and which must be equal or different.
@@ -830,7 +848,10 @@ mod tests {
     /// What `Rules.td` says about each rule, as if none shared a pseudo-instruction and
     /// LLVM knew the size.
     fn definitions(model: &TargetModel, rules: &RuleSet) -> Result<String, Refusal> {
-        let (text, pseudos) = describe(model, Some(rules), &mut Classes::new(model))?;
+        let mut descriptions = vec![];
+        let mut classes = Classes::new(model);
+        let pseudos = describe(model, Some(rules), &mut classes, &mut descriptions)?;
+        let text = super::definitions(&descriptions);
         let shared: Vec<_> = text.split("\n\n").collect();
         let mut all = String::new();
         for rule in &rules.rules {
