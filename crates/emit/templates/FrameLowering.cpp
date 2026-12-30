@@ -410,13 +410,15 @@ bool @ID@RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
   // one, LLVM would look for it in a second pass, which does not know that the
   // slots are in use. It could overwrite them without an error.
   if (RS && RS->isScavengingFrameIndex(Index)) {
-    // The slots are above the arguments of calls. If there are so many that no
-    // access reaches a slot, this stays an error, and nobody sees the code.
-    if (!accessWithoutRegister(MI, Access->Op, Base, Offset))
-      reportUnsupported(MF.getFunction(),
-                        "a call has too many arguments on the stack");
-    MI.eraseFromParent();
-    return true;
+    if (accessWithoutRegister(MI, Access->Op, Base, Offset)) {
+      MI.eraseFromParent();
+      return true;
+    }
+    // The slots are above the arguments of calls, here too many to reach one.
+    reportUnsupported(MF.getFunction(),
+                      "a call has too many arguments on the stack");
+    // The scavenger needs some instruction here. Nobody sees this code.
+    Selector.useOnly(to_vector_of<Register>(GPRRegClass));
   }
   auto [Node, Result] =
       frameAccess(Selector, Access->Op, MI.getOperand(0).getReg(), Base, Offset,
