@@ -287,9 +287,11 @@ impl<'m> Rules<'m> {
         after
             .replace(call, removed, added)
             .map_err(NotChanged::Refused)?;
+        after.version += 1;
+        // From here on, nothing can fail or crash. Otherwise, a call that ends with an
+        // error could have made a change.
         log.append(Event::Changed(change))
             .map_err(NotChanged::Refused)?;
-        after.version += 1;
         *self = after;
         Ok(())
     }
@@ -425,7 +427,7 @@ mod tests {
         let name = |name: &str| vec![name.to_owned()];
         let refused: [(u64, Vec<String>, Vec<ProvedRule>); 5] = [
             (0, vec![], vec![proved(model, SUB)]),
-            (1, vec![], vec![proved(model, SUB), proved(other, SUB)]),
+            (1, vec![], vec![proved(other, SUB)]),
             (1, vec![], vec![proved(model, SUB), proved(model, ADD)]),
             (1, name("sub"), vec![proved(model, SUB)]),
             (1, [name("add"), name("add")].concat(), vec![]),

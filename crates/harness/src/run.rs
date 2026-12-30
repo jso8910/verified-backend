@@ -2,6 +2,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -60,7 +61,21 @@ pub struct Run<'m> {
     name: String,
     settings: Settings,
     catalog: Catalog<'m>,
+    /// Where a test lets the program crash.
+    #[cfg(test)]
+    crash: Mutex<Option<Step>>,
     state: Mutex<State<'m>>,
+}
+
+/// A place in a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Called,
+    /// The submission fits the other rules.
+    Checked,
+    Proved,
+    /// The state is locked, and the change comes next.
+    Locked,
 }
 
 /// Everything here follows from the lines of the log.
@@ -190,6 +205,8 @@ impl<'m> Run<'m> {
             name: name.into(),
             settings,
             catalog: Catalog::new(model),
+            #[cfg(test)]
+            crash: Mutex::default(),
             state: Mutex::new(State {
                 log,
                 rules,
@@ -255,23 +272,32 @@ impl<'m> Run<'m> {
         };
         let number = self.state()?.record(self.model, event)?;
         let mut proofs = vec![];
-        let answer =
+        let work = || {
+            self.reach(Step::Called);
             match call {
                 Call::WorkList(arguments) => self.show(agent, arguments),
                 Call::FindInstructions(arguments) => self.find(&arguments),
                 Call::Check(arguments) => self.check(&arguments.rules, &mut proofs),
-                Call::SubmitRule(arguments) => RuleSet::split(self.model, &arguments.rules)
-                    .and_then(|rules| match rules.is_empty() {
-                        true => Err("there is no rule in the submission".into()),
-                        false => {
-                            self.change(number, agent, &arguments.replaces, rules, &mut proofs)
-                        }
-                    }),
+                Call::SubmitRule(arguments) => {
+                    let rules = RuleSet::split(self.model, &arguments.rules)?;
+                    if rules.is_empty() {
+                        return Err("there is no rule in the submission".into());
+                    }
+                    self.change(number, agent, &arguments.replaces, rules, &mut proofs)
+                }
                 Call::RemoveRule(arguments) => {
                     self.change(number, agent, &[arguments.rule], vec![], &mut proofs)
                 }
                 Call::ReportProblem(arguments) => self.report(number, agent, &arguments),
-            };
+            }
+        };
+        // A change is the last thing that a tool does, so a crash is always before it. If
+        // the state was locked, the next line fails, and continuing the run answers this
+        // call.
+        let answer = catch_unwind(AssertUnwindSafe(work));
+        let answer = answer.unwrap_or_else(|_| {
+            Err("the tool crashed. Nothing was changed. Please report this problem".into())
+        });
         let logged = match &answer {
             Ok(answer) => Ok(serde_json::to_value(answer).map_err(|error| error.to_string())?),
             Err(error) => Err(error.clone()),
@@ -286,6 +312,16 @@ impl<'m> Run<'m> {
             },
         )?;
         answer
+    }
+
+    /// Crashes in tests that want it. Otherwise, this does nothing.
+    fn reach(&self, step: Step) {
+        #[cfg(test)]
+        if *self.crash.lock().unwrap() == Some(step) {
+            panic!("a crash for a test: {step:?}");
+        }
+        #[cfg(not(test))]
+        let _ = step;
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State<'m>>, String> {
@@ -495,6 +531,7 @@ impl<'m> Run<'m> {
             if !reasons.is_empty() {
                 return refuse(reasons, vec![]);
             }
+            self.reach(Step::Checked);
             // Comparing costs (unit 9 of phase A) belongs here: after random tests of all
             // rules, and before the first proof. "Costs before the proof" in
             // docs/decisions.md says what waits.
@@ -516,7 +553,20 @@ impl<'m> Run<'m> {
                 .iter()
                 .filter(|w| !before.warnings.contains(w));
             let warnings = warnings.cloned().collect();
+            // Everything that can crash is before the change.
+            let answer = Answer::Change(Changed {
+                is_done: true,
+                refused: vec![],
+                rules: results_of(proofs, new.iter().map(|_| None)),
+                number: (!new.is_empty()).then_some(call),
+                entries,
+                for_others,
+                warnings,
+            });
+            let after = Arc::new(after);
+            self.reach(Step::Proved);
             let mut state = self.state()?;
+            self.reach(Step::Locked);
             let State {
                 log,
                 rules: current,
@@ -524,16 +574,8 @@ impl<'m> Run<'m> {
             } = &mut *state;
             match current.commit(rules.version(), call, &removed, ready, log) {
                 Ok(()) => {
-                    state.list = Arc::new(after);
-                    return Ok(Answer::Change(Changed {
-                        is_done: true,
-                        refused: vec![],
-                        rules: results_of(proofs, new.iter().map(|_| None)),
-                        number: (!new.is_empty()).then_some(call),
-                        entries,
-                        for_others,
-                        warnings,
-                    }));
+                    state.list = after;
+                    return Ok(answer);
                 }
                 Err(NotChanged::Outdated) => {}
                 Err(NotChanged::Refused(reason)) => return Err(reason),
@@ -739,4 +781,109 @@ fn unanswered(lines: &[Line]) -> BTreeMap<u64, String> {
         .into_iter()
         .map(|(call, answer)| (call, answer.into()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::common::{LIMIT, folder, model};
+
+    const RUN: &str = "run";
+
+    fn submit(run: &Run, name: &str, form: &str) -> Result<Answer, String> {
+        let rule = format!("select {name}\n  ({name} $a $b)\n  {form} rd=$dst ra=$a rb=$b");
+        run.call_json("a", "submit_rule", &json!({ "rules": rule }))
+    }
+
+    fn names(run: &Run) -> Vec<String> {
+        let state = run.state().unwrap();
+        state
+            .rules
+            .views()
+            .map(|view| view.rule.name.clone())
+            .collect()
+    }
+
+    /// The calls in the log, and the answers of those that have one.
+    fn answers(folder: &Path) -> Vec<Option<Result<Value, String>>> {
+        let (_, lines) = Log::open(&folder.join(RUN)).unwrap();
+        let mut answers = BTreeMap::new();
+        for line in lines {
+            match line.event {
+                Event::Called { .. } => _ = answers.insert(line.number, None),
+                Event::Answered { call, answer, .. } => {
+                    assert!(matches!(answers.insert(call, Some(answer)), Some(None)));
+                }
+                _ => {}
+            }
+        }
+        answers.into_values().collect()
+    }
+
+    #[test]
+    fn a_crash_adds_no_rule() {
+        let model = model("toymin");
+        for step in [Step::Called, Step::Checked, Step::Proved, Step::Locked] {
+            let folder = folder(&format!("crash-{step:?}"));
+            let settings = Settings::new(LIMIT);
+            let run = Run::start(model, &folder, RUN, settings.clone()).unwrap();
+            run.assign("a", &["`add`", "`sub`", "`xor`"].map(String::from))
+                .unwrap();
+            submit(&run, "add", "ADD").unwrap();
+
+            *run.crash.lock().unwrap() = Some(step);
+            let error = submit(&run, "sub", "SUB").unwrap_err();
+            *run.crash.lock().unwrap() = None;
+            let is_locked = step == Step::Locked;
+            let expected = match is_locked {
+                true => "the run must be continued again",
+                false => "the tool crashed. Nothing was changed",
+            };
+            assert!(error.contains(expected), "{step:?}: {error}");
+            let next = submit(&run, "xor", "XOR");
+            match is_locked {
+                true => assert_eq!(next.unwrap_err(), error),
+                false => {
+                    assert!(matches!(next, Ok(Answer::Change(changed)) if changed.is_done));
+                    assert_eq!(names(&run), ["add", "xor"]);
+                }
+            }
+            drop(run);
+            let before = answers(&folder);
+            match is_locked {
+                true => assert!(matches!(&before[..], [Some(Ok(_)), None]), "{before:?}"),
+                false => assert_eq!(before[1], Some(Err(error))),
+            }
+
+            // Not after the run continues, either.
+            let run = Run::resume(model, &folder, RUN, settings).unwrap();
+            let expected = if is_locked {
+                &["add"][..]
+            } else {
+                &["add", "xor"]
+            };
+            assert_eq!(names(&run), expected);
+            submit(&run, "sub", "SUB").unwrap();
+            assert_eq!(names(&run).len(), expected.len() + 1);
+            drop(run);
+            let after = answers(&folder);
+            assert!(matches!(&after[1], Some(Err(error)) if error.contains("Nothing was changed")));
+            assert!(after.iter().all(Option::is_some));
+        }
+    }
+
+    /// Also for a tool that changes nothing.
+    #[test]
+    fn every_crash_has_an_answer() {
+        let model = model("toymin");
+        let folder = folder("crash-list");
+        let run = Run::start(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
+        *run.crash.lock().unwrap() = Some(Step::Called);
+        let error = run.call_json("a", "work_list", &json!({})).unwrap_err();
+        assert!(error.contains("the tool crashed"), "{error}");
+        drop(run);
+        assert_eq!(answers(&folder), [Some(Err(error))]);
+    }
 }
