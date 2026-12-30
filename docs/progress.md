@@ -9,7 +9,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *29 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
-- **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). Writing: 6, B2 and B4. Phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). The longest chain is 5, 7, so that work goes first.
+- **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). Phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). The longest chain is 5, 7, so that work goes first.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -35,14 +35,14 @@ The most important rules in short. Each link has the designer's own words.
 | 1 | Corrected specifications, [#32](https://github.com/jso8910/verified-backend/pull/32) | **Done** | – |
 | 2 | Prover, [#30](https://github.com/jso8910/verified-backend/pull/30) | **Done.** `mc` passes on all eight ISAs, together with 10 and #34 | – |
 | 3 | [Undefined values](decisions.md#undefined-values), [#36](https://github.com/jso8910/verified-backend/pull/36) | **Merged,** with the fixes for [values that are used twice](decisions.md#one-value-one-calculation) and for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector). `mc` passes on OpenRISC, ARM and toyshort, and runs on main for the other five ISAs | – |
-| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Built and reviewed twice.** The second review found no wrong program and no wrong answer. Its points are corrected, and #36 is being joined. Then the last tests run once | – |
-| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Being built.** All its questions are answered | Its tests. Its part for the work list waits for 4 |
+| 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Merged.** `mc` passed on OpenRISC, ARM and toyshort before the merge. On main, `mc` runs now for the other five ISAs, and then the other 16 random sets of rules | – |
+| 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule) | **Built and reviewed.** The check is right. The review found [a mistake in the prover](trust.md#5-known-gaps-today), which is also on main. It is being corrected on this branch, together with small points and the part for the work list | The correction, its review, and the final tests |
 | 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | **Being built** on the branch of 5 (`narrow-conditions`) | 5 for its merge |
 | 7 | Stored proofs, then a proposal for the default time limit | Not started | 5 |
-| 8 | Finding operations | Being built on the branch of 4 (`find-operations`). [B3a](#plan-for-phase-b) continues it | 4 for its merge |
-| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | **The specifications are done,** [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20). **The simulator counts cycles,** [#37](https://github.com/jso8910/verified-backend/pull/37) is merged. Later the second part: the choice of rules uses the costs, ARM's typical sizes are measured, [the tools show costs](decisions.md#what-the-prompt-says), and the numbers are compared with published ones | 4, only for its second part |
+| 8 | Finding operations | **Its first part is built** (`find-operations`), and has to be joined with 4. Then its last tests and the review. [B3a](#plan-for-phase-b) continues it | A free place |
+| 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | **The specifications are done,** [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20). **The simulator counts cycles,** [#37](https://github.com/jso8910/verified-backend/pull/37) is merged. **The second part is being built,** in two steps: [registers that nobody reads](decisions.md#registers-that-nobody-reads) are marked (`dead-registers`), then [the new order of the rules](decisions.md#rules-that-change-less) (`costs-in-rules`). ARM's typical sizes wait for the choice of the visible programs in B6. [Showing the costs in the tools](decisions.md#what-the-prompt-says) waits for B2 | – |
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** `mc` passes on all eight ISAs | – |
-| 11 | GCC's tests and TACLeBench | **Built and reviewed.** The last step is being done: joining main, and [the large programs](decisions.md#test-programs) | – |
+| 11 | GCC's tests and TACLeBench, [#38](https://github.com/jso8910/verified-backend/pull/38) | **Built and reviewed.** It is being joined with 3, 4 and 9, and then gets its last tests and a review of the last step | – |
 | 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | **Being built** on top of 11. Also a crash with signed bit-fields of 33 to 55 bits, found in the review of 10, and a clear error for [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | 11 for its merge |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | **Being tried** (branch `trial-marks`) | – |
 | 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
@@ -953,6 +953,10 @@ Committed directly to main:
 - 29 December 2026: [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20), `04ac3ec`. Each instruction of the eight ISAs has a cost in clock cycles.
   - **Review:** by an agent that wrote none of it. All 1,276 costs are right, and two small points were corrected.
   - **Tests:** 311 pass and 2 are ignored. The tests noticed all 19 deliberate mistakes.
+- 29 December 2026: [#29](https://github.com/jso8910/verified-backend/pull/29), `aaf2f9f`. `vb work-list` says exactly which operations and constants the rules of an ISA still lack, and `vb generate` refuses rules with a gap. The compiler also selects copies of the stack pointer with the rules, and `-g` no longer changes the code.
+  - **Review:** two, by agents that wrote none of it. The first one's points were corrected. The second one found no wrong list and no wrong code, but a limit of the solver could be hidden in the list. This is corrected.
+  - **Tests:** `cargo test` passes on the merged code (258). `mc` passes on OpenRISC, ARM and toyshort. The list and the compiler agree for 8 random sets of rules. Tests notice 7 of 7 deliberate mistakes.
+  - **Still running on main:** `mc` on the other five ISAs, and 16 more random sets.
 
 ## 6. Problems
 
