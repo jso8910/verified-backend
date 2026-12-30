@@ -275,18 +275,18 @@ The evaluator also confirms each counterexample of the solver. So if the evaluat
 
 ### Results
 
-On 29 December 2026, 580 of the 581 hand-written rules were proved, none was wrong or unsupported, and one stayed unknown after 60 seconds: `clmul` on OpenRISC, which is long. Without [the fact about division](#the-fact-about-division), `remu` and `rems` of OpenRISC stayed unknown too. With it, each takes less than 0.2 seconds. The median time of a proof was 0.4 seconds, and the slowest took 4.3, on a computer with other work. With a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
+On 29 December 2026, 620 of the 621 hand-written rules were proved, none was wrong or unsupported, and one stayed unknown after 60 seconds: `clmul` on OpenRISC, which is long. Without [the fact about division](#the-fact-about-division), `remu` and `rems` of OpenRISC stayed unknown too. With it, each takes less than 0.2 seconds. The median time of a proof was 0.3 seconds, and the slowest took 7, on a computer with other work. Earlier that day, with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 
 | ISA | Proved | Unknown |
 |---|---|---|
-| ARM7TDMI | 90 | 0 |
-| Lanai | 89 | 0 |
-| OpenRISC | 112 | 1 |
-| RV32IM | 65 | 0 |
-| toyflags | 50 | 0 |
-| toymin | 46 | 0 |
-| toymixed | 71 | 0 |
-| toyshort | 57 | 0 |
+| ARM7TDMI | 95 | 0 |
+| Lanai | 94 | 0 |
+| OpenRISC | 117 | 1 |
+| RV32IM | 70 | 0 |
+| toyflags | 55 | 0 |
+| toymin | 51 | 0 |
+| toymixed | 76 | 0 |
+| toyshort | 62 | 0 |
 
 The same day, 14402 changed rules of the eight ISAs were tried, with 5 seconds for the solver and each rule. The results for toyflags, toymin and toyshort are from before the prover had [the fact about division](#the-fact-about-division). The random inputs and the solver never disagreed:
 
