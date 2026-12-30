@@ -29,6 +29,7 @@ use rules::work_list::{State, WorkList};
 use serde_json::json;
 use server::serve;
 
+pub mod breakdown;
 pub mod models;
 mod progress;
 mod report;
@@ -156,6 +157,9 @@ impl Settings {
                     "stop_time": self.stop_time,
                     "harness": harness,
                     "entries": entries,
+                    // The hash of the tool covers what the search depends on, and not the
+                    // harness.
+                    "versions": search::Versions::current(),
                 }),
             }),
         }
@@ -465,10 +469,7 @@ impl<'a> Job<'a> {
         };
         let progress = Progress::new(&run.runner_events()?);
         let list = run.work_list()?;
-        let second = progress.rounds.get(1).map(|groups| groups.concat());
-        let second = second.unwrap_or_default();
         let covered = covered(&list);
-        let solved = second.iter().filter(|name| covered.contains(&***name));
         let mut given_up = run.given_up()?;
         given_up.retain(|(name, _)| !covered.contains(&**name));
         let tokens = progress.tokens(|_| true);
@@ -479,11 +480,7 @@ impl<'a> Job<'a> {
             given_up,
             tokens,
             spent: weights.of(tokens),
-            second: SecondAttempts {
-                entries: second.len(),
-                solved: solved.count(),
-                spent: weights.of(progress.tokens(|(round, _)| round == 1)),
-            },
+            second: progress.second_attempts(weights, |name| covered.contains(name)),
             wrong_ends: progress.wrong_ends,
             waits: progress.waits.count,
             spent_with_one_hour: weights.of(progress.tokens_with_one_hour()),

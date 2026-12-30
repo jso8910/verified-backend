@@ -1,6 +1,8 @@
 //! What a run did, for a person.
 use std::fmt::{self, Display, Formatter};
 
+use harness::log::Tokens;
+
 use crate::{Outcome, SecondAttempts};
 
 impl Display for Outcome {
@@ -26,28 +28,13 @@ impl Display for Outcome {
         if !given_up.is_empty() {
             list(f, "Given up by agents:", &given_up)?;
         }
-        let tokens = self.tokens;
         writeln!(
             f,
-            "Weighted tokens: {:.0}. Input {}, output {}, read from the cache {}, written to it \
-             for 5 minutes {} and for 1 hour {}.",
+            "Weighted tokens: {:.0}. {}",
             self.spent,
-            tokens.input,
-            tokens.output,
-            tokens.cache_read,
-            tokens.cache_write_5_minutes,
-            tokens.cache_write_1_hour,
+            kinds(self.tokens)
         )?;
-        let SecondAttempts {
-            entries,
-            solved,
-            spent,
-        } = self.second;
-        writeln!(
-            f,
-            "Second attempts: {solved} of {entries} entries solved, for {spent:.0} weighted \
-             tokens."
-        )?;
+        writeln!(f, "{}", self.second)?;
         writeln!(
             f,
             "Waits of more than 5 minutes: {}. With a cache of 1 hour, the run would have cost \
@@ -69,6 +56,34 @@ impl Display for Outcome {
     }
 }
 
+/// The tokens of each kind.
+pub fn kinds(tokens: Tokens) -> String {
+    format!(
+        "Input {}, output {}, read from the cache {}, written to it for 5 minutes {} and for 1 \
+         hour {}.",
+        tokens.input,
+        tokens.output,
+        tokens.cache_read,
+        tokens.cache_write_5_minutes,
+        tokens.cache_write_1_hour,
+    )
+}
+
+impl Display for SecondAttempts {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let Self {
+            entries,
+            solved,
+            spent,
+        } = self;
+        write!(
+            f,
+            "Second attempts: {solved} of {entries} entries solved, for {spent:.0} weighted \
+             tokens."
+        )
+    }
+}
+
 fn list(f: &mut Formatter, title: &str, lines: &[String]) -> fmt::Result {
     writeln!(f, "{title}")?;
     lines.iter().try_for_each(|line| writeln!(f, "- {line}"))
@@ -76,8 +91,6 @@ fn list(f: &mut Formatter, title: &str, lines: &[String]) -> fmt::Result {
 
 #[cfg(test)]
 mod tests {
-    use harness::log::Tokens;
-
     use super::*;
 
     #[test]

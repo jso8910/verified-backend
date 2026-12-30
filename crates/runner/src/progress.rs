@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use harness::log::{Count, RunnerEvent, Tokens};
 
+use crate::{SecondAttempts, tokens::Weights};
+
 /// A round, and a group in it.
 pub type Place = (usize, usize);
 
@@ -241,6 +243,20 @@ impl Progress {
         let agents = self.agents.values();
         let agents = agents.filter(|agent| is_counted(agent.place));
         agents.map(|agent| agent.count.total).sum()
+    }
+
+    /// What the agents of the second round did. `is_covered` is for the name of an entry.
+    pub fn second_attempts(
+        &self,
+        weights: &Weights,
+        is_covered: impl Fn(&str) -> bool,
+    ) -> SecondAttempts {
+        let entries: Vec<_> = self.rounds.get(1).into_iter().flatten().flatten().collect();
+        SecondAttempts {
+            entries: entries.len(),
+            solved: entries.iter().filter(|name| is_covered(name)).count(),
+            spent: weights.of(self.tokens(|(round, _)| round == 1)),
+        }
     }
 
     /// The same tokens if everything had been in a cache for 1 hour.

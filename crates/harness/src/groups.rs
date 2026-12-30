@@ -16,6 +16,18 @@ pub enum Group {
 }
 
 impl Group {
+    /// For a report.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ConstantsAndAddresses => "constants and addresses",
+            Self::LoadsAndStores => "loads and stores",
+            Self::ComparisonsAndBranches => "comparisons and branches",
+            Self::FramesAndCopies => "stack frames and copies",
+            Self::Arithmetic => "arithmetic",
+            Self::Rest => "the rest",
+        }
+    }
+
     pub fn of(entry: &Entry) -> Self {
         use Binary::*;
         match entry.operation() {

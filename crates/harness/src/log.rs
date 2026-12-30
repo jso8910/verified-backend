@@ -22,7 +22,8 @@ use crate::{
     tools::Call,
 };
 
-const FILE: &str = "log.jsonl";
+/// The name of the file in the folder of a run.
+pub const FILE: &str = "log.jsonl";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Line {
@@ -459,6 +460,26 @@ pub fn now() -> u64 {
     time.map_or(0, milliseconds)
 }
 
+/// Without the last line, if the program was killed while it wrote it.
+pub fn complete(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().rposition(|byte| *byte == b'\n');
+    &bytes[..end.map_or(0, |i| i + 1)]
+}
+
+/// Reads complete lines. The error names the first one that is damaged.
+pub fn parse(complete: &[u8]) -> Result<Vec<Line>, String> {
+    let lines = (0..).zip(complete.split_inclusive(|byte| *byte == b'\n'));
+    let lines = lines.map(|(number, line)| {
+        let damaged = |what: String| format!("line {}: {what}", number + 1);
+        let line: Line = serde_json::from_slice(line).map_err(|e| damaged(e.to_string()))?;
+        match line.number == number {
+            true => Ok(line),
+            false => Err(damaged("a line is missing or was added".into())),
+        }
+    });
+    lines.collect()
+}
+
 pub struct Log {
     file: File,
     next: u64,
@@ -487,22 +508,11 @@ impl Log {
         })?;
         let mut bytes = vec![];
         file.read_to_end(&mut bytes).map_err(explain)?;
-        let complete = bytes
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |i| i + 1);
-        if complete < bytes.len() {
-            file.set_len(complete as u64).map_err(explain)?;
+        let complete = complete(&bytes);
+        if complete.len() < bytes.len() {
+            file.set_len(complete.len() as u64).map_err(explain)?;
         }
-        let mut lines: Vec<Line> = vec![];
-        for (number, line) in (0..).zip(bytes[..complete].split_inclusive(|byte| *byte == b'\n')) {
-            let damaged = |what: String| format!("{}: line {}: {what}", path.display(), number + 1);
-            let line: Line = serde_json::from_slice(line).map_err(|e| damaged(e.to_string()))?;
-            if line.number != number {
-                return Err(damaged("a line is missing or was added".into()));
-            }
-            lines.push(line);
-        }
+        let lines = parse(complete).map_err(|error| format!("{}: {error}", path.display()))?;
         // The name of a new file must be on the disk too.
         File::open(folder)
             .and_then(|folder| folder.sync_all())

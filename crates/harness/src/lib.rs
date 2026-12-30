@@ -22,6 +22,6 @@ mod times;
 pub mod tools;
 
 pub use groups::{Group, groups};
-pub use proved::{Change, NotProved};
+pub use proved::{Change, NotProved, rules_after};
 pub use review::{missing, work_list};
-pub use run::{Run, Settings, default_folder};
+pub use run::{Run, Settings, default_folder, log_of};

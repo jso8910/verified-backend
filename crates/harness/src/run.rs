@@ -1264,6 +1264,15 @@ fn write_whole(folder: &Path, files: &Files, earlier: &[Files]) -> Result<(), St
 }
 
 /// A run is a folder inside of the folder of all runs, and nothing else.
+/// The file with the log of a run, for whoever only reads it.
+pub fn log_of(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    let file = folder_of(folder, name)?.join(crate::log::FILE);
+    match file.is_file() {
+        true => Ok(file),
+        false => Err(format!("there is no log of a run {name}")),
+    }
+}
+
 fn folder_of(folder: &Path, name: &str) -> Result<PathBuf, String> {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     if name.is_empty() || !name.chars().all(is_plain) {

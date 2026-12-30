@@ -17,6 +17,8 @@ use runner::{
 };
 use serde_json::{Value, json};
 
+#[path = "swarm/breakdown.rs"]
+mod breakdown;
 /// Only a part of it is needed here.
 #[path = "../../server/tests/common/mod.rs"]
 #[allow(dead_code)]
