@@ -137,9 +137,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q186](questions.md): the kind of calls over a limit in the log | The merge of B4 (#43), before the first small test with a real LLM |
-| [Q187](questions.md): rewrites that lead back to themselves | Nothing |
-| [Q188](questions.md): the time limit of one test | The join of whole numbers, not urgent |
 
 ## 3. Instructions
 
@@ -976,6 +973,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q183: [builds and tests of the unseen ISA](decisions.md#the-warning)
 - 30 December 2026, Q184: [no answer about the stack pointer when a run continues](decisions.md#details-of-the-selection-harness), passed on by vb-advisor
 - 30 December 2026, Q185: [the version of Z3 in a saved search result](decisions.md#operations-that-one-instruction-can-do), passed on by vb-advisor
+- 30 December 2026, Q186 and Q187: [calls over a limit in the log, and rewrites that lead back to themselves](decisions.md#harnesses-for-the-llm), passed on by vb-advisor
+- 30 December 2026, Q188: [the time limit of one test of whole numbers](decisions.md#proof-timeouts-), passed on by vb-advisor
 
 ## 5. Merged pull requests
 
