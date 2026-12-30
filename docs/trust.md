@@ -144,7 +144,7 @@ Each proof is about one rule alone. Why is a whole function right then?
 **Nobody has read all of LLVM's code for this,** so other places could rely on more than our proofs promise:
 
 - *Read:* the files for combining and legalizing in LLVM 23.1.7 have about 28,000 lines. We only searched them for `select`, `freeze`, shifts by a variable amount and calculated addresses, and read what we found. Nobody read the passes that change LLVM's IR before that with `-O2`.
-- *Tested:* 21,600 calls of random functions with 57 rules that give odd numbers for undefined operations had no wrong result. This ran only on RV32IM. The functions had no vectors, division, floating point, fixed point, saturating shifts, or unusual widths such as 24 and 48 bits, except stores of 24 bits.
+- *Tested:* the merge of #36 records 21,600 calls of random functions on RV32IM, with a set of 57 rules that gives odd numbers for undefined operations. It records no wrong result. The functions had no vectors, division, floating point, fixed point, saturating shifts, or unusual widths such as 24 and 48 bits, except stores of 24 bits. The [progress log](progress.md#6-problems) records the earlier vector-index check and a separate set of calls to functions with other operations.
 
 **It needs one thing:** each rule must run as it was proved. Four causes can break that:
 

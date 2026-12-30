@@ -4,7 +4,7 @@
 
 ## What it does
 
-It checks that a generated target makes correct programs. Tests are the only evidence for this until rules can be proved, and they stay the only evidence for everything that is not a rule.
+It checks that a generated target makes correct programs. `vb prove` can prove single rules. For everything that is not a rule, tests stay the only evidence.
 
 ## How it works
 
@@ -28,7 +28,7 @@ A compiler with a mistake can need all memory of the computer, and then Linux ma
 - **With `VB_FIRST=1`,** a command that a merge waits for goes before all others that wait for a normal place, also if it has `VB_SMALL=1` too. It does not stop one that already runs.
 - **`heavy.sh` prints the time twice:** when a command begins to wait, and when it starts.
 - **`scripts/quiet.sh LOG scripts/heavy.sh COMMAND`** writes all output to the file `LOG`, and prints one line with the number of tests if all is well. Otherwise, it also prints the errors.
-- **With `VB_BACKGROUND=1`,** `heavy.sh` runs a command of many hours beside the two others, one at a time. It gets at most 4 processors with the lowest priority, and 6 GB.
+- **With `VB_BACKGROUND=1`,** `heavy.sh` runs a command of many hours in a separate place, one at a time. With systemd, it gets at most four processors' worth of CPU time and 6 GB by default. It runs at low priority.
 - **With `VB_SMALL=1`,** a command has a third place of its own, one at a time. It also takes one of the two others if nobody waits for it. It is only for commands that build no part of LLVM and need at most 4 GB for all their processes, such as `cargo test`. It starts only if 4 GB stay available even when it uses all of its memory. If it needs more, it fails and says so, and then has to run in a normal place.
 
 The limit for a whole command needs systemd. Without it, only the limits for single processes hold, and the script says so.
@@ -60,11 +60,11 @@ They run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM programs als
 
 QEMU does not know Lanai. Clang has a backend for it by Google, which does not use our specification. The check `installed_clang` of `scripts/e2e.sh lanai mc` compiles the same programs with it, and runs them in our simulator. If one goes wrong, the specification, the simulator or Google's backend has a mistake. It needs a Clang with the target `lanai` in the `PATH`, such as the one of Arch Linux.
 
-- **It is no check of single instructions.** It prints the forms that ran, 89 of 243, and those that did not.
-- **Undefined shifts.** For shifts of 64 bits, Google's backend also shifts by amounts that the manual leaves undefined, and then does not use the result. The simulator stops at such a shift, as everywhere. Then only this check runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this: 36 of 176.
+- **It is no check of single instructions.** It prints the forms that ran and those that did not. In the original run, 89 of 243 forms ran.
+- **Undefined shifts.** When compiling 64-bit shifts, Google's backend can emit shifts by amounts that the manual leaves undefined, and then leave the result unused. The simulator stops at such a shift. This check then runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this. In the original run, 36 of 176 needed it.
 - **Twelve programs fail because of mistakes in Clang,** and the check names them. It fails if one of them works, so that the list stays right.
   - `varargs` at all four levels: a function with variable arguments gets a small `struct` itself, but `va_arg` expects a pointer to it. `LanaiABIInfo` in Clang classifies the argument, but inherits `EmitVAArg` from `DefaultABIInfo`.
-  - `long_branch` at `-O0` and `debug_info` at all four levels: with more than 32 KiB of local variables, `LanaiRegisterInfo::eliminateFrameIndex` puts the address of a variable in the register that holds the value to store.
+  - `long_branch` at `-O0` and `-O1`, and `debug_info` at all four levels: with more than 32 KiB of local variables, `LanaiRegisterInfo::eliminateFrameIndex` puts the address of a variable in the register that holds the value to store.
   - `volatile_structs` at `-O1`, `-O2` and `-Os`: Clang aligns a vector on the stack to 16 bytes, but Lanai's stack is only aligned to 8. LLVM then calculates the address of an element with `or`, which is wrong if the stack pointer is not a multiple of 16.
 - **`vector_layout` is left out,** because it checks how our own compilers align vectors. The test that `-g` changes nothing is also only for them, because Clang writes debug information for Lanai.
 
@@ -99,7 +99,7 @@ Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are le
 
 ### Speed and size
 
-These tests also write the number of executed instructions and the size of each program to `*.quality` files. `scripts/compare-quality.sh BEFORE AFTER` compares two runs. Executed instructions are not time.
+For each successful simulator run, the tests write the number of executed instructions and the size of the ELF `.text` section in bytes to `*.quality` files. `scripts/compare-quality.sh BEFORE AFTER` compares two runs. Executed instructions are not time.
 
 ## What is trusted
 

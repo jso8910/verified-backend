@@ -203,7 +203,7 @@ Decided on 28 December 2026. Only its base is built. [Its page](prover.md) is ap
     - `.side_effects()` in `isa-spec` takes a short text, required for every marked instruction, such as "locks the memory bus between the load and the store".
     - The error gives that text. For example: "swp cannot be used in a rule. It has an effect that the ISA specification does not describe: it locks the memory bus between the load and the store. A proof would ignore this effect."
     - The output of the work list names these instructions for each ISA with their reasons, so that a missing rule can be explained. LLM agents see the same text.
-- **How an undefined result spreads** (29 December 2026, not built). LLVM makes the same distinction between a result and behavior.
+- **How an undefined result spreads** (29 December 2026, built). LLVM makes the same distinction between a result and behavior.
   - **Only the result is undefined**, as for `ctlznz` of 0 or a shift by 32 or more. Every calculation that uses this value is undefined too, even if the value seems not to matter, as in `x & 0`. The only exception is a `select` that does not choose it. If the condition of a `select` is undefined, so is its result. So `select(a == 0, 32, ctlznz a)` is a correct rewrite of `ctlz`.
   - An undefined value must never decide a branch, be an address or be stored to memory, unless the pattern is undefined for the same inputs. Such a rule is refused.
   - **The behavior is undefined**, as for division by zero or an unaligned access. The instruction may trap, and `select` computes both values. So the rule is refused, also if the value is not chosen, unless the pattern is undefined for the same inputs.

@@ -136,6 +136,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 | Question | Blocks |
 |---|---|
 | [Q178](questions.md#waiting-for-an-answer), calls of `setjmp`, which are silently wrong today | The merge of #38 with the clear errors, from about 23:00 on 29 December |
+| [Q179](questions.md#waiting-for-an-answer), two fixed registers for operands that must differ | Nothing |
 
 ## 3. Instructions
 
@@ -1138,6 +1139,7 @@ Committed directly to main:
 - 29 December 2026, about 20:50: **the review of the stack pointer check found that the prover can prove a wrong rule,** also on main ([known gaps](trust.md#5-known-gaps-today)). `Run::is_needed` in `crates/prover/src/select.rs` says that the old value of the register that a rule writes is needed before every step, also the one that overwrites it. If that step changes a value in place, two values are placed in one register, and the proof then assumes that they are equal. So it covers too few cases. The same mistake makes the prover stop at some correct ARM rules that move `sp` in steps. The coordinator confirmed it by reading the code. Until it is corrected, no other change of the prover is merged.
 - 29 December 2026, about 21:20: **a second way to prove a wrong rule,** found by the agent that corrects the first one. One instruction overwrites a fixed register with another value and also reads it. The prover, the random tester and LLVM treat this differently. The coordinator confirmed it by reading the code, and asked Q170. [Such rules will be refused](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it). The prover on main says "proved" for three rules of this form. None of the 621 hand-written rules on main has it, checked with the model.
 - 29 December 2026, about 21:35: **a third way to prove a wrong rule,** found by the reviewer of the first correction, also on main ([known gaps](trust.md#5-known-gaps-today)). The prover takes a fixed register as still in use after the compiler has copied it. The coordinator confirmed it by reading the code. No hand-written rule has this form. All three mistakes come from the same part of the prover, which says where values are before an instruction. So that part is now described completely first, and then compared with the code.
+- 29 December 2026: the numbers of random calls for undefined values belong to three different runs of the review of #36, all on RV32IM and without a wrong result: 2,160 calls with vector indexes, 7,680 calls of functions with many other operations, and 21,600 calls of functions without vectors, with a set of 57 rules. [What is trusted](trust.md#3-what-a-proof-assumes-about-the-compiler) has the last one.
 
 ## 7. Summaries
 

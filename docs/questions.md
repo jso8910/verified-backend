@@ -21,4 +21,13 @@ Clang already refuses `__builtin_setjmp` and `__builtin_longjmp`. This question 
 - **a. Set the mark, as LLVM does now, in our own code (recommended).** It is one line in the class that we have around LLVM's `IRTranslator`, and `llvm/fixed.patch` does not change. The tests get programs with `setjmp` that keep many values, at every level. One similar mistake is still open in LLVM ([#235647](https://github.com/llvm/llvm-project/issues/235647)): a pass can merge two places on the stack that belong to different branches after `setjmp`. We list it in [what is not supported](unsupported.md), and check whether our compilers have it too.
 - **b. A clear error for every call of a function that returns twice.** This is certain to be right. But programs that use `setjmp`, such as interpreters and some error handling, do not compile then.
 
-The next one is Q179.
+### Q179. May a rule use an instruction that only reads two operands that must differ, if both are fixed registers?
+
+**What waits:** nothing.
+
+[Decided](decisions.md#rule-files-): a rule is refused if its instruction needs two different registers for operands that it only reads, "because both may be the same value and LLVM cannot keep them apart". The code refuses it only if at least one of the two is a register that the compiler chooses (`check_distinct` in `crates/rules/src/check.rs`). With two different fixed registers, such as `r3` and `r4`, it accepts the rule. The work list says that no rule can use the instruction at all. Codex found this difference on 29 December 2026.
+
+- **a. Accept it, as the code does (recommended).** The reason of the decision does not hold there: two different fixed registers are always different. The work list then says "only with two fixed registers" instead of "no rule can use it".
+- **b. Refuse it too.** This is the decision word for word, and the work list stays as it is.
+
+The next one is Q180.
