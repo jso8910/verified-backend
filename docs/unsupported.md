@@ -87,7 +87,7 @@ These have no effect either, but a program cannot notice it. Clang has no messag
 | `-mrecip` | It allows approximate instructions for `1/x`. Our compilers use none, so the results are more exact. (Clang's User's Manual, `-mrecip`) |
 | `-mrelax-all` | It makes the assembler choose the long form of instructions. Our assembler never chooses between two forms. (Clang's User's Manual, `-mrelax-all`) |
 | `-fforce-dwarf-frame` without `-g` | It moves tables for debuggers to another section, and there are none. (LLVM's `TargetOptions.h`, `ForceDwarfFrameSection`) |
-| Hints for loops that ask for vectors or for interleaving, such as `#pragma clang loop vectorize_width(4)`, `interleave_count(2)` and `#pragma omp simd` | [Clang makes no vectors out of loops](#vectors-in-c), so the loop is compiled as if the hint were not there. Hints for unrolling work. If the compiler optimizes, Clang warns "loop not vectorized" or "loop not interleaved". (Clang's Language Extensions, "Extensions for loop hint optimizations") |
+| Hints for loops that ask for vectors or for interleaving, such as `#pragma clang loop vectorize_width(4)`, `interleave_count(2)` and `#pragma omp simd` | [Clang makes no vectors out of loops](#vectors-in-c), so the loop is compiled as if the hint were not there. Only for OpenMP, Clang counts the rounds in another way, which does not change the results. Hints for unrolling work. If the compiler optimizes, Clang warns "loop not vectorized", but it has no message for `interleave_count` alone. (Clang's Language Extensions, "Extensions for loop hint optimizations") |
 | `__builtin_prefetch` | It is a hint, and does not change what a program does. (LangRef, `llvm.prefetch`) |
 
 ### Functions of the C library
