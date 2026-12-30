@@ -13,11 +13,11 @@ use isa_spec::{
 };
 use model::{
     TargetModel,
-    conditions::{any, both, either, negate},
+    conditions::{all, any, both, either, negate},
 };
 
 use crate::{
-    Operand,
+    Operand, Rule,
     number::{Calculated, Constants, Unknowns, literal},
     select::operand_value,
 };
@@ -79,6 +79,23 @@ pub fn fitted(
     let same = [v, zero_extend(low.clone(), 64), sign_extend(low, 64)];
     let options = same.map(|value| encoded(resolved, value));
     Ok(first(is_valid, options.into(), width))
+}
+
+/// [`Rule::applies`] for unknown constants, but without asking whether the ISA allows
+/// the numbers of an instruction together.
+pub fn applies(model: &TargetModel, rule: &Rule, constants: &Unknowns) -> Result<Expr, String> {
+    let condition = rule.condition.iter();
+    let mut parts = condition
+        .map(|condition| condition.holds(constants))
+        .collect::<Result<Vec<_>, _>>()?;
+    for step in rule.steps() {
+        for (index, operand) in step.operands.iter().enumerate() {
+            if let Operand::Number(_) | Operand::Named(_) = operand {
+                parts.push(fitted(model, step.form, index, operand, constants)?.fits);
+            }
+        }
+    }
+    Ok(all(parts))
 }
 
 /// The first one that fits, if the condition holds.

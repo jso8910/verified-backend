@@ -16,11 +16,12 @@ use model::{
     TargetModel,
     conditions::{all, any, both, choose, either, negate},
     lost_access,
-    places::{is_multiple, number, same_number},
+    places::{is_multiple, number, offset, same_number},
     sequence::{Requirement, RequirementKind, Semantics, Sequence, Verdict},
 };
 use rules::{
     Action, Node, Rule,
+    fits::applies,
     number::{Number, Unknowns},
     test::{About, Case},
     tree::{Access, Side, Source, Tree, describe},
@@ -39,6 +40,22 @@ impl From<String> for Failure {
     fn from(error: String) -> Self {
         Self::Error(error)
     }
+}
+
+/// What the solver found when it was asked for inputs.
+#[derive(Clone, Debug)]
+pub struct Search {
+    pub found: Vec<Case>,
+    /// Why there are not as many as wanted.
+    pub end: Option<End>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// It has shown that there is no other one.
+    NoMore,
+    /// It gave no answer, for this reason.
+    Unknown(String),
 }
 
 /// Gives any expression of a claim its value in a counterexample.
@@ -99,11 +116,9 @@ impl<'q> Question<'q> {
             _ => {}
         });
         if let Some(condition) = &rule.condition {
-            // `applies` in Rules.cpp uses the rule only if the condition has a
-            // value, and that is not 0.
-            let condition = condition.calculated(&question.constants)?;
-            let is_true = negate(equal(condition.value, constant(0, 64)));
-            question.assume(both(condition.is_valid, is_true));
+            // `applies` in Rules.cpp uses the rule only then.
+            let holds = condition.holds(&question.constants)?;
+            question.assume(holds);
         }
         Ok(question)
     }
@@ -177,16 +192,7 @@ impl<'q> Question<'q> {
     ) -> Result<(), Failure> {
         parts.push(self.are_valid.clone());
         let sequences: Vec<_> = [&self.before].into_iter().chain(&after).collect();
-        let ask = |conclusion: &Expr| {
-            let left = deadline.map_or(Duration::MAX, |deadline| {
-                deadline.saturating_duration_since(Instant::now())
-            });
-            let assumptions = &self.assumptions;
-            let verdict = self
-                .semantics
-                .prove(&sequences, assumptions, conclusion, left);
-            verdict.map_err(Failure::Error)
-        };
+        let ask = |conclusion: &Expr| self.ask(&sequences, conclusion, deadline);
         let unknown = |requirement: Option<(usize, Requirement)>, reason| {
             Failure::Unknown(match requirement {
                 Some((
@@ -238,16 +244,152 @@ impl<'q> Question<'q> {
         }
     }
 
-    /// Runs a counterexample in the evaluator.
-    fn replay(
+    fn ask(
         &self,
         sequences: &[&Sequence],
-        example: Example,
+        conclusion: &Expr,
+        deadline: Option<Instant>,
+    ) -> Result<Verdict, Failure> {
+        let left = deadline.map_or(Duration::MAX, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        let assumptions = &self.assumptions;
+        let verdict = self
+            .semantics
+            .prove(sequences, assumptions, conclusion, left);
+        verdict.map_err(Failure::Error)
+    }
+
+    /// [`Self::find`] for any input, and then for those at the edges of what the rule
+    /// applies to: each constant once with the next number and once with the one before
+    /// it, to which the rule does not apply. Each comes with what was asked for.
+    pub fn find_all(
+        &mut self,
+        after: Option<&Sequence>,
+        wanted: &Expr,
+        count: usize,
+        limit: Duration,
+        case: &dyn Fn(&Self, Calculate) -> Result<Case, String>,
+    ) -> Result<Vec<(String, Search)>, Failure> {
+        let mut all = vec![(String::new(), wanted.clone())];
+        for (name, value) in &self.constants {
+            for (what, distance) in [("+ 1", 1), ("- 1", -1)] {
+                let mut constants = self.constants.clone();
+                constants.insert(name.clone(), offset(value.clone(), distance));
+                let applies = applies(self.model, self.rule, &constants)?;
+                let at_edge = both(wanted.clone(), negate(applies));
+                all.push((format!("not for {name} {what}"), at_edge));
+            }
+        }
+        let searches = all.into_iter();
+        searches
+            .map(|(what, wanted)| Ok((what, self.find(after, &wanted, count, limit, case)?)))
+            .collect()
+    }
+
+    /// Asks for up to `count` inputs to which the rule applies and for which `wanted`
+    /// is true. Each has another operand of the pattern than all before. `limit` is for
+    /// each question to the solver, and `case` is as for [`Self::show`].
+    ///
+    /// This proves nothing. Whoever uses the inputs must run them in the evaluator.
+    pub fn find(
+        &mut self,
+        after: Option<&Sequence>,
+        wanted: &Expr,
+        count: usize,
+        limit: Duration,
+        case: &dyn Fn(&Self, Calculate) -> Result<Case, String>,
+    ) -> Result<Search, Failure> {
+        let mut wanted = vec![wanted.clone()];
+        let mut found = vec![];
+        while found.len() < count {
+            let mut input = match self.example(after, &wanted, limit, case)? {
+                Ok(input) => input,
+                Err(end) => {
+                    return Ok(Search {
+                        found,
+                        end: Some(end),
+                    });
+                }
+            };
+            // The solver likes 0. So ask for a mixed number in each operand, and keep
+            // those that are possible together.
+            let kept = wanted.len();
+            for (operand, _) in self.operands(&input)? {
+                let number = (32 * found.len() + wanted.len()) as u32;
+                let number = number.wrapping_mul(0x9e37_79b9);
+                wanted.push(equal(operand, constant(number.into(), 32)));
+                match self.example(after, &wanted, limit, case)? {
+                    Ok(better) => input = better,
+                    Err(_) => drop(wanted.pop()),
+                }
+            }
+            wanted.truncate(kept);
+            let same = self.operands(&input)?.into_iter();
+            let same = same.map(|(operand, value)| equal(operand, constant(value.into(), 32)));
+            wanted.push(negate(all(same)));
+            found.push(input);
+        }
+        Ok(Search { found, end: None })
+    }
+
+    /// One input for which all of `wanted` is true, or why there is none.
+    fn example(
+        &self,
+        after: Option<&Sequence>,
+        wanted: &[Expr],
+        limit: Duration,
+        case: &dyn Fn(&Self, Calculate) -> Result<Case, String>,
+    ) -> Result<Result<Case, End>, Failure> {
+        let sequences: Vec<_> = [&self.before].into_iter().chain(after).collect();
+        let deadline = Instant::now().checked_add(limit);
+        let none = negate(all(wanted.iter().cloned()));
+        match self.ask(&sequences, &none, deadline)? {
+            Verdict::Refuted(example) => {
+                let input = self.input(&sequences, &example, |calculate| case(self, calculate));
+                Ok(Ok(input?))
+            }
+            Verdict::Proved => Ok(Err(End::NoMore)),
+            Verdict::Unknown { reason, .. } => Ok(Err(End::Unknown(reason.to_string()))),
+            verdict @ (Verdict::Contradiction | Verdict::Broken { .. }) => Err(Failure::Error(
+                format!("the prover has a mistake: a proved rule has {verdict:?}"),
+            )),
+        }
+    }
+
+    /// The operands of the pattern that are no fixed numbers, with their values in a
+    /// case.
+    fn operands(&mut self, case: &Case) -> Result<Vec<(Expr, u32)>, Failure> {
+        let mut leaves: Vec<(Node, u32)> = vec![];
+        self.rule.pattern.visit(&mut |node| {
+            let value = match node {
+                Node::Register(name) => case.values[name],
+                Node::Fixed(register) => case.before_of(*register),
+                Node::Constant(name) => case.constants[name] as u32,
+                Node::Symbol(name) | Node::Label(name) => case.addresses[name],
+                Node::Operation(..) | Node::Number(_) => return,
+            };
+            let leaf = (node.clone(), value);
+            if !leaves.contains(&leaf) {
+                leaves.push(leaf);
+            }
+        });
+        let leaves = leaves.into_iter();
+        leaves
+            .map(|(leaf, value)| Ok((self.leaf(&leaf)?, value)))
+            .collect()
+    }
+
+    /// The inputs of an example of the solver.
+    fn input(
+        &self,
+        sequences: &[&Sequence],
+        example: &Example,
         case: impl Fn(Calculate) -> Result<Case, String>,
-    ) -> Failure {
+    ) -> Result<Case, String> {
         let filled = Filled {
             question: self,
-            example: &example,
+            example,
         };
         let order = self.model.machine.data_endianness;
         let calculate = |expr: &Expr| -> Result<u32, String> {
@@ -266,7 +408,17 @@ impl<'q> Question<'q> {
             case.before = filled.state();
             case
         });
-        match case {
+        case.map_err(|error| format!("the counterexample has no value: {error}"))
+    }
+
+    /// Runs a counterexample in the evaluator.
+    fn replay(
+        &self,
+        sequences: &[&Sequence],
+        example: Example,
+        case: impl Fn(Calculate) -> Result<Case, String>,
+    ) -> Failure {
+        match self.input(sequences, &example, case) {
             Ok(case) => match case.clone().mistake(self.model, self.rule) {
                 Ok(Some(mistake)) => Failure::Wrong(mistake),
                 Err(error) => Failure::Error(format!(
@@ -277,7 +429,7 @@ impl<'q> Question<'q> {
                      counterexample {case:?}"
                 )),
             },
-            Err(error) => Failure::Error(format!("the counterexample has no value: {error}")),
+            Err(error) => Failure::Error(error),
         }
     }
 }

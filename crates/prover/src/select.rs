@@ -39,13 +39,15 @@ use rules::{
     operation::{Meaning, Operation},
     pool_address,
     registers::{Registers, can_be_given, given},
-    stack_pointer::{is_open, is_safe},
-    test::{About, Placement},
-    tree::{Access, Side},
+    stack_pointer::{can_be_end, is_open, is_safe},
+    test::{About, Case, Placement},
+    tree::{Access, Side, Tree},
 };
 
 use crate::{
-    question::{Calculate, Failure, Guarded, Question, chosen_register, implies, same_accesses},
+    question::{
+        Calculate, Failure, Guarded, Question, Search, chosen_register, implies, same_accesses,
+    },
     rewrite::stores,
 };
 
@@ -66,30 +68,54 @@ pub fn prove(
     let deadline = Instant::now().checked_add(limit);
     check_implicit_writes(model, rule, steps)?;
     let registers = about.registers(model, rule)?;
-    let names_sp = rule.into == Some(model.abi.registers.stack_pointer);
-    let is_about_sp = about == About::StackPointer || names_sp && is_open(model, rule)?;
     let semantics = Semantics::new(model);
     let mut choices = vec![Choice::OneForEachValue];
     if steps.len() > 1 {
         choices.push(Choice::NewForEachInstruction);
     }
     for choice in choices {
-        let question = Question::new(model, &semantics, rule)?;
-        let run = Run {
-            question,
-            registers: &registers,
-            steps,
-            about,
-            is_about_sp,
-            stack_pointer: vec![],
-            choice,
-            numbers: BTreeMap::new(),
-            held: vec![],
-            instructions: vec![],
-        };
-        run.prove(deadline)?;
+        Run::new(model, &semantics, rule, steps, &registers, about, choice)?.prove(deadline)?;
     }
     Ok(())
+}
+
+/// Inputs to which a proved rule applies, see [`crate::find_inputs`]. Each value has
+/// one register, as in the random tester.
+pub fn find(
+    model: &TargetModel,
+    rule: &Rule,
+    steps: &[Step],
+    about: About,
+    count: usize,
+    limit: Duration,
+) -> Result<Vec<(String, Search)>, Failure> {
+    let registers = about.registers(model, rule)?;
+    let semantics = Semantics::new(model);
+    let choice = Choice::OneForEachValue;
+    let mut run = Run::new(model, &semantics, rule, steps, &registers, about, choice)?;
+    let pattern = run.start()?;
+    let mut wanted = pattern.has_result;
+    let mut after = None;
+    if about == About::StackPointer {
+        // The evaluator skips other values, because they never occur.
+        after = Some(run.execute()?);
+        for value in [run.stack_pointer.first(), run.stack_pointer.last()] {
+            let value = value.expect("it starts with a value");
+            wanted = both(wanted, can_be_end(model, value));
+        }
+    }
+    let Run {
+        mut question,
+        instructions,
+        ..
+    } = run;
+    question.find_all(
+        after.as_ref(),
+        &wanted,
+        count,
+        limit,
+        &|question, calculate| case(question, &instructions, about, choice, calculate),
+    )
 }
 
 /// After register allocation, Rules.cpp inserts instructions without looking at
@@ -144,8 +170,33 @@ struct Run<'r> {
     instructions: Vec<Instruction>,
 }
 
-impl Run<'_> {
-    fn prove(mut self, deadline: Option<Instant>) -> Result<(), Failure> {
+impl<'r> Run<'r> {
+    fn new(
+        model: &'r TargetModel<'r>,
+        semantics: &'r Semantics<'r>,
+        rule: &'r Rule,
+        steps: &'r [Step],
+        registers: &'r Registers,
+        about: About,
+        choice: Choice,
+    ) -> Result<Self, Failure> {
+        let names_sp = rule.into == Some(model.abi.registers.stack_pointer);
+        Ok(Self {
+            question: Question::new(model, semantics, rule)?,
+            registers,
+            steps,
+            about,
+            is_about_sp: about == About::StackPointer || names_sp && is_open(model, rule)?,
+            stack_pointer: vec![],
+            choice,
+            numbers: BTreeMap::new(),
+            held: vec![],
+            instructions: vec![],
+        })
+    }
+
+    /// Everything before the first instruction. Returns what the pattern does.
+    fn start(&mut self) -> Result<Tree, Failure> {
         self.choose_registers()?;
         for index in 0..self.steps.len() {
             let instruction = self.instruction(index)?;
@@ -155,14 +206,23 @@ impl Run<'_> {
         let pattern = self.question.describe(&rule.pattern, Side::Pattern)?;
         // The program never does what is undefined.
         self.question.assume(pattern.has_behavior.clone());
+        Ok(pattern)
+    }
 
+    /// Runs all instructions.
+    fn execute(&mut self) -> Result<Sequence<'r>, Failure> {
         let sp = number(self.question.model.abi.registers.stack_pointer);
         self.stack_pointer = vec![self.question.before.register(&sp, 32)?];
         let mut after = self.question.semantics.sequence();
         for index in 0..self.steps.len() {
             self.run(&mut after, index)?;
         }
+        Ok(after)
+    }
 
+    fn prove(mut self, deadline: Option<Instant>) -> Result<(), Failure> {
+        let pattern = self.start()?;
+        let mut after = self.execute()?;
         if self.about == About::StackPointer {
             let is_safe = is_safe(self.question.model, &self.stack_pointer);
             return self.show(after, vec![is_safe], &pattern.has_result, deadline);
@@ -202,13 +262,14 @@ impl Run<'_> {
     ) -> Result<(), Failure> {
         self.question
             .show(Some(after), parts, has_result, deadline, |calculate| {
-                let mut case = self.question.case(calculate)?;
-                case.about = self.about;
-                case.is_split = self.choice == Choice::NewForEachInstruction;
-                let placements = self.instructions.iter();
-                let placements = placements.map(|one| self.placement(one, calculate));
-                case.placements = placements.collect::<Result<_, _>>()?;
-                Ok(case)
+                let instructions = &self.instructions;
+                case(
+                    &self.question,
+                    instructions,
+                    self.about,
+                    self.choice,
+                    calculate,
+                )
             })
     }
 
@@ -750,26 +811,43 @@ impl Run<'_> {
         let label = &self.question.addresses[label.ok_or("a branch has a label".to_owned())?];
         Ok(equal(target, choose(condition, label.clone(), next)))
     }
+}
 
-    /// The registers and addresses of an instruction in a counterexample.
-    fn placement(
-        &self,
-        instruction: &Instruction,
-        calculate: Calculate,
-    ) -> Result<Placement, String> {
-        let mut registers = given(self.question.model);
-        let named = instruction.registers.iter().map(|(name, selector)| {
-            let chosen = calculate(selector)?;
-            let register = registers.find(|r| u32::from(r.identifier) == chosen);
-            registers = given(self.question.model);
-            let register = register.ok_or("a counterexample has a wrong register")?;
-            Ok((name.clone(), register))
-        });
-        let pool = instruction.pool.as_ref().map(calculate);
-        Ok(Placement {
-            address: calculate(&instruction.address)?,
-            registers: named.collect::<Result<_, String>>()?,
-            pool: pool.transpose()?,
-        })
-    }
+/// The inputs of an example of the solver, without the state.
+fn case(
+    question: &Question,
+    instructions: &[Instruction],
+    about: About,
+    choice: Choice,
+    calculate: Calculate,
+) -> Result<Case, String> {
+    let mut case = question.case(calculate)?;
+    case.about = about;
+    case.is_split = choice == Choice::NewForEachInstruction;
+    let placements = instructions.iter();
+    let placements = placements.map(|one| placement(question.model, one, calculate));
+    case.placements = placements.collect::<Result<_, _>>()?;
+    Ok(case)
+}
+
+/// The registers and addresses of an instruction in an example of the solver.
+fn placement(
+    model: &TargetModel,
+    instruction: &Instruction,
+    calculate: Calculate,
+) -> Result<Placement, String> {
+    let mut registers = given(model);
+    let named = instruction.registers.iter().map(|(name, selector)| {
+        let chosen = calculate(selector)?;
+        let register = registers.find(|r| u32::from(r.identifier) == chosen);
+        registers = given(model);
+        let register = register.ok_or("a counterexample has a wrong register")?;
+        Ok((name.clone(), register))
+    });
+    let pool = instruction.pool.as_ref().map(calculate);
+    Ok(Placement {
+        address: calculate(&instruction.address)?,
+        registers: named.collect::<Result<_, String>>()?,
+        pool: pool.transpose()?,
+    })
 }
