@@ -4,7 +4,8 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt::Write,
-    time::Duration,
+    fs,
+    path::Path,
 };
 
 use emit::names;
@@ -24,8 +25,8 @@ use crate::{
     branches::reach,
     codegen::{assert_error, format_mir, mir_reg_of, return_mir},
     rules as rule_files,
-    run::{call, check_return, compile, steps_of},
-    tools::{ElfFile, Tools, decode},
+    run::{call, check_return, compile, library, steps_of},
+    tools::{ElfFile, Tools, decode, nop},
 };
 
 /// Stack objects: one of the tested size, and one for the registers' contents,
@@ -1029,13 +1030,20 @@ const FAR: [i64; 2] = [100_000, 523_264];
 /// steps. LLVM prefers each of them here, and must still not use it for the stack
 /// pointer. The functions run with interrupts, which would notice it.
 fn check_steps(isa: &str, model: &TargetModel, tools: &Tools) {
-    let mut set = rule_files::read(isa, model);
-    set.rules.retain(|rule| {
-        far_constant(rule).is_some() && stack_pointer::is_open(model, rule).unwrap()
-    });
-    prover::mark(model, &mut set, Duration::from_secs(60)).unwrap();
-    for rule in set.rules.iter().filter(|rule| rule.moves_sp == Some(false)) {
-        let name = far_constant(rule).expect("only these are left");
+    let set = rule_files::read(isa, model);
+    // Without the answer of the prover, the result could be there.
+    let is_open = |rule: &Rule| {
+        let rule = Rule {
+            moves_sp: None,
+            ..rule.clone()
+        };
+        stack_pointer::is_open(model, &rule).unwrap()
+    };
+    let mut checked = vec![];
+    for rule in set.rules.iter().filter(|r| r.moves_sp == Some(false)) {
+        let Some(name) = far_constant(rule).filter(|_| is_open(rule)) else {
+            continue;
+        };
         let constants = |size: i64| Constants::from([(name.into(), -size)]);
         let mut sizes = FAR.into_iter();
         let size = sizes.find(|size| rule.applies(model, &constants(*size)) == Ok(true));
@@ -1045,7 +1053,12 @@ fn check_steps(isa: &str, model: &TargetModel, tools: &Tools) {
             check_steps_of(model, tools, rule, size, &constants(size), [level, &option]);
         }
         println!("{} is used, but not for the stack pointer", rule.name);
+        checked.push(&*rule.name);
     }
+    // The rule that exists for this test.
+    let made_for_it = "add_too_high_first";
+    let is_there = set.rules.iter().any(|rule| rule.name == made_for_it);
+    assert_eq!(checked.contains(&made_for_it), is_there);
 }
 
 /// The constant of a rule that adds any constant to any value.
@@ -1131,6 +1144,103 @@ fn check_steps_of(
     let mut caller = program.caller().with_interrupts();
     let results = call(&program, &mut caller, "dynamic", &[41, 0]);
     assert_eq!(results[0], 42, "{} {level}", rule.name);
+}
+
+/// Copies of the stack pointer in registers that LLVM chooses.
+fn check_stack_pointer(isa: &str, tester: &Tester, tools: &Tools) {
+    fn few(n: u32, seed: u32) -> u32 {
+        (0..n).fold(seed, |seed, i| {
+            let first = if i == 0 { 3 } else { 0 };
+            (((seed.wrapping_add(i)) ^ first) << 1) ^ i
+        })
+    }
+    fn many(n: u32, seed: u32) -> u32 {
+        let mut v: [u32; 8] = std::array::from_fn(|i| seed.wrapping_add(i as u32));
+        for i in 0..n {
+            let stored = v[0].wrapping_add(i);
+            v[0] = v[0].wrapping_add(v[1] ^ stored);
+            for k in 1..7 {
+                let other = if k % 2 == 1 { i } else { v[k - 2] };
+                v[k] = v[k].wrapping_add(v[k + 1] ^ other);
+            }
+            v[7] = v[7].wrapping_add(stored);
+        }
+        v.into_iter().fold(0, |a, b| a ^ b)
+    }
+    fn frame(n: u32, seed: u32) -> u32 {
+        let fixed = (0..n).fold(seed, |fixed, i| {
+            let more = fixed.wrapping_add(i);
+            (more ^ 5).wrapping_add(more)
+        });
+        fixed ^ seed
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codegen/stack_pointer.c");
+    let library = library(tools, "frames-", &[]);
+    for level in ["-O0", "-O1", "-O2", "-Os"] {
+        let output = tools.path(&format!("stack_pointer{level}.ll"));
+        let options = ["-S", "-emit-llvm", level, "-o", output.to_str().unwrap()];
+        tools.clang(&options, &source).succeeded();
+        check_copied_class(isa, tester.model, tools, &output);
+        let ir = fs::read_to_string(&output).unwrap();
+        for allocator in ALLOCATORS {
+            let arguments = [allocator, &["-verify-machineinstrs"]].concat();
+            let name = format!("stack_pointer{level}.ll");
+            let program = compile(tester.model, tools, &name, &ir, &arguments, &library);
+            let functions: [(&str, fn(u32, u32) -> u32); 3] =
+                [("few", few), ("many", many), ("frame", frame)];
+            for (name, expected) in functions {
+                for arguments in [[0, 7], [1, 9], [13, 0x8765_4321]] {
+                    let results = call(&program, &mut program.caller(), name, &arguments);
+                    let [n, seed] = arguments;
+                    assert_eq!(
+                        results[0],
+                        expected(n, seed),
+                        "{name} {level} {allocator:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Rules may name the stack pointer, but no value that is copied to or from it may
+/// have a register class with it. LLVM could then use it for that value.
+fn check_copied_class(isa: &str, model: &TargetModel, tools: &Tools, input: &Path) {
+    let files = emit::emit(model, 0, Some(&rule_files::read(isa, model))).unwrap();
+    let mut classes = HashMap::new();
+    for definition in files["Target.td"].split("\ndef ").skip(1) {
+        if let Some((name, rest)) = definition.split_once(" : RegisterClass<") {
+            let (registers, _) = rest.split_once(")>").unwrap();
+            classes.insert(name.to_lowercase(), registers.to_lowercase());
+        }
+    }
+    let run = tools.llc(&["-stop-after=instruction-select", "-o", "-"], input);
+    run.succeeded();
+    let sp = mir_reg_of(model, model.abi.registers.stack_pointer);
+    let words = |line: &str| -> Vec<String> {
+        let words = line.split(|c: char| !(c.is_alphanumeric() || "%$_:".contains(c)));
+        words.map(String::from).collect()
+    };
+    let mut copies = 0;
+    // Each function has its own numbers.
+    for function in run.output.split("\n...\n") {
+        let with_sp = function.lines().map(words);
+        for words in with_sp.filter(|words| words.contains(&sp)) {
+            for value in words.iter().filter_map(|word| word.strip_prefix('%')) {
+                let id = value.split(':').next().unwrap();
+                let start = format!("- {{ id: {id}, class: ");
+                let Some((_, rest)) = function.split_once(&start) else {
+                    continue;
+                };
+                let class = &classes[rest.split(',').next().unwrap()];
+                let register = sp.trim_start_matches('$');
+                let has_sp = class.split([',', ' ']).any(|r| r.trim() == register);
+                assert!(!has_sp, "{isa}: {words:?}");
+                copies += 1;
+            }
+        }
+    }
+    assert!(copies >= 6, "{copies} copies");
 }
 
 fn check_alignment(tester: &Tester, tools: &Tools) {
@@ -1357,6 +1467,8 @@ fn check_slots(model: &TargetModel, mut text: &[u8]) -> usize {
         };
         [those(|a| a.read), those(|a| a.write != model::Write::Never)]
     };
+    // Other instructions can have the same form, such as an addition of 0.
+    let nop = nop(model);
     let mut used = 0;
     for (index, jump) in code.iter().enumerate() {
         let slots = usize::from(model.instructions[jump.form].delay_slots);
@@ -1369,7 +1481,7 @@ fn check_slots(model: &TargetModel, mut text: &[u8]) -> usize {
                     && reads.is_disjoint(&jump_writes),
                 "{slot:?} is in a slot of {jump:?}"
             );
-            used += usize::from(slot.form != model.idioms.nop.form);
+            used += usize::from(*slot != nop);
         }
     }
     used
@@ -1542,6 +1654,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_delay_slots(&tester, tools, &mut rng);
     check_distinct(isa, model, tools);
     check_small_frames(&tester, tools);
+    check_stack_pointer(isa, &tester, tools);
     check_large_frame(&tester, tools);
     check_steps(isa, model, tools);
 }

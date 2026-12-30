@@ -13,11 +13,12 @@ use isa_spec::{
 };
 use model::{
     TargetModel,
-    conditions::{any, both, either, negate},
+    conditions::{all, any, both, either, negate},
+    encodable,
 };
 
 use crate::{
-    Operand,
+    Operand, Rule,
     number::{Calculated, Constants, Unknowns, literal},
     select::operand_value,
 };
@@ -79,6 +80,33 @@ pub fn fitted(
     let same = [v, zero_extend(low.clone(), 64), sign_extend(low, 64)];
     let options = same.map(|value| encoded(resolved, value));
     Ok(first(is_valid, options.into(), width))
+}
+
+impl Rule {
+    /// [`Self::applies`] for unknown constants. Like in the compiler, a rule does
+    /// not apply if one of its calculations fails.
+    pub fn applicability(&self, model: &TargetModel, constants: &Unknowns) -> Result<Expr, String> {
+        let mut conditions = vec![];
+        if let Some(condition) = &self.condition {
+            let Calculated { is_valid, value } = condition.calculated(constants)?;
+            conditions.extend([is_valid, negate(equal(value, literal(0)))]);
+        }
+        for step in self.steps() {
+            let mut known = vec![];
+            for (index, operand) in step.operands.iter().enumerate() {
+                let is_number = matches!(operand, Operand::Number(_) | Operand::Named(_));
+                known.push(if is_number {
+                    let fitted = fitted(model, step.form, index, operand, constants)?;
+                    conditions.push(fitted.fits);
+                    Some(fitted.bits)
+                } else {
+                    None
+                });
+            }
+            conditions.push(encodable(&model.syntax.forms[step.form], &known));
+        }
+        Ok(all(conditions))
+    }
 }
 
 /// The first one that fits, if the condition holds.
