@@ -1091,6 +1091,10 @@ impl Selector<'_> {
             if !can_write {
                 continue;
             }
+            let sp = Register::Physical(model.abi.registers.stack_pointer);
+            if result == Some(sp) && !prepared.rule.may_move_sp()? {
+                continue;
+            }
             for found in prepared.matches(root)? {
                 let is_rewrite = matches!(prepared.rule.action, Action::Rewrite(_));
                 let slots = self.known_slots(prepared, &found, result);

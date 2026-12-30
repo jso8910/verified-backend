@@ -549,6 +549,8 @@ bool RuleSelector::applyRules(Node N, Register Result) {
     if (R.Into ? Result != Register(R.Into)
                : R.ResultSlot != NoSlot && !allows(R, R.ResultSlot, Result))
       continue;
+    if (Result == Register(StackPointer) && !R.MovesSP)
+      continue;
     unsigned Commuting = 0;
     for (auto [I, P] : enumerate(R.Pattern))
       if (P.Kind == PatternNode::Operation && infoOf(P.Op).Commutes)

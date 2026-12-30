@@ -22,12 +22,13 @@ use rules::{
     number::Number,
     operation::{Binary, Comparison, Operation},
     registers::{Assignment, Registers},
-    test::{Case, Failure, Placement, test},
+    test::{About, Case, Chosen, Failure, Placement, test},
     work_list::{Entry, State as Coverage, Warning, WorkList},
 };
 
 use common::{
-    LIMIT, RUNS, Target, Toy, both, check, fails, instruction, passes, toyflags, toymin, toyshort,
+    LIMIT, RUNS, Target, Toy, both, check, fails, instruction, marked, passes, toyflags, toymin,
+    toyshort,
 };
 
 /// Shared, because deriving this model takes seconds.
@@ -40,13 +41,13 @@ fn arm() -> &'static TargetModel<'static> {
 
 /// The entries of the work list for which the compiler would fail, by name.
 fn errors(model: &TargetModel, text: &str) -> Vec<Entry> {
-    let rules = RuleSet::parse(model, text).unwrap();
+    let rules = marked(model, text);
     let list = WorkList::new(model, &rules).unwrap();
     list.errors().cloned().collect()
 }
 
 fn warnings(model: &TargetModel, text: &str) -> Vec<Warning> {
-    let rules = RuleSet::parse(model, text).unwrap();
+    let rules = marked(model, text);
     WorkList::new(model, &rules).unwrap().warnings
 }
 
@@ -602,7 +603,7 @@ fn rewrites_of_optional_operations_need_rules() {
     let warnings = warnings(&model, &all);
     let is_undecided = |w: &Warning| w.rule == "rotl_c" && w.text.contains(&chain);
     assert!(warnings.iter().any(is_undecided), "{warnings:?}");
-    let list = WorkList::new(&model, &RuleSet::parse(&model, &all).unwrap()).unwrap();
+    let list = WorkList::new(&model, &marked(&model, &all)).unwrap();
     let rotl = list.entries.iter().find(|entry| entry.name == "`rotl`");
     let rotl = rotl.unwrap();
     assert_eq!(rotl.state, Coverage::Undecided);
@@ -632,7 +633,7 @@ fn a_question_without_an_answer_is_an_error() {
     let mut model = TargetModel::derive(&machine, &abi).unwrap();
     model.question_limit = Duration::ZERO;
     let text = include_str!("../../../tests/unproved-rules/toymin.rules");
-    let list = WorkList::new(&model, &RuleSet::parse(&model, text).unwrap());
+    let list = WorkList::new(&model, &marked(&model, text));
     let error = list.err().unwrap();
     let start = "toymin: the solver has no answer, because the time for one question ran out \
          after 0 seconds. The question was for which constants the rule `constant` applies: ";
@@ -753,6 +754,28 @@ fn effects_that_the_isa_does_not_describe() {
         "keeps the memory accesses before and after it in order, as other harts see them, except \
          that a load may still come before an earlier store",
     );
+}
+
+/// The only undefined cases of ARM are those of `ldm` and `stm`. If rules can use
+/// lists of registers one day, they need rules that meet these cases, for the
+/// random tester and the prover.
+#[test]
+fn no_rule_has_a_list_of_registers() {
+    let model = arm();
+    let mut lists = 0;
+    for (form, facts) in model.syntax.forms.iter().zip(&model.instructions) {
+        let name = &form.form.name;
+        let mut operands = form.operands.iter().map(|operand| &operand.operand);
+        match operands.find(|operand| operand.kind == OperandKind::RegisterList) {
+            Some(list) => {
+                lists += 1;
+                let rule = format!("select load\n (load32 $a)\n {name} {}=1", list.name);
+                fails(model, &rule, "rules cannot use register lists");
+            }
+            None => assert!(facts.undefined.is_empty(), "{name} has undefined cases"),
+        }
+    }
+    assert_eq!(lists, 48);
 }
 
 /// They return from an exception, so QEMU's user mode checks them only partly or
@@ -1072,7 +1095,7 @@ fn copies_inside_a_rule_keep_free_registers() {
          select add\n (add $a #c)\n LDR_I_PCREL rd=$t offset=pool(c)\n CMP_R rn=$t rm=$t\n \
          ADD_R_COND rd=$t -> $sum rn=$t rm=$a cond=eq\n ADD_R rd=$dst rn=$sum rm=$t\n\n\
          select load\n (load32 $a)\n LDR_I rd=$t rn=$a offset=0\n MOV_R rd=$dst rm=$t\n";
-    let set = RuleSet::parse(model, text).unwrap();
+    let set = marked(model, text);
     let compiler = Compiler::new(model, &set).unwrap();
     let registers = model.abi.registers.roles.iter().map(|role| role.register);
     let registers: Vec<_> = registers.filter(|r| model.is_allocatable(*r)).collect();
@@ -1108,7 +1131,7 @@ fn compiles_late(
     result: Option<usize>,
     free: &[usize],
 ) -> bool {
-    let set = RuleSet::parse(model, &rules.join("\n\n")).unwrap();
+    let set = marked(model, &rules.join("\n\n"));
     let compiler = Compiler::new(model, &set).unwrap();
     let registers = model.abi.registers.roles.iter().map(|role| role.register);
     let registers: Vec<_> = registers.filter(|r| model.is_allocatable(*r)).collect();
@@ -1384,18 +1407,15 @@ fn words_near_the_code_are_apart() {
         }
         // `$a` is the only one that is read before it is written.
         let names = ["x", "y", "a", "dst"].map(str::to_owned);
+        let assignment = names.into_iter().zip(registers.iter().copied());
         let placements = (0..3).map(|index| Placement {
             address: 0x1000 + 4 * index,
-            registers: names
-                .iter()
-                .cloned()
-                .zip(registers.iter().copied())
-                .collect(),
             pool: (index == 0).then_some(word),
         });
         let case = Case {
+            about: About::Rule,
             placements: placements.collect(),
-            is_split: false,
+            registers: Chosen::ForEachValue(assignment.collect()),
             values: [("a".to_owned(), 0x1010)].into(),
             constants: [("c".to_owned(), 5)].into(),
             addresses: BTreeMap::new(),

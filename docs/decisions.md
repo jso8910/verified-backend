@@ -311,13 +311,13 @@ Decided on 29 December 2026. Not built. The solver does not find out by itself t
 
 ### The stack pointer inside a rule
 
-Decided on 29 December 2026. Not built. An interrupt can come after every instruction and use the memory below the stack pointer.
+Decided on 29 December 2026. Built. An interrupt can come after every instruction and use the memory below the stack pointer.
 
 - **After every instruction of a rule, the stack pointer must be between its first and its last value, and aligned as the ABI requires.** Too high would expose data that is still needed. Far too low, an interrupt would write to memory outside the stack.
 - **This holds for every register that the compiler can choose,** also if a rule only writes `$dst` and the compiler puts that in the stack pointer. A copy that the compiler inserts itself counts too. A rule that is wrong only then stays, but the compiler never puts its result in the stack pointer. `vb generate` gets this from the prover.
 - **The work list** counts only rules that may be used for the stack pointer in its entries for moving it. Otherwise an ISA could look complete without a safe way to do it.
 - **When:** directly after the merge of the prover, and finished before the search and the harness of phase B, so before anything but the tool's developers writes rules.
-- Until this is built, a rule that names the stack pointer may write it only once. The gap is documented: the check misses a result that the compiler puts there.
+- Until this was built, a rule that names the stack pointer could write it only once. The gap was documented: the check missed a result that the compiler puts there.
 - **A permanent test** is the ARM rule from the review, which moves the stack pointer 1024 bytes too high for a moment. It is accepted for ordinary values, and never used for the stack pointer, also with interrupts at `-O0` and `-O2`.
 - Tests: rules that go too high, too low, and to an unaligned value.
 - **Whole programs are tested too.** An option of the simulator acts like an interrupt: at random moments, with a fixed seed, it overwrites the memory below the stack pointer. If an ABI protects an area there, that area is left alone. All C programs run with it on all eight ISAs. This also covers the code for stack frames, which no proof covers.
@@ -966,7 +966,7 @@ Approved on 29 December 2026, and built:
 
 ### An instruction that overwrites a fixed register and reads it
 
-Decided on 29 December 2026 (Q170, passed on by vb-advisor). Not built.
+Decided on 29 December 2026 (Q170, passed on by vb-advisor). Built.
 
 A rule is refused when it is checked if one of its instructions overwrites a fixed register with another value and also reads this register, such as `ADD rd=$a -> r5 ra=r5 rb=$b`. `r5` would need two values at the same time. This holds for registers that an operand names, and for those that the instruction reads by itself.
 
@@ -977,7 +977,7 @@ A rule is refused when it is checked if one of its instructions overwrites a fix
 
 ### An instruction that reads the same value twice
 
-Decided on 29 December 2026 (Q180, passed on by vb-advisor). Not built.
+Decided on 29 December 2026 (Q180, passed on by vb-advisor). Built in the prover. Not built in the random tester.
 
 LLVM's `MachineCopyPropagation` runs after registers are chosen, and replaces each operand by itself. So two operands that a rule gives the same name, such as `ra=$a rb=$a`, can be in two registers with the same value. This matters only for an instruction that does something else if both are one register. No instruction of our eight ISAs that a rule can use does this.
 

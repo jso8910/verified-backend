@@ -62,7 +62,7 @@ checks! {
     unsupported_features: |t| codegen::check_unsupported(t.model, t.tools);
     combining: |t| codegen::check_combining(t.model, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
-    single_function: |t| run::check(t.model, t.tools);
+    single_function: |t| _ = run::check_return(t.model, t.tools);
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, Tools::new(t.model, t.machine_number));

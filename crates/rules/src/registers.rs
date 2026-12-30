@@ -10,10 +10,11 @@
 //! pseudo-instruction. Of these, LLVM knows every register that each instruction
 //! reads and writes, and keeps the right value in each. So each instruction
 //! reads the same values as with a choice from here. What can be new is only
-//! which registers of one instruction are the same one. That matters only if the
-//! instruction does something else for equal registers than for equal values. The
-//! random tester does not try this, but the prover does. It proves each rule a
-//! second time with new registers for every instruction.
+//! which registers of one instruction are the same one, also for two operands that
+//! read the same value. That matters only if the instruction does something else
+//! for equal registers than for equal values. The random tester does not try this,
+//! but the prover does. It proves every rule a second time with new registers for
+//! every operand.
 //!
 //! The operands and the result of the pattern can also be in some registers that
 //! LLVM does not allocate. See `can_be_given`.
@@ -92,18 +93,12 @@ impl Registers {
         let given: Vec<_> = given(model).collect();
         let allocated = given.iter().copied().filter(|r| model.is_allocatable(*r));
         let allocated: Vec<_> = allocated.collect();
-        // A value that the result replaces can be in the result's register.
-        let mut results = vec![RESULT];
-        for operand in rule.steps().iter().rev().flat_map(|step| &step.operands) {
-            if let Operand::Register {
-                input: Some(Place::Virtual(old)),
-                output: Some(Place::Virtual(new)),
-            } = operand
-                && results.contains(&&**new)
-            {
-                results.push(old);
-            }
-        }
+        let results = replaced(rule, rule.result());
+        // Without an answer, the prover and the random tester must try it too.
+        let sp = model.abi.registers.stack_pointer;
+        let may_be_sp = rule.moves_sp != Some(false);
+        let given_to_result = given.iter().copied().filter(|r| may_be_sp || *r != sp);
+        let given_to_result: Vec<_> = given_to_result.collect();
 
         let mut registers = Self {
             values: vec![],
@@ -134,8 +129,8 @@ impl Registers {
                 } = operand
                 {
                     debug_assert!(facts.access.write != Write::Never);
-                    let candidates = match results.contains(&&**name) {
-                        true => &given,
+                    let candidates = match results.contains(&Place::Virtual(name.clone())) {
+                        true => &given_to_result,
                         false => &allocated,
                     };
                     registers.define(name, candidates, false);
@@ -202,6 +197,35 @@ impl Registers {
         let mut values = self.values.iter_mut();
         let value = values.find(|value| value.name == name);
         value.expect("rules are checked before")
+    }
+
+    /// Whether the compiler can put the result `$dst` in this register.
+    pub fn result_can_be(&self, register: ArchitecturalRegister) -> bool {
+        let mut classes = self.classes();
+        classes.any(|(name, class)| name == RESULT && class.contains(&register))
+    }
+
+    /// Only the choices with `$dst` in this register, if the rule has a `$dst`.
+    pub fn with_result_in(mut self, register: ArchitecturalRegister) -> Self {
+        // If an instruction replaces a value in this register while another place still
+        // needs it, that is only possible for the same value. So the old value must be
+        // here too. [`Self::assign`] would find that only by chance.
+        let mut here = vec![Place::Fixed(register), Place::Virtual(RESULT.into())];
+        while let Some(old) = self.conditions().find_map(|apart| {
+            let is_shared = here.contains(&apart.written) && here.contains(&apart.other);
+            apart.copied.filter(|old| is_shared && !here.contains(old))
+        }) {
+            here.push(old);
+        }
+        for value in &mut self.values {
+            // If the old value cannot be here, no choice is left, and the conditions
+            // say so.
+            let is_possible = value.candidates.contains(&register);
+            if is_possible && here.contains(&Place::Virtual(value.name.clone())) {
+                value.candidates = vec![register];
+            }
+        }
+        self
     }
 
     /// Pairs of values that are never in the same register, because operands of
@@ -309,6 +333,24 @@ impl Registers {
     }
 }
 
+/// This place, and those whose values the instructions replace with its value one
+/// after the other. All of them can be in the same register.
+pub fn replaced(rule: &Rule, place: Place) -> Vec<Place> {
+    let mut places = vec![place];
+    for operand in rule.steps().iter().rev().flat_map(|step| &step.operands) {
+        if let Operand::Register {
+            input: Some(old),
+            output: Some(new),
+        } = operand
+            && places.contains(new)
+            && !places.contains(old)
+        {
+            places.push(old.clone());
+        }
+    }
+    places
+}
+
 /// See [`Registers::overlaps`].
 fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
     // From where a place has its value to the last step that reads it.
@@ -332,7 +374,7 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
     });
     // The place, the step, and what it replaces.
     let mut writes = vec![];
-    // The place and the step, if the instruction only reads it.
+    // The place and the step, if the instruction reads it there.
     let mut reads = vec![];
     for (index, step) in (0..).zip(rule.steps()) {
         for operand in &step.operands {
@@ -340,10 +382,15 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
                 continue;
             };
             if let Some(input) = input {
+                // The pattern need not name a register that is always readable, such as
+                // the stack pointer. It holds its value from before the rule too.
+                if let Place::Fixed(_) = input {
+                    live(&mut lives, input, -1);
+                }
                 read(&mut lives, input, index);
             }
             match (input, output) {
-                (Some(input), None) => reads.push((input, index)),
+                (Some(input), None) => reads.push((input.clone(), index)),
                 (input, Some(output)) => writes.push((output.clone(), index, input.as_ref())),
                 (None, None) => {}
             }
@@ -356,6 +403,7 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
             if access.needs_old_value() {
                 live(&mut lives, &place, -1);
                 read(&mut lives, &place, index);
+                reads.push((place.clone(), index));
             }
             if access.write != Write::Never {
                 writes.push((place, index, None));
@@ -391,7 +439,7 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
                 Some(old) if *last == step && old != other => Some(old.clone()),
                 _ => continue,
             };
-            let is_replaced = copied.is_some() && !reads.contains(&(other, step));
+            let is_replaced = copied.is_some() && !reads.contains(&(other.clone(), step));
             overlaps.push(Overlap {
                 written: written.clone(),
                 other: other.clone(),

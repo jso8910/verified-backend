@@ -136,6 +136,7 @@ fn rule(
         into,
         condition,
         action,
+        moves_sp: None,
     })
 }
 
