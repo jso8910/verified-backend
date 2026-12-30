@@ -106,11 +106,13 @@ The test uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operan
 
 In the first two versions, two of the rules with `sp` may belong to the second mistake.
 
+**A pair that the generator's list missed in b6b099a:** an instruction reads `sp` with an operand, the pattern does not name `sp`, and the result replaces another value in `sp`. The short list has three such rules, for example `IGN_SP rd=$a -> $dst ra=sp`. The table does not count them, because the prover called none of them proved although it is wrong.
+
 **Forms with a fixed register,** which is `r1` or `r2`:
 
 - an operand that is read, written, or both, as in `ra=r1`, `rd=r1`, `rd=r1 -> $t`, `rd=$a -> r1` and `rd=r1 -> r1`
 - a value that is changed on the way from one fixed register to another, as in `rd=r2 -> r1`. Only here can a rule name both.
-- the same with the stack pointer, as in `rd=sp -> r1` and `rd=sp -> $dst`. The pattern names `sp` only if the usual or odd result depends on it.
+- the same with the stack pointer, as in `rd=sp -> r1` and `rd=sp -> $dst`, and one instruction that names it, `IGN_SP rd=$a -> $dst ra=sp`. The pattern names `sp` only if the usual or odd result depends on it.
 - instructions that read `r1`, write it, or read it and change another register, without an operand for it
 - the result of the rule in `r1` or `r2`, written by the first or the second instruction
 
@@ -119,5 +121,5 @@ In the first two versions, two of the rules with `sp` may belong to the second m
 - rules of three instructions, two odd instructions, or two fixed registers in any other form
 - `sp` as a result, and the question of whether the result may be there
 - memory, branches, flags, constants, and registers that always hold the same number
-- an operand that reads `sp` where the pattern does not name it, except to change a copy. No other operand of `toytiny` can name `sp`.
+- an operand that reads `sp`, except in one instruction, `ign_sp`, whose result does not depend on `sp`
 - mistakes in this page, in `choices.rs`, or in the evaluator

@@ -1,5 +1,8 @@
 //! Runs a rule for `toytiny` with every choice of registers, and all inputs.
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 
 use isa_spec::{
     evaluator::{PcConvention, PreparedInstruction, ReadState, State},
@@ -75,11 +78,17 @@ fn put(values: &mut Values, place: Place, new: u32) {
     values.push((place, new));
 }
 
-/// Two bits for each of these numbers, which are all below 4.
+/// What `r0` to `r3` and `sp` hold, by their numbers. The others have 0.
+type Held = [u32; 7];
+
+/// One number for all of these, which are below 8.
 fn packed(numbers: impl IntoIterator<Item = u32>) -> usize {
     numbers.into_iter().fold(0, |all, number| {
-        assert!(number < 4, "a value has two bits");
-        all << 2 | number as usize
+        assert!(
+            number < 8,
+            "a register number has three bits, and a value two"
+        );
+        all << 3 | number as usize
     })
 }
 
@@ -87,9 +96,9 @@ fn packed(numbers: impl IntoIterator<Item = u32>) -> usize {
 pub struct Cpu<'m> {
     pub model: &'m TargetModel<'m>,
     decoder: DecodeIndex<'m>,
-    /// What `r0` to `r3` hold after each instruction, by its form, its registers and
+    /// What the registers hold after each instruction, by its form, its registers and
     /// what they held before.
-    known: RefCell<Vec<Option<[u8; 4]>>>,
+    known: RefCell<HashMap<usize, Held>>,
 }
 
 fn selector(register: ArchitecturalRegister) -> BitWord {
@@ -101,16 +110,16 @@ impl<'m> Cpu<'m> {
         Self {
             model,
             decoder: model.machine.isa.decode_index(),
-            known: RefCell::new(vec![None; model.syntax.forms.len() << 14]),
+            known: RefCell::default(),
         }
     }
 
     /// `registers` has at most three.
-    fn execute(&self, form: usize, registers: &[u8], before: [u32; 4]) -> Result<[u32; 4], String> {
+    fn execute(&self, form: usize, registers: &[u8], before: Held) -> Result<Held, String> {
         let numbers = registers.iter().map(|r| u32::from(*r));
-        let index = form << 14 | packed(numbers) << 8 | packed(before);
-        if let Some(after) = self.known.borrow()[index] {
-            return Ok(after.map(u32::from));
+        let index = (form << 9 | packed(numbers)) << 21 | packed(before);
+        if let Some(after) = self.known.borrow().get(&index) {
+            return Ok(*after);
         }
         let machine = self.model.machine;
         let syntax = &self.model.syntax.forms[form];
@@ -131,11 +140,12 @@ impl<'m> Cpu<'m> {
             instruction_bytes: self.model.instructions[form].size.into(),
         };
         convention.step(&prepared, &mut state).expect("it can run");
-        let after = [0, 1, 2, 3].map(|number| {
-            let register = BitWord::new(number, 2);
-            state.read_register(register).unwrap().value as u32
-        });
-        self.known.borrow_mut()[index] = Some(after.map(|value| value as u8));
+        let mut after = Held::default();
+        for register in [0, 1, 2, 3, 6] {
+            let value = state.read_register(BitWord::new(register, 3)).unwrap();
+            after[register as usize] = value.value as u32;
+        }
+        self.known.borrow_mut().insert(index, after);
         Ok(after)
     }
 }
@@ -192,11 +202,9 @@ impl<'a> Runs<'a> {
     /// Executes a step. `registers` has one for each operand.
     fn step(&self, step: usize, registers: &Chosen, values: &Values) -> Values {
         let step = &self.rule.steps()[step];
-        let mut before = [0; 4];
+        let mut before = Held::default();
         let mut set = |register: ArchitecturalRegister, value| {
-            if register.identifier_width == 2 {
-                before[usize::from(register.identifier)] = value;
-            }
+            before[usize::from(register.identifier)] = value;
         };
         for (place, value) in values {
             if let Place::Fixed(register) = place {
@@ -337,7 +345,10 @@ impl<'a> Runs<'a> {
             let needs_no_copy = apart.copied.is_some_and(|old| home(&old) == written);
             written != home(&apart.other) || needs_no_copy
         });
-        let mut starts = vec![];
+        // The stack pointer always holds its own value, also if the pattern does not
+        // name it.
+        let sp = self.cpu.model.abi.registers.stack_pointer;
+        let mut starts = vec![Place::Fixed(sp)];
         self.rule.pattern.visit(&mut |node| match node {
             Node::Register(name) => starts.push(Place::Virtual(name.clone())),
             Node::Fixed(register) => starts.push(Place::Fixed(*register)),
@@ -352,9 +363,8 @@ impl<'a> Runs<'a> {
     /// Executes the instructions one after the other, as they are after register
     /// allocation. So a register that is overwritten too early gives a wrong result.
     fn run_whole(&self, assignment: &Assignment, inputs: &Values) -> u32 {
-        // Every register of the toy has another number.
         let home = |place: &Place| usize::from(register(assignment, place).identifier);
-        let mut held = [0; 8];
+        let mut held = Held::default();
         for (place, value) in inputs {
             held[home(place)] = *value;
         }
@@ -370,10 +380,8 @@ impl<'a> Runs<'a> {
             }
             let numbers = step.operands.iter().filter_map(Operand::register);
             let numbers: Vec<_> = numbers.map(|place| home(place) as u8).collect();
-            let before = [0, 1, 2, 3].map(|number| held[number]);
-            let after = self.cpu.execute(step.form, &numbers, before);
-            let after = after.unwrap_or_else(|error| panic!("{error}: {:?}", self.rule));
-            held[..4].copy_from_slice(&after);
+            let after = self.cpu.execute(step.form, &numbers, held);
+            held = after.unwrap_or_else(|error| panic!("{error}: {:?}", self.rule));
         }
         held[home(&self.result())]
     }

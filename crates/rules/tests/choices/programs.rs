@@ -135,6 +135,7 @@ impl Line {
                 Term::Sub(a(), boxed(self.b))
             }
             Kind::Accumulate => Term::Sub(Box::new(Term::Add(old(), boxed(self.b))), a()),
+            Kind::NamesSp => *old(),
             Kind::ReadsR1 => Term::Sub(a(), boxed(Some("r1"))),
             Kind::AccumulateR1 => Term::Sub(Box::new(Term::Add(old(), a())), boxed(Some("r1"))),
         }))
@@ -153,10 +154,19 @@ fn lines(
 ) -> Vec<(Line, Vec<&'static str>)> {
     let mut found = vec![];
     for &(name, kind, when) in instructions {
-        let reads_old = matches!(kind, Kind::Accumulate | Kind::Ignore | Kind::AccumulateR1);
-        let has_b = name != "mov" && !matches!(kind, Kind::ReadsR1 | Kind::AccumulateR1);
+        let names_sp = matches!(kind, Kind::NamesSp);
+        let reads_old =
+            names_sp || matches!(kind, Kind::Accumulate | Kind::Ignore | Kind::AccumulateR1);
+        let reads_r1 = matches!(kind, Kind::ReadsR1 | Kind::AccumulateR1);
+        let has_b = name != "mov" && !names_sp && !reads_r1;
         let targets = match kind {
             Kind::WritesR1 => vec![None],
+            // The others are fixed registers that it cannot name.
+            Kind::NamesSp => targets
+                .iter()
+                .filter(|name| !is_fixed(name))
+                .map(|name| Some(*name))
+                .collect(),
             _ => targets.iter().copied().map(Some).collect(),
         };
         let sources = |known: &[&'static str], is_there: bool| -> Vec<_> {
@@ -179,11 +189,15 @@ fn lines(
         for new in targets {
             let mut olds = sources(known, reads_old);
             if reads_old {
-                // No operand can name it, but LLVM can copy it.
+                // Most operands cannot name it, but LLVM can copy it.
                 olds.push((Some("sp"), known.to_vec()));
             }
             for (old, known) in olds {
-                for (a, known) in sources(&known, true) {
+                let others = match names_sp {
+                    true => vec![(Some("sp"), known)],
+                    false => sources(&known, true),
+                };
+                for (a, known) in others {
                     for (b, known) in sources(&known, has_b) {
                         let a = a.expect("it is there");
                         found.push((
@@ -239,10 +253,10 @@ impl Size {
         let named = program.lines.iter().flat_map(|line| {
             let moves =
                 |old: &&str| is_fixed(old) && is_fixed(line.target()) && *old != line.target();
-            let old = line.old.filter(|old| *old != "sp" && !moves(old));
+            let old = line.old.filter(|old| !moves(old));
             [old, line.new, Some(line.a), line.b]
         });
-        let mut fixed: Vec<_> = named.flatten().collect();
+        let mut fixed: Vec<_> = named.flatten().filter(|name| *name != "sp").collect();
         fixed.sort_unstable();
         fixed.dedup();
         let values = fixed

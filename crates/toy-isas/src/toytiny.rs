@@ -9,10 +9,13 @@
 //! zeros above them. So the four numbers 0 to 3 are all that a value can be.
 //!
 //! Encoding table (16 bits, MSB first):
-//! - `00` `op:8` `rd:2` `ra:2` `rb:2`  the instructions of [`ODD`]
-//! - `01` `0:8` `0` `0` `rd:2` `ra:2`  `mov`
+//! - `00` `op:5` `rd:3` `ra:3` `rb:3`  the instructions of [`ODD`]
+//! - `01` `0:8` `rd:3` `ra:3`          `mov`
 //! - `10` `op:4` `imm:10`              `nop`, `j`, `call`, `ret`
-//! - `11` `op:4` `0:8` `ra:2`          `jr`, `callr`
+//! - `11` `op:4` `0:7` `ra:3`          `jr`, `callr`
+//!
+//! The first bit of `rd`, `ra` and `rb` is 0, so they name `r0` to `r3`. Only those of
+//! `ign_sp` can name `sp`.
 use isa_abi::{
     Abi,
     elf::{Bits, Formula, Patch, Range},
@@ -32,17 +35,14 @@ use isa_spec::{
 use crate::common::{self, *};
 
 const FP: Register = Register(3);
-const SP: Register = Register(4);
+const SP: Register = Register(6);
 const LR: Register = Register(5);
 const PC: Pc = Pc {
-    register: Register(6),
-    id_width: 3,
+    register: Register(4),
+    id_width: ID_WIDTH,
     read_offset: 0,
 };
-/// Width of a register number in an instruction, which names `r0` to `r3`.
-const OPERAND_WIDTH: u8 = 2;
-/// Width of the numbers of `sp`, `lr` and the PC.
-const SPECIAL_WIDTH: u8 = 3;
+const ID_WIDTH: u8 = 3;
 /// The register that some instructions treat differently, read or write by
 /// themselves.
 const SPECIAL: Register = Register(1);
@@ -70,6 +70,8 @@ pub enum Kind {
     Accumulate,
     /// `rd = ra - rb`, but it also reads the old value of `rd`.
     Ignore,
+    /// `rd = rd`, but it also reads `ra`. Both can only be `r2` or `sp`.
+    NamesSp,
     /// `rd = ra - r1`
     ReadsR1,
     /// `rd = rd + ra - r1`
@@ -80,7 +82,7 @@ pub enum Kind {
 
 /// The instructions that do something else for certain registers. There, the result
 /// is the last operand, and not what [`Kind`] says.
-pub const ODD: [(&str, Kind, When); 23] = [
+pub const ODD: [(&str, Kind, When); 24] = [
     ("sub", Kind::Plain, When::Never),
     ("sub_ab", Kind::Plain, When::Same("ra", "rb")),
     ("sub_da", Kind::Plain, When::Same("rd", "ra")),
@@ -98,6 +100,7 @@ pub const ODD: [(&str, Kind, When); 23] = [
     ("acc_d1", Kind::Accumulate, When::IsR1("rd")),
     ("ign_db", Kind::Ignore, When::Same("rd", "rb")),
     ("ign_d1", Kind::Ignore, When::IsR1("rd")),
+    ("ign_sp", Kind::NamesSp, When::Same("rd", "ra")),
     ("rd1_a1", Kind::ReadsR1, When::IsR1("ra")),
     ("rd1_da", Kind::ReadsR1, When::Same("rd", "ra")),
     ("acr_a1", Kind::AccumulateR1, When::IsR1("ra")),
@@ -119,16 +122,24 @@ fn number_of(field: &str) -> Expr {
     Expr::Operand(OperandRef::ImmediateField(field.into()))
 }
 
+/// A register number that starts with these bits.
+fn operand(name: &str, start: &'static str, read: bool, write: bool) -> InstructionField {
+    let mut field = register_operand(name, ID_WIDTH.into(), read, write);
+    let start = c(start).pattern.bits;
+    field.pattern.bits[..start.len()].clone_from_slice(&start);
+    field
+}
+
 fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
-    let width = OPERAND_WIDTH.into();
+    let width = ID_WIDTH.into();
     let r1 = || low(read_fixed_register(SPECIAL, width, 32));
-    let source = |name| register_operand(name, width.into(), true, false);
-    let destination = |read| register_operand("rd", width.into(), read, true);
+    let source = |name| operand(name, "0", true, false);
+    let destination = |read| operand("rd", "0", read, true);
     let none = || zeros(width.into());
-    let mut b = source("rb");
-    if let Kind::Narrow = kind {
-        b.pattern.bits[0] = c("1").pattern.bits[0];
-    }
+    let b = match kind {
+        Kind::Narrow => operand("rb", "01", true, false),
+        _ => source("rb"),
+    };
     let (rd, rb, usual, last) = match kind {
         Kind::Plain | Kind::Distinct | Kind::Narrow => {
             (destination(false), b, sub(read("ra"), read("rb")), "rb")
@@ -141,6 +152,11 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
             let nothing = sub(read("rd"), read("rd"));
             let usual = add(sub(read("ra"), read("rb")), nothing);
             (destination(true), b, usual, "rb")
+        }
+        Kind::NamesSp => {
+            let nothing = sub(read("ra"), read("ra"));
+            let rd = register_operand("rd", width.into(), true, true);
+            (rd, none(), add(read("rd"), nothing), "ra")
         }
         Kind::ReadsR1 => (destination(false), none(), sub(read("ra"), r1()), "ra"),
         Kind::AccumulateR1 => {
@@ -162,8 +178,15 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
         Kind::WritesR1 => fixed_register(SPECIAL, width),
         _ => register_field("rd"),
     };
-    let opcode = InstructionField::constant(&format!("{number:08b}"));
-    let fields = [c("00"), opcode, rd, source("ra"), rb];
+    let opcode = InstructionField::constant(&format!("{number:05b}"));
+    let mut fields = [c("00"), opcode, rd, source("ra"), rb];
+    if let Kind::NamesSp = kind {
+        fields[3] = register_operand("ra", width.into(), true, false);
+        // `r2` and `sp` have the numbers 2 and 6.
+        for field in &mut fields[2..4] {
+            field.pattern.bits[1..].clone_from_slice(&c("10").pattern.bits);
+        }
+    }
     let mut instruction = instruction(name, fields, [Effect::write_register(register, value)]);
     if let Kind::Distinct = kind {
         let field_names = vec!["rd".into(), "ra".into()];
@@ -174,18 +197,18 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
 
 fn instructions() -> Vec<Instruction> {
     let read = |field| read_register_field(field, 32);
-    let lr = || fixed_register(LR, SPECIAL_WIDTH.into());
+    let lr = || fixed_register(LR, ID_WIDTH.into());
     let link = || Effect::write_register(lr(), PC.after(2));
     let always = || bool_const(true);
     let jump = || PC.jump(always(), immediate_value(&["imm"], 10, 1, true));
-    let ret = PC.jump_to(always(), read_fixed_register(LR, SPECIAL_WIDTH.into(), 32));
-    let register = |name| register_operand(name, OPERAND_WIDTH.into(), name == "ra", name == "rd");
+    let ret = PC.jump_to(always(), read_fixed_register(LR, ID_WIDTH.into(), 32));
+    let register = |name| operand(name, "0", name == "ra", name == "rd");
     let imm = || immediate("imm", 10);
     let mut all: Vec<_> = (0..).zip(ODD).map(|(number, op)| odd(number, op)).collect();
     all.extend([
         instruction(
             "mov",
-            [c("01"), zeros(10), register("rd"), register("ra")],
+            [c("01"), zeros(8), register("rd"), register("ra")],
             [Effect::write_register(register_field("rd"), read("ra"))],
         ),
         instruction("nop", [c("100000"), zeros(10)], []),
@@ -194,12 +217,12 @@ fn instructions() -> Vec<Instruction> {
         instruction("ret", [c("100011"), zeros(10)], [ret]),
         instruction(
             "jr",
-            [c("110000"), zeros(8), register("ra")],
+            [c("110000"), zeros(7), register("ra")],
             [PC.jump_to(always(), read("ra"))],
         ),
         instruction(
             "callr",
-            [c("110001"), zeros(8), register("ra")],
+            [c("110001"), zeros(7), register("ra")],
             [link(), PC.jump_to(always(), read("ra"))],
         ),
     ]);
@@ -207,14 +230,16 @@ fn instructions() -> Vec<Instruction> {
 }
 
 pub fn machine() -> Machine {
-    let mut registers = gprs(4, OPERAND_WIDTH);
-    registers.extend([SP, LR].map(|register| gpr(register, SPECIAL_WIDTH)));
-    let isa = isa(registers, instructions(), gpr(SP, SPECIAL_WIDTH), PC);
+    let mut registers = gprs(4, ID_WIDTH);
+    registers.extend([SP, LR].map(|register| gpr(register, ID_WIDTH)));
+    let isa = isa(registers, instructions(), gpr(SP, ID_WIDTH), PC);
     let r = Operand::register;
     let mut syntax: Vec<_> = ODD
         .iter()
         .map(|(name, kind, _)| match kind {
-            Kind::ReadsR1 | Kind::AccumulateR1 => form(name, "$rd, $ra", &[r("rd"), r("ra")]),
+            Kind::NamesSp | Kind::ReadsR1 | Kind::AccumulateR1 => {
+                form(name, "$rd, $ra", &[r("rd"), r("ra")])
+            }
             Kind::WritesR1 => form(name, "$ra, $rb", &[r("ra"), r("rb")]),
             _ => form(name, "$rd, $ra, $rb", &[r("rd"), r("ra"), r("rb")]),
         })
@@ -227,15 +252,15 @@ pub fn machine() -> Machine {
 }
 
 pub fn abi() -> Abi {
-    let general = gprs(4, OPERAND_WIDTH);
-    let [sp, lr] = [SP, LR].map(|register| gpr(register, SPECIAL_WIDTH));
+    let general = gprs(4, ID_WIDTH);
+    let [sp, lr] = [SP, LR].map(|register| gpr(register, ID_WIDTH));
     let others = vec![
         role("sp", sp, Preservation::Reserved),
         role("lr", lr, Preservation::Caller),
     ];
     let purposes = Purposes {
         sp,
-        fp: gpr(FP, OPERAND_WIDTH),
+        fp: gpr(FP, ID_WIDTH),
         lr,
         zero: None,
     };
