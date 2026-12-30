@@ -53,7 +53,6 @@ fn main() -> ExitCode {
         _ => {
             warning_files();
             git_attributes();
-            normal_searches();
             model_and_list();
             malformed_arguments();
             bad_rules();
@@ -65,6 +64,7 @@ fn main() -> ExitCode {
             e2e();
             let real = repository().join("docs/unseen-isa");
             all_have_warnings(&real, unseen::WARNING_NAMES);
+            normal_searches();
             ExitCode::SUCCESS
         }
     }
@@ -290,7 +290,7 @@ fn normal_searches() {
         .args(["--files", "crates/cli/tests"])
         .current_dir(repository())
         .output()
-        .unwrap();
+        .expect("this test needs ripgrep (rg)");
     assert!(output.status.success(), "rg could not list the CLI tests");
     assert!(
         contains(&output.stdout, "crates/cli/tests/unseen.rs"),
