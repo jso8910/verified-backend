@@ -155,7 +155,7 @@ The compiler also makes some of these operations itself. For example, stack fram
 | `$a`, `$dst`, `$t` | A value of the pattern, the result, or a value passed between instructions. Each is written once |
 | `$a -> $dst` | The register is read and then written |
 | `r0` | A register by its name in the ABI |
-| `c & 0xffff` | A number calculated from the pattern's constants. An operand with names gets the name that is written as this number |
+| `c & 0xffff` | A number calculated from the pattern's constants. An operand with names gets the name that is written as this number. A number inside a longer name, such as `lsl #5`, [cannot be calculated yet](decisions.md#a-number-inside-a-name) |
 | `eq`, `"#1"` | One of the operand's names |
 | `@s`, `reloc("%hi", @s)` | An address, or the part of it that a relocation with this operator stores |
 | `pool(c)`, `pool(@s)` | A PC-relative operand that points to a word near the code with this value |

@@ -1,6 +1,6 @@
 # Architecture
 
-**State: the deterministic parts are built. The prover decides about single rules, and only the state of a run uses its answers. No LLM can write rules yet.**
+**State: the deterministic parts are built, and so is most of the harness in which an LLM writes rules. All rules that the tests use are hand-written. `vb generate` does not ask for proofs yet.** LLMs have written rules only in [two small tests](harnesses.md#the-first-runs-with-a-real-llm) on a toy ISA. The optimization harness is not built.
 
 ## What it does
 
@@ -14,7 +14,7 @@ ISA specification + ABI ──> target model ──> generator ──> LLVM targ
               LLM harnesses ──> prover ┘          (built in part)
 ```
 
-Everything that follows mechanically from the ISA specification and the ABI is generated. The rest is data: rules that say which instructions carry out an operation. LLMs will write them, and each one must be proved. Until then, tests use hand-written rules.
+Everything that follows mechanically from the ISA specification and the ABI is generated. The rest is data: rules that say which instructions carry out an operation. LLMs will write them, and each one must be proved. Until then, the tests use hand-written rules.
 
 ## The parts
 
@@ -32,7 +32,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Which registers the compiler may choose | `crates/rules/src/choices.rs` | [Register choices](register-choices.md) | The description and a test of the prover. The random tester does not use it yet. |
 | Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one instruction can do. Sequences and larger patterns are not built. |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
-| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The state of a run, most tools, the MCP server, the prompts and the runner of the selection harness. No LLM has used them yet. |
+| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The selection harness: the state of a run, most tools, the MCP server, the prompts and the runner. [Two small runs](harnesses.md#the-first-runs-with-a-real-llm) with Haiku 5.5 on a toy ISA covered `add` and `sub`. Tools to run or compare instructions, and steps in proofs, are missing. The optimization harness is not built. |
 | Instruction costs | `isa-spec`, `crates/sim`, `crates/rules` | [Instruction costs](instruction-costs.md) | Tables, simulator, the cost of a rule and [the order of the rules](instruction-selection.md) built. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |

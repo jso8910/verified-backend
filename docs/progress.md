@@ -13,7 +13,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 are merged.
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
 - **The first small test with a real LLM is done** (30 December 2026, 4:28): [both tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm), for 2.3 cents together. The harness (B2, B4, B5) is merged, [#46](https://github.com/jso8910/verified-backend/pull/46). Another run needs the designer's own message. Most questions from the tests [are decided](decisions.md#the-runner), and not built yet.
-- **[The practice run with Haiku](next-steps.md#stages) is ready to start** (designer's own message, Q224). Its two changes are merged, [#64](https://github.com/jso8910/verified-backend/pull/64). It waits only for Q250, how many entries one agent gets.
+- **[The practice run with Haiku](next-steps.md#stages) was started** on 30 December 2026 at 13:03, with ten entries for each agent (Q224, Q250). It is the only one allowed. Its log is `~/Research/compiler/vb-runs/practice-1` on the designer's computer.
 - **Waiting for a merge:**
   - **The joint version for the end of phase A** (branch `joint-a`): #51 and #52, #38 with the clear errors, [random mixes](https://github.com/jso8910/verified-backend/pull/57), the random tester, registers that never change, narrow conditions, [the count of values in frames](https://github.com/jso8910/verified-backend/pull/55) and the stored proofs. All are built, and are being reviewed or corrected. Then one test on all eight ISAs.
 - **Being built for phase B:** the search with ARM and larger patterns (`pair-search`), whole numbers for [the steps in proofs](harnesses.md#intermediate-steps) ([#59](https://github.com/jso8910/verified-backend/pull/59)), the first attacks on the harness ([#63](https://github.com/jso8910/verified-backend/pull/63)), `run` for agents (B12), and the list of benchmark programs (B6). B1 starts after the joint version.
@@ -1050,6 +1050,15 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026: Q248: [how many values a store for frames needs](decisions.md#legalization). Passed on by vb-advisor
 - 30 December 2026: Q224: [the practice run with Haiku](next-steps.md#stages) may start as soon as both changes that it needs are merged. The designer's own words in the coordinator's chat: "Q224: a. Start the practice run with Haiku 5.5 on toymin with these numbers as soon as both changes are merged."
 - 30 December 2026: Q249: [the size of one rule](decisions.md#attacks-on-the-harness). Passed on by vb-advisor
+- 30 December 2026: Q250 to Q257, passed on by vb-advisor, which asked whether to send its recommended answers and to have the README updated. The designer's word: "sure".
+  - Q250: [ten entries for each agent](decisions.md#details-of-the-selection-harness) in the practice run
+  - Q251: [values between two instructions](decisions.md#details-of-proofs) are never in a register that never changes
+  - Q252: [three details of `run`](decisions.md#details-of-the-selection-harness)
+  - Q253: [very many far jumps to one place](decisions.md#branches-and-words-near-the-code-)
+  - Q254: [`cargo test` fails for a contradiction](decisions.md#stored-proofs) in a stored proof
+  - Q255: [four details of the limits for agents](decisions.md#attacks-on-the-harness)
+  - Q256: [when the random tester stops](decisions.md#random-inputs-for-narrow-conditions) for a narrow condition
+  - Q257: [a number inside a name](decisions.md#a-number-inside-a-name)
 
 ## 5. Merged pull requests
 
