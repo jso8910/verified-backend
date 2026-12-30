@@ -671,7 +671,7 @@ fn finds_rewrites_that_lead_back_to_themselves() {
             rule("a", "(fshl $a $b $c)", "(fshr (add $b $b) $b $b)")
                 + &*rule("b", "(fshr $a $b $c)", "(fshl $a $a $b)")
                 + "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n",
-            "a b",
+            "b a",
         ),
     ] {
         let names = names(&text);
