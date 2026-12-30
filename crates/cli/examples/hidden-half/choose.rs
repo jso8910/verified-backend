@@ -95,7 +95,7 @@ pub fn once(list: &str, secret: &Path, hash: &Path, random: &[u8; RANDOM_BYTES])
     let text = format!(
         "{WARNING}\nSHA-256 of tests/benchmark.txt: {}\nSeed: {}\nAgainst guessing: {}\n\n\
          Hidden:\n{hidden}\n\nVisible:\n{visible}\n",
-        hexadecimal(&Sha256::digest(list)),
+        sha256(list),
         hexadecimal(seed),
         hexadecimal(unguessable),
     );
@@ -103,7 +103,7 @@ pub fn once(list: &str, secret: &Path, hash: &Path, random: &[u8; RANDOM_BYTES])
     secret_file.sync_all()?;
     // The format of `sha256sum --check`.
     let name = secret.file_name().context("no name")?.display();
-    writeln!(hash_file, "{}  {name}", hexadecimal(&Sha256::digest(&text)))?;
+    writeln!(hash_file, "{}  {name}", sha256(&text))?;
     hash_file.sync_all()?;
     // The names of new files are in their folders.
     for path in [secret, hash] {
@@ -118,6 +118,10 @@ pub fn once(list: &str, secret: &Path, hash: &Path, random: &[u8; RANDOM_BYTES])
 pub fn create_locked(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).mode(0).open(path)
+}
+
+pub fn sha256(text: &str) -> String {
+    hexadecimal(&Sha256::digest(text))
 }
 
 fn hexadecimal(bytes: &[u8]) -> String {

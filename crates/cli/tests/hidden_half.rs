@@ -11,7 +11,7 @@ use cli::benchmark::read;
 
 #[path = "../examples/hidden-half/choose.rs"]
 mod choose;
-use choose::{RANDOM_BYTES, create_locked, once, pairs, split};
+use choose::{RANDOM_BYTES, create_locked, once, pairs, sha256, split};
 
 /// Four integer groups and one that is left over, three with floating point, two that
 /// have only long programs, and one that is too short.
@@ -24,7 +24,7 @@ integer: i3\n  Embench i3 20000 90000 30000
 integer: i5\n  Embench i5 50000 300000000 200000
   TACLeBench i5 50000 200000000 200000
 integer: i2\n  Embench i2a 10000 10000 10000
-  Embench i2b 20000 50000 40000
+  Embench i2b 20000 90000 80000
 floating point: f3\n  Embench f3 90000 90000 90000
 floating point: long f\n  Embench lf 200000 200000001 300000
 floating point: f1\n  Embench f1 11000 11000 11000
@@ -121,6 +121,8 @@ fn the_choice_is_written_once() {
 
     let text = unlock(&secret);
     assert!(text.starts_with("# WARNING: "));
+    let list = sha256(INVENTED);
+    assert!(text.contains(&format!("\nSHA-256 of tests/benchmark.txt: {list}\n")));
     assert!(
         text.ends_with("\nHidden:\ni1\ni4\nf2\nlong f\nf3\n\nVisible:\ni2\ni3\nf1\nlong i\ni5\n")
     );
@@ -154,4 +156,31 @@ fn a_wrong_list_chooses_nothing() {
     let (secret, hash) = files("wrong");
     assert!(once("integer: a\n", &secret, &hash, &[0; RANDOM_BYTES]).is_err());
     assert!(!secret.exists() && !hash.exists());
+}
+
+/// Without `create_new`, a second start at the same moment could empty the first hash.
+#[test]
+fn only_one_of_several_starts_chooses() {
+    for _ in 0..200 {
+        let (secret, hash) = files("several");
+        let start = std::sync::Barrier::new(4);
+        let chosen = std::thread::scope(|scope| {
+            let starts = [1, 2, 3, 4].map(|random| {
+                let (secret, hash, start) = (&secret, &hash, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    once(INVENTED, secret, hash, &[random; RANDOM_BYTES]).is_ok()
+                })
+            });
+            starts
+                .into_iter()
+                .map(|s| s.join().unwrap())
+                .filter(|ok| *ok)
+                .count()
+        });
+        assert_eq!(chosen, 1);
+        // The others left its hash as it is.
+        let hash = fs::read_to_string(&hash).unwrap();
+        assert!(hash.starts_with(&sha256(&unlock(&secret))));
+    }
 }
