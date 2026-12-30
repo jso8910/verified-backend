@@ -113,7 +113,7 @@ Dollars for a million tokens, from [Anthropic's price list](https://platform.cla
 | Sonnet 5.6 | 2 | 10 | 0.10 | 2.50 | 4 |
 | Opus 5.6 | 4 | 20 | 0.20 | 5 | 8 |
 
-- **The weights of the budget depend on the model.** Input is 1 and output 5 for all three. Reading from the cache is 0.05 for Opus and Sonnet, and 0.1 for Haiku. Writing to it is 1.25 if it is kept for 5 minutes, and 2 for an hour. Check which one Claude Code uses.
+- **The weights of the budget depend on the model.** Input is 1 and output 5 for all three. Reading from the cache is 0.05 for Opus and Sonnet, and 0.1 for Haiku. Writing to it is 1.25 if it is kept for 5 minutes, which is [the default for our agents](decisions.md#the-runner), and 2 for an hour.
 - **Models are compared in dollars at these prices**, not in weighted tokens. Input and output cost 20 times more with Sonnet than with Haiku, and 40 times more with Opus. Reading from the cache costs 10 and 20 times more.
 - **Haiku's conversations must stay under 100,000 tokens.** A longer prompt costs 5 times more, and tokens from the cache count too. [Compaction](harnesses.md#budget-rate-limits-and-context) starts at 150,000, and Claude Code's setting cannot go below 100,000. Check whether that is enough. If not, propose a solution.
 

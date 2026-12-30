@@ -120,11 +120,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q143](questions.md#q143-does-the-runner-ask-for-partial-messages-to-count-tokens), counting output tokens | A part of B5 |
-| [Q144](questions.md#q144-what-does-the-second-attempt-at-unsolved-entries-look-like), the second attempt | A part of B5 |
-| [Q145](questions.md#q145-when-does-the-runner-try-again-after-a-rate-limit-without-a-time), a rate limit without a time | A part of B5 |
-| [Q146](questions.md#q146-does-the-log-of-a-run-contain-everything-that-an-agent-writes), what the log contains | A part of B5 |
-| [Q147](questions.md#q147-which-settings-of-the-computer-may-reach-an-agent), the settings that agents get | A part of B5 |
 | [Q148](questions.md#q148-how-does-the-work-list-learn-what-an-isa-can-do-in-one-instruction), when the tool searches | A part of 8 |
 
 ## 3. Instructions
@@ -715,6 +710,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q139 and Q140: [when unwinding is an error, and `-fdenormal-fp-math`](decisions.md#c-features-that-have-no-effect)
 - 29 December 2026, Q141: [line numbers are removed before instruction selection](decisions.md#line-numbers-and-debug-information)
 - 29 December 2026, Q142: [the libraries of the server](decisions.md#harnesses-for-the-llm), and which requests it refuses
+- 29 December 2026, Q143 to Q147: [the runner](decisions.md#the-runner): counting tokens, the time of the cache, the second attempt, rate limits, the log and the environment of an agent. Also one small test with a real model for long calls
 
 ## 5. Merged pull requests
 

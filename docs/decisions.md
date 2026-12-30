@@ -942,6 +942,26 @@ Decided on 29 December 2026. Not built.
 - **`find_instructions` shows the meaning in the notation of our rule files,** such as `$rd = $ra + sext(imm)`. If the notation cannot show something exactly, the answer says what is missing. At most 20 matches have their full meaning, and the others only their names. This number is a setting. A test compares the shown meaning with the simulator, for instructions of every ISA.
 - **Two parts of `check` are a unit of their own:** comparing instructions with instructions, and running them on given values with each step shown. It comes after [the check of the stack pointer](#the-stack-pointer-inside-a-rule), and before the first full run. That also means before the small tests that compare how well agents work, because they would otherwise work without these helpers.
 
+### The runner
+
+Decided on 29 December 2026. Being built. The runner starts the agents and counts their tokens.
+
+- **Tokens during a run** come from partial messages (`--include-partial-messages`): the last `message_delta` of each answer has the final number. The designer tested this with version 2.1.358 and Haiku 5.5: without the option, 2 was shown instead of 221, and input and cache are the same with and without it.
+  - Partial messages are not in the log. If an answer breaks off, an estimate from the received text counts, until the final result corrects it.
+  - At the end, the sum is compared with `modelUsage`, which includes helper requests.
+- **The cache of an agent lasts 5 minutes by default,** not 1 hour (`CLAUDE_CODE_PROMPT_CACHE_TTL=5m`). In the designer's test, writing to it then cost 37% less.
+  - This is a setting of the run, and in its log. Runs that are compared use the same.
+  - The weight for writing comes from the usage, 1.25 for 5 minutes and 2 for 1 hour, and is never assumed.
+  - The report counts waits of more than 5 minutes, and calculates what the run would have cost with 1 hour. If that is cheaper, Claude proposes to change the default, separately for the optimization harness, whose measurements may take longer.
+  - This holds only for the agents that `vb` starts. The agents that develop the tool keep 1 hour, because they wait for long tests.
+- **The second attempt** gives unsolved entries to new agents in groups again, by the same table, with a new limit of the same size and within the budget of the run. Required entries come first, and optional ones only with what is left. The report says how many second attempts succeeded and what they cost.
+- **A rate limit without a time of reset:** one agent tries again after a time that is a setting, 15 minutes at first. The others continue when it succeeds. After 6 hours without success, the run stops, can be continued, and tells the designer. If the included usage is used up and credits are required, the run stops at once, and never buys anything.
+- **The log has everything that an agent writes,** without the results of tools, which it has already.
+  - Claude checks whether the thinking really arrives, because Claude Code often leaves it empty. If summaries can be switched on without more tokens, they are, the same for all runs.
+  - Nothing from these logs goes into git before somebody has looked at it. Logs of the unseen ISA fall under [its protection](#the-isa-that-nobody-used).
+- **An agent gets only a fixed list of environment variables:** `HOME`, `PATH`, the language, the proxy and `CLAUDE_CONFIG_DIR`, besides what the runner sets. No `CLAUDE.md` and no automatic memory reach it. API keys are not passed on, so agents use the subscription. The log has the names of the variables, and never a value that could be secret. A test sets a false `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, and checks that neither reaches the agent.
+- **Long calls:** the server starts to answer at once, and sends progress at least once a minute. One small test with a real model checks this before the server is merged: Haiku 5.5, one tool that needs 6 minutes and sends progress, and one that is silent for 70 seconds, with the settings of the runner, for at most 5 cents.
+
 ### Facts and the proof helper
 
 Decided on 29 December 2026. Not built. A fact is a statement about arithmetic that [a proof in steps](harnesses.md#intermediate-steps) can use. It contains no instructions of an ISA.
