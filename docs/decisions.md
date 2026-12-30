@@ -978,6 +978,18 @@ Decided on 29 December 2026. Being built. The runner starts the agents and count
   - Runs with LLMs need Linux and util-linux. The documentation and [the attribution](attribution.md) say so.
 - **Long calls:** the server starts to answer at once, and sends progress at least once a minute. One small test with a real model checks this before the server is merged: Haiku 5.5, one tool that needs 6 minutes and sends progress, and one that is silent for 70 seconds, with the settings of the runner, for at most 5 cents.
 
+### What the prompt says
+
+Decided on 29 December 2026, after the designer had read the prompt and let 3 Haiku 5.5 and 1 Opus 5.6 answer questions about it. Being built, except for the costs. 40 of the 46 rules that they wrote were proved, and all 6 others assumed that `r0` is always 0.
+
+- **Where the operations come from:** the prompt begins with what gMIR is, and that a `select` rule has an operation on top and the assembly instructions of the CPU below it. The first example labels both parts.
+- **Facts about the whole ISA** are in the first message, made from the specification: the names of the registers in the ABI, which register always reads 0 or that none does, the byte order, and whether loads and stores must be aligned.
+- **The goal is the lowest cost, then the smallest code,** and not the fewest instructions. `find_instructions` shows the cost of each instruction, and `check` and `submit_rule` the cost of the whole rule. There is no new tool, and no complete table in the prompt. This comes with [the stored costs](#costs-of-instructions), before the first full run.
+- **Ideas are welcome, even if nothing is broken.** The prompt says this separately, and so does the description of the kind `general` in `report_problem`.
+- **`select` is preferred** if the instructions can be written directly. `rewrite` is for an operation that the CPU has no instruction for, but that others can express. One example has a calculated constant.
+- **LLVM's own names,** and the three operations that LLVM never makes (`abds`, `abdu`, `clmul`), are not in the prompt. What only that column said moves elsewhere. The documentation keeps them.
+- **The questions are repeated after larger changes to the prompt,** and `vb prove` checks the rules in the answers.
+
 ### Facts and the proof helper
 
 Decided on 29 December 2026. Not built. A fact is a statement about arithmetic that [a proof in steps](harnesses.md#intermediate-steps) can use. It contains no instructions of an ISA.

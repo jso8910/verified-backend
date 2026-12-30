@@ -122,8 +122,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 |---|---|
 | [Q149](questions.md#q149-may--fstack-usage-lose-the-line-of-a-function), the line in `-fstack-usage` | Nothing, but it fits into #29 now |
 | [Q150](questions.md#q150-what-does-the-work-list-say-about-an-optional-entry-that-it-could-not-decide), optional entries that are not decided | Nothing |
-| [Q151](questions.md#q151-how-does-an-agent-learn-facts-about-the-whole-isa), facts about the whole ISA for an agent | The end of B4 |
-| [Q152](questions.md#q152-may-the-prompt-leave-out-llvms-names-of-the-operations), LLVM's names in the prompt | Nothing |
 | [Q153](questions.md#q153-how-large-may-a-submission-be), the size of a submission | The end of B4 |
 | [Q154](questions.md#q154-whose-rules-are-the-examples-in-the-prompt), the examples in the prompt | Nothing |
 | [Q155](questions.md#q155-how-long-may-one-proof-take-in-the-search-for-operations), the time limit of the search for operations | The end of 8 |
@@ -729,6 +727,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q143 to Q147: [the runner](decisions.md#the-runner): counting tokens, the time of the cache, the second attempt, rate limits, the log and the environment of an agent. Also one small test with a real model for long calls
 - 29 December 2026, Q148: [when the tool searches for operations that one instruction can do](decisions.md#operations-that-one-instruction-can-do)
 - 29 December 2026: [`setpriv` is a dependency of the runner](decisions.md#the-runner), so that no agent goes on without it
+- 29 December 2026, Q151 and Q152, and four more changes: [what the prompt of the selection harness says](decisions.md#what-the-prompt-says)
 
 ## 5. Merged pull requests
 
