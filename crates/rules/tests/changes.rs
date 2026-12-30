@@ -647,6 +647,10 @@ fn changed_rules_of_toyshort() {
         "masked_shl: 5 ADD: XOR",
         "masked_shl: 5 ADD: SLL",
         "masked_shl: 5 ADD: rd and rs swapped",
+        "branch_ne_is_0: 0 CMP: rs and rb swapped",
+        // `$copy` has the value of `$a`.
+        "branch_ne_is_not_0: 1 CMP: rs Virtual(\"a\")",
+        "branch_ne_is_not_0: 1 CMP: rs and rb swapped",
     ];
     assert_eq!(proved, harmless);
 }
