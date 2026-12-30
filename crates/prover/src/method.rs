@@ -96,6 +96,11 @@ impl Budget {
         *self.times.borrow()
     }
 
+    /// Whether whole numbers did not know an operation.
+    pub fn has_refused(&self) -> bool {
+        self.refused.borrow().is_some()
+    }
+
     /// The reason why there is no answer, with an operation that kept whole numbers
     /// from helping.
     pub fn explain(&self, open: Open) -> Open {

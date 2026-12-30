@@ -15,7 +15,7 @@ use isa_spec::{
 };
 use model::{
     TargetModel,
-    sequence::{RequirementKind, Semantics, Sequence, Verdict},
+    sequence::{Help, RequirementKind, Semantics, Sequence, Verdict},
 };
 use rand::{
     RngExt, SeedableRng,
@@ -558,7 +558,7 @@ fn a_fact_relates_products() {
         semantics.prove_with(
             &[&sequence],
             assumptions,
-            facts,
+            Help { facts, uses: &[] },
             conclusion,
             limit,
             &nothing_more,
@@ -658,7 +658,14 @@ fn another_solver_gets_the_same_questions() {
             };
             let zero = Duration::ZERO;
             let sequences = [sequence];
-            semantics.prove_with(&sequences, assumptions, &[], &conclusion, zero, &answer)
+            semantics.prove_with(
+                &sequences,
+                assumptions,
+                Help::default(),
+                &conclusion,
+                zero,
+                &answer,
+            )
         };
         let verdict = ask(&|claim| Some(claim.check(LIMIT).unwrap())).unwrap();
         // The examples can differ.

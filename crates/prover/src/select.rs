@@ -56,6 +56,7 @@ use crate::{
         Calculate, Failure, Guarded, Question, Search, chosen_register, implies, same_accesses,
     },
     rewrite::stores,
+    steps::Help,
 };
 
 /// See the comment at the top.
@@ -72,6 +73,7 @@ pub fn prove(
     rule: &Rule,
     steps: &[Step],
     about: About,
+    help: &Help,
     budget: &Budget,
 ) -> Result<(), Failure> {
     check_values(model, steps)?;
@@ -80,7 +82,7 @@ pub fn prove(
     let semantics = Semantics::new(model);
     let ask = |constants: Constants| -> Result<(), Failure> {
         for choice in CHOICES {
-            let question = Question::new(model, &semantics, rule)?;
+            let question = Question::new(model, &semantics, rule, help)?;
             Run::new(question, steps, &registers, about, choice, constants)?.prove(budget)?;
         }
         Ok(())
@@ -124,13 +126,13 @@ pub fn find(
     limit: Duration,
 ) -> Result<Vec<(String, Search)>, Failure> {
     let registers = about.registers(model, rule)?;
-    let semantics = Semantics::new(model);
+    let (semantics, help) = (Semantics::new(model), Help::default());
     // Only a counterexample needs these names.
     let blamed = RefCell::default();
     let constants = Constants::Tried { blamed: &blamed };
     let mut all = vec![];
     for choice in CHOICES {
-        let question = Question::new(model, &semantics, rule)?;
+        let question = Question::new(model, &semantics, rule, &help)?;
         let mut run = Run::new(question, steps, &registers, about, choice, constants)?;
         let pattern = run.start()?;
         let mut wanted = pattern.has_result;
@@ -256,6 +258,8 @@ struct Run<'r> {
     /// What the compiler knows to be in each place, if it moves values between
     /// instructions.
     held: Vec<(Place, Expr)>,
+    /// Each value of an instruction right after it, if a step of the proof can name it.
+    written: HashMap<String, Expr>,
     instructions: Vec<Instruction>,
 }
 
@@ -281,6 +285,7 @@ impl<'r> Run<'r> {
             constants,
             numbers: BTreeMap::new(),
             held: vec![],
+            written: HashMap::new(),
             instructions: vec![],
         })
     }
@@ -313,6 +318,7 @@ impl<'r> Run<'r> {
     fn prove(mut self, budget: &Budget) -> Result<(), Failure> {
         let pattern = self.start()?;
         let mut after = self.execute()?;
+        self.question.use_facts(Some((&mut after, &self.written)))?;
         if self.about == About::StackPointer {
             let is_safe = is_safe(self.question.model, &self.stack_pointer);
             return self.show(after, vec![is_safe], &pattern.has_result, budget);
@@ -752,6 +758,21 @@ impl<'r> Run<'r> {
             self.stack_pointer.extend(moved);
         }
 
+        if !self.question.help.uses.is_empty() {
+            for (operand, register) in step.operands.iter().zip(&instruction.registers) {
+                if let (
+                    Operand::Register {
+                        output: Some(Place::Virtual(name)),
+                        ..
+                    },
+                    Some(register),
+                ) = (operand, register)
+                {
+                    let value = after.register(register, 32)?;
+                    self.written.insert(name.clone(), value);
+                }
+            }
+        }
         if is_split {
             let outputs = step.operands.iter().zip(&instruction.registers);
             let outputs = outputs.filter_map(|(operand, register)| match operand {
@@ -1111,7 +1132,14 @@ mod tests {
             let error = rules::check(&model, &rule).expect_err("no rule may do this");
             assert!(error.contains(reason), "{error}");
             let budget = Budget::new(None, Duration::from_secs(60));
-            let answer = prove(&model, &rule, rule.steps(), About::Rule, &budget);
+            let answer = prove(
+                &model,
+                &rule,
+                rule.steps(),
+                About::Rule,
+                &Help::default(),
+                &budget,
+            );
             let Err(Failure::Unsupported(reason)) = answer else {
                 panic!(
                     "the prover must refuse {operands:?}",
