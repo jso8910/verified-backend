@@ -10,10 +10,22 @@ use crate::{
     operation::Operation, select::holds_numbers,
 };
 
+/// The most nodes that a pattern can have. `Match::Swaps` in `Rules.cpp` has a bit
+/// for each.
+const MAX_NODES: usize = 32;
+
 pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
     let Node::Operation(operation, _) = rule.pattern else {
         return Err("a pattern must be an operation".into());
     };
+    let mut nodes = 0;
+    rule.pattern.visit(&mut |_| nodes += 1);
+    if nodes > MAX_NODES {
+        return Err(format!(
+            "the pattern has {nodes} parts, and at most {MAX_NODES} are allowed. Every operation, \
+             value, constant, symbol and label is a part"
+        ));
+    }
     let bound = Names::of(&rule.pattern)?;
     if bound.registers.contains(RESULT) {
         return Err(format!("`${RESULT}` is the result, not an operand"));

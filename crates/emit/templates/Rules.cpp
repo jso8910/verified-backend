@@ -263,7 +263,8 @@ std::optional<RuleOp> llvm::@ID@::operationOf(unsigned Opcode) {
 
 /// What the parts of a pattern stand for.
 struct RuleSelector::Match {
-  /// A bit for each pattern node whose operands are tried in the other order.
+  /// A bit for each pattern node whose operands are tried in the other order. The
+  /// rule check refuses patterns with more than 32 nodes.
   unsigned Swaps = 0;
   SmallVector<Node, 4> Values;
   SmallVector<int64_t, 2> Constants;

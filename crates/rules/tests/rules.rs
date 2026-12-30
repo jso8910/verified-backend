@@ -293,8 +293,9 @@ fn deep_expressions_are_refused() {
         result.is_err_and(|error| error.contains("at most 500 are allowed"))
     };
     assert!(is_too_long(check(&nested(200_000), "1")));
-    // The deepest ones that are allowed.
-    assert!(!is_too_long(check(&nested(124), "1")));
+    // The deepest ones that are allowed. A pattern has another limit.
+    let text = format!("rewrite deep\n (xor $a $b)\n {}", nested(124));
+    fails(toymin(), &text, "for ");
     for (condition, most) in conditions.iter().zip([249, 498, 249, 99]) {
         assert!(is_too_long(check("(xor $a $b)", &condition(200_000))));
         assert!(!is_too_long(check("(xor $a $b)", &condition(most))));
@@ -385,6 +386,37 @@ fn refused_before_any_test() {
             reason,
         );
     }
+}
+
+/// The compiler has a bit for each node of a pattern.
+#[test]
+fn patterns_have_a_limited_size() {
+    // `xor` has two operands, so this has an odd number of nodes.
+    let pattern = |xors: usize| format!("{}$a{}", "(xor ".repeat(xors), " $b)".repeat(xors));
+    let steps = |xors: usize, abs: bool| {
+        let from = |index: usize| match index {
+            0 => "$a".to_owned(),
+            _ => format!("$t{index}"),
+        };
+        let step = |index| format!(" XOR rd=$t{} ra={} rb=$b\n", index + 1, from(index));
+        let all: String = (0..xors).map(step).collect();
+        // 1 if the number is negative, for the lowest bit of the absolute value.
+        let last = from(xors);
+        match abs {
+            false => format!("{all} MOV rd=$dst ra={last}"),
+            true => format!(
+                "{all} SRAI rd=$s ra={last} shamt=31\n XOR rd=$x ra={last} rb=$s\n SUB rd=$dst ra=$x rb=$s"
+            ),
+        }
+    };
+    let select = |pattern: &str, steps: &str| format!("select large\n {pattern}\n{steps}");
+    let largest = format!("(abs {})", pattern(15));
+    passes(toymin(), &select(&largest, &steps(15, true)));
+    let reason = "the pattern has 33 parts, and at most 32 are allowed";
+    fails(toymin(), &select(&pattern(16), &steps(16, false)), reason);
+    let rewrite = |pattern: &str| format!("rewrite large\n {pattern}\n (copy $a)");
+    fails(toymin(), &rewrite(&pattern(16)), reason);
+    fails(toymin(), &rewrite(&pattern(17)), "the pattern has 35 parts");
 }
 
 /// Branches become instructions only after the words near the code have got their
