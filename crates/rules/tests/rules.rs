@@ -965,9 +965,10 @@ fn registers_that_must_differ() {
     // The work list says so before anyone writes a rule with it.
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let list = WorkList::new(&model, &RuleSet::parse(&model, "").unwrap()).unwrap();
-    let [add] = &list.instructions[..] else {
-        panic!("{:?}", list.instructions);
-    };
+    // The others are jumps to a register.
+    let names: Vec<_> = list.instructions.iter().map(|i| &*i.name).collect();
+    assert_eq!(names, ["ADD", "JR", "CALLR"]);
+    let add = &list.instructions[0];
     assert_eq!((add.name.as_str(), add.is_usable), ("ADD", false));
     assert!(add.reason.contains("for `ra` and `rb`"), "{}", add.reason);
     fails(
