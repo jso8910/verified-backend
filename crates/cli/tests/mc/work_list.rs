@@ -323,9 +323,10 @@ fn selected(output: &str) -> Vec<Option<BTreeSet<String>>> {
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let set = rules::read(isa, model);
-    let compiler = Compiler::new(model, &set).unwrap();
+    let new_compiler = || Compiler::new(model, &set).unwrap();
+    let compiler = new_compiler();
     let is_used = vec![true; set.rules.len()];
-    let ask = |tree: &Tree, constants| {
+    let ask = |compiler: &Compiler, tree: &Tree, constants| {
         let free = Free::New {
             is_allocated: false,
         };
@@ -341,7 +342,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         operation.has_value()
             && !is_apart
             && (*operation == Operation::Select || {
-                let answer = ask(&Tree::operation(*operation, registers), 0);
+                let answer = ask(&compiler, &Tree::operation(*operation, registers), 0);
                 answer.unwrap().failed.is_empty()
             })
     };
@@ -355,6 +356,9 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let mut cases = vec![];
     let roots = roots.cycle().take(TREES).map(Some);
     for root in roots.chain([None; SHARED]) {
+        // Each one keeps all its questions to the solver, and those of ARM are large. One
+        // for all trees needed 3 GB.
+        let compiler = new_compiler();
         trees.constants = 0;
         let depth = trees.rng.random_range(0..3);
         let tree = match root {
@@ -362,7 +366,8 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             None => trees.shared(),
         };
         let count = trees.constants;
-        let general = ask(&tree, count).unwrap_or_else(|error| panic!("{tree:?}: {error}"));
+        let general =
+            ask(&compiler, &tree, count).unwrap_or_else(|error| panic!("{tree:?}: {error}"));
         assert!(general.undecided.is_empty(), "{tree:?}");
         let bad = general.failed.iter().take(2).cloned();
         let mut examples: Vec<_> = bad.map(|example| (example, true)).collect();
@@ -377,7 +382,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         }
         for (constants, is_bad) in examples {
             let tree = known(&tree, &constants);
-            let answer = ask(&tree, 0).unwrap();
+            let answer = ask(&compiler, &tree, 0).unwrap();
             let fails = !answer.failed.is_empty();
             assert!(fails || !is_bad, "{tree:?}");
             assert!(!fails || !general.failed.is_empty(), "{tree:?}");
