@@ -30,7 +30,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
 | Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built, except for finding out what an ISA can do |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
-| LLM harnesses | `crates/harness`, `crates/server`, `prompts` | [Harnesses](harnesses.md) | The state of a run, most tools, the MCP server and the prompts of the selection harness. Nothing starts agents yet. |
+| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The state of a run, most tools, the MCP server, the prompts and the runner of the selection harness. No command starts the runner yet. |
 | Instruction costs | `isa-spec`, `crates/sim` | [Instruction costs](instruction-costs.md) | Tables and simulator built. Rules do not use them yet. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |

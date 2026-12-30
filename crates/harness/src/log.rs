@@ -6,6 +6,8 @@ use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
+    iter::Sum,
+    ops::Add,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -89,6 +91,144 @@ pub enum Event {
         /// changes them.
         refused: BTreeSet<Reason>,
     },
+    /// Only the program that starts the agents writes and reads this. No tool shows it.
+    Runner(RunnerEvent),
+}
+
+/// What the program that starts the agents has done. It continues from these lines.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunnerEvent {
+    /// It started or continued. All of this stays the same during a run.
+    Began {
+        /// Of Claude Code.
+        version: String,
+        model: String,
+        /// How long the cache of an agent lasts: `5m` or `1h`.
+        cache: String,
+        /// The names of the environment variables that agents get, without their values.
+        variables: Vec<String>,
+    },
+    /// Each group of entries goes to one agent. The second round has what the first one
+    /// did not solve.
+    Round {
+        round: usize,
+        groups: Vec<Vec<String>>,
+    },
+    /// A new agent for a group, and everything that it gets to read at the start.
+    Agent {
+        agent: String,
+        round: usize,
+        group: usize,
+        system: String,
+        first_message: String,
+        tools: String,
+    },
+    /// A process of Claude Code started for this agent. A session that continues can get
+    /// a new ID.
+    Session { agent: String, session: String },
+    /// A message of Claude Code, word for word. Partial ones are left out, and so are the
+    /// results of tools, because the log has the answers already.
+    Message { agent: String, message: Value },
+    /// The tokens of an agent until now.
+    Tokens { agent: String, count: Count },
+    /// At the end of a process: its tokens according to its answers, and according to its
+    /// last message, which includes helper requests.
+    Compared {
+        agent: String,
+        counted: Tokens,
+        reported: Tokens,
+        /// Otherwise, the last message has less than its answers, and is ignored.
+        is_possible: bool,
+    },
+    /// The agent sent nothing to the LLM for more than 5 minutes.
+    Wait {
+        agent: String,
+        milliseconds: u64,
+        /// The tokens that were written to the cache again after that, and that a cache
+        /// of 1 hour would still have had.
+        again: u64,
+    },
+    /// The agent gets no more calls, because its conversation is too long. The next agent
+    /// for the group gets the note.
+    Replaced { agent: String, note: Option<String> },
+    /// The process of this agent crashed or was stuck.
+    Failed { agent: String, reason: String },
+    /// The session of this agent cannot be continued.
+    Lost { agent: String, reason: String },
+    /// No agent works on this group in this round any more.
+    GroupEnded {
+        round: usize,
+        group: usize,
+        reason: String,
+    },
+    /// All agents wait for a rate limit until then, in milliseconds since 1970.
+    Paused {
+        until: u64,
+        /// Nobody said when the limit ends. One agent tries again first.
+        is_guess: bool,
+    },
+    /// The wait is over.
+    Unpaused,
+    /// All agents were stopped before their work was done.
+    Stopped { reason: String },
+    /// No agent starts any more. What remains is to end the run.
+    Finishing,
+}
+
+/// What is known about the tokens of an agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Count {
+    pub total: Tokens,
+    /// What Claude Code said about the whole session when a process last ended.
+    pub reported: Tokens,
+    /// When the last answer began, in milliseconds since 1970.
+    pub answered_at: u64,
+    /// What the cache had after that answer.
+    pub cached: u64,
+}
+
+/// Numbers of tokens, by what they cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    /// New input that is not written to the cache.
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    /// Written to the cache, which keeps it for 5 minutes.
+    pub cache_write_5_minutes: u64,
+    pub cache_write_1_hour: u64,
+}
+
+impl Tokens {
+    pub fn cache_write(&self) -> u64 {
+        self.cache_write_5_minutes + self.cache_write_1_hour
+    }
+
+    /// Combines each number with the same one of `other`.
+    pub fn zip(self, other: Self, combine: impl Fn(u64, u64) -> u64) -> Self {
+        Self {
+            input: combine(self.input, other.input),
+            output: combine(self.output, other.output),
+            cache_read: combine(self.cache_read, other.cache_read),
+            cache_write_5_minutes: combine(self.cache_write_5_minutes, other.cache_write_5_minutes),
+            cache_write_1_hour: combine(self.cache_write_1_hour, other.cache_write_1_hour),
+        }
+    }
+}
+
+impl Add for Tokens {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        self.zip(other, u64::saturating_add)
+    }
+}
+
+impl Sum for Tokens {
+    fn sum<I: Iterator<Item = Self>>(all: I) -> Self {
+        all.fold(Self::default(), Add::add)
+    }
 }
 
 /// Why `submit_rule` or `remove_rule` changed nothing. The answer says it in words, and
