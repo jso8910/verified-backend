@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use isa_spec::{
-    claim::Example,
+    claim::{Example, Reason, Unknown},
     evaluator::{Fault, ReadState, evaluate_with_endianness},
     instruction_semantics::{Expr, bool_const, constant, equal, extract},
     isa_specification::ArchitecturalRegister,
@@ -14,7 +14,7 @@ use model::{
     conditions::{all, any, both, choose, either, negate},
     lost_access,
     places::{is_multiple, number, same_number, selector},
-    sequence::{Requirement, RequirementKind, Semantics, Sequence, Verdict, with_limit},
+    sequence::{NoVerdict, Requirement, RequirementKind, Semantics, Sequence, Verdict, with_limit},
 };
 use rules::{
     Action, Node, Rule,
@@ -25,6 +25,7 @@ use rules::{
 };
 
 use crate::{
+    Open,
     division::{self, Fact},
     method::Budget,
 };
@@ -32,7 +33,7 @@ use crate::{
 /// Why a rule is not proved.
 pub enum Failure {
     Wrong(String),
-    Unknown(String),
+    Unknown(Open),
     Unsupported(String),
     Error(String),
 }
@@ -194,11 +195,16 @@ impl<'q> Question<'q> {
                     &|claim| budget.whole_numbers(claim),
                 )
             });
-            verdict.map_err(Failure::Error)
+            verdict.map_err(|error| {
+                Failure::Error(match error {
+                    // Usually found here, before the rule runs with the example.
+                    NoVerdict::NothingWrong(text) => nothing_wrong(&text),
+                    NoVerdict::Error(text) => text,
+                })
+            })
         };
         let unknown = |requirement: Option<(usize, Requirement)>, reason| {
-            let reason = with_limit(reason, budget.limit);
-            Failure::Unknown(match requirement {
+            let place = match requirement {
                 Some((
                     _,
                     Requirement {
@@ -206,9 +212,15 @@ impl<'q> Question<'q> {
                     },
                 )) => {
                     let instruction = instruction + 1;
-                    format!("{reason} (requirement {kind:?} of instruction {instruction})")
+                    format!(" (requirement {kind:?} of instruction {instruction})")
                 }
-                None => format!("{reason}"),
+                None => String::new(),
+            };
+            let for_agents = without_limit(&reason);
+            let reason = with_limit(reason, budget.limit);
+            Failure::Unknown(Open {
+                reason: format!("{reason}{place}"),
+                for_agents: format!("{for_agents}{place}"),
             })
         };
         let never = || Failure::Error(crate::NEVER.into());
@@ -282,14 +294,37 @@ impl<'q> Question<'q> {
                 Err(error) => Failure::Error(format!(
                     "the evaluator cannot run a counterexample: {error}"
                 )),
-                Ok(None) => Failure::Error(format!(
-                    "the prover has a mistake: the evaluator finds nothing wrong for its \
-                     counterexample {case:?}"
-                )),
+                Ok(None) => {
+                    let mut case = case;
+                    case.before.registers.retain(|_, value| value.value != 0);
+                    Failure::Error(nothing_wrong(&format!(
+                        "{case:?}. Every other register is 0"
+                    )))
+                }
             },
             Err(error) => Failure::Error(format!("the counterexample has no value: {error}")),
         }
     }
+}
+
+/// The error if the evaluator finds nothing wrong for the solver's own example.
+fn nothing_wrong(example: &str) -> String {
+    crate::contradicts(
+        "the solver calls the rule wrong, but the evaluator finds nothing wrong for the solver's \
+         own example",
+        &format!("The example: {example}"),
+    )
+}
+
+/// What is open, without the time limit. The solver's own words are left out too, because
+/// they can show whether it got whole numbers.
+fn without_limit(open: &Unknown) -> String {
+    let (Unknown::Conclusion(reason) | Unknown::Assumptions(reason)) = open;
+    let why = match reason {
+        Reason::TimeLimit(_) => "the time was not enough",
+        Reason::Solver(_) => "the solver gave up",
+    };
+    open.to_string().replace(&reason.to_string(), why)
 }
 
 impl Source for Question<'_> {
@@ -443,4 +478,79 @@ pub fn chosen_register(
             let is_this = same_number(selector, &number(*register));
             choose(is_this, constant((*raw).into(), width), rest)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use rules::RuleSet;
+
+    use super::*;
+
+    #[test]
+    fn agents_hear_what_is_open_without_the_limit() {
+        for (reason, why) in [
+            (
+                Reason::TimeLimit(Duration::from_millis(1500)),
+                "the time was not enough",
+            ),
+            // Only whole numbers have a theory of arithmetic.
+            (
+                Reason::Solver("(incomplete (theory arithmetic))".into()),
+                "the solver gave up",
+            ),
+        ] {
+            for (open, what) in [
+                (Unknown::Conclusion(reason.clone()), "claim holds: "),
+                (Unknown::Assumptions(reason), "contradict each other: "),
+            ] {
+                let text = without_limit(&open);
+                assert!(text.ends_with(&format!("{what}{why}")), "{text}");
+            }
+        }
+    }
+
+    /// The rule is right, and the claim about it is wrong on purpose. So the solver has an
+    /// example that shows nothing, as after a mistake in the prover.
+    #[test]
+    fn an_example_that_shows_nothing_is_a_contradiction() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        for (text, is_wrong) in [
+            ("rewrite right\n  (sub $a #c)\n  (add $a #(-c))", false),
+            ("rewrite wrong\n  (sub $a #c)\n  (add $a #c)", true),
+            // It does not apply to the example.
+            (
+                "rewrite never\n  (sub $a #c)\n  if c == 7\n  (add $a #c)",
+                false,
+            ),
+        ] {
+            let rule = RuleSet::parse(&model, text).unwrap().rules.remove(0);
+            let semantics = Semantics::new(&model);
+            let mut question = Question::new(&model, &semantics, &rule).ok().unwrap();
+            let value = question.unknown(32);
+            question.values.insert("a".into(), value);
+            question.assumptions.clear();
+            let is_five = equal(question.constants["c"].clone(), constant(5, 32));
+            question.assume(is_five);
+            let budget = Budget::new(None, Duration::from_secs(60));
+            let answer = question.show(
+                None,
+                vec![bool_const(false)],
+                &bool_const(true),
+                &budget,
+                |calculate| question.case(calculate),
+            );
+            match answer {
+                Err(Failure::Wrong(example)) => assert!(is_wrong, "{text}: {example}"),
+                Err(Failure::Error(error)) => {
+                    assert!(!is_wrong && crate::is_contradiction(&error), "{error}");
+                    assert!(error.contains("The example: "), "{error}");
+                    assert!(error.contains(r#"constants: {"c": 5}"#), "{error}");
+                }
+                _ => panic!("{text}: there must be an example"),
+            }
+        }
+    }
 }

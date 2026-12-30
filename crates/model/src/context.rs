@@ -30,12 +30,23 @@ pub const QUESTION_LIMIT: Duration = Duration::from_secs(60);
 /// How much of an expression an error shows. Some would fill many pages.
 const SHOWN: usize = 2000;
 
+/// How [`no_answer`] names the limit.
+fn after(limit: Duration) -> String {
+    format!(" after {} seconds", limit.as_secs_f64())
+}
+
+/// An error of [`no_answer`] without the limit, for an LLM that must not see any time.
+/// Every other error stays the same.
+pub fn hide_limit(error: &str, limit: Duration) -> String {
+    error.replacen(&after(limit), "", 1)
+}
+
 /// The error for a question to the solver that has no answer.
 pub fn no_answer(isa: &str, reason: &Reason, question: &str, expression: &Expr) -> String {
     let why = match reason {
         Reason::TimeLimit(limit) => format!(
-            "the solver has no answer, because the time for one question ran out after {} seconds",
-            limit.as_secs_f64()
+            "the solver has no answer, because the time for one question ran out{}",
+            after(*limit)
         ),
         reason => format!("the solver has no answer: {reason}"),
     };
@@ -485,6 +496,11 @@ mod tests {
         let start = "or1k: the solver has no answer, because the time for one question ran out \
              after 0.02 seconds. The question was whether this always holds for `l.mul`: Not(";
         assert!(error.starts_with(start), "{error}");
+        let hidden = hide_limit(&error, Duration::from_millis(20));
+        assert!(
+            hidden.contains("ran out. The question was whether"),
+            "{hidden}"
+        );
         let other = no_answer("or1k", &Reason::Solver("incomplete".into()), "it", &claim);
         assert!(!other.contains("time"), "{other}");
         assert!(other.contains("incomplete"), "{other}");

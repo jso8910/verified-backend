@@ -4,32 +4,42 @@
 //! - [`Job`] starts or continues a run, until its work is done or its budget is used up.
 //! - `swarm` decides what each agent does next.
 //! - `process` starts and stops one process, and [`messages`] reads what it prints.
+//! - `usage` knows the answer of Claude Code about the limits of the account.
 //! - [`tokens`] counts, and `progress` is everything that the log says about the agents.
 //!
 //! `docs/harnesses.md` describes the design.
 use std::{
     collections::BTreeSet,
+    io::{PipeReader, Read, pipe},
     path::{Path, PathBuf},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
     time::Duration,
 };
 
 use harness::{
     Run,
-    log::{RunnerEvent, Tokens},
+    log::{RunnerEvent, RunnerSettings, Tokens},
 };
 use model::TargetModel;
 use rules::work_list::{State, WorkList};
+use serde_json::json;
 use server::serve;
 
 pub mod models;
 mod progress;
 mod report;
 mod swarm;
+mod usage;
 
 pub mod messages;
 pub mod process;
 pub mod tokens;
 
+pub use process::Effort;
 use process::{CacheTime, Files};
 use progress::{Began, Progress};
 use swarm::{Stop, Swarm};
@@ -43,6 +53,7 @@ pub struct Settings {
     pub version: String,
     /// The full name.
     pub model: String,
+    pub effort: Effort,
     pub weights: Weights,
     /// 5 minutes, unless measurements show that an hour is cheaper.
     pub cache: CacheTime,
@@ -50,10 +61,10 @@ pub struct Settings {
     pub budget: f64,
     /// Weighted tokens for each entry. A group has the limits of its entries together.
     pub entry_limit: f64,
-    /// A second limit for each process, which Claude Code itself keeps
-    /// (`--max-budget-usd`). It still works if the runner counts wrongly. Which value is
-    /// right for a real run is not decided.
-    pub process_dollars: Option<f64>,
+    /// The price of a million weighted tokens. Each process gets the budget of the whole run
+    /// in dollars, as a second limit that Claude Code itself keeps (`--max-budget-usd`). It
+    /// still works if the runner counts wrongly.
+    pub dollars_for_a_million: f64,
     /// How many agents work at once.
     pub agents: usize,
     /// If there is none, Claude Code shortens long conversations by itself.
@@ -62,6 +73,12 @@ pub struct Settings {
     pub retry_after: Duration,
     /// And after this time without success, the run stops. It can be continued.
     pub give_up_after: Duration,
+    /// An agent without a message or a running tool for this long is stuck.
+    pub stuck_after: Duration,
+    /// The number of failed attempts allowed for each group in a round.
+    pub attempts: usize,
+    /// How long an interrupted process has to stop by itself.
+    pub stop_time: Duration,
     pub open: Open,
 }
 
@@ -70,12 +87,6 @@ pub struct Settings {
 pub struct Open {
     /// The highest number of entries in a group.
     pub group_size: usize,
-    /// An agent without a message and without a running call for this time is stuck.
-    pub stuck_after: Duration,
-    /// After so many crashed or stuck processes, the entries of a group are unsolved.
-    pub attempts: usize,
-    /// How long a process may take to end by itself before it is killed.
-    pub stop_time: Duration,
 }
 
 impl Settings {
@@ -85,6 +96,7 @@ impl Settings {
         program: PathBuf,
         version: &str,
         model: &str,
+        effort: Effort,
         budget: f64,
         entry_limit: f64,
         open: Open,
@@ -94,27 +106,155 @@ impl Settings {
             program,
             version: version.into(),
             model: model.into(),
+            effort,
             weights: known.weights,
             cache: CacheTime::FiveMinutes,
             budget,
             entry_limit,
-            process_dollars: None,
+            dollars_for_a_million: known.dollars_for_a_million,
             agents: 4,
             conversation: known.conversation,
             retry_after: Duration::from_secs(15 * 60),
             give_up_after: Duration::from_secs(6 * 60 * 60),
+            stuck_after: Duration::from_secs(5 * 60),
+            attempts: 2,
+            stop_time: Duration::from_secs(60),
             open,
         })
+    }
+
+    fn snapshot(
+        &self,
+        budget: f64,
+        previous_budget: Option<f64>,
+        harness: &harness::Settings,
+        entries: &Option<Vec<String>>,
+    ) -> RunnerEvent {
+        RunnerEvent::Began {
+            version: self.version.clone(),
+            model: self.model.clone(),
+            cache: self.cache.name().into(),
+            variables: process::environment(self.cache)
+                .into_keys()
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect(),
+            settings: Some(RunnerSettings {
+                budget,
+                previous_budget,
+                options: json!({
+                    "effort": self.effort,
+                    "weights": self.weights,
+                    "entry_limit": self.entry_limit,
+                    "dollars_for_a_million": self.dollars_for_a_million,
+                    "agents": self.agents,
+                    "conversation": self.conversation,
+                    "retry_after": self.retry_after,
+                    "give_up_after": self.give_up_after,
+                    "group_size": self.open.group_size,
+                    "stuck_after": self.stuck_after,
+                    "attempts": self.attempts,
+                    "stop_time": self.stop_time,
+                    "harness": harness,
+                    "entries": entries,
+                }),
+            }),
+        }
     }
 }
 
 /// When another agent continues, in tokens that the LLM reads.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Conversation {
     /// The agent writes a note for the next one.
     pub note_at: u64,
     /// There is no room for a note.
     pub end_at: u64,
+}
+
+/// What a shell reports for a program that SIGINT ended.
+const INTERRUPTED: i32 = 130;
+
+/// A nonblocking pipe counts each SIGINT the system delivers, including two between polls.
+#[derive(Default)]
+struct Interrupts {
+    received: Option<Mutex<(PipeReader, usize)>>,
+    handler: Option<signal_hook::SigId>,
+    /// Then the log does not have all of their tokens yet.
+    agents_work: AtomicBool,
+}
+
+impl Interrupts {
+    fn listen() -> Result<Self, String> {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+
+        let error = |why| format!("cannot catch Ctrl-C: {why}");
+        let (reader, writer) = pipe().map_err(error)?;
+        fcntl(&reader, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).map_err(|why| error(why.into()))?;
+        let handler = signal_hook::low_level::pipe::register(signal_hook::consts::SIGINT, writer)
+            .map_err(error)?;
+        prover::leave_interrupts_to_the_program();
+        Ok(Self {
+            received: Some(Mutex::new((reader, 0))),
+            handler: Some(handler),
+            agents_work: AtomicBool::new(false),
+        })
+    }
+
+    /// On the second Ctrl-C, ends this program in the middle of `act`, for example during a
+    /// proof. If agents work, they are killed first, and their tokens go into the log. The
+    /// solver is a library, so it ends with the program.
+    ///
+    /// The run can go on, as after SIGKILL: the log is complete after each line.
+    fn end_at_second<T>(&self, act: impl FnOnce() -> T) -> T {
+        let is_done = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                while !is_done.load(Ordering::SeqCst) {
+                    // In this order, because no agent starts after the first Ctrl-C.
+                    if self.count() >= 2 && !self.agents_work.load(Ordering::SeqCst) {
+                        eprintln!("stopped by a second Ctrl-C. Use --continue to resume the run");
+                        // Destructors would wait for the proof.
+                        signal_hook::low_level::exit(INTERRUPTED);
+                    }
+                    thread::sleep(swarm::TICK);
+                }
+            });
+            let _done = SetAtEnd(&is_done, true);
+            act()
+        })
+    }
+
+    fn count(&self) -> usize {
+        let Some(received) = &self.received else {
+            return 0;
+        };
+        let mut received = received.lock().unwrap_or_else(PoisonError::into_inner);
+        let (reader, count) = &mut *received;
+        let mut bytes = [0; 2];
+        if *count < 2
+            && let Ok(read) = reader.read(&mut bytes)
+        {
+            *count += read;
+        }
+        *count
+    }
+}
+
+/// Sets this value at the end of its scope, also after a panic.
+struct SetAtEnd<'a>(&'a AtomicBool, bool);
+
+impl Drop for SetAtEnd<'_> {
+    fn drop(&mut self) {
+        self.0.store(self.1, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Interrupts {
+    fn drop(&mut self) {
+        if let Some(handler) = self.handler {
+            signal_hook::low_level::unregister(handler);
+        }
+    }
 }
 
 /// A run and everything that it needs.
@@ -137,6 +277,7 @@ pub struct Job<'a> {
 pub struct Outcome {
     /// Otherwise, agents worked on all groups.
     pub is_budget_used: bool,
+    pub budget_raises: Vec<(f64, f64)>,
     /// Why the compiler would fail with these rules.
     pub missing: Vec<String>,
     /// The open entries that agents gave up, with the reason.
@@ -169,94 +310,159 @@ fn covered(list: &WorkList) -> BTreeSet<&str> {
 }
 
 impl<'a> Job<'a> {
-    /// Starts a run, and returns when it is finished. After an error, it can be continued.
+    /// Starts a run, and returns when it is finished or its budget is used up.
     pub fn start(&self) -> Result<Outcome, String> {
-        self.check_version(None)?;
-        let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
-        self.finish(run)
+        let interrupts = Interrupts::listen()?;
+        interrupts.end_at_second(|| {
+            self.check_client()?;
+            self.check_usage(&interrupts)?;
+            let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
+            self.finish(run, self.settings.budget, None, &interrupts)
+        })
     }
 
     /// Continues a run that was stopped or killed.
     pub fn resume(&self) -> Result<Outcome, String> {
-        let run = self.resume_run()?;
-        let progress = Progress::new(&run.runner_events()?);
-        self.check_version(progress.began)?;
-        self.finish(run)
+        self.resume_with_budget(None)
+    }
+
+    /// A larger budget must be given explicitly by the designer.
+    pub fn resume_with_budget(&self, raise_to: Option<f64>) -> Result<Outcome, String> {
+        let interrupts = Interrupts::listen()?;
+        interrupts.end_at_second(|| {
+            self.check_client()?;
+            self.check_usage(&interrupts)?;
+            let run = self.resume_run()?;
+            let progress = Progress::new(&run.runner_events()?);
+            self.check_compatibility(progress.began.as_ref())?;
+            let (budget, previous) = progress.budget_for_resume(self.settings.budget, raise_to)?;
+            self.finish(run, budget, previous, &interrupts)
+        })
+    }
+
+    fn check_usage(&self, interrupts: &Interrupts) -> Result<(), String> {
+        let Settings { program, cache, .. } = &self.settings;
+        process::check_usage(program, *cache, process::USAGE_TIME, || {
+            interrupts.count() > 0
+        })
     }
 
     fn resume_run(&self) -> Result<Run<'a>, String> {
         Run::resume(self.model, self.logs, self.name, self.harness.clone())
     }
 
-    /// Results of different versions or models cannot be compared.
-    fn check_version(&self, before: Option<Began>) -> Result<(), String> {
+    fn check_client(&self) -> Result<(), String> {
         let Settings {
             program,
             version,
-            model,
             cache,
             ..
         } = &self.settings;
         process::check_setpriv()?;
-        let installed = process::version(program)?;
+        let installed = process::version(program, *cache)?;
         if installed != *version {
             return Err(format!(
                 "{} is version {installed} of Claude Code, and not {version}",
                 program.display()
             ));
         }
+        Ok(())
+    }
+
+    /// Results of different versions, models or effort levels cannot be compared. An old log
+    /// without the effort could have any.
+    fn check_compatibility(&self, before: Option<&Began>) -> Result<(), String> {
+        let Settings {
+            version,
+            model,
+            cache,
+            effort,
+            ..
+        } = &self.settings;
         let now = Began {
             version: version.clone(),
             model: model.clone(),
             cache: cache.name().into(),
+            effort: Some(effort.name().into()),
         };
         match before {
-            Some(before) if before != now => Err(format!(
+            Some(before) if before != &now => Err(format!(
                 "the run started with {before:?}, and cannot continue with {now:?}"
             )),
             _ => Ok(()),
         }
     }
 
-    fn finish(&self, run: Run<'a>) -> Result<Outcome, String> {
-        self.finish_with(run, |run| self.work(run))
+    fn finish(
+        &self,
+        run: Run<'a>,
+        budget: f64,
+        previous_budget: Option<f64>,
+        interrupts: &Interrupts,
+    ) -> Result<Outcome, String> {
+        let entries = self.entries(&run)?;
+        let snapshot = |run: &Run, previous_budget| {
+            run.record_runner(self.settings.snapshot(
+                budget,
+                previous_budget,
+                &self.harness,
+                &self.entries,
+            ))
+        };
+        snapshot(&run, previous_budget)?;
+        self.finish_with(run, |run, is_retry| {
+            if is_retry {
+                self.check_usage(interrupts)?;
+                snapshot(run, None)?;
+            }
+            self.work(run, budget, &entries, interrupts)
+        })
     }
 
     /// `work` is another one only in a test.
     fn finish_with(
         &self,
         mut run: Run<'a>,
-        work: impl Fn(&Run) -> Result<Result<(), Stop>, String>,
+        work: impl Fn(&Run, bool) -> Result<Result<(), Stop>, String>,
     ) -> Result<Outcome, String> {
         let weights = &self.settings.weights;
-        let is_budget_used = loop {
+        let mut is_retry = false;
+        let (is_budget_used, missing) = loop {
             let progress = Progress::new(&run.runner_events()?);
             let before = weights.of(progress.tokens(|_| true));
-            // The rules may be fixed already. A larger budget does not change that.
             if let Some(is_budget_used) = progress.finishing {
-                break is_budget_used;
+                break (is_budget_used, run.finish(self.rules)?);
             }
-            match work(&run)? {
-                Ok(()) => break false,
-                // Whether such a run may go on later with a larger budget is not decided.
-                // Now it ends here, so it cannot.
-                Err(Stop::BudgetUsed) => break true,
+            if progress.budget_stopped {
+                break (true, run.write_unfinished(self.rules)?);
+            }
+            match work(&run, is_retry)? {
+                Ok(()) => {
+                    run.record_runner(RunnerEvent::Finishing {
+                        is_budget_used: false,
+                    })?;
+                    break (false, run.finish(self.rules)?);
+                }
+                Err(Stop::BudgetUsed) => {
+                    break (true, run.write_unfinished(self.rules)?);
+                }
+                Err(Stop::Interrupted) => {
+                    return Err("stopped by Ctrl-C. Use --continue to resume the run".into());
+                }
                 Err(Stop::Everyone(reason)) => return Err(reason),
                 Err(Stop::Run(reason)) => {
-                    // A tool crashed, for example. The log is still right, and has all
+                    // A tool crashed, for example. The log stays right and has all
                     // tokens. It must be closed before it is opened again.
                     drop(run);
                     run = self.resume_run()?;
-                    // Otherwise, it could go on like this forever.
                     let progress = Progress::new(&run.runner_events()?);
                     if weights.of(progress.tokens(|_| true)) <= before {
                         return Err(reason);
                     }
+                    is_retry = true;
                 }
             }
         };
-        run.record_runner(RunnerEvent::Finishing { is_budget_used })?;
-        let missing = run.finish(self.rules)?;
         let progress = Progress::new(&run.runner_events()?);
         let list = run.work_list()?;
         let second = progress.rounds.get(1).map(|groups| groups.concat());
@@ -268,6 +474,7 @@ impl<'a> Job<'a> {
         let tokens = progress.tokens(|_| true);
         Ok(Outcome {
             is_budget_used,
+            budget_raises: progress.budget_raises.clone(),
             missing,
             given_up,
             tokens,
@@ -283,26 +490,40 @@ impl<'a> Job<'a> {
         })
     }
 
-    /// Lets the agents work. All of them and all of their calls have ended afterwards.
-    fn work(&self, run: &Run) -> Result<Result<(), Stop>, String> {
+    fn entries(&self, run: &Run) -> Result<Vec<String>, String> {
         let list = run.work_list()?;
-        let entries: Vec<_> = match &self.entries {
+        match &self.entries {
             Some(entries) => {
                 // Otherwise, nobody would work on it, and the run would end all the same.
                 let is_known = |name: &&String| list.entries.iter().any(|e| e.name == **name);
                 if let Some(name) = entries.iter().find(|name| !is_known(name)) {
                     return Err(format!("the work list has no entry named {name}"));
                 }
-                entries.clone()
+                Ok(entries.clone())
             }
-            None => list.errors().map(|entry| entry.name.clone()).collect(),
-        };
+            None => Ok(list.errors().map(|entry| entry.name.clone()).collect()),
+        }
+    }
+
+    /// All agents and their calls have ended afterwards.
+    fn work(
+        &self,
+        run: &Run,
+        budget: f64,
+        entries: &[String],
+        interrupts: &Interrupts,
+    ) -> Result<Result<(), Stop>, String> {
         // Agents run in another folder, so relative paths would be wrong for them.
         let folder = self.logs.join(self.name).canonicalize();
         let folder = folder.map_err(|error| format!("{}: {error}", self.logs.display()))?;
         let files = Files::new(&folder)?;
         serve(run, |server| {
-            Ok(Swarm::new(run, server, &self.settings, &files)?.work(&entries))
+            let swarm = Swarm::new(run, server, &self.settings, budget, interrupts, &files)?;
+            interrupts.agents_work.store(true, Ordering::SeqCst);
+            let _done = SetAtEnd(&interrupts.agents_work, false);
+            let result = swarm.work(entries);
+            files.remove();
+            Ok(result)
         })?
     }
 }
@@ -361,6 +582,7 @@ mod tests {
                 program: "/missing/claude".into(),
                 version: "1".into(),
                 model: "a-model".into(),
+                effort: Effort::Medium,
                 weights: Weights {
                     input: each,
                     output: each,
@@ -371,17 +593,15 @@ mod tests {
                 cache: CacheTime::FiveMinutes,
                 budget: 100.0,
                 entry_limit: 10.0,
-                process_dollars: None,
+                dollars_for_a_million: 0.1,
                 agents: 1,
                 conversation: None,
                 retry_after: LONG,
                 give_up_after: LONG,
-                open: Open {
-                    group_size: 1,
-                    stuck_after: LONG,
-                    attempts: 2,
-                    stop_time: LONG,
-                },
+                stuck_after: LONG,
+                attempts: 2,
+                stop_time: LONG,
+                open: Open { group_size: 1 },
             },
             entries: None,
         })
@@ -425,7 +645,7 @@ mod tests {
         let crashed = || Ok(Err(Stop::Run("a tool crashed".into())));
         with_job("continues", |job| {
             let times = Cell::new(0);
-            let outcome = job.finish_with(new_run(job), |run| {
+            let outcome = job.finish_with(new_run(job), |run, _| {
                 times.set(times.get() + 1);
                 use_tokens(run, times.get());
                 match times.get() {
@@ -437,7 +657,7 @@ mod tests {
         });
         with_job("no_progress", |job| {
             let times = Cell::new(0);
-            let outcome = job.finish_with(new_run(job), |_| {
+            let outcome = job.finish_with(new_run(job), |_, _| {
                 times.set(times.get() + 1);
                 crashed()
             });
@@ -452,7 +672,7 @@ mod tests {
     fn a_run_with_a_contradiction_does_not_continue() {
         with_job("contradiction", |job| {
             let times = Cell::new(0);
-            let outcome = job.finish_with(new_run(job), |run| {
+            let outcome = job.finish_with(new_run(job), |run, _| {
                 times.set(times.get() + 1);
                 use_tokens(run, times.get());
                 let path = job.logs.join(job.name).join("log.jsonl");
@@ -480,7 +700,16 @@ mod tests {
             let run = new_run(job);
             let files = Files::new(&job.logs.join(job.name)).unwrap();
             let result = serve(&run, |server| {
-                let swarm = Swarm::new(&run, server, &job.settings, &files).unwrap();
+                let interrupts = Interrupts::default();
+                let swarm = Swarm::new(
+                    &run,
+                    server,
+                    &job.settings,
+                    job.settings.budget,
+                    &interrupts,
+                    &files,
+                )
+                .unwrap();
                 swarm.crash_in_a_thread()
             });
             let Err(Stop::Everyone(reason)) = result.unwrap() else {
@@ -522,10 +751,7 @@ mod tests {
             fs::write(steps.join("default.sh"), agent).unwrap();
             let settings = Settings {
                 program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/claude.sh").into(),
-                open: Open {
-                    stuck_after: Duration::from_secs(2),
-                    ..job.settings.open.clone()
-                },
+                stuck_after: Duration::from_secs(2),
                 ..job.settings.clone()
             };
             let files = Files::new(&job.logs.join(job.name).canonicalize().unwrap()).unwrap();
@@ -536,13 +762,22 @@ mod tests {
             };
             let wait = |_: &str, _: &str, _: &Value| {
                 fs::write(steps.join("started"), "").unwrap();
-                thread::sleep(settings.open.stuck_after + Duration::from_secs(1));
+                thread::sleep(settings.stuck_after + Duration::from_secs(1));
                 fs::write(steps.join("ending"), "").unwrap();
                 Ok("done".into())
             };
             let entry = run.work_list().unwrap().entries[0].name.clone();
             let result = serve_tools(vec![tool], wait, |server| {
-                let swarm = Swarm::new(&run, server, &settings, &files).unwrap();
+                let interrupts = Interrupts::default();
+                let swarm = Swarm::new(
+                    &run,
+                    server,
+                    &settings,
+                    settings.budget,
+                    &interrupts,
+                    &files,
+                )
+                .unwrap();
                 thread::scope(|scope| {
                     let work = scope.spawn(|| swarm.work(&[entry]));
                     // The key is complete when the agent has started.
@@ -563,6 +798,29 @@ mod tests {
             let failed = |event: &&RunnerEvent| matches!(event, RunnerEvent::Failed { .. });
             assert_eq!(events.iter().find(failed), None);
         });
+    }
+
+    #[test]
+    fn two_ctrl_c_signals_are_counted_before_a_worker_polls() {
+        const CHILD: &str = "VB_TEST_SIGNALS";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::two_ctrl_c_signals_are_counted_before_a_worker_polls",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+        let interrupts = Interrupts::listen().unwrap();
+        for _ in 0..2 {
+            signal_hook::low_level::raise(signal_hook::consts::SIGINT).unwrap();
+        }
+        assert_eq!(interrupts.count(), 2);
+        assert_eq!(interrupts.count(), 2);
     }
 
     #[test]

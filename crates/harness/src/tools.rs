@@ -114,7 +114,9 @@ pub fn descriptions() -> Vec<Description> {
         tool::<ReportProblemArguments>(
             "report_problem",
             "Tells the people who develop this tool about anything that gets in your way, also \
-             small things, and about ideas. Or gives up an entry. A report changes nothing by \
+             small things, and about ideas. Or gives up an entry, with the kind `giving_up`, or \
+             `too_many_values` if every rule for it needs more new values at once than a rule for \
+             stack frames can have. A report changes nothing by \
              itself, and nobody answers it. So go on with your work, except for an entry that you \
              gave up.",
         ),
@@ -206,7 +208,8 @@ pub struct RuleId {
 pub struct ReportProblemArguments {
     /// What the report is about.
     pub kind: ProblemKind,
-    /// The entry that it is about, by its exact name. Giving up needs one.
+    /// The entry that it is about, by its exact name. Giving up needs one, also
+    /// with `too_many_values`.
     #[serde(default)]
     pub entry: Option<String>,
     /// What is wrong, and what would help. For giving up, what you tried and why it
@@ -227,8 +230,19 @@ pub enum ProblemKind {
     /// work easier or faster, such as a missing filter, a missing tool or a clearer
     /// answer, even if nothing is broken.
     General,
-    /// The agent cannot solve an entry.
+    /// The agent cannot solve an entry, for any other reason than `too_many_values`.
     GivingUp,
+    /// The agent gives up an entry, because every rule for it would need more new values at
+    /// once than a rule for stack frames can have. Only for the section `frame`. The text
+    /// has the best rule and its values.
+    TooManyValues,
+}
+
+impl ProblemKind {
+    /// Whether the agent stops working on the entry, which it must name then.
+    pub fn gives_up(self) -> bool {
+        matches!(self, Self::GivingUp | Self::TooManyValues)
+    }
 }
 
 /// The answer of a tool.
@@ -373,6 +387,29 @@ mod tests {
 
     /// Claude Code cuts longer descriptions.
     const MOST_CHARACTERS: usize = 4096;
+
+    /// Every kind has a description, and two of them need an entry.
+    #[test]
+    fn describes_every_kind_of_report() {
+        let tools = descriptions();
+        let report = tools.last().unwrap();
+        let kinds = report.arguments["properties"]["kind"]["oneOf"].as_array();
+        let kinds: Vec<ProblemKind> = kinds
+            .unwrap()
+            .iter()
+            .map(|kind| {
+                assert!(kind["description"].is_string(), "{kind}");
+                serde_json::from_value(kind["const"].clone()).unwrap()
+            })
+            .collect();
+        assert_eq!(kinds.len(), 6);
+        for kind in kinds {
+            let name = json!(kind);
+            let name = name.as_str().unwrap();
+            let is_named = report.description.contains(&format!("`{name}`"));
+            assert_eq!(kind.gives_up(), is_named, "{name}");
+        }
+    }
 
     #[test]
     fn describes_every_tool() {

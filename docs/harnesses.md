@@ -62,13 +62,14 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 | Event | When |
 |---|---|
-| `started`, `continued` | The program starts the run, or continues it. With the time limits for each proof, and for each question to the solver about the work list. The limit for [the stack pointer](#the-question-about-the-stack-pointer) is always 60 seconds. For both questions about a rule, [whole numbers get the limit again](prover.md#bits-first-then-whole-numbers) when bits have used it up. |
+| `started`, `continued` | The program starts the run, or continues it. With the time limits for each proof, and for each question to the solver about the work list. The limit for [the stack pointer](#the-question-about-the-stack-pointer) is always 60 seconds. For both questions about a rule, [whole numbers get the limit again](prover.md#bits-first-then-whole-numbers) when bits have used it up. `continued` also has [the proofs](#times-and-methods-are-only-in-the-log) that were repeated. |
 | `assigned` | An agent gets entries. They replace the ones that it had. |
 | `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as text, with the error that the agent gets and the [reason](#reasons-for-refusals). |
 | `refused` | A call is over a limit. The error that the agent gets, the [reason](#reasons-for-refusals) and the name of the limit, but not its text. |
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones |
-| `answered` | The agent gets this answer. It also has the time of the call and of each proof, and the [reasons](#reasons-for-refusals) if the call was refused, which the agent does not see. |
-| `contradicted` | Random inputs and the solver contradict each other about a rule, or a rule that was proved before is wrong. With the text of the rule and both answers. The run never continues. |
+| `answered` | The agent gets this answer. The line also has what the agent does not see: the time of the call, [the proofs](#times-and-methods-are-only-in-the-log), and the [reasons](#reasons-for-refusals) if the call was refused. |
+| `proved_again` | All rules are proved again before `ending`. With [the proofs](#times-and-methods-are-only-in-the-log). |
+| `contradicted` | Two answers about a rule contradict each other, or a rule that was proved before is wrong. With the text of the rule and both answers. The run never continues. |
 | `ending` | All rules are proved again, and are written next. If the program is killed before `finished`, the run accepts no more changes, and ending it can be repeated. |
 | `finished` | The rules are in `rules/`, and never change again |
 
@@ -89,7 +90,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 7. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2, 5 and 6 are repeated, but not what steps 3, 4 and 7 found out about each rule alone.
 8. Write the change to the log, then make it. If the run has ended in the meantime, the submission is refused.
 
-**If random inputs and the solver contradict each other about a rule,** in a submission or a `check`, [the prover may have a mistake](decisions.md#random-inputs-and-the-prover). So the whole run stops: no rule is added any more, every call and the end of the run fail with the same message, and the runner stops its agents. The message has both answers, and says that the designer must hear about it. `prover::is_contradiction` recognizes the error. **Known gap:** after that, nothing more is written to the log. So it does not have the tokens and messages that other agents still use until they stop, and the costs of this run are a little too low.
+**If two answers about a rule contradict each other,** in a submission or a `check`, [the prover may have a mistake](decisions.md#random-inputs-and-the-prover). So the whole run stops: no rule is added any more, every call and the end of the run fail with the same message, and the runner stops its agents. The message names the rule, has both answers, and says that the designer must hear about it. There are two cases: random inputs and the solver contradict each other, or the solver calls a rule wrong and the evaluator finds nothing wrong for the solver's own example, which is then in the message. `prover::is_contradiction` recognizes the error. **Known gap:** after that, nothing more is written to the log. So it does not have the tokens and messages that other agents still use until they stop, and the costs of this run are a little too low.
 
 Steps 5 and 6 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
@@ -100,6 +101,18 @@ A rule is named by its name and a number, which is the line of the call that add
 **`find_instructions`** searches by a part of the name, an operation such as `+` or `load8`, the kinds of all operands, and changed registers and flags. `crates/model/src/meaning.rs` writes the meaning, such as `$rd = $ra + imm`, and every answer explains the notation. It shows the operands as a rule writes them, such as `imm: from 0 to 0xffff, or reloc("%hi", @s)` or `cond: one of eq (0), ne (1)`. What it cannot express is listed: today only the new value of the base register in 16 forms of ARM's `LDM`, and effects that the ISA specification itself only describes in words.
 
 **The end:** `Run::finish` proves all rules again and writes `rules/ISA/RUN/ISA.rules`. If required entries are missing, `INCOMPLETE.txt` beside it lists them.
+
+##### Times and methods are only in the log
+
+No answer, error, prompt or description of a tool shows an agent how long a proof took, a time limit, which method the solver used, or the log ([decided](decisions.md#details-of-the-selection-harness)). If a proof has no answer, the agent hears what is open, and whether the time was not enough or the solver gave up.
+
+The log has for each proof, and for each [question about the stack pointer](#the-question-about-the-stack-pointer):
+
+- `method`: `bits` or `whole_numbers`, [whichever gave the answer](prover.md#bits-first-then-whole-numbers), or was tried last
+- `bits_milliseconds` and `whole_numbers_milliseconds`, or `null` for a method that was not used
+- `open`: why there is no answer, with the time limit
+
+If a rule was proved again with more time, only the last attempt is there.
 
 **What is missing,** besides the other two tools:
 
@@ -115,7 +128,8 @@ It is [the second one that the prover answers](prover.md#the-stack-pointer-betwe
 
 - **"No"** means that the rule stays, but the compiler never puts its result there. So the rule covers no entry that needs this. The answer to the agent gives the reason in `stack_pointer`.
 - **"No answer in time"** counts as "no" ([decided](decisions.md#stored-proofs)). The answer says that the time ran out, what this means, and that the agent can help the proof or leave the rule. If an entry is open only because of this, the work list says so there. If several rules for the entry have no answer, it names all of them, although one may be enough.
-- **When a run continues,** a question without an answer in time is asked again with two and four times the limit ([decided](decisions.md#details-of-the-selection-harness)). If there is still no answer, the run does not continue, and nothing changes. The error names the rules and the entries that depend on them. This also stops a run whose rule never had an answer, and where no entry depends on it.
+- **When a run continues,** a question without an answer in time is asked again with two and four times the limit ([decided](decisions.md#details-of-the-selection-harness)). If there is still no answer, and an entry of the work list depends on it, the run does not continue, and nothing changes. The error names the rules and these entries. If no entry depends on it, the run continues, and the rule still counts as "no".
+- **The log** keeps the answers apart: `yes`, `no` or `timed_out`. So a lack of time never looks like a proved "no".
 - **The end of a run** repeats only the proofs. `vb generate` asks this question itself, and stops without an answer.
 
 #### The server
@@ -156,30 +170,37 @@ If `submit_rule` or `remove_rule` changes nothing, the answer explains it in wor
 
 #### The runner
 
-Built, in `crates/runner`. It has only run with a program that pretends to be Claude Code, never with an LLM. [The decisions](decisions.md#the-runner) have the reasons.
+Built in `crates/runner`. [The decisions](decisions.md#the-runner) have the reasons. The [first runs with a real LLM](#the-first-runs-with-a-real-llm) are described below.
 
 **It needs Linux and util-linux.** `setpriv` from util-linux starts each agent, so that Linux ends the agent if the runner is killed. Before a run, the runner checks that `setpriv` knows `--pdeathsig`, and otherwise stops with an error.
 
-`vb run selection ISA RUN` starts a run, and with `--continue` it continues one. **This calls a real LLM.** The name of the command is not decided yet. It needs a value for every setting that is not decided and for the budget, the model, and the program and version of Claude Code, so nothing starts with a value that nobody chose. `vb` without arguments lists the options. Without `--entries`, agents work on all required entries that are open. The log goes to `$VB_RUNS/RUN`, and the rules to `rules/ISA/RUN` in the folder where the command runs, which should be the main folder of the repository.
+`vb run selection ISA RUN` starts a run. Add `--continue` to continue one. **This calls a real LLM.** The command needs the model, effort, budget, and Claude Code program and version. It also needs the limits listed in its help. Without `--entries`, agents work on all required entries that are open. The log goes to `$VB_RUNS/RUN`. When the work ends, the harness proves the rules again and writes them to `rules/ISA/RUN` under the current folder. Run the command from the main folder of the repository.
 
-The command calls `Job::start` or `Job::resume`. Both work until the agents are done or the budget is used up, then end the run and return an `Outcome`, whose text is the report. After any other stop, there is an error that says why, and the run can be continued.
+When the budget is used up, the runner prints a report. It also proves the rules again and writes them to `rules/ISA/RUN`, with `INCOMPLETE.txt` if something is missing. Work can resume from that point, and later files replace these. Only the designer may add `--raise-budget-to N` to `--continue`. Give the last recorded budget as `--budget` and a strictly larger one as `N`. The log and the report name both budgets. A budget stop without a raise returns the same report.
 
-**Ctrl-C stops everything at once.** Linux then kills the agents, and the run can be continued. An answer that an agent was writing counts only with what the log already had: its input, but not its output.
+**The files are replaced as a whole.** The new ones are first written to a folder beside the old one, and then the folders change places. A runner that is killed in between leaves all old files, all new files, or no folder `RUN`. In the last case, the old files are in `.RUN.old`, and `--continue` writes the new ones. The runner only replaces files that the log of the run names. If somebody changed them, it stops with an error.
+
+**`--continue` needs the same version, model, cache time and effort level.** It also refuses a run whose log does not name the effort level, such as those of the first small tests.
+
+**Ctrl-C asks the agents to stop.** It gives them the same time as a budget stop to report their final token counts. A second Ctrl-C kills their process groups. Then the runner ends at once with exit code 130, also during a proof. The tokens of the agents are in the log by then. The solver is a library in the same process, so nothing of it stays behind. Z3 normally handles SIGINT itself during a question. The runner switches that off (`ctrl_c=false`), because it would miss the signal, and the proof would count as undecided. The proof is lost, and the run can be continued. After only one Ctrl-C, the runner waits for proofs that are already running.
 
 - **Two rounds.** The first gives each [group of entries](decisions.md#details-of-the-selection-harness) to one agent. The second gives the entries that are still open to new agents, in new groups. In both, groups with optional entries wait until the required ones are finished.
-- **One agent** is one session of Claude Code. It can need several processes, for example after a rate limit or a crash. Each one gets all options again.
-- **A group ends** when its entries are covered, the agent has nothing more to do, the limit of tokens is reached, or its processes failed too often.
-- **A process that says nothing** while no tool runs is stuck. The runner sends SIGINT, waits for the last message with the tokens, and kills it if that does not come, or if it begins another answer. From the signal on, its calls of tools are refused, so it cannot change the rules any more. At the end of each process, the runner also kills what it started.
-- **An error that every agent would have** stops the run at once: the login, no usage left, another version or model, a tool that is not ours, a server that cannot be reached, usage credits that are switched on, or [tokens that cannot be counted](#budget-rate-limits-and-context).
-- **The state is only in [the log](#the-state-of-a-run),** as events of the runner. So a killed runner continues with the same groups, sessions, notes and token counts. An answer that was cut off counts as an estimate.
+- **One agent** is one session of Claude Code. It can need several processes, for example after a rate limit. Each process gets all options again, including effort.
+- **A group ends** when its entries are covered, the agent has nothing more to do, the token limit is reached, or it reaches the failure limit. After the first crash or stuck agent, the replacement starts a new session and works on the entries that are still open.
+- **A process is stuck** after 5 minutes with no message and no running tool. Waiting for a rate limit does not count. The runner sends SIGINT and gives it 60 seconds to finish. After the signal it cannot call tools. The runner kills the process group if the process times out or starts another answer. The log has the longest silence of each agent when its process ends. The time before an agent is stuck, the stop time and the number of attempts are settings.
+- **An error that every agent would have** stops the run. Examples are a login error, a different version or model, no usage left, a tool that is not ours, an unreachable server, or tokens that cannot be counted.
+- **The state is in [the log](#the-state-of-a-run).** A killed runner continues with the same groups, sessions, notes and token counts. The last estimate for a cut-off answer stays in the count unless the final result corrects it.
+- **Estimates go into the log about once a second,** and before a stop and at the end of a process. The budget counts each part of an answer at once, in memory. So a runner that is killed can lose the estimates of about the last second, and what an agent wrote that the runner had not read yet. Exact numbers go into the log at once.
 
 The log also has every message of Claude Code, except partial ones and the results of tools. **Nothing from it goes into git before somebody has looked at it.** It has the names of the environment variables that agents get, but not their values.
 
-`Settings::new` has the values that are decided, and `crates/runner/src/models.rs` the weights and the longest conversation of each model. The struct `Open` has the settings that are not decided, without values: the size of a group, after which time an agent is stuck, how often a group may fail, and how long a process may take to stop. Whether a run with a used-up budget may go on with a larger one is open too. Now it ends.
+`Settings::new` has the decided defaults. `crates/runner/src/models.rs` has the weights and the conversation limits of each model. The log records the settings at each start and continuation. It records the Claude Code version and the names of the environment variables. Paths to the program and values of the environment variables stay out of this record.
 
-`Settings::process_dollars` is a second limit for each process, `--max-budget-usd` of Claude Code, which also works if the runner counts wrongly. According to its documentation, it uses an estimate, and can be passed a little. Claude Code seems to tell the model about it: in [the second small test](#the-first-runs-with-a-real-llm), 4 of 24 agents thought about a budget of 0.10 dollars, and nothing from us names it. Only the two small tests set it. Its value for other runs is not decided, so `vb run` has no option for it.
+**Each process gets the budget of the whole run in dollars,** as `--max-budget-usd` ([decided](decisions.md#the-runner)), rounded up to a cent. So Claude Code keeps a second limit, which also works if the runner counts wrongly. According to its documentation, it uses an estimate, and can be passed a little. Claude Code seems to tell the model about it: in [the second small test](#the-first-runs-with-a-real-llm), 4 of 24 agents thought about a budget of 0.10 dollars, and nothing from us names it. The prices are in `models.rs`, and come from [the table](next-steps.md#costs-of-the-models).
 
-**What a run can cost more than its budget:** the runner knows the exact output of an answer only when it is complete, and stops then. So each agent that works at that moment can finish one more answer. An answer of Haiku 5.5 with a long thought cost about 90,000 weighted tokens in a test with questions, with the prompt. For the same reason, an answer can take a conversation of Haiku above 90,000 tokens, and above 100,000 each token costs five times more. The weights do not know this.
+**If a process reaches this limit, the whole run stops,** because it was the budget of all agents together, and our own count should have stopped them earlier. No new agent starts, and the others are asked to stop. The error has the number of Claude Code and ours. The run can go on with `--continue`, like after other errors that concern every agent. Such a process ends with the subtype `error_max_budget_usd`. The name is from [the documentation of the Agent SDK](https://code.claude.com/docs/en/agent-sdk/agent-loop#handle-the-result), and is also in the program 2.1.358. No real run has reached the limit yet. If our own count has reached the budget too, it is a normal budget stop. A subtype that the runner does not know counts as a failed attempt.
+
+**What a run can cost more than its budget:** the budget counts live output estimates from all agents. Hidden thinking, work in progress between messages and helper requests can still make the actual cost higher. The runner cannot know that cost until Claude Code reports it. One answer can also take a conversation of Haiku above 90,000 tokens. Above 100,000 each token costs five times more. The weights do not know this.
 
 **What Claude Code prints goes into the log,** also its errors. The runner writes no secret itself, but it does not search these texts for one.
 
@@ -324,6 +345,7 @@ Both harnesses have `report_problem` (decided on 28 December 2026). A report has
 | Harness | A tool fails, an error message is confusing, a feature is missing |
 | General complaint | Not enough information, unclear instructions, or any idea for an improvement |
 | Giving up | The agent cannot solve an entry, and says why |
+| Too many values | The agent gives up an entry because every rule for it needs [more new values at once](decisions.md#legalization) than a rule for stack frames can have. Refused for an entry that is not in the section `frame`, because only these have the limit. The report of the run says that this limit is the reason, with the agent's text. |
 
 - **The agent keeps working** after a report, except on an entry that it gives up.
 - **A report changes nothing by itself**, neither the specification, nor the prover, nor a rule.
@@ -458,12 +480,14 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 
 **The budget is a number of tokens** (decided on 28 December 2026). Claude Code has no such limit, only one in dollars, so the runner counts.
 
-- During a run, the last `message_delta` of each answer has its exact output (tested by the designer). Other messages have less, and can appear twice (tested). For an answer that breaks off, the runner counts one token for three characters, which is a guess.
+- During a run, the last `message_delta` of each answer has its exact output (tested by the designer). Other messages have less, and can appear twice (tested). While an answer is being written, the runner estimates one token for three characters of received output. It adds these estimates across all agents and stops them when the total reaches the budget.
 - The final `result` message has the numbers of all models in `modelUsage`, including helper requests and subagents (tested). The runner corrects its count with it. For a continued session, the message may include earlier processes, so the runner compares it with the answers. The count never goes below what the messages of the answers said exactly: only estimates can be replaced by lower numbers. If the last message has less than the answers, the report says how often. After an error, `modelUsage` can be missing. Then the numbers in `usage` are used in the same way, which have no helper requests.
 - **Tokens that cannot be counted stop the run for everybody,** because they would look like 0, and the budget would never stop anything. The error names the message. This is so for an answer or its beginning without `input_tokens`, a `message_delta` without `output_tokens`, an answer with tokens and without an ID, a successful `result` without `modelUsage`, and every field whose name has `token`, that the runner does not know, and that is not 0.
-- The tokens are weighted (decided on 28 December 2026). With each call, the model reads the whole conversation again from a cache, at a tenth of the price of new input or less, depending on the model. Output costs several times as much as input. A plain sum would mostly count cache reads. The weights are settings, [with a value for each model](next-steps.md#costs-of-the-models), and the log has all four numbers.
+- The tokens are weighted (decided on 28 December 2026). With each call, the model reads the whole conversation again from a cache, at a tenth of the price of new input or less, depending on the model. Output costs several times as much as input. A plain sum would mostly count cache reads. The weights are settings, [with a value for each model](next-steps.md#costs-of-the-models), and the log has all five weights.
 
-**A run never buys anything** ([decided](decisions.md#the-runner)). It stops at once if a `rate_limit_event`, whatever its `status`, says that paid usage is on or in use, or that the account needs credits (`errorCode: credits_required`). The error shows the field.
+**A run never buys anything** ([decided](decisions.md#the-runner)). Before a start or continuation, the runner calls `claude -p "/usage"` with the agents’ environment. The answer must come within 60 seconds, and Ctrl-C ends the wait. It needs the subscription line, and exactly one line each for `Current session:` and `Current week (all models):`. More lines of the form `Current week (NAME): N% used` may follow, such as the one for Fable since 30 December 2026. After the heading "What's contributing to your usage?", only the form of a line counts, and a tip can have any text ([decided](decisions.md#the-runner)). All forms are in `crates/runner/src/usage.rs`, from version 2.1.358. Text about extra usage or credits, unfamiliar text, a late answer, and command errors stop the run before any agent starts. The words "credit", "overage" and "extra usage" are refused in every line. The error names the line that is the reason, shows the answer, and asks the designer to check the account and turn extra usage off.
+
+During work, the runner stops if a `rate_limit_event`, whatever its `status`, says that paid usage is on or in use, or that the account needs credits (`errorCode: credits_required`). The error shows the field.
 
 | Field | What stops a run | Where the meaning is from |
 | --- | --- | --- |
@@ -474,7 +498,7 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 
 A field that is missing or `null` stops nothing.
 
-- **Not known:** which of these fields a message has if paid usage is on. An account without it had `isUsingOverage: false` and `overageStatus: rejected` in every message (tested with 2.1.358). Nobody has seen one with paid usage. So the runner may learn it late, or not at all if Claude Code uses another field, and nothing checks it before a run. Only switching usage credits off in the account is certain.
+- **Open:** nobody has seen the `/usage` answer or a rate-limit message from an account with paid usage on. A scripted client tests the accepted subscription answer and that unfamiliar answers stop the runner. A real answer with credits on is still needed to see how Claude Code describes that state.
 
 **A rate limit only pauses a run** (decided on 28 December 2026). The runner saves its state, waits until the limit resets, and continues every agent.
 
@@ -503,11 +527,11 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
-  `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
-  `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and all limits, crashes, stuck agents, rate limits, notes, false keys in the environment, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
+  `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
+  `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
   **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
-  Two are written, in `crates/runner/tests/swarm.rs`, and [both passed](#the-first-runs-with-a-real-llm): `a_small_run_with_haiku` and `haiku_continues_after_it_was_stopped`. The designer must allow each run. They refuse to start without `VB_REAL_LLM=yes`, so that `cargo test -- --ignored` cannot start them by accident. `VB_CLAUDE` must be the full path of the program with the right version, such as `~/.local/share/claude/versions/VERSION`, because an update changes the link `claude`. Each process has a second limit of 10 cents. Their logs are beside those of other runs, in `$VB_RUNS/small-test-1` and `small-test-2`, and nothing deletes them. Starting one again continues its run, or only prints the report if it has ended.
+  Two are written, in `crates/runner/tests/swarm.rs`, and [both passed](#the-first-runs-with-a-real-llm): `a_small_run_with_haiku` and `haiku_continues_after_it_was_stopped`. The designer must allow each run. They refuse to start without `VB_REAL_LLM=yes`, so that `cargo test -- --ignored` cannot start them by accident. Set `VB_EFFORT` to the level the designer chose. `VB_CLAUDE` must be the full path of the program with the right version, such as `~/.local/share/claude/versions/VERSION`, because an update changes the link `claude`. Each process has a second limit of 10 cents. Their logs are beside those of other runs, in `$VB_RUNS/small-test-1` and `small-test-2`, and nothing deletes them. Starting one again continues its run, or only prints the report if it has ended. The logs of the first runs below do not name an effort level, so they cannot be continued.
 
 ### The first runs with a real LLM
 
@@ -527,6 +551,8 @@ On 30 December 2026, with the designer's permission. Haiku 5.5, `toymin`, Claude
 - **The cache lasts 5 minutes as set,** and agents share it: a new agent reads about 9,600 of its first 10,600 tokens from it.
 - **The agents had only our six tools.** No call was refused.
 - **Not shown:** entries that are difficult, several agents at once, a real rate limit, a long conversation, and any other model or ISA. Two easy entries say nothing about how good Haiku is.
+
+The new tests for these runner changes use a scripted client. These two runs took place before the runner required an effort setting and checked `/usage` before starting. They do not show how those options or a second Ctrl-C work with real Claude Code.
 
 ## Experiment: areas or a message board
 
