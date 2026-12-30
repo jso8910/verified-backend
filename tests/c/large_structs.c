@@ -80,6 +80,16 @@ static VB_NOINLINE void fill(uint8_t *bytes, size_t size, uint32_t seed) {
         va_end(list); \
         return h; \
     } \
+    /* Passes its own copy on. All of its argument registers are in use, and \
+     * the next call needs the same ones. */ \
+    static VB_NOINLINE uint32_t forward_##N##_##A(uint32_t a, uint32_t b, TYPE(N, A) s, \
+                                                  uint32_t z) { \
+        uint32_t h = at3_##N##_##A(b, a, z, s, 5u); \
+        BYTES(s)[(N) - 1] ^= 0x55u; \
+        h = h * 31u + at0_##N##_##A(s, a); \
+        h = h * 31u + at2_##N##_##A(z, b, s, a); \
+        return h * 31u + (change(BYTES(s), N) ^ a * 3u ^ b * 5u ^ z); \
+    } \
     /* Moves the stack pointer before the call. */ \
     static VB_NOINLINE uint32_t dynamic_##N##_##A(uint32_t size, const TYPE(N, A) *s) { \
         uint8_t bytes[size]; \
@@ -101,6 +111,7 @@ static VB_NOINLINE void fill(uint8_t *bytes, size_t size, uint32_t seed) {
         h = h * 31u + variadic_##N##_##A(2u, s, 7u, global, 8u); \
         h = h * 31u + named_##N##_##A(s, 3u, 9u, 10u, 11u); \
         h = h * 31u + dynamic_##N##_##A(37u, &s); \
+        h = h * 31u + forward_##N##_##A(12u, 13u, s, 14u); \
         /* No call may have changed them. */ \
         h = h * 31u + change(BYTES(s), N); \
         return h * 31u + change(BYTES(global), N); \

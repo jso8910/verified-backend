@@ -25,6 +25,8 @@ const STACK: u32 = 0x8000_0000;
 const OUTPUT: u32 = 0x4000;
 /// Marks bits that nothing defines.
 const JUNK: u64 = 0xdead_beef_dead_beef;
+/// The address of `memcpy`.
+const MEMCPY: u64 = 0x3fff_0000;
 
 /// What Clang passes directly. Arguments in memory come last.
 const TYPES: [&str; 18] = [
@@ -47,8 +49,6 @@ const TYPES: [&str; 18] = [
     "ptr byval([18 x i32]) align 8",
     "ptr byval([40 x i32]) align 8",
 ];
-/// Lets the compiler copy all of these structures with single instructions.
-const COPY_ALL: &str = "-max-store-memcpy=40";
 /// Bytes between two arguments in memory, more than the largest one has.
 const DISTANCE: u32 = 256;
 /// Where the caller has its structures, and the callee its own stack objects.
@@ -58,6 +58,8 @@ const OBJECTS: u32 = 0x9000_0000;
 /// Runs generic machine instructions of one function, block after block.
 struct Interpreter<'a> {
     order: Endianness,
+    /// The names of the registers for arguments.
+    arguments: Vec<String>,
     /// Physical and virtual ones.
     registers: HashMap<&'a str, u64>,
     /// Words by address.
@@ -117,6 +119,10 @@ impl<'a> Interpreter<'a> {
         let lines: Vec<_> = body.lines().map(str::trim).collect();
         Self {
             order: model.machine.data_endianness,
+            arguments: {
+                let registers = model.abi.call.arguments.iter();
+                registers.map(|r| mir_reg_of(model, *r)).collect()
+            },
             registers: registers
                 .iter()
                 .map(|(name, value)| (&**name, (*value).into()))
@@ -128,13 +134,51 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Runs until an instruction with one of these opcodes, and gives its text.
+    /// Calls of `memcpy` only copy.
     fn run_to(&mut self, stops: &[&str]) -> &'a str {
         loop {
             let line = self.lines.next().expect("the function ends too early");
+            if self.is_memcpy(line) {
+                self.memcpy(line);
+                continue;
+            }
             if stops.contains(&line.split([' ', ',']).next().unwrap()) {
                 return line;
             }
             self.step(line);
+        }
+    }
+
+    fn is_memcpy(&self, line: &str) -> bool {
+        let Some(callee) = CALL
+            .iter()
+            .find_map(|call| line.strip_prefix(call)?.strip_prefix(' '))
+        else {
+            return false;
+        };
+        let callee = callee.split(',').next().unwrap();
+        callee == "&memcpy"
+            || callee.starts_with('%') && self.registers.get(typed(callee).0) == Some(&MEMCPY)
+    }
+
+    fn memcpy(&mut self, line: &str) {
+        let used: Vec<_> = self.arguments[..3].to_vec();
+        for register in &used {
+            assert!(line.contains(&format!("implicit {register}")), "{line}");
+        }
+        let [to, from, size] = [0, 1, 2].map(|index| self.registers[&*used[index]] as u32);
+        self.copy(to, from, size);
+        // It may change all of them.
+        for register in &self.arguments {
+            *self.registers.get_mut(&**register).unwrap() = JUNK;
+        }
+    }
+
+    fn copy(&mut self, to: u32, from: u32, size: u32) {
+        assert_eq!(size % 4, 0);
+        for offset in (0..size).step_by(4) {
+            let word = self.memory[&(from + offset)];
+            self.memory.insert(to + offset, word);
         }
     }
 
@@ -197,15 +241,12 @@ impl<'a> Interpreter<'a> {
                 self.memory.extend((address..).step_by(4).zip(words));
                 return;
             }
-            "G_MEMCPY_INLINE" => {
+            "G_MEMCPY_INLINE" | "G_MEMCPY" => {
                 let [to, from, size] = [0, 1, 2].map(|index| value(operands[index]) as u32);
-                assert_eq!(size % 4, 0, "{line}");
-                for offset in (0..size).step_by(4) {
-                    let word = self.memory[&(from + offset)];
-                    self.memory.insert(to + offset, word);
-                }
+                self.copy(to, from, size);
                 return;
             }
+            _ if operands.iter().any(|operand| operand.ends_with("&memcpy")) => MEMCPY,
             // The address of the function to call.
             _ if operands.iter().any(|operand| operand.starts_with('@')) => JUNK,
             _ => panic!("unexpected instruction: {line}"),
@@ -383,7 +424,6 @@ pub fn check(model: &TargetModel, tools: &Tools) {
         &[
             "-stop-after=irtranslator",
             "-verify-machineinstrs",
-            COPY_ALL,
             "-o",
             "-",
         ],
@@ -596,10 +636,6 @@ fn check_errors(model: &TargetModel, tools: &Tools) {
     };
     let tail = "declare void @g()\ndefine void @f() {\n  musttail call void @g()\n  ret void\n}\n";
     refuse("musttail.ll", tail, "musttail");
-    let copy = "declare void @g(ptr byval([400 x i32]) align 4)\n\
-                define void @f(ptr %p) {\n  \
-                call void @g(ptr byval([400 x i32]) align 4 %p)\n  ret void\n}\n";
-    refuse("byval.ll", copy, "large structure");
     if model.idioms.call_register.is_none() {
         let call = "define void @f(ptr %g) {\n  call void %g()\n  ret void\n}\n";
         refuse("indirect.ll", call, "address in a register");

@@ -223,30 +223,6 @@ void saveVariadicRegisters(MachineIRBuilder &Builder, CCState &State) {
   }
 }
 
-/// Copies a part of a structure with single loads and stores.
-void copyMemory(MachineIRBuilder &Builder, Register To,
-                MachinePointerInfo ToInfo, Align ToAlign, Register From,
-                MachinePointerInfo FromInfo, Align FromAlign, uint64_t Size) {
-  MachineFunction &MF = Builder.getMF();
-  const Function &F = MF.getFunction();
-  const TargetLowering &TLI = *MF.getSubtarget().getTargetLowering();
-  if (divideCeil(Size, 4) > TLI.getMaxStoresPerMemcpy(F.hasOptSize()))
-    reportFatalUsageError("passing a large structure on the stack is not "
-                          "supported yet, in function " +
-                          F.getName());
-  auto *Store = MF.getMachineMemOperand(ToInfo, MachineMemOperand::MOStore,
-                                        Size, ToAlign);
-  auto *Load = MF.getMachineMemOperand(FromInfo, MachineMemOperand::MOLoad,
-                                       Size, FromAlign);
-  auto Bytes = Builder.buildConstant(Word, Size);
-  Builder.buildInstr(TargetOpcode::G_MEMCPY_INLINE)
-      .addUse(To)
-      .addUse(From)
-      .addUse(Bytes.getReg(0))
-      .addMemOperand(Store)
-      .addMemOperand(Load);
-}
-
 } // namespace
 
 @ID@CallLowering::@ID@CallLowering(const @ID@TargetLowering &TLI)
@@ -365,30 +341,69 @@ void @ID@CallLowering::takeStructure(MachineIRBuilder &Builder,
     return;
   uint64_t Rest = S.Size - InRegisters;
   int Source = CreateFixed(Rest, S.Offset);
-  auto Info = MachinePointerInfo::getFixedStack(MF, Source);
-  copyMemory(Builder, addOffset(Builder, S.Address, InRegisters),
-             MachinePointerInfo::getFixedStack(MF, Index, InRegisters),
-             commonAlignment(S.Alignment, InRegisters),
-             Builder.buildFrameIndex(Pointer, Source).getReg(0), Info,
-             inferAlignFromPtrInfo(MF, Info), Rest);
+  auto From = MachinePointerInfo::getFixedStack(MF, Source);
+  auto To = MachinePointerInfo::getFixedStack(MF, Index, InRegisters);
+  Builder.buildMemCpy(
+      addOffset(Builder, S.Address, InRegisters),
+      Builder.buildFrameIndex(Pointer, Source),
+      Builder.buildConstant(Word, Rest),
+      *MF.getMachineMemOperand(To, MachineMemOperand::MOStore, Rest,
+                               commonAlignment(S.Alignment, InRegisters)),
+      *MF.getMachineMemOperand(From, MachineMemOperand::MOLoad, Rest,
+                               inferAlignFromPtrInfo(MF, From)));
+}
+
+void @ID@CallLowering::copyToStack(MachineIRBuilder &Builder,
+                                   const Structure &S) const {
+  MachineFunction &MF = Builder.getMF();
+  const TargetLowering &TLI = *getTLI();
+  uint64_t InRegisters = S.bytesInRegisters();
+  uint64_t Size = S.Size - InRegisters;
+  Register SP = Builder.buildCopy(Pointer, Register(StackPointer)).getReg(0);
+  Register To = addOffset(Builder, SP, S.Offset);
+  Register From = addOffset(Builder, S.Address, InRegisters);
+  Register Bytes = Builder.buildConstant(Word, Size).getReg(0);
+
+  // The arguments of memcpy must not need the stack, because the space at the
+  // stack pointer already belongs to the other call.
+  bool CanCall = ArgRegs.size() >= 3;
+  bool OptSize = MF.getFunction().hasOptSize();
+  if (!CanCall || divideCeil(Size, 4) <= TLI.getMaxStoresPerMemcpy(OptSize)) {
+    Builder.buildInstr(TargetOpcode::G_MEMCPY_INLINE)
+        .addUse(To)
+        .addUse(From)
+        .addUse(Bytes)
+        .addMemOperand(MF.getMachineMemOperand(
+            MachinePointerInfo::getStack(MF, S.Offset),
+            MachineMemOperand::MOStore, Size,
+            commonAlignment(Align(StackAlignment), S.Offset)))
+        .addMemOperand(MF.getMachineMemOperand(
+            MachinePointerInfo(S.Source, InRegisters),
+            MachineMemOperand::MOLoad, Size,
+            commonAlignment(S.Alignment, InRegisters)));
+    return;
+  }
+  // This call has no ADJCALLSTACKDOWN of its own. It would be inside that of
+  // the other call, which LLVM does not allow, and memcpy needs no space.
+  RTLIB::LibcallImpl Function = TLI.getLibcallImpl(RTLIB::MEMCPY);
+  if (Function == RTLIB::Unsupported)
+    reportFatalUsageError("there is no memcpy to pass a large structure");
+  StringRef Name = RTLIB::RuntimeLibcallsInfo::getLibcallImplName(Function);
+  MachineInstrBuilder Call =
+      prepareCall(Builder, MachineOperand::CreateES(Name.data()),
+                  TLI.getLibcallImplCallingConv(Function));
+  for (auto [Reg, Value] : zip(ArgRegs, ArrayRef({To, From, Bytes}))) {
+    Builder.buildCopy(Register(Reg), Value);
+    Call.addUse(Reg, RegState::Implicit);
+  }
+  insertCall(Builder, Call);
 }
 
 void @ID@CallLowering::passStructures(MachineIRBuilder &Builder,
                                       ArrayRef<Structure> Structures) const {
-  MachineFunction &MF = Builder.getMF();
-  for (const Structure &S : Structures) {
-    if (!S.isOnStack())
-      continue;
-    uint64_t InRegisters = S.bytesInRegisters();
-    Register SP = Builder.buildCopy(Pointer, Register(StackPointer)).getReg(0);
-    copyMemory(Builder, addOffset(Builder, SP, S.Offset),
-               MachinePointerInfo::getStack(MF, S.Offset),
-               commonAlignment(Align(StackAlignment), S.Offset),
-               addOffset(Builder, S.Address, InRegisters),
-               MachinePointerInfo(S.Source, InRegisters),
-               commonAlignment(S.Alignment, InRegisters),
-               S.Size - InRegisters);
-  }
+  for (const Structure &S : Structures)
+    if (S.isOnStack())
+      copyToStack(Builder, S);
   // The last word can have up to 3 bytes that are not part of the structure.
   // Clang aligns the address to 4 bytes, so they can be loaded, and nothing
   // uses them.
@@ -436,32 +451,51 @@ bool @ID@CallLowering::lowerFormalArguments(MachineIRBuilder &MIRBuilder,
   return true;
 }
 
+MachineInstrBuilder @ID@CallLowering::prepareCall(MachineIRBuilder &MIRBuilder,
+                                                  MachineOperand Callee,
+                                                  CallingConv::ID CC) const {
+  MachineFunction &MF = MIRBuilder.getMF();
+  const auto &STI = MF.getSubtarget<@ID@Subtarget>();
+  const TargetInstrInfo &TII = *STI.getInstrInfo();
+  bool IsNear = MF.getTarget().getCodeModel() != CodeModel::Large &&
+                TII.isBranchOffsetInRange(CALL, UsualProgramSize);
+  if (!Callee.isReg() && !IsNear && !idiomOf(CALL_REGISTER).empty()) {
+    Register Address = MF.getRegInfo().createVirtualRegister(&GPRRegClass);
+    RuleSelector Selector(MIRBuilder.getMBB(), MIRBuilder.getInsertPt(),
+                          MIRBuilder.getDL());
+    if (!Selector.select(Selector.target(Callee), Address))
+      reportFatalUsageError("no rule loads the address of a function");
+    Callee = MachineOperand::CreateReg(Address, /*isDef=*/false);
+  }
+  unsigned Opcode = Callee.isReg() ? CALL_REGISTER : CALL;
+  if (idiomOf(Opcode).empty())
+    reportFatalUsageError("the ISA cannot call the address in a register");
+  MachineInstrBuilder Call = MIRBuilder.buildInstrNoInsert(Opcode);
+  Call.add(Callee);
+  Call.addRegMask(STI.getRegisterInfo()->getCallPreservedMask(MF, CC));
+  return Call;
+}
+
+void @ID@CallLowering::insertCall(MachineIRBuilder &MIRBuilder,
+                                  MachineInstrBuilder Call) const {
+  MIRBuilder.insertInstr(Call);
+  if (!Call->getOperand(0).isReg())
+    return;
+  MachineFunction &MF = MIRBuilder.getMF();
+  const auto &STI = MF.getSubtarget<@ID@Subtarget>();
+  constrainOperandRegClass(MF, *STI.getRegisterInfo(), MF.getRegInfo(),
+                           *STI.getInstrInfo(), *STI.getRegBankInfo(), *Call,
+                           Call->getDesc(), Call->getOperand(0), 0);
+}
+
 bool @ID@CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
                                  CallLoweringInfo &Info) const {
   if (Info.IsMustTailCall)
     reportFatalUsageError("musttail calls are not supported");
   MachineFunction &MF = MIRBuilder.getMF();
-  const auto &STI = MF.getSubtarget<@ID@Subtarget>();
-  const TargetRegisterInfo &TRI = *STI.getRegisterInfo();
-  const TargetInstrInfo &TII = *STI.getInstrInfo();
-  bool IsNear = MF.getTarget().getCodeModel() != CodeModel::Large &&
-                TII.isBranchOffsetInRange(CALL, UsualProgramSize);
-  if (!Info.Callee.isReg() && !IsNear && !idiomOf(CALL_REGISTER).empty()) {
-    Register Address = MF.getRegInfo().createVirtualRegister(&GPRRegClass);
-    RuleSelector Selector(MIRBuilder.getMBB(), MIRBuilder.getInsertPt(),
-                          MIRBuilder.getDL());
-    if (!Selector.select(Selector.target(Info.Callee), Address))
-      reportFatalUsageError("no rule loads the address of a function");
-    Info.Callee = MachineOperand::CreateReg(Address, /*isDef=*/false);
-  }
-  unsigned Opcode = Info.Callee.isReg() ? CALL_REGISTER : CALL;
-  if (idiomOf(Opcode).empty())
-    reportFatalUsageError("the ISA cannot call the address in a register");
-
   MachineInstrBuilder Start = MIRBuilder.buildInstr(ADJCALLSTACKDOWN);
-  MachineInstrBuilder Call = MIRBuilder.buildInstrNoInsert(Opcode);
-  Call.add(Info.Callee);
-  Call.addRegMask(TRI.getCallPreservedMask(MF, Info.CallConv));
+  MachineInstrBuilder Call =
+      prepareCall(MIRBuilder, Info.Callee, Info.CallConv);
 
   SmallVector<ArgInfo, 16> Parts;
   SmallVector<Structure, 2> Structures;
@@ -474,11 +508,7 @@ bool @ID@CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
   passStructures(MIRBuilder, Structures);
   if (!handleAssignments(Arguments, Parts, State, Locations, MIRBuilder))
     return false;
-  MIRBuilder.insertInstr(Call);
-  if (Info.Callee.isReg())
-    constrainOperandRegClass(MF, TRI, MF.getRegInfo(), *STI.getInstrInfo(),
-                             *STI.getRegBankInfo(), *Call, Call->getDesc(),
-                             Call->getOperand(0), 0);
+  insertCall(MIRBuilder, Call);
 
   if (Info.CanLowerReturn && !Info.OrigRet.Ty->isVoidTy()) {
     if (!isSupported(Info.OrigRet.Ty, MF.getFunction()))

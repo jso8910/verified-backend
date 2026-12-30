@@ -2,6 +2,7 @@
 #define LLVM_LIB_TARGET_@ID@_CALLLOWERING_H
 
 #include "llvm/CodeGen/GlobalISel/CallLowering.h"
+#include "llvm/CodeGen/MachineInstrBuilder.h"
 
 namespace llvm {
 
@@ -61,10 +62,21 @@ private:
   /// Gives the callee the address of its own copy.
   void takeStructure(MachineIRBuilder &Builder, const Structure &S) const;
 
+  /// Copies the words of a structure that go on the stack, once the call has
+  /// its space there. This can call memcpy, which changes argument registers.
+  void copyToStack(MachineIRBuilder &Builder, const Structure &S) const;
+
   /// Puts the words of structures where the callee expects them, except that
   /// those in registers only become values.
   void passStructures(MachineIRBuilder &Builder,
                       ArrayRef<Structure> Structures) const;
+
+  /// Makes a call instruction, and what it needs to reach the function.
+  /// insertCall adds it after the code for the arguments.
+  MachineInstrBuilder prepareCall(MachineIRBuilder &MIRBuilder,
+                                  MachineOperand Callee,
+                                  CallingConv::ID CC) const;
+  void insertCall(MachineIRBuilder &MIRBuilder, MachineInstrBuilder Call) const;
 };
 
 } // namespace llvm

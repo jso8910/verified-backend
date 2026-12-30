@@ -506,7 +506,7 @@ Clang decides what goes by pointer. The backend then places the words of what is
 
 ### Large structures passed by value
 
-Decided on 29 December 2026. Not built. It comes after the prover is merged.
+Decided on 29 December 2026. [Built](calls-and-frames.md#structures-in-memory).
 
 - **Clang passes a structure of more than 64 bytes in memory, with LLVM's `byval`,** where the ABI passes structures directly. LLVM's own ARM target does the same. Structures of up to 64 bytes stay arrays of words.
 - The words end up in the same registers and stack slots as before, so the ABI does not change.

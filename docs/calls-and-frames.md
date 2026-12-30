@@ -22,9 +22,9 @@ It handles everything about a function that is not a calculation: arguments and 
 
 Clang passes a structure of up to 64 bytes as an array of its words, and a larger one with LLVM's `byval`: the backend gets its address, and copies the words. Both ways put the words in the same places. This only happens if the ABI passes such a structure directly. Of the public ISAs, that is only ARM.
 
-- **The caller** first copies the words that go on the stack, and then loads those that go in registers. So the copy cannot overwrite an argument register.
+- **The caller** first reserves the space on the stack. It copies the words that go there, and only then fills the argument registers, because the copy can change them.
+- **The copy** is a call of `memcpy`. Its three arguments are in registers, so it needs no space on the stack and cannot overwrite what is already there. Short copies, up to LLVM's limit (8 words, and 4 with `-Os`), use single loads and stores. So does an ABI with fewer than 3 argument registers.
 - **The callee** gets the address of its own copy, which it may change. If all words are on the stack, that is where they are. If the first ones are in registers, it stores them right below the others. If that is not possible, because the address would not be aligned or the call pushes something in between, it copies the whole structure into its frame.
-- **Not finished:** the part on the stack is copied with single loads and stores, up to LLVM's limit for short copies (8 words, and 4 with `-Os`). A longer copy stops with an error that names the function. How to copy those is an open question (Q222).
 
 ### After register allocation
 
