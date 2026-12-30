@@ -570,7 +570,7 @@ fn the_work_list_tells_four_cases_apart() {
         for part in [
             "One or two instructions can do these, but constants only if they fit into it: `add` (ADD), a branch on `lts` (BLT).",
             "Undecided: the prover did not decide whether these instructions can do these: `add` (SUB), `sub` (SUB), `and` (with a number: ANDI).",
-            "sequences were not tried: a constant, the address of a symbol, `copy`, `and`, `or`, `xor`, `shl` (with a number: SLLI)",
+            "A longer one, or one with other constants, can still exist: a constant, the address of a symbol, `copy`, `and`, `or`, `xor`, `shl` (with a number: SLLI)",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }

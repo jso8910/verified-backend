@@ -85,12 +85,12 @@ pub enum SearchState {
     #[default]
     NotSearched,
     Found,
-    /// Every instruction and every sequence of two was compared, and none does the
+    /// None of the sequences of one and two instructions that the search tried does the
     /// same.
     NothingFits,
-    /// The prover did not decide about some instructions, or some were not compared, and
-    /// no other one fits. This
-    /// is only about the search: an entry that rules cover stays covered.
+    /// The prover did not decide about some instructions, or some were not compared,
+    /// and no other one fits. This is only about the search: an entry that rules cover
+    /// stays covered.
     Undecided,
 }
 
@@ -1361,8 +1361,9 @@ impl WorkList {
             ),
             (
                 SearchState::NothingFits,
-                "Neither one instruction nor two do the same as these for any registers, but longer \
-                 sequences were not tried",
+                "None of the sequences of one and two instructions that the search tried does the \
+                 same as these for any registers. A longer one, or one with other constants, can \
+                 still exist",
             ),
             (
                 SearchState::NotSearched,
