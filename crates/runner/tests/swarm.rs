@@ -3,6 +3,7 @@
 //! the run afterwards.
 use std::{
     env, fs,
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::Command,
     thread,
@@ -264,6 +265,17 @@ fn refused(status: u16) -> Value {
 fn limited(resets_at: Option<u64>) -> Value {
     json!({"type": "rate_limit_event",
            "rate_limit_info": {"status": "rejected", "resetsAt": resets_at}})
+}
+
+/// A process that is refused until so many seconds after its start.
+fn refused_for(seconds: u64) -> String {
+    let limit = limited(Some(12345)).to_string();
+    let limit = limit.replace("12345", "'$until'");
+    format!(
+        "until=$(($(date +%s) + {seconds}))\n{}echo '{limit}'\n{}",
+        print(&[begun("session")]),
+        print(&[refused(429)])
+    )
 }
 
 fn seconds() -> u64 {
@@ -929,6 +941,61 @@ fn a_killed_runner_takes_its_agents_with_it() {
     assert!(!configuration.exists());
 }
 
+#[test]
+fn a_continued_runner_still_waits_for_the_limit() {
+    let test = Test::new("killed_in_pause", 1);
+    test.step(FIRST, 0, &refused_for(5));
+    let mut runner = in_another_process("killed_in_pause").spawn().unwrap();
+    let until = || {
+        let pauses = test.pick(|event| match event {
+            RunnerEvent::Paused { until, .. } => Some(until),
+            _ => None,
+        });
+        pauses.first().copied()
+    };
+    wait_until(|| until().is_some() && !is_running_as(&test, FIRST, 0));
+    runner.kill().unwrap();
+    runner.wait().unwrap();
+    test.resume().unwrap();
+    let lines = test.lines();
+    let sessions = lines
+        .iter()
+        .filter(|line| matches!(line.event, Event::Runner(RunnerEvent::Session { .. })));
+    // The one that was refused, the one that continues it, and the second round.
+    let times: Vec<_> = sessions.map(|line| line.milliseconds).collect();
+    assert_eq!(times.len(), 3);
+    assert!(times[1] >= until().unwrap());
+}
+
+fn is_running_as(test: &Test, agent: &str, process: usize) -> bool {
+    test.seen(agent, process, "id")
+        .is_none_or(|id| is_running(&id))
+}
+
+/// Starts the ignored tests, with a harmless program instead of the real Claude Code.
+#[test]
+fn the_tests_with_a_real_llm_need_permission() {
+    let folder = folder("permission");
+    fs::create_dir_all(&folder).unwrap();
+    let claude = folder.join("claude");
+    fs::write(&claude, "#!/bin/sh\n: >\"$0.called\"\n").unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    for value in [None, Some(""), Some("no"), Some("1")] {
+        let mut tests = Command::new(env::current_exe().unwrap());
+        tests.arg("--ignored").env_remove("VB_REAL_LLM");
+        // Nothing else can be found, above all not the real one.
+        tests
+            .env("PATH", &folder)
+            .env("VB_RUNS", folder.join("runs"));
+        tests.envs(value.map(|value| ("VB_REAL_LLM", value)));
+        let output = tests.output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("2 passed; 2 failed"), "{value:?}: {text}");
+        assert_eq!(text.matches("The designer must allow each run").count(), 2);
+    }
+    assert!(!folder.join("claude.called").exists() && !folder.join("runs").exists());
+}
+
 const WHOLE: &str = "whole";
 const SECOND: &str = "round1-group2-agent1";
 const THIRD: &str = "round1-group3-agent1";
@@ -966,11 +1033,7 @@ fn a_whole_run() {
     answered.extend(answer("a", 100, 10));
     let crash = [&print(&answered), &*submit_with("sub", "ADD"), "exit 1\n"].concat();
     test.step(SECOND, 0, &crash);
-    let limit = limited(Some(12345))
-        .to_string()
-        .replace("12345", "'$until'");
-    let limit = format!("until=$(($(date +%s) + 2))\n{begin}echo '{limit}'\n");
-    test.step(SECOND, 1, &[&*limit, &print(&[refused(429)])].concat());
+    test.step(SECOND, 1, &refused_for(2));
     test.step(SECOND, 2, &[&*submit("sub"), &working(100, 10)].concat());
     // The third one only works.
     test.step(THIRD, 0, &working(100, 10));

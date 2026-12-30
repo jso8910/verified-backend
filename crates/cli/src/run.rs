@@ -112,3 +112,32 @@ fn positive<T: FromStr + PartialOrd + From<u8>>(name: &str, value: &str) -> Resu
 fn seconds(name: &str, value: &str) -> Result<Duration, String> {
     positive(name, value).map(Duration::from_secs)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every value is another one, so none can be in the wrong place.
+    #[test]
+    fn each_option_becomes_its_setting() {
+        let text = "--claude c --claude-version 1.2 --model claude-haiku-5-5 --budget 11 \
+                    --entry-limit 12 --agents 13 --group-size 14 --attempts 15 \
+                    --stuck-seconds 16 --stop-seconds 17 --seconds 18 --continue --entries a --budget";
+        let options = Options::parse(&text.split_whitespace().collect::<Vec<_>>()).unwrap();
+        let settings = options.settings;
+        assert_eq!((settings.budget, settings.entry_limit), (11.0, 12.0));
+        assert_eq!((settings.agents, settings.open.group_size), (13, 14));
+        assert_eq!(settings.open.attempts, 15);
+        let times = [
+            settings.open.stuck_after,
+            settings.open.stop_time,
+            options.proof_limit,
+        ];
+        assert_eq!(times.map(|time| time.as_secs()), [16, 17, 18]);
+        assert_eq!((settings.program, &*settings.version), ("c".into(), "1.2"));
+        assert_eq!(settings.model, "claude-haiku-5-5");
+        assert!(options.is_continued);
+        // Everything at the end is an entry.
+        assert_eq!(options.entries.unwrap(), ["a", "--budget"]);
+    }
+}
