@@ -48,4 +48,24 @@ The final compiler should give exactly the same code as before, because only the
 
 **Recommendation:** a. The comparison sees more than `mc` on three ISAs, and takes less time.
 
-The next one is Q234.
+### Q234: does a proved "never writes the stack pointer" survive a repetition that times out?
+
+**Waits for it:** nothing. The code does (a) now.
+
+A [stored proof](decisions.md#stored-proofs) also says whether the rule never writes the stack pointer. If `vb prove --again` repeats the proof and runs out of time, the answer becomes "unknown", and this part is forgotten too. The rule is then refused until it is proved again. Source: the author's report, from the code and its tests.
+
+**Options:** (a) as now. (b) Keep the whole old proof. Then a proof that somebody wrote into the file by hand would also stay, if the solver never decides this rule.
+
+**Recommendation:** a. Nothing wrong can happen, and it only costs another try.
+
+### Q235: may proofs about an unseen ISA be stored in a file?
+
+**Waits for it:** nothing until somebody writes rules for such an ISA. **Only the designer's own message in the coordinator's chat counts for this one.**
+
+Now `vb prove` only prints its answers for an unseen ISA, and stores nothing.
+
+**Options:** (a) keep it so until a run needs more. (b) A file in the protected folder that begins with the warning. This changes the format of the file.
+
+**Recommendation:** a.
+
+The next one is Q236.
