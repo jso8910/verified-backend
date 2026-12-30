@@ -51,8 +51,8 @@ namespace {
 /// Leaves out what `-g` adds, also the lines of the source. Debug information is
 /// not supported, and later passes could make other code because of it: LLVM's
 /// `CSEMIRBuilder::generateCopiesIfRequired` does if an instruction has a line.
-/// Errors that need the line must come before this. Those about inline assembly
-/// have it in `!srcloc`, which stays.
+/// Errors that need the line must come before this. `!srcloc`, which Clang writes
+/// at some calls, stays.
 class @ID@IRTranslator : public IRTranslator {
 public:
   using IRTranslator::IRTranslator;

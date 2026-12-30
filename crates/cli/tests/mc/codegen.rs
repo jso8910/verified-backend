@@ -171,6 +171,17 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
         "{}",
         run.errors
     );
+    // Removing the lines leaves the one that Clang writes at such a call.
+    let call = "__attribute__((warning(\"x\"))) void f(void);\nvoid g(void) {\n  f();\n}\n";
+    let call = tools.write("call-with-warning.c", call);
+    let run = compile(&["-g"], &call);
+    let message = "warning: call to 'f' declared with 'warning' attribute";
+    let complaints = run.complaints(&call);
+    assert!(
+        matches!(*complaints, [(3, warning)] if warning.starts_with(message)),
+        "{}",
+        run.errors
+    );
 }
 
 /// Checks that LLVM's combining rules run before and after the legalizer, and

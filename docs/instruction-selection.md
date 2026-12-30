@@ -29,7 +29,7 @@ Loads and stores that are too large or not aligned enough are split by our own c
 
 **Alignment on the stack.** LLVM often chooses the alignment of a local variable itself, and it must not choose more than the stack has. So the data layout says that a vector is aligned like its elements. If the stack is aligned to less than 8 bytes, as on OpenRISC, it also says that LLVM should prefer that alignment for structures. [Both are decisions](decisions.md#applying-rules-). If the program itself asks for more than the stack has, it is an error.
 
-**Hints and debug information.** A prefetch disappears, but its operands are still calculated. With `-g`, the compiler gives a warning and [writes no debug information](unsupported.md#debug-information). The descriptions of variables and the lines of the source disappear before instruction selection, so [the code is the same](unsupported.md#debug-information) as without `-g`. Only errors that are found before that can name a line, and those about inline assembly. Support for debug information has to change this.
+**Hints and debug information.** A prefetch disappears, but its operands are still calculated. With `-g`, the compiler gives a warning and [writes no debug information](unsupported.md#debug-information). The descriptions of variables and the lines of the source disappear before instruction selection, so [the code is the same](unsupported.md#debug-information) as without `-g`. Errors that are found later cannot name a line. The warning about a call to a function with the attribute `warning` still does, because Clang writes the line at the call. Support for debug information has to change this.
 
 ### Applying rules
 
