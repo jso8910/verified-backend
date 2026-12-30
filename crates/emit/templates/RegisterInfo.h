@@ -8,6 +8,12 @@
 
 namespace llvm {
 
+namespace @ID@ {
+/// The registers that can have values: all that are allocatable and not
+/// reserved, or fewer if a hidden option for tests says so.
+SmallVector<MCPhysReg, 32> valueRegisters(const MachineFunction &MF);
+} // namespace @ID@
+
 struct @ID@RegisterInfo : public @ID@GenRegisterInfo {
   @ID@RegisterInfo();
 
@@ -16,6 +22,12 @@ struct @ID@RegisterInfo : public @ID@GenRegisterInfo {
   const uint32_t *getCallPreservedMask(const MachineFunction &MF,
                                        CallingConv::ID CC) const override;
   const uint32_t *getNoPreservedMask() const override;
+
+  /// Leaves out what is not in valueRegisters.
+  bool getRegAllocationHints(Register VirtReg, ArrayRef<MCPhysReg> Order,
+                             SmallVectorImpl<MCPhysReg> &Hints,
+                             const MachineFunction &MF, const VirtRegMap *VRM,
+                             const LiveRegMatrix *Matrix) const override;
 
   BitVector getReservedRegs(const MachineFunction &MF) const override;
 

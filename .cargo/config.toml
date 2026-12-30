@@ -1,0 +1,4 @@
+# Cargo's configuration for this project has nothing special so far. This file must exist:
+# with `paths`, it can replace a crate without a change in Cargo.lock, and the build script
+# of crates/proofs only notices that if it can watch the file. See docs/prover.md, "What an
+# answer depends on".

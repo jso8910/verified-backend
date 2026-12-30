@@ -54,7 +54,8 @@ public:
 
   /// Loads or stores a register at the end of a block, after register
   /// allocation. Changes no other register in InUse, or none if that is empty.
-  void accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL, @ID@::RuleOp Op,
+  /// Returns false after an error about the program.
+  bool accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL, @ID@::RuleOp Op,
                   Register Reg, int FrameIndex,
                   const std::optional<LiveRegUnits> &InUse) const;
 };

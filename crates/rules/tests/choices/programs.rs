@@ -1,4 +1,4 @@
-//! All short rules for `toytiny`.
+//! All short rules for `toytiny`, or for the second ISA with a register that is always 0.
 //!
 //! A rule is instructions and a pattern. The instructions are all of one or two that
 //! can be written down. The patterns are what these calculate if each instruction does
@@ -7,12 +7,13 @@
 //! registers needs.
 use std::fmt::{self, Display, Formatter};
 
-use toy_isas::toytiny::{Kind, ODD, When};
+use toy_isas::toytiny::{Kind, ODD, WITH_ZERO, When, odd_with_zero};
 
 /// A calculation, as text for a rule and as a number.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Term {
     Leaf(&'static str),
+    One,
     Sub(Box<Term>, Box<Term>),
     Add(Box<Term>, Box<Term>),
     /// The lowest two bits.
@@ -23,6 +24,7 @@ impl Display for Term {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         match self {
             Self::Leaf(name) => f.write_str(name),
+            Self::One => f.write_str("1"),
             Self::Sub(a, b) => write!(f, "(sub {a} {b})"),
             Self::Add(a, b) => write!(f, "(add {a} {b})"),
             Self::Low(a) => write!(f, "(and {a} 3)"),
@@ -34,6 +36,7 @@ impl Term {
     pub fn value(&self, leaf: &impl Fn(&str) -> u32) -> u32 {
         match self {
             Self::Leaf(name) => leaf(name),
+            Self::One => 1,
             Self::Sub(a, b) => a.value(leaf).wrapping_sub(b.value(leaf)),
             Self::Add(a, b) => a.value(leaf).wrapping_add(b.value(leaf)),
             Self::Low(a) => a.value(leaf) & 3,
@@ -132,6 +135,10 @@ impl Line {
                 let sum = Term::Add(old(), a());
                 return Term::Low(Box::new(Term::Sub(Box::new(sum), boxed(self.b))));
             }
+            if let Kind::Add = self.kind {
+                let sum = Term::Add(a(), boxed(self.b));
+                return Term::Low(Box::new(Term::Add(Box::new(sum), Box::new(Term::One))));
+            }
             return Term::Low(boxed(self.b.or(Some(self.a))));
         }
         Term::Low(Box::new(match self.kind {
@@ -142,6 +149,7 @@ impl Line {
             | Kind::WritesFlag
             | Kind::Ignore
             | Kind::WritesR1 => Term::Sub(a(), boxed(self.b)),
+            Kind::Add => Term::Add(a(), boxed(self.b)),
             Kind::Accumulate => Term::Sub(Box::new(Term::Add(old(), boxed(self.b))), a()),
             Kind::NamesSp | Kind::ComparesSp => *old(),
             Kind::ReadsR1 => Term::Sub(a(), boxed(Some("r1"))),
@@ -250,6 +258,8 @@ pub struct Size {
     pub fixed: usize,
     /// How many other values the pattern can have.
     pub values: usize,
+    /// Whether the rules are for the ISA in which `r1` is always 0.
+    pub has_zero: bool,
 }
 
 /// The registers that a program can name. `r1` is the odd one.
@@ -286,6 +296,36 @@ impl Size {
             odd: 1,
             fixed: 1,
             values: 2,
+            has_zero: false,
+        }
+    }
+
+    /// For the ISA in which `r1` is always 0. No program names `r1`, also not by itself,
+    /// so only the compiler can put an operand there.
+    pub fn with_zero() -> Self {
+        let uses_r1 = |kind| {
+            matches!(
+                kind,
+                Kind::ReadsR1 | Kind::AccumulateR1 | Kind::ComparesSp | Kind::WritesR1
+            )
+        };
+        let odd = odd_with_zero().filter(|(_, kind, _)| !uses_r1(*kind));
+        let all: Vec<_> = ["mov"]
+            .into_iter()
+            .chain(odd.map(|(name, ..)| name))
+            .collect();
+        Self {
+            only: all.clone(),
+            pairs: vec![
+                [
+                    vec!["mov", "sub"],
+                    vec!["add", "add_b1", "acc_a1", "acc_d1"],
+                ],
+                [vec!["add", "acc_d1"], vec!["mov", "sub"]],
+            ],
+            fixed: 0,
+            has_zero: true,
+            ..Self::all()
         }
     }
 
@@ -298,7 +338,7 @@ impl Size {
             }
         };
         let named = |names: &[&str]| -> Vec<_> {
-            let all = [MOV].into_iter().chain(ODD);
+            let all = [MOV].into_iter().chain(ODD).chain(WITH_ZERO);
             all.filter(|(name, ..)| names.contains(name)).collect()
         };
         for (line, _) in lines(

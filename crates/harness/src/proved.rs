@@ -25,6 +25,7 @@ use model::TargetModel;
 use prover::{Answer, Open, Times};
 use rules::{
     Rule, RuleSet,
+    stack_pointer::StackPointer as Known,
     test::{About, Failure, Inputs},
     work_list::WorkList,
 };
@@ -50,7 +51,7 @@ pub struct Marked<'m> {
 
 impl<'m> Marked<'m> {
     /// Reads the only rule in a text, and asks about the stack pointer. Without an answer
-    /// in time, the rule counts as one that may not move it.
+    /// in time, [`Rule::moves_sp`] says so, and the compiler treats that like a no.
     pub fn new(model: &'m TargetModel<'m>, text: &str, limit: Duration) -> Result<Self, NotProved> {
         Self::with(model, text, |rule| {
             prover::stack_pointer(model, rule, None, limit)
@@ -68,8 +69,7 @@ impl<'m> Marked<'m> {
             .map_err(|_| NotProved::Error(format!("expected one rule, not {count}")))?;
         let stack_pointer = no_crash(|| ask(&rule)).map_err(not_proved)?;
         let answer = stack_pointer.as_ref().map(|(answer, _)| answer);
-        let moves_sp = prover::moves_sp(model, &rule, answer);
-        rule.moves_sp = Some(moves_sp.unwrap_or(false));
+        rule.moves_sp = Some(prover::moves_sp(model, &rule, answer));
         Ok(Self {
             model,
             text: text.into(),
@@ -93,10 +93,10 @@ impl<'m> Marked<'m> {
         Some(StackPointer {
             rule: self.rule.name.clone(),
             // Every answer is listed, so that a lack of time cannot count as a proved "no".
-            answer: match answer {
-                Answer::Proved => MovesSp::Yes,
-                Answer::Wrong(_) | Answer::Unsupported(_) => MovesSp::No,
-                Answer::Unknown(_) => MovesSp::TimedOut,
+            answer: match answer.for_stack_pointer() {
+                Known::May => MovesSp::Yes,
+                Known::MustNot => MovesSp::No,
+                Known::Unknown => MovesSp::TimedOut,
             },
             solver: Solver::new(times, answer),
         })
@@ -314,16 +314,19 @@ fn prove_with<'m>(
         moves_sp: None,
         ..marked.rule.clone()
     };
-    let (answer, tested, solver) = match no_crash(|| ask(&rule)) {
+    let (answer, tested, only_near, solver) = match no_crash(|| ask(&rule)) {
         Ok((tested, answer, times)) => {
+            let only_near = tested.as_ref().ok().and_then(Inputs::only_near);
+            let only_near = only_near.map(ToString::to_string);
             let tested = tested.map_or_else(|failure| failure.to_string(), |i| i.to_string());
             let solver = Solver::new(&times, &answer);
-            (Ok(answer), tested, solver)
+            (Ok(answer), tested, only_near, solver)
         }
-        Err(error) => (Err(error), String::new(), Solver::default()),
+        Err(error) => (Err(error), String::new(), None, Solver::default()),
     };
     let proof = Proof {
         solver,
+        only_near,
         ..Proof::since(start, &rule, tested)
     };
     // Every other answer is listed, so that a new one cannot count as a proof.
@@ -575,7 +578,7 @@ mod tests {
     use std::cell::RefCell;
 
     use prover::Method;
-    use rules::test::{Failure, Inputs};
+    use rules::test::{Failure, Inputs, Notice};
 
     use super::*;
     use crate::{
@@ -636,7 +639,7 @@ mod tests {
             .0
             .err();
         assert_eq!(crashed, Some(NotProved::Error("the prover crashed".into())));
-        // What random inputs show is only for the log.
+        // Other things that random inputs show are only for the log.
         let tested = Err(Failure::Error("stuck".into()));
         let times = Times {
             bits: Some(Duration::from_millis(1500)),
@@ -664,6 +667,20 @@ mod tests {
         assert_eq!(result.err(), Some(NotProved::Unknown(open.for_agents)));
         solver.open = Some(open.reason);
         assert_eq!(proof.solver, solver);
+        // An agent hears about this one, whatever the answer is.
+        let notice = Notice::OnlyNearItsNumbers {
+            near: 1000,
+            others: 0,
+            skipped: 5000,
+        };
+        for answer in [Answer::Proved, Answer::Unknown("text".into())] {
+            let inputs = Inputs {
+                notices: vec![notice.clone()],
+                ..Default::default()
+            };
+            let proof = prove_with(&marked, |_| Ok((Ok(inputs), answer, times))).1;
+            assert_eq!(proof.only_near, Some(notice.to_string()));
+        }
     }
 
     /// Only `Unknown` is a lack of time, and a rule without an answer never counts as one
@@ -686,24 +703,24 @@ mod tests {
             for_agents: "text".into(),
         };
         let text = || "text".to_owned();
-        for (answer, may_move, logged, start) in [
-            (None, false, None, None),
-            (Some(Answer::Proved), true, Some(MovesSp::Yes), None),
+        for (answer, moves_sp, logged, start) in [
+            (None, Known::MustNot, None, None),
+            (Some(Answer::Proved), Known::May, Some(MovesSp::Yes), None),
             (
                 Some(Answer::Wrong(text())),
-                false,
+                Known::MustNot,
                 Some(MovesSp::No),
                 Some("no: "),
             ),
             (
                 Some(Answer::Unsupported(text())),
-                false,
+                Known::MustNot,
                 Some(MovesSp::No),
                 Some("no: "),
             ),
             (
                 Some(Answer::Unknown(open.clone())),
-                false,
+                Known::Unknown,
                 Some(MovesSp::TimedOut),
                 Some("no answer in time: "),
             ),
@@ -722,7 +739,7 @@ mod tests {
                 },
             });
             assert_eq!(marked.question(), expected);
-            assert_eq!(marked.rule().moves_sp, Some(may_move));
+            assert_eq!(marked.rule().moves_sp, Some(moves_sp));
             assert_eq!(marked.is_late(), is_late);
             let shown = marked.stack_pointer();
             assert_eq!(shown.is_some(), start.is_some(), "{shown:?}");
@@ -747,7 +764,7 @@ mod tests {
         let once = Marked::with(model, ADD, |_| Ok(None)).ok().unwrap();
         assert_eq!(
             (once.rule().moves_sp, once.stack_pointer()),
-            (Some(true), None)
+            (Some(Known::May), None)
         );
     }
 
@@ -810,7 +827,7 @@ mod tests {
             assert!(
                 marked
                     .iter()
-                    .all(|marked| marked.rule().moves_sp == Some(true))
+                    .all(|marked| marked.rule().moves_sp == Some(Known::May))
             );
         }
         // Q198: no entry depends on this rule, so the run continues. It still counts as one
@@ -819,7 +836,7 @@ mod tests {
         assert_eq!(limits, [1, 2, 4]);
         let (rules, questions) = rules.unwrap_or_else(|why| panic!("{why:?}"));
         assert_eq!(logged(questions), [("sub".into(), MovesSp::TimedOut)]);
-        assert_eq!(rules.marked()[1].rule().moves_sp, Some(false));
+        assert_eq!(rules.marked()[1].rule().moves_sp, Some(Known::Unknown));
         // An entry depends on this one.
         const LOWER: &str = "select sub\n  (add $a #c)\n  ADDI rd=$dst ra=$a imm=c";
         let (rules, limits) = try_with(LOWER, 5, None);
@@ -843,7 +860,7 @@ mod tests {
         let model = model("toymin");
         let rule = proved(model, ADD);
         let mut expected = RuleSet::parse(model, ADD).unwrap().rules.remove(0);
-        expected.moves_sp = Some(true);
+        expected.moves_sp = Some(Known::May);
         assert_eq!((&*rule.0.text, rule.0.rule()), (ADD, &expected));
 
         let answer = |text: &str, limit| {

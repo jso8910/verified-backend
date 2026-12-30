@@ -13,7 +13,11 @@ use rules::{
     operation::{Binary, OPERATIONS, Operation, Ternary},
 };
 
-use crate::{codegen::assert_error, rules as rule_file, run, tools::Tools};
+use crate::{
+    codegen::{assert_clear_error, assert_error},
+    rules as rule_file, run,
+    tools::Tools,
+};
 
 /// Zero, distances up to 32 and more, and the limits of numbers.
 const SPECIAL: [u32; 16] = [
@@ -199,7 +203,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             let code = generic_code(tools, "no-rule", &functions);
             let input = tools.write("no-rule.mir", &code);
             let run = tools.llc(&["-start-after=irtranslator", "-o", "-"], &input);
-            assert_error(&run, "unable to legalize instruction: ");
+            assert_clear_error(&run, "this operation is not supported: ");
             assert_error(&run, &format!(" = {opcode} "));
             continue;
         }
@@ -222,7 +226,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O2"] {
         let name = format!("operations{level}.mir");
         let arguments = [level, "-start-after=irtranslator", "-verify-machineinstrs"];
-        let program = run::compile(model, tools, &name, &code, &arguments, &library);
+        let program = run::compile(tools, &name, &code, &arguments, &library);
         let mut caller = program.caller();
         let mut defined = BTreeMap::new();
         for (opcode, function) in &all {
@@ -278,7 +282,7 @@ fn check_instructions(isa: &str, tools: &Tools) {
 /// Checks LLVM's operations on fixed-point numbers, which rules do not have. LLVM
 /// can write the two plain multiplications with others, up to 32 bits. The rest must be an error
 /// about the program, not one that looks like a crash of the compiler.
-pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
+pub fn check_fixed_point(tools: &Tools) {
     let function = |name: &str, intrinsic: &str, bits: u32, scale: u32| {
         format!(
             "define i{bits} @{name}(i{bits} %a, i{bits} %b) {{\n  \
@@ -287,25 +291,22 @@ pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
         )
     };
     let unsupported = [
-        ("smul.fix", 64, "G_SMULFIX"),
-        ("umul.fix", 64, "G_UMULFIX"),
-        ("smul.fix.sat", 32, "G_SMULFIXSAT"),
-        ("umul.fix.sat", 32, "G_UMULFIXSAT"),
-        ("sdiv.fix", 32, "G_SDIVFIX"),
-        ("udiv.fix", 32, "G_UDIVFIX"),
-        ("sdiv.fix.sat", 32, "G_SDIVFIXSAT"),
-        ("udiv.fix.sat", 32, "G_UDIVFIXSAT"),
+        ("smul.fix", 64),
+        ("umul.fix", 64),
+        ("smul.fix.sat", 32),
+        ("umul.fix.sat", 32),
+        ("sdiv.fix", 32),
+        ("udiv.fix", 32),
+        ("sdiv.fix.sat", 32),
+        ("udiv.fix.sat", 32),
     ];
-    for (intrinsic, bits, opcode) in unsupported {
+    for (intrinsic, bits) in unsupported {
         let input = tools.write("fixed-point.ll", &function("f", intrinsic, bits, 15));
         let output = tools.path("fixed-point.o");
-        let message = format!("the fixed-point operation {opcode} is not supported");
+        let message = "in function 'f': a fixed-point operation is not supported";
         for level in ["-O0", "-O2"] {
             let arguments = [level, "-c", "-o", output.to_str().unwrap()];
-            let run = tools.clang(&arguments, &input);
-            assert_error(&run, &message);
-            let is_crash = run.errors.contains("submit a bug report");
-            assert!(!is_crash, "{}", run.errors);
+            assert_clear_error(&tools.clang(&arguments, &input), message);
         }
     }
 
@@ -332,7 +333,7 @@ pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O2"] {
         let name = format!("fixed-point{level}.ll");
         let arguments = [level, "-verify-machineinstrs"];
-        let program = run::compile(model, tools, &name, &code, &arguments, &library);
+        let program = run::compile(tools, &name, &code, &arguments, &library);
         let mut caller = program.caller();
         for (name, is_signed, unused, scale) in &functions {
             let mut inputs: Vec<[u32; 2]> = vec![];

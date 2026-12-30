@@ -342,6 +342,9 @@ pub struct RuleResult {
     pub problem: Option<NotProved>,
     /// What the agent may know about the proof, besides.
     pub note: Option<&'static str>,
+    /// If random inputs tested the rule only near its own numbers: that, and that it is
+    /// no error.
+    pub random_inputs: Option<String>,
     /// If the compiler never puts the result of the proved rule in the stack pointer: why,
     /// and whether that is known or the solver had no answer in time.
     pub stack_pointer: Option<String>,

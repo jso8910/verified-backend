@@ -1,8 +1,11 @@
 #include "Rules.h"
 #include "ABI.h"
 #include "MCTargetDesc/Forms.h"
+#include "MCTargetDesc/InternalError.h"
 #include "RegisterInfo.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StableHashing.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/CodeGen/GlobalISel/Utils.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -16,6 +19,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -36,6 +40,51 @@ cl::opt<std::string> TestFile("@NAME@-test-rules", cl::Hidden,
 cl::opt<std::string>
     PreferredRule("@NAME@-test-preferred-rule", cl::Hidden,
                   cl::desc("Rule to try before all others, for tests"));
+
+// The options for random mixes of rules. See docs/testing.md.
+cl::opt<uint64_t> Seed("@NAME@-test-seed", cl::Hidden,
+                       cl::desc("Pick at random among the rules that fit"));
+cl::opt<std::string>
+    UsedRules("@NAME@-test-used-rules", cl::Hidden,
+              cl::desc("File to append the names of all used rules to"));
+TestConditions Conditions;
+cl::opt<unsigned, true>
+    TestRegisters("@NAME@-test-registers", cl::Hidden,
+                  cl::location(Conditions.Registers),
+                  cl::desc("How many registers can have values"));
+cl::opt<unsigned, true>
+    TestFrameBytes("@NAME@-test-frame-bytes", cl::Hidden,
+                   cl::location(Conditions.FrameBytes),
+                   cl::desc("Bytes to add to each stack frame"));
+cl::opt<unsigned, true>
+    TestReach("@NAME@-test-reach", cl::Hidden, cl::location(Conditions.Reach),
+              cl::desc("How many bytes jumps and branches reach at most"));
+
+/// How many random choices can be inside one another. After that, the normal
+/// order applies. `vb generate` has checked that rewrites end with it, but in
+/// another order they can lead back to each other.
+constexpr unsigned MaxRandomDepth = 4;
+
+/// The same number in every run of the compiler.
+stable_hash hashOf(const SelectNode &N) {
+  SmallVector<stable_hash, 8> Parts = {stable_hash(N.Kind), stable_hash(N.Op),
+                                       N.Reg.id(), stable_hash(N.Number)};
+  for (const SelectNode *Child : N.Children)
+    Parts.push_back(hashOf(*Child));
+  return stable_hash_combine(Parts);
+}
+
+/// Appends the name of a rule to the file for this, once in each run.
+void noteUse(const Rule &R) {
+  static SmallPtrSet<const Rule *, 32> Noted;
+  if (UsedRules.empty() || !Noted.insert(&R).second)
+    return;
+  std::error_code Error;
+  raw_fd_ostream File(UsedRules, Error, sys::fs::OF_Append);
+  if (Error)
+    reportFatalUsageError("cannot write " + Twine(UsedRules));
+  File << R.Name << '\n';
+}
 
 /// The number that Program calculates, or nothing for an invalid shift.
 std::optional<int64_t> evaluate(ArrayRef<ExprOp> Program,
@@ -562,8 +611,36 @@ bool RuleSelector::changes(Register Reg) {
   });
 }
 
+const TestConditions &llvm::@ID@::testConditions() { return Conditions; }
+
+/// The random choice depends only on the seed, the function, and what to select
+/// with which registers. So `fits` gets the same order as the real selection
+/// later, which can be at another place in the function.
+///
+/// If only some registers are free, the normal order stays. A random rule could
+/// need more than there are, and the compiler finds that out too late.
+bool RuleSelector::isRandom() const {
+  return Seed.getNumOccurrences() && RandomDepth < MaxRandomDepth &&
+         (MakesRegisters || Free.empty());
+}
+
+void RuleSelector::shuffle(MutableArrayRef<uint16_t> Order, Node N,
+                           Register Result) const {
+  stable_hash Place =
+      stable_hash_combine(Seed, stable_hash_name(MBB.getParent()->getName()),
+                          hashOf(*N), Result.id());
+  llvm::sort(Order, [&](uint16_t A, uint16_t B) {
+    return std::pair(stable_hash_combine(Place, A), A) <
+           std::pair(stable_hash_combine(Place, B), B);
+  });
+}
+
 bool RuleSelector::applyRules(Node N, Register Result) {
   SmallVector<uint16_t> Ordered(RulesByOperation[unsigned(N->Op)]);
+  bool IsRandom = isRandom();
+  if (IsRandom)
+    shuffle(Ordered, N, Result);
+  SaveAndRestore Depth(RandomDepth, RandomDepth + 1);
   if (!PreferredRule.empty())
     std::stable_partition(
         Ordered.begin(), Ordered.end(), [](uint16_t Index) {
@@ -591,23 +668,42 @@ bool RuleSelector::applyRules(Node N, Register Result) {
       Swaps = (Swaps - Commuting) & Commuting;
       if (!match(R, 0, N, M) || !applies(R, M.Constants))
         continue;
-      if (R.IsRewrite)
-        return shareValues(R, M) && select(replacement(R, 0, M), Result);
+      if (R.IsRewrite) {
+        bool Done = shareValues(R, M) && select(replacement(R, 0, M), Result);
+        // Without free registers, another rule may still fit.
+        if (!Done && IsRandom && !IsTrial && !MakesRegisters)
+          continue;
+        if (Done && !IsTrial)
+          noteUse(R);
+        return Done;
+      }
       // Those that are known already. Other values are copied or calculated.
       SmallVector<Register, 8> Slots(R.NumSlots);
       for (auto [Slot, Value] : enumerate(M.Values))
         if (Value->Reg && allows(R, Slot, Value->Reg))
           Slots[Slot] = Value->Reg;
       bool HasNoRegister = !MakesRegisters && Free.empty();
+      // The real selection may have registers, and then takes this rule.
+      bool EndsTrial = IsTrial && Seed.getNumOccurrences();
       if ((IsCopying || HasNoRegister) &&
-          is_contained(ArrayRef(Slots).take_front(M.Values.size()), Register()))
+          is_contained(ArrayRef(Slots).take_front(M.Values.size()), Register())) {
+        if (EndsTrial)
+          return false;
         continue;
+      }
       if (R.ResultSlot != NoSlot)
         setSlot(R, R.ResultSlot, Result, Slots);
-      if (!keepsApart(R, Slots) ||
-          (HasNoRegister && is_contained(Slots, Register())))
+      if (!keepsApart(R, Slots))
         continue;
-      return IsTrial || emit(R, M, Slots);
+      if (HasNoRegister && is_contained(Slots, Register())) {
+        if (EndsTrial)
+          return false;
+        continue;
+      }
+      if (IsTrial)
+        return true;
+      noteUse(R);
+      return emit(R, M, Slots);
     } while (Swaps);
   }
   return false;
@@ -622,13 +718,24 @@ bool RuleSelector::fits(Node N, Register Result) {
   return Fits;
 }
 
+bool RuleSelector::selectAsTried(Node N, Register Result) {
+  if (!Seed.getNumOccurrences() || !MakesRegisters)
+    return select(N, Result);
+  const MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
+  bool Fits = fits(N, Result);
+  unsigned Before = MRI.getNumVirtRegs();
+  bool Done = select(N, Result);
+  if (Fits && (!Done || MRI.getNumVirtRegs() != Before))
+    reportFatalUsageError("fits and select choose different rules");
+  return Done;
+}
+
 Register RuleSelector::newRegister() {
   if (MakesRegisters) {
     MachineFunction &MF = *MBB.getParent();
     if (MF.getProperties().hasNoVRegs())
-      reportFatalUsageError("a rule needs another register after register "
-                            "allocation, in function " +
-                            MF.getName());
+      internalError("a rule needs another register after register allocation",
+                    MF.getName());
     return MF.getRegInfo().createVirtualRegister(&GPRRegClass);
   }
   if (Free.empty())
@@ -762,9 +869,9 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
       return Operand.isReg() && Operand.isUse() && Operand.getReg() == Result;
     };
     if (count_if(Operands, Reads) > 1 || !select(value(Input), Result))
-      reportFatalUsageError("no rule can copy a register that an instruction "
-                            "changes without changing others, in function " +
-                            MF.getName());
+      internalError("no rule can copy a register that an instruction changes "
+                    "without changing others",
+                    MF.getName());
   }
 
   MachineInstrBuilder MI = BuildMI(MBB, Position, DL, Desc);
@@ -852,8 +959,14 @@ unsigned RuleSelector::oppositeBranch(const TargetInstrInfo &TII,
   return 0;
 }
 
-bool RuleSelector::reaches(unsigned Opcode, int64_t Distance) {
-  for (const RuleStep &Step : ruleOf(Opcode)->Steps) {
+bool RuleSelector::reaches(const MCInstrDesc &Branch, int64_t Distance) {
+  ArrayRef<RuleStep> Steps = ruleOf(Branch.getOpcode())->Steps;
+  // The size also has the copies that `insert` may add. They all come before the
+  // instruction with the label.
+  Distance -= Branch.getSize();
+  for (const RuleStep &Step : Steps)
+    Distance += forms()[Step.Form].Size;
+  for (const RuleStep &Step : Steps) {
     const Form &F = forms()[Step.Form];
     for (auto [Operand, S] : zip_equal(F.Operands, Step.Operands))
       if (S.Kind == StepOperand::Label)

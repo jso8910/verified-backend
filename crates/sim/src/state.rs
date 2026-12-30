@@ -20,7 +20,8 @@ pub struct State<'a> {
     registers: Vec<Option<BitWord>>,
     regions: Vec<Region>,
     pub output: Vec<u8>,
-    pub executed: HashSet<u32>,
+    /// The addresses of the instructions that ran, if they are wanted.
+    pub executed: Option<HashSet<u32>>,
     pub cycles: u64,
     /// Bytes stored to the exit device, in memory order.
     exit: Vec<u8>,
@@ -54,7 +55,7 @@ impl<'a> State<'a> {
             registers: program.registers.clone(),
             regions: program.regions.clone(),
             output: vec![],
-            executed: HashSet::new(),
+            executed: None,
             cycles: 0,
             exit: vec![],
             step: 0,

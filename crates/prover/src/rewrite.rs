@@ -1,5 +1,7 @@
 //! A rewrite is correct if the replacement does the same as the pattern, and is
 //! defined wherever the pattern is.
+use std::time::Duration;
+
 use isa_spec::instruction_semantics::{bool_const, equal};
 use model::{TargetModel, sequence::Semantics};
 use rules::{
@@ -10,7 +12,7 @@ use rules::{
 
 use crate::{
     method::Budget,
-    question::{Failure, Guarded, Question, implies, same_accesses},
+    question::{Failure, Guarded, Question, Search, implies, same_accesses},
 };
 
 pub fn prove(
@@ -20,20 +22,8 @@ pub fn prove(
     budget: &Budget,
 ) -> Result<(), Failure> {
     let semantics = Semantics::new(model);
-    let mut question = Question::new(model, &semantics, rule)?;
-    rule.pattern.visit(&mut |node| {
-        if let Node::Register(name) = node
-            && !question.values.contains_key(name)
-        {
-            // Rules for the replacement put it in a register, whatever it is.
-            let value = question.unknown(32);
-            question.values.insert(name.clone(), value);
-        }
-    });
-    let pattern = question.describe(&rule.pattern, Side::Pattern)?;
+    let (mut question, pattern) = start(model, &semantics, rule)?;
     let replacement = question.describe(replacement, Side::Replacement)?;
-    // The program never does what is undefined.
-    question.assume(pattern.has_behavior.clone());
 
     let mut parts = vec![
         replacement.has_behavior.clone(),
@@ -55,6 +45,40 @@ pub fn prove(
     question.show(None, parts, &pattern.has_result, budget, |calculate| {
         question.case(calculate)
     })
+}
+
+/// Inputs to which a proved rule applies, see [`crate::find_inputs`].
+pub fn find(
+    model: &TargetModel,
+    rule: &Rule,
+    count: usize,
+    limit: Duration,
+) -> Result<Vec<(String, Search)>, Failure> {
+    let semantics = Semantics::new(model);
+    let (mut question, pattern) = start(model, &semantics, rule)?;
+    question.find_all(None, &pattern.has_result, count, limit, &Question::case)
+}
+
+/// The inputs of the pattern, and what it does.
+fn start<'q>(
+    model: &'q TargetModel<'q>,
+    semantics: &'q Semantics<'q>,
+    rule: &'q Rule,
+) -> Result<(Question<'q>, Tree), Failure> {
+    let mut question = Question::new(model, semantics, rule)?;
+    rule.pattern.visit(&mut |node| {
+        if let Node::Register(name) = node
+            && !question.values.contains_key(name)
+        {
+            // Rules for the replacement put it in a register, whatever it is.
+            let value = question.unknown(32);
+            question.values.insert(name.clone(), value);
+        }
+    });
+    let pattern = question.describe(&rule.pattern, Side::Pattern)?;
+    // The program never does what is undefined.
+    question.assume(pattern.has_behavior.clone());
+    Ok((question, pattern))
 }
 
 /// Address and size of the store, if it is one.

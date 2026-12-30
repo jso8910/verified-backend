@@ -1,0 +1,7 @@
+# Programs among GCC's tests that need more than 500 million instructions at some level on
+# some ISA. tests/tacle-bench/large.txt explains the format.
+
+turns on arm7tdmi or1k rv32im
+  20040811-1 1239 million, at -O0 on toyshort
+  pr43220 1232 million, at -O0 on toyshort
+  vla-dealloc-1 1240 million, at -O0 on toyshort

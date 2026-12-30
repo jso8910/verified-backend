@@ -1,6 +1,6 @@
 mod elf;
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 
 use isa_abi::{Abi, registers::ReturnAddress};
 use isa_spec::{
@@ -9,7 +9,7 @@ use isa_spec::{
     isa_specification::fields_differ,
     machine::{Endianness, Machine},
 };
-use sim::{Device, Failure, Program, Reason, Simulator};
+use sim::{Device, Failure, Options, Program, Reason, Simulator};
 use toy_isas::{
     asm::{
         Arg::{To, Value},
@@ -272,6 +272,20 @@ fn faults_are_reported() {
     // The program continues after its last instruction.
     let failure = run(Inst("NOP", &[]));
     assert_eq!(failure.reason, memory(CODE + 8, Fault::Unmapped));
+}
+
+#[test]
+fn a_program_that_hangs_stops_in_time() {
+    let toy = Toy::new(toymin::machine());
+    let program = [Label("start"), Inst("J", &[To("start")])];
+    let options = Options {
+        max_time: Duration::from_millis(100),
+        ..Options::steps(u64::MAX)
+    };
+    let failure = load(&toy, &toymin::abi(), &program).run_with(options);
+    let failure = failure.unwrap_err();
+    assert_eq!(failure.reason, Reason::TimeLimit);
+    assert!(failure.steps > 0);
 }
 
 /// The same word runs if the ISA does not forbid it.
@@ -580,18 +594,22 @@ fn return_addresses_can_be_on_the_stack() {
 #[test]
 fn a_program_starts_as_after_a_call() {
     let toy = Toy::new(toymin::machine());
-    let exit = |return_address| {
+    let exit = |return_address, records_executed| {
         let mut abi = toymin::abi();
         abi.registers.return_address = return_address;
         let store = Inst("SW", &[Value(14), Value(at(EXIT)), Value(13)]);
         let program = [ZERO, store, Inst("NOP", &[])];
-        load(&toy, &abi, &program).run(3).unwrap()
+        let options = Options {
+            records_executed,
+            ..Options::steps(3)
+        };
+        load(&toy, &abi, &program).run_with(options).unwrap()
     };
-    let pushed = exit(ReturnAddress::Stack { offset: 0 });
-    assert_eq!(pushed.status, STACK_TOP - 4);
-    let below = exit(ReturnAddress::Stack { offset: -4 });
+    let pushed = exit(ReturnAddress::Stack { offset: 0 }, false);
+    assert_eq!((pushed.status, pushed.executed), (STACK_TOP - 4, None));
+    let below = exit(ReturnAddress::Stack { offset: -4 }, true);
     assert_eq!(below.status, STACK_TOP);
-    assert_eq!(below.executed, HashSet::from([CODE, CODE + 4]));
+    assert_eq!(below.executed, Some(HashSet::from([CODE, CODE + 4])));
 }
 
 #[test]
