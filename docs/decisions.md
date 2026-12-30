@@ -982,6 +982,7 @@ LLVM's `MachineCopyPropagation` runs after registers are chosen, and replaces ea
 
 - **The prover gives each operand that an instruction reads a register of its own, always with the right value.** They may still be the same one, so a rule must be right in both cases. This does not depend on how exactly LLVM's pass decides.
 - **A register that the rule names itself, such as `sp`, stays that register.** LLVM replaces only operands that are marked `renamable`.
+- **Corrected on 30 December 2026: today, LLVM replaces no operand this way in our compilers.** Their description does not set `AllowRegisterRenaming`, and LLVM then marks no operand as `renamable`. That was found after the decision. The decision stays, and is stricter than needed today: a proof does not depend on this setting. A test will notice if operands are marked.
 - **The random tester gets the same case,** by itself and not from the prover's code: the same value twice in one instruction, once in one register and once in two.
 - **[The test with every choice of registers](#the-random-tester-and-the-choice-of-registers) runs again** on the prover with this correction, and must find all four kinds of mistakes in the older versions.
 - The table in [the document of the prover](prover.md) gets this case. All hand-written rules are proved again, and any rule that is lost is named.
