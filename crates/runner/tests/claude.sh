@@ -24,11 +24,21 @@ stat -c %a "$configuration" >"$seen/mode"
 ls -A >"$seen/files"
 echo $$ >"$seen/id"
 
-# Waits without an end, and prints this when it is interrupted.
+# What it prints when it is interrupted. The trap is here because a shell without one can
+# miss a signal that comes while it waits for another program.
+last=
+trap '[ -z "$last" ] || echo "$last"; exit 130' INT
+
+# Waits without an end.
 hang() {
-    last=$1
-    trap 'echo "$last"; exit 130' INT
     while :; do sleep 0.1; done
+}
+
+# Waits until all of these files or folders in $steps exist.
+wait_for() {
+    for file; do
+        while [ ! -e "$steps/$file" ]; do sleep 0.05; done
+    done
 }
 
 # Calls a tool of the server: its name and its arguments as JSON.

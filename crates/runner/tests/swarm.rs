@@ -133,7 +133,17 @@ impl Test {
     }
 
     fn resume(&self) -> Result<Outcome, String> {
-        self.job(|job| job.resume())
+        // Another test may start a process now, which has the open files of this one until
+        // its program starts. For that moment, somebody seems to use the log.
+        let start = Instant::now();
+        loop {
+            match self.job(|job| job.resume()) {
+                Err(error) if error.contains("another program uses") && start.elapsed() < LONG => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                result => return result,
+            }
+        }
     }
 
     fn log(&self) -> String {
@@ -262,7 +272,7 @@ fn working(input: u64, output: u64) -> String {
     let mut messages = vec![begun("session")];
     messages.extend(answer("a", input, output));
     let last = ended("interrupted", input, output);
-    format!("{}hang '{last}'\n", print(&messages))
+    format!("last='{last}'\n{}hang\n", print(&messages))
 }
 
 #[test]
@@ -313,8 +323,10 @@ fn the_budget_stops_everybody() {
     test.settings.agents = 2;
     test.settings.budget = 1000.0;
     // Only the output of the second agent is too much, which only the partial message says.
-    test.step(FIRST, 0, &working(100, 10));
-    test.step("round1-group2-agent1", 0, &working(100, 200));
+    let first = working(100, 10).replace("hang\n", "touch \"$steps/said\"\nhang\n");
+    test.step(FIRST, 0, &first);
+    let second = ["wait_for said\n", &*working(100, 200)].concat();
+    test.step("round1-group2-agent1", 0, &second);
     let start = Instant::now();
     let outcome = test.start().unwrap();
     assert!(start.elapsed() < LONG);
@@ -425,7 +437,7 @@ fn a_process_that_said_everything_is_not_stuck() {
 #[test]
 fn lines_that_nobody_can_read_are_a_failure() {
     let test = Test::new("broken_lines", 1);
-    let broken = print(&[begun("session")]) + "echo '{\"type\": \"assis'\nhang ''\n";
+    let broken = print(&[begun("session")]) + "echo '{\"type\": \"assis'\nhang\n";
     test.step(FIRST, 0, &broken);
     test.start().unwrap();
     assert_eq!(test.failures().len(), 1);
@@ -455,11 +467,19 @@ fn a_rate_limit_pauses_everybody_until_it_ends() {
 fn an_agent_that_waits_for_the_limit_by_itself_is_not_stuck() {
     let mut test = Test::new("waits_itself", 1);
     test.settings.stuck_after = Duration::from_secs(2);
-    let until = seconds() + 5;
     let mut messages = answer("a", 100, 10);
     messages.push(ended("done", 100, 10));
-    let script = print(&[begun("session"), limited(Some(until))]) + "sleep 5\n";
-    test.step(FIRST, 0, &[script, print(&messages)].concat());
+    // It says nothing for more than 3 seconds, and goes on as soon as the limit ends.
+    let limit = limited(Some(12345)).to_string();
+    let limit = limit.replace("12345", "'$until'");
+    let script = [
+        "until=$(($(date +%s) + 4))\n",
+        &print(&[begun("session")]),
+        &format!("echo '{limit}'\n"),
+        "while [ \"$(date +%s)\" -lt \"$until\" ]; do sleep 0.05; done\n",
+        &print(&messages),
+    ];
+    test.step(FIRST, 0, &script.concat());
     test.start().unwrap();
     assert_eq!(test.failures(), [""; 0]);
     assert!(test.seen(FIRST, 1, "id").is_none());
@@ -470,13 +490,15 @@ fn only_one_agent_tries_again_if_nobody_knows_when_the_limit_ends() {
     let mut test = Test::new("guess", 3);
     test.settings.group_size = 1;
     test.settings.agents = 3;
-    // Long enough that all three are refused before anybody tries again.
+    // All three are refused at the same time, long before anybody tries again.
     test.settings.retry_after = Duration::from_secs(3);
-    let limit = print(&[begun("session"), limited(None)]) + "hang ''\n";
+    let limit = print(&[begun("session"), limited(None)]) + "hang\n";
     let agents = [1, 2, 3].map(|group| format!("round1-group{group}-agent1"));
     for agent in &agents {
+        let others = agents.each_ref().map(|agent| format!("{agent}.0"));
+        let together = format!("wait_for {}\n{limit}", others.join(" "));
+        test.step(agent, 0, &together);
         // Whoever tries first is refused once more.
-        test.step(agent, 0, &limit);
         let mark = "mkdir \"$steps/refused\" 2>/dev/null";
         let again = format!("if {mark}; then\n{limit}fi\n{}", finished("done"));
         test.step(agent, 1, &again);
@@ -501,7 +523,7 @@ fn only_one_agent_tries_again_if_nobody_knows_when_the_limit_ends() {
 fn a_limit_without_an_end_stops_the_run_which_can_continue() {
     let mut test = Test::new("give_up", 1);
     test.settings.give_up_after = Duration::from_secs(1);
-    let limit = print(&[begun("session"), limited(None)]) + "hang ''\n";
+    let limit = print(&[begun("session"), limited(None)]) + "hang\n";
     test.default_step(&limit);
     let error = test.start().unwrap_err();
     assert!(error.contains("rate limit"), "{error}");
@@ -542,7 +564,7 @@ fn errors_that_hit_everybody_stop_the_run() {
         let last = if name == "status" || name == "no_start" {
             ""
         } else {
-            "hang ''\n"
+            "hang\n"
         };
         test.default_step(&match messages.is_empty() {
             true => String::new(),
@@ -583,7 +605,7 @@ fn long(length: u64) -> String {
     messages.extend(answer("a", length, 0));
     messages.push(result("a"));
     let last = ended("interrupted", length, 0);
-    format!("{}hang '{last}'\n", print(&messages))
+    format!("last='{last}'\n{}hang\n", print(&messages))
 }
 
 #[test]
@@ -706,35 +728,6 @@ fn agents_solve_their_entries_in_the_first_or_the_second_round() {
     }));
     let rules = fs::read_to_string(test.folder.join("rules/toymin/run/toymin.rules")).unwrap();
     assert!(rules.contains("ADD") && rules.contains("SUB") && rules.contains("AND"));
-}
-
-#[test]
-fn a_long_call_of_a_tool_is_not_stuck() {
-    let mut test = Test::new("long_call", 1);
-    test.settings.stuck_after = Duration::from_secs(2);
-    let rule = |n| format!("select r{n}\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n");
-    let rules: String = (0..100).map(rule).collect();
-    let call = format!("call check '{}'\n", json!({ "rules": rules }));
-    test.step(
-        FIRST,
-        0,
-        &[&print(&[begun("session")]), &*call, &finished("done")].concat(),
-    );
-    test.start().unwrap();
-    assert_eq!(test.failures(), [""; 0]);
-    let log = test.log();
-    let answered = log.lines().filter_map(|line| {
-        let line: Line = serde_json::from_str(line).unwrap();
-        match line.event {
-            Event::Answered { milliseconds, .. } => Some(milliseconds),
-            _ => None,
-        }
-    });
-    let longest = answered.max().unwrap();
-    assert!(
-        longest > 2000,
-        "the call took only {longest} ms, so this shows nothing"
-    );
 }
 
 #[test]

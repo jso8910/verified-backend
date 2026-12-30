@@ -248,18 +248,40 @@ impl<'a> Job<'a> {
     }
 }
 
+/// Only a part of it is needed here.
+#[cfg(test)]
+#[path = "../../server/tests/common/mod.rs"]
+#[allow(dead_code)]
+mod client;
+
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::{
+        cell::Cell,
+        fs,
+        sync::{Mutex, MutexGuard, PoisonError},
+        thread,
+    };
 
-    use harness::log::Count;
+    use harness::{log::Count, tools::Description};
+    use serde_json::{Value, json};
+    use server::serve_tools;
 
-    use super::*;
+    use super::{client::Client, *};
 
     const LONG: Duration = Duration::from_secs(60);
 
+    /// Tests that start a process or continue a run take turns. A new process has the open
+    /// files of this one until its program starts, so the log of another test could look
+    /// as if somebody still used it.
+    pub fn take_turns() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A job for toymin in a new folder. The program does not exist.
     fn with_job<T>(name: &str, act: impl FnOnce(&Job) -> T) -> T {
+        let _turn = take_turns();
         let mut all = toy_isas::all().into_iter();
         let (machine, abi) = all.find(|(machine, _)| machine.name == "toymin").unwrap();
         let model = TargetModel::derive(&machine, &abi).unwrap();
@@ -373,6 +395,70 @@ mod tests {
                 panic!("the others go on")
             };
             assert_eq!(reason, "the runner crashed");
+        });
+    }
+
+    /// The call is one of the test itself, so its length does not depend on how fast this
+    /// computer is. The agent is silent only while the call runs.
+    #[test]
+    fn a_long_call_of_a_tool_is_not_stuck() {
+        const AGENT: &str = "round1-group1-agent1";
+        let agent = format!(
+            r#"echo '{}'
+            while [ ! -e "$steps/ending" ]; do
+                [ -e "$steps/started" ] || echo '{{"type": "alive"}}'
+                sleep 0.05
+            done
+            echo '{}'
+            "#,
+            json!({
+                "type": "system", "subtype": "init", "session_id": "s", "model": "a-model",
+                "claude_code_version": "1", "tools": ["mcp__vb__wait"],
+                "mcp_servers": [{"name": "vb", "status": "connected"}],
+            }),
+            json!({"type": "result", "subtype": "success", "is_error": false, "result": ""}),
+        );
+        with_job("long_call", |job| {
+            let run = new_run(job);
+            let steps = job.logs.join("steps");
+            fs::create_dir_all(&steps).unwrap();
+            fs::write(steps.join("default.sh"), agent).unwrap();
+            let settings = Settings {
+                program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/claude.sh").into(),
+                stuck_after: Duration::from_secs(2),
+                ..job.settings.clone()
+            };
+            let files = Files::new(&job.logs.join(job.name).canonicalize().unwrap()).unwrap();
+            let tool = Description {
+                name: "wait",
+                description: "Waits.",
+                arguments: json!({"type": "object"}),
+            };
+            let wait = |_: &str, _: &str, _: &Value| {
+                fs::write(steps.join("started"), "").unwrap();
+                thread::sleep(settings.stuck_after + Duration::from_secs(1));
+                fs::write(steps.join("ending"), "").unwrap();
+                Ok("done".into())
+            };
+            let entry = run.work_list().unwrap().entries[0].name.clone();
+            let result = serve_tools(vec![tool], wait, |server| {
+                let swarm = Swarm::new(&run, server, &settings, &files).unwrap();
+                thread::scope(|scope| {
+                    let work = scope.spawn(|| swarm.work(&[entry]));
+                    // The key is complete when the agent has started.
+                    while !steps.join(format!("{AGENT}.0")).exists() && !work.is_finished() {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    let configuration = fs::read_to_string(files.configuration(AGENT)).unwrap();
+                    let answer = Client::new(&configuration).call("wait", json!({}));
+                    assert_eq!(answer.unwrap(), "done");
+                    work.join().unwrap()
+                })
+            });
+            assert_eq!(result.unwrap(), Ok(()));
+            let events = run.runner_events().unwrap();
+            let failed = |event: &&RunnerEvent| matches!(event, RunnerEvent::Failed { .. });
+            assert_eq!(events.iter().find(failed), None);
         });
     }
 

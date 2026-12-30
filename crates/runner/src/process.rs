@@ -339,6 +339,7 @@ impl Drop for Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::take_turns;
 
     const KEYS: [&str; 2] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 
@@ -369,6 +370,7 @@ mod tests {
 
     #[test]
     fn nothing_starts_without_a_working_setpriv() {
+        let _turn = take_turns();
         check_setpriv().unwrap();
         let missing = check_death_signal("/missing/setpriv").unwrap_err();
         assert!(missing.contains("/missing/setpriv") && missing.contains("util-linux"));
@@ -379,6 +381,7 @@ mod tests {
 
     #[test]
     fn a_process_ends_when_its_thread_panics_or_forgets_it() {
+        let _turn = take_turns();
         let program = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/never-ends.sh"));
         for forgets in [false, true] {
             let (sender, id) = channel();
@@ -430,6 +433,7 @@ mod tests {
     /// environment.
     #[test]
     fn keys_of_the_api_do_not_reach_an_agent() {
+        let _turn = take_turns();
         if env::var(KEYS[0]).is_err() {
             let mut again = Command::new(env::current_exe().unwrap());
             again.args([
